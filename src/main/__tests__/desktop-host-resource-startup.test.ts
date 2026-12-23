@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { helperImage } from "../../__tests__/support/windows-helper-image.js";
 import type { BootHost } from "../../boot/host-runtime.js";
 import type { HostResources } from "../host-resources.js";
+import { DesktopProxy } from "../../boot/desktop-proxy.js";
 import { windowsPeImageDigest } from "../../../scripts/lib/windows-path-kind-image-digest.mjs";
 
 const io = vi.hoisted(() => ({
@@ -65,6 +66,7 @@ vi.mock("electron", () => ({
     commandLine: { hasSwitch: () => false },
     getPath: () => "C:\\profile",
     getPreferredSystemLanguages: io.systemLanguages,
+    on: vi.fn(),
   },
   powerMonitor: {},
   session: { fromPartition: vi.fn(), defaultSession: { setProxy: vi.fn(async () => undefined) } },
@@ -145,7 +147,7 @@ describe("desktop host resource startup", () => {
     });
     const primary = window(1);
     const secondary = window(2);
-    const host = createDesktopBootHost(PROJECT_ROOT);
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
     try {
       registerMainWindow(primary as never, "primary");
       registerMainWindow(secondary as never, "secondary");
@@ -213,7 +215,7 @@ describe("desktop host resource startup", () => {
       clearStorageData: async () => { order.push("clear"); },
     } as unknown as Electron.Session);
     vi.mocked(clearAuthPartition).mockImplementation(async () => { order.push("reserve"); });
-    const host = createDesktopBootHost(PROJECT_ROOT);
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
     try {
       const { desktop } = host;
       if (!desktop) throw new Error("Missing desktop host");
@@ -236,7 +238,7 @@ describe("desktop host resource startup", () => {
     io.helperBytes.mockReturnValue(helperImage("independently supplied executable"));
     io.lstat.mockClear();
 
-    const start = vi.fn(() => createDesktopBootHost(PROJECT_ROOT));
+    const start = vi.fn(() => createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined)));
     const boot = async () => (await start()).close();
     await expect(boot()).rejects.toThrow(/Windows folder classifier/u);
     expect(io.spawnHelper).not.toHaveBeenCalled();
@@ -310,7 +312,7 @@ describe("desktop host resource startup", () => {
     io.realpath.mockImplementation((path: string) => path === lexical ? canonical : path);
 
     io.lstat.mockClear();
-    const host = createDesktopBootHost(PROJECT_ROOT);
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
     const match = (path: string) => protectedControlEntryFor(path, undefined, { inspectHostFiles: false });
     try {
       const root = isPackaged ? PACKAGED_RESOURCES : win32.join(PROJECT_ROOT, "resources");
@@ -332,7 +334,7 @@ describe("desktop host resource startup", () => {
     Object.defineProperty(app, "isPackaged", { value: true });
     io.accessHelper.mockImplementationOnce(() => { throw Object.assign(new Error("missing"), { code: "ENOENT" }); });
     io.lstat.mockClear();
-    const host = createDesktopBootHost(PROJECT_ROOT);
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
     try {
       expect(io.accessHelper).toHaveBeenCalledExactlyOnceWith(win32.join(PACKAGED_RESOURCES, "windows-path-kind", process.arch, "ave-path-kind.exe"));
       expect(io.spawnHelper).not.toHaveBeenCalled();
@@ -379,7 +381,7 @@ describe("desktop host resource startup", () => {
     io.lstat.mockClear();
     io.readlink.mockClear();
 
-    const host = createDesktopBootHost(PROJECT_ROOT);
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
     try {
       expect(io.lstat).toHaveBeenCalledWith(junction, { throwIfNoEntry: false });
       if (refusal === "incomplete") expect(io.readlink).not.toHaveBeenCalled();

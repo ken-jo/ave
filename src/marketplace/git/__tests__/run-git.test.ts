@@ -1,3 +1,4 @@
+import { closeProxyDoor, configureProxyDoor, proxyDoorUrl } from "../../../main/proxy-door.js";
 import { cleanupAfterClosing } from "../../../__tests__/support/fixture-cleanup.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -130,7 +131,7 @@ describe("GitRunner invocation contract", () => {
     }
   });
 
-  it("carries the fixed -c flags and the PAC proxy for http(s) remotes", async () => {
+  it("carries the fixed -c flags", async () => {
     const args = await t.runner.configArgs(remote("https://github.com/acme/tools"));
     const flags = args.filter((_, index) => index % 2 === 1);
     expect(args.filter((_, index) => index % 2 === 0).every((arg) => arg === "-c")).toBe(true);
@@ -139,7 +140,6 @@ describe("GitRunner invocation contract", () => {
       "protocol.file.allow=never",
       "submodule.recurse=false",
       "http.followRedirects=false",
-      "http.proxy=http://proxy.corp.example:3128",
       "filter.lfs.smudge=",
       "filter.lfs.process=",
       "filter.lfs.required=false",
@@ -153,10 +153,23 @@ describe("GitRunner invocation contract", () => {
     // No reset without a stored token for the host (an OS helper answers), or for a source without token auth.
     expect(await t.runner.configArgs(remote("https://gitlab.com/acme/tools"))).not.toContain("credential.helper=");
     expect(await t.runner.configArgs(remote("https://github.com/acme/tools", false, false))).not.toContain("credential.helper=");
-    expect(await t.runner.configArgs(remote("git@github.com:acme/tools"))).toContain("http.proxy=");
-    expect(await t.runner.configArgs(undefined)).toContain("http.proxy=");
   });
 });
+
+/** What one call hands to git. */
+async function callUnder(resolveProxy: (url: string) => Promise<string>, address: string | undefined) {
+  const t = await createRunner({ resolveProxy, lookup: async () => ["1.1.1.1"], readSshConfig: async () => "hostname github.com\nport 22\n" });
+  const spawn = vi.spyOn(GitRunner.prototype as unknown as { spawnGit: (command: string, argv: string[], env: Record<string, string>) => Promise<GitResult> }, "spawnGit")
+    .mockResolvedValue({ stdout: Buffer.alloc(0), stderr: "" });
+  try {
+    await t.runner.run(["status"], { ...(address ? { remote: remote(address) } : {}), timeoutMs: 5000 });
+    const [, argv, env] = spawn.mock.calls[0];
+    return { argv, env };
+  } finally {
+    spawn.mockRestore();
+    await t.cleanup();
+  }
+}
 
 describe("GitRunner proxy from PAC", () => {
   registerConfigurationOwner();
@@ -184,15 +197,50 @@ describe("GitRunner proxy from PAC", () => {
   });
 
   it.each([
-    ["SOCKS socks.corp.example:1080", "http.proxy=socks4://socks.corp.example:1080"],
-    ["SOCKS5 socks.corp.example:1080; DIRECT", "http.proxy=socks5://socks.corp.example:1080"],
-    ["DIRECT", "http.proxy="],
-  ])("maps %j", async (pac, flag) => {
-    const t = await createRunner({ resolveProxy: async () => pac });
+    ["PROXY proxy.corp.example:3128", "http://proxy.corp.example:3128"],
+    ["SOCKS socks.corp.example:1080", "socks4://socks.corp.example:1080"],
+    ["SOCKS5 socks.corp.example:1080; DIRECT", "socks5://socks.corp.example:1080"],
+  ])("gives git the proxy of %j in its environment, not on the command line", async (pac, address) => {
+    const { argv, env } = await callUnder(async () => pac, "https://github.com/acme/tools");
+    expect(env).toMatchObject({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.proxy", GIT_CONFIG_VALUE_0: address });
+    expect(argv.join(" ")).not.toContain("http.proxy");
+  });
+
+  it.each([
+    ["a direct route", "https://github.com/acme/tools"],
+    ["an ssh remote", "git@github.com:acme/tools"],
+    ["no remote", undefined],
+  ])("turns every configured proxy off for %s", async (_name, address) => {
+    const { argv, env } = await callUnder(async () => "DIRECT", address);
+    expect(argv).toContain("http.proxy=");
+    expect(env).not.toHaveProperty("GIT_CONFIG_COUNT");
+  });
+
+  it("does not let an inherited exception lead round the proxy", async () => {
+    vi.stubEnv("NO_PROXY", "*");
+    vi.stubEnv("no_proxy", "*");
     try {
-      expect(await t.runner.configArgs(remote("https://github.com/acme/tools"))).toContain(flag);
+      const { env } = await callUnder(async () => "PROXY proxy.corp.example:3128", "https://github.com/acme/tools");
+      expect(env).toMatchObject({ NO_PROXY: "", no_proxy: "" });
     } finally {
-      await t.cleanup();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("sends a proxied call through Ave's door while a proxy is entered, and leaves a direct one alone", async () => {
+    configureProxyDoor({ inUse: () => true, routes: async () => [] });
+    try {
+      const door = await proxyDoorUrl() ?? "";
+      const proxied = await callUnder(async () => "PROXY proxy.corp.example:3128", "https://github.com/acme/tools");
+      expect(proxied.env.GIT_CONFIG_VALUE_0).toBe(door);
+      expect(proxied.argv.join(" ")).not.toContain(new URL(door).password);
+      // An exception keeps the address check and the pinned addresses.
+      const direct = await callUnder(async () => "DIRECT", "https://github.com/acme/tools");
+      expect(direct.argv.join(" ")).toContain("http.curloptResolve=github.com:443:1.1.1.1");
+      expect(direct.env).not.toHaveProperty("GIT_CONFIG_COUNT");
+    } finally {
+      await closeProxyDoor();
+      configureProxyDoor({ inUse: () => false, routes: async () => [] });
     }
   });
 
@@ -229,7 +277,9 @@ describe("GitRunner proxy from PAC", () => {
       lookup: async (host) => (lookups.push(host), ["127.0.0.1"]),
     });
     let argv: string[] = [];
-    const spawn = vi.spyOn(GitRunner.prototype as unknown as { spawnGit: (command: string, args: string[]) => Promise<GitResult> }, "spawnGit").mockImplementation(async (_command, args) => {
+    let env: Record<string, string> = {};
+    const spawn = vi.spyOn(GitRunner.prototype as unknown as { spawnGit: (command: string, args: string[], env: Record<string, string>) => Promise<GitResult> }, "spawnGit").mockImplementation(async (_command, args, environment) => {
+      env = environment;
       argv = args;
       return { stdout: Buffer.alloc(0), stderr: "" };
     });
@@ -237,7 +287,7 @@ describe("GitRunner proxy from PAC", () => {
       const target = remote("https://git.example.com/acme/tools");
       await t.runner.run(["ls-remote", target.url.url], { remote: target, timeoutMs: 5_000 });
       expect(asked).toBe(1);
-      expect(argv).toContain("http.proxy=http://checked.test:3128");
+      expect(env.GIT_CONFIG_VALUE_0).toBe("http://checked.test:3128");
       expect(argv).toContain("http.curloptResolve=checked.test:3128:127.0.0.1");
       expect(argv.join(" ")).not.toContain("unchecked.test");
       expect(lookups).toEqual(["checked.test"]);
@@ -250,7 +300,7 @@ describe("GitRunner proxy from PAC", () => {
   it("refuses a proxy git cannot use instead of going direct", async () => {
     const t = await createRunner({ resolveProxy: async () => "QUIC quic.corp.example:443" });
     try {
-      await expectCode(t.runner.configArgs(remote("https://github.com/acme/tools")), "SOURCE_UNREACHABLE");
+      await expectCode(t.runner.preflight(remote("https://github.com/acme/tools")), "SOURCE_UNREACHABLE");
     } finally {
       await t.cleanup();
     }

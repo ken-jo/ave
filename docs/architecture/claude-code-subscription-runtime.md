@@ -193,6 +193,8 @@ password, the proxy sees an encrypted tunnel, and inherited certificate
 variables stay blocked. A proxy with a password, a SOCKS proxy, or different
 proxies for one subscription's hosts stops the start with its own error. A
 running process keeps its proxy until it is started again.
+While a proxy is entered in Settings, these runtimes get Ave's own door instead
+(see "Provider network route" in the architecture document), so a password works.
 
 On macOS the CLI keeps its sign-in in the login keychain, and the system finds
 that keychain only below the account's own home. With an isolated `HOME` there is
