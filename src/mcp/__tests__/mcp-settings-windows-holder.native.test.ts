@@ -27,6 +27,8 @@ import { errorMessage } from "../../shared/error-message.js";
 import { isWindowsPathAtOrUnder } from "../../shared/windows-path-containment.js";
 import { mcpSelectionPath } from "../windows-mcp-selection.js";
 
+vi.unmock("../../shared/windows-boot-path-facts.js");
+
 const APPROVED_SITE = "approved.example";
 const OTHER_SITE = "other.example";
 const ADDRESSES: Record<string, string> = { [APPROVED_SITE]: "93.184.216.34", [OTHER_SITE]: "93.184.216.35" };

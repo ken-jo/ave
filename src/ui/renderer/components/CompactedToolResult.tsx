@@ -1,5 +1,8 @@
+import { BLOCK_UNITS } from "../../../shared/transcript-blocks.js";
+import { ProgressiveContent } from "./ProgressiveContent.js";
 import { useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
+import { type CapturedResultState, type TranscriptControl, useControlValue } from "../state/transcript-view.js";
 import { getApi } from "../api-client.js";
 import { formatToolPayloadString } from "../utils/tool-payload-format.js";
 
@@ -41,6 +44,7 @@ function formatChars(n: number): string {
 }
 
 export interface CompactedToolResultProps {
+  control?: TranscriptControl;
   /** tool_use_id that maps to the verbatim in main process history */
   toolUseId: string;
   toolName: string;
@@ -52,45 +56,51 @@ export interface CompactedToolResultProps {
 }
 
 export function CompactedToolResult({
+  control,
   toolUseId,
   toolName,
   input,
   compactedResultText,
   sessionId,
 }: CompactedToolResultProps) {
-  const [state, setState] = useState<"collapsed" | "loading" | "expanded" | "missing">(
-    "collapsed",
-  );
-  const [verbatim, setVerbatim] = useState<{ content: string; lineCount: number } | null>(null);
+  const [local, setLocal] = useState<CapturedResultState>();
+  const saved = useControlValue(control, (view, key) => view.captured(key));
+  const state = local ?? saved;
   const { t } = useTranslation();
 
   const inputStr = truncateInput(input);
   const origChars = parseStubChars(compactedResultText);
 
+  function update(next: CapturedResultState) {
+    if (control?.view.saveCaptured(control, next)) {
+      setLocal(undefined);
+      return true;
+    }
+    setLocal(next);
+    return false;
+  }
+
   async function handleExpand() {
-    if (verbatim) {
-      setState("expanded");
+    if (state?.status === "loaded") {
+      update({ ...state, open: true });
       return;
     }
-    setState("loading");
+    const loading = { status: "loading" } as const;
+    const retained = update(loading);
+    let result: { content: string } | null = null;
     try {
-      const result = await getApi().chatGetVerbatimToolResult(sessionId, toolUseId);
-      if (result === null) {
-        setState("missing");
-      } else {
-        setVerbatim(result);
-        setState("expanded");
-      }
+      result = await getApi().chatGetVerbatimToolResult(sessionId, toolUseId);
     } catch (err) {
       console.error("chatGetVerbatimToolResult failed:", err);
-      setState("missing");
     }
+    if (retained && control?.view.captured(control.key) !== loading) return;
+    update(result ? { status: "loaded", content: result.content, open: true } : { status: "missing" });
   }
 
   const headerLabel = inputStr ? `${toolName}(${inputStr})` : toolName;
 
-  if (state === "expanded" && verbatim) {
-    const formattedContent = formatToolPayloadString(verbatim.content);
+  if (state?.status === "loaded" && state.open) {
+    const formattedContent = formatToolPayloadString(state.content);
     const formattedLineCount = formattedContent.split("\n").length;
     return (
       <div className="tool-result-expanded min-w-0 w-full max-w-full rounded-md text-dense">
@@ -98,7 +108,7 @@ export function CompactedToolResult({
           type="button"
           className="tre-header flex w-full min-w-0 items-center gap-1.5 px-3 py-1.5 text-left hover:bg-muted/(--opacity-muted)"
           style={{ color: "hsl(var(--action-compact))" }}
-          onClick={() => setState("collapsed")}
+          onClick={() => update({ ...state, open: false })}
         >
           <span>▼</span>
           <span>📦</span>
@@ -109,7 +119,8 @@ export function CompactedToolResult({
         <div className="tre-body min-w-0 rounded-b-md border-t max-h-[16rem] overflow-y-auto px-3 py-1 font-mono text-tiny leading-[1.4]"
           style={{ backgroundColor: "hsl(var(--code-bg))", color: "hsl(var(--code-fg))" }}
         >
-          {(() => {
+          {formattedContent.length > BLOCK_UNITS && window.ave?.env?.transcriptWindow
+            ? <ProgressiveContent source={state} text={formattedContent} /> : (() => {
             const MAX_DISPLAY_LINES = 1000;
             const { lines: displayLines, truncated } = splitLines(formattedContent, MAX_DISPLAY_LINES);
             return (
@@ -133,7 +144,7 @@ export function CompactedToolResult({
     );
   }
 
-  if (state === "missing") {
+  if (state?.status === "missing") {
     return (
       <div
         className="flex min-w-0 w-full max-w-full items-center gap-1.5 rounded-md px-3 py-1.5 text-dense text-muted-foreground/(--opacity-half) cursor-default select-none"
@@ -157,11 +168,11 @@ export function CompactedToolResult({
       type="button"
       className="flex min-w-0 w-full max-w-full items-center gap-1.5 rounded-md px-3 py-1.5 text-left text-dense text-muted-foreground hover:bg-muted/(--opacity-muted) disabled:cursor-not-allowed disabled:opacity-60"
       style={{ backgroundColor: "hsl(var(--muted) / 0.4)" }}
-      disabled={state === "loading"}
+      disabled={state?.status === "loading"}
       onClick={() => { void handleExpand(); }}
     >
       <span style={{ color: "hsl(var(--action-compact))" }}>
-        {state === "loading" ? "⋯" : "▶"}
+        {state?.status === "loading" ? "⋯" : "▶"}
       </span>
       <span>📦</span>
       <span className="min-w-0 truncate">{headerLabel}</span>
@@ -172,7 +183,7 @@ export function CompactedToolResult({
         className="ml-auto shrink-0 text-tiny"
         style={{ color: "hsl(var(--primary))" }}
       >
-        {state === "loading" ? t("compactedToolResult.loading") : t("compactedToolResult.expandButton")}
+        {state?.status === "loading" ? t("compactedToolResult.loading") : t("compactedToolResult.expandButton")}
       </span>
     </button>
   );

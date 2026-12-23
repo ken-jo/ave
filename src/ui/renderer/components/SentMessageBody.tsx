@@ -2,18 +2,13 @@ import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState 
 import type React from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
+import { unshownText } from "../state/transcript-selection.js";
 import { type TranscriptControl, useExpansion } from "../state/transcript-view.js";
 import { highlightText } from "../utils/html-preview.js";
 import { type SentPaste, splitSentMessage } from "../utils/sent-message.js";
 import { PASTE_PREVIEW_MAX_CHARS, PasteThumb } from "./AttachmentChip.js";
 
 const FOLDED_LINES = 5;
-
-/** The controls that keep a sent message's expansion state: its own text first, then each paste. */
-export function sentMessageControls({ view, key }: TranscriptControl, text: string): TranscriptControl[] {
-  const { pastes } = splitSentMessage(text);
-  return Array.from({ length: pastes.length + 1 }, (_, index) => ({ view, key: JSON.stringify([key, "sent", index]) }));
-}
 
 /** A sent message: the typed words, at most five lines until opened, then one closed card per pasted text. */
 export function SentMessageBody({ text, controls, reveal, searchHighlight, renderText }: {
@@ -144,8 +139,9 @@ function PasteCard({ paste, control, reveal, searchHighlight }: {
 
   // The markers and the text not laid out are absent from the page, yet a selection across the card covers them. Put them in
   // for the length of the copy, so the clipboard gets the message as it was sent.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const parts = [[before, `\n${header}\n`], [after, `${text.slice(shown)}\n${footer}\n`]] as const;
+    for (const [{ current }, value] of parts) if (current) unshownText.set(current, value);
     const clear = () => {
       for (const [{ current }] of parts) if (current) { current.textContent = ""; current.hidden = true; }
     };
