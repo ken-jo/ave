@@ -528,6 +528,11 @@ export interface UiOpenExternalParams extends CoreRequestParams {
   readonly url: string;
 }
 
+// ── State the user keeps ────────────────────────────────────────────────────
+
+/** Only "read it again": pairing codes, bot names and conversations stay out of notices. */
+export type StateChangedParams = { change: "telegram" | "tailnetSharing" };
+
 // ── MCP, terminal, app state ────────────────────────────────────────────────
 
 export interface McpServerDisconnectedParams {

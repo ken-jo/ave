@@ -339,6 +339,25 @@
             "type": "object"
           }
         },
+        "state/changed": {
+          "description": "Something the user keeps in Ave changed; windows read it again or take the payload.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "change": {
+                "enum": [
+                  "telegram",
+                  "tailnetSharing"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "change"
+            ],
+            "type": "object"
+          }
+        },
         "subscription/changed": {
           "description": "A subscription runtime's status changed.",
           "params": {
