@@ -16,6 +16,7 @@ import { locateStar } from "../hooks/use-starred.js";
 import { contentMatch, searchBlockEnd, transcriptFinder } from "../state/transcript-find.js";
 import { TranscriptHeights } from "../state/transcript-heights.js";
 import { LocalTranscriptRange, locateTurn, windowNavigation } from "../state/transcript-range.js";
+import { transcriptText } from "../state/transcript-text.js";
 import { bindTranscriptSelection, holdsSelection, selectedText, TranscriptSelection } from "../state/transcript-selection.js";
 import { classifyTurnEntries } from "../utils/classify-turn-entries.js";
 
@@ -35,7 +36,7 @@ function retainedCopy(entry: ChatEntry, before?: (host: HTMLElement) => void) {
   const turns = [makeTurn(0, [entry])];
   const selection = new TranscriptSelection();
   selection.anchor = selection.focus = { turn: 0, offset: 0 };
-  const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn(), vi.fn());
+  const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn(), vi.fn(), () => "");
   try {
     const end = selection.rows.get(0)?.text.length ?? 0;
     return selectedText(turns, selection.rows, selection.anchor, { turn: 0, offset: end });
@@ -342,7 +343,7 @@ describe("transcript window", () => {
     const mounted = render(<TooltipProvider><span data-window-turn="0" /><p>before</p>
       <ToolPayloadBlock value={text} result /><p>after</p></TooltipProvider>, { container: host });
     const selection = new TranscriptSelection();
-    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn(), vi.fn());
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn(), vi.fn(), () => "");
     try {
       const first = mounted.getByText("before").firstChild;
       const last = mounted.getByText("after").firstChild;
@@ -396,7 +397,7 @@ describe("transcript window", () => {
     };
     const row = display(0);
     const state = new TranscriptSelection();
-    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), state, display, vi.fn());
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), state, display, vi.fn(), () => "");
     try {
       document.getSelection()?.setBaseAndExtent(row, 3, row, 1);
       document.dispatchEvent(new Event("selectionchange"));
@@ -446,7 +447,7 @@ describe("transcript window", () => {
     selection.dragging = true;
     expect(selection.limit(100, 2000, 200)).toBe(200);
     selection.dragging = false;
-    const release = bindTranscriptSelection(root, () => rows, "s", undefined, vi.fn(), selection, display, vi.fn());
+    const release = bindTranscriptSelection(root, () => rows, "s", undefined, vi.fn(), selection, display, vi.fn(), () => "");
     const right = (isComposing: boolean) => document.dispatchEvent(new KeyboardEvent("keydown",
       { key: "ArrowRight", shiftKey: true, isComposing, cancelable: true }));
     try {
@@ -483,6 +484,19 @@ describe("transcript window", () => {
     expect(copy({ ...before, active: false }, { ...grown, active: false })).toBeUndefined();
   });
 
+  it("takes the text of a whole conversation from what the page shows of it", () => {
+    const work: ChatEntry[] = [{ kind: "user", text: "Question" }, { kind: "reasoning", text: "hidden thought" },
+      { kind: "assistant", text: "step", phase: "work" },
+      { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done", tools: [{ toolUseId: "t", name: "read_file", displayOrder: 0, status: "done", result: "folded" }] },
+      { kind: "assistant", text: "**Answer**", phase: "final" }, { kind: "system", text: "notice" }];
+    const live: ChatEntry[] = [{ kind: "user", text: "Next" }, { kind: "assistant", text: "so far", streaming: true }];
+    const failed: ChatEntry[] = [{ kind: "user", text: "Again" }, { kind: "assistant", text: "raw failure", systemNotice: "stream-error" }];
+    const turns = [makeTurn(0, work), makeTurn(6, failed), makeTurn(8, live, true)];
+    expect(transcriptText(turns, "full")).toBe("Question\n\n**Answer**\n\nAgain\n\nNext\n\nso far");
+    // This level does not show an answer that may still turn out to be a step.
+    expect(transcriptText(turns, "tools")).toBe("Question\n\n**Answer**\n\nAgain\n\nNext");
+  });
+
   it("uses complete scalar and line boundaries in both views", () => {
     const value = `${"x".repeat(BLOCK_UNITS - 1)}😀\r\n한글`;
     const end = blockEnd(value, 0);
@@ -510,7 +524,7 @@ describe("transcript window", () => {
       return body;
     };
     show(0);
-    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, show, vi.fn());
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, show, vi.fn(), () => "");
     try {
       let top = 0;
       for (let i = 0; i < 8; i++) top = selection.limit(top, 1200, 200);
@@ -902,37 +916,117 @@ describe("transcript window", () => {
       expect(column).toHaveAttribute("aria-live", "off");
     });
 
-    it("mounts every row for a selection of everything and drops them again with it", () => {
-      const { host, settle, around, visible } = mountRows(rows(600), () => 120);
-      onTestFinished(() => document.getSelection()?.removeAllRanges());
-      const mounted = () => host.querySelectorAll("[data-chat-entry-index]").length;
-      around(300);
+    /** A long conversation between two lines of the page, with the browser's copy command. The event of a script would not count. */
+    function selectable(at: number, mountedRows = rows(600)) {
+      const listen = vi.spyOn(document, "addEventListener");
+      const before = document.createElement("p");
+      const after = document.createElement("p");
+      before.textContent = "before";
+      after.textContent = "after";
+      document.body.append(before);
+      const page = mountRows(mountedRows, () => 120);
+      document.body.append(after);
+      const selection = document.getSelection() as Selection;
+      // What the browser gives: the text that is not hidden.
+      const read = vi.spyOn(selection, "toString").mockImplementation(() => {
+        const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let all = "";
+        while (texts.nextNode()) {
+          const { currentNode: node } = texts;
+          if (selection.containsNode(node, true) && !node.parentElement?.closest("[data-window-rows]")?.matches('[style*="hidden"]')) all += `${node.nodeValue}\n`;
+        }
+        return all;
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+        selection.removeAllRanges();
+        listen.mockRestore();
+        read.mockRestore();
+        before.remove();
+        after.remove();
+      });
+      const row = (index: number) => page.host.querySelector<HTMLElement>(`[data-chat-entry-index="${index}"]`);
+      const text = (index: number) => document.createTreeWalker(row(index) as Node, NodeFilter.SHOW_TEXT).nextNode() as Text;
+      const mounted = () => page.host.querySelectorAll("[data-chat-entry-index]").length;
+      const select = (...ends: [Node, number, Node, number]) => {
+        act(() => { selection.setBaseAndExtent(...ends); document.dispatchEvent(new Event("selectionchange")); });
+        page.settle();
+      };
+      const send = (name: "copy" | "dragstart", data: object) => {
+        const event = { isTrusted: true, defaultPrevented: false, preventDefault: vi.fn(), ...data };
+        act(() => { for (const [type, listener] of listen.mock.calls) if (type === name) (listener as (event: unknown) => void)(event); });
+        return event.preventDefault.mock.calls.length > 0;
+      };
+      page.around(at);
+      return { ...page, selection, row, text, mounted, select, send, before, after,
+        everything: () => {
+          act(() => { document.body.dispatchEvent(new Event("selectstart", { bubbles: true })); });
+          select(document.body, 0, document.body, document.body.childNodes.length);
+        },
+        /** The text that the page sets, or undefined where the browser copies by itself. */
+        copy: () => {
+          const setData = vi.fn();
+          const taken = send("copy", { clipboardData: { setData } });
+          return taken ? setData.mock.calls[0]?.[1] : undefined;
+        },
+        settled: () => { act(() => { vi.runAllTimers(); }); page.settle(); } };
+    }
+
+    it("copies everything selected from the conversation, with a turn that came later and the text around it, and mounts no rows", () => {
+      const { show, mounted, everything, copy, send, host } = selectable(300);
       const few = mounted();
-      const before = visible().map(({ id, rect }) => [id, rect.top]);
-      fireEvent(host.querySelectorAll("[data-chat-entry-index]")[2], new Event("selectstart", { bubbles: true }));
+      everything();
       expect(mounted()).toBe(few);
-      act(() => { document.body.dispatchEvent(new Event("selectstart", { bubbles: true })); });
-      expect(mounted()).toBe(600);
-      expect(visible().map(({ id, rect }) => [id, rect.top])).toEqual(before);
-      document.getSelection()?.collapse(document.body, 0);
-      act(() => { document.dispatchEvent(new Event("selectionchange")); });
-      settle();
+      show(rows(601));
+      const all = ["before", ...rows(601).map(entry => "text" in entry && entry.text), "after"].join("\n\n");
+      expect(copy()).toBe(all);
+      const data = { types: ["text/html", "text/plain"], clearData: vi.fn(), setData: vi.fn() };
+      send("dragstart", { dataTransfer: data });
+      expect(data.setData).toHaveBeenCalledExactlyOnceWith("text/plain", all);
+      expect(data.clearData).toHaveBeenCalledWith();
       expect(mounted()).toBe(few);
-      expect(visible().map(({ id, rect }) => [id, rect.top])).toEqual(before);
+      expect(host.querySelector("[data-window-rows]")).not.toHaveStyle({ visibility: "hidden" });
     });
 
-    it("neither draws nor measures the unchanged rows again for each update while everything is selected", () => {
+    it("gives the browser every row to copy a part that ends in a turn, without announcing them, and drops them again", () => {
+      const { host, around, row, text, mounted, select, copy, settled, before } = selectable(599);
+      select(before, 0, text(598), 1);
+      around(300);
+      // The end of the selection stays in the page.
+      expect(row(598)).not.toBeNull();
+      const kept = mounted();
+      expect(kept).toBeLessThan(400);
+      expect(copy()).toBeUndefined();
+      expect(mounted()).toBe(600);
+      expect(host.querySelector('[role="log"]') ?? host).toHaveAttribute("aria-live", "off");
+      settled();
+      expect(mounted()).toBe(kept);
+      select(before, 0, before, 0);
+      expect(mounted()).toBeLessThan(kept);
+    });
+
+    it("mounts the last turn for a key that moves the end of a selection of everything", () => {
+      const { row, everything } = selectable(400);
+      everything();
+      fireEvent.keyDown(document.body, { key: "ArrowLeft", shiftKey: true });
+      expect(row(599)).not.toBeNull();
+      expect(row(0)).toBeNull();
+    });
+
+    it("neither draws nor measures the unchanged rows again for each update while a selection keeps them all", () => {
       const entries = rows(600);
       let drawn = 0;
       entries.splice(10, 1, { ...user("10"), get createdAt() { drawn++; return 5; } } as ChatEntry);
-      const { host, show } = mountRows(entries, () => 120);
-      act(() => { document.body.dispatchEvent(new Event("selectstart", { bubbles: true })); });
-      expect(host.querySelectorAll("[data-chat-entry-index]")).toHaveLength(600);
+      const { show, around, text, mounted, select, after } = selectable(0, entries);
+      select(after, 0, text(0), 1);
+      around(599);
+      expect(mounted()).toBe(600);
       show([...entries, user("next")]);
       const measured = vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.calls.length;
       drawn = 0;
       show([...entries, user("next"), user("last")]);
-      expect(host.querySelectorAll("[data-chat-entry-index]")).toHaveLength(602);
+      expect(mounted()).toBe(602);
       expect(drawn).toBe(0);
       expect(vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.calls.length - measured).toBeLessThan(200);
     });

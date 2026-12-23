@@ -21,7 +21,6 @@ import { Bot, Brain, ChevronDown, ChevronRight, GitBranch, Pencil, Undo2 } from 
 import type { ChatEntry, CheckpointTrigger } from "../../../lib/chat-stream-state.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
 import { debugLog } from "../../../lib/debug-stream.js";
-import { detectFromStream } from "../../../lib/stream-markers.js";
 import { formatDuration, KOREAN_DURATION_UNITS } from "../../../lib/turn-summary-format.js";
 import { highlightText } from "../utils/html-preview.js";
 import { trustOriginLabel } from "../utils/trust-origin-label.js";
@@ -47,20 +46,10 @@ import {
   type ProcessingDisplayLevel,
 } from "../../../shared/processing-display-level.js";
 import { shouldShowAssistantEntry } from "../utils/processing-display-policy.js";
+import { assistantCopyText, transcriptText } from "../state/transcript-text.js";
 import { fileMentionReferenceLabel, parseFileMentionReferences } from "../../../shared/file-mention-reference.js";
 import { fileMentionPreviewTarget, type ChatPreviewTarget } from "../preview/preview-targets.js";
 import { EnterScope, useEntersLive } from "../../../components/ui/motion/enter-scope.js";
-
-const copyTextByEntry = new WeakMap<Extract<ChatEntry, { kind: "assistant" }>, string>();
-
-function assistantCopyText(entry: Extract<ChatEntry, { kind: "assistant" }>): string | undefined {
-  let text = copyTextByEntry.get(entry);
-  if (text === undefined) {
-    text = detectFromStream(entry.text || "").cleanedText;
-    copyTextByEntry.set(entry, text);
-  }
-  return text || undefined;
-}
 
 type PermissionReviewEntry = Extract<ChatEntry, { kind: "permission_review" }>;
 
@@ -271,7 +260,8 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const turns = useTranscriptTurns(entries, streaming);
   const records = onOpenRoutine ? scheduleRunRecords : undefined;
   const range = useTranscriptWindow(windowing, turns, currentSessionId,
-    [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records);
+    [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records,
+    () => transcriptText(turns, processingDisplayLevel));
   const windowed = !!range;
   const detached = useRef<HTMLDivElement>(null);
   const editBusy = edit?.editBusy ?? false;

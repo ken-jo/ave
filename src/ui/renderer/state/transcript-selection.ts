@@ -117,17 +117,47 @@ function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, P
   return runs;
 }
 
-const bound = new Map<HTMLElement, TranscriptSelection>();
+const bound = new Map<HTMLElement, { state: TranscriptSelection; text: () => string }>();
 
 /** Whether a transcript in view holds a selection that the browser no longer has, because rows of it left the page. */
 export function holdsSelection() {
-  return [...bound].some(([root, state]) => root.clientHeight > 0 && state.retained && state.anchor && state.focus);
+  return [...bound].some(([root, { state }]) => root.clientHeight > 0 && state.retained && state.anchor && state.focus);
+}
+
+/** The spacers of turns that the browser's selection covers and that are not mounted. */
+function gapsOf(root: HTMLElement) {
+  const selection = root.ownerDocument.getSelection();
+  if (!root.clientHeight || !selection?.rangeCount || selection.isCollapsed) return [];
+  const range = selection.getRangeAt(0);
+  return [...root.querySelectorAll<HTMLElement>("[data-window-start],[data-window-end]")]
+    .filter(gap => gap.getBoundingClientRect().height > 0 && range.intersectsNode(gap));
+}
+
+/** The text of a selection that covers whole transcripts. Theirs comes from their messages, and the text around them from the
+ * page: it is read once with a mark in the place of each transcript. */
+function wholeText(selection: Selection) {
+  const parts = [...bound].flatMap(([root, { text }], index) => {
+    const [gap] = gapsOf(root);
+    return gap ? [{ root, text, gap, rows: root.querySelector<HTMLElement>("[data-window-rows]"), mark: `\uE000${index}\uE000` }] : [];
+  });
+  if (parts.some(({ root }) => root.contains(selection.anchorNode) || root.contains(selection.focusNode))) return;
+  for (const { gap, rows, mark } of parts) {
+    if (rows) rows.style.visibility = "hidden";
+    gap.textContent = mark;
+  }
+  let all = selection.toString();
+  for (const { gap, rows } of parts) {
+    if (rows) rows.style.visibility = "";
+    gap.textContent = "";
+  }
+  for (const { mark, text } of parts) all = all.replace(new RegExp(`\\s*${mark}\\s*`), () => `\n\n${text()}\n\n`);
+  return all.trim();
 }
 
 export function bindTranscriptSelection(
   root: HTMLElement, turns: () => TranscriptTurn[], sessionId: string, transfer: Transfer | undefined,
   notify: (result: TransferResult) => void, state: TranscriptSelection, around: (entry: number) => void,
-  mount: (first?: number, last?: number) => void,
+  mount: (first?: number, last?: number) => void, whole: () => string,
 ) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
@@ -135,7 +165,7 @@ export function bindTranscriptSelection(
   const events = new win.AbortController();
   const options = { capture: true, signal: events.signal };
   const { rows } = state;
-  bound.set(root, state);
+  bound.set(root, { state, text: whole });
   let pending: { turn: number; forward: boolean } | undefined;
   let pointer: PointerEvent | undefined;
   let frame = 0;
@@ -143,7 +173,16 @@ export function bindTranscriptSelection(
   // Where the last click put the caret. A click with Shift selects from there, however far the view has moved since.
   let caret: Point & { message: string } | undefined;
   let pressed = false;
+  // Turns that stay mounted for the browser's selection.
+  let kept: [first?: number, last?: number] = [];
+  const keep = (...span: typeof kept) => {
+    kept = span;
+    mount(...span);
+  };
   const mounted = (turn: number) => !!root.querySelector(`[data-window-turn="${turn}"]`);
+  // The browser writes the line ends of the system. It leaves those of a text that a page sets.
+  const write = (data: DataTransfer, text: string) =>
+    data.setData("text/plain", win.navigator.platform.startsWith("Win") ? text.replace(/\r?\n/g, "\r\n") : text);
   const fail = () => notify({ ok: false, error: "transfer-failed" });
   const detach = () => {
     if (highlight && win.CSS.highlights.get("transcript-selection") === highlight) win.CSS.highlights.delete("transcript-selection");
@@ -185,9 +224,19 @@ export function bindTranscriptSelection(
     const edge = start ? runs.find(eligible) : runs.findLast(eligible);
     return edge && { turn: edge.turn, offset: edge.offset + (start ? 0 : edge.node.length) };
   };
+  const turnOf = (node: Node | null) => {
+    if (!node || !root.contains(node)) return -1;
+    return Number([...root.querySelectorAll<HTMLElement>("[data-window-turn]")]
+      .findLast(marker => marker.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)?.dataset.windowTurn ?? -1);
+  };
   const capture = () => {
     const selection = doc.getSelection();
-    if (root.clientHeight && selection?.isCollapsed) mount();
+    if (root.clientHeight && selection?.isCollapsed) keep();
+    else if (root.clientHeight && selection && root.contains(selection.anchorNode) !== root.contains(selection.focusNode)) {
+      // One end is a place in a turn, which has to stay. The turns next to it let a key move that end.
+      const turn = Math.max(turnOf(selection.anchorNode), turnOf(selection.focusNode));
+      if (turn >= 0) keep(Math.max(0, turn - 1), turn + 1);
+    }
     if (state.retained || !root.clientHeight || !selection || !root.contains(selection.anchorNode)) return;
     if (selection.isCollapsed) {
       if (!pointer && state.anchor && mounted(state.anchor.turn)) clear();
@@ -239,7 +288,7 @@ export function bindTranscriptSelection(
   };
   // The browser's own selection, from one point to another. Its rows and those up to the view are mounted for it.
   const select = (from: Point, to: Point) => {
-    mount(Math.min(from.turn, to.turn), Math.max(from.turn, to.turn));
+    keep(Math.min(from.turn, to.turn), Math.max(from.turn, to.turn));
     const runs = project(root, turns(), new Map(), turn => turn === from.turn || turn === to.turn);
     const [start, end] = [from, to].map(({ turn, offset }) => {
       const run = runs.findLast(item => item.turn === turn && item.offset <= offset);
@@ -275,7 +324,8 @@ export function bindTranscriptSelection(
   doc.addEventListener("selectstart", event => {
     if (!pressed && root.clientHeight && event.target !== root && (event.target as Node).contains(root)) {
       caret = undefined;
-      mount(0, Infinity);
+      clear();
+      keep();
     }
   }, options);
   doc.addEventListener("focusin", event => {
@@ -300,6 +350,7 @@ export function bindTranscriptSelection(
     }
     pointer = undefined;
     pressed = false;
+    mount(...kept);
     state.dragging = false;
     state.projected();
     state.trim();
@@ -308,6 +359,15 @@ export function bindTranscriptSelection(
   doc.addEventListener("pointercancel", release, options);
   doc.addEventListener("keydown", event => {
     const { anchor, focus } = state;
+    if (event.shiftKey && /^(Arrow|Home|End)/.test(event.key) && gapsOf(root).length) {
+      // The key moves the end of the selection from its place outside the transcript to the turn next to it.
+      const selection = doc.getSelection();
+      if (selection && !root.contains(selection.focusNode)) {
+        const last = turns().length - 1;
+        if (selection.getRangeAt(0).endContainer === selection.focusNode) keep(last - 1, last);
+        else keep(0, 1);
+      }
+    }
     if (event.isComposing || !anchor || !focus || !root.clientHeight) return;
     if (event.key === "Escape") return clear();
     const arrow = ["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(event.key);
@@ -340,17 +400,29 @@ export function bindTranscriptSelection(
   }, options);
   doc.addEventListener("copy", event => {
     const { retained, anchor, focus } = state;
-    if (!event.isTrusted || !root.clientHeight || doc.hidden || doc.querySelector('[aria-modal="true"],dialog[open]')) return;
+    if (!event.isTrusted || event.defaultPrevented || !root.clientHeight || doc.hidden) return;
+    const covers = !retained && gapsOf(root).length > 0;
+    if (!covers && doc.querySelector('[aria-modal="true"],dialog[open]')) return;
     const selection = doc.getSelection();
     if (!retained && (!selection || selection.isCollapsed || !selection.containsNode(root, true))) return;
-    if (!retained && selection?.rangeCount) {
-      const native = selection.getRangeAt(0);
-      for (const gap of root.querySelectorAll<HTMLElement>("[data-window-start],[data-window-end]")) {
-        if (gap.offsetHeight && native.intersectsNode(gap)) {
-          event.preventDefault();
-          fail();
-          return;
-        }
+    if (covers && selection && event.clipboardData) {
+      const text = wholeText(selection);
+      if (text !== undefined) {
+        event.preventDefault();
+        write(event.clipboardData, text);
+        return;
+      }
+    }
+    if (covers) {
+      // The browser copies after this event. It gets every row, and what a row hides is filled in by that row.
+      const before = kept;
+      mount(0, Infinity);
+      win.dispatchEvent(new win.Event("copy"));
+      win.setTimeout(() => keep(...before));
+      if (gapsOf(root).length) {
+        event.preventDefault();
+        fail();
+        return;
       }
     }
     if (!retained && (!root.contains(selection?.anchorNode ?? null) || !root.contains(selection?.focusNode ?? null))) return;
@@ -360,7 +432,7 @@ export function bindTranscriptSelection(
     if (new Blob([text]).size <= COPY_FILE_BYTES) {
       if (!retained) return;
       event.preventDefault();
-      if (event.clipboardData) event.clipboardData.setData("text/plain", text);
+      if (event.clipboardData) write(event.clipboardData, text);
       else fail();
       return;
     }
@@ -369,6 +441,19 @@ export function bindTranscriptSelection(
     void transfer({ action: "copy", sessionId, text }).then(result => {
       if (!events.signal.aborted) notify(result);
     }, fail);
+  }, options);
+  doc.addEventListener("dragstart", event => {
+    const { dataTransfer } = event;
+    const selection = doc.getSelection();
+    // A link, an image or a draggable control brings its own data.
+    if (!selection || !dataTransfer?.types.includes("text/html") || dataTransfer.types.includes("text/uri-list") || !gapsOf(root).length) return;
+    let text = wholeText(selection);
+    if (text === undefined) {
+      mount(0, Infinity);
+      text = selection.toString();
+    }
+    dataTransfer.clearData();
+    write(dataTransfer, text);
   }, options);
   const observer = new win.MutationObserver(refresh);
   observer.observe(root, { childList: true, characterData: true, subtree: true });

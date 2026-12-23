@@ -791,7 +791,7 @@ describe("ChatView", () => {
     const selection = new TranscriptSelection();
     selection.anchor = selection.focus = { turn: 0, offset: 0 };
     selection.retained = true;
-    const release = bindTranscriptSelection(list, () => [], "s", undefined, vi.fn(), selection, vi.fn(), vi.fn());
+    const release = bindTranscriptSelection(list, () => [], "s", undefined, vi.fn(), selection, vi.fn(), vi.fn(), () => "");
     try {
       await act(async () => { fireEvent.keyDown(document.body, { key: "c", ctrlKey: true }); });
       expect(abort).not.toHaveBeenCalled();

@@ -102,6 +102,7 @@ function windowState() {
     previous: undefined as (ReturnType<TranscriptHeights["range"]> & { held: boolean }) | undefined,
     blocks: new WeakMap<object, number>(),
     selection: new TranscriptSelection(), snapshot: new LocalTranscriptRange(), heights: new TranscriptHeights(), turns: [] as TranscriptTurn[],
+    text: () => "",
     reveal: undefined as number | undefined,
     notice: undefined as TransferResult | undefined,
     origin: 0, top: 0, height: 800, lead: 0, pinned: true, layout: "", dragging: false,
@@ -125,7 +126,7 @@ const views = new WeakMap<TranscriptView, ReturnType<typeof windowState>>();
 
 export function useTranscriptWindow(
   options: WindowOptions | undefined, turns: TranscriptTurn[], scope: string, style: string,
-  owner: TranscriptView, records?: readonly ScheduleRunRecord[],
+  owner: TranscriptView, records?: readonly ScheduleRunRecord[], text = () => "",
 ) {
   const viewport = options?.viewport;
   const hidden = options?.hidden;
@@ -159,6 +160,7 @@ export function useTranscriptWindow(
       } else state.anchor = undefined;
     }
     state.turns = turns;
+    state.text = text;
     if (state.anchor && previousTop !== undefined && !state.pinned) {
       state.top += state.heights.top(state.anchor.index) - previousTop;
     }
@@ -179,7 +181,7 @@ export function useTranscriptWindow(
       if (first === state.span?.first && last === state.span?.last) return;
       state.span = first === undefined || last === undefined ? undefined : { first, last };
       flushSync(redraw);
-    });
+    }, () => state.text());
   }, [state, element, enabled, scope, transfer, hidden]);
 
   useLayoutEffect(() => {
@@ -303,6 +305,7 @@ export function useTranscriptWindow(
   useLayoutEffect(() => {
     const root = element;
     if (!range || !state || !root || hidden) return;
+    const grown = state.span && state.previous && (range.first < state.previous.first || range.end > state.previous.end);
     state.previous = range;
     if (!root.clientHeight) return;
     state.selection.onLayout?.();
@@ -365,9 +368,9 @@ export function useTranscriptWindow(
       : capture(root, turns, 0, rows, root.scrollTop - top, !state.pinned) ?? (held && { ...held, top: root.scrollTop });
     if (range.first > 0 || range.end < turns.length) stick(root);
     // Rows that a scroll mounts are not news. Rows that arrive while the end is in view are.
-    state.live = state.pinned && (state.live || turns !== state.shown);
+    state.live = state.pinned && ((state.live && !grown) || turns !== state.shown);
     state.shown = turns;
-    column.setAttribute("aria-live", state.live || (range.first === 0 && range.end === turns.length) ? "polite" : "off");
+    column.setAttribute("aria-live", state.live || (!state.span && range.first === 0 && range.end === turns.length) ? "polite" : "off");
     const updated = rangeOf(state, turns.length);
     if (!state.locked && (updated.first !== range.first || updated.end !== range.end
       || Math.abs(updated.before - range.before) >= 1 || Math.abs(updated.after - range.after) >= 1)) redraw();
