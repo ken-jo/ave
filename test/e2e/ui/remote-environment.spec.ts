@@ -282,6 +282,24 @@ test("a paired computer opens this one, works and answers there as the remote us
       await expect(laptop.getByTestId("approval-waiting-band")).toHaveCount(0);
     });
 
+    await test.step("a message sent without a line while the office takes the conversation comes back", async () => {
+      await closeInlineSettings(office.app, office.page);
+      await office.page.getByText("Hello from the laptop").first().click();
+      await expect(office.page.getByTestId("new-chat-notice-dock")).toContainText("laptop에서 열려 있습니다.");
+      serve.cutLine();
+      await say("Not on its way");
+      await office.page.getByTestId("new-chat-notice-dock").getByRole("button", { name: "여기로 가져오기" }).click();
+      await expect(office.page.getByText("First answer from the office.")).toBeVisible();
+      serve.mend();
+      await expect(composer).toHaveValue("Not on its way", { timeout: 30_000 });
+      await expect(laptop.getByTestId("new-chat-notice-dock")).toContainText("보내지 못한 메시지를 입력란에 다시 넣었습니다.");
+      await expect(office.page.getByText("Not on its way")).toHaveCount(0);
+      await laptop.screenshot({ path: testInfo.outputPath("laptop-not-sent.png") });
+      await composer.fill("");
+      await laptop.getByTestId("new-chat-notice-dock").getByRole("button", { name: "여기로 가져오기" }).click();
+      await expect(laptop.getByText("First answer from the office.")).toBeVisible();
+    });
+
     await test.step("the office takes the conversation with its waiting card", async () => {
       await say("Write another");
       await expect(once(laptop)).toBeVisible({ timeout: 30_000 });

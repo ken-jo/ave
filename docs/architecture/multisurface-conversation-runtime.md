@@ -421,10 +421,13 @@ come down one stream. Both pass a hidden window of the opened computer
   `getMainWindows()`.
 - **Cards and questions.** The window owns those of its conversations, so they show
   on the opening computer only, and an answer is recorded as `paired-computer`. What
-  an answer remembers means the same as at the desk. A request that belongs to no
+  an answer remembers means the same as at the desk, with two exceptions (`cardFor` in
+  the gate): a card saves only the rule it offers, and running without isolation is
+  allowed one command at a time, not for the conversation. A request that belongs to no
   conversation, such as a change of the permission mode, asks at the opened computer,
   and so does the start of an extension without isolation. The tile that waits for
-  such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
+  such a card says so, also for input that an MCP server asks for during its turn
+  (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
   changes of rules, extensions, pairing and isolation are not among the calls.
 - **One screen at a time.** Opening a conversation there that is open here moves it: the
   tile's loop, running turn, waiting messages and cards change their place
@@ -432,7 +435,14 @@ come down one stream. Both pass a hidden window of the opened computer
   The tile that lost it, and whoever opens it from the list here, is told which computer
   has it and can bring it back, also with that computer away. The conversation of the
   primary window's first tile is the one other transports share; when another takes its
-  tile it waits without one and returns with the next conversation begun there.
+  tile it waits without one and returns with the next conversation begun there. Until
+  then the first tile shows a conversation that is not the shared one, also after this
+  computer brought one from there into it.
+  A message that waits in the queue moves too, and is sent for whoever has the
+  conversation then: moved here, it is this computer's queued message, and cutting the
+  other computer off does not remove it; moved there, it is the remote user's. A
+  message that was still on its way there when this computer took the conversation is
+  refused and goes back into the input box there.
 - **Connection lost.** The window, its turns and up to 8 MiB of the stream stay; the
   page goes on where it was, or loads again. After ten minutes without a page the
   window closes if no conversation is left in it. Cut off, it closes at once, which

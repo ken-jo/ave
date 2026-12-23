@@ -1578,6 +1578,14 @@ describe("ave:chat:* across several main windows", () => {
       expect(loop.abortCurrentTurn).not.toHaveBeenCalled();
     });
 
+    it("tells the lists of this computer about a conversation that moved", async () => {
+      const { atDesk, desk, loop } = await pairedComputer();
+      const lists = () => desk.window.webContents.send.mock.calls.filter(([channel]) => channel === CHANNELS.chat.sessionsChanged).length;
+      const before = lists();
+      await atDesk(CHANNELS.chat.sessionResume, loop.sessionId, MAIN_CHAT_GROUP_ID, { take: true });
+      expect(lists()).toBe(before + 1);
+    });
+
     it("does not take a tile whose own turn runs", async () => {
       const { call, loop, main } = await pairedComputer();
       loop.hasActiveTurn = () => true;

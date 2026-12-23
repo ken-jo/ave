@@ -128,6 +128,7 @@ import type { ConversationCommandPort } from "../../main/conversation-command-po
 import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
 import type { ConversationLoop, RunTurnOptions } from "../../engine/conversation-loop.js";
 import { hasOnlyKeys } from "../../shared/is-record.js";
+import { broadcastToAppWindows } from "../window-fanout.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { activeModelCatalog } from "../../shared/model-catalog/active.js";
 import type { ModelCatalogIpcResult } from "../../shared/model-catalog/types.js";
@@ -942,6 +943,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     detach.push(desktopTurnStream(address, surfaceRuntime.timeline, { includeAnswerSucceeded: true }, (channel, payload) => {
       if (record && !lifecycle?.isActive(record)) return;
       liveTurn.note(payload);
+      // The lists of the other windows learn of a conversation begun from afar, and of its title.
+      if (environmentOf(context) && (payload.type === "user_message" || payload.type === "done")) {
+        broadcastToAppWindows(deps, CHANNELS.chat.sessionsChanged);
+      }
       sendToWebContents(contentsOf(context), channel, { ...payload, chatGroupId: context.place?.tileId }, log);
     }));
     const buildGroupSink = (streamId?: number): ConversationStreamEventSink =>
@@ -1429,6 +1434,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const sessionId = holder.loop.getSessionId();
     tellTile(place, { sessionId });
     tellTile(from, { sessionId, movedTo: { computer: environmentOf(holder)?.name ?? null } });
+    broadcastToAppWindows(deps, CHANNELS.chat.sessionsChanged);
     registerGroupApprovalOwner(holder);
     deps.approvalGate?.refreshRecipients?.();
     if (isPrimaryGroup(holder) && holder.loop.getSessionKind() === "main") await memoryManager.sessions.markMainActiveResume(sessionId);

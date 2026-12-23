@@ -31,6 +31,7 @@ import { DevToolsPanel } from "./components/DevToolsPanel.js";
 import { DevComponentLabels } from "./components/DevComponentLabels.js";
 import { UnifiedSearchPanel } from "./components/UnifiedSearchPanel.js";
 import { McpAppPanelContent } from "./components/McpAppPanelContent.js";
+import { setConversationTaken } from "./state/refused-conversation-drafts.js";
 import { ChatGroupSession, type CreatedChat, type ChatGroupEnvironment, type HeldConversation } from "./components/ChatGroupSession.js";
 import { ChatGroupSessionRegistry, useChatGroupSession, useTileSessions, tileHoldingSession, pruneGroupRequests, overlayCardTile, pendingAnswers as selectPendingAnswers, workingSessionIds as selectWorkingSessionIds, type OverlayCardPlacement, type NewChatOpening } from "./components/chat-group-session-registry.js";
 import { leafIds } from "./components/pane-tree.js";
@@ -410,6 +411,7 @@ export function App() {
   /** Tiles whose conversation came from another computer or went there; each move mounts the tile anew. */
   const [movedTiles, setMovedTiles] = useState<ReadonlyMap<string, { count: number; taken?: HeldConversation }>>(() => new Map());
   useEffect(() => api.onChatGroupMoved?.(({ chatGroupId, sessionId, movedTo }) => {
+    setConversationTaken(sessionId, movedTo !== undefined);
     setMovedTiles((tiles) => new Map(tiles).set(chatGroupId, {
       count: (tiles.get(chatGroupId)?.count ?? 0) + 1, ...(movedTo && { taken: { sessionId, computer: movedTo.computer } }),
     }));

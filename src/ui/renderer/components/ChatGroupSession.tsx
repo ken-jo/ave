@@ -4,7 +4,8 @@ import type { SideChatOpenRequest } from "./SideChatView.js";
 import type { RewindMode } from "../../../shared/code-rewind.js";
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { getRefusedDrafts, subscribeToRefusedDrafts, takeRefusedDraft } from "../state/refused-conversation-drafts.js";
 import { isComposerDraftEmpty, parkComposerDraft, offerComposerText as offerComposerTextTo } from "../state/composer-draft-store.js";
 import type { ResolvedOutputTokenLimit, RouteInputModalities } from "../../../shared/context-budget.js";
 import type { ModelPricingRoute } from "../../../shared/model-pricing.js";
@@ -650,14 +651,31 @@ export function ChatGroupSession({
   }, [sessionLoad, applyLoadedSession]);
   // Whoever goes on in this tile does not want the other conversation here.
   useEffect(() => { if (streaming) setHeldElsewhere(null); }, [streaming]);
+  // Sent from here while the conversation went to another computer: it was not taken there, and this tile's composer has it again.
+  const takenSessionId = takenConversation?.sessionId ?? "";
+  const unsent = useSyncExternalStore(subscribeToRefusedDrafts, () => getRefusedDrafts(takenSessionId));
+  const [notSent, setNotSent] = useState(false);
+  useEffect(() => {
+    const [next] = unsent;
+    if (!next || !currentSessionId || currentSessionId === takenSessionId) return;
+    const draft = takeRefusedDraft(takenSessionId, next.id, false);
+    if (!draft) return;
+    setQuestion((current) => [current, draft.question].filter(Boolean).join("\n\n"));
+    setAttachments((current) => current.length > 0 ? current : draft.attachments);
+    setNotSent(true);
+    if (takenConversation) setHeldElsewhere(takenConversation);
+  }, [unsent, currentSessionId, takenSessionId, takenConversation, setQuestion, setAttachments]);
   const heldNotice = useMemo((): ToastItem | null => heldElsewhere && {
     id: `held-${heldElsewhere.sessionId}`, severity: "info", expiresAt: Infinity, sticky: true, kind: "conversation-elsewhere",
-    message: heldElsewhere.computer === null ? t("chatGroup.openAtOpenedComputer") : t("chatGroup.openElsewhere", { computer: heldElsewhere.computer }),
+    message: [
+      heldElsewhere.computer === null ? t("chatGroup.openAtOpenedComputer") : t("chatGroup.openElsewhere", { computer: heldElsewhere.computer }),
+      ...(notSent ? [t("chatGroup.messageNotSent")] : []),
+    ].join(" "),
     action: {
       label: t("chatGroup.bringHere"),
       run: () => { void sessionLoad(heldElsewhere.sessionId, applyLoadedSession, true).then((moved) => { if (!moved) setHeldElsewhere(heldElsewhere); }); },
     },
-  }, [heldElsewhere, sessionLoad, applyLoadedSession, t]);
+  }, [heldElsewhere, notSent, sessionLoad, applyLoadedSession, t]);
 
   const handleLoadSessionAndRefresh = useCallback(async (sessionId: string) => {
     const loaded = await handleLoadSession(sessionId);

@@ -29,6 +29,7 @@ import {
   findSessionByIdPrefix,
 } from "../../../shared/session-lookup.js";
 import type { TranslateFn } from "../../../i18n/translate.js";
+import { keepForNextComposer } from "../state/refused-conversation-drafts.js";
 import { parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { imageInputRecoveryMessage } from "../../../shared/model-capability-settings.js";
@@ -397,6 +398,8 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         notifyRefused();
         if (activeRequestRef.current !== request) return;
         const restoreDraft = interactiveComposerSend;
+        if (restoreDraft && err instanceof ChatSendRefusedError && err.code === "session-mismatch"
+          && keepForNextComposer(currentSessionId, q, draftAttachments)) return;
         if (currentSessionIdRef.current !== currentSessionId) {
           if (restoreDraft) {
             const parked = takeComposerDraft(currentSessionId);
