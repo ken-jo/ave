@@ -54,6 +54,7 @@ import { providerMatchesActiveChatRuntime } from "./provider.js";
 import { BUILTIN_SLASH_COMMANDS } from "./commands.js";
 import { chatRouteUnavailableMessage, conversationLlmSettings } from "../conversation-route.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
+import type { LeaveReason } from "../../shared/orchestrator.js";
 import { judgeTask, leaveEasy, mayMoveUp, watchForStuck } from "../orchestrator.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
@@ -785,7 +786,7 @@ async function runTurnInSpan(
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
           ...(stuckWatch ? { stuckWatch } : {}),
-          ...(mayMoveUp(self) ? { leaveEasy: () => leaveEasy(self, turnUserMessage.meta.messageId, "easy-unavailable", turnSignal) } : {}),
+          ...(mayMoveUp(self) ? { leaveEasy: (reason: LeaveReason) => leaveEasy(self, turnUserMessage.meta.messageId, reason, turnSignal) } : {}),
           isMemoryExternalToolResult: () => memoryCaptureTaint.has("external-tool-result"),
           ...(onStopHook ? { onStopHook } : {}),
         },

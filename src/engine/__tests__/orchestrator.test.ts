@@ -440,25 +440,115 @@ describe("an easy model that cannot be reached", () => {
     expect(models.at(-1)).toBe(HARD);
   });
 
-  it("recognises a server that is closed by what the real transport says", async () => {
-    const { llm, sections, easy, models, openLoop } = host();
+  /** The easy model on its own address, asked by the real client. */
+  const realEasy = async (baseUrl: string) => {
+    const context = host();
+    const { llm, sections, easy } = context;
     const { createProvider: real } = await vi.importActual<typeof import("../llm/provider-factory.js")>("../llm/provider-factory.js");
     const fake = vi.mocked(createProvider).getMockImplementation();
     vi.mocked(createProvider).mockImplementation((config) => config.vendor === "lmstudio" ? real(config) : fake?.(config) ?? real(config));
+    llm.vendors.lmstudio = { ...getLlmVendorSettings(llm.vendors, "lmstudio"), model: "small", baseUrl };
+    const route = systemSubagentRouteIdentity(llm, "lmstudio");
+    assert(route);
+    sections.orchestrator = { mode: "by-task", raise: true, easy: { ...easy, vendor: "lmstudio", model: "small", route } };
+    return { ...context, loop: await context.openLoop() };
+  };
+
+  it("recognises a server that is closed by what the real transport says", async () => {
     const closed = createServer();
     await new Promise<void>((resolve) => { closed.listen(0, "127.0.0.1", resolve); });
     const { port } = closed.address() as AddressInfo;
     await new Promise((resolve) => closed.close(resolve));
-    llm.vendors.lmstudio = { ...getLlmVendorSettings(llm.vendors, "lmstudio"), model: "small", baseUrl: `http://127.0.0.1:${port}/v1` };
-    const route = systemSubagentRouteIdentity(llm, "lmstudio");
-    assert(route);
-    sections.orchestrator = { mode: "by-task", raise: true, easy: { ...easy, vendor: "lmstudio", model: "small", route } };
-    const loop = await openLoop();
+    const { loop, models } = await realEasy(`http://127.0.0.1:${port}/v1`);
     const startedAt = performance.now();
     await send(loop, "Do it.");
     expect(performance.now() - startedAt).toBeLessThan(2_500);
     expect(models).toEqual([HARD]);
     expect(loop.modelPick).toMatchObject({ first: { reason: "easy" }, raised: { reason: "easy-unavailable" } });
+  });
+
+  describe("by what its server really answers", () => {
+    type Reply = { status: number; message: string; headers?: Record<string, string> };
+    let replies: Reply[];
+    let askedAt: number[];
+    let last: Reply;
+    const vendor = createServer((request, response) => {
+      request.resume();
+      if (request.method === "GET") { response.writeHead(404).end(); return; }
+      askedAt.push(performance.now());
+      const reply = replies.shift() ?? last;
+      if (reply.status === 200) {
+        const chunk = (delta: object, finish_reason: string | null) => `data: ${JSON.stringify({ id: "c", object: "chat.completion.chunk", created: 0, model: "small", choices: [{ index: 0, delta, finish_reason }] })}\n\n`;
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(`${chunk({ role: "assistant", content: "Easy." }, null)}${chunk({}, "stop")}data: [DONE]\n\n`);
+        return;
+      }
+      response.writeHead(reply.status, { "content-type": "application/json", ...reply.headers });
+      response.end(JSON.stringify({ error: { message: reply.message } }));
+    });
+    let address = "";
+    beforeAll(async () => {
+      await new Promise<void>((resolve) => { vendor.listen(0, "127.0.0.1", resolve); });
+      address = `http://127.0.0.1:${(vendor.address() as AddressInfo).port}/v1`;
+    });
+    afterAll(() => { vendor.closeAllConnections(); vendor.close(); });
+    beforeEach(() => { askedAt = []; replies = []; });
+    const run = async (reply: Reply, first: Reply[] = []) => {
+      last = reply;
+      replies = first;
+      const context = await realEasy(address);
+      const onError = vi.fn();
+      const { text } = await send(context.loop, "Do it.", { onError });
+      return { ...context, text, onError };
+    };
+
+    it.each([
+      [401, "Incorrect API key provided", "easy-refused"],
+      [403, "You do not have access to this resource", "easy-refused"],
+      [404, "Nothing here", "easy-missing"],
+      [400, "model 'small-2.5' not found", "easy-missing"],
+      [400, "The number of tokens to keep from the initial prompt is greater than the context length", "too-long"],
+      [400, "This model's maximum context length is 4096 tokens", "too-long"],
+      [400, "This model does not support image input", "attachment"],
+    ])("%i %s: the hard model answers after one request", async (status, message, reason) => {
+      const { loop, models, text, onError } = await run({ status, message });
+      expect(text).toBe("Done.");
+      expect(askedAt).toHaveLength(1);
+      expect(models).toEqual([HARD]);
+      expect(onError).not.toHaveBeenCalled();
+      expect(loop.modelPick?.raised).toMatchObject({ reason, model: HARD });
+      expect(loop.getHistory().getMessages().map(({ role }) => role)).toEqual(["user", "assistant"]);
+    });
+
+    it("waits as long as the provider asks and stays on the easy model that then answers", async () => {
+      const limited = { status: 429, message: "Slow down", headers: { "retry-after": "3" } };
+      const { loop, models, text } = await run({ status: 200, message: "" }, [limited, limited]);
+      expect(text).toBe("Easy.");
+      expect(askedAt).toHaveLength(3);
+      expect((askedAt[2] ?? 0) - (askedAt[1] ?? 0)).toBeGreaterThan(2_900);
+      expect(models).toEqual([]);
+      expect(loop.modelPick?.raised).toBeUndefined();
+    }, 20_000);
+
+    it.each([[429, "Slow down"], [503, "Overloaded"]])("goes to the hard model when the usual tries are used up: %i", async (status, message) => {
+      const { loop, models, text, onError } = await run({ status, message, headers: { "retry-after-ms": "1" } });
+      expect(text).toBe("Done.");
+      expect(askedAt.length).toBeGreaterThan(5);
+      expect(models).toEqual([HARD]);
+      expect(onError).not.toHaveBeenCalled();
+      expect(loop.modelPick?.raised?.reason).toBe("easy-busy");
+    }, 20_000);
+
+    it("keeps an ordinary refused request an error, and drops a tool the model refuses instead of leaving", async () => {
+      const bad = await run({ status: 400, message: "temperature must be a number" });
+      expect(bad.models).toEqual([]);
+      expect(bad.onError).toHaveBeenCalledOnce();
+      expect(bad.loop.modelPick?.raised).toBeUndefined();
+      const schema = await run({ status: 200, message: "" }, [{ status: 400, message: "Invalid schema for function 'read_item': fetch is not a type" }]);
+      expect(schema.text).toBe("Easy.");
+      expect(schema.models).toEqual([]);
+      expect(schema.loop.modelPick?.raised).toBeUndefined();
+    });
   });
 
   it("keeps the usual tries for a model the person chose, and once the turn has an answer", async () => {

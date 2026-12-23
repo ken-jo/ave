@@ -721,7 +721,7 @@ export interface StreamTurnParams {
   onRequestControls?: (controls: RequestGenerationControls) => void;
   /** Explicit catalog identity used by this route's reasoning decision. */
   catalogModel?: string;
-  /** One connection try: the caller goes elsewhere when it fails, so the client must not repeat it by itself. */
+  /** The first try of a caller that goes elsewhere when no connection comes about, so the client must not repeat it by itself. */
   singleTry?: true;
   /** Client-side stream smoothing (word/char chunking via Vercel smoothStream). */
   streamSmoothing?: StreamSmoothing;
