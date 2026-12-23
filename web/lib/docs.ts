@@ -57,7 +57,7 @@ const ko: Record<DocSlug, DocPage> = {
           { p: "환영 창에서 연결 방법을 고르고 설정 → 모델에서 연결 상태를 확인하세요. 첫 메시지를 보내고 답장이 오면 시작하기 탭의 체크리스트에 표시됩니다." },
           { link: "models" },
           { p: "터미널, 브라우저, 마켓플레이스, 작업 보드, 메모리에는 처음 열 때 간단한 안내가 표시됩니다. 안내는 실행할 때마다 각 화면에서 한 번만 나타납니다. 시작하기에서 끄거나 다시 볼 수 있으며, 투어에는 직접 지정한 단축키가 표시됩니다." },
-          { p: "제목 표시줄의 ✦ 배지를 누르면 이번 버전의 새 기능을 볼 수 있습니다." },
+          { p: "창 오른쪽 위의 알림을 열고 새 기능 항목을 누르면 이번 버전의 새 기능을 볼 수 있습니다." },
         ],
       },
       {
@@ -582,7 +582,7 @@ const en: Record<DocSlug, DocPage> = {
           { p: "Choose a connection in the welcome window and check its status in Settings → Model. Send a message. When the first reply arrives, Getting Started marks it on your checklist." },
           { link: "models" },
           { p: "A short guide appears the first time you open Terminal, Browser, Marketplace, Work Board or Memory, once per surface per launch. Turn guides off or replay them in Getting Started. The tour uses your own shortcuts." },
-          { p: "Select ✦ in the title bar to see what’s new in this version." },
+          { p: "Open Notifications at the top right of the window and select the what’s new entry to see what changed in this version." },
         ],
       },
       {

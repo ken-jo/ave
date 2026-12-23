@@ -14,7 +14,8 @@ import { TooltipProvider } from "../../components/ui/tooltip.js";
 import { ThemeProvider } from "./theme/index.js";
 import { OverlayContextProvider, type OverlayItem } from "./context/OverlayContext.js";
 import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-presence.js";
-import { ReleaseBadge } from "./components/ReleaseBadge.js";
+import { ReleaseNotice } from "./components/ReleaseNotice.js";
+import type { ReleaseScenarioId } from "../../shared/tour-contract.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
 import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
@@ -1885,6 +1886,12 @@ export function App() {
     guideFocusRequestedRef.current = false;
     return requested;
   }, []);
+  const { markReleaseSeen } = onboarding;
+  // Seen is recorded once the notes are on screen, not on the click.
+  const openReleaseNotes = useCallback((id: ReleaseScenarioId) => navigateToSettingsPath(
+    { tab: "getting-started", section: "getting-started-release-notes" },
+    () => markReleaseSeen(id),
+  ), [markReleaseSeen, navigateToSettingsPath]);
   const openGettingStartedFocused = useCallback(() => {
     guideFocusRequestedRef.current = true;
     setGuideFocusRequestSeq((seq) => seq + 1);
@@ -2895,6 +2902,7 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
+          <ReleaseNotice scenarioId={onboarding.releaseNotice} onOpen={openReleaseNotes} onDismiss={markReleaseSeen} />
           <GettingStartedContext.Provider value={gettingStarted}>
           <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest
             ? onboarding.autoTip : null}>
@@ -2996,16 +3004,6 @@ export function App() {
                     onOpenItem: (key, projectRoot) => openWorkApprovals({ key, projectRoot }),
                     onOpenAll: () => openWorkApprovals("all"),
                   }}
-                  releaseBadge={onboarding.releaseBadge ? (
-                    <ReleaseBadge
-                      scenarioId={onboarding.releaseBadge}
-                      onOpen={(id) => navigateToSettingsPath(
-                        { tab: "getting-started", section: "getting-started-release-notes" },
-                        () => onboarding.markReleaseSeen(id),
-                      )}
-                      onDismiss={onboarding.markReleaseSeen}
-                    />
-                  ) : null}
                 />
               </CustomTitleBar>
               {/* The floating-card Sidebar is anchored against the full-height shell

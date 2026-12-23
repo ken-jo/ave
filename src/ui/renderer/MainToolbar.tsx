@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Kbd } from "../../components/ui/kbd.js";
 import { ArrowDownToLine, Download, RefreshCw, Wrench, X, MoreHorizontal } from "lucide-react";
 import { Button } from "../../components/ui/button.js";
@@ -66,7 +66,6 @@ export interface MainToolbarProps {
   bootstrapStatus?: BootstrapStatusProps;
   /** Work-level approvals share the notification centre. */
   workApprovals?: WorkApprovalsProps;
-  releaseBadge?: ReactNode;
 }
 
 export function MainToolbar({
@@ -84,7 +83,6 @@ export function MainToolbar({
   pluginUpdates,
   bootstrapStatus,
   workApprovals,
-  releaseBadge,
 }: MainToolbarProps) {
   const { t } = useTranslation();
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
@@ -158,9 +156,7 @@ export function MainToolbar({
         <ViewPathBreadcrumb segments={viewNav.segments} onSelectSegment={viewNav.onSelectSegment} />
       </NoDrag>
 
-      <div className="@container/toolbar-spare flex min-w-0 flex-1 items-center justify-end" data-testid="main-toolbar-drag-band">
-        {releaseBadge}
-      </div>
+      <div className="min-w-0 flex-1" data-testid="main-toolbar-drag-band" />
 
       {!overflow && <>
         <NoDrag className="shrink-0 empty:hidden"><AppUpdateBadge {...appUpdate} /></NoDrag>

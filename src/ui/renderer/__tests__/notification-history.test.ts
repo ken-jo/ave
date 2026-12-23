@@ -136,4 +136,21 @@ describe("notification history", () => {
     expect(history.getSnapshot()).toEqual([]);
     expect(history.getLatest()).toBeNull();
   });
+
+  it("tells a record's producer when the user clears it, alone or with the rest, and never for an evicted or missing row", () => {
+    const history = createNotificationHistory();
+    const cleared = vi.fn();
+    history.upsert("a", { severity: "info", message: "A", createdAt: 1, onClear: () => cleared("a") });
+    history.upsert("b", { severity: "info", message: "B", createdAt: 2, onClear: () => cleared("b") });
+    history.clear("missing");
+    history.clear("a");
+    history.clear("a");
+    expect(cleared.mock.calls).toEqual([["a"]]);
+    history.clearAll();
+    expect(cleared.mock.calls).toEqual([["a"], ["b"]]);
+    history.upsert("old", { severity: "info", message: "Old", createdAt: 0, onClear: () => cleared("old") });
+    for (let n = 1; n <= 50; n++) history.push({ severity: "info", message: `${n}`, createdAt: n });
+    expect(history.getSnapshot().some((item) => item.id === "old")).toBe(false);
+    expect(cleared).toHaveBeenCalledTimes(2);
+  });
 });

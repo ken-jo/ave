@@ -966,6 +966,10 @@ determine whether a tile can split or a panel can dock.
       destructive colour while any of them is an error. Opening the popover marks notices read;
       notices arriving while it is open are read;
     - it stays in the band at every width, outside the "…" menu, like the navigation arrows;
+    - a release's "what's new" is one entry here (`ReleaseNotice`), never a title-bar badge or a
+      toast. Opening the notes, clearing the row or "모두 지우기" records it as seen in the tour
+      state; reading the list does not, so an unopened entry returns on the next start. It is not
+      shown on a first run or while guides are off;
     - main-process system, routine, plugin, alert and turn-end records enter the same history,
       including when the OS also shows a notification. A capped main-process ring retains these
       records across renderer reloads with stable identity and arrival time. Replay preserves

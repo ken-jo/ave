@@ -6237,7 +6237,7 @@ export const en = {
   "surfaceGuides.memorySearchTitle": "Search, scope and source",
   "surfaceGuides.memorySearchBody": "Search what Ave remembers, switch between this project and global memory, and see which conversation each memory came from.",
   "releaseNotes.title": "What's new in {version}",
-  "releaseNotes.dismissBadge": "Dismiss what's new badge",
+  "releaseNotes.open": "See what's new",
   "releaseNotes.workBoardTemplatesTitle": "Work Board templates",
   "releaseNotes.workBoardTemplatesBody": "Turn repeating work into a template. The board shows each step, its reviews and the approvals it needs.",
   "releaseNotes.projectHomeTitle": "Project home",

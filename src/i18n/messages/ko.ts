@@ -6239,7 +6239,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "surfaceGuides.memorySearchTitle": "검색, 범위, 출처",
   "surfaceGuides.memorySearchBody": "Ave가 기억하는 내용을 검색하고, 이 프로젝트와 전역 메모리를 오가며, 각 메모리가 어느 대화에서 나왔는지 확인하세요.",
   "releaseNotes.title": "{version} 새 기능",
-  "releaseNotes.dismissBadge": "새 기능 배지 닫기",
+  "releaseNotes.open": "새 기능 보기",
   "releaseNotes.workBoardTemplatesTitle": "업무 보드 템플릿",
   "releaseNotes.workBoardTemplatesBody": "반복하는 일을 템플릿으로 만들어 보세요. 보드에서 단계마다 검토와 필요한 승인을 확인할 수 있습니다.",
   "releaseNotes.projectHomeTitle": "프로젝트 홈",
