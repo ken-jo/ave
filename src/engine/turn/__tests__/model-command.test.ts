@@ -4,6 +4,8 @@ import { ToolRegistry } from "../../../tools/registry.js";
 import { ConversationLoop } from "../../conversation-loop.js";
 import type { LLMProvider, ProviderConfig, StreamEvent, StreamTurnParams } from "../../llm/types.js";
 import { t } from "../../../i18n/index.js";
+import { en } from "../../../i18n/messages/en.js";
+import { ko } from "../../../i18n/messages/ko.js";
 import { llmModelListCacheKey } from "../../../shared/llm-model-list.js";
 import { contextBudgetForCurrentRuntime } from "../compaction.js";
 import type { ActiveChatRuntime } from "../../../shared/subscription-runtime.js";
@@ -129,7 +131,7 @@ describe("/model", () => {
     const llm = { ...fakeLlmSettings({ model: "gpt-5.4" }), activeChatRuntime: runtime };
     const { loop } = await makeLoop(llm);
     const result = await loop.handleCommand("model", "gpt-5.4-mini", "user-keyboard");
-    expect(loop.deps.modelOverride).toBeUndefined();
+    expect(loop.conversationRoute).toBeUndefined();
     expect(result.text).toContain("/model");
   });
 
@@ -138,7 +140,7 @@ describe("/model", () => {
     const before = state.configs.length;
     const result = await loop.handleCommand("model", "gpt-nonexistent-9", "user-keyboard");
     expect(result.text).toBe(t("be_conversationLoop.cmdModelUnknown", { model: "gpt-nonexistent-9" }));
-    expect(loop.deps.modelOverride).toBeUndefined();
+    expect(loop.conversationRoute).toBeUndefined();
     expect(state.configs.length).toBe(before);
     expect(state.refreshes).toBe(1);
   });
@@ -147,7 +149,7 @@ describe("/model", () => {
     const { loop } = await makeLoop();
     const result = await loop.handleCommand("model", "GPT-5-4-MINI", "user-keyboard");
     expect(result.text).toBe(t("be_conversationLoop.cmdModelUnknown", { model: "GPT-5-4-MINI" }));
-    expect(loop.deps.modelOverride).toBeUndefined();
+    expect(loop.conversationRoute).toBeUndefined();
   });
 
   it("accepts a new model the vendor's endpoint reports before the catalog knows it", async () => {
@@ -155,7 +157,7 @@ describe("/model", () => {
     const { loop } = await makeLoop();
     const result = await loop.handleCommand("model", "gpt-next-preview", "user-keyboard");
     expect(result.text).toContain("gpt-next-preview");
-    expect(loop.deps.modelOverride).toBe("gpt-next-preview");
+    expect(loop.conversationRoute).toMatchObject({ model: "gpt-next-preview" });
   });
 
   it("refuses a catalog model the route's complete listing no longer serves", async () => {
@@ -171,14 +173,14 @@ describe("/model", () => {
     };
     const result = await loop.handleCommand("model", "gpt-5.4-mini", "user-keyboard");
     expect(result.text).toBe(t("be_conversationLoop.cmdModelRetired", { model: "gpt-5.4-mini" }));
-    expect(loop.deps.modelOverride).toBeUndefined();
+    expect(loop.conversationRoute).toBeUndefined();
   });
 
   it("refuses a custom endpoint's model when no model list can be fetched", async () => {
     const { loop } = await customEndpointLoop();
     const result = await loop.handleCommand("model", "served-model-2", "user-keyboard");
     expect(result.text).toBe(t("be_conversationLoop.cmdModelUnverifiable", { model: "served-model-2" }));
-    expect(loop.deps.modelOverride).toBeUndefined();
+    expect(loop.conversationRoute).toBeUndefined();
   });
 
   it("checks a custom endpoint's model against the list it reports", async () => {
@@ -186,9 +188,9 @@ describe("/model", () => {
     const { loop } = await customEndpointLoop();
     expect((await loop.handleCommand("model", "other-model", "user-keyboard")).text)
       .toBe(t("be_conversationLoop.cmdModelUnknown", { model: "other-model" }));
-    expect(loop.deps.modelOverride).toBeUndefined();
+    expect(loop.conversationRoute).toBeUndefined();
     await loop.handleCommand("model", "served-model-2", "user-keyboard");
-    expect(loop.deps.modelOverride).toBe("served-model-2");
+    expect(loop.conversationRoute).toMatchObject({ model: "served-model-2" });
   });
 
   async function codexLoop(catalog: () => Promise<readonly string[]>) {
@@ -208,7 +210,13 @@ describe("/model", () => {
     const loop = await codexLoop(async () => ["gpt-5.5-codex", "gpt-5.5-codex-mini"]);
     const result = await loop.handleCommand("model", "gpt-5.5-codex-mini", "user-keyboard");
     expect(result.text).toBe(t("be_conversationLoop.cmdModelSet", { model: "gpt-5.5-codex-mini" }));
-    expect(loop.deps.modelOverride).toBe("gpt-5.5-codex-mini");
+    expect(loop.conversationRoute).toMatchObject({ model: "gpt-5.5-codex-mini" });
+  });
+
+  it.each(["en", "ko"] as const)("says in %s that the choice outlasts a change of the shown model, and how to undo it", (locale) => {
+    for (const key of ["cmdModelSet", "cmdModelSetUnverifiedDeployment"] as const) {
+      expect((locale === "en" ? en : ko)[`be_conversationLoop.${key}`]).toContain("/model default");
+    }
   });
 
   it("rejects a model the Codex catalog does not offer, and refuses when the catalog is unreachable", async () => {
@@ -218,8 +226,8 @@ describe("/model", () => {
     const offline = await codexLoop(async () => { throw new Error("subscription-chat-unavailable"); });
     expect((await offline.handleCommand("model", "gpt-5.5-codex-mini", "user-keyboard")).text)
       .toBe(t("be_conversationLoop.cmdModelUnverifiable", { model: "gpt-5.5-codex-mini" }));
-    expect(loop.deps.modelOverride).toBeUndefined();
-    expect(offline.deps.modelOverride).toBeUndefined();
+    expect(loop.conversationRoute).toBeUndefined();
+    expect(offline.conversationRoute).toBeUndefined();
   });
 
   it("checks a Codex model against the provider a rebuild in flight is about to install", async () => {
@@ -255,7 +263,7 @@ describe("/model", () => {
     const result = await loop.handleCommand("model", "gpt-5.4-mini", "user-keyboard");
     await rebuild;
     expect(result.text).toBe(`${t("be_conversationLoop.llmProviderNotConfigured")} (StoredSecretUnreadable:decrypt-failed)`);
-    expect(loop.deps.modelOverride).toBeUndefined();
+    expect(loop.conversationRoute).toBeUndefined();
   });
 
   it("switches an Azure deployment but says the name is unverified", async () => {
@@ -265,13 +273,13 @@ describe("/model", () => {
     const result = await loop.handleCommand("model", "team-deployment-2", "user-keyboard");
     expect(result.text).toBe(t("be_conversationLoop.cmdModelSetUnverifiedDeployment", { model: "team-deployment-2" }));
     expect(result.text).not.toBe(t("be_conversationLoop.cmdModelSet", { model: "team-deployment-2" }));
-    expect(loop.deps.modelOverride).toBe("team-deployment-2");
+    expect(loop.conversationRoute).toMatchObject({ model: "team-deployment-2" });
     expect(state.refreshes).toBe(0);
   });
 
   it("is refused from a non-keyboard origin", async () => {
     const { loop } = await makeLoop();
     await loop.handleCommand("model", "gpt-5.4-mini", "agent-message");
-    expect(loop.deps.modelOverride).toBeUndefined();
+    expect(loop.conversationRoute).toBeUndefined();
   });
 });

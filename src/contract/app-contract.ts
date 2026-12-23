@@ -104,6 +104,9 @@ export const CHANNELS = {
     guide: "ave:chat:guide",
     queueInput: "ave:chat:queue-input",
     queueUpdated: "ave:chat:queue-updated",
+    conversationModel: "ave:chat:conversation-model",
+    conversationModelSet: "ave:chat:conversation-model-set",
+    conversationModelChanged: "ave:chat:conversation-model-changed", // event main→renderer
     abort: "ave:chat:abort",
     // Host-renderer-only lifecycle controls, scoped to the preload-bound conversation.
     listShellTasks: "ave:chat:list-shell-tasks",
@@ -980,6 +983,11 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [PERMISSIONS.dirDispatch]: "required",
   [PERMISSIONS.reviewerDispatch]: "required",
   [PERMISSIONS.judgeSet]: "required",
+  [SETTINGS.decisionModelAdd]: "required",
+  [SETTINGS.decisionModelCheck]: "required",
+  [SETTINGS.decisionModelRemove]: "required",
+  [SETTINGS.orchestratorSet]: "required",
+  [CHANNELS.chat.conversationModelSet]: "required",
   [PERMISSIONS.recentlyDeniedRerun]: "required",
   [PERMISSIONS.hookTrustReview]: "required",
   [PERMISSIONS.approvalSentenceSelect]: "required",

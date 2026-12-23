@@ -120,7 +120,7 @@ function choosesChatModel(patch: Record<string, unknown> | undefined, saved: LLM
 
 /** The settings shape the renderer sees. Authoritative remote route lineage (`a2aRemote`) is main-only and never projected to the renderer. The upstream proxy (`upstreamProxy`) crosses only through its own permissions channels; the validated local model location stays in main. The session indexing switch is projected only when applicable.
  * Main resolves the active model from the saved route and its connection. */
-export type RendererSettingsSnapshot = Omit<AppSettings, "a2aRemote" | "upstreamProxy" | "memoryEmbedding"> & {
+export type RendererSettingsSnapshot = Omit<AppSettings, "a2aRemote" | "upstreamProxy" | "memoryEmbedding" | "decisionModels" | "orchestrator"> & {
   readonly activeChatModel: ActiveChatModel;
 };
 
@@ -130,7 +130,7 @@ export async function rendererSettingsSnapshot(
   isSubscriptionConnected?: SubscriptionConnectionReader,
 ): Promise<RendererSettingsSnapshot> {
   // `upstreamProxy` has its own channels (permissions upstreamProxyGet/Set).
-  const { a2aRemote: _mainOnly, upstreamProxy: _ownChannel, memoryEmbedding: _embeddingConfig, ...projected } = structuredClone(snapshot);
+  const { a2aRemote: _mainOnly, upstreamProxy: _ownChannel, memoryEmbedding: _embeddingConfig, decisionModels: _decisionModels, orchestrator: _orchestrator, ...projected } = structuredClone(snapshot);
   const activeChatModel = await resolveMainActiveChatModel(settingsService, undefined, isSubscriptionConnected);
   if (process.platform === "win32") {
     if ((await refreshWindowsBackgroundAdmission("switches")).areSwitchesAvailable()) {
@@ -214,14 +214,24 @@ function sameLlmSettings(left: LLMSettings, right: LLMSettings): boolean {
   return canonicalStringify(left) === canonicalStringify(right);
 }
 
+type ChatLoopDeps = Pick<IpcDeps, "conversationLoop" | "sideChatConversationLoop" | "paneChatLoops">;
+
+function chatLoops({ conversationLoop, sideChatConversationLoop, paneChatLoops }: ChatLoopDeps) {
+  return [conversationLoop, sideChatConversationLoop, ...(paneChatLoops?.all() ?? [])].filter((loop) => loop !== undefined);
+}
+
 /** Keep main and side-chat provider instances on the same persisted settings. */
-async function refreshChatRuntimeProviders(
-  deps: Pick<IpcDeps, "conversationLoop" | "sideChatConversationLoop" | "paneChatLoops">,
-): Promise<void> {
+async function refreshChatRuntimeProviders(deps: ChatLoopDeps): Promise<void> {
   // Refresh each binding even if another one fails. ConversationLoop clears its provider before
   // rebuilding, so this leaves no stale API-key transport live under a subscription selection.
-  const loops = [deps.conversationLoop, deps.sideChatConversationLoop, ...(deps.paneChatLoops?.all() ?? [])];
-  const results = await Promise.allSettled(loops.map(async (loop) => loop?.refreshProvider()));
+  const results = await Promise.allSettled(chatLoops(deps).map(async (loop) => {
+    try {
+      await loop.refreshProvider();
+    } catch (error) {
+      // A conversation on its own route does not run on these settings: its next turn reports the failure, the change stands.
+      if (!loop.conversationRoute) throw error;
+    }
+  }));
   const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failure) throw failure.reason;
 }
@@ -627,12 +637,11 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       : null;
     const routeChanged = !sameActiveChatRuntime(previousLlm.activeChatRuntime, activeChatRuntime);
     if (routeChanged) {
-      // A provider selection is an authentication-boundary change. Abort both interactive loops before exposing
-      // the new selection so a prior API tool round cannot issue another request after subscription activation.
+      // A provider selection is an authentication-boundary change. Abort every loop that follows Settings before
+      // exposing the new selection so a prior API tool round cannot issue another request after subscription activation.
+      // A turn on the conversation's own route does not use this selection and keeps running.
       const reason = new Error("active chat runtime changed");
-      conversationLoop.abortCurrentTurn?.(reason);
-      deps.sideChatConversationLoop?.abortCurrentTurn?.(reason);
-      for (const paneLoop of deps.paneChatLoops?.all() ?? []) paneLoop.abortCurrentTurn?.(reason);
+      for (const loop of chatLoops(deps)) if (!loop.conversationRoute) loop.abortCurrentTurn?.(reason);
     }
     const permissionManager = conversationLoop.permissionManager;
     const reconfiguration = permissionManager?.beginChatRuntimeReviewerReconfiguration(routeChanged);
@@ -766,6 +775,14 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     }
     if (partial && typeof partial === "object" && Object.hasOwn(partial, "memoryEmbedding")) {
       return { ok: false, error: "invalid-input" };
+    }
+    // Written only by the decision-model channels, which test a model and record consent before it is saved.
+    if (partial && typeof partial === "object" && Object.hasOwn(partial, "decisionModels")) {
+      return { ok: false, error: "decision-model-settings-main-owned" };
+    }
+    // Decides which provider reads a conversation: changed only in the app's own window.
+    if (partial && typeof partial === "object" && Object.hasOwn(partial, "orchestrator")) {
+      return { ok: false, error: "orchestrator-settings-main-owned" };
     }
     // Where the sandbox egress proxy sends allowed connections: written only through the
     // permissions upstreamProxySet channel, which validates it and keeps credentials in the secret store.

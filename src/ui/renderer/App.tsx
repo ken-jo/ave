@@ -1525,7 +1525,7 @@ export function App() {
   }, [markIdleMemoryNotice, statusPushToast, t]);
   // Not saved means not told: the idle work keeps waiting and the next session records it.
   const handleIdleMemoryNoticeDelivered = useCallback(() => { void markIdleMemoryNotice("delivered").catch(() => {}); }, [markIdleMemoryNotice]);
-  const openIdleMemorySettings = useCallback(() => navigateToSettingsPath({ tab: "chat", section: "chat-experimental" }), [navigateToSettingsPath]);
+  const openIdleMemorySettings = useCallback(() => navigateToSettingsPath({ tab: "agent-setup", section: "agent-background" }), [navigateToSettingsPath]);
   const openMemoryView = useCallback(() => setActiveView("memory"), [setActiveView]);
   const effectiveLlmReady = useMemo(
     () => {
@@ -1946,6 +1946,7 @@ export function App() {
       case "work-board": handleViewSelectWithDoctor("work-board"); return;
       case "memory": handleViewSelectWithDoctor("memory"); return;
       case "marketplace": navigateToSettingsPath({ tab: "marketplace", section: "marketplace-inventory" }); return;
+      case "agent-setup": navigateToSettingsPath({ tab: "agent-setup" }); return;
       case "document-engine": navigateToSettingsPath({ tab: "about", section: "chat-documents" }); return;
     }
   }, [goToChat, handleViewSelectWithDoctor, navigateToSettingsPath, openProviderSettings, showInstanceView]);
@@ -2620,7 +2621,7 @@ export function App() {
         <GuideShownMark milestone="knowledge-view" shown={paneShown} />
         <GuideCue lesson="memory-v1" shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={`memory:${paneId}`} />
         <MemoryMapView
-          onOpenEmbeddingSettings={() => navigateToSettingsPath({ tab: "chat", section: "memory-embeddings" })}
+          onOpenEmbeddingSettings={() => navigateToSettingsPath({ tab: "agent-setup", section: "memory-embeddings" })}
           api={api}
           project={activeProject ?? defaultWorkspaceProject}
           defaultProject={defaultWorkspaceProject}
