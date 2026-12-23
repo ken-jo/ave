@@ -2202,7 +2202,9 @@ describe("a conversation shown on a paired computer", () => {
   it("moves a waiting card with its conversation: the old screen loses it before the new one can answer", async () => {
     const { desk, laptop, gate, answer, office, away } = setup();
     const waiting = gate.requestAndWait(makeRequest({ id: "moving", sessionId }));
-    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
+    const [shown] = sentApprovalCards<ApprovalRequest>(laptop);
+    const { offeredRulesOnly, ...card } = shown ?? {} as ApprovalRequest;
+    expect(offeredRulesOnly).toBe(true);
     updateApprovalSurface({ kind: "attach", sessionId, surface: office });
     gate.refreshRecipients();
     expect(settled(laptop)).toBe(1);

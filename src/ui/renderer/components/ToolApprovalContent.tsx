@@ -81,6 +81,7 @@ import {
   ruleSaveErrorText,
   shellRuleSaveFor,
   shellDecisionModel,
+  offeredRulesOnly,
   type ApprovalCardChoice,
   type RememberingChoice,
 } from "./permissions/approval-decision.js";
@@ -651,7 +652,7 @@ export function ToolApprovalContent({
   // A web_fetch conversation allow by origin is also the agent browser's grant for that site (owner decision 2026-12-11).
   const coversSite = request?.toolName === "web_fetch" && request.source === "builtin"
     && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin";
-  const decisionModel = useMemo(() => {
+  const fullDecisionModel = useMemo(() => {
     if (explicitAskRule) return conversationAskDecisionModel(conversationAskOffered);
     if (shellRule) return shellDecisionModel(shellRule, runStage);
     if (approvalIsOneShot) {
@@ -669,6 +670,7 @@ export function ToolApprovalContent({
     return exactDecisionModel({ sessionOnly: rememberIsSessionOnly, hasSession, allowRefusalKey: exactAllowRefusal, denyRefusalKey: exactDenyRefusal, settingsEditing,
       ...(runStage === undefined ? {} : { stage: runStage }), ...(coversSite ? { sessionLabelKey: "toolApprovalDialog.siteAllow" } : {}) });
   }, [explicitAskRule, conversationAskOffered, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage, coversSite]);
+  const decisionModel = useMemo(() => request?.offeredRulesOnly ? offeredRulesOnly(fullDecisionModel) : fullDecisionModel, [request?.offeredRulesOnly, fullDecisionModel]);
   const decision = useApprovalDecisionState(request?.id ?? null);
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot

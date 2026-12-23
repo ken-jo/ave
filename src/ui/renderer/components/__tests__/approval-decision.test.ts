@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  offeredRulesOnly,
   allowMenuChoices,
   allowRefusalKey,
   defaultAllowChoice,
@@ -40,6 +41,12 @@ describe("approval decision models", () => {
     expect(model.options["allow-run"]).toMatchObject({ offered: false, reasonKey: "toolApprovalDialog.runAllowUnavailable" });
     expect(model.warnsOnWildcardAllow).toBe(true);
     expect(defaultAllowChoice(model)).toBe("allow-session");
+  });
+
+  it("on a paired computer saves the offered rules as they are, and none that has to be written", () => {
+    const model = offeredRulesOnly(shellDecisionModel(shell({ denyRule: null })));
+    expect(model.options["allow-everywhere"]).toMatchObject({ offered: true, rule: "Bash(npm test)", editing: null });
+    expect(model.options["deny-always"]).toMatchObject({ offered: false, rule: null, needsEdit: false });
   });
 
   it("offers only the two project saves on a Git Bash rule card", () => {

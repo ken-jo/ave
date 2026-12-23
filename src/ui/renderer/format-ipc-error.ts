@@ -349,6 +349,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "rule-required": "formatIpcError.ruleRequired",
   "scope-not-offered": "formatIpcError.scopeNotOffered",
   "not-request-owner": "formatIpcError.notRequestOwner",
+  "only-at-this-computer": "formatIpcError.onlyAtThisComputer",
   "add-failed": "formatIpcError.addFailed",
   "remove-failed": "formatIpcError.removeFailed",
 

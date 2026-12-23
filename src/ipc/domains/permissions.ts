@@ -1,7 +1,7 @@
 import { desktopCalls, desktopProxy, wireObject } from "../../boot/desktop-loopback.js";
 import { createCoreChannels, createCoreCommands, GESTURE_REFUSED } from "../core-command.js";
 import { announcePermissionChange } from "../permission-changes.js";
-import type { SurfaceRef } from "../../permissions/approval-surface-registry.js";
+import { isRemoteSurface, type SurfaceRef } from "../../permissions/approval-surface-registry.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-path-kind-errors.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -1055,6 +1055,11 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const authorityUnavailable = { ok: false, error: "no-such-request", message: "Approval authority is unavailable" } as const;
     if (!capturedAuthority) return authorityUnavailable;
     const rulePayload = body.rule === undefined ? undefined : payloadRecord(body.rule);
+    // The card there offers neither; see `cardFor` in the approval gate.
+    if (isRemoteSurface(surface) && rulePayload !== undefined
+      && (rulePayload.pattern !== undefined || (decision === "allow" && snapshot.floorSessionGrant !== undefined))) {
+      return { ok: false, error: "only-at-this-computer", message: "This choice is made at the computer itself" };
+    }
     const isShellRuleSave = rulePayload !== undefined && snapshot.shellRule !== undefined;
     const isControllerCurrent = () => capturedAuthority.controller.isCurrent() && approvalGate.canAccessRendererRequest(requestId, surface, "desk");
     const settleChangedProjectScope = () => {

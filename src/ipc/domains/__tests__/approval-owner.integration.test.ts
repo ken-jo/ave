@@ -1,3 +1,4 @@
+import { updateApprovalSurface } from "../../../permissions/approval-surface-registry.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { choiceOutcomeText, describeChoiceOutcome } from "../../../ui/renderer/components/permissions/approval-choice-outcome.js";
 import { conversationAskDecisionModel, exactDecisionModel, networkAnswer, networkDecisionModel, shellDecisionModel } from "../../../ui/renderer/components/permissions/approval-decision.js";
@@ -1345,6 +1346,46 @@ describe("live native approval ownership", () => {
     expect(outcome).toMatchObject({ lifetime: "pending", persisted: false });
     if (outcome === null) throw new Error("Missing edited outcome");
     expect(choiceOutcomeText((key, vars) => translate("en", key, vars), outcome)).toMatch(/invalid draft.*not saved.*request stays pending/i);
+  });
+
+  const showOnPairedComputer = (window: AppWindow) => {
+    const surface = testSurface(window.webContents);
+    updateApprovalSurface({ kind: "surface/detached", surface });
+    updateApprovalSurface({ kind: "surface/attached", surface, state: "running", remote: true });
+  };
+
+  it("takes from a paired computer only the rule that the card offers", async () => {
+    const f = await subject("strict");
+    showOnPairedComputer(f.windowA);
+    const addRule = vi.spyOn(f.manager, "addRulePersist");
+    const { request } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "printf ready" } });
+    const card = await f.waitForCard();
+    expect(card.offeredRulesOnly).toBe(true);
+    const save = (rule: object) => invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
+      requestId: request.id, args: JSON.stringify(request.args), scope: "persistent", verdictAtApproval: "low",
+      rule: { action: "allow", scope: "always", ...rule }, intent: { inputOrigin: "user-keyboard", userActivation: true },
+    });
+    await expect(save({ pattern: "Bash(printf *)" })).resolves.toMatchObject({ ok: false, error: "only-at-this-computer" });
+    expect(addRule).not.toHaveBeenCalled();
+    await expect(save({})).resolves.toEqual({ ok: true });
+    expect(addRule).toHaveBeenCalledOnce();
+    invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), allowOnceCardAnswer(card));
+  });
+
+  it("does not let a paired computer turn isolation off for a conversation", async () => {
+    const f = await terminalFloorSubject();
+    showOnPairedComputer(f.windowA);
+    const run = runWithHostTerminalTurn({ sessionId: SESSION_ID, turnId: "from-afar" }, () => f.runTerminal("from-afar", "printf ready"));
+    const card = await f.waitForCard();
+    expect(card.shellRule).toMatchObject({ floorSessionOnly: true, sessionAllowed: false });
+    await expect(invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
+      requestId: card.id, args: JSON.stringify(card.args), scope: "session", verdictAtApproval: card.reviewerVerdict?.level ?? "high",
+      rule: { action: "allow", scope: "session" }, intent: { inputOrigin: "user-keyboard", userActivation: true },
+    })).resolves.toMatchObject({ ok: false, error: "only-at-this-computer" });
+    // Once is still the person's to allow.
+    await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), allowOnceCardAnswer(card));
+    await run;
+    expect(f.write).toHaveBeenCalled();
   });
 
   it("lets only the current owner persist the host-derived exact shell rule", async () => {

@@ -245,6 +245,8 @@ export interface PendingApprovalSummary {
 }
 
 export interface ApprovalRequest {
+  /** Shown on a paired computer: a choice saves the rule as offered, and none is written there. */
+  offeredRulesOnly?: true;
   /** Shared lossless presentation of a requested workflow output. */
   requestedOutputCard?: RequestedOutputCardContent;
   browserSite?: string;
@@ -1633,6 +1635,20 @@ export class ApprovalGate implements ApprovalPort {
     return kind === "extension-start" && isRemoteSurface(surface) ? this.liveSurfaceFor(undefined) : surface;
   }
 
+  /**
+   * From a paired computer a card saves only the rules it offers, and running without isolation is allowed one command at a time
+   * (owner decision 2026-12-24: isolation is turned off at this computer only).
+   */
+  private cardFor(surface: SurfaceRef, request: ApprovalRequest): ApprovalRequest {
+    if (!isRemoteSurface(surface)) return request;
+    const { shellRule } = request;
+    return { ...request, offeredRulesOnly: true, ...(shellRule?.floorSessionOnly && { shellRule: { ...shellRule, sessionAllowed: false } }) };
+  }
+
+  private async present(surface: SurfaceRef, request: ApprovalRequest, signal: AbortSignal): Promise<void> {
+    await requireApprovalCardPresenters().presentApprovalCard(surface, this.cardFor(surface, request), signal);
+  }
+
   /** Whether a conversation open on a paired computer waits for a card that is answered at this one. */
   waitsAtThisComputer(isConversation: (sessionId: string) => boolean): boolean {
     return [...this.pending.values()].some((entry) => {
@@ -2575,7 +2591,7 @@ export class ApprovalGate implements ApprovalPort {
               parked.unattributedOwner = next;
               this.announceSettledToRenderer(fullReq.id, [previous]);
               sent.to = next;
-              void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(next, maskedSignedReq, presentation.signal))
+              void this.present(next, maskedSignedReq, presentation.signal)
                 .catch(error => denySendFailure(error, true));
             } catch (error) { denySendFailure(error, true); }
           };
@@ -2583,7 +2599,7 @@ export class ApprovalGate implements ApprovalPort {
           detachOwnerRelease = observeRelease(handoff);
         }
         sent.to = surface;
-        void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, maskedSignedReq, presentation.signal))
+        void this.present(surface, maskedSignedReq, presentation.signal)
           .catch(error => { if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(error, true); });
       } catch (sendErr) {
         if (!canDeliverToPhone() && !canDeliverRemotely()) denySendFailure(sendErr, surfaceUnavailable);
@@ -2711,7 +2727,7 @@ export class ApprovalGate implements ApprovalPort {
       const surface = delivery ? delivery.recipient : entry.unattributedOwner ?? this.cardSurface(entry);
       if (delivery && (!surface || !this.ownsProjectDelivery(delivery, surface))) return;
       if (isSurfaceAttached(surface)) {
-        void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, entry.rendererRequest, entry.presentationSignal))
+        void this.present(surface, entry.rendererRequest, entry.presentationSignal)
           .catch(error => { this.settleUnattendedPresentationFailure(requestId, entry, error); });
       }
     } catch (error) {
@@ -3121,7 +3137,7 @@ export class ApprovalGate implements ApprovalPort {
       this.refetchedBy.delete(requestId);
       entry.sent.to = next;
       this.announceSettledToRenderer(requestId, readers);
-      void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(next, entry.rendererRequest, entry.presentationSignal))
+      void this.present(next, entry.rendererRequest, entry.presentationSignal)
         // The window that opens the conversation asks for its cards as well.
         .catch(() => logPermissionEvent("approval_notification_owner_failed", {
           requestId: permissionLogId(requestId, "uuid"),
@@ -3140,7 +3156,7 @@ export class ApprovalGate implements ApprovalPort {
     for (const [id, entry] of this.pending) {
       if (entry.rendererRequest === undefined) continue;
       if (!this.isRendererOwner(entry, recipient)) continue;
-      out.push(entry.rendererRequest);
+      out.push(this.cardFor(recipient, entry.rendererRequest));
       // The reader now draws this card too; tell it when the request settles.
       const readers = this.refetchedBy.get(id) ?? new Set<SurfaceRef>();
       readers.add(recipient);
