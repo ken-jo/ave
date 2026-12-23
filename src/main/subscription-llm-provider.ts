@@ -90,6 +90,21 @@ type ErrorStreamEvent = Extract<StreamEvent, { type: "error" }>;
 // Fixed renderer-safe response for every rejected boundary or runtime fault.
 const SUBSCRIPTION_CHAT_UNAVAILABLE = "Subscription runtime could not complete. Verify the connected runtime and try again.";
 
+// Results that another attempt cannot change use safe renderer text and bypass transient network retry budgets.
+const SUBSCRIPTION_STOPS: ReadonlyMap<string, string> = new Map([
+  ["subscription-chat-unavailable", "subscription runtime chat unavailable"],
+  ["subscription-model-not-supported", "subscription model not supported"],
+  ["subscription-runtime-native-required", "native subscription runtime installation required"],
+  ["subscription-runtime-unauthenticated", "subscription runtime publisher could not be authenticated"],
+  ["subscription-runtime-release-metadata-unavailable", "subscription runtime release metadata unavailable"],
+  ["subscription-runtime-incompatible", "subscription runtime output refused"],
+  ["subscription-sign-in-rejected", "subscription sign-in rejected"],
+  ["subscription-usage-limit", "subscription usage limit reached"],
+  ["subscription-request-declined", "subscription request declined by the model"],
+  ["subscription-input-too-long", "subscription input exceeds the model limit"],
+  ["subscription-model-changed", "subscription answer from another model refused"],
+]);
+
 export interface SubscriptionLlmProviderOptions {
   // A settings-normalized selection; it is never an API-key vendor config.
   readonly selection: SubscriptionChatRuntimeSelection;
@@ -200,38 +215,14 @@ function subscriptionFailure(
     };
   }
 
-  // Results that another attempt cannot change use safe renderer text and bypass transient network retry budgets.
-  if (
-    failure instanceof SubscriptionRuntimeServiceError
-    && (failure.code === "subscription-chat-unavailable" || failure.code === "subscription-model-not-supported"
-      || failure.code === "subscription-runtime-native-required" || failure.code === "subscription-runtime-unauthenticated"
-      || failure.code === "subscription-runtime-release-metadata-unavailable" || failure.code === "subscription-runtime-incompatible"
-      || failure.code === "subscription-sign-in-rejected" || failure.code === "subscription-usage-limit")
-  ) {
+  const stopped = failure instanceof SubscriptionRuntimeServiceError ? SUBSCRIPTION_STOPS.get(failure.code) : undefined;
+  if (failure instanceof SubscriptionRuntimeServiceError && stopped) {
     return {
       type: "error",
       error: failure.code === "subscription-chat-unavailable" ? SUBSCRIPTION_CHAT_UNAVAILABLE : failure.code,
+      ...(failure.code === "subscription-request-declined" ? { code: "provider-refusal" as const } : {}),
       classification: "subscription-chat-unavailable",
-      providerError: {
-        origin: "unknown",
-        providerCode: failure.code,
-        isRetryable: false,
-        messagePreview: failure.code === "subscription-model-not-supported"
-          ? "subscription model not supported"
-          : failure.code === "subscription-runtime-native-required"
-            ? "native subscription runtime installation required"
-            : failure.code === "subscription-runtime-unauthenticated"
-              ? "subscription runtime publisher could not be authenticated"
-              : failure.code === "subscription-runtime-release-metadata-unavailable"
-                ? "subscription runtime release metadata unavailable"
-                : failure.code === "subscription-runtime-incompatible"
-                  ? "subscription runtime output refused"
-                  : failure.code === "subscription-sign-in-rejected"
-                    ? "subscription sign-in rejected"
-                    : failure.code === "subscription-usage-limit"
-                      ? "subscription usage limit reached"
-                      : "subscription runtime chat unavailable",
-      },
+      providerError: { origin: "unknown", providerCode: failure.code, isRetryable: false, messagePreview: stopped },
     };
   }
 

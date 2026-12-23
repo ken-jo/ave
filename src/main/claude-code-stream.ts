@@ -20,8 +20,8 @@ const PRINT_SETTINGS = JSON.stringify({
 });
 
 // System records that report something Ave did not start: hooks, native tasks and agents, local commands, plugin installs, native tool permission
-// decisions, and an answer retried on another model. Every other system record is metadata, whatever its name and whenever it arrives.
-const FOREIGN_ACTIVITY = /^(?:hook|task|background_task|agent|subagent|local_command|plugin_install|permission|model_refusal_fallback)/u;
+// decisions, and an answer continued on another model. Every other system record is metadata, whatever its name and whenever it arrives.
+const FOREIGN_ACTIVITY = /^(?:hook|task|background_task|agent|subagent|local_command|plugin_install|permission|model_(?:refusal_|consent_)?fallback)/u;
 
 // Built-in tool selection and MCP approval use separate CLI options; omitting model selects the CLI default.
 export function claudeCodePrintArgs(mcpConfigPath: string, toolNames: readonly string[], model?: string): string[] {
@@ -37,7 +37,7 @@ export function claudeCodePrintArgs(mcpConfigPath: string, toolNames: readonly s
   ];
 }
 
-type ClaudeCodeStreamFailure = "refused" | "unfinished" | "sign-in" | "usage-limit" | "model" | "request" | "service";
+type ClaudeCodeStreamFailure = "refused" | "unfinished" | "sign-in" | "usage-limit" | "model" | "model-change" | "declined" | "too-long" | "request" | "service";
 
 // Why a conversation stopped: the class decides retry and user text, `reason` is a fixed code for the log and never carries content.
 export class ClaudeCodeStreamError extends Error {
@@ -92,7 +92,9 @@ export class ClaudeCodeStream {
     if (!isRecord(event) || typeof event.type !== "string") invalid("record");
     // Metadata carries no answer, tool or execution authority.
     if (event.type === "system" && event.subtype !== "init") {
-      if (typeof event.subtype !== "string" || FOREIGN_ACTIVITY.test(event.subtype)) invalid(`system-${token(event.subtype)}`);
+      if (typeof event.subtype !== "string" || FOREIGN_ACTIVITY.test(event.subtype)) {
+        throw new ClaudeCodeStreamError(/^model_/u.test(String(event.subtype)) ? "model-change" : "refused", `system-${token(event.subtype)}`);
+      }
       return [];
     }
     if (event.type === "system") {
@@ -124,6 +126,11 @@ export class ClaudeCodeStream {
       if (event.parent_tool_use_id !== undefined && event.parent_tool_use_id !== null) invalid("assistant-agent");
       if (event.error !== undefined) {
         const error = token(event.error);
+        if (isRecord(event.message) && event.message.stop_reason === "refusal") throw new ClaudeCodeStreamError("declined", "service-refusal");
+        if (isRecord(event.api_error_params) && event.api_error_params.context_full !== undefined) {
+          throw new ClaudeCodeStreamError("too-long", "service-context_full");
+        }
+        if (error === "unknown" && event.api_error_status === 400) throw new ClaudeCodeStreamError("request", "service-bad_request");
         throw new ClaudeCodeStreamError(SERVICE_FAILURES.get(error) ?? "service", `service-${error}`);
       }
       if (!isRecord(event.message) || !Array.isArray(event.message.content)) invalid("assistant");
@@ -155,8 +162,11 @@ export class ClaudeCodeStream {
       return !this.hasText && event.result ? [event.result] : [];
     }
     if (event.type === "user" && isRecord(event.message)
-      && Array.isArray(event.message.content)
-      && event.message.content.every((part) => isRecord(part) && part.type === "tool_result")) return [];
+      && Array.isArray(event.message.content)) {
+      // The CLI continues an answer that reached the output limit or was refused, and records its own prompt for that.
+      const continuation = event.isSynthetic === true && (event.parent_tool_use_id === undefined || event.parent_tool_use_id === null);
+      if (event.message.content.every((part) => isRecord(part) && (part.type === "tool_result" || (continuation && part.type === "text")))) return [];
+    }
     invalid(`record-${token(event.type)}`);
   }
 

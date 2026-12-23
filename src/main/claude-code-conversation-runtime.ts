@@ -59,6 +59,9 @@ const STREAM_FAILURE_CODES = Object.freeze({
   "sign-in": "claude-code-sign-in-rejected",
   "usage-limit": "claude-code-usage-limit",
   model: "claude-code-model-unavailable",
+  "model-change": "claude-code-model-changed",
+  declined: "claude-code-request-declined",
+  "too-long": "claude-code-input-too-long",
   request: "claude-code-request-rejected",
   service: "claude-code-operation-failed",
 } as const satisfies Record<ClaudeCodeStreamError["failure"], ClaudeCodeSubscriptionErrorCode>);

@@ -236,6 +236,9 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "subscription-model-not-supported": "formatIpcError.subscriptionModelNotSupported",
   "subscription-sign-in-rejected": "be_streamCollector.subscriptionSignInRejected",
   "subscription-usage-limit": "be_streamCollector.subscriptionUsageLimit",
+  "subscription-model-changed": "be_streamCollector.subscriptionModelChanged",
+  "subscription-request-declined": "be_streamCollector.providerRefusal",
+  "subscription-input-too-long": "be_errorClassifier.contextLengthExceeded",
   "subscription-logout-not-supported": "formatIpcError.subscriptionLogoutNotSupported",
   "subscription-provider-not-supported": "formatIpcError.subscriptionProviderNotSupported",
 
