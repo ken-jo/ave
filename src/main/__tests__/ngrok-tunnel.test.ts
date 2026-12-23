@@ -1,0 +1,91 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { FAKE_PUBLIC_URL, fakeNgrok, processIsRunning } from "../../__tests__/support/fake-ngrok.js";
+import { _startNgrokTunnelForTest, isNgrokInstalled, startNgrokTunnel, stopNgrokTunnel } from "../ngrok-tunnel.js";
+
+const request = { port: 41_234, feature: "artifact-share" } as const;
+
+afterEach(async () => {
+  await stopNgrokTunnel("artifact-share");
+  await stopNgrokTunnel("worker-link");
+  vi.unstubAllEnvs();
+});
+
+describe("ngrok tunnel", () => {
+  it("gives the address of its own port from the local API and ends the program on stop", async () => {
+    const fake = await fakeNgrok();
+    const tunnel = await _startNgrokTunnelForTest(fake.program, request);
+    expect(tunnel.publicBaseUrl).toBe(FAKE_PUBLIC_URL);
+    const { pid, args } = fake.seen();
+    expect(args).toEqual(["http", "127.0.0.1:41234", "--inspect=false", "--log=stdout", "--log-format=json", "--log-level=info"]);
+    expect(processIsRunning(pid)).toBe(true);
+    await tunnel.stop();
+    expect(await tunnel.stopped).toEqual({ reason: "stopped" });
+    await vi.waitFor(() => expect(processIsRunning(pid)).toBe(false), 5_000);
+  });
+
+  it("takes the address from the log when the local API has none", async () => {
+    const fake = await fakeNgrok({ addressFrom: "log" });
+    expect((await _startNgrokTunnelForTest(fake.program, request)).publicBaseUrl).toBe(FAKE_PUBLIC_URL);
+  });
+
+  it("says that the program died when it ends by itself, and is free for the next start", async () => {
+    const dying = await fakeNgrok({ exitAfterMs: 1_500 });
+    const tunnel = await _startNgrokTunnelForTest(dying.program, request);
+    expect(await tunnel.stopped).toEqual({ reason: "died" });
+    const next = await fakeNgrok();
+    await expect(_startNgrokTunnelForTest(next.program, request)).resolves.toMatchObject({ publicBaseUrl: FAKE_PUBLIC_URL });
+  });
+
+  it.each([["4018", "not-signed-in"], ["105", "not-signed-in"], ["108", "limit-reached"], ["9999", "start-failed"]])("reports ngrok error %s as %s", async (failure, code) => {
+    const fake = await fakeNgrok({ failure });
+    await expect(_startNgrokTunnelForTest(fake.program, request)).rejects.toMatchObject({ code });
+  });
+
+  it("gives up when no address comes, and leaves no program behind", async () => {
+    const fake = await fakeNgrok({ addressFrom: "nowhere", startTimeoutMs: 2_000 });
+    await expect(_startNgrokTunnelForTest(fake.program, request)).rejects.toMatchObject({ code: "start-failed" });
+    await vi.waitFor(() => expect(processIsRunning(fake.seen().pid)).toBe(false), 5_000);
+  });
+
+  it("does not find ngrok where none is installed", async () => {
+    const empty = mkdtempSync(join(tmpdir(), "no-ngrok-"));
+    onTestFinished(() => rmSync(empty, { recursive: true, force: true }));
+    vi.stubEnv("PATH", empty);
+    vi.stubEnv("LOCALAPPDATA", empty);
+    expect(isNgrokInstalled()).toBe(false);
+    await expect(startNgrokTunnel(request)).rejects.toMatchObject({ code: "not-installed" });
+  });
+
+  it("holds one tunnel for the whole app and names the feature that has it", async () => {
+    const fake = await fakeNgrok();
+    const first = _startNgrokTunnelForTest(fake.program, { port: 41_235, feature: "worker-link" });
+    await expect(_startNgrokTunnelForTest(fake.program, request)).rejects.toMatchObject({ code: "in-use", usedBy: "worker-link" });
+    await first;
+    await stopNgrokTunnel("artifact-share");
+    expect(processIsRunning(fake.seen().pid)).toBe(true);
+    await stopNgrokTunnel("worker-link");
+    await expect(_startNgrokTunnelForTest((await fakeNgrok()).program, request)).resolves.toBeDefined();
+  });
+
+  it("can be stopped while it is still starting", async () => {
+    const fake = await fakeNgrok({ addressFrom: "nowhere" });
+    const starting = expect(_startNgrokTunnelForTest(fake.program, request)).rejects.toMatchObject({ code: "start-failed" });
+    await vi.waitFor(() => fake.seen(), 5_000);
+    await stopNgrokTunnel("artifact-share");
+    await starting;
+    await vi.waitFor(() => expect(processIsRunning(fake.seen().pid)).toBe(false), 5_000);
+  });
+
+  it("gives ngrok none of the app's own keys, and its own sign-in the way it looks for it", async () => {
+    vi.stubEnv("OPENROUTER_API_KEY", "made-up-provider-key");
+    vi.stubEnv("AVE_HOME", "made-up-home");
+    const fake = await fakeNgrok();
+    await _startNgrokTunnelForTest(fake.program, request);
+    const names = fake.seen().environmentNames.map((name) => name.toUpperCase());
+    expect(names.filter((name) => /API_KEY|^AVE_|TOKEN/u.test(name))).toEqual([]);
+    expect(names).toContain(process.platform === "win32" ? "LOCALAPPDATA" : "HOME");
+  });
+});
