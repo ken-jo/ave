@@ -5,8 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { writePermissionSettingsFixture } from "../../__tests__/support/permission-settings-fixture.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
-import { getBuiltinShellReadPolicy } from "../os-sandbox.js";
+import { getBuiltinShellReadPolicy, protectedReadDenyMatcher } from "../os-sandbox.js";
 import { holdJobShellToFolder } from "../own-computer-job-shell.js";
+import { isGrantPathWithin } from "../sandbox-write-policy.js";
 import { unattendedShellProfileOf } from "../unattended-lane-registry.js";
 
 withSourceHostResources();
@@ -36,6 +37,19 @@ afterEach(() => {
 });
 
 const policyOf = (sessionId: string) => getBuiltinShellReadPolicy([folder], home, undefined, createAveHomeBoundarySnapshot(sessionId), "mxc");
+
+it.each(["darwin", "linux", "win32"] as const)("gives a job no root the ordinary shell of the same folder has not, on %s", (platform) => {
+  release = holdJobShellToFolder("job", folder, platform);
+  const ordinary = policyOf("ordinary");
+  const job = policyOf("job");
+  const denied = protectedReadDenyMatcher(ordinary.denyRead);
+  // The containers of macOS and Linux read the whole disk but for their denies; the one of Windows only what it is given.
+  const ordinaryReads = (path: string) => platform === "win32"
+    ? ordinary.allowRead.some((given) => isGrantPathWithin(path, given)) : denied(path) === undefined;
+  expect(job.allowRead).toContain(folder);
+  expect(job.allowRead.filter((path) => !ordinaryReads(path))).toEqual([]);
+  expect(job.allowRead.includes(tools)).toBe(platform !== "win32");
+});
 
 it("closes what lies around the folder, such as the home folder it is in, and not what lies in it", () => {
   const inside = join(folder, "june");

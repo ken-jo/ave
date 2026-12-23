@@ -20,9 +20,11 @@ function foldersAround(folder: string): string[] {
   return above;
 }
 
-export function holdJobShellToFolder(sessionId: string, folder: string): () => void {
+export function holdJobShellToFolder(sessionId: string, folder: string, platform = process.platform): () => void {
   const homes = policyHomeAnchors();
-  const toolchainReadRoots = getUnattendedPathReadRoots(homes, process.env.PATH ?? "");
+  // The home folder is closed, so programs installed in it need their folder back. The ordinary shell reads them on macOS and Linux,
+  // where its container starts from the whole disk. On Windows it starts from nothing and cannot, and a job gets no more than it.
+  const toolchainReadRoots = platform === "win32" ? [] : getUnattendedPathReadRoots(homes, process.env.PATH ?? "");
   const elsewhere = [...foldersAround(folder), ...homes, ...homes.map((home) => dirname(home)), ...registeredWorkspaceRoots().map(({ path }) => path), ...baseAllowedDirectories(), ...(MOUNTS[process.platform] ?? [])];
   return holdJobShellProfile(sessionId, {
     readRoots: [folder, ...toolchainReadRoots], writeRoots: [folder], toolchainReadRoots,
