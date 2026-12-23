@@ -1,10 +1,11 @@
+import { errorMessage } from "../shared/error-message.js";
 import { execFile } from "node:child_process";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { CHANNELS } from "../contract/app-contract.js";
 import { createRequire } from "node:module";
 import { app, shell } from "electron";
 import { showNativeMessage } from "./desktop-approval-presentation.js";
-import type { BaseWindow, IpcMain, IpcMainInvokeEvent } from "electron";
+import type { BaseWindow, IpcMain, IpcMainInvokeEvent, Session } from "electron";
 import { auditUnauthorized, validateHostRendererSender } from "../ipc/gated.js";
 import { createLogger } from "../lib/logger.js";
 import { t } from "../i18n/index.js";
@@ -29,6 +30,8 @@ export interface AutoUpdaterDeps {
   // The window the install confirmation is parented to — the one in use — or null.
   getDialogParent: () => BaseWindow | null;
   isEnabled: () => boolean;
+  // Signs the updater's session in to a proxy that asks for a password; does nothing without one.
+  signInToProxy?: (session: Session) => Promise<void>;
   // Injectable updater (test seam). In production we dynamically require `electron-updater` so unit tests don't need the native dep.
   updaterFactory?: () => UpdaterLike;
   // Test seam for the native destructive-action confirmation dialog.
@@ -57,6 +60,9 @@ export interface UpdaterLike {
   on(event: "download-progress", cb: (p: { percent: number; transferred: number; total: number }) => void): void;
   on(event: "update-downloaded", cb: (info: { version: string }) => void): void;
   on(event: "error", cb: (err: Error) => void): void;
+  on(event: "login", cb: (auth: unknown, answer: () => void) => void): void;
+  // The updater's own session.
+  netSession?: Session;
   checkForUpdates(): Promise<unknown>;
   downloadUpdate(): Promise<unknown>;
   quitAndInstall(): void;
@@ -236,6 +242,8 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
       && (isUpdateSupported?.(info) ?? true);
     // 사용자 명시 클릭 전엔 다운로드 금지 — electron-updater의 default (autoDownload=true) 를 끄지 않으면 checkForUpdates 가 새 버전을 감지한 즉시 ~100MB 를 백그라운드로 받아버린다.
     u.autoDownload = false;
+    // The updater waits for this answer. Its session has signed in by now, so a question means that no password helps.
+    u.on("login", (_auth, answer) => answer());
     u.on("update-available", (info) => {
       latestFeed = info;
       if (!feedMatchesClientArch(info.files, platform, arch)) {
@@ -278,11 +286,16 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
     await checkNow();
   };
 
+  const signIn = async (u: UpdaterLike): Promise<void> => {
+    if (deps.signInToProxy && u.netSession) await deps.signInToProxy(u.netSession);
+  };
+
   const checkNow = async (): Promise<AppUpdateCheckResult> => {
     const u = loadUpdater();
     if (!u) return { ok: false, reason: "updater-unavailable" };
     wire(u);
     try {
+      await signIn(u);
       await u.checkForUpdates();
       return { ok: true };
     } catch (error) {
@@ -309,6 +322,15 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
   const downloadAvailableUpdate = async (): Promise<{ ok: boolean; reason?: string }> => {
     const u = loadUpdater();
     if (!u) return { ok: false, reason: "updater-unavailable" };
+    // Before the offer is read: a check that lands during the wait may replace it.
+    if (deps.signInToProxy) {
+      try {
+        await signIn(u);
+      } catch (error) {
+        log.warn("downloadUpdate failed: %s", errorMessage(error));
+        return { ok: false, reason: "update-check-failed" };
+      }
+    }
     if (lastState.kind !== "available") {
       return { ok: false, reason: `not-available (state=${lastState.kind})` };
     }

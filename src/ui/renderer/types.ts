@@ -21,7 +21,7 @@ import type { AdminPolicyDiagnostic } from "../../shared/policy-editability.js";
 // Types extracted from src/renderer.tsx.
 // Pure type declarations — no React runtime, no hook state, no side effects.
 
-import type { UpstreamProxyPatch, UpstreamProxyView } from "../../shared/upstream-proxy.js";
+import type { ProxyCheckResult, UpstreamProxyPatch, UpstreamProxyView } from "../../shared/upstream-proxy.js";
 import type { PluginUiExtensionView } from "../../shared/plugin-ui-view.js";
 import type { PluginInstallResultPayload } from "../../contract/app-contract.js";
 import type { ChatStreamEvent, ChatEntry } from "../../lib/chat-stream-state.js";
@@ -458,6 +458,16 @@ export type AvePreloadApi = {
   getSettings: () => Promise<AppSettings>;
   getSettingsDefaults: () => Promise<AppSettings>;
   openSettingsFile: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Whether and how a new conversation gets its model by task. */
+  orchestrator: () => Promise<import("../../shared/orchestrator.js").OrchestratorReadResult>;
+  orchestratorSet: (settings: import("../../shared/orchestrator.js").OrchestratorSettings) => Promise<import("../../shared/orchestrator.js").OrchestratorSetResult>;
+  /** The route a row of the model list has now, with the address its messages go to. */
+  chatRoute: (choice: import("../../shared/orchestrator.js").ConversationModelChoice) => Promise<import("../../shared/orchestrator.js").ChatRouteResult>;
+  decisionModels: () => Promise<import("../../shared/decision-model.js").DecisionModelsReadResult>;
+  /** Test the model with a fixed harmless question and save it when it answers. */
+  decisionModelAdd: (model: import("../../shared/decision-model.js").DecisionModelDraft) => Promise<import("../../shared/decision-model.js").DecisionModelAddResult>;
+  decisionModelCheck: (ref: import("../../shared/decision-model.js").DecisionModelRef) => Promise<import("../../shared/decision-model.js").DecisionModelCheckResult>;
+  decisionModelRemove: (ref: import("../../shared/decision-model.js").DecisionModelRef) => Promise<import("../../shared/decision-model.js").DecisionModelRemoveResult>;
   pickSettingsDirectory: () => Promise<{ ok: true; path: string | null } | { ok: false; error: string }>;
   updateSettings: (patch: DeepPartial<Omit<AppSettings, "llm"> & {
     llm: Omit<AppSettings["llm"], "modelListCache">;
@@ -598,6 +608,7 @@ export type AvePreloadApi = {
     >;
   };
   documentEngine: DocumentEngineApi;
+  localModels: import("../../shared/local-models.js").LocalModelsApi;
   /** Open an http(s) URL in the system browser. Main-side rejects any other scheme. */
   openExternalUrl: (url: string) => Promise<{
     ok: boolean;
@@ -671,6 +682,11 @@ export type AvePreloadApi = {
    * the primary group refuses it.
    */
   chatGroupRelease: () => Promise<{ ok: boolean; released?: boolean; error?: string }>;
+  /** The model of this group's conversation, why it was picked, and the person's own choice for it. */
+  chatConversationModel: () => Promise<import("../../shared/conversation-model.js").ConversationModelReadResult>;
+  chatConversationModelSet: (request: import("../../shared/conversation-model.js").ConversationModelRequest) => Promise<import("../../shared/conversation-model.js").ConversationModelSetResult>;
+  onChatConversationModelChanged: (h: () => void) => () => void;
+  /** `cause`: the orchestrator moved the conversation up; without one, the model could not be reached. */
   onChatFallback: (h: (payload: { from: string; to: string; streamId?: number }) => void) => () => void;
   /** Resolves to the refusal reply, never a history, when main refuses the sender. */
   chatGetHistory: () => Promise<LiveChatHistoryReply>;
@@ -1192,6 +1208,10 @@ export type AvePreloadApi = {
 
   getModelCatalog: () => Promise<ModelCatalogIpcResult>;
 
+  /** System facts and reduced log lines for a problem report the person posts themselves. */
+  getErrorReportContext: (scope: import("../../shared/error-report.js").ErrorReportScope, at?: number)
+    => Promise<import("../../shared/error-report.js").ErrorReportContextResult>;
+
   getAppInfo: () => Promise<{
     version: string;
     electronVersion: string;
@@ -1464,10 +1484,10 @@ export type AvePermissionApi = {
   /** Read-only: the upstream proxy setting (no credential values) and the effective upstream for https://example.com. */
   updateSecuritySettings: (patch: import("../../shared/security-settings.js").SecuritySettingsPatch) => Promise<AppSettings | IpcErrorResult>;
   upstreamProxyGet: () => Promise<UpstreamProxyView | IpcErrorResult>;
-  /** MUTATING: change the upstream proxy setting; resolves to the new view or a refusal. */
+  /** MUTATING: change the proxy setting; resolves to the new view, or to a check's result with `checkOnly`, or a refusal. */
   upstreamProxySet: (patch: UpstreamProxyPatch) => Promise<
     /** `credentialsRemoved`: the stored credentials belonged to the previous proxy and were removed. */
-    | { ok: true; view: UpstreamProxyView; credentialsRemoved?: true }
+    | { ok: true; view: UpstreamProxyView; credentialsRemoved?: true; check?: ProxyCheckResult }
     | { ok: false; error: string; message: string }
     | IpcErrorResult
   >;
@@ -1920,10 +1940,12 @@ export interface AveWorkspaceApi {
   /**
    * Composer `@file` autocomplete. Only the query crosses; main walks the
    * current roots, applies the Layer-0 sensitive filter and the read-scope guard. With `folder` (the folder view's
-   * "find in this folder") main searches that one folder of a registered root and matches file names only.
+   * "find in this folder") main searches that one folder of a registered root and matches file names only. `box` names the
+   * search box: its next search cancels the one still running, which then finds nothing.
+   * `truncated`: more files match than are returned, or the listing was cut. `listingCut`: only the latter.
    */
-  searchFiles: (query: string, options?: { folder: string }) => Promise<
-    | { ok: true; matches: WorkspaceFileMatch[]; truncated: boolean }
+  searchFiles: (query: string, options?: { folder?: string; box?: string }) => Promise<
+    | { ok: true; matches: WorkspaceFileMatch[]; truncated: boolean; listingCut: boolean }
     | { ok: false; error: "unauthorized" | "invalid-query" | "settings-unreadable" | "folder-not-allowed" }
   >;
   /**

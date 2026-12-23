@@ -1,3 +1,5 @@
+import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
+import type { LeaveReason } from "../../shared/orchestrator.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserHandbacks } from "../browser-handbacks.js";
@@ -86,10 +88,12 @@ import {
 } from "../a2a-agent-message-envelope.js";
 import { createSubscriptionUsageCollector, recordSubscriptionRoundTelemetry } from "./subscription-usage-telemetry.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { isConnectionFailure } from "../llm/error-classifier.js";
 import { directoryInstructionsForToolResult, liveDirectoryInstructions } from "./directory-instructions.js";
 import { toolResultContentReachesWire } from "../wire-serialize.js";
 import { stripRoutineSummary } from "../../shared/routine-summary.js";
 import { toolResultCaps } from "../../shared/tool-result-trim.js";
+import { conversationLlmSettings, conversationModelOverride } from "../conversation-route.js";
 import type { TurnMemoryUse } from "../../prompts/system-prompt-builder.js";
 import type { MemoryTurnQuery } from "../../memory/memory-manager.js";
 import {
@@ -161,6 +165,10 @@ export async function queryLoop(
       isMemoryWriteTainted?: () => boolean;
       /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
       isMemoryExternalToolResult?: () => boolean;
+      /** Set while the conversation may still move up to the model for hard tasks. */
+      stuckWatch?: StuckWatch;
+      /** Set while the turn runs on an easy model the orchestrator chose: moves it to the hard one, true when it did. */
+      leaveEasy?: (reason: LeaveReason) => Promise<boolean>;
       onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
     },
   ): Promise<{
@@ -182,11 +190,11 @@ export async function queryLoop(
   }> {
     // What history stores of an answer. A routine loop keeps its <summary> block out of the conversation; the turn's return keeps it.
     const storedText = (text: string, partial = false): string => (self.deps.stripRoutineSummary ? stripRoutineSummary(text, { partial }) : text);
-    const llmSettings = self.deps.settingsService.get("llm");
-    const modelOverride = self.deps.modelOverride;
+    const llmSettings = conversationLlmSettings(self);
+    const modelOverride = conversationModelOverride(self);
     const route = apiRouteIdentity(self.deps.settingsService, llmSettings);
     const activeRuntime: ActiveRuntimeStreamGuard = {
-      getLlm: () => self.deps.settingsService.get("llm"),
+      getLlm: () => conversationLlmSettings(self),
       onMismatch: () => self.abortCurrentTurn(new Error("active chat route became unavailable")),
     };
     const storedBlock = getLlmVendorSettings(
@@ -335,13 +343,28 @@ export async function queryLoop(
     });
     // A fallback model answered the current round: its cache is not the one the chat route keeps.
     let roundFellBack = false;
+    // Whether the turn already has something of an answer. Until then it may start over on another model.
+    let answered = false;
+    let unreachable = false;
+    let triesUsedUp = false;
+    // The turn starts over: everything above and below is bound to the route, so the loop is entered anew instead of changed.
+    const startOver = () => queryLoop(self, initialSystemPrompt, scope, callbacks, abortSignal, overlayTriggerOrigin,
+      { ...bounds, leaveEasy: undefined, stuckWatch: undefined });
     const turnProvider = self.provider instanceof FallbackProvider
       ? self.provider.withCallbacks({
         onAttempt: (provider, params) => callbacks?.onModelAttempt?.({
           provider, model: params.model, catalogModel: params.catalogModel,
         }),
         onFallback: callbacks?.onFallback,
+        get givesUpOn() {
+          return bounds.leaveEasy && !answered
+            ? (error: unknown) => {
+              unreachable = isConnectionFailure(errorMessage(error));
+              return unreachable || refusesImages(errorMessage(error));
+            } : undefined;
+        },
         onStatus: (status) => {
+          if (status.phase === "attempt") triesUsedUp = status.attempt === status.maxAttempts;
           if (status.phase === "fallback") {
             turnModelSettings = undefined;
             roundFellBack = true;
@@ -884,6 +907,7 @@ export async function queryLoop(
             toolErrors: toolErrorsRun,
           },
         });
+        if (progressNudgeBranch === "cadence") bounds.stuckWatch?.progressNote();
         toolErrorsAtLastProgressNudge = toolErrorsRun;
         roundIndexAtLastProgressNudge = roundIndex;
       }
@@ -1150,14 +1174,14 @@ export async function queryLoop(
             round,
             ...(self.lastRoundInputProjection === null ? {} : { projection: self.lastRoundInputProjection }),
           },
-          onReasoningDelta: roundJournal
-            ? (text: string) => {
-                streamedThought += text;
-                roundJournal.notePartial(renderPartial);
-                callbacks?.onReasoningDelta?.(text);
-              }
-            : callbacks?.onReasoningDelta,
+          onReasoningDelta: (text: string) => {
+            answered = true;
+            streamedThought += text;
+            roundJournal?.notePartial(renderPartial);
+            callbacks?.onReasoningDelta?.(text);
+          },
           onTextDelta: (text: string) => {
+            answered = true;
             streamedText += text;
             roundJournal?.notePartial(renderPartial);
             callbacks?.onTextDelta?.(text);
@@ -1218,6 +1242,7 @@ export async function queryLoop(
       // Consume prefill once; the continuation branch re-arms it only if the chain extends.
       continuationPrefillText = undefined;
       // Only a request the provider answered while reporting prompt-cache use proves a reusable cached prefix.
+      if (stream.kind === "ok") answered = true;
       const cacheReported = stream.kind === "ok" && ((stream.usage?.cacheReadTokens ?? 0) + (stream.usage?.cacheWriteTokens ?? 0)) > 0;
       // A fallback model's cache is not the one the chat route reads, so neither the clock nor the request counts it.
       if (cacheReported && !roundFellBack && sentRequest) {
@@ -1230,6 +1255,8 @@ export async function queryLoop(
 
       // End on context drift instead of mutating active tool history in a mid-loop retry.
       if (stream.kind === "context_error") {
+        // The easy model's window was not known, or smaller than stated.
+        if (!answered && await bounds.leaveEasy?.("too-long")) return startOver();
         log.warn(
           `queryLoop: EARLY-EXIT(context_error after token preflight) — round=${roundIndex} err="${(stream.errorMessage ?? "").slice(0, 100)}" (estimator drift suspected)`,
         );
@@ -1273,7 +1300,6 @@ export async function queryLoop(
           `queryLoop: EARLY-EXIT(stream-error) — round=${roundIndex} userMessage="${stream.userMessage.slice(0, 100)}"`,
         );
         self.tracer.step("LLM_STREAM_ERROR", streamErrorMeta);
-
         // Drop only the rejected tool still present in schemas; each retry shrinks the finite set.
         const rejectedTool = rejectedToolNameFromError(
           stream.providerError,
@@ -1334,6 +1360,11 @@ export async function queryLoop(
           // Schema retry does not consume an assistant round; total iterations remain budget-bounded.
           continue;
         }
+
+        // The easy model cannot answer and has said nothing: the hard one does. When that one cannot be used either, a model that could
+        // not be reached gets its usual tries.
+        const leaving = bounds.leaveEasy && !answered ? reasonToLeave(stream, { unreachable, triesUsedUp, fellBack: roundFellBack }) : undefined;
+        if (leaving && (await bounds.leaveEasy?.(leaving) || unreachable)) return startOver();
 
         if (
           self.shouldAutoCompactForRateLimit(stream) &&
@@ -1425,7 +1456,7 @@ export async function queryLoop(
       // Keep cache reads and writes separate for their distinct prices.
       if (stream.usage) recordProviderUsage(stream.usage, true);
 
-      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, toolCalls: pendingToolCalls, stopReason } = stream;
+      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: pendingToolCalls, stopReason } = stream;
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
@@ -1521,7 +1552,7 @@ export async function queryLoop(
         content: wasCapped
           ? `${storedText(mergedText)}\n\n[capped at ${MAX_TOOL_CALLS_PER_ROUND} of ${pendingToolCalls.length} tool_use blocks]`
           : storedText(mergedText),
-        ...(mergedThought && { thought: mergedThought }),
+        ...(mergedThought && { thought: mergedThought, ...(thoughtVendor ? { thoughtVendor } : {}) }),
         ...(preserveThinkingBlocks && roundThinkingBlocks.length > 0 && { thinkingBlocks: roundThinkingBlocks }),
         // Persist only executed calls; live UI may still report the full intended count.
         ...(persistedToolCalls.length > 0 && { toolCalls: persistedToolCalls }),
@@ -2227,6 +2258,7 @@ export async function queryLoop(
         });
       }
 
+      bounds.stuckWatch?.toolResults(toolUsesForExecutor, toolResults);
       refusedToolCalls += toolResults.filter(result => result.hostRefused).length;
       toolErrorsRun += toolResults.filter((tr) => tr.is_error === true).length;
 

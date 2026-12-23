@@ -135,6 +135,10 @@ export function credentialCandidateKeyFor(presets: readonly MarketplaceInstalled
   ])].filter(Boolean).sort().join("\n");
 }
 
+export function credentialPresenceCacheKey(candidateKey: string): string {
+  return `llm.credentialPresence\n${candidateKey}`;
+}
+
 function modelOptionsFor(
   vendorId: string,
   selectedModel: string,
@@ -751,6 +755,8 @@ export interface ModelProviderTab {
   problem?: "not-connected" | ChatBlocker;
   /** The list may still grow. */
   loading?: boolean;
+  /** The last request for its list failed; the built-in or saved models it still offers may not fit every job. */
+  listFailed?: boolean;
 }
 
 function subscriptionKindLabel(t: I18nContextValue["t"], view: SubscriptionProviderView): string {
@@ -796,6 +802,7 @@ export function modelProviderTabs(
       label: row.label,
       ...(row.apiVendorId !== "vertex-ai" && apiRowRequiresApiKey(catalog, row) ? { kind: t("modelPicker.kindApiKey") } : {}),
       ...(problem ? { problem: problem === "needs-api-key" ? "not-connected" as const : problem } : {}),
+      ...(state?.status === "error" && !problem ? { listFailed: true } : {}),
       ...(loading ? { loading: true } : {}),
     });
   }

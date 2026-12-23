@@ -1,3 +1,5 @@
+import { scrubDiagnosticSecrets } from "../shared/dlp.js";
+import { proxyDoorEnvironment } from "./proxy-door.js";
 import type { MainWindow } from "./main-window-host.js";
 // Prepare Python lazily when a plugin needs a non-ready runtime. Lockfiles must ship inside the installed plugin; never resolve through sibling source checkouts.
 
@@ -583,7 +585,9 @@ export class PythonRuntimeBootstrapper {
     args: string[],
     extraEnv: Record<string, string> = {}
   ): Promise<string> {
-    const egressEnv = await this.uvEgressEnv();
+    // An entered proxy may change between two steps; the door follows it.
+    const door = await proxyDoorEnvironment();
+    const egressEnv = door ? { UV_SYSTEM_CERTS: "1", ...door } : await this.uvEgressEnv();
     return new Promise((resolve, reject) => {
       // Whitelist-only env — only the uv subprocess needs PATH/HOME/locale. uv only needs PATH + HOME + locale + tmp dirs. Callers supply UV_PYTHON_INSTALL_DIR via extraEnv.
       const allowedEnvKeys = new Set<string>([
@@ -661,7 +665,7 @@ export class PythonRuntimeBootstrapper {
         } else {
           reject(
             new Error(
-              t("be_pythonRuntime.errUvCommandFailed", { code: String(code), args: args.join(" "), stderr: stderr.slice(-1000) })
+              t("be_pythonRuntime.errUvCommandFailed", { code: String(code), args: args.join(" "), stderr: scrubDiagnosticSecrets(stderr.slice(-1000)) })
             )
           );
         }

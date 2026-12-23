@@ -240,11 +240,8 @@ export class DocumentObservationRuntime {
     event.sender.on("destroyed", release);
     event.sender.on("render-process-gone", release);
     event.sender.on("did-frame-navigate", handleNavigation);
-    const timer = setInterval(() => { if (!this.isCurrent(prospective)) release(); }, PREVIEW_DOCUMENT_LIMITS.frameCheckIntervalMs);
-    timer.unref();
     const view: ViewOwner = { id, ...prospective, rendered: false,
       maxBytes: document.format === "text" ? MAX_TEXT_FILE_BYTES : PREVIEW_DOCUMENT_LIMITS.maxFileBytes, stop: () => {
-      clearInterval(timer);
       event.sender.removeListener("destroyed", release);
       event.sender.removeListener("render-process-gone", release);
       event.sender.removeListener("did-frame-navigate", handleNavigation);
@@ -259,7 +256,7 @@ export class DocumentObservationRuntime {
         },
       }, knownTurns);
     } catch (error) {
-      // Leave no view owner, listener or timer behind.
+      // Leave no view owner or listener behind.
       this.release(id);
       if (error instanceof ObservationCapacityError) throw new TableDocumentError("busy", "Document observation limit exceeded");
       throw error;
@@ -284,12 +281,17 @@ export class DocumentObservationRuntime {
     const browserResult = this.browser.acknowledge(event, raw);
     if (browserResult) return browserResult;
     const view = this.views.get(raw.targetId);
-    if (!view || !this.isCurrent(view) || view.event.sender !== event.sender
+    if (!view || view.event.sender !== event.sender
       || view.event.senderFrame !== event.senderFrame || view.sessionId !== raw.sessionId) {
       return { ok: false, error: "unauthorized" };
     }
+    // The page closes its view after the window may already show another conversation; the view must still go.
     if (raw.action === "release") this.release(view.id);
-    else {
+    if (!this.isCurrent(view)) {
+      this.release(view.id);
+      return { ok: false, error: "unauthorized" };
+    }
+    if (raw.action !== "release") {
       this.adapter.acknowledge(view.id, raw.seq);
       if (raw.seq === 0) {
         view.rendered = true;

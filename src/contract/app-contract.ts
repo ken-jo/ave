@@ -21,6 +21,7 @@ import {
   WORK_BOARD,
   WORK_APPROVALS,
   SETTINGS,
+  LOCAL_MODELS,
   OVERLAY_V1,
   ALERTS,
 } from "../shared/ipc-channels.js";
@@ -36,6 +37,7 @@ export {
   WORK_BOARD,
   WORK_APPROVALS,
   SETTINGS,
+  LOCAL_MODELS,
   OVERLAY_V1,
   ALERTS,
 };
@@ -104,6 +106,9 @@ export const CHANNELS = {
     guide: "ave:chat:guide",
     queueInput: "ave:chat:queue-input",
     queueUpdated: "ave:chat:queue-updated",
+    conversationModel: "ave:chat:conversation-model",
+    conversationModelSet: "ave:chat:conversation-model-set",
+    conversationModelChanged: "ave:chat:conversation-model-changed", // event main→renderer
     abort: "ave:chat:abort",
     // Host-renderer-only lifecycle controls, scoped to the preload-bound conversation.
     listShellTasks: "ave:chat:list-shell-tasks",
@@ -651,6 +656,7 @@ export const CHANNELS = {
   app: {
     info: "ave:app:info",
     relaunch: "ave:app:relaunch",
+    errorReportContext: "ave:app:error-report-context",
   },
   approval: {
     request: "ave:approval:request",
@@ -980,6 +986,14 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [PERMISSIONS.dirDispatch]: "required",
   [PERMISSIONS.reviewerDispatch]: "required",
   [PERMISSIONS.judgeSet]: "required",
+  [SETTINGS.decisionModelAdd]: "required",
+  [SETTINGS.decisionModelCheck]: "required",
+  [SETTINGS.decisionModelRemove]: "required",
+  [SETTINGS.orchestratorSet]: "required",
+  [LOCAL_MODELS.download]: "required",
+  [LOCAL_MODELS.cancel]: "required",
+  [LOCAL_MODELS.remove]: "required",
+  [CHANNELS.chat.conversationModelSet]: "required",
   [PERMISSIONS.recentlyDeniedRerun]: "required",
   [PERMISSIONS.hookTrustReview]: "required",
   [PERMISSIONS.approvalSentenceSelect]: "required",

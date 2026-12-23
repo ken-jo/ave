@@ -286,7 +286,11 @@ vi.mock("../../plugins/isolation/mxc-plugin-child-launch.js", async original => 
 }));
 vi.mock("../windows-extension-job.js", async original => ({
   ...await original<typeof import("../windows-extension-job.js")>(),
-  startWindowsExtensionJob: vi.fn(mockHostStart),
+  startWindowsExtensionJob: vi.fn(async (input: Parameters<typeof startWindowsExtensionJob>[0]) => {
+    if (input.route !== "legacy") return mockHostStart(input);
+    input.assertCreate();
+    return runtime.legacySpawn();
+  }),
 }));
 vi.mock("../windows-extension-trust.js", async (original) => {
   const actual = await original<typeof import("../windows-extension-trust.js")>();
@@ -2182,7 +2186,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       requested: false, mxc: { state: "unavailable", reason: "container-unavailable" },
     });
     runtime.legacyTarget = command;
-    const legacyReached = new Error("Fixture reached plain spawn");
+    const legacyReached = new Error("Fixture reached the ordinary start");
     runtime.legacySpawn.mockReset().mockImplementation(() => { throw legacyReached; });
     const config = { id: "isolation-off", transport: "stdio", command, cwd } as const;
     const governance = governanceWithPolicy(buildPolicy([stdioApproval(config.id, command)]));
@@ -2263,7 +2267,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     setPluginWorkerConfinementRequestedAtBoot(true);
     setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: cwd, sid: "S-1-5-21-1000" });
     runtime.legacyTarget = command;
-    runtime.legacySpawn.mockReset().mockImplementation(() => { throw new Error("Fixture reached plain spawn"); });
+    runtime.legacySpawn.mockReset().mockImplementation(() => { throw new Error("Fixture reached the ordinary start"); });
     const policyPath = join(cwd, "policy.json");
     writeFileSync(policyPath, JSON.stringify(buildPolicy([])));
     const config = { id: "runtime-unavailable", transport: "stdio", command, cwd } as const;
@@ -2281,9 +2285,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
       await manager.connectServer(config).catch(() => {});
       await settlePendingExtensionStarts({ sessionId: "local", attended: true });
       expect({
-        genericPrompts: ask.mock.calls.length, plainStarts: runtime.legacySpawn.mock.calls.length,
+        genericPrompts: ask.mock.calls.length, ordinaryStarts: runtime.legacySpawn.mock.calls.length,
         trustedStarts: runtime.spawn.mock.calls.length,
-      }).toEqual({ genericPrompts: 1, plainStarts: 1, trustedStarts: 0 });
+      }).toEqual({ genericPrompts: 1, ordinaryStarts: 1, trustedStarts: 0 });
       expect(ask.mock.calls[0]?.[0][0]?.trustedWindows).toBeUndefined();
     } finally {
       runtime.legacyTarget = undefined;

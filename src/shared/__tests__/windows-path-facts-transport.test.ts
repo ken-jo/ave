@@ -63,6 +63,7 @@ const { execute, helper, startHost, openHelper, closeHelper, verifyHelper, start
 }));
 vi.mock("../../boot.js", () => ({ bootstrap: startHost }));
 vi.mock("../../boot/desktop-environment-proxy.js", () => ({ applyEnvironmentProxy: async () => {} }));
+vi.mock("../../boot/desktop-proxy-sessions.js", () => ({ desktopProxy: () => ({}) }));
 vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => ({}) }));
 vi.mock("../../main/app-state.js", () => ({ isAppQuitRequested: () => false }));
 vi.mock("../../main/host-instance-lock.js", () => ({ acquireHostInstanceLock: async () => {} }));

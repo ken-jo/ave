@@ -46,11 +46,14 @@ import {
   type PluginConfigRecord,
 } from "../shared/plugin-config.js";
 import { DUE_SOON_KIND_KEY, type AlertSettings, type RetiredPluginConfigRecord } from "../shared/alerts-types.js";
+import { normalizeDecisionModels, type DecisionModelEntry } from "../shared/decision-model.js";
+import { normalizeOrchestratorSettings, type OrchestratorSettings } from "../shared/orchestrator.js";
 import type { UpstreamProxySettings } from "../shared/upstream-proxy.js";
 import {
   activeLlmRouteModel,
   getLlmVendorSettings,
   isRetiredLLMVendor,
+  isRetiredLlmModelMarker,
   LLM_VENDORS,
   RETIRED_LLM_VENDOR_IDS,
   type LLMVendor,
@@ -609,6 +612,10 @@ export interface AppSettings {
   /** Where the sandbox egress proxy sends allowed connections next. Main-owned: written only through the permissions `upstreamProxySet`
    * channel (host renderer only) via `set`, never through `patch()`, and left out of the renderer snapshot. See `src/shared/upstream-proxy.ts`. */
   upstreamProxy: UpstreamProxySettings;
+  /** Decision models the user added. Written only through the decision-model channels via `set`, never through `patch()`. */
+  decisionModels: DecisionModelEntry[];
+  /** Whether and how a new conversation gets its model by task. Written only through its own channel. */
+  orchestrator: OrchestratorSettings;
   /** §E2; diagnostics bundle + log retention. */
   diagnostics: DiagnosticsSettings;
   /** Visual theme and UI preferences. */
@@ -1347,7 +1354,7 @@ export class SettingsService {
     partial: Partial<Omit<
       AppSettings,
       | "llm" | "chat" | "marketplace" | "shortcuts" | "telemetry" | "appliedMigrations"
-      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding"
+      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding" | "decisionModels" | "orchestrator"
     >> & {
       // Each document setting is saved on its own.
       documents?: Partial<DocumentSettings>;
@@ -2053,14 +2060,15 @@ export class SettingsService {
     this.secretStateChanged(key);
   }
 
-  /** Decrypt and return a stored secret value. */
-  async getSecret(key: string): Promise<string | null> {
-    if (this.isRetiredLlmCredential(key) || !this.secretReadable(key)) return null;
+  /** Decrypt and return a stored secret value. `forConversationRoute`: the read is for a conversation on a model of its own. */
+  async getSecret(key: string, options?: { forConversationRoute?: boolean }): Promise<string | null> {
+    const fenced = () => this.isRetiredLlmCredential(key, options?.forConversationRoute);
+    if (fenced() || !this.secretReadable(key)) return null;
     try {
       const credentialKey = this.providerContentCredentialKey(key);
       const value = await this.secretStore.get(credentialKey);
       // Readability may change while decryption is pending; re-check so a withheld key is never handed out.
-      return this.isRetiredLlmCredential(key) || !this.secretReadable(key) || credentialKey !== this.providerContentCredentialKey(key) ? null : value;
+      return fenced() || !this.secretReadable(key) || credentialKey !== this.providerContentCredentialKey(key) ? null : value;
     } catch (err) {
       log.warn("secret read failed: %s", (err as Error).message);
       throw err;
@@ -2111,9 +2119,12 @@ export class SettingsService {
     this.secretStateChanged(key);
   }
 
-  private isRetiredLlmCredential(key: string): boolean {
+  private isRetiredLlmCredential(key: string, forConversationRoute = false): boolean {
+    const { retiredProvider } = this.settings.llm;
+    // An unlisted model stops only what runs on it; a conversation on its own route has its own retirement check.
+    if (forConversationRoute && isRetiredLlmModelMarker(retiredProvider)) return false;
     // Cover every host consumer before a credential is retrieved. An accepted provider choice releases this fence.
-    return Boolean(this.settings.llm.retiredProvider)
+    return Boolean(retiredProvider)
       && (key.startsWith("llm.apiKey.") || key.startsWith("llm.marketplaceProvider."));
   }
 
@@ -2479,6 +2490,8 @@ export class SettingsService {
         updates: { ...DEFAULT_SETTINGS.updates, ...parsed.updates },
         telemetry: normalizeTelemetry(parsed.telemetry),
         upstreamProxy: normalizeUpstreamProxy(parsed.upstreamProxy),
+        decisionModels: normalizeDecisionModels(parsed.decisionModels),
+        orchestrator: normalizeOrchestratorSettings(parsed.orchestrator),
         diagnostics: normalizeDiagnostics(parsed.diagnostics),
         appearance,
         webView: normalizeWebView(parsed.webView),
@@ -2502,7 +2515,9 @@ export class SettingsService {
       }
       const loaded = {
         settings: result,
-        writeBack: (marketplaceSelection === "verified" || this.settingsRecovery !== undefined)
+        // Any save of a document under recovery stores the recovery marker, and a stored marker outlives the reason for it. A migration alone
+        // must not do that, nor save in the middle of a repair: it applies in memory until a start without recovery or the person's own save.
+        writeBack: (this.settingsRecovery ? hasRecoveryMarker : marketplaceSelection === "verified")
           && (needsAppearanceWriteBack || migrationWriteBack),
         mainLayout: mainLayoutAsStored(holdsSettings, parsed.system, result.system.mainLayout),
         marketplaceSelection,

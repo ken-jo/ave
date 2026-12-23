@@ -383,7 +383,7 @@ export class LibreOfficeSessionPool {
     };
     const onQueuedAbort = (): void => cancelQueued(signal.reason instanceof Error ? signal.reason : failure("Document engine queued request was cancelled."));
     signal.addEventListener("abort", onQueuedAbort, { once: true });
-    const queueTimer = setTimeout(() => cancelQueued(new TableDocumentError("parse-limit", "Document engine queue wait timed out.")),
+    const queueTimer = setTimeout(() => cancelQueued(new TableDocumentError("parse-timeout", "Document engine queue wait timed out.")),
       TOOL_TIMEOUT_POLICY.documentEngineConversionMs);
     const run = owner.tail.then(async () => {
       started = true;
@@ -399,7 +399,7 @@ export class LibreOfficeSessionPool {
       signal.addEventListener("abort", onCallerAbort, { once: true });
       owner.controller.signal.addEventListener("abort", onSessionAbort, { once: true });
       const expireConversionDeadline = (): void =>
-        controller.abort(new TableDocumentError("parse-limit", "Document engine conversion timed out."));
+        controller.abort(new TableDocumentError("parse-timeout", "Document engine conversion timed out."));
       let remainingMs: number = TOOL_TIMEOUT_POLICY.documentEngineConversionMs;
       let expiresAt: number;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -588,7 +588,7 @@ export class LibreOfficeSessionPool {
         throw error;
       });
       if (pipe && framed) return;
-      if (Date.now() >= expires) throw new TableDocumentError("parse-limit", "Document engine startup timed out.");
+      if (Date.now() >= expires) throw new TableDocumentError("parse-timeout", "Document engine startup timed out.");
       await sleep(ENGINE_PROCESS_LIMITS.pollMs, signal);
     }
   }

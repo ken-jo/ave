@@ -15,6 +15,10 @@ export function cliPathApi(platform: NodeJS.Platform): typeof posix {
   return platformFor(platform).paths;
 }
 
+export function isPlainCliPath(value: string): boolean {
+  return value.length <= MAX_PATH_LENGTH && !CONTROL_CHARACTERS.test(value);
+}
+
 // Reject device namespaces and drive-relative Windows paths; candidates must not depend on cwd.
 export function fullyQualifiedCliPath(value: string, platform: NodeJS.Platform): boolean {
   if (platform !== "win32") return posix.isAbsolute(value);
@@ -26,7 +30,7 @@ export function fullyQualifiedCliPath(value: string, platform: NodeJS.Platform):
 export function usableCliDirectory(value: string | undefined, platform: NodeJS.Platform): string | null {
   if (typeof value !== "string") return null;
   const trimmed = platform === "win32" ? value.trim().replace(/^"(.*)"$/, "$1") : value;
-  if (!trimmed || trimmed.length > MAX_PATH_LENGTH || CONTROL_CHARACTERS.test(trimmed)) return null;
+  if (!trimmed || !isPlainCliPath(trimmed)) return null;
   return fullyQualifiedCliPath(trimmed, platform) ? trimmed : null;
 }
 

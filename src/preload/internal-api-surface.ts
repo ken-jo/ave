@@ -1,3 +1,4 @@
+import type { ErrorReportContextResult, ErrorReportScope } from "../shared/error-report.js";
 import { isReleaseScenarioId, isTourScenarioId, type AutoTipClaimResult, type AutoTipReleaseResult, type GuideMilestoneId, type TourApi, type TourStartResult, type TourStateResult } from "../shared/tour-contract.js";
 import type { SkillMemoryApi } from "../shared/skill-memory-types.js";
 import { consumeSkillMemoryOwnerInput } from "./skill-memory-input.js";
@@ -48,6 +49,7 @@ import { buildGitRuntimeApiSurface } from "./git-runtime-api-surface.js";
 import { buildInstalledContentApiSurface } from "./installed-content-api-surface.js";
 import { buildTailnetSharingApiSurface } from "./tailnet-sharing-api-surface.js";
 import { buildDocumentEngineApiSurface } from "./document-engine-api-surface.js";
+import { buildLocalModelsApiSurface } from "./local-models-api-surface.js";
 import type {
   PermissionReviewSuggestionPayload,
   UserApprovalHitPayload,
@@ -206,6 +208,7 @@ export function buildInternalApiSurface() {
   telegramConnection: buildTelegramConnectionApiSurface(),
   cliCommand: buildCliCommandApiSurface(),
   documentEngine: buildDocumentEngineApiSurface(),
+  localModels: buildLocalModelsApiSurface(),
   onSubscriptionRuntimeStatusUpdated: (
     handler: (event: SubscriptionRuntimeStatusUpdatedEvent) => void,
   ) => {
@@ -633,6 +636,9 @@ export function buildInternalApiSurface() {
 
   // Settings "일반" dashboard; host metadata. SoT for `version` is the Ave project package.json (resolved by the main
   // process via `app.getAppPath()`); stack fields come from `process.versions`. The renderer never hard-codes these values.
+  getErrorReportContext: async (scope: ErrorReportScope, at?: number) =>
+    ipcRenderer.invoke(CHANNELS.app.errorReportContext, { scope, at }) as Promise<ErrorReportContextResult>,
+
   getAppInfo: async () =>
     ipcRenderer.invoke(CHANNELS.app.info) as Promise<{
       version: string;
@@ -701,14 +707,8 @@ export function buildInternalApiSurface() {
     upstreamProxyGet: async () => ipcRenderer.invoke(PERMISSIONS.upstreamProxyGet),
     updateSecuritySettings: async (patch: import("../shared/security-settings.js").SecuritySettingsPatch) =>
       ipcRenderer.invoke(PERMISSIONS.updateSecuritySettings, { patch, intent: ipcUserKeyboardIntent() }),
-    /** MUTATING: change the upstream proxy setting (user-gesture intent attached). */
-    upstreamProxySet: async (patch: {
-      mode?: "off" | "system" | "manual";
-      manualUrl?: string;
-      bypass?: string;
-      resolvesNames?: boolean;
-      clearCredentials?: boolean;
-    }) => ipcRenderer.invoke(PERMISSIONS.upstreamProxySet, { ...patch, intent: ipcUserKeyboardIntent() }),
+    /** MUTATING: change Ave's proxy setting, or test it with `checkOnly` (user-gesture intent attached). */
+    upstreamProxySet: async (patch: import("../shared/upstream-proxy.js").UpstreamProxyPatch) => ipcRenderer.invoke(PERMISSIONS.upstreamProxySet, { ...patch, intent: ipcUserKeyboardIntent() }),
     homeTrustReview: async () => ipcRenderer.invoke(PERMISSIONS.homeTrustReview),
     /** Hint event: the home content review changed in main without a review action. Listeners re-read `homeTrustReview`. */
     onHomeTrustReviewChanged: (cb: () => void) => {
