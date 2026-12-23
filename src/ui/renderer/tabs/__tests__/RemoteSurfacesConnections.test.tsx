@@ -249,6 +249,16 @@ describe("permitting work", () => {
     await waitFor(() => expect(tab("연결 관리")).toHaveAttribute("aria-selected", "true"));
   });
 
+  it.each([["Win32", true], ["MacIntel", false]] as const)("says on %s whether programs in the user folder start", async (platform, isTold) => {
+    vi.spyOn(window.navigator, "platform", "get").mockReturnValue(platform);
+    await open({ ...EMPTY, incoming: [STUDIO], projects: PROJECTS });
+    goTo("A2A 연결");
+    fireEvent.click(await screen.findByTestId("grant-work"));
+    const text = (await screen.findByTestId("grant-work-dialog")).textContent ?? "";
+    expect(text.includes("사용자 폴더에 설치된 프로그램은 맡긴 일에서 실행되지 않습니다")).toBe(isTold);
+    vi.restoreAllMocks();
+  });
+
   it("says what has to come first while no computer of the person's opens this one", async () => {
     await open(EMPTY);
     goTo("A2A 연결");

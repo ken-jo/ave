@@ -2225,6 +2225,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "connections.givenBy": "{name}이(가) 맡긴 일",
   "connections.grant": "허용 추가",
   "connections.grantEffect": "고른 폴더에서 파일을 읽고 바꾸는 일을 맡길 수 있습니다. 폴더 밖에는 닿지 않습니다.",
+  "connections.grantWindowsPrograms": "이 컴퓨터의 사용자 폴더에 설치된 프로그램은 맡긴 일에서 실행되지 않습니다.",
   "connections.grantFolders": "일할 수 있는 폴더",
   "connections.grantHow": "같은 Tailscale 네트워크로 닿습니다. 따로 열어 둘 필요가 없습니다.",
   "connections.grantOwnComputer": "원격 연결된 내 컴퓨터",

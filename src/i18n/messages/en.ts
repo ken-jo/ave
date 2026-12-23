@@ -2223,6 +2223,7 @@ export const en = {
   "connections.givenBy": "From {name}",
   "connections.grant": "Allow a computer",
   "connections.grantEffect": "It can hand over work that reads and changes files in the chosen folders. It does not reach anything outside them.",
+  "connections.grantWindowsPrograms": "Programs installed inside your user folder on this computer do not start in such work.",
   "connections.grantFolders": "Folders it may work in",
   "connections.grantHow": "It arrives over your Tailscale network. There is nothing to keep open.",
   "connections.grantOwnComputer": "remotely connected, yours",
