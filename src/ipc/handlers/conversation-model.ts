@@ -2,7 +2,7 @@ import type { SettingsService } from "../../data/settings-store.js";
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
 import { apiChatRoute, chatRouteModelName, llmSettingsForRoute } from "../../engine/conversation-route.js";
 import { resolveActiveChatModel } from "../../shared/active-chat-model.js";
-import { projectChatModel } from "../../shared/chat-model-projection.js";
+import { projectChatModel, reasoningRoute } from "../../shared/chat-model-projection.js";
 import { isChatRouteRef, type ChatRouteRef } from "../../shared/chat-route.js";
 import type { ConversationModelView } from "../../shared/conversation-model.js";
 import { isLLMVendor } from "../../shared/llm-vendor-defaults.js";
@@ -21,7 +21,11 @@ export function conversationModelView(settingsService: Settings, loop: Conversat
     const { retiredProvider: _retired, ...llm } = llmSettingsForRoute(settingsService, route);
     const active = resolveActiveChatModel(llm, true);
     if (active.kind !== "none") {
-      own = { active, projection: projectChatModel(llm, settingsService.get("marketplace")?.installedProviderPresets) };
+      own = {
+        active,
+        projection: projectChatModel(llm, settingsService.get("marketplace")?.installedProviderPresets),
+        reasoning: active.kind === "api" ? reasoningRoute(llm) : null,
+      };
     }
   }
   return {

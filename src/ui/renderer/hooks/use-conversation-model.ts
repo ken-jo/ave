@@ -110,8 +110,7 @@ export function useConversationEnvironment(api: AveApi, env: ChatGroupEnvironmen
       subscriptionUnavailableProvider: policy.unavailableProvider,
       subscriptionPendingProvider: policy.pendingProvider,
       apiUsageProjectionAvailable: env.settingsLoaded && !onPlan,
-      // The control writes the provider selected in Settings, so it is offered only while that is this conversation's provider.
-      chatReasoningAvailable: env.chatReasoningAvailable && !onPlan && projection.vendor === env.llmVendor,
+      chatReasoningAvailable: env.settingsLoaded && !onPlan,
       effectiveLlmReady: ready,
       chatReadyWithoutApiKey: ready,
       activeChatModel: own.active,

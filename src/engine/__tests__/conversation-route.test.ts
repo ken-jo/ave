@@ -203,6 +203,19 @@ describe("a model route per conversation", () => {
     expect(last().to).toBe("openai");
   });
 
+  it("thinks as the route's provider is set, not as the one in Settings", async () => {
+    const { configure, api, last, openLoop } = host();
+    configure("claude", { enableThinking: true, thinkingBudgetTokens: 4_000 });
+    configure("openai", { enableThinking: false });
+    const loop = await openLoop();
+    await loop.setConversationRoute(api("openai", HARD));
+    await send(loop, "Without thinking.");
+    expect(last().params.enableThinking).toBe(false);
+    configure("openai", { enableThinking: true, thinkingBudgetTokens: 8_000 });
+    await send(loop, "And with it.");
+    expect(last().params).toMatchObject({ enableThinking: true, thinkingBudgetTokens: 8_000 });
+  });
+
   it("lets a running turn finish where it started", async () => {
     const { script, duringTool, requests, openLoop } = host();
     const loop = await openLoop();

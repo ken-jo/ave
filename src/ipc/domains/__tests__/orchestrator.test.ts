@@ -84,10 +84,12 @@ describe("the model of one conversation", () => {
   it("shows the conversation's own model, not the one in Settings", () => {
     const pick: ModelPick = { first: { reason: "easy", messageId: "1", model: "claude-sonnet-4-5" } };
     expect(conversationModelView(settingsService, loopOf({ route: easy, pick, rows: 2 }))).toMatchObject({
-      own: { active: { kind: "api", vendor: "claude", model: "claude-sonnet-4-5" }, projection: { vendor: "claude", model: "claude-sonnet-4-5" } },
+      own: { active: { kind: "api", vendor: "claude", model: "claude-sonnet-4-5" }, projection: { vendor: "claude", model: "claude-sonnet-4-5" }, reasoning: { vendor: "claude", model: "claude-sonnet-4-5", thinkingBudgetTokens: expect.any(Number) } },
       automatic: true, picksHere: true, hard: "gpt-5.4", easy: null,
     });
     expect(conversationModelView(settingsService, loopOf({ route: easy, pick: { ...pick, pinned: true }, rows: 2 })).automatic).toBe(false);
+    const plan: ChatRouteRef = { kind: "subscription", provider: "claude-code", model: "m" };
+    expect(conversationModelView(settingsService, loopOf({ route: plan })).own).toMatchObject({ active: { kind: "subscription" }, reasoning: null });
   });
 
   it("sends a composer pick to an open conversation, and to Settings while the chat is empty and nothing chooses for it", () => {

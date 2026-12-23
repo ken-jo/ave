@@ -7,23 +7,25 @@ import type { ChatGroupEnvironment } from "../../components/ChatGroupSession.js"
 import { ModelPickLines } from "../../components/ModelPickLine.js";
 import type { AveApi } from "../../types.js";
 import { selectSubscriptionRuntimeUiPolicy } from "../../utils/subscription-runtime-ui-policy.js";
-import { choiceOfRow, useConversationEnvironment, useConversationModel } from "../use-conversation-model.js";
+import { useReasoningLevel } from "../../components/ReasoningSlider.js";
+import { choiceOfRow, ConversationModelContext, useConversationEnvironment, useConversationModel } from "../use-conversation-model.js";
 import { useInputStatusRow } from "../use-input-status-row.js";
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 const EASY = "claude-sonnet-4-5";
 const HARD = "gpt-5.4";
 const judged: ModelPick = {
   first: { reason: "easy", messageId: "m1", model: EASY, probability: 0.91, latencyMs: 210, judge: { model: "judge", onThisComputer: true } },
 };
-const own: ConversationModelView["own"] = {
+const own = {
   active: { kind: "api", vendor: "claude", model: EASY },
   projection: {
     vendor: "claude", model: EASY, contextWindow: 200_000, pricing: {}, modalities: {}, imageTokenRoute: { kind: "conservative" },
     output: { requested: 8_000, requestedSource: "host-default", effective: 8_000, effectiveSource: "host-default" },
   },
-};
+  reasoning: { vendor: "claude", model: EASY, enableThinking: true, thinkingBudgetTokens: 4_000, outputTokenLimit: 32_000, catalogModel: undefined },
+} satisfies ConversationModelView["own"];
 const viewOf = (over: Partial<ConversationModelView> = {}): ConversationModelView => ({
   sessionId: "s1", own, pick: judged, automatic: true, picksHere: true, hard: HARD, easy: EASY, ...over,
 });
@@ -36,6 +38,8 @@ function host(initial: ConversationModelView) {
     chatConversationModelSet: vi.fn(async () => ({ ok: true as const })),
     onChatConversationModelChanged: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     onSettingsUpdated: () => () => undefined,
+    onSubscriptionRuntimeStatusUpdated: () => () => undefined,
+    subscriptionRuntimeStatus: async () => ({ ok: false }),
     getSettings: async () => ({ activeChatModel: { kind: "none", reason: "no-connected-provider" }, llm: { vendors: {} } }),
   } as unknown as AveApi;
   return { api, change: (next: ConversationModelView) => { view = next; for (const listener of listeners) listener(); } };
@@ -101,6 +105,49 @@ describe("the composer of a conversation with its own model", () => {
     expect(result.current.row.activeChatModel).toMatchObject({ kind: "api" });
     // Provider, then who chose, then the model.
     expect(result.current.row.vendorModel).toMatch(new RegExp(`^.+ · .+ · ${EASY}$`));
+  });
+
+  it.each([
+    ["Settings on another provider", env],
+    ["Settings on a plan", { ...env, chatReasoningAvailable: false }],
+  ])("shows and saves the reasoning level of its own provider: %s", async (_name, settingsEnv) => {
+    const { api, change } = host(viewOf());
+    const updateSettings = vi.fn(async (_patch: unknown) => ({ ok: true }));
+    vi.stubGlobal("aveApi", { getSettings: async () => ({ llm: { provider: "openai", vendors: {} } }), onSettingsUpdated: () => () => undefined, updateSettings });
+    const onToggle = vi.fn();
+    let available = false;
+    function Control() {
+      const { level, apply } = useReasoningLevel({ enabled: false, onToggle });
+      return <button type="button" onClick={() => { apply(level === 0 ? 3 : 0); }}>{level}</button>;
+    }
+    function Composer() {
+      const model = useConversationModel(api, "s1");
+      available = useConversationEnvironment(api, settingsEnv, model).chatReasoningAvailable;
+      return <ConversationModelContext.Provider value={model}><Control /></ConversationModelContext.Provider>;
+    }
+    render(<Composer />);
+    const button = screen.getByRole("button");
+    await waitFor(() => { expect(button.textContent).toBe("1"); });
+    expect(available).toBe(true);
+    fireEvent.click(button);
+    expect(button.textContent).toBe("0");
+    fireEvent.click(button);
+    expect(button.textContent).toBe("3");
+    expect(updateSettings.mock.calls).toEqual([
+      [{ llm: { vendors: { claude: { enableThinking: false } } } }],
+      [{ llm: { vendors: { claude: { enableThinking: true, thinkingBudgetTokens: 16_000 } } } }],
+    ]);
+    expect(onToggle).not.toHaveBeenCalled();
+    act(() => { change(viewOf({ own: { ...own, reasoning: { ...own.reasoning, thinkingBudgetTokens: 8_000 } } })); });
+    await waitFor(() => { expect(button.textContent).toBe("2"); });
+  });
+
+  it("offers no API reasoning level on a plan", async () => {
+    const onPlan = viewOf({ own: { ...own, active: { kind: "subscription", provider: "claude-code", model: "m" }, reasoning: null } });
+    const { api } = host(onPlan);
+    const { result } = renderHook(() => useConversationEnvironment(api, env, useConversationModel(api, "s1")));
+    await waitFor(() => { expect(result.current.subscriptionRuntimeSelected).toBe(true); });
+    expect(result.current.chatReasoningAvailable).toBe(false);
   });
 
   it("changes nothing for a conversation that follows Settings, or for the answer of another session", async () => {

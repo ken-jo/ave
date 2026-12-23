@@ -1,12 +1,17 @@
 import type { ActiveChatModel } from "./active-chat-model.js";
-import type { ChatModelProjection } from "./chat-model-projection.js";
+import type { ChatModelProjection, ReasoningRoute } from "./chat-model-projection.js";
 import type { ConversationModelChoice, ModelPick } from "./orchestrator.js";
 
 /** What a chat window shows about the model of one conversation. */
 export interface ConversationModelView {
   sessionId: string;
   /** The model the next message goes to when the conversation has its own; null follows Settings. */
-  own: { active: Exclude<ActiveChatModel, { kind: "none" }>; projection: ChatModelProjection } | null;
+  own: {
+    active: Exclude<ActiveChatModel, { kind: "none" }>;
+    projection: ChatModelProjection;
+    /** Null on a subscription, which has its own control. */
+    reasoning: ReasoningRoute | null;
+  } | null;
   pick: ModelPick | null;
   /** The orchestrator chooses here: it has, or it will with the first message. */
   automatic: boolean;

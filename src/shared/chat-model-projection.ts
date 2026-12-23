@@ -1,8 +1,11 @@
 import type { LLMSettings } from "../data/settings-store.js";
 import {
-  resolveContextWindowForRoute, resolveSubscriptionImageTokenRoute, type ResolvedOutputTokenLimit, type RouteInputModalities,
+  resolveContextWindowForRoute, resolveSubscriptionImageTokenRoute,
+  type ResolvedOutputTokenLimit, type ResolvedReasoningSupport, type RouteInputModalities,
 } from "./context-budget.js";
-import { activeLlmRouteModel, narrowLlmVendor, type LLMVendor } from "./llm-vendor-defaults.js";
+import {
+  activeLlmRouteModel, getLlmVendorSettings, narrowLlmVendor, type LLMVendor, type LLMVendorSettings,
+} from "./llm-vendor-defaults.js";
 import type { ModelPricingRoute } from "./model-pricing.js";
 import type { ImageTokenRoute } from "./multimodal-token-estimate.js";
 
@@ -39,4 +42,19 @@ export function projectChatModel(
     imageTokenRoute: llm.activeChatRuntime?.kind === "subscription"
       ? resolveSubscriptionImageTokenRoute(llm.activeChatRuntime) : route.imageTokenRoute,
   };
+}
+
+/** What the reasoning control shows for the model `llm` selects, and the provider whose settings hold it. */
+export interface ReasoningRoute extends Pick<LLMVendorSettings, "enableThinking" | "thinkingBudgetTokens" | "outputTokenLimit" | "catalogModel"> {
+  vendor: LLMVendor;
+  model: string;
+  baseUrl?: string | undefined;
+  reasoning?: ResolvedReasoningSupport | undefined;
+}
+
+export function reasoningRoute(llm: Pick<LLMSettings, "vendors" | "modelListCache"> & { provider: unknown }): ReasoningRoute {
+  const vendor = narrowLlmVendor(llm.provider);
+  const { enableThinking, thinkingBudgetTokens, outputTokenLimit } = getLlmVendorSettings(llm.vendors, vendor);
+  const { model, baseUrl, catalogModel, reasoning } = resolveContextWindowForRoute({ ...llm, provider: vendor });
+  return { vendor, enableThinking, thinkingBudgetTokens, outputTokenLimit, model, baseUrl, catalogModel, reasoning };
 }
