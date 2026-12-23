@@ -192,13 +192,13 @@ describe("FolderView", () => {
     fireEvent.click(row(`${ROOT}/src`));
     await waitFor(() => expect(columns()).toEqual([ROOT, `${ROOT}/src`]));
     fireEvent.change(screen.getByTestId("folder-search"), { target: { value: "retry" } });
-    await waitFor(() => expect(searchFiles).toHaveBeenCalledWith("retry", { folder: `${ROOT}/src` }));
+    await waitFor(() => expect(searchFiles).toHaveBeenCalledWith("retry", { folder: `${ROOT}/src`, box: expect.any(String) }));
     const results = await screen.findByTestId("folder-search-results");
     expect(within(results).getByRole("option").textContent).toBe("payments/retry-policy.ts");
   });
 
   it("says that the search stopped at its limit instead of that nothing matches", async () => {
-    Object.assign(window.ave.workspace, { searchFiles: vi.fn(async (query: string) => ({ ok: true, matches: [], truncated: query === "deep" })) });
+    Object.assign(window.ave.workspace, { searchFiles: vi.fn(async (query: string) => ({ ok: true, matches: [], truncated: query === "deep", listingCut: query === "deep" })) });
     await openView();
     const none = /No matching files|맞는 파일이 없습니다/;
     fireEvent.change(screen.getByTestId("folder-search"), { target: { value: "deep" } });

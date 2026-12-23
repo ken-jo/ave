@@ -19,14 +19,14 @@ import { clearWorkspaceFileSearchCache, searchWorkspaceFiles } from "../workspac
 describe("searchWorkspaceFiles in-flight listing", () => {
   it("refreshes concurrent Windows listings and coalesces other listings", async () => {
     clearWorkspaceFileSearchCache();
-    const args = (query: string) => ({ query, roots: ["/ws"], cwd: "/ws", extraAllowed: [], requester: 1 });
+    const args = (query: string) => ({ query, roots: ["/ws"], cwd: "/ws", extraAllowed: [], box: "1:a" });
     const results = await Promise.all([
       searchWorkspaceFiles(args("a")),
       searchWorkspaceFiles(args("ap")),
       searchWorkspaceFiles(args("app")),
     ]);
     // The last keystroke's search reports that the listing was cut, also when it shares the walk of a cancelled one.
-    expect(results.at(-1)).toEqual({ matches: [], truncated: true });
+    expect(results.at(-1)).toEqual({ matches: [], truncated: true, listingCut: true });
     expect(listFileNames).toHaveBeenCalledTimes(process.platform === "win32" ? 3 : 1);
   });
 });

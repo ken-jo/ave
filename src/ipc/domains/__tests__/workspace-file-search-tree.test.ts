@@ -30,7 +30,7 @@ vi.mock("node:fs/promises", async original => {
 import { configureHostResources } from "../../../main/host-resources.js";
 import { createFilePathPolicy, createStageWorkspacesSkip } from "../../../tools/file-access-policy.js";
 import { assertReadableFilePath } from "../../../tools/file-read-core.js";
-import { listFileNames } from "../../../tools/file-tools.js";
+import { collectFiles, listFileNames } from "../../../tools/file-tools.js";
 import { clearWorkspaceFileSearchCache, searchWorkspaceFiles } from "../workspace-file-search.js";
 
 let base: string;
@@ -90,8 +90,8 @@ function plainSearch(folder: string, unreadable?: string): string[] {
   return below(folder, 8).sort();
 }
 
-const search = (query: string, folder?: string, requester?: number) => searchWorkspaceFiles({
-  query, roots: [project], cwd: project, extraAllowed: [], requester, ...(folder ? { folder: { path: folder, root: project } } : {}),
+const search = (query: string, folder?: string, box?: string) => searchWorkspaceFiles({
+  query, roots: [project], cwd: project, extraAllowed: [], box, ...(folder ? { folder: { path: folder, root: project } } : {}),
 });
 const names = (result: { matches: Array<{ relativePath: string }> }) => result.matches.map(match => match.relativePath);
 
@@ -128,7 +128,7 @@ describe("workspace search on a tree with files it must not show", () => {
       symlinkSync(outside, folder, "junction");
     };
     try {
-      expect(await search("swap-a", project)).toEqual({ matches: [], truncated: false });
+      expect(await search("swap-a", project)).toEqual({ matches: [], truncated: false, listingCut: false });
     } finally {
       rmSync(folder, { recursive: true, force: true });
       rmSync(`${folder}-old`, { recursive: true, force: true });
@@ -151,24 +151,28 @@ describe("the hint that there is more", () => {
     try {
       const cut = await search("", many());
       expect(cut.matches).toHaveLength(50);
-      expect(cut.truncated).toBe(true);
+      expect(cut).toMatchObject({ truncated: true, listingCut: false });
     } finally {
       rmSync(extra);
     }
   });
 
-  it("does not let refused files use up the listing limit", async () => {
-    const readable = async (limit: number) => {
-      const listed = await listFileNames(many(), limit);
-      return { files: listed.files.filter(file => file.relativePath.endsWith("m.ts")).length, truncated: listed.truncated };
-    };
-    expect(await readable(51)).toEqual({ files: 50, truncated: false });
-    expect(await readable(50)).toEqual({ files: 50, truncated: true });
-    expect(await readable(20)).toEqual({ files: 20, truncated: true });
+  it("cuts the listing of nested folders at the same file as glob_files", async () => {
+    const nested = join(project, "nested");
+    for (const file of ["a/1.ts", "a/b/2.ts", "a/b/c/3.ts", "a/z.ts", "b.ts", "c/4.ts", "c/d/5.ts", "e.ts"]) put(join(nested, file));
+    for (let limit = 1; limit <= 9; limit++) {
+      const globbed = await collectFiles(nested, { pattern: "**/*", limit });
+      if (!globbed.ok) throw new Error("the glob failed");
+      const listed = await listFileNames(nested, limit);
+      expect(listed.files.map(file => file.path)).toEqual(globbed.value.files.map(file => file.path));
+      expect(listed.files).toHaveLength(Math.min(limit, 8));
+      expect(listed.truncated).toBe(limit <= 8);
+      expect(globbed.value.truncated).toBe(limit <= 8);
+    }
   });
 });
 
-describe("a newer search from the same window", () => {
+describe("a newer search from the same box", () => {
   it("stops the walk of the older one, which then finds nothing", async () => {
     const root = join(project, "deep");
     put(join(root, "one", "two", "deep-a.ts"));
@@ -183,12 +187,12 @@ describe("a newer search from the same window", () => {
       reached();
       return held;
     };
-    const older = search("deep", root, 1);
+    const older = search("deep", root, "1:a");
     await started;
-    const newer = search("deep-a", root, 1);
-    const elsewhere = search("deep-a", root, 2);
+    const newer = search("deep-a", root, "1:a");
+    const elsewhere = search("deep-a", root, "1:b");
     release();
-    expect(await older).toEqual({ matches: [], truncated: false });
+    expect(await older).toEqual({ matches: [], truncated: false, listingCut: false });
     expect(names(await newer)).toEqual(["one/two/deep-a.ts"]);
     expect(names(await elsewhere)).toEqual(["one/two/deep-a.ts"]);
     expect(opened.filter(path => path === root)).toHaveLength(3);

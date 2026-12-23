@@ -67,6 +67,7 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Array<{ path: string; relativePath: string }> | null>(null);
   const [searchLimited, setSearchLimited] = useState(false);
+  const [searchBox] = useState(() => crypto.randomUUID());
   // A restored view walks back to where it was, one listing at a time, like a search result.
   const [revealQueue, setRevealQueue] = useState<string[]>(() => {
     const target = initialLocation?.selection ?? initialLocation?.path;
@@ -342,14 +343,14 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
     if (!trimmed) { setMatches(null); return; }
     let cancelled = false;
     const timer = setTimeout(() => {
-      void window.ave.workspace.searchFiles(trimmed, { folder }).then((result) => {
+      void window.ave.workspace.searchFiles(trimmed, { folder, box: searchBox }).then((result) => {
         if (cancelled) return;
         setMatches(result.ok ? result.matches : []);
-        setSearchLimited(result.ok && result.truncated);
+        setSearchLimited(result.ok && result.listingCut);
       }, () => { if (!cancelled) { setMatches([]); setSearchLimited(false); } });
     }, SEARCH_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [query, folder]);
+  }, [query, folder, searchBox]);
   // Report where the view is once it has settled; a restore in progress has not got there yet.
   const onLocationChangeRef = useRef(onLocationChange);
   onLocationChangeRef.current = onLocationChange;

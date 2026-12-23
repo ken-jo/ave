@@ -2398,7 +2398,8 @@ interface NamedEntry {
 
 /**
  * File names below `root` in the order, and with the limits, of `walk`. Every folder is judged right before it is opened, the
- * next ones in listing order together. Files are NOT judged: whoever shows one judges it with `createWalkJudge`.
+ * next ones in listing order together. Files are NOT judged, so a refused one counts towards the limit: whoever shows a file
+ * judges it with `createWalkJudge`.
  */
 export async function listFileNames(
   root: string,
@@ -2406,13 +2407,12 @@ export async function listFileNames(
   { withDrive = createWindowsDriveOperation(), signal }: { withDrive?: ReturnType<typeof createWindowsDriveOperation>; signal?: AbortSignal } = {},
 ): Promise<{ files: Array<{ path: string; relativePath: string }>; truncated: boolean }> {
   const state = newWalkState(withDrive);
-  const judge = (paths: readonly string[]) => withDrive(() => withLocalityDecision(() => {
-    const leftOut = createWalkJudge(root);
-    return paths.map(path => leftOut(path));
-  }));
   const readFolders = async (folders: readonly NamedEntry[]) => {
     signal?.throwIfAborted();
-    const leftOut = judge(folders.map(folder => folder.path));
+    const leftOut = withDrive(() => withLocalityDecision(() => {
+      const judge = createWalkJudge(root);
+      return folders.map(folder => judge(folder.path));
+    }));
     await Promise.all(folders.map(async (folder, index) => {
       folder.entries = [];
       if (leftOut[index]) return;
@@ -2429,22 +2429,7 @@ export async function listFileNames(
       }
     }));
   };
-  let files: string[] = [];
-  let counted = 0;
-  // A file nobody may see must not use up the limit, so a full list is judged before it ends the walk.
-  const full = async () => {
-    const readable = files.slice(0, counted);
-    for (let start = counted; start < files.length; start += WALK_JUDGE_CHUNK) {
-      signal?.throwIfAborted();
-      const chunk = files.slice(start, start + WALK_JUDGE_CHUNK);
-      const leftOut = judge(chunk);
-      const present = await Promise.all(chunk.map((path, index) => !leftOut[index] && stat(path).then(() => true, () => false)));
-      readable.push(...chunk.filter((_, index) => present[index]));
-    }
-    files = readable;
-    counted = files.length;
-    return counted >= limit;
-  };
+  const files: string[] = [];
   // Entries still to list, the next one last. A folder is replaced by its entries, so the order is that of `walk`.
   const pending: NamedEntry[] = [{ path: root, file: false, depth: MAX_LIST_DEPTH }];
   const nextFolders = () => {
@@ -2471,7 +2456,7 @@ export async function listFileNames(
       }
       if (entry.file) {
         files.push(entry.path);
-        if (files.length >= limit && await full()) {
+        if (files.length >= limit) {
           state.truncated = true;
           break;
         }

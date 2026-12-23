@@ -136,14 +136,14 @@ describe("workspace roots with native drive spelling", () => {
 
   it("matches a differently spelled folder while returning its native registered root", async () => {
     const result = await invoke(CHANNELS.workspace.searchFiles, "notes", { folder: "d:/projects/mixed/src" });
-    expect(result).toEqual({ ok: true, truncated: false, matches: [{
+    expect(result).toEqual({ ok: true, truncated: false, listingCut: false, matches: [{
       path: `${fixture.root}\\src\\notes.md`, relativePath: "notes.md", root: fixture.root, bytes: 1,
     }] });
     expect(fixture.listFileNames).toHaveBeenCalledWith(`${fixture.root}\\src`, 20_000, expect.objectContaining({ withDrive: expect.any(Function) }));
   });
 
   it("walks native roots and returns them from an unscoped search", async () => {
-    expect(await invoke(CHANNELS.workspace.searchFiles, "notes")).toEqual({ ok: true, truncated: false, matches: [{
+    expect(await invoke(CHANNELS.workspace.searchFiles, "notes")).toEqual({ ok: true, truncated: false, listingCut: false, matches: [{
       path: `${fixture.root}\\notes.md`, relativePath: "notes.md", root: fixture.root, bytes: 1,
     }] });
     expect(fixture.listFileNames.mock.calls.map(([path]) => path)).toEqual([fixture.cwd, fixture.root]);

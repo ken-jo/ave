@@ -202,7 +202,7 @@ describe("Composer — @file mention", () => {
     fireEvent.change(ta, { target: { value: "explain @app" } });
 
     await waitFor(() => expect(screen.getAllByTestId(/^resource-mention-item-/)).toHaveLength(2));
-    expect(searchFiles).toHaveBeenLastCalledWith("app");
+    expect(searchFiles).toHaveBeenLastCalledWith("app", { box: expect.any(String) });
     expect(screen.getByTestId("resource-mention-hint").textContent).toMatch(/reference|참조/);
 
     await act(async () => { fireEvent.keyDown(ta, { key: "ArrowDown" }); });
@@ -245,7 +245,7 @@ describe("Composer — @file mention", () => {
     await act(async () => { fireEvent.keyDown(ta, { key: "Enter" }); });
     expect(lastAttachments).toEqual([]);
 
-    await waitFor(() => expect(searchFiles).toHaveBeenLastCalledWith("zzz"));
+    await waitFor(() => expect(searchFiles).toHaveBeenLastCalledWith("zzz", { box: expect.any(String) }));
     await act(async () => { resolveSecond({ ok: true, matches: [MATCHES[1]], truncated: false }); });
     await waitFor(() => expect(screen.getAllByTestId(/^resource-mention-item-/)).toHaveLength(1));
   });
@@ -263,7 +263,7 @@ describe("Composer — @file mention", () => {
   });
 
   it("says that the search stopped at its limit, with rows and without, and Enter without rows still sends", async () => {
-    installWorkspace(vi.fn(async (query: string) => ({ ok: true, matches: query === "app" ? MATCHES : [], truncated: query !== "none" })) as never);
+    installWorkspace(vi.fn(async (query: string) => ({ ok: true, matches: query === "app" || query === "more" ? MATCHES : [], truncated: true, listingCut: query !== "none" && query !== "more" })) as never);
     const onSend = vi.fn();
     render(<Harness onSend={onSend} />);
     const ta = textarea();
@@ -283,9 +283,29 @@ describe("Composer — @file mention", () => {
     await act(async () => { fireEvent.keyDown(ta, { key: "Enter" }); });
     expect(onSend).toHaveBeenCalledTimes(1);
 
+    // More matches than rows is the everyday case and no reason for the message.
+    fireEvent.change(ta, { target: { value: "@more" } });
+    await waitFor(() => expect(screen.getAllByTestId(/^resource-mention-item-/)).toHaveLength(2));
+    expect(screen.queryByTestId("resource-mention-limit")).toBeNull();
+
     fireEvent.change(ta, { target: { value: "@none" } });
     await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
     expect(screen.queryByTestId("resource-mention-menu")).toBeNull();
+  });
+
+  it("names its own search box, so that two message boxes do not cancel each other", async () => {
+    const searchFiles = vi.fn(async (_query: string, _options?: { box?: string }) => ({ ok: true, matches: MATCHES, truncated: false }));
+    installWorkspace(searchFiles as never);
+    render(<><Harness /><Harness /></>);
+    const [first, second] = screen.getAllByRole("textbox") as [HTMLElement, HTMLElement];
+    fireEvent.change(first, { target: { value: "@a" } });
+    fireEvent.change(second, { target: { value: "@b" } });
+    await waitFor(() => expect(searchFiles).toHaveBeenCalledTimes(2));
+    fireEvent.change(first, { target: { value: "@ab" } });
+    await waitFor(() => expect(searchFiles).toHaveBeenCalledTimes(3));
+    const [a, b, ab] = searchFiles.mock.calls.map(([, options]) => options?.box);
+    expect(ab).toBe(a);
+    expect(b).not.toBe(a);
   });
 
   it("offers no file rows when the runtime cannot take file attachments", async () => {

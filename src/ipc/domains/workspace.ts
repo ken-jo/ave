@@ -59,12 +59,23 @@ import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import {
   searchWorkspaceFiles,
   WORKSPACE_FILE_QUERY_MAX_CHARS,
-  type WorkspaceFileMatch,
+  type WorkspaceFileSearchResult,
 } from "./workspace-file-search.js";
 
 const log = createLogger("ave");
 
 const MAX_DIR_ENTRIES = 1_000;
+
+/** The folder to search and the id of the search box; null when the page sent something else. */
+function searchOptions(raw: unknown): { folder?: string; box?: string } | null {
+  if (raw === undefined) return {};
+  if (typeof raw !== "object" || raw === null) return null;
+  const { folder, box } = raw as { folder?: unknown; box?: unknown };
+  if (folder === undefined && box === undefined) return null;
+  if (folder !== undefined && (typeof folder !== "string" || !isAbsolutePath(folder))) return null;
+  if (box !== undefined && (typeof box !== "string" || box.length > 64)) return null;
+  return { folder, box };
+}
 
 const ACK_TOKEN_TTL_MS = 60_000;
 
@@ -245,7 +256,7 @@ export type WorkspacePreviewRemoveRootResult =
   | { ok: false; error: "unauthorized" | "invalid-path" | "not-an-additional-root" | "cannot-remove-default" | "preview-failed" };
 
 type WorkspaceSearchFilesResult =
-  | { ok: true; matches: WorkspaceFileMatch[]; truncated: boolean }
+  | ({ ok: true } & WorkspaceFileSearchResult)
   | { ok: false; error: "unauthorized" | "invalid-query" | "settings-unreadable" | "folder-not-allowed" };
 
 
@@ -1142,6 +1153,10 @@ export function registerWorkspaceHandlers(
       if (typeof rawQuery !== "string" || rawQuery.length > WORKSPACE_FILE_QUERY_MAX_CHARS) {
         return { ok: false, error: "invalid-query" };
       }
+      const options = searchOptions(rawOptions);
+      if (options === null) return { ok: false, error: "invalid-query" };
+      const { folder: rawFolder, box } = options;
+      const requester = box === undefined ? {} : { box: `${e.sender.id}:${box}` };
       if (process.platform !== "win32") {
         let scope: { cwd: string; extraAllowed: string[] };
         let roots: WorkspaceRoot[];
@@ -1155,9 +1170,7 @@ export function registerWorkspaceHandlers(
           throw error;
         }
         let folder: { path: string; root: string } | undefined;
-        if (rawOptions !== undefined) {
-          const rawFolder = typeof rawOptions === "object" && rawOptions !== null ? (rawOptions as { folder?: unknown }).folder : undefined;
-          if (typeof rawFolder !== "string" || !isAbsolutePath(rawFolder)) return { ok: false, error: "invalid-query" };
+        if (rawFolder !== undefined) {
           const verdict = assertReadableFilePath(rawFolder, scope.cwd, scope.extraAllowed);
           const root = verdict.ok ? containingRoot(verdict.resolved) : null;
           if (!verdict.ok || root === null) return { ok: false, error: "folder-not-allowed" };
@@ -1168,23 +1181,21 @@ export function registerWorkspaceHandlers(
           roots: roots.map((root) => root.path),
           cwd: scope.cwd,
           extraAllowed: scope.extraAllowed,
-          requester: e.sender.id,
+          ...requester,
           ...(folder ? { folder } : {}),
         });
         return { ok: true, ...result };
       }
       // The scope, the roots and the folder's readability and membership are one judgment before the walk.
       const withDrive = createWindowsDriveOperation();
-      let judged: { scope: { cwd: string; extraAllowed: string[] }; nativeRoots: string[]; folder?: { path: string; root: string } } | "invalid-query" | "folder-not-allowed";
+      let judged: { scope: { cwd: string; extraAllowed: string[] }; nativeRoots: string[]; folder?: { path: string; root: string } } | "folder-not-allowed";
       try {
         judged = withDrive(() => withLocalityDecision(() => {
           const roots = computeRoots();
           const nativeRoots = [...new Set(roots.map((root) => root.path))];
           const [cwd, ...extraAllowed] = nativeRoots;
           const scope = { cwd, extraAllowed };
-          if (rawOptions === undefined) return { scope, nativeRoots };
-          const rawFolder = typeof rawOptions === "object" && rawOptions !== null ? (rawOptions as { folder?: unknown }).folder : undefined;
-          if (typeof rawFolder !== "string" || !isAbsolutePath(rawFolder)) return "invalid-query";
+          if (rawFolder === undefined) return { scope, nativeRoots };
           const verdict = assertReadableFilePath(rawFolder, scope.cwd, scope.extraAllowed);
           const root = verdict.ok ? containingRoot(verdict.resolved, roots) : null;
           if (!verdict.ok || root === null) return "folder-not-allowed";
@@ -1203,7 +1214,7 @@ export function registerWorkspaceHandlers(
         nativeRoots,
         cwd: scope.cwd,
         extraAllowed: scope.extraAllowed,
-        requester: e.sender.id,
+        ...requester,
         ...(folder ? { folder } : {}),
       }, withDrive);
       return { ok: true, ...result };

@@ -15,6 +15,13 @@ function nativeMatchPath(path: string): string {
   return path.replaceAll("\\", "/").replace(/^[a-z]:/u, (drive) => drive.toUpperCase());
 }
 
+/** `truncated`: more files match than are returned, or the listing was cut. `listingCut`: only the latter. */
+export interface WorkspaceFileSearchResult {
+  matches: WorkspaceFileMatch[];
+  truncated: boolean;
+  listingCut: boolean;
+}
+
 export interface WorkspaceFileMatch {
   path: string;
   relativePath: string;
@@ -92,15 +99,15 @@ type SearchArgs = {
    * them up), a file created a moment ago is found, and only file names are matched.
    */
   folder?: { path: string; root: string };
-  /** The window that asks. Its next search of the same folder (or of all roots) cancels this one, which then finds nothing. */
-  requester?: number;
+  /** The search box that asks. Its next search cancels this one, which then finds nothing. */
+  box?: string;
   now?: number;
 } & ({ roots: readonly string[]; nativeRoots?: never } | { nativeRoots: readonly string[]; roots?: never });
 
 export async function searchWorkspaceFiles(args: SearchArgs, withDrive = createWindowsDriveOperation()):
-Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
-  if (args.requester === undefined) return search(args, withDrive);
-  const box = `${args.requester}:${args.folder?.path ?? ""}`;
+Promise<WorkspaceFileSearchResult> {
+  const { box } = args;
+  if (box === undefined) return search(args, withDrive);
   running.get(box)?.abort();
   const controller = new AbortController();
   running.set(box, controller);
@@ -112,11 +119,11 @@ Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
 }
 
 async function search(args: SearchArgs, withDrive: ReturnType<typeof createWindowsDriveOperation>, signal?: AbortSignal):
-Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
+Promise<WorkspaceFileSearchResult> {
   const query = args.query.trim().toLowerCase();
   const now = args.now ?? Date.now();
   const scored: Array<{ score: number; match: Candidate }> = [];
-  let truncated = false;
+  let listingCut = false;
   const isWindows = process.platform === "win32";
   const folder = args.folder;
   let walked: string | undefined;
@@ -124,7 +131,7 @@ Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
     const root = isWindows ? folder.root : resolvePathForPolicy(folder.root);
     walked = isWindows ? folder.path : resolvePathForPolicy(folder.path);
     const listing = await listFileNames(walked, MAX_FILES_PER_ROOT, { withDrive, signal });
-    truncated = listing.truncated;
+    listingCut = listing.truncated;
     for (const file of listing.files) {
       const score = rankByName(query, file.relativePath);
       if (score !== null) scored.push({ score, match: { ...file, root } });
@@ -136,7 +143,7 @@ Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
     for (const inputRoot of roots) {
       const root = isWindows ? inputRoot : resolvePathForPolicy(inputRoot);
       const listing = await listRoot(root, now, { withDrive, signal });
-      truncated ||= listing.truncated;
+      listingCut ||= listing.truncated;
       for (const file of listing.files) {
         const score = rank(query, file.relativePath);
         if (score !== null) scored.push({ score, match: { ...file, root } });
@@ -149,7 +156,7 @@ Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
     || a.match.relativePath.localeCompare(b.match.relativePath));
   // One more than is shown, so the hint that there is more rests on a file the user may see.
   const readable = await readableMatches(scored.map(({ match }) => match), MAX_MATCHES + 1, walked, args, withDrive, signal);
-  return { matches: readable.slice(0, MAX_MATCHES), truncated: truncated || readable.length > MAX_MATCHES };
+  return { matches: readable.slice(0, MAX_MATCHES), truncated: listingCut || readable.length > MAX_MATCHES, listingCut };
 }
 
 /**

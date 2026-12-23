@@ -1916,10 +1916,12 @@ export interface AveWorkspaceApi {
   /**
    * Composer `@file` autocomplete. Only the query crosses; main walks the
    * current roots, applies the Layer-0 sensitive filter and the read-scope guard. With `folder` (the folder view's
-   * "find in this folder") main searches that one folder of a registered root and matches file names only.
+   * "find in this folder") main searches that one folder of a registered root and matches file names only. `box` names the
+   * search box: its next search cancels the one still running, which then finds nothing.
+   * `truncated`: more files match than are returned, or the listing was cut. `listingCut`: only the latter.
    */
-  searchFiles: (query: string, options?: { folder: string }) => Promise<
-    | { ok: true; matches: WorkspaceFileMatch[]; truncated: boolean }
+  searchFiles: (query: string, options?: { folder?: string; box?: string }) => Promise<
+    | { ok: true; matches: WorkspaceFileMatch[]; truncated: boolean; listingCut: boolean }
     | { ok: false; error: "unauthorized" | "invalid-query" | "settings-unreadable" | "folder-not-allowed" }
   >;
   /**
