@@ -1304,6 +1304,8 @@ keeps its own rules (§11).
        configuration chose it. A literal proxy address is its own one
        answer, judged the same way (IPv4-mapped and NAT64 forms included).
      - Any other PAC kind fails `SOURCE_UNREACHABLE` reason `proxy`.
+     - A proxy entered in Ave is used instead of the PAC answer, with its user
+       name and password; it fails with reason `entered-proxy`.
      - Beyond a proxy that resolves the target itself, the proxy is trusted.
        `trusted-proxy.test.ts` pins that boundary.
    - **git over http(s)**:

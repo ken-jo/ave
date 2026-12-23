@@ -204,6 +204,7 @@ export function ProxyTab(access: ProxySettingAccess): ReactElement {
           <p>{t("proxyTab.changeCuts")}</p>
           <p>{t("proxyTab.nameLookup")}</p>
           <p>{t("proxyTab.remoteAgents")}</p>
+          <p>{t("proxyTab.browserFetch")}</p>
         </div>
       </SettingsSection>
     </div>

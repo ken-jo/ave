@@ -41,6 +41,8 @@ describe("the proxy page", () => {
     await mountPage(view());
     expect(screen.getByTestId("proxy-route").textContent).toContain("Current route: PROXY proxy.test:8080; direct connection");
     expect(screen.queryByTestId("proxy-manual")).toBeNull();
+    // What the setting does not cover is named on the page.
+    for (const exception of ["proxyTab.remoteAgents", "proxyTab.browserFetch"]) expect(screen.getByText(t(exception))).toBeTruthy();
   });
 
   it("waits for an address before it switches to manual, then saves everything in one step", async () => {

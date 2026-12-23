@@ -34,6 +34,15 @@ export function configureProxyDoor(next: ProxyDoorOptions): void {
   options = next;
 }
 
+/** The entered proxy's answer for one address, or nothing while Ave follows the computer. */
+export async function enteredProxyRoutes(url: string): Promise<readonly EgressRelayRoute[] | undefined> {
+  return options?.inUse() ? options.routes(url) : undefined;
+}
+
+export function enteredProxyInUse(): boolean {
+  return options?.inUse() === true;
+}
+
 /** The door's address with its token, for an environment variable only: a command line is readable by other programs. */
 export async function proxyDoorUrl(): Promise<string | undefined> {
   if (!options?.inUse()) return undefined;
@@ -142,7 +151,8 @@ function assertNotThisComputer(host: string): void {
   }
 }
 
-function refusedBy(route: ProxyRoute, status: number): DoorRefusal {
+/** What a proxy's refusal means. A refused password is held back from now on. */
+export function refusedBy(route: ProxyRoute, status: number): Error {
   if (status !== 407) return new DoorRefusal(502, `the configured proxy ${proxyOrigin({ scheme: route.kind, host: route.host, port: route.port })} refused the connection (HTTP ${status})`);
   if (route.auth) markProxyCredentialsRejected(route.host, route.port, basicAuthorization(route.auth));
   return new DoorRefusal(502, proxyPasswordError(proxyOrigin({ scheme: route.kind, host: route.host, port: route.port }), route.auth !== undefined).message);

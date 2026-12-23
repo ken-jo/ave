@@ -2,7 +2,7 @@
  * Allow HTTPS/SSH, HTTP only after its source gate, and no remote protocols for local calls; disable file protocol, submodules, hooks, fsmonitor, redirects, filters, and automatic maintenance.
  * Use OS proxy policy; clear credential helpers for stored tokens and cleartext routes without token consent; pin checked DNS answers or run SSH preflight.
  * Enforce timeout, cancellation, and output caps; classify remote failures separately from local command failures. */
-import { proxyDoorUrl } from "../../main/proxy-door.js";
+import { enteredProxyInUse, proxyDoorUrl } from "../../main/proxy-door.js";
 import type { ChildProcessByStdio } from "node:child_process";
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { promises as dns } from "node:dns";
@@ -169,6 +169,8 @@ function unreachableDetail(text: string, host: string): MarketplaceErrorDetail<"
     if (!pattern.test(text)) continue;
     return reason === "offline" ? { reason } : { reason, host };
   }
+  // Git says only that the tunnel was refused; the entered proxy is what the person can correct.
+  if (/connect tunnel failed|from proxy after connect/u.test(text) && enteredProxyInUse()) return { reason: "entered-proxy", host };
   const status = HTTP_STATUS.exec(text);
   return status ? { reason: "http-status", host, status: Number(status[1]) } : undefined;
 }

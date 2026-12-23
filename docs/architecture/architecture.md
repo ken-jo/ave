@@ -1839,7 +1839,9 @@ Until then Chromium attaches the old password by itself, once for every connecti
 it is opening at that moment: a page with 20 hosts can send it 20 times. A password that cannot be
 decrypted counts as none; the proxy still applies. The
 renderer gets the user name and whether a password is stored, never the
-password. Remote agents (A2A) do not use the proxy. The public-address guard still looks names up on this
+password. Remote agents (A2A) do not use the proxy. The agent's
+`browser.fetch` refuses a site behind a proxy, because the site's address cannot be
+checked from here; its error names the browser tab as the way. The public-address guard still looks names up on this
 computer, also for a model server the person entered.
 
 Programs that Ave starts outside the sandbox (the subscription CLIs, marketplace
@@ -1857,6 +1859,11 @@ random token that takes each route from the same resolver and signs in itself.
   `NODE_USE_ENV_PROXY`, without which Node ignores the variables; a program that
   ignores them still connects directly.
 - While Ave follows the computer, these programs keep what they had.
+
+Marketplace, extension and extension dependency downloads
+([`pinned-fetch.ts`](../../src/marketplace/net/pinned-fetch.ts)) sign in to an entered
+proxy themselves, on the desktop and on the headless host. A refused password is
+sent once, and an exception keeps the address check of a direct connection.
 
 The [installed CLI subscription runtime](claude-code-subscription-runtime.md)
 defines its model selection, billing disclosure and isolated authentication.
