@@ -1,7 +1,10 @@
 import { isSubscriptionRuntimeId, type SubscriptionRuntimeId } from "./subscription-runtime.js";
 
-/** Cap pin lists to bound corrupted-profile rendering. */
+/** Favorites a list offers room for; only the ones it can show count. */
 export const MAX_PINNED_MODELS = 24;
+
+/** Bounds the stored list, favorites of providers that are gone included, against a corrupted profile. */
+export const MAX_STORED_PINNED_MODELS = 200;
 
 const SUBSCRIPTION_PIN_PREFIX = "subscription:";
 

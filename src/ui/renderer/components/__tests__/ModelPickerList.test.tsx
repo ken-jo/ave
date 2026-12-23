@@ -131,10 +131,27 @@ describe("model picker favorites", () => {
   });
 
   it("says when no more favorites fit instead of dropping the new one", () => {
-    const { onTogglePin } = renderList({ pinned: Array.from({ length: MAX_PINNED_MODELS }, (_, index) => `other-${index}`) });
+    const full = Array.from({ length: MAX_PINNED_MODELS }, (_, index) => `other-${index}`);
+    const { onTogglePin, update } = renderList({ pinned: full });
+    fireEvent.click(screen.getByTestId("model-picker-star:api:openai::beta-1"));
+    // Favorites nothing offers now stay stored without using up the room.
+    expect(onTogglePin).toHaveBeenCalledOnce();
+    onTogglePin.mockClear();
+    update({ pinned: full, options: [...OPTIONS, ...full.map((id) => apiOption("claude", id, "Claude"))] });
     fireEvent.click(screen.getByTestId("model-picker-star:api:openai::beta-1"));
     expect(onTogglePin).not.toHaveBeenCalled();
     expect(screen.getByTestId("llm-tab:model-search-status")).toHaveTextContent(t("modelPicker.favoritesFull", { count: MAX_PINNED_MODELS }));
+  });
+});
+
+describe("model picker roles", () => {
+  it("gives the stars a group of their own, so the list owns nothing but options", () => {
+    renderList({ pinned: ["beta-1"] });
+    fireEvent.click(tab("api:claude"));
+    const stars = ["alpha-1", "alpha-2"].map((id) => screen.getByTestId(`model-picker-star:api:claude::${id}`));
+    const owner = screen.getByRole("group", { name: t("modelPicker.favorites") });
+    expect(owner.getAttribute("aria-owns")?.split(" ")).toEqual(stars.map((star) => star.id));
+    expect(screen.getByRole("listbox")).not.toContainElement(owner);
   });
 });
 

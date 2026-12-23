@@ -3,7 +3,7 @@ import { isTelemetryLevel, telemetryLevel, telemetryLevelFlags } from "../shared
 import { LlmProviderSettingsError } from "../shared/custom-provider.js";
 import { ACCESSIBILITY_SIGNAL_SETTING_KEYS, isAccessibilitySignalMode } from "../shared/accessibility-signals.js";
 import { isDocumentOpenMode, type DocumentSettings } from "../shared/document-settings.js";
-import { MAX_PINNED_MODELS } from "../shared/pinned-models.js";
+import { MAX_STORED_PINNED_MODELS } from "../shared/pinned-models.js";
 import { isEditorCommandSetting } from "../shared/editor-command.js";
 import { isWorkBoardToolApprovalSurface, type WorkBoardSettings } from "../shared/work-board-types.js";
 import {
@@ -167,7 +167,7 @@ function normalizePinnedModels(input: unknown): string[] {
     if (!id || seen.has(id)) continue;
     seen.add(id);
     out.push(id);
-    if (out.length >= MAX_PINNED_MODELS) break;
+    if (out.length >= MAX_STORED_PINNED_MODELS) break;
   }
   return out;
 }

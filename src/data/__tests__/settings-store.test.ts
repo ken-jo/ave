@@ -56,7 +56,7 @@ import {
 import { modelDeprecationForRoute } from "../../shared/model-deprecation.js";
 import { llmModelListCacheKey, MAX_CACHED_LLM_MODEL_IDS } from "../../shared/llm-model-list.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
-import { parseSubscriptionModelPin, subscriptionModelPin } from "../../shared/pinned-models.js";
+import { MAX_PINNED_MODELS, parseSubscriptionModelPin, subscriptionModelPin } from "../../shared/pinned-models.js";
 import { MAX_SUBSCRIPTION_RUNTIME_MODEL_ID_LENGTH } from "../../shared/subscription-runtime.js";
 import { routeExternalUrl } from "../../boot/steps/plugin-runtime/external-url.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -3992,6 +3992,13 @@ describe("retired vendor profile migration", () => {
     expect(pinned.map(parseSubscriptionModelPin)).toEqual([
       null, null, { provider: "codex", modelId: "plan-mini" }, { provider: "claude-code", modelId: "" },
     ]);
+  });
+
+  it("keeps favorites beyond what a list shows, so ones of a provider that is gone do not push out new ones", async () => {
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    const pinnedModels = Array.from({ length: MAX_PINNED_MODELS + 1 }, (_, index) => `model-${index}`);
+    await service.patch({ llm: { pinnedModels } });
+    expect(service.get("llm").pinnedModels).toEqual(pinnedModels);
   });
 
   it("does not let a patch set the marker", async () => {

@@ -11,7 +11,7 @@ import {
   isOpenAICompatiblePresetVendor,
 } from "../../../shared/llm-vendor-defaults.js";
 import { isOpenRouterFreeModel } from "../../../shared/openrouter-free-models.js";
-import { MAX_PINNED_MODELS } from "../../../shared/pinned-models.js";
+import { MAX_PINNED_MODELS, MAX_STORED_PINNED_MODELS } from "../../../shared/pinned-models.js";
 import { getVendorOption } from "../constants.js";
 import { modelBillingDisclosure } from "../utils/model-billing.js";
 import {
@@ -169,6 +169,10 @@ export function ModelPickerList({
     ...(showsFavorites ? favorites.map((option) => option.value)
       : providerGroups.flatMap(({ groups }) => groups.flatMap((group) => group.items.map((option) => option.value)))),
   ];
+  const starId = (rowValue: string) => `${baseId}-star-${shownValues.indexOf(rowValue)}`;
+  const starIds = canFavorite
+    ? options.filter((option) => option.pin !== undefined && shownValues.includes(option.value)).map((option) => starId(option.value))
+    : [];
   const rovingValue = [activeValue, value].find((candidate) => shownValues.includes(candidate)) ?? shownValues[0];
 
   const optionElements = () => [...panelRef.current?.querySelectorAll<HTMLElement>('[role="option"]') ?? []];
@@ -236,7 +240,8 @@ export function ModelPickerList({
 
   const toggleFavorite = (option: UnifiedModelOption, element: HTMLElement) => {
     const adding = !favoriteValues.has(option.value);
-    if (adding && pinned.length >= MAX_PINNED_MODELS) {
+    const shownPins = () => pinned.filter((pin) => favoriteModelOptions(options, [pin]).length > 0);
+    if (adding && (pinned.length >= MAX_STORED_PINNED_MODELS || shownPins().length >= MAX_PINNED_MODELS)) {
       setFavoritesFull(true);
       return;
     }
@@ -311,6 +316,7 @@ export function ModelPickerList({
         {canFavorite && option.pin !== undefined ? (
           <button
             type="button"
+            id={starId(option.value)}
             tabIndex={option.value === rovingValue ? 0 : -1}
             aria-pressed={favorite}
             aria-label={t("modelPicker.favoriteOf", { model: option.modelId })}
@@ -441,6 +447,9 @@ export function ModelPickerList({
               {showsFavorites ? favorites.map((option) => row(option)) : providerGroups.map(providerSection)}
             </div>
           ) : null}
+          {/* A listbox may own only options, so assistive technology finds the stars drawn in its rows here instead. */}
+          {/* biome-ignore lint/a11y/useSemanticElements: it owns the stars by id; a fieldset would have to contain them. */}
+          {starIds.length > 0 ? <div role="group" aria-label={t("modelPicker.favorites")} aria-owns={starIds.join(" ")} /> : null}
           {showsFavorites && canFavorite && favorites.length === 0 ? (
             <p className={note}>{tabs.length === 0 ? t("modelPicker.noProvider") : t("modelPicker.favoritesEmpty")}</p>
           ) : null}

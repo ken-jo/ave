@@ -143,4 +143,13 @@ describe("favorites of both kinds in one list", () => {
     expect(favoriteModelOptions(all, ["Plan Large"]).map((option) => option.value)).toEqual(["codex::plan-large"]);
     expect(toggledModelPins(["Plan Large", "gone"], find("codex::plan-large"), all)).toEqual(["gone"]);
   });
+
+  it("does not take a favorite of an API model nothing offers now for a subscription model of the same id", () => {
+    const plansOnly = all.filter((option) => option.providerId === "codex");
+    const same = find("codex::gpt-5.4");
+    expect(favoriteModelOptions(plansOnly, ["gpt-5.4"])).toEqual([]);
+    const both = toggledModelPins(["gpt-5.4"], same, plansOnly);
+    expect(both).toEqual(["gpt-5.4", "subscription:codex:gpt-5.4"]);
+    expect(toggledModelPins(both, same, plansOnly)).toEqual(["gpt-5.4"]);
+  });
 });

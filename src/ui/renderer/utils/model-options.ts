@@ -716,12 +716,14 @@ export function rememberedSubscriptionModels(
   ];
 }
 
-/** Whether `pin` names this option. Settings used to pin a subscription model by its bare label; that still counts unless an
- * API provider serves the same id. */
+/** Whether `pin` names this option. Settings used to pin a subscription model by its bare label; that still counts where the
+ * label cannot be an API model's id. */
 function pinNamesOption(pin: string, option: UnifiedModelOption, options: readonly UnifiedModelOption[]): boolean {
   if (option.pin === undefined) return false;
   if (option.pin === pin) return true;
-  return option.pin !== option.modelId && option.modelId === pin && !options.some((other) => other.pin === pin);
+  const subscription = parseSubscriptionModelPin(option.pin);
+  return subscription !== null && subscription.modelId !== option.modelId
+    && option.modelId === pin && !options.some((other) => other.pin === pin);
 }
 
 /** The offered favorites in the order they were added; a favorite nothing offers now stays stored and is not listed. */
