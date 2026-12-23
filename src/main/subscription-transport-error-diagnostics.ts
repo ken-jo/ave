@@ -1,6 +1,7 @@
 // Remote error text may contain secrets; inspect only bounded known patterns and emit closed safe metadata, never server text.
 import { constants } from "node:os";
 import {
+  extractProviderErrorDiagnostics,
   PROVIDER_RPC_OPERATIONS,
   type ProviderErrorDiagnostics,
   type ProviderRateLimitDiagnostics,
@@ -9,6 +10,8 @@ import {
 } from "../engine/llm/provider-error-diagnostics.js";
 import { isRecord } from "../shared/is-record.js";
 
+const TPM_PREVIEW = "subscription runtime tokens-per-minute rate limit";
+const RATE_LIMIT_PREVIEW = "subscription runtime rate limit";
 const TRANSPORT_FAILURE_PREVIEW = "subscription runtime transport failure";
 const TRANSPORT_PHASES: readonly ProviderTransportDiagnostics["phase"][] = [
   "process-start", "process-error", "stdout-parse", "stdout-frame", "stdout-read", "stdin-write",
@@ -60,7 +63,7 @@ const NAMED_FUNCTION = new RegExp(`(?:function|tool)\\s+['"\`]?(${REMOTE_ERROR_T
 const INVALID_SCHEMA_PREVIEW = new RegExp(`^Invalid schema for function '${REMOTE_ERROR_TOOL_NAME_ECHO_CHARSET}'\\.$`, "u");
 const CONTEXT_SIGNAL = /context[_ -]?(?:length|window)|maximum context length|prompt is too long|too many tokens/iu;
 const TPM_SIGNAL = /tokens?[_ -]?(?:per[_ -]?minute|per min)|\btpm\b/iu;
-export const RATE_LIMIT_SIGNAL = /rate[_ -]?limit|too many requests|\b429\b/iu;
+const RATE_LIMIT_SIGNAL = /rate[_ -]?limit|too many requests|\b429\b/iu;
 
 // An error may carry this private, pre-sanitized diagnostic between main-process layers.
 export interface SubscriptionTransportDiagnosticError extends Error {
@@ -100,7 +103,7 @@ export function directRecords(root: Record<string, unknown>): readonly Record<st
     ownValue(root, "details"),
     ownValue(root, "failure"),
   ].filter(isRecord);
-  return [
+  const records = [
     ...firstLevel,
     ...firstLevel.flatMap((record) => [
       ownValue(record, "data"),
@@ -108,6 +111,9 @@ export function directRecords(root: Record<string, unknown>): readonly Record<st
       ownValue(record, "failure"),
     ].filter(isRecord)),
   ];
+  // Codex names some errors by the key of an object that holds the HTTP status.
+  return [...records, ...records.flatMap(({ codexErrorInfo }) =>
+    isRecord(codexErrorInfo) ? Object.values(codexErrorInfo).filter(isRecord) : [])];
 }
 
 export function diagnosticText(records: readonly Record<string, unknown>[]): readonly string[] {
@@ -152,28 +158,43 @@ function rateLimitRecord(records: readonly Record<string, unknown>[]): Record<st
 function rateLimitDiagnostics(
   records: readonly Record<string, unknown>[],
   texts: readonly string[],
-): ProviderRateLimitDiagnostics | undefined {
+): ProviderRateLimitDiagnostics {
   const record = rateLimitRecord(records);
   const recordTexts = record ? diagnosticText([record]) : [];
   const isTpm = [...texts, ...recordTexts].some((text) => TPM_SIGNAL.test(text));
-  if (!isTpm) return undefined;
-
-  const source = record ?? records[0];
-  if (!source) return { kind: "tokens-per-minute" };
-  const result: ProviderRateLimitDiagnostics = { kind: "tokens-per-minute" };
+  const source = record ?? records[0] ?? {};
+  const result: ProviderRateLimitDiagnostics = { kind: isTpm ? "tokens-per-minute" : "unknown" };
   const limit = safeRateValue(ownValue(source, "limit"));
   const used = safeRateValue(ownValue(source, "used"));
   const requested = safeRateValue(ownValue(source, "requested"));
-  const retryAfterSeconds = safeRateValue(
-    ownValue(source, "retryAfterSeconds")
-      ?? ownValue(source, "retry_after_seconds")
-      ?? ownValue(source, "retry_after"),
-  );
+  const retryAfterSeconds = [record ?? {}, ...records].map((candidate) => safeRateValue(
+    ownValue(candidate, "retryAfterSeconds")
+      ?? ownValue(candidate, "retry_after_seconds")
+      ?? ownValue(candidate, "retry_after"),
+  )).find((seconds) => seconds !== undefined)
+    ?? texts.map((text) => safeRateValue(extractProviderErrorDiagnostics(text).rateLimit?.retryAfterSeconds)).find((seconds) => seconds !== undefined);
   if (limit !== undefined) result.limit = limit;
   if (used !== undefined) result.used = used;
   if (requested !== undefined) result.requested = requested;
   if (retryAfterSeconds !== undefined) result.retryAfterSeconds = retryAfterSeconds;
   return result;
+}
+
+/** The code of a short rate limit: Ave repeats the request, and names the limit when the repeats are used up. */
+const SUBSCRIPTION_RATE_LIMIT_CODE = "subscription-rate-limit";
+
+export function subscriptionRateLimit(rateLimit: ProviderRateLimitDiagnostics, statusCode?: number): ProviderErrorDiagnostics {
+  return {
+    origin: "provider",
+    ...(statusCode === undefined ? {} : { statusCode }),
+    // Only the token limit has the code that lets the engine shorten the history.
+    ...(rateLimit.kind === "tokens-per-minute"
+      ? { providerType: "tokens", providerCode: "rate_limit_exceeded" }
+      : { providerCode: SUBSCRIPTION_RATE_LIMIT_CODE }),
+    classification: "rate-limit",
+    messagePreview: rateLimit.kind === "tokens-per-minute" ? TPM_PREVIEW : RATE_LIMIT_PREVIEW,
+    rateLimit,
+  };
 }
 
 // Project the exact recovery cases that the engine can act on. When a failure phase is supplied, other errors retain diagnostic facts with no new recovery.
@@ -207,23 +228,16 @@ export function projectSubscriptionTransportErrorDiagnostics(
   }
 
   const rateLimit = rateLimitDiagnostics(records, texts);
-  if (rateLimit && (statusCode === 429 || texts.some((text) => RATE_LIMIT_SIGNAL.test(text)))) {
-    return {
-      origin: "provider",
-      ...(statusCode === undefined ? {} : { statusCode }),
-      providerType: "tokens",
-      providerCode: "rate_limit_exceeded",
-      classification: "rate-limit",
-      messagePreview: "subscription runtime tokens-per-minute rate limit",
-      rateLimit,
-    };
+  const saysRateLimit = texts.some((text) => RATE_LIMIT_SIGNAL.test(text))
+    || records.some(({ codexErrorInfo }) => codexErrorInfo === "rateLimitExceeded");
+  if (statusCode === 429 || (saysRateLimit && (statusCode === undefined || rateLimit.kind === "tokens-per-minute"))) {
+    return subscriptionRateLimit(rateLimit, statusCode);
   }
 
   if (!phase) return undefined;
   // Keep HTTP status inside the diagnostic, so it cannot alter retry behavior.
   const codes = records.flatMap((record) => [ownValue(record, "code"), ownValue(record, "type")]);
   const kind: ProviderTransportDiagnostics["kind"] = statusCode === 401 || statusCode === 403 ? "authentication"
-    : statusCode === 429 ? "rate-limit"
     : statusCode === 408 || statusCode === 504 || codes.includes("ETIMEDOUT") ? "timeout"
     : statusCode !== undefined && statusCode >= 500 ? "server"
     : codes.some((code) => typeof code === "string" && ["ECONNRESET", "ECONNREFUSED", "ENOTFOUND", "EPIPE"].includes(code)) ? "network"
@@ -268,25 +282,12 @@ export function projectedSubscriptionTransportDiagnosticsFromError(
       messagePreview,
     };
   }
-  if (
-    candidate.providerType === "tokens"
-    && candidate.providerCode === "rate_limit_exceeded"
-    && candidate.classification === "rate-limit"
-    && messagePreview === "subscription runtime tokens-per-minute rate limit"
-    && isRecord(candidate.rateLimit)
-    && candidate.rateLimit.kind === "tokens-per-minute"
-  ) {
-    const rateLimit = rateLimitDiagnostics([candidate.rateLimit], ["tokens per minute"]);
-    if (!rateLimit) return undefined;
-    return {
-      origin: "provider",
-      ...(candidate.statusCode === 429 ? { statusCode: 429 } : {}),
-      providerType: "tokens",
-      providerCode: "rate_limit_exceeded",
-      classification: "rate-limit",
-      messagePreview,
-      rateLimit,
-    };
+  if (candidate.classification === "rate-limit" && isRecord(candidate.rateLimit)
+    && (messagePreview === TPM_PREVIEW || messagePreview === RATE_LIMIT_PREVIEW)) {
+    return subscriptionRateLimit(
+      rateLimitDiagnostics([candidate.rateLimit], messagePreview === TPM_PREVIEW ? ["tokens per minute"] : []),
+      candidate.statusCode === 429 ? 429 : undefined,
+    );
   }
   return undefined;
 }

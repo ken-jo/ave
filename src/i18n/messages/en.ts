@@ -1443,6 +1443,7 @@ export const en = {
   "be_streamCollector.subscriptionProxyUnusable": "Ave cannot start the subscription runtime on the configured proxy. It needs one HTTP or HTTPS proxy without a password for all hosts of the subscription.",
   "be_streamCollector.subscriptionOutputRefused": "The installed CLI answered in a way this version of Ave does not accept, so Ave stopped. Trying again will not help. Update Ave and the CLI, or choose another provider in Settings.",
   "be_streamCollector.subscriptionSignInRejected": "The subscription service rejected the sign-in. Open Settings, sign in to the subscription again, and check that the account and plan are active.",
+  "be_streamCollector.subscriptionRateLimitWait": "The rate limit of the provider is reached. Try again in about {minutes} min.",
   "be_streamCollector.subscriptionUsageLimit": "The usage limit of your subscription is reached, or its billing needs attention. Wait until the limit resets, check the account, or choose another provider in Settings.",
   "be_streamCollector.subscriptionModelChanged": "Claude wanted to continue this answer with another model, and Ave does not change your model on its own. Rephrase the request or choose another model, then send it again.",
   "be_streamCollector.nativeRuntimeRequired": "This subscription runtime requires a native installation. Run claude install or use the official native installer, then remove the npm-installed copy and check again.",

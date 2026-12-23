@@ -38,6 +38,7 @@ import { createSubscriptionLlmProvider, serializeSubscriptionConversationPayload
 import { MAX_SUBSCRIPTION_ATTACHMENT_BYTES, MAX_SUBSCRIPTION_PROMPT_ATTACHMENTS } from "../subscription-attachment-input.js";
 import { SubscriptionRuntimeService, type AcpSubscriptionRuntimeRegistry } from "../subscription-runtime-service.js";
 import type { CodexAppServerClient } from "../codex-app-server-client.js";
+import { FallbackProvider } from "../../engine/llm/vercel/fallback-chain.js";
 import { collectRoundStream } from "../../engine/turn/stream-collector.js";
 import type { ProviderTransportDiagnostics } from "../../engine/llm/provider-error-diagnostics.js";
 import * as managedChildProcesses from "../managed-child-processes.js";
@@ -606,29 +607,36 @@ describe("CodexConversationRuntime", () => {
     }
   });
 
+  const signedInHarness = () => createHarness((message, current) => {
+    if (message.method === "initialize") reply(current.child, requestId(message), {});
+    if (message.method === "account/read") reply(current.child, requestId(message), { account: { type: "chatgpt" } });
+  });
+  const turnHarness = (
+    beforeReply: readonly (readonly [string, JsonRecord])[],
+    records: readonly (readonly [string, JsonRecord])[],
+    turn: JsonRecord,
+  ) => createHarness((message, current) => {
+    if (message.method === "initialize") reply(current.child, requestId(message), {});
+    if (message.method === "thread/start") reply(current.child, requestId(message), { thread: { id: "thread-1" } });
+    if (message.method !== "turn/start") return;
+    const identity = { threadId: "thread-1", turnId: "turn-1" };
+    for (const [method, payload] of beforeReply) notify(current.child, method, { ...identity, ...payload });
+    reply(current.child, requestId(message), { turn: { id: "turn-1", status: "inProgress" } });
+    // Let the response bind the turn, as it does before a model can answer.
+    setImmediate(() => {
+      for (const [method, payload] of records) notify(current.child, method, { ...identity, ...payload });
+      notify(current.child, "turn/completed", { threadId: "thread-1", turn: { id: "turn-1", ...turn } });
+    });
+  });
+
   // One turn from App Server records through the runtime, the service and the provider to the conversation collector.
   async function collectTurn(
     beforeReply: readonly (readonly [string, JsonRecord])[],
     records: readonly (readonly [string, JsonRecord])[],
     turn: JsonRecord = { status: "completed" },
   ) {
-    const verification = await createHarness((message, current) => {
-      if (message.method === "initialize") reply(current.child, requestId(message), {});
-      if (message.method === "account/read") reply(current.child, requestId(message), { account: { type: "chatgpt" } });
-    });
-    const harness = await createHarness((message, current) => {
-      if (message.method === "initialize") reply(current.child, requestId(message), {});
-      if (message.method === "thread/start") reply(current.child, requestId(message), { thread: { id: "thread-1" } });
-      if (message.method !== "turn/start") return;
-      const identity = { threadId: "thread-1", turnId: "turn-1" };
-      for (const [method, payload] of beforeReply) notify(current.child, method, { ...identity, ...payload });
-      reply(current.child, requestId(message), { turn: { id: "turn-1", status: "inProgress" } });
-      // Let the response bind the turn, as it does before a model can answer.
-      setImmediate(() => {
-        for (const [method, payload] of records) notify(current.child, method, { ...identity, ...payload });
-        notify(current.child, "turn/completed", { threadId: "thread-1", turn: { id: "turn-1", ...turn } });
-      });
-    });
+    const verification = await signedInHarness();
+    const harness = await turnHarness(beforeReply, records, turn);
     const { service, runtimes } = await createServiceForRuntimes(harness, [verification.runtime, harness.runtime]);
     const textDeltas: string[] = [];
     const reasoningDeltas: string[] = [];
@@ -709,7 +717,6 @@ describe("CodexConversationRuntime", () => {
 
   it.each([
     { codexErrorInfo: "usageLimitExceeded", code: "subscription-usage-limit" },
-    { codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } }, code: "subscription-usage-limit" },
     { codexErrorInfo: "unauthorized", code: "subscription-sign-in-rejected" },
     { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } }, code: "subscription-sign-in-rejected" },
     { codexErrorInfo: "cyberPolicy", code: "subscription-request-declined" },
@@ -718,6 +725,26 @@ describe("CodexConversationRuntime", () => {
     const { result } = await collectTurn([], [], { status: "failed", error: { message: "private detail", codexErrorInfo } });
     expect(result).toMatchObject({ kind: "stream_error", providerError: { providerCode: code, isRetryable: false } });
     expect(JSON.stringify(result)).not.toContain("private detail");
+  });
+
+  it("sends the message again after a short rate limit", async () => {
+    const verification = await signedInHarness();
+    const limited = await turnHarness([], [], {
+      status: "failed", error: { message: "private detail", codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } },
+    });
+    const answering = await turnHarness([], [partial("m1", "answer"), complete("m1", "answer")], { status: "completed" });
+    const { service } = await createServiceForRuntimes(answering, [verification.runtime, limited.runtime, answering.runtime]);
+    try {
+      const provider = createSubscriptionLlmProvider({ selection: { kind: "subscription", provider: "codex" }, service });
+      const result = await collectRoundStream({
+        provider: new FallbackProvider(provider, [], () => ""), model: "default", systemPrompt: "Answer.",
+        messages: [{ role: "user", content: "Hello" }], toolSchemas: [], llmSettings: { streamSmoothing: "none", enableThinking: false },
+      });
+      expect(result).toMatchObject({ kind: "ok", text: "answer" });
+      expect([limited, answering].map((harness) => methodMessages(harness, "turn/start").length)).toEqual([1, 1]);
+    } finally {
+      await service.stop();
+    }
   });
 
   it.each(["", "stream disconnected before completion: "])("keeps an answer cut at the output limit and says so (%j)", async (prefix) => {

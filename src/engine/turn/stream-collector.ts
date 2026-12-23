@@ -263,6 +263,8 @@ export async function collectRoundStream(
           const subscriptionStopText = provider.subscriptionRuntime !== undefined && event.providerError?.providerCode !== undefined
             && Object.hasOwn(SUBSCRIPTION_STOP_TEXT, event.providerError.providerCode)
             ? SUBSCRIPTION_STOP_TEXT[event.providerError.providerCode as keyof typeof SUBSCRIPTION_STOP_TEXT] : undefined;
+          const subscriptionRateLimited = provider.subscriptionRuntime !== undefined && event.providerError?.classification === "rate-limit";
+          const retryAfterSeconds = event.providerError?.rateLimit?.retryAfterSeconds;
           const classification = providerDeclined
             ? "refusal"
             : imageInputRefused || subscriptionModelRefused
@@ -283,6 +285,10 @@ export async function collectRoundStream(
                       ? t("be_streamCollector.runtimeReleaseMetadataUnavailable")
                       : subscriptionStopText
                         ? t(subscriptionStopText)
+                      : subscriptionRateLimited
+                        ? retryAfterSeconds
+                          ? t("be_streamCollector.subscriptionRateLimitWait", { minutes: Math.ceil(retryAfterSeconds / 60) })
+                          : t("be_errorClassifier.rateLimitExceeded")
                       : provider.subscriptionRuntime
                         ? classified.userMessage
                         : withProviderReason(classified, event.providerError?.providerReason);

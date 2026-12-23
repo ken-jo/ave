@@ -1,8 +1,9 @@
 import type { SubscriptionRuntimeErrorCode } from "../shared/subscription-runtime.js";
 import { isRecord } from "../shared/is-record.js";
-import { diagnosticStatus, diagnosticText, directRecords, RATE_LIMIT_SIGNAL } from "./subscription-transport-error-diagnostics.js";
+import { diagnosticStatus, diagnosticText, directRecords } from "./subscription-transport-error-diagnostics.js";
 
 // Why the service behind a sign-in did not answer, for every program. Another attempt changes none of these.
+// A short rate limit is not one of them: it stays repeatable, see projectSubscriptionTransportErrorDiagnostics.
 export type SubscriptionServiceFailure = "sign-in" | "usage-limit" | "model" | "declined" | "too-long" | "request";
 
 export const SUBSCRIPTION_SERVICE_FAILURE_CODES = Object.freeze({
@@ -22,7 +23,7 @@ const FAILURES_BY_NAME: ReadonlyMap<unknown, SubscriptionServiceFailure> = new M
   ["invalid_request", "request"], ["max_output_tokens", "request"],
   // Codex: codexErrorInfo
   ["unauthorized", "sign-in"],
-  ["usageLimitExceeded", "usage-limit"], ["sessionBudgetExceeded", "usage-limit"], ["rateLimitExceeded", "usage-limit"],
+  ["usageLimitExceeded", "usage-limit"], ["sessionBudgetExceeded", "usage-limit"],
   ["apiKeySpendLimitExceeded", "usage-limit"], ["projectSpendLimitExceeded", "usage-limit"],
   ["organizationSpendLimitExceeded", "usage-limit"], ["gatewaySpendLimitExceeded", "usage-limit"],
   ["modelNotFound", "model"],
@@ -32,15 +33,17 @@ const FAILURES_BY_NAME: ReadonlyMap<unknown, SubscriptionServiceFailure> = new M
   // Agent Client Protocol: "Authentication required". Kimi Code reports every sign-in error with it.
   [-32_000, "sign-in"],
   // Kimi Code: data.code
-  ["provider.rate_limit", "usage-limit"],
   ["model.not_found", "model"],
   ["provider.filtered", "declined"],
   ["context.overflow", "too-long"],
 ]);
 
 const FAILURES_BY_STATUS: ReadonlyMap<number | undefined, SubscriptionServiceFailure> = new Map([
-  [401, "sign-in"], [402, "usage-limit"], [429, "usage-limit"],
+  [401, "sign-in"], [402, "usage-limit"],
 ]);
+
+// Kimi Code names a spent plan only in this text of its service.
+const PLAN_LIMIT_TEXT = /\breached (?:your|the|kimi) (?:[\w()-]+ ){0,4}usage limit\b/iu;
 
 export function subscriptionServiceFailureNamed(name: unknown): SubscriptionServiceFailure | undefined {
   return FAILURES_BY_NAME.get(name);
@@ -49,14 +52,11 @@ export function subscriptionServiceFailureNamed(name: unknown): SubscriptionServ
 // Reads the error record of a program. Its text decides only when neither a name nor an HTTP status does.
 export function subscriptionServiceFailure(error: unknown): SubscriptionServiceFailure | undefined {
   if (!isRecord(error)) return undefined;
-  const direct = directRecords(error);
-  // Codex names some errors by the key of an object that holds the HTTP status.
-  const records = [...direct, ...direct.flatMap(({ codexErrorInfo }) =>
-    isRecord(codexErrorInfo) ? Object.values(codexErrorInfo).filter(isRecord) : [])];
+  const records = directRecords(error);
   for (const { code, codexErrorInfo } of records) {
     const named = subscriptionServiceFailureNamed(codexErrorInfo) ?? subscriptionServiceFailureNamed(code);
     if (named) return named;
   }
   return FAILURES_BY_STATUS.get(diagnosticStatus(records))
-    ?? (diagnosticText(records).some((text) => RATE_LIMIT_SIGNAL.test(text)) ? "usage-limit" : undefined);
+    ?? (diagnosticText(records).some((text) => PLAN_LIMIT_TEXT.test(text)) ? "usage-limit" : undefined);
 }

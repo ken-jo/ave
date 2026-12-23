@@ -1445,6 +1445,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_streamCollector.subscriptionProxyUnusable": "설정된 프록시로는 구독 실행 환경을 시작할 수 없습니다. 구독이 쓰는 모든 주소에 비밀번호 없는 HTTP 또는 HTTPS 프록시 하나가 필요합니다.",
   "be_streamCollector.subscriptionOutputRefused": "설치된 CLI의 응답 형식을 이 버전의 Ave가 받아들이지 못해 중단했습니다. 다시 시도해도 해결되지 않습니다. Ave와 CLI를 업데이트하거나 설정에서 다른 제공자를 선택하세요.",
   "be_streamCollector.subscriptionSignInRejected": "구독 서비스가 로그인을 거부했습니다. 설정에서 구독에 다시 로그인하고, 계정과 요금제가 활성 상태인지 확인하세요.",
+  "be_streamCollector.subscriptionRateLimitWait": "제공자의 요청 속도 한도에 도달했습니다. 약 {minutes}분 후 다시 시도하세요.",
   "be_streamCollector.subscriptionUsageLimit": "구독 사용 한도에 도달했거나 결제 확인이 필요합니다. 한도가 초기화될 때까지 기다리거나, 계정을 확인하거나, 설정에서 다른 제공자를 선택하세요.",
   "be_streamCollector.subscriptionModelChanged": "Claude가 다른 모델로 답변을 이어가려 했지만 Ave는 모델을 임의로 바꾸지 않습니다. 요청을 바꿔 쓰거나 다른 모델을 선택한 뒤 다시 보내세요.",
   "be_streamCollector.nativeRuntimeRequired": "이 구독 실행 환경은 네이티브 설치가 필요합니다. claude install 또는 공식 네이티브 설치 프로그램으로 설치한 다음 npm으로 설치한 복사본을 제거하고 다시 확인하세요.",

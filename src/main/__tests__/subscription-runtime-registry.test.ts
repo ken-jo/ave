@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpSubscriptionRuntimeConfigStore } from "../acp-subscription-runtime-config.js";
 import { AcpSubscriptionRuntimeClient } from "../acp-subscription-runtime-client.js";
 import type { CodexAppServerClient } from "../codex-app-server-client.js";
+import { FallbackProvider } from "../../engine/llm/vercel/fallback-chain.js";
 import { createSubscriptionLlmProvider } from "../subscription-llm-provider.js";
 import {
   AcpSubscriptionRuntimeRegistry,
@@ -117,7 +118,8 @@ class AnsweringAcpChild extends EventEmitter {
   }
 }
 
-async function answerFrom(provider: AcpSubscriptionProviderId, child: AnsweringAcpChild) {
+// Goes through the repeats of the engine; each send starts the next child.
+async function answerFrom(provider: AcpSubscriptionProviderId, ...children: AnsweringAcpChild[]) {
   const root = mkdtempSync(join(tmpdir(), "ave-acp-answer-"));
   roots.push(root);
   const namespace = testNamespace(root);
@@ -134,7 +136,7 @@ async function answerFrom(provider: AcpSubscriptionProviderId, child: AnsweringA
     clients,
     sessionClientFactory: (options) => new AcpSubscriptionSessionClient({
       ...options, platform: "win32", clientVersion: "test",
-      resolveExecutable: async (path) => path, spawn: () => child as unknown as ChildProcess,
+      resolveExecutable: async (path) => path, spawn: () => (children.length > 1 ? children.shift() : children[0]) as unknown as ChildProcess,
     }),
   });
   const service = await SubscriptionRuntimeService.create(async () => undefined, {
@@ -143,7 +145,8 @@ async function answerFrom(provider: AcpSubscriptionProviderId, child: AnsweringA
     codexClient: { stop: vi.fn() } as unknown as CodexAppServerClient, acpRegistry,
   });
   try {
-    return await collectAsyncIterable(createSubscriptionLlmProvider({ selection: { kind: "subscription", provider }, service }).streamTurn({
+    const llm = createSubscriptionLlmProvider({ selection: { kind: "subscription", provider }, service });
+    return await collectAsyncIterable(new FallbackProvider(llm, [], () => "").streamTurn({
       model: "default", systemPrompt: "Answer.", messages: [{ role: "user", content: "Show me\nan example." }],
     }));
   } finally {
@@ -240,8 +243,8 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
   });
 
   it.each([
-    ["kimi-code", "a usage limit", { error: { code: -32_603, message: "private detail", data: { code: "provider.rate_limit" } } }, "subscription-usage-limit"],
-    ["grok-build", "a usage limit", { error: { code: -32_603, message: "Too many requests" } }, "subscription-usage-limit"],
+    ["kimi-code", "a usage limit", { error: { code: -32_603, message: "You've reached your weekly usage limit.", data: { code: "provider.api_error" } } }, "subscription-usage-limit"],
+    ["grok-build", "a usage limit", { error: { code: -32_603, message: "private detail", data: { status: 402 } } }, "subscription-usage-limit"],
     ["kimi-code", "a rejected sign-in", { error: { code: -32_000, message: "private detail" } }, "subscription-sign-in-rejected"],
     ["grok-build", "a rejected sign-in", { error: { code: -32_603, message: "private detail", data: { status: 401 } } }, "subscription-sign-in-rejected"],
     ["kimi-code", "a declined request", { result: { stopReason: "refusal" } }, "subscription-request-declined"],
@@ -252,6 +255,21 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
       type: "error", error: code, providerError: expect.objectContaining({ providerCode: code, isRetryable: false }),
     })]);
     expect(child.prompts).toBe(1);
+  });
+
+  it.each([
+    ["kimi-code", { code: -32_603, message: "private detail", data: { code: "provider.rate_limit" } }],
+    ["grok-build", { code: -32_603, message: "Too many requests" }],
+  ] as const)("sends the message again after a short rate limit of %s", async (provider, error) => {
+    const limited = new AnsweringAcpChild("after", [], { error });
+    const answering = new AnsweringAcpChild("after", [
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "answer" } },
+    ]);
+    await expect(answerFrom(provider, limited, answering)).resolves.toEqual([
+      { type: "text_delta", text: "answer" },
+      { type: "message_complete", stopReason: "end_turn" },
+    ]);
+    expect([limited.prompts, answering.prompts]).toEqual([1, 1]);
   });
 
   it("lets the conversation continue an answer that the program cut at its own request limit", async () => {
