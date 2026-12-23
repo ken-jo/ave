@@ -181,14 +181,14 @@ describe("a new conversation gets its model by its task", () => {
   it("tells the judge the message, file names, open project and profile, and nothing else", async () => {
     const { openLoop } = host();
     const loop = await openLoop();
-    await send(loop, "Fix [File #1 — path: /Users/someone/secret folder/report.txt] please", undefined, {
+    await send(loop, "Fix [File #1 — path: /Users/example/secret folder/report.txt] please", undefined, {
       rolePrompt: { id: "p", name: "Writer", systemPromptAdd: "Private instructions" },
     });
     expect(asked).toHaveLength(1);
     expect(JSON.parse(asked[0]?.state ?? "")).toEqual({
       message: "Fix [File: report.txt] please", files: ["report.txt"], projectOpen: false, profile: "Writer",
     });
-    expect(asked[0]?.questions).not.toMatch(/someone|secret folder|Private/);
+    expect(asked[0]?.questions).not.toMatch(/example|secret folder|Private/);
   });
 
   it("leaves a judge that missed the limit twice in a row alone for a while, and a test answered in time brings it back", async () => {
