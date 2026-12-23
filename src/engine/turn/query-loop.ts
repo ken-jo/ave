@@ -1,4 +1,4 @@
-import { reasonToLeave, type StuckWatch } from "../orchestrator.js";
+import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
@@ -360,7 +360,7 @@ export async function queryLoop(
           return bounds.leaveEasy && !answered
             ? (error: unknown) => {
               unreachable = isConnectionFailure(errorMessage(error));
-              return unreachable;
+              return unreachable || refusesImages(errorMessage(error));
             } : undefined;
         },
         onStatus: (status) => {
@@ -1363,7 +1363,7 @@ export async function queryLoop(
 
         // The easy model cannot answer and has said nothing: the hard one does. When that one cannot be used either, a model that could
         // not be reached gets its usual tries.
-        const leaving = bounds.leaveEasy && !answered ? reasonToLeave(stream, { unreachable, triesUsedUp }) : undefined;
+        const leaving = bounds.leaveEasy && !answered ? reasonToLeave(stream, { unreachable, triesUsedUp, fellBack: roundFellBack }) : undefined;
         if (leaving && (await bounds.leaveEasy?.(leaving) || unreachable)) return startOver();
 
         if (

@@ -130,19 +130,23 @@ async function startOver(self: ConversationLoop, signal: AbortSignal): Promise<b
   return true;
 }
 
-const NO_IMAGES = /(?:does not|doesn't|cannot|not) (?:support|accept|take)[^.]{0,40}(?:image|vision)|(?:image|vision)[^.]{0,40}not supported/i;
-const NO_MODEL = /model.{0,120}(?:not found|does not exist|not loaded)|(?:unknown|no such) model/i;
+const NO_IMAGES = /(?:does not|doesn't|cannot|not) (?:support|accept|take)[^.]{0,40}(?:image|\bvision)|(?:image|\bvision)[^.]{0,40}not supported|missing data required for image input/i;
+/** Ollama says so with a server error, which is not worth another try. */
+export const refusesImages = (text: string): boolean => NO_IMAGES.test(text);
+const NO_MODEL = /\bmodel:? (?:\S+ ){0,2}(?:not found|does not exist|not loaded)|\b(?:unknown|no such) model\b/i;
 
 /** Why a failed first request means that the easy model cannot answer this turn. Undefined for a declined answer and for a request that
  * would be refused anywhere: those stay errors. */
 export function reasonToLeave(
   { classification, providerError }: { classification: string; providerError: { statusCode?: number; messagePreview: string } },
-  { unreachable, triesUsedUp }: { unreachable: boolean; triesUsedUp: boolean },
+  { unreachable, triesUsedUp, fellBack }: { unreachable: boolean; triesUsedUp: boolean; fellBack: boolean },
 ): LeaveReason | undefined {
   const { statusCode, messagePreview } = providerError;
-  if (unreachable) return "easy-unavailable";
   if (classification === "refusal") return undefined;
-  if (NO_IMAGES.test(messagePreview)) return "attachment";
+  // The answer is that of the person's fallback chain, which is asked once the easy model used up its tries.
+  if (fellBack) return "easy-busy";
+  if (unreachable) return "easy-unavailable";
+  if (refusesImages(messagePreview)) return "attachment";
   if (statusCode === 401 || statusCode === 403) return "easy-refused";
   if (statusCode === 404 || NO_MODEL.test(messagePreview)) return "easy-missing";
   if (triesUsedUp) return "easy-busy";

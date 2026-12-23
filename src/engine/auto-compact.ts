@@ -406,6 +406,9 @@ export function isContextLengthError(err: unknown): boolean {
 
   if (msg.includes("maximum context length")) return true;
 
+  // llama.cpp's server: "request (9000 tokens) exceeds the available context size (4096 tokens), try increasing it".
+  if (msg.includes("exceeds the available context size")) return true;
+
   // LM Studio: "The number of tokens to keep from the initial prompt is greater than the context length".
   if (msg.includes("tokens to keep") && msg.includes("greater than the context length")) return true;
 
