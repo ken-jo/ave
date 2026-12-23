@@ -1,19 +1,20 @@
 import "./main/bare-program-lookup.js";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { bootstrap } from "./boot.js";
 import { createNodeBootHost } from "./boot/node-host-runtime.js";
 import { getIsPackaged } from "./boot/dev-flags.js";
 import { projectRoot } from "./main/main-paths.js";
 import { ensureWorkspaceCwd } from "./main/ensure-workspace-cwd.js";
-import { isAuthorizedWorkspaceProjectRoot } from "./main/project-root-authorization.js";
 import { acquireHostInstanceLock } from "./main/host-instance-lock.js";
 import { getTailnetObserverRuntimeState } from "./main/tailnet-surface-server.js";
-import { createWindowlessHost } from "./main/windowless-host.js";
+import { startCore } from "./main/start-core.js";
+import { runCoreExec } from "./main/run-core-exec.js";
 import { probeHostRuntimeResources } from "./main/host-runtime-probe.js";
 import { configureHostResources } from "./main/host-resources.js";
 import { runAppShutdownCleanup, runIncompleteBootShutdown, runShutdownHooks } from "./main/app-shutdown.js";
 import { sealManagedChildProcessAdmission } from "./main/managed-child-processes.js";
-import { setAppShutdownStarted } from "./main/app-state.js";
+import { setAppShutdownStarted, setServices } from "./main/app-state.js";
 import { TAILNET_OBSERVER_PORT_BLOCKED } from "./shared/tailnet-observer-config.js";
 import { errorMessage } from "./shared/error-message.js";
 import { HostExitAbortError } from "./shared/host-exit-abort.js";
@@ -23,11 +24,8 @@ import {
   EXEC_LOCKED_EXIT_CODE,
   EXEC_USAGE_EXIT_CODE,
   parseExecFlags,
-  readAllStdin,
-  runExecTurn,
   waitForExecRelease,
 } from "./main/exec-mode.js";
-import { runWithSkillMemoryOwnerInput } from "./memory/skill-memory-service.js";
 import {
   initializeWorkloadBroker,
   isActiveWorkloadBrokerCwd,
@@ -82,7 +80,8 @@ export async function main(): Promise<number> {
   let host: Awaited<ReturnType<typeof createNodeBootHost>> | undefined;
   let interrupted = false;
   let starting = true;
-  let runtime: Awaited<ReturnType<typeof createWindowlessHost>> | undefined;
+  let services: Awaited<ReturnType<typeof bootstrap>> | undefined;
+  let core: ReturnType<typeof startCore> | undefined;
   let releaseServe: (() => void) | undefined;
   let interruptBootstrap: ((error: Error) => void) | undefined;
   const bootstrapInterruption = new Promise<never>((_resolve, reject) => { interruptBootstrap = reject; });
@@ -94,7 +93,7 @@ export async function main(): Promise<number> {
       sealManagedChildProcessAdmission("host bootstrap interrupted");
       interruptBootstrap?.(new Error("host-bootstrap-interrupted"));
     }
-    runtime?.services.conversationLoop.abortCurrentTurn(new HostExitAbortError());
+    services?.conversationLoop.abortCurrentTurn(new HostExitAbortError());
     releaseServe?.();
   };
   process.on("SIGINT", onSignal);
@@ -116,14 +115,17 @@ export async function main(): Promise<number> {
           .startAfterOperatorAttestation(attestationPath, createHost)
         : await createHost();
       if (interrupted) throw new Error("host-bootstrap-interrupted");
-      runtime = await createWindowlessHost(projectRoot, host);
+      const booted = await bootstrap(projectRoot, null, () => null, "headless", host);
+      core = startCore(booted, { encryption: host.encryption, getMainWindow: () => null, getAppWindows: () => [] });
+      setServices(booted);
+      services = booted;
     })(), bootstrapInterruption]);
     if (interrupted) return EXEC_FAILURE_EXIT_CODE;
-    if (!runtime) throw new Error("host-runtime-unavailable");
+    if (!services || !core) throw new Error("host-runtime-unavailable");
     if (serve) {
       // This explicit command opts into the existing authenticated listener.
       process.env.AVE_LOCAL_API = "1";
-      const listener = await Promise.race([runtime.startLocalApi(), bootstrapInterruption]);
+      const listener = await Promise.race([core.startLocalApi(), bootstrapInterruption]);
       if (!listener) throw new Error("local-api-server-unavailable");
       // The Tailnet surface is a separate opt-in beside the listener this
       // command asked for. The desktop logs its start failure and keeps booting;
@@ -131,7 +133,7 @@ export async function main(): Promise<number> {
       // The reason stays in the observer's own `lastStartError`; stderr gets a
       // fixed line, because a start error can carry configuration paths.
       try {
-        await Promise.race([runtime.startTailnetSurface(), bootstrapInterruption]);
+        await Promise.race([core.startTailnetSurface(), bootstrapInterruption]);
       } catch (error) {
         if (interrupted) throw error;
         const block = errorMessage(error) === TAILNET_OBSERVER_PORT_BLOCKED
@@ -151,20 +153,7 @@ export async function main(): Promise<number> {
     }
     starting = false;
     if (!request || "error" in request) throw new Error("exec-request-unavailable");
-    const { services } = runtime;
-    return await runExecTurn({
-      conversationLoop: services.conversationLoop,
-      runWithSkillMemoryOwnerInput,
-      permissionManager: services.conversationLoop.permissionManager,
-      approvalGate: services.approvalGate,
-      settingsService: services.settingsService,
-      stdout: process.stdout,
-      stderr: process.stderr,
-      readStdin: readAllStdin,
-      isAuthorizedProjectRoot: isAuthorizedWorkspaceProjectRoot,
-      waitForRelease: () => interrupted ? Promise.resolve() : waitForExecRelease(),
-      flushTelemetry: services.flushTracing,
-    }, request);
+    return await runCoreExec(services, request, () => interrupted ? Promise.resolve() : waitForExecRelease());
   } catch (error) {
     process.exitCode = EXEC_FAILURE_EXIT_CODE;
     throw error;
@@ -178,11 +167,11 @@ export async function main(): Promise<number> {
     process.on("SIGTERM", onSignalDuringShutdown);
     try {
       runShutdownHooks();
-      const outcome = runtime
+      const outcome = services
         ? await runAppShutdownCleanup({ reason: "before-quit", exitOnTimeout: false })
         : await runIncompleteBootShutdown(host);
       if (outcome === "failed" || outcome === "timed-out") process.exitCode = EXEC_FAILURE_EXIT_CODE;
-      runtime?.conversationSurfaceRuntime.sharedProjection.stop();
+      core?.conversationSurfaceRuntime.sharedProjection.stop();
     } finally {
       process.removeListener("SIGINT", onSignalDuringShutdown);
       process.removeListener("SIGTERM", onSignalDuringShutdown);

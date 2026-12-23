@@ -32,7 +32,7 @@ describe("Studio review page", () => {
     const preview: StudioLocalPreview = { previewId: "one", name: "team-kit", authoredVersion: "winter edition", generatedReceipt: receipt, description: "A team plugin",
       diagnostics: [], incompatible: null,
       files: [{ path: "plugin.json", text: "{}" }], treeDigest: "b".repeat(64), expiresAt: "2026-01-01T00:00:00Z",
-      hookConfinement: "user-permissions", components: { skills: [], prompts: [], agents: [], mcpServers: {}, routineTemplates: [], hooks: [
+      startConfinement: "off", components: { skills: [], prompts: [], agents: [], mcpServers: {}, routineTemplates: [], hooks: [
         { event: "pre", command: ["node", "./server/hook.js"], timeoutMs: 1200, digest },
       ] } };
     const installFromFile = vi.fn(async () => ({ ok: true as const, value: { name: "team-kit", version: "1.0.0", sourceId: null } }));
@@ -51,7 +51,7 @@ it("shows the source and scope on the reused card and submits only pending local
   const digest = "b".repeat(64);
   const preview: LocalExecutionReview = {
     previewId: "review-token", name: "review", path: "/example/project/.agents/plugins/review", scope: "project",
-    hookConfinement: "user-permissions", pendingHooks: [1], pendingMcp: [],
+    startConfinement: "off", pendingHooks: [1], pendingMcp: [],
     components: {
       skills: [], prompts: [], agents: [], mcpServers: {}, routineTemplates: [],
       hooks: [
@@ -72,6 +72,38 @@ it("shows the source and scope on the reused card and submits only pending local
   fireEvent.click(screen.getByRole("button", { name: t("pluginStudio.applyLocalExecution") }));
   await waitFor(() => expect(approveLocalExecution).toHaveBeenCalledWith("review-token", [{ kind: "hook", index: 1, digest }]));
   expect(installFromFile).not.toHaveBeenCalled();
+});
+
+const hookPart = (part: object) => ({ event: "pre", command: ["node", "./hook.js"], timeoutMs: 1200, digest: "c".repeat(64), ...part });
+const stdioServer = { transport: "stdio", command: "node", args: ["./server.js"], cwd: ".", digest: "d".repeat(64) };
+const remoteServer = { transport: "http", url: "https://example.test/mcp", digest: "e".repeat(64) };
+
+function renderLocalReview(startConfinement: LocalExecutionReview["startConfinement"], mcpServers: object, hooks: object[], pending: Pick<LocalExecutionReview, "pendingMcp" | "pendingHooks">) {
+  const preview = { previewId: "token", name: "review", path: "/example/plugins/review", scope: "profile", startConfinement, ...pending,
+    components: { skills: [], prompts: [], agents: [], routineTemplates: [], mcpServers, hooks } } as LocalExecutionReview;
+  return render(<LocalPluginPackageSheet api={{} as PluginStudioApi} preview={preview} onClose={vi.fn()} onInstalled={vi.fn()} />);
+}
+
+it.each(["off", "contained", "contained-or-ask", "contained-or-refused", "ask", "refused"] as const)(
+  "says how a local server and a local hook start while the host reports %s", (state) => {
+    // Only a hook can be asked about: a server starts outside a chat turn.
+    const serverState = state === "contained-or-ask" ? "contained-or-refused" : state;
+    for (const [servers, hooks, pending, shown] of [
+      [{ notes: stdioServer }, [], { pendingMcp: ["notes"], pendingHooks: [] }, serverState],
+      [{ notes: stdioServer }, [hookPart({ handlerType: "http", command: [] })], { pendingMcp: ["notes"], pendingHooks: [] }, serverState],
+      [{ notes: stdioServer }, [hookPart({})], { pendingMcp: ["notes"], pendingHooks: [] }, serverState],
+      [{}, [hookPart({})], { pendingMcp: [], pendingHooks: [0] }, state],
+      [{ notes: stdioServer }, [hookPart({})], { pendingMcp: ["notes"], pendingHooks: [0] }, state],
+    ] as const) {
+      const view = renderLocalReview(state, servers, [...hooks], { pendingMcp: [...pending.pendingMcp], pendingHooks: [...pending.pendingHooks] });
+      expect(screen.getByTestId("component-start-notice").textContent).toBe(t(`gitMarketplace.review.programStart.${shown}`));
+      view.unmount();
+    }
+  });
+
+it("says only that Ave connects when every listed part has a web address, whatever is already approved", () => {
+  renderLocalReview("ask", { notes: stdioServer, remote: remoteServer }, [hookPart({ handlerType: "http", command: [] })], { pendingMcp: ["remote"], pendingHooks: [0] });
+  expect(screen.getByTestId("component-start-notice").textContent).toBe(t("gitMarketplace.review.remoteStart"));
 });
 
 it("revokes only the selected component and refreshes the local source row", async () => {
@@ -108,7 +140,7 @@ it.each([false, true])("submits prototype-like MCP names only after explicit sel
       packageName: "team-kit", subject: "mcp.json#bad", severity: "warning", stage: "discovery", reason: "invalid-server",
     } }],
     incompatible: null, files: [], treeDigest: digest, expiresAt: "2026-01-01T00:00:00Z",
-    hookConfinement: "user-permissions", components: { skills: [], prompts: [], agents: [], hooks: [], routineTemplates: [],
+    startConfinement: "off", components: { skills: [], prompts: [], agents: [], hooks: [], routineTemplates: [],
       mcpServers: { constructor: { transport: "http" as const, url: "https://example.test/mcp", digest } } },
   };
   const installFromFile = vi.fn(async () => ({ ok: true as const, value: { name: "team-kit", version: "1.0.0", sourceId: null } }));
