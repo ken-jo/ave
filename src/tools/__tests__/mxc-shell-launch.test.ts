@@ -890,12 +890,12 @@ describe("prepareMxcShellLaunch", () => {
       beforeEach(() => {
         configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
         root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-shell-session-")));
-      });
-      afterEach(async () => {
-        warm.entry = undefined;
-        requestBudget.ms = undefined;
-        await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(5_000)).catch(() => {});
-        rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        return async () => {
+          warm.entry = undefined;
+          requestBudget.ms = undefined;
+          await _retireWindowsRuntimePathFactsForTest(AbortSignal.timeout(5_000)).catch(() => {});
+          rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        };
       });
 
       /** The shipped worker on the real helper. The fault edits, or with `return` drops, each request before the worker sees it. */
