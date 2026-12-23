@@ -1218,7 +1218,7 @@ describe("model card (status-row model cell)", () => {
     await act(async () => { reply.resolve({ ok: false, error: "model-list-fetch-failed" }); });
     expect(card).toHaveTextContent(t("llmTab.chatCatalogueFailed"));
     expect(card).not.toHaveTextContent(t("modelPicker.loading"));
-    await act(async () => { onSettingsUpdated.mock.lastCall![0](settingsWithoutList() as never); });
+    await act(async () => { onSettingsUpdated.mock.lastCall?.[0](settingsWithoutList() as never); });
     expect(listLlmModels).toHaveBeenCalledTimes(1);
 
     await closePicker(view);
