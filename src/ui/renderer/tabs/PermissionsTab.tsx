@@ -418,10 +418,12 @@ export function PermissionsTab({
   exactDenyDraft = null,
   onExactDenySaved,
   onDiscardExactDeny,
+  onOpenProviders,
 }: {
   exactDenyDraft?: ExactDenyDraft | null;
   onExactDenySaved?: (requestId: string) => void;
   onDiscardExactDeny?: () => void;
+  onOpenProviders?: () => void;
 } = {}) {
   const { t } = useTranslation();
   useAppSettingsControls(["permissions-os-sandbox", "permissions-approval-dialog", "permissions-work-board-approvals", "permissions-work-board-worktrees", "permissions-network"]);
@@ -1567,7 +1569,7 @@ export function PermissionsTab({
           </div>
         ) : null}
 
-        <PermissionJudgeContent reviewerModeInvalid={reviewerModeInvalid} />
+        <PermissionJudgeContent reviewerModeInvalid={reviewerModeInvalid} onOpenProviders={onOpenProviders} />
 
         {/* ── Section A: Permission Policy Preset ── */}
         <SettingsSection

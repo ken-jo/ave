@@ -244,11 +244,6 @@ export function ChatTab({
         data-settings-section="chat-experimental"
         title={t("chatTab.experimentalTitle")}
         description={t("chatTab.experimentalDescription")}
-        badge={
-          <Badge variant="outline" className="text-tiny uppercase">
-            {t("chatTab.experimentalBadge")}
-          </Badge>
-        }
       >
         <div className="flex items-center gap-3 rounded-md border px-3 py-3" data-setting-row="features.idlePreferenceRefresh">
           <Switch
@@ -301,7 +296,10 @@ export function ChatTab({
             }}
           />
           <div className="space-y-0.5">
-            <p className="text-body-sm font-medium">{t("chatTab.memoryRetrievalEmbeddingsLabel")}</p>
+            <p className="flex items-center gap-2 text-body-sm font-medium">
+              {t("chatTab.memoryRetrievalEmbeddingsLabel")}
+              <Badge variant="outline" className="text-tiny uppercase">{t("chatTab.experimentalBadge")}</Badge>
+            </p>
             <p className="text-dense text-muted-foreground">
               {t("chatTab.memoryRetrievalEmbeddingsHint")}
             </p>

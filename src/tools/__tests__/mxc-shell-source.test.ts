@@ -69,7 +69,7 @@ describe("stage workspace session contract", () => {
     const prepareRead = powershellSection.slice(powershellSection.indexOf("export async function prepareContainedPowerShellVariableRead("), powershellSection.indexOf("export async function parsePowerShellAstBeforeCard("));
     expect(prepareRead.match(/createAveHomeBoundarySnapshot\(/gu)).toEqual(["createAveHomeBoundarySnapshot("]);
     expect(prepareRead).toContain("const boundary = createAveHomeBoundarySnapshot(pinned.sessionId);");
-    expect(prepareRead).toContain("const policy = boundary.run(() => observeMxcShellFilesystem({");
+    expect(prepareRead).toContain("const policy = withWindowsRuntimePathFacts(() => boundary.run(() => observeMxcShellFilesystem({");
     expect(prepareRead).toContain("cwdIdentity, filesystem, scan, boundary, policy, refusal,");
     expect(powershellSection).toContain("pinnedContainerParses.set(parsed, { parse: parsed, capability, sessionId });");
     expect(powershellSection).toContain("protectedRead.sessionId !== boundarySessionOf(ctx)");

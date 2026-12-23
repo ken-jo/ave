@@ -1,3 +1,4 @@
+import { gateSiteNotifications } from "../main/side-browser-webview.js";
 import { approvalPresentationDenial, installApprovalCardPresenters } from "../permissions/approval-presentation.js";
 import { desktopApprovalCardPresenters, pickNativeFiles } from "../main/desktop-approval-presentation.js";
 import { closeMainWindowDocuments } from "../main/main-window-host.js";
@@ -94,6 +95,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
       },
       // Notification support detection creates the OS presenter; see initializeNotificationPresenter.
       initializeNotificationPresenter: desktopPresenter(() => osNotifications() && Notification.isSupported()),
+      gateSiteNotifications,
       notificationOptions: {
         isReady: () => app.isReady(),
         isAnyWindowFocused: () => BaseWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isFocused()),
