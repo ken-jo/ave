@@ -1134,14 +1134,21 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   useLayoutEffect(() => {
     if (windowed) retainTimeline(view, turns, records);
   }, [view, windowed, turns, records]);
-  if (range) {
-    rendered.unshift(<div key="window-start" data-window-start="" aria-hidden="true" style={{ height: range.before, margin: 0 }} />);
-    rendered.push(<div key="window-end" aria-hidden="true" data-window-end="" style={{ height: range.after, margin: 0 }} />);
-  }
+  const rows = range ? [
+    <div key="window" className="min-w-0" style={{ margin: 0 }}>
+      <div data-window-start="" aria-hidden="true" style={{ height: range.before }} />
+      <div data-window-rows="" className="sticky flow-root min-w-0 space-y-4">
+        {rendered}
+        {/* Keeps the gap below the last row inside. */}
+        <div key="window-last" aria-hidden="true" />
+      </div>
+      <div aria-hidden="true" data-window-end="" style={{ height: range.after }} />
+    </div>,
+  ] : rendered;
 
   const draft = view.editing;
   if (draft && edit && !viewMode && editor < 0 && !editBusy) {
-    rendered.push(
+    rows.push(
       <div key={`editor-${draft.key}`} ref={detached} data-transcript-row="detached-editor">
         <UserMessageEditor control={{ view, key: draft.key }} initialText={draft.text}
           busy={editBusy} onCancel={() => view.edit()} />
@@ -1158,7 +1165,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   return (
     <EnterScope scopeKey={`${currentSessionId ?? ""}:${viewMode ? "view" : "live"}`} ids={enterIds} entryCount={windowed ? entries.length : 0}>
       <GuideReplyShownContext.Provider value={replyShown && !viewMode}>
-        {range ? <><ProgressiveBlocksContext.Provider value={range.blocks}>{rendered}</ProgressiveBlocksContext.Provider>
+        {range ? <><ProgressiveBlocksContext.Provider value={range.blocks}>{rows}</ProgressiveBlocksContext.Provider>
         {windowing?.overlayHost && createPortal(<>
           {range.indicator && <div className="pointer-events-none absolute right-4 top-1/2 z-10 rounded-md bg-popover px-3 py-2 text-dense text-popover-foreground">{range.indicator}</div>}
           {range.notice && <div role="status" className="pointer-events-none absolute inset-x-4 bottom-14 z-10 flex justify-end">
@@ -1168,7 +1175,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
               <Button size="sm" onClick={range.dismiss}>{t("common.close")}</Button>
             </div>
           </div>}
-        </>, windowing.overlayHost)}</> : rendered}
+        </>, windowing.overlayHost)}</> : rows}
       </GuideReplyShownContext.Provider>
     </EnterScope>
   );

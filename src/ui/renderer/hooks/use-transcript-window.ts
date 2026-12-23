@@ -31,19 +31,43 @@ const HOLD_VIEWS = 6;
 
 // Read each sibling once. A scroll correction changes the viewport-relative
 // coordinates uniformly, so capturing its next anchor can reuse the batch.
-function measureRows(root: HTMLElement) {
+function measureRows(root: HTMLElement, shift = 0) {
   return Array.from(root.querySelectorAll<HTMLElement>("[data-window-turn]"), marker => {
     const siblings: DOMRect[] = [];
     for (let row = marker.nextElementSibling; row && !row.hasAttribute("data-window-turn") && !row.hasAttribute("data-window-end");
       row = row.nextElementSibling) {
       const bounds = row.getBoundingClientRect();
+      bounds.y -= shift;
       if (bounds.height > 0) siblings.push(bounds);
     }
     return { index: Number(marker.dataset.windowTurn), siblings };
   });
 }
 
-function capture(root: HTMLElement, turns: TranscriptTurn[], rows = measureRows(root), moved = 0): Anchor | undefined {
+// How far the mounted rows are from their place in the list while they stick to the view.
+function stuck(root: HTMLElement) {
+  const start = root.querySelector("[data-window-start]")?.getBoundingClientRect().bottom ?? 0;
+  return (root.querySelector("[data-window-rows]")?.getBoundingClientRect().top ?? start) - start;
+}
+
+// Device pixels that the browser paints ahead around the view.
+const PAINTED_AHEAD = 300;
+
+// The browser draws a scroll before any script hears of it, so a long step can show space where no row is mounted or painted
+// yet. The rows follow such a step only as far as they are painted, and stick there until the next layout.
+function stick(root: HTMLElement) {
+  const rows = root.querySelector<HTMLElement>("[data-window-rows]");
+  if (!rows) return;
+  const view = root.getBoundingClientRect();
+  const { top, bottom, height } = rows.getBoundingClientRect();
+  const shift = stuck(root);
+  const ahead = PAINTED_AHEAD / (root.ownerDocument.defaultView?.devicePixelRatio || 1);
+  const inset = (gap: number) => `${Math.min(0, Math.max(view.height - height, gap - ahead))}px`;
+  rows.style.top = inset(top - shift - view.top);
+  rows.style.bottom = inset(view.bottom - bottom + shift);
+}
+
+function capture(root: HTMLElement, turns: TranscriptTurn[], shift = stuck(root), rows = measureRows(root, shift), moved = 0): Anchor | undefined {
   const rect = root.getBoundingClientRect();
   const top = root.scrollTop;
   let fallback: Anchor | undefined;
@@ -58,7 +82,7 @@ function capture(root: HTMLElement, turns: TranscriptTurn[], rows = measureRows(
       if (bounds.bottom - moved > rect.top && (y <= 0 || !fallback)) fallback = anchor;
     }
   }
-  if (fallback && fallback.y <= 0) {
+  if (fallback && fallback.y <= 0 && !shift) {
     const text = root.ownerDocument.caretRangeFromPoint?.(rect.left + rect.width / 2, rect.top + 12);
     if (text && root.contains(text.startContainer) && text.startContainer.nodeType === Node.TEXT_NODE) {
       fallback.text = text;
@@ -154,6 +178,14 @@ export function useTranscriptWindow(
       });
     };
     let time = performance.now();
+    // Home or End was pressed, and no scroll has answered it yet.
+    let edge = 0;
+    const key = (event: Event) => {
+      const { key, metaKey, shiftKey, altKey, defaultPrevented, target } = event as KeyboardEvent;
+      const typing = (target as Element | null)?.closest?.("textarea,input,select,[contenteditable=true]");
+      edge = event.type !== "keydown" || defaultPrevented || shiftKey || altKey || typing ? 0
+        : key === "Home" || (metaKey && key === "ArrowUp") ? -1 : key === "End" || (metaKey && key === "ArrowDown") ? 1 : 0;
+    };
     const scroll = () => {
       if (!root.clientHeight) return;
       if (state.locked && state.anchor) {
@@ -165,6 +197,13 @@ export function useTranscriptWindow(
       if (requested !== root.scrollTop) root.scrollTop = requested;
       const delta = root.scrollTop + state.origin - state.top;
       if (Math.abs(delta) < 1) return;
+      const jump = Math.sign(delta) === edge;
+      edge = 0;
+      if (jump) {
+        // The browser animates to the end that it knew when the key went down. The rows measured on the way move that end.
+        flushSync(() => delta < 0 ? navigate(-1) : navigate());
+        return;
+      }
       state.target = undefined;
       const revealed = state.reveal !== undefined;
       state.reveal = undefined;
@@ -183,7 +222,7 @@ export function useTranscriptWindow(
       if (!revealed && !state.dragging && !state.selection.dragging && state.previous && !state.frame) {
         const next = state.heights.range(state.pinned ? state.heights.top(state.turns.length) : state.top,
           state.height, state.origin, state.lead);
-        if (next.first === state.previous.first && next.end === state.previous.end && next.base === state.origin) return;
+        if (next.first === state.previous.first && next.end === state.previous.end && next.base === state.origin) return stick(root);
       }
       frame();
     };
@@ -192,7 +231,7 @@ export function useTranscriptWindow(
       state.reveal = reveal ? index : undefined;
       state.pinned = index === undefined;
       state.anchor = undefined;
-      state.target = index;
+      state.target = index === -1 ? undefined : index;
       state.top = state.heights.top(index === undefined ? state.turns.length : locateTurn(state.turns, index));
       state.restoring = true;
       redraw();
@@ -214,6 +253,7 @@ export function useTranscriptWindow(
     };
     const container = root.parentElement;
     root.addEventListener("scroll", scroll, { passive: true });
+    for (const name of ["keydown", "wheel", "pointerdown"]) win.addEventListener(name, key, { passive: true });
     container?.addEventListener("pointerdown", drag, true);
     win.addEventListener("pointerup", drag);
     win.addEventListener("pointercancel", drag);
@@ -229,6 +269,7 @@ export function useTranscriptWindow(
       state.locked = state.dragging = false;
       root.style.overflowAnchor = old;
       root.removeEventListener("scroll", scroll);
+      for (const name of ["keydown", "wheel", "pointerdown"]) win.removeEventListener(name, key);
       container?.removeEventListener("pointerdown", drag, true);
       win.removeEventListener("pointerup", drag);
       win.removeEventListener("pointercancel", drag);
@@ -254,6 +295,8 @@ export function useTranscriptWindow(
       state.heights = new TranscriptHeights();
       state.heights.resize(turns.length);
     }
+    const mounted = root.querySelector<HTMLElement>("[data-window-rows]");
+    if (mounted) mounted.style.top = mounted.style.bottom = "auto"; // Measure the rows in their place.
     const rows = measureRows(root);
     const end = root.querySelector("[data-window-end]")?.getBoundingClientRect().top;
     const positions = rows.map(row => row.siblings[0]?.top);
@@ -293,7 +336,8 @@ export function useTranscriptWindow(
     // corrections can shift the logical start of this window by many screens.
     // Translate through the mounted first row before locating the next range.
     state.top = state.heights.top(range.first) + root.scrollTop - range.before;
-    state.anchor = capture(root, turns, rows, root.scrollTop - top) ?? (held && { ...held, top: root.scrollTop });
+    state.anchor = capture(root, turns, 0, rows, root.scrollTop - top) ?? (held && { ...held, top: root.scrollTop });
+    stick(root);
     const updated = state.heights.range(state.pinned ? state.heights.top(turns.length) : state.top, state.height, state.origin, state.lead);
     if (!state.locked && (updated.first !== range.first || updated.end !== range.end
       || Math.abs(updated.before - range.before) >= 1 || Math.abs(updated.after - range.after) >= 1)) redraw();

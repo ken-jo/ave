@@ -54,7 +54,7 @@ export function ChatTranscript({
       {completionNotice}
     </div>
     <ScrollArea type="always" className="ave-chat-scroll h-full min-h-0 min-w-0 max-w-full" viewportRef={scrollViewportRef}><div
-      className={`min-w-0 overflow-x-hidden space-y-4 py-5 ${readingColumnClass}`}
+      className={`min-w-0 ${windowed ? "overflow-x-clip" : "overflow-x-hidden"} space-y-4 py-5 ${readingColumnClass}`}
       role="log"
       aria-label={t("chatView.transcriptLabel")}
       aria-busy={streaming}

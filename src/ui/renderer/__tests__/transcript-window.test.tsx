@@ -48,6 +48,38 @@ function retainedCopy(entry: ChatEntry, before?: (host: HTMLElement) => void) {
   }
 }
 
+/** jsdom has no layout. Stacks the spacers and the mounted rows in a view of 640 by `width` pixels, and lets the rows stick as in the browser. */
+function layOut(host: HTMLElement, rowHeight: (row: HTMLElement) => number, width = () => 700) {
+  let top = 0;
+  const rows = () => host.querySelector<HTMLElement>("[data-window-rows]");
+  const height = (el: Element): number => el === rows() ? sum([...el.children])
+    : !(el instanceof HTMLElement) || el.hidden ? 0 : el.style.height ? Number.parseFloat(el.style.height) : rowHeight(el);
+  const sum = (els: Element[]) => els.reduce((total, el) => total + height(el), 0);
+  const list = () => rows()?.parentElement ?? host;
+  const total = () => sum([...list().children]);
+  const before = (el: Element) => { let y = 0; for (let e = el.previousElementSibling; e; e = e.previousElementSibling) y += height(e); return y; };
+  const shift = () => {
+    const box = rows();
+    if (!box) return 0;
+    const start = before(box) - top;
+    const end = start + height(box);
+    const inset = (name: "top" | "bottom") => box.style[name].endsWith("px") ? Number.parseFloat(box.style[name]) : -Infinity;
+    const down = Math.min(Math.max(0, inset("top") - start), total() - top - end);
+    return down || -Math.min(Math.max(0, end - 640 + inset("bottom")), start + top);
+  };
+  Object.defineProperties(host, {
+    clientHeight: { value: 640 }, clientWidth: { get: width }, scrollHeight: { get: total },
+    scrollTop: { get: () => top, set: (y: number) => { top = Math.max(0, Math.min(y, total() - 640)); } },
+  });
+  const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+    if (this === host) return new DOMRect(0, 0, 700, 640);
+    const box = rows();
+    const inside = box?.contains(this);
+    return new DOMRect(0, before(this) - top + (inside ? shift() + (this === box ? 0 : before(box as Element)) : 0), 700, height(this));
+  });
+  return { shift, restore: () => measure.mockRestore() };
+}
+
 describe("transcript window", () => {
   it("keeps fractional corrections across canvas boundaries and ignores hidden observations", () => {
     const tree = new TranscriptHeights();
@@ -631,20 +663,7 @@ describe("transcript window", () => {
     const host = document.createElement("div");
     document.body.append(host);
     let scale = 1;
-    let top = 0;
-    const height = (el: HTMLElement) => el.hidden ? 0 : el.style.height ? Number.parseFloat(el.style.height) : 90 * scale;
-    const total = () => Array.from(host.children).reduce((sum, el) => sum + height(el as HTMLElement), 0);
-    Object.defineProperties(host, {
-      clientHeight: { value: 640 }, clientWidth: { get: () => 700 / scale },
-      scrollHeight: { get: total },
-      scrollTop: { get: () => top, set: (y: number) => { top = Math.max(0, Math.min(y, total() - 640)); } },
-    });
-    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
-      if (this === host) return new DOMRect(0, 0, 700, 640);
-      let y = -top;
-      for (let e = this.previousElementSibling; e; e = e.previousElementSibling) y += height(e as HTMLElement);
-      return new DOMRect(0, y, 700, height(this));
-    });
+    const layout = layOut(host, row => row.dataset.chatEntryIndex ? 90 * scale : 0, () => 700 / scale);
     const viewport = { current: host };
     const draw = () => <TooltipProvider><TranscriptRenderer entries={entries} currentSessionId="s" streaming={false}
       windowing={{ viewport, hidden: false }} /></TooltipProvider>;
@@ -667,7 +686,7 @@ describe("transcript window", () => {
       expect(Math.abs((firstVisible()?.getBoundingClientRect().top ?? 0) - y)).toBeLessThanOrEqual(2);
     } finally {
       mounted.unmount();
-      measure.mockRestore();
+      layout.restore();
       host.remove();
     }
   });
@@ -679,20 +698,7 @@ describe("transcript window", () => {
     function mountRows(entries: ChatEntry[], heightOf: (id: string) => number) {
       const host = document.createElement("div");
       document.body.append(host);
-      let top = 0;
-      const height = (el: HTMLElement) => el.hidden ? 0 : el.style.height ? Number.parseFloat(el.style.height)
-        : el.dataset.chatEntryIndex ? heightOf(shown[Number(el.dataset.chatEntryIndex)]) : 0;
-      const total = () => Array.from(host.children).reduce((sum, el) => sum + height(el as HTMLElement), 0);
-      Object.defineProperties(host, {
-        clientHeight: { value: 640 }, clientWidth: { value: 700 }, scrollHeight: { get: total },
-        scrollTop: { get: () => top, set: (y: number) => { top = Math.max(0, Math.min(y, total() - 640)); } },
-      });
-      const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
-        if (this === host) return new DOMRect(0, 0, 700, 640);
-        let y = -top;
-        for (let e = this.previousElementSibling; e; e = e.previousElementSibling) y += height(e as HTMLElement);
-        return new DOMRect(0, y, 700, height(this));
-      });
+      const layout = layOut(host, row => row.dataset.chatEntryIndex ? heightOf(shown[Number(row.dataset.chatEntryIndex)]) : 0);
       const frames: FrameRequestCallback[] = [];
       const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation(run => frames.push(run));
       const viewport = { current: host };
@@ -706,7 +712,7 @@ describe("transcript window", () => {
       onTestFinished(() => {
         mounted.unmount();
         request.mockRestore();
-        measure.mockRestore();
+        layout.restore();
         host.remove();
       });
       const settle = () => { while (frames.length) act(() => frames.shift()?.(0)); };
@@ -717,9 +723,12 @@ describe("transcript window", () => {
         show: (next: ChatEntry[]) => { mounted.rerender(draw(next)); settle(); },
         around: (index: number) => { act(() => windowNavigation(host)?.around(index)); settle(); },
         scrollTo: (y: number) => { host.scrollTop = y; fireEvent.scroll(host); },
-        visible: () => Array.from(host.querySelectorAll<HTMLElement>("[data-chat-entry-index]"), row =>
-          ({ row, id: shown[Number(row.dataset.chatEntryIndex)], rect: row.getBoundingClientRect() }))
-          .filter(({ rect }) => rect.bottom > 0 && rect.top < 640),
+        /** The rows with their place in the list in view, or the rows that the browser draws there. */
+        visible: (drawn = false) => Array.from(host.querySelectorAll<HTMLElement>("[data-chat-entry-index]"), row => {
+          const rect = row.getBoundingClientRect();
+          if (!drawn) rect.y -= layout.shift();
+          return { row, id: shown[Number(row.dataset.chatEntryIndex)], rect };
+        }).filter(({ rect }) => rect.bottom > 0 && rect.top < 640),
       };
     }
 
@@ -785,6 +794,45 @@ describe("transcript window", () => {
       expect(Math.abs(place() - before - direction * steps.reduce((sum, step) => sum + step))).toBeLessThan(1);
     });
 
+    it.each([-30_000, -3200, -700, 700, 3200, 30_000])("fills the view with painted rows while no script has answered a step of %i yet", step => {
+      const { host, around, visible } = mountRows(rows(600), id => 100 + Number(id) * 37 % 120);
+      around(300);
+      const before = visible();
+      host.scrollTop += step;
+      const drawn = visible(true);
+      expect(drawn[0].rect.top).toBeLessThanOrEqual(0);
+      expect(drawn[drawn.length - 1].rect.bottom).toBeGreaterThanOrEqual(640);
+      // The browser has painted 300 pixels past the view.
+      const stays = step < 0 ? before[0] : before[before.length - 1];
+      expect(stays.rect.top - (drawn.find(({ id }) => id === stays.id)?.rect.top ?? 0)).toBe(300 * Math.sign(step));
+    });
+
+    it.each([["Home", -1], ["End", 1]])("goes to the very end on the first step of %s, whatever the heights on the way", (name, direction) => {
+      const { host, settle, around, scrollTo, visible } = mountRows(rows(600), id => 100 + Number(id) * 97 % 450);
+      around(300);
+      fireEvent.keyDown(document.body, { key: name });
+      scrollTo(host.scrollTop + direction * 40);
+      expect(visible(true).map(({ id }) => id)).toContain(direction < 0 ? "0" : "599");
+      settle();
+      expect(host.scrollTop).toBe(direction < 0 ? 0 : host.scrollHeight - 640);
+    });
+
+    it("scrolls by the step after a Home that was typed in a field, answered elsewhere or followed by the wheel", () => {
+      const { host, settle, around, scrollTo } = mountRows(rows(600), () => 300);
+      const field = document.createElement("textarea");
+      document.body.append(field);
+      onTestFinished(() => field.remove());
+      around(300);
+      for (const [target, then] of [[field, () => {}], [document.body, () => scrollTo(host.scrollTop + 40)], [document.body, () => fireEvent.wheel(host)]] as const) {
+        fireEvent.keyDown(target, { key: "Home" });
+        then();
+        const from = host.scrollTop;
+        scrollTo(from - 40);
+        settle();
+        expect(host.scrollTop).toBe(from - 40);
+      }
+    });
+
     it("holds a row that starts below the blank space and runs past the lower edge", () => {
       const { host, settle, around, scrollTo, visible } = mountRows(rows(600), () => 520);
       around(300);
@@ -800,20 +848,8 @@ describe("transcript window", () => {
   it("leaves the previous turn unmounted while a tall last answer grows at the bottom", () => {
     const host = document.createElement("div");
     document.body.append(host);
-    let top = 0;
     // One pixel per character makes the streamed answer the tall row.
-    const height = (el: HTMLElement) => el.hidden ? 0 : el.style.height ? Number.parseFloat(el.style.height) : el.textContent?.length ?? 0;
-    const total = () => Array.from(host.children).reduce((sum, el) => sum + height(el as HTMLElement), 0);
-    Object.defineProperties(host, {
-      clientHeight: { value: 640 }, clientWidth: { value: 700 }, scrollHeight: { get: total },
-      scrollTop: { get: () => top, set: (y: number) => { top = Math.max(0, Math.min(y, total() - 640)); } },
-    });
-    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
-      if (this === host) return new DOMRect(0, 0, 700, 640);
-      let y = -top;
-      for (let e = this.previousElementSibling; e; e = e.previousElementSibling) y += height(e as HTMLElement);
-      return new DOMRect(0, y, 700, height(this));
-    });
+    const layout = layOut(host, row => row.textContent?.length ?? 0);
     const viewport = { current: host };
     const before: ChatEntry[] = [{ kind: "user", text: "first", messageId: "u1" },
       { kind: "assistant", text: "word ".repeat(1000), messageId: "a1" }, { kind: "user", text: "second", messageId: "u2" }];
@@ -835,7 +871,7 @@ describe("transcript window", () => {
     } finally {
       observer.disconnect();
       mounted.unmount();
-      measure.mockRestore();
+      layout.restore();
       host.remove();
     }
   });
