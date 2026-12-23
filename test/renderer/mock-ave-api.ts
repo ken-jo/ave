@@ -617,6 +617,13 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       cancel: vi.fn(async () => ({ ok: true })),
       uninstall: vi.fn(async () => ({ ok: true })),
     } as unknown as Mock,
+    localModels: {
+      status: vi.fn(async () => ({ ok: true, status: { server: "not-running", installed: [], owned: [], download: null, memoryBytes: 16 * 1024 ** 3, disk: null } })),
+      offers: vi.fn(async () => ({ ok: true, models: [], fetchedAt: "2026-01-01T00:00:00.000Z" })),
+      download: vi.fn(async () => ({ ok: false, error: "not-running" })),
+      cancel: vi.fn(async () => ({ ok: false, error: "not-running" })),
+      remove: vi.fn(async () => ({ ok: false, error: "not-running" })),
+    } as unknown as Mock,
     tour: overrides.tourStore ? storedTour(overrides.tourStore, tourStartHandlers) : {
       getState: vi.fn(async () => ({
         ok: true,

@@ -21,6 +21,7 @@ import {
   WORK_BOARD,
   WORK_APPROVALS,
   SETTINGS,
+  LOCAL_MODELS,
   OVERLAY_V1,
   ALERTS,
 } from "../shared/ipc-channels.js";
@@ -36,6 +37,7 @@ export {
   WORK_BOARD,
   WORK_APPROVALS,
   SETTINGS,
+  LOCAL_MODELS,
   OVERLAY_V1,
   ALERTS,
 };
@@ -988,6 +990,9 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [SETTINGS.decisionModelCheck]: "required",
   [SETTINGS.decisionModelRemove]: "required",
   [SETTINGS.orchestratorSet]: "required",
+  [LOCAL_MODELS.download]: "required",
+  [LOCAL_MODELS.cancel]: "required",
+  [LOCAL_MODELS.remove]: "required",
   [CHANNELS.chat.conversationModelSet]: "required",
   [PERMISSIONS.recentlyDeniedRerun]: "required",
   [PERMISSIONS.hookTrustReview]: "required",

@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Star } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
@@ -13,7 +13,9 @@ import {
 } from "../../../shared/llm-vendor-defaults.js";
 import { isOpenRouterFreeModel } from "../../../shared/openrouter-free-models.js";
 import { MAX_PINNED_MODELS, MAX_STORED_PINNED_MODELS } from "../../../shared/pinned-models.js";
+import type { OfferedModel } from "../../../shared/local-models.js";
 import type { ModelKind } from "../../../shared/model-kind.js";
+import { getApi } from "../api-client.js";
 import { getVendorOption } from "../constants.js";
 import { modelBillingDisclosure } from "../utils/model-billing.js";
 import {
@@ -26,6 +28,8 @@ import {
   type ModelProviderTab,
   type UnifiedModelOption,
 } from "../utils/model-options.js";
+import { useLocalModels } from "../hooks/use-local-models.js";
+import { LocalModelPanel, OfferedModels } from "./LocalModelDownloads.js";
 import { ModelSelectItemContent } from "./ModelSelectItemContent.js";
 
 function upstreamModelProvider(
@@ -53,7 +57,7 @@ function upstreamModelProvider(
 
 const FAVORITES_TAB = "favorites";
 
-const KIND_LABEL_KEYS: Readonly<Record<ModelKind, string>> = {
+export const KIND_LABEL_KEYS: Readonly<Record<ModelKind, string>> = {
   chat: "modelPicker.kindChat",
   decision: "modelPicker.kindDecision",
   embedding: "modelPicker.kindEmbedding",
@@ -144,9 +148,36 @@ export interface ModelPickerListProps {
   job?: ModelKind;
 }
 
+/** The model server on this computer, whose models can also be downloaded. */
+const LOCAL_TAB: ModelProviderTab = { id: `${API_PROVIDER_PREFIX}ollama`, label: "Ollama" };
+
+/** The end of the local server's tab: models for this job that are not here yet. */
+function PickerDownloads({ job, options, onPick, onPanel }: {
+  job: ModelKind;
+  /** The local models that can be picked for the job. */
+  options: readonly UnifiedModelOption[];
+  onPick: (value: string) => void;
+  /** Whether one model's facts take the place of the list. */
+  onPanel: (open: boolean) => void;
+}) {
+  const api = getApi();
+  const models = useLocalModels(api);
+  const [model, setModel] = useState<OfferedModel | null>(null);
+  useEffect(() => {
+    onPanel(model !== null);
+    return () => onPanel(false);
+  }, [model, onPanel]);
+  if (!model) return <OfferedModels api={api} job={job} models={models} onOpen={setModel} className="border-t border-border/(--opacity-medium) p-2" />;
+  const here = options.find((option) => parseUnifiedValue(option.value)?.modelId === model.name);
+  return (
+    <LocalModelPanel api={api} model={model} job={job} models={models} className="bg-popover p-2" onBack={() => setModel(null)}
+      onReady={here ? () => onPick(here.value) : undefined} />
+  );
+}
+
 /** Search over every provider, a column of provider tabs (favorites first) and the open tab's models. */
 export function ModelPickerList({
-  options, tabs, value, onPick, pinned = [], onTogglePin, leadingOption, detailed = false, pendingValue = null, onOpenProvider, job,
+  options, tabs: connectedTabs, value, onPick, pinned = [], onTogglePin, leadingOption, detailed = false, pendingValue = null, onOpenProvider, job,
 }: ModelPickerListProps) {
   const { t } = useTranslation();
   const baseId = useId();
@@ -158,6 +189,11 @@ export function ModelPickerList({
   const [favoritesFull, setFavoritesFull] = useState(false);
   const favorites = useMemo(() => favoriteModelOptions(options, pinned), [options, pinned]);
   const [showAll, setShowAll] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(false);
+  // Its models can be downloaded before it has any, so for a job it is always there.
+  const downloads = job !== undefined && job !== "chat";
+  const tabs = useMemo(() => downloads && !connectedTabs.some((tab) => tab.id === LOCAL_TAB.id) ? [...connectedTabs, LOCAL_TAB] : connectedTabs,
+    [connectedTabs, downloads]);
   const fits = (option: UnifiedModelOption) => job === undefined || optionFit(job, option) !== "no";
   // The model in use stays listed whatever its kind is said to be.
   const listed = (option: UnifiedModelOption) => fits(option) || showAll || option.value === value;
@@ -506,7 +542,7 @@ export function ModelPickerList({
           onKeyDown={handlePanelKey}
           className={cn("min-w-0 overflow-y-auto p-1.5", tabIds.length === 0 && "col-span-2")}
         >
-          {shownValues.length > 0 ? (
+          {shownValues.length > 0 && !panelOpen ? (
             <div role="listbox" aria-label={t("modelPicker.models")} aria-busy={pendingValue !== null}>
               {leadingOption && (
                 <div role="presentation" data-model-row="" className="flex rounded-md hover:bg-accent">
@@ -533,19 +569,23 @@ export function ModelPickerList({
           ) : null}
           {/* Always mounted, so a screen reader hears the text change from loading to its outcome. */}
           <div role="status">
-            {nothingFits ? (
+            {nothingFits && !panelOpen ? (
               <p className={note} data-testid="model-picker-nothing-fits">{t(showsFavorites ? "modelPicker.noFittingFavorite" : "modelPicker.noFittingModel")}</p>
             ) : null}
             {problemText ? <p className={note} data-testid="model-picker-problem">{problemText}</p> : null}
             {!searching && openTab?.loading ? <p className={note}>{t("modelPicker.loading")}</p> : null}
           </div>
-          {connect && ((nothingFits && !showsFavorites) || tabs.length === 0) ? <div className="flex justify-center pb-4">{connect}</div> : null}
+          {connect && !panelOpen && ((nothingFits && !showsFavorites) || tabs.length === 0) ? <div className="flex justify-center pb-4">{connect}</div> : null}
           {problemText && onOpenProvider && openTab ? (
             <div className="-mt-2 flex justify-center px-3 pb-4">
               <Button type="button" variant="outline" size="sm" onClick={() => onOpenProvider(openTab.id)} data-testid="model-picker-connect">
                 {t(problem === "not-connected" ? "modelPicker.connect" : "modelPicker.openProvider")}
               </Button>
             </div>
+          ) : null}
+          {downloads && !searching && openTabId === LOCAL_TAB.id ? (
+            <PickerDownloads key={job} job={job} onPick={pick} onPanel={setPanelOpen}
+              options={options.filter((option) => option.providerId === LOCAL_TAB.id && pickable(option))} />
           ) : null}
         </div>
         <div
