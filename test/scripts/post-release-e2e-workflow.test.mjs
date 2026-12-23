@@ -50,13 +50,40 @@ test("pins native OS jobs and keeps both NSIS passes ahead of the ZIP launch", (
   ]);
   assert.equal(install.strategy["fail-fast"], false);
   const current = install.steps.findIndex((step) => step.uses === "./.github/actions/windows-nsis-smoke");
-  const prior = install.steps.findIndex((step) => step.run?.includes('prior "$INSTALLER_TARGET"'));
+  const prior = install.steps.findIndex((step) => step.run?.includes("published-release-updater.mjs win"));
   const zip = install.steps.findIndex((step) => step.run?.includes("zip-smoke.log"));
   assert.ok(current >= 0 && current < prior && prior < zip);
   const adapter = source(".github/scripts/published-release-smoke.sh");
   assert.match(adapter, /sudo apt-get install .*deb\[0\]/u);
   assert.match(adapter, /release-rehearsal-smoke\.sh/u);
   assert.match(source(".github/scripts/release-rehearsal-smoke.sh"), /hdiutil attach -readonly/u);
+});
+
+test("installs both Windows packages from PowerShell so that Git Bash cannot change the owner of the installed files", () => {
+  const { steps } = workflow.jobs.install;
+  const action = parse(source(".github/actions/windows-nsis-smoke/action.yml"));
+  const current = action.runs.steps.find((step) => step.run?.includes("smoke-windows-nsis-installer.mjs"));
+  const observing = steps.filter((step) => /published-release-updater\.mjs|published-release-smoke\.sh prior/u.test(step.run ?? ""));
+  assert.equal(observing.length, 2);
+  const [unix, windows] = observing;
+  assert.equal(unix.if, "matrix.target != 'win'");
+  assert.equal(windows.if, "matrix.target == 'win'");
+  assert.deepEqual([current.shell, windows.shell], ["pwsh", "pwsh"]);
+  assert.match(windows.run, /^node scripts\/published-release-updater\.mjs win 2>&1 \|/u);
+  assert.match(windows.run, /exit \$LASTEXITCODE\s*$/u);
+  assert.doesNotMatch(windows.run, /bash/u);
+  assert.doesNotMatch(source(".github/scripts/published-release-smoke.sh"), /prior\/win/u);
+});
+
+test("checks the owner and access rights of the installed files for the current and the prior Windows package", () => {
+  const smoke = source("scripts/smoke-windows-nsis-installer.mjs");
+  const pass = smoke.slice(smoke.indexOf("async function runInstallerPass("), smoke.indexOf("async function main("));
+  assert.match(pass, /if \(hostedProfile\) \{\s*assertHostedGitPlacement\(state\.machineInstall\);\s*await assertHostedInstallAcl\(state\.machineInstall\);\s*\}/u);
+  // Only the helper extraction and the installed helper list depend on the version of the package.
+  const users = smoke.split(/^(?=(?:export )?(?:async )?function )/mu)
+    .filter((body) => /(?<!function )packagePredatesNativeHelpers\(/u.test(body))
+    .map((body) => /function (\w+)/u.exec(body)[1]);
+  assert.deepEqual(users, ["assertHelperExtraction", "assertHostedGitPlacement"]);
 });
 
 test("keeps read credentials scoped to metadata steps and uploads diagnostics on failure", () => {
