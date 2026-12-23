@@ -27,7 +27,7 @@ function update(change: Partial<ShareView>): void {
   for (const listener of listeners) listener();
 }
 
-/** Undefined while the feature is switched off: nothing of it is shown then. */
+/** Undefined in a window without the app bridge: nothing of the feature is shown there. */
 export function artifactShareApi(): ArtifactShareApi | undefined {
   return typeof window === "undefined" ? undefined : window.aveApi?.artifactShare;
 }

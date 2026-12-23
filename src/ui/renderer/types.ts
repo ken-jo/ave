@@ -450,8 +450,8 @@ export type AvePreloadApi = {
   telegramConnection: TelegramConnectionOwnerApi;
   /** Settings › Local API: install or remove the `ave` command. */
   cliCommand: CliCommandApi;
-  /** Share an artifact by link. Absent while the feature is switched off. */
-  artifactShare?: ArtifactShareApi;
+  /** Share an artifact by link. */
+  artifactShare: ArtifactShareApi;
 
   notifyPluginTheme: (payload: {
     bundleId: string;
