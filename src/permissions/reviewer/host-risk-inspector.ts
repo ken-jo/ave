@@ -4,6 +4,7 @@ import type { PreparedShellAnalysis } from "../../shared/shell-analysis.js";
 import { stripCommandPath, tokenizeShell, type ShellLeaf } from "../../shared/shell-tokenizer.js";
 import { extractShellCommands } from "../../shared/shell-command-fields.js";
 import { hasNetworkTarget } from "./network-target.js";
+import { classifySedArgumentSlots } from "../../shared/shell-sed-arguments.js";
 import { parseTarListing } from "../../shared/shell-tar-listing.js";
 import type { ToolSource } from "../../shared/permission-review-status.js";
 
@@ -26,7 +27,6 @@ const POWERSHELL_READ_ONLY_COMMANDS: ReadonlySet<string> = new Set(["get-childit
 
 // Read-listed verbs still escalate on mutating flags; null means always mutating, including defensive entries for excluded write utilities. Match exact/equals long flags and mutating letters in leading short clusters; unexpanded dollar tokens on mutation-capable verbs fail closed because expansion can synthesize hidden flags.
 const MUTATING_FLAGS: ReadonlyMap<string, ReadonlySet<string> | null> = new Map([
-  ["sed",  new Set(["-i", "--in-place"])],
   // `awk` is NOT listed here — it is not in READ_ONLY_COMMANDS (see above), so hasMutatingFlag is never called for awk. Entry removed to avoid confusion.
   ["find", new Set(["-delete", "-exec", "-execdir", "-ok", "-okdir",
                     "-fprint", "-fprint0", "-fprintf", "-fls"])],
@@ -42,11 +42,10 @@ const MUTATING_FLAGS: ReadonlyMap<string, ReadonlySet<string> | null> = new Map(
 ]);
 
 // Verbs parsed by GNU getopt_long, which accepts any unambiguous abbreviation of a long option.
-const GNU_ABBREVIATING_VERBS: ReadonlySet<string> = new Set(["sed", "sort"]);
+const GNU_ABBREVIATING_VERBS: ReadonlySet<string> = new Set(["sort"]);
 
 // Short mutating flag letters per verb, for cluster/glued-suffix detection (mode 2 above). Keyed by the same verb names as MUTATING_FLAGS. A single-dash arg whose leading letter-cluster contains any of these letters is treated as mutating regardless of what follows (glued suffix or combined flags). Verbs without a short-letter entry are handled by exact/prefix matching alone.
 const MUTATING_SHORT_LETTERS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ["sed", new Set(["i"])],
   // `awk` removed — awk is not in READ_ONLY_COMMANDS, so this entry is dead. `sort -o` takes its output file as either a separate token (`-o out`) or glued to the flag (`-oout`, `-o/Users/x/.ssh/authorized_keys`). Exact-token matching only sees the first form, so the glued form wrote the file while classifying read. The cluster check covers both.
   ["sort", new Set(["o", "T"])],
 ]);
@@ -184,8 +183,32 @@ export function shortClusterHas(arg: string, letters: string): boolean {
   return /^-[^-]/.test(arg) && [...arg.slice(1)].some((letter) => letters.includes(letter));
 }
 
+// `file -C` writes a compiled magic file; every other `file` option only reads.
+export function fileCompilesMagic(argv: readonly string[]): boolean {
+  return argv.slice(1).some((arg) => shortClusterHas(arg, "C") || longOptionAbbreviates(arg, ["--compile"]));
+}
+
+interface OptionSpelling { readonly long: readonly string[]; readonly short?: string; readonly exact?: string }
+
+// Options that make a read verb take its input files from a list. The list is visible in the call, but the files named inside it are not, so such a call is never a proven read.
+const LISTED_INPUT_OPTIONS: ReadonlyMap<string, OptionSpelling> = new Map<string, OptionSpelling>([
+  ["sort", { long: ["--files0-from"] }],
+  ["wc", { long: ["--files0-from"] }],
+  ["du", { long: ["--files0-from"] }],
+  ["file", { long: ["--files-from"], short: "f" }],
+  ["tree", { long: ["--fromfile", "--fromtabfile"] }],
+  ["find", { long: [], exact: "-files0-from" }],
+]);
+
+function carriesOption(table: ReadonlyMap<string, OptionSpelling>, verb: string, args: readonly string[]): boolean {
+  const options = table.get(verb);
+  if (options === undefined) return false;
+  return args.some((arg) => longOptionAbbreviates(arg, options.long) || arg === options.exact ||
+    (options.short !== undefined && shortClusterHas(arg, options.short)));
+}
+
 // Options that name a program or command line for an otherwise read-only or local verb. A call carrying one runs that program, so it is never a read — on the host (this module's read-only table) or in a disposable guest (the guest allowlist reuses this check). Long options match by prefix, the way getopt_long resolves an abbreviation (`--compress-prog`); short options match anywhere in a cluster.
-const PROGRAM_OPTIONS: ReadonlyMap<string, { readonly long: readonly string[]; readonly short?: string }> = new Map([
+const PROGRAM_OPTIONS: ReadonlyMap<string, OptionSpelling> = new Map<string, OptionSpelling>([
   ["sort", { long: ["--compress-program"] }],
   ["ag", { long: ["--pager"] }],
   ["rg", { long: ["--pre", "--hostname-bin"] }],
@@ -196,10 +219,7 @@ const PROGRAM_OPTIONS: ReadonlyMap<string, { readonly long: readonly string[]; r
 
 // True when `verb` is given an option that names a program for it to run.
 export function namesProgramToRun(verb: string, args: readonly string[]): boolean {
-  const options = PROGRAM_OPTIONS.get(verb);
-  if (options === undefined) return false;
-  return args.some((arg) => longOptionAbbreviates(arg, options.long) ||
-    (options.short !== undefined && shortClusterHas(arg, options.short)));
+  return carriesOption(PROGRAM_OPTIONS, verb, args);
 }
 
 // Signals the host owns about the observed call. The inspector reads ONLY these.
@@ -230,7 +250,7 @@ export function inspectHostRisk(signals: HostRiskSignals): ToolCategory {
   return signals.readOnlyHint === true ? "read" : "write";
 }
 
-// Every leaf must have a known read-only verb/form and no mutating flags; use the shared tokenizer. Parse failures, substitutions and file redirects fail closed (an output fd duplication is not a write), including input redirects whose paths argv checks cannot contain. Scan supported sed file/exec forms; exclude awk rather than pretend to parse its language.
+// Every leaf must have a known read-only verb/form and no mutating flags; use the shared tokenizer. Parse failures, substitutions and file redirects fail closed (an output fd duplication is not a write), including input redirects whose paths argv checks cannot contain. sed goes through its own argument and script parser; exclude awk rather than pretend to parse its language.
 export function isReadOnlyCommand(command: string, prepared?: PreparedShellAnalysis, dialect: "bash" | "powershell" = "bash"): boolean {
   const { leaves, parseError } = tokenizeShell(command, prepared);
   if (parseError) return false;
@@ -265,18 +285,24 @@ export function isReadOnlyShellLeaf(
   const powerShellCmdlet = options?.dialect === "powershell" && POWERSHELL_READ_ONLY_COMMANDS.has(spelling.toLowerCase());
   const verb = powerShellCmdlet ? spelling.toLowerCase() : spelling;
   // An option that hands the verb a program to run makes the leaf an execution, whatever the verb's read-only table says.
-  if (namesProgramToRun(verb, argv.slice(1))) return false;
+  if (namesProgramToRun(verb, argv.slice(1)) || carriesOption(LISTED_INPUT_OPTIONS, verb, argv.slice(1))) return false;
   if (verb === "git") {
     return isReadOnlyGitLeaf(argv);
   }
   if (verb === "tar") {
     return !leaf.argvHasExpandableDollar.some(Boolean) && parseTarListing(argv) !== null;
   }
+  if (verb === "sed") {
+    return !argv.some((arg, index) => arg.includes("$") && leaf.argvHasExpandableDollar[index] === true) && classifySedArgumentSlots(argv).readOnly;
+  }
   if (!READ_ONLY_COMMANDS.has(verb) && !powerShellCmdlet) return false;
   if (["get-childitem", "gci", "dir"].includes(verb) && argv.slice(1).some(argument => argument.startsWith("-")
     && !/^-(?:path|literalpath|filter|include|exclude|recurse|name|file|directory|depth|force|attributes|hidden|readonly|system|followlink|followsymlink)(?::|$)/iu.test(argument))) return false;
+  // `tree -o FILE` writes the listing, and `tree -R` writes one listing per directory; the other options only print.
+  if (verb === "tree" && argv.slice(1).some((arg) => shortClusterHas(arg, "oR"))) return false;
+  if (verb === "file" && fileCompilesMagic(argv)) return false;
   if (verb === "uniq" && hasUniqOutput(argv.slice(1))) return false;
-  // A read-only verb still MUTATES when carrying a mutating flag (`sed -i`, `find … -delete`, …). Escalate to non-read-only.
+  // A read-only verb still MUTATES when carrying a mutating flag (`find … -delete`, `sort -o`, …). Escalate to non-read-only.
   if (hasMutatingFlag(verb, argv.slice(1), leaf.argvHasExpandableDollar.slice(1))) return false;
   return true;
 }
@@ -395,7 +421,7 @@ function hasMutatingFlag(
     // Mode 1: exact token.
     if (flagSet.has(arg)) return true;
 
-    // Mode 2: `--flag=value` prefix for long flags, and for GNU getopt_long verbs an abbreviated spelling (`sed --in-pl`, `sort --out=f`), which the tool resolves to the full flag.
+    // Mode 2: `--flag=value` prefix for long flags, and for GNU getopt_long verbs an abbreviated spelling (`sort --out=f`), which the tool resolves to the full flag.
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
       if (eq > 0 && flagSet.has(arg.slice(0, eq))) return true;
@@ -416,255 +442,7 @@ function hasMutatingFlag(
       }
     }
   }
-  if (verb === "sed" && hasMutatingSedProgram(args)) return true;
   return false;
-}
-
-function hasMutatingSedProgram(args: readonly string[]): boolean {
-  let expressionExpected = false;
-  let implicitScriptSeen = false;
-
-  for (const arg of args) {
-    if (expressionExpected) {
-      if (sedScriptHasWriteOrExec(arg)) return true;
-      expressionExpected = false;
-      continue;
-    }
-
-    if (arg === "-e" || arg === "--expression") {
-      expressionExpected = true;
-      continue;
-    }
-    if (arg.startsWith("--expression=")) {
-      if (sedScriptHasWriteOrExec(arg.slice("--expression=".length))) return true;
-      continue;
-    }
-    if (arg.startsWith("-e") && arg.length > 2) {
-      if (sedScriptHasWriteOrExec(arg.slice(2))) return true;
-      continue;
-    }
-
-    if (arg === "-f" || arg === "--file" || arg.startsWith("-f") || arg.startsWith("--file=")) {
-      return true;
-    }
-
-    if (arg === "--") {
-      implicitScriptSeen = false;
-      continue;
-    }
-    if (arg.startsWith("-")) {
-      continue;
-    }
-    if (!implicitScriptSeen) {
-      implicitScriptSeen = true;
-      if (sedScriptHasWriteOrExec(arg)) return true;
-    }
-  }
-
-  return expressionExpected;
-}
-
-// Share sed operand spans with containment: r/R read, w/W and s///w write, e/s///e execute. Filenames begin immediately after the command letter through end-of-line, so w/tmp/x cannot be misread as a cwd-relative token.
-export interface SedScriptFileAccess {
-  // True when the script reads, writes or executes.
-  hasWriteOrExec: boolean;
-  // Files the script names, verbatim, with their actual effects in script order.
-  fileOperands: { value: string; effect: "read" | "write" }[];
-  // Command lines the script runs with `e COMMAND`, verbatim, in script order. Like a file operand the command runs to end of line, so it is a span, not a word.
-  execCommands: string[];
-  // True when the script executes text that only exists at run time: `s///e` runs the pattern space AFTER substitution, and a bare `e` runs the pattern space as it stands. Neither can be read here, so a caller that needs to know what will run has to refuse rather than inspect.
-  hasDynamicExec: boolean;
-}
-
-export function inspectSedScriptFileAccess(script: string): SedScriptFileAccess {
-  const fileOperands: SedScriptFileAccess["fileOperands"] = [];
-  const execCommands: string[] = [];
-  let hasDynamicExec = false;
-  let hasWriteOrExec = false;
-  let i = 0;
-  while (i < script.length) {
-    i = skipSedSeparators(script, i);
-    if (i >= script.length) break;
-
-    const commandStart = skipSedAddresses(script, i);
-    if (commandStart < 0 || commandStart >= script.length) break;
-    i = commandStart;
-
-    if (script[i] === "!") {
-      i = skipSedWhitespace(script, i + 1);
-      if (i >= script.length) break;
-    }
-
-    const command = script[i];
-    if (command === "#") {
-      i = skipToSedLineEnd(script, i + 1);
-      continue;
-    }
-    if (command === "{" || command === "}") {
-      i += 1;
-      continue;
-    }
-    if (command === "w" || command === "W" || command === "r" || command === "R") {
-      hasWriteOrExec = true;
-      i = takeSedFileOperand(script, i + 1, fileOperands, command === "r" || command === "R" ? "read" : "write");
-      continue;
-    }
-    if (command === "e") {
-      // `e COMMAND` runs that command line; a bare `e` runs the pattern space, which is only known once sed is running.
-      hasWriteOrExec = true;
-      const end = skipToSedLineEnd(script, i + 1);
-      const executed = script.slice(i + 1, end).replace(/[\r\n]+$/, "").trim();
-      if (executed.length > 0) execCommands.push(executed);
-      else hasDynamicExec = true;
-      i = end;
-      continue;
-    }
-    if (command === "s") {
-      const result = parseSedSubstitute(script, i);
-      if (result.mutating) hasWriteOrExec = true;
-      // `s///e` executes the pattern space after the substitution has been applied, so the text that runs does not exist in this script.
-      if (result.mutating && !result.writesFile) hasDynamicExec = true;
-      i = result.writesFile
-        ? takeSedFileOperand(script, result.next, fileOperands, "write")
-        : result.next;
-      continue;
-    }
-
-    i = skipToNextSedCommand(script, i + 1);
-  }
-  return { hasWriteOrExec, fileOperands, execCommands, hasDynamicExec };
-}
-
-// Take the filename running from `start` to the end of the line, append it to `operands`, and return the index just past that line.
-function takeSedFileOperand(script: string, start: number, operands: SedScriptFileAccess["fileOperands"], effect: "read" | "write"): number {
-  const end = skipToSedLineEnd(script, start);
-  const operand = script.slice(start, end).replace(/[\r\n]+$/, "").trim();
-  if (operand.length > 0) operands.push({ value: operand, effect });
-  return end;
-}
-
-// True when a sed script reads, writes or executes. See inspectSedScriptFileAccess.
-function sedScriptHasWriteOrExec(script: string): boolean {
-  return inspectSedScriptFileAccess(script).hasWriteOrExec;
-}
-
-function skipSedSeparators(script: string, i: number): number {
-  while (i < script.length) {
-    const ch = script[i];
-    if (ch === ";" || ch === "\n" || ch === "\r" || /\s/.test(ch)) {
-      i += 1;
-      continue;
-    }
-    break;
-  }
-  return i;
-}
-
-function skipSedWhitespace(script: string, i: number): number {
-  while (i < script.length && /\s/.test(script[i]!)) i += 1;
-  return i;
-}
-
-function skipSedAddresses(script: string, start: number): number {
-  let i = start;
-  for (let count = 0; count < 2; count += 1) {
-    i = skipSedWhitespace(script, i);
-    const next = skipSedAddress(script, i);
-    if (next === i) break;
-    i = skipSedWhitespace(script, next);
-    if (script[i] === ",") {
-      i += 1;
-      continue;
-    }
-    break;
-  }
-  return i;
-}
-
-function skipSedAddress(script: string, i: number): number {
-  const ch = script[i];
-  if (ch === undefined) return i;
-  if (/[0-9]/.test(ch)) {
-    i += 1;
-    while (i < script.length && /[0-9~+]/.test(script[i]!)) i += 1;
-    return i;
-  }
-  if ((ch === "+" || ch === "~") && /[0-9]/.test(script[i + 1] ?? "")) {
-    i += 2;
-    while (i < script.length && /[0-9]/.test(script[i]!)) i += 1;
-    return i;
-  }
-  if (ch === "$") return i + 1;
-  if (ch === "/") return skipSedDelimited(script, i + 1, "/");
-  if (ch === "\\" && i + 1 < script.length) {
-    return skipSedDelimited(script, i + 2, script[i + 1]!);
-  }
-  return i;
-}
-
-function parseSedSubstitute(
-  script: string,
-  start: number,
-): { mutating: boolean; writesFile: boolean; next: number } {
-  if (start + 1 >= script.length) return { mutating: false, writesFile: false, next: start + 1 };
-  const delimiter = script[start + 1]!;
-  if (/\s/.test(delimiter)) return { mutating: false, writesFile: false, next: start + 1 };
-  const patternEnd = skipSedDelimited(script, start + 2, delimiter);
-  if (patternEnd >= script.length) return { mutating: false, writesFile: false, next: patternEnd };
-  const replacementEnd = skipSedDelimited(script, patternEnd, delimiter);
-  if (replacementEnd >= script.length) return { mutating: false, writesFile: false, next: replacementEnd };
-
-  let i = replacementEnd;
-  while (i < script.length && script[i] !== ";" && script[i] !== "\n" && script[i] !== "\r") {
-    const flag = script[i]!;
-    // `w` names a FILE from here to end of line; `e` executes and names none.
-    if (flag === "w" || flag === "e") {
-      return { mutating: true, writesFile: flag === "w", next: i + 1 };
-    }
-    i += 1;
-  }
-  return { mutating: false, writesFile: false, next: i };
-}
-
-function skipSedDelimited(script: string, start: number, delimiter: string): number {
-  let escaped = false;
-  for (let i = start; i < script.length; i += 1) {
-    const ch = script[i]!;
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-    if (ch === delimiter) return i + 1;
-  }
-  return script.length;
-}
-
-function skipToNextSedCommand(script: string, start: number): number {
-  let escaped = false;
-  for (let i = start; i < script.length; i += 1) {
-    const ch = script[i]!;
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-    if (ch === ";" || ch === "\n" || ch === "\r") return i + 1;
-  }
-  return script.length;
-}
-
-function skipToSedLineEnd(script: string, start: number): number {
-  for (let i = start; i < script.length; i += 1) {
-    if (script[i] === "\n" || script[i] === "\r") return i + 1;
-  }
-  return script.length;
 }
 
 // Reduce `/usr/bin/ls` → `ls`; leave bare verbs unchanged.
