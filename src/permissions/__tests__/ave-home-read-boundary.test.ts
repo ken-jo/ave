@@ -40,7 +40,7 @@ vi.mock("node:fs", async original => {
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fakeHome = vi.hoisted(() => ({ value: undefined as string | undefined }));
 vi.mock("node:os", async (importOriginal) => {
@@ -80,6 +80,13 @@ import { SENSITIVE_PATH_ENTRIES } from "../sensitive-paths.js";
 import { requireSandboxCases } from "../../plugins/isolation/__tests__/sandbox-cases.js";
 
 installVerifiedAveHomePrivacy();
+
+// A Windows policy lists `.ave` under the account's home, and files another process adds or removes in the real one refuse the call under test.
+if (process.platform === "win32") {
+  const emptyHome = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-boundary-home-")));
+  beforeEach(() => { fakeHome.value = emptyHome; });
+  afterAll(() => rmSync(emptyHome, { recursive: true, force: true }));
+}
 
 const HOST_PLATFORM = process.platform;
 const trim = (path: string): string => path.replace(/[\\/]+$/, "");

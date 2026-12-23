@@ -8,6 +8,7 @@ import os from "node:os";
 import { join, resolve } from "node:path";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { registerLinuxWrapperProgramFixtures } from "../../__tests__/support/linux-wrapper-programs.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { setLocale } from "../../i18n/index.js";
 import { _resetAveHomePrivacyForTest, aveHome, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
@@ -42,6 +43,8 @@ afterEach(() => {
   else process.env.AVE_HOME = runHome;
   rmSync(scratch, { recursive: true, force: true });
 });
+
+withTemporaryPolicyHome();
 
 describe("a user's read deny in the container launch", () => {
   registerLinuxWrapperProgramFixtures();

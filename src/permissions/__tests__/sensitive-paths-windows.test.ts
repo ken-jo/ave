@@ -36,7 +36,6 @@ import "../../__tests__/support/trusted-powershell.js";
 // Credential-store paths match case-insensitively even when scanned on a POSIX host; both host and sandbox projections must deny them.
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { SENSITIVE_PATH_ENTRIES, isSensitivePath, SensitiveReadEvidenceChangedError, SensitiveReadEvidenceProbeError } from "../sensitive-paths.js";
@@ -44,6 +43,7 @@ import { getDefaultSensitiveReadDenyPaths } from "../os-sandbox.js";
 import { inspectPowerShellCommand, powerShellSensitivePathSignal } from "../rules/powershell-exfiltration.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { setWindowsDriveQueryForTest } from "../../shared/windows-drive-locality.js";
 import { gitFixture, stageRoot } from "../../work-board/workflow/__tests__/stage-git-fixture.js";
 import { writeUnder } from "../../work-board/workflow/__tests__/stage-fixtures.js";
@@ -254,6 +254,8 @@ const NOT_SECRET: string[] = [
   `${PROFILE}/Documents/Credentials.txt`,
 ];
 
+const HOME = withTemporaryPolicyHome();
+
 describe("Windows credential stores are sensitive paths", () => {
   it.each(WINDOWS_SECRETS)("%s is sensitive", (path) => {
     expect(isSensitivePath(path, "read")).not.toBeNull();
@@ -283,8 +285,8 @@ describe("Windows credential stores are sensitive paths", () => {
     ]) {
       expect(SENSITIVE_PATH_ENTRIES.some((entry) => entry.anchor === "home" && entry.segments.join("/") === segments.join("/"))).toBe(true);
       // Nothing on macOS keeps a Windows store under the home, so its Seatbelt floor leaves the row to the host guard.
-      if (platform === "darwin") expect(deny).not.toContain(join(homedir(), ...segments));
-      else expect(deny).toContain(join(homedir(), ...segments));
+      if (platform === "darwin") expect(deny).not.toContain(join(HOME, ...segments));
+      else expect(deny).toContain(join(HOME, ...segments));
     }
   });
 });

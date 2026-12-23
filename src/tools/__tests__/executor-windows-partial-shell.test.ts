@@ -115,6 +115,7 @@ import type { TerminalObservedCommand } from "../../shared/agent-observation.js"
 import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { makeSubAgentApprovalAdapter } from "../../engine/subagent-runner.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { endUnattendedStage, registerUnattendedStage } from "../../permissions/unattended-lane-registry.js";
 import * as childProcess from "node:child_process";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
@@ -204,6 +205,8 @@ function gateResolving(
 }
 
 // Windows host shell cwds are pinned through the shipped path-kind helper; boot configures its resources first.
+
+withTemporaryPolicyHome();
 
 describe("ToolExecutor — Windows partial shell Plan B", () => {
   beforeEach(() => {

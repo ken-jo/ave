@@ -27,6 +27,9 @@ import { createServiceClient } from "../../boot/steps/service-endpoint.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as pathFacts from "../../shared/windows-path-facts.js";
 import { entryPaths, writeDenyPaths } from "../../__tests__/support/filesystem-policy-paths.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
+
+withTemporaryPolicyHome();
 
 describe.skipIf(process.platform !== "win32")("Windows administrative policy trust", () => {
   let root: string;
