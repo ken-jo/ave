@@ -404,8 +404,18 @@ only while the permission covers its folder and the job runs; every action check
 permission tree judges it as the remote user in the default mode, whatever mode
 this computer is set to. Questions go to the window used last here; without a
 window, or without an answer in time, they are refused and listed in the result.
-Settings, schedules, stored memory, open terminals and handing on to further
-agents are not offered. Ending the permission or the pairing stops its jobs.
+The card names the computer. A job belongs to the permission it came in under:
+ending that, or the pairing, stops it, and a new permission for the same computer
+does not carry it on.
+
+A job reaches its folder and nothing else here, also when a person is there to
+ask: `PermissionManager` refuses every call whose real target lies outside, after
+links and `..` are resolved. Its shell runs only in the container, which closes
+the home folder, other projects, temporary folders and added disks and leaves the
+system's own files and the tools on `PATH`; where there is no container, a job has
+no shell. Tools that read by rules of their own are not offered: extensions, MCP
+servers, skills, stored memory, conversations, the browser, terminals, settings,
+schedules and further agents.
 
 A job's turn keeps a code checkpoint of its own, like a chat turn, and only the
 permitted folder counts as its project. Writes there that can be put back

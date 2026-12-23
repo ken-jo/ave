@@ -5,7 +5,7 @@ import type { OwnComputersSnapshot } from "../shared/own-computers.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { createOwnComputerJobAgent } from "./own-computer-job-agent.js";
 import { createOwnComputerJobClient, type OwnComputerJobClient } from "./own-computer-job-client.js";
-import { openOwnComputerJobs, type JobRunner, type OwnComputerJobs } from "./own-computer-jobs.js";
+import { openOwnComputerJobs, type JobRunner } from "./own-computer-jobs.js";
 import { createTailscaleWay, type AnswerPaired } from "./own-computer-tailscale-way.js";
 import { sendToOwnComputer } from "./own-computer-client.js";
 import { readOwnComputers } from "./own-computer-list.js";
@@ -30,6 +30,8 @@ export interface OwnComputers {
   readonly sent: OwnComputerJobClient;
   /** Either direction: ids are unique across both lists. */
   cut(id: string): Promise<boolean>;
+  /** Ave is quitting: no further job starts. */
+  close(): void;
   subscribe(listener: () => void): () => void;
 }
 
@@ -54,16 +56,12 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner }: 
   const listeners = new Set<() => void>();
   const changed = () => { for (const listener of [...listeners]) listener(); };
   records.subscribe(changed);
-  let jobs: OwnComputerJobs | undefined;
   const work = await openWorkPermissions({
     connectedName: ({ computerId }) => receiver.pairedName(computerId),
     folderPaths: () => registeredWorkspaceRoots().filter(({ isDefault }) => !isDefault).map(({ path }) => path),
-    changed() {
-      jobs?.refresh();
-      changed();
-    },
   });
-  jobs = await openOwnComputerJobs({ runner: jobRunner, peer: work.peer, changed });
+  const jobs = await openOwnComputerJobs({ runner: jobRunner, ways: [work], changed });
+  work.subscribe(changed);
   records.subscribe(work.refresh);
   let ownAddress: string | null = null;
   void readOwnComputers().then((list) => { ownAddress = list?.self.origin ?? null; });
@@ -106,6 +104,7 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner }: 
     ask: (nodeId) => { void sender.start(nodeId); },
     cancel: sender.cancel,
     cut: async (id) => await receiver.cut(id, "here") || await sender.cut(id),
+    close: jobs.close,
     subscribe(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

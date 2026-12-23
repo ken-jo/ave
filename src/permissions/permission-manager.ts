@@ -20,7 +20,7 @@ import type { UserOwnedSurface, UserOwnedSurfaceChoice } from "../shared/permiss
 import { UserOwnedSurfaceReviewError, type UserOwnedSurfaceReviewInput } from "./reviewer/user-owned-surface-reviewer.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { isRemoteControllerBoundToSession, isRemoteUserOrigin, isUntaintedToolTrustOrigin } from "../shared/chat-origin.js";
+import { isOwnComputerJob, isRemoteControllerBoundToSession, isRemoteUserOrigin, isUntaintedToolTrustOrigin } from "../shared/chat-origin.js";
 import type { AnsweredProvenance, DecisionProvenance } from "./approval-gate.js";
 import { HOST_PROVENANCE, RULE_PROVENANCE } from "./decision-provenance.js";
 import { isCurrentShellRule, withCurrentShellRuleVersion, type ShellRuleVersion } from "../shared/shell-rule-version.js";
@@ -126,7 +126,7 @@ import { validateSandboxPath } from "../sandbox/path-validator.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "./stage-workspace-binding.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
-import { isPathAllowedForEffect, sanitizeAllowedDirectories, type PathEffect } from "./allowed-directories.js";
+import { isPathAllowed, isPathAllowedForEffect, sanitizeAllowedDirectories, type PathEffect } from "./allowed-directories.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
@@ -271,6 +271,8 @@ export interface PermissionCheckContext {
   exfiltration?: PermissionDecisionRequest["exfiltration"];
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   paths?: PermissionDecisionRequest["paths"];
+  /** The call reaches outside the directories of its conversation. */
+  outsideDirectory?: true;
   shellReadOnlyProven?: boolean;
   containedPowerShellRead?: Readonly<{ command: string; cwd: string; analysis: string }>;
   shellAnalysisLimited?: true;
@@ -875,6 +877,8 @@ export class PermissionManager {
     effect: PathEffect;
     // The user setting that re-fences reads.
     blockReadsOutsideWorkingDirectories: boolean;
+    // A job from another of the owner's computers: its folder alone, without the saved conversations other reads reach.
+    folderOnly?: boolean;
   }): {
     sensitiveHit: { filePath: string; pattern: string } | null;
     outOfAllowed: { filePath: string; canonicalPath: string } | null;
@@ -896,7 +900,7 @@ export class PermissionManager {
       let outOfAllowed: { filePath: string; canonicalPath: string } | null = null;
       let readOutsideScope: { filePath: string; canonicalPath: string } | null = null;
       for (const target of args.canonicalTargets) {
-        if (!isPathAllowedForEffect(target.canonicalPath, scope, args.effect)) {
+        if (args.folderOnly ? !isPathAllowed(target.canonicalPath, scope) : !isPathAllowedForEffect(target.canonicalPath, scope, args.effect)) {
           outOfAllowed = { filePath: target.filePath, canonicalPath: target.canonicalPath };
           break;
         }
@@ -999,7 +1003,7 @@ export class PermissionManager {
 
   /** The mode one call is judged by. A job from another of the owner's computers has its own (owner decision 2026-12-23). */
   private modeFor(context: Pick<PermissionCheckContext, "remoteControllerAuthority">): ExecutionMode {
-    return context.remoteControllerAuthority?.kind === "own-computer" ? OWN_COMPUTER_JOB_MODE : this.mode;
+    return isOwnComputerJob(context.remoteControllerAuthority) ? OWN_COMPUTER_JOB_MODE : this.mode;
   }
 
   beginReviewerReconfiguration(): object {
@@ -2137,6 +2141,12 @@ export class PermissionManager {
     // Direct checkDetailed callers bypass runTurn normalization; a transport-origin label is never authentication.
     if (!isRemoteControllerBoundToSession(context.remoteControllerAuthority, context.sessionId) || (isRemoteUserOrigin(context.trustOrigin) && context.remoteControllerAuthority === undefined)) {
       admissionDenial ??= { code: "remote-controller-unbound", reason: "Remote controller authentication or session binding is unavailable." };
+    }
+    // "고른 폴더 밖 … 에는 닿지 않는다" (owner decision 2026-12-24), also when a person is here to ask. What a program reads by
+    // itself only a container can hold to the folder.
+    if (isOwnComputerJob(context.remoteControllerAuthority) && (context.outsideDirectory
+      || requestedRuleSubject !== undefined && !context.shellExecution?.runsSandboxed)) {
+      admissionDenial ??= { code: "own-computer-folder", reason: "A job from another computer reaches only its permitted folder." };
     }
     if (isStagedTurnSource(overlayTriggerOrigin ?? null)) {
       floor ??= { code: "other-principal", reason: "This principal requires local approval for the action." };

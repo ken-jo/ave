@@ -16,6 +16,7 @@ import { createOwnComputerJobClient } from "../own-computer-job-client.js";
 import { fitResult, openOwnComputerJobs, type JobRunner } from "../own-computer-jobs.js";
 import { createTailscaleWay } from "../own-computer-tailscale-way.js";
 import { openWorkPermissions } from "../work-permissions.js";
+import type { WorkSource } from "../own-computer-way.js";
 import { ownComputersFromStatus } from "../own-computer-list.js";
 import { createOwnComputerReceiver, OWN_COMPUTER_UNUSED_LIMIT_MS } from "../own-computer-receiver.js";
 import { openOwnComputerRecords } from "../own-computer-records.js";
@@ -92,13 +93,12 @@ function tailnet() {
         stopOwnComputerJob: (id) => { runs.find(({ job }) => job.id === id)?.end({ ok: false, error: "stopped" }); },
         listRunStatuses: () => [],
       };
-      const openJobs = () => openOwnComputerJobs({ runner: () => runner, peer: work.peer, changed: () => undefined, namespace });
-      const openWork = (changed: () => void) => openWorkPermissions({
-        connectedName: ({ computerId }) => receiver.pairedName(computerId), folderPaths: () => PROJECTS, changed, namespace, now,
+      const openJobs = () => openOwnComputerJobs({ runner: () => runner, ways: [work], changed: () => undefined, namespace });
+      const openWork = () => openWorkPermissions({
+        connectedName: ({ computerId }) => receiver.pairedName(computerId), folderPaths: () => PROJECTS, namespace, now,
       });
-      const work = await openWork(() => { jobs?.refresh(); });
-      let jobs: Awaited<ReturnType<typeof openJobs>> | undefined;
-      jobs = await openJobs();
+      const work = await openWork();
+      const jobs = await openJobs();
       records.subscribe(work.refresh);
       const way = createTailscaleWay({ access: sender.access, address: () => originOf(name), permitted: work.peer });
       way.receive(createOwnComputerJobAgent(jobs, way.address));
@@ -483,10 +483,71 @@ describe("jobs from a paired computer", () => {
     await vi.waitFor(() => expect(office.jobs.list(computer.id)[0]?.state).toBe("TASK_STATE_COMPLETED"));
     const peer = office.work.peer(computer.id);
     assert(peer);
-    await expect((await office.openJobs()).start(peer, folder, messageId, "Once")).resolves.toMatchObject({ id: first.id, result: "done" });
+    // The result is on disk a moment after it is known.
+    await vi.waitFor(async () => expect(await (await office.openJobs()).start(peer, folder, messageId, "Once")).toMatchObject({ id: first.id, result: "done" }));
     const other = folderIds(office, "shop-api")[0] ?? "";
     await expect(laptop.sent.send(computer.id, other, messageId, "Once")).resolves.toEqual({ ok: false, error: "folder-gone" });
     expect(office.runs).toHaveLength(1);
+  });
+
+  it("ends a job with the permission it came in under, also when the same computer is permitted again at once", async () => {
+    const { office } = await withFolder();
+    const listeners: (() => void)[] = [];
+    let opening = { open: true };
+    const tunnel: WorkSource = {
+      peer(id) {
+        const mine = opening;
+        return mine.open && id === "remote" ? { id, name: "remote", folders: [{ id: "reports", name: "reports", path: "/work/reports" }], isCurrent: () => mine.open } : null;
+      },
+      subscribe: (listener) => { listeners.push(listener); },
+    };
+    const runs: Run[] = [];
+    const jobs = await openOwnComputerJobs({
+      runner: () => ({
+        runOwnComputerJob: (job, callbacks) => new Promise((resolve) => { runs.push({ job, callbacks, end: (result) => resolve({ summary: "", toolCallCount: 0, turnCount: 1, childSessionId: job.id, entries: [], ok: true, ...result }) }); }),
+        stopOwnComputerJob: () => undefined, listRunStatuses: () => [],
+      }),
+      ways: [office.work, tunnel], changed: () => undefined, namespace: openFeatureNamespace("tunnel-jobs", office.namespace.dir, { role: "authority" }),
+    });
+    const from = tunnel.peer("remote");
+    assert(from);
+    const job = await jobs.start(from, "reports", "first", "Sum up June");
+    assert(job !== "busy");
+    const { authority } = (await vi.waitFor(() => { const found = runs[0]; assert(found); return found; })).job;
+    expect(authority.isCurrent()).toBe(true);
+    opening.open = false;
+    opening = { open: true };
+    // Between two effects, before any notice: the permission is there again, and still not for this job.
+    expect(tunnel.peer("remote")?.isCurrent()).toBe(true);
+    expect(authority.isCurrent()).toBe(false);
+    for (const listener of listeners) listener();
+    await vi.waitFor(() => expect(jobs.list("remote")[0]).toMatchObject({ id: job.id, state: "TASK_STATE_CANCELED" }));
+    expect(authority.isCurrent()).toBe(false);
+  });
+
+  it("starts nothing while Ave quits, and what waited starts after the restart", async () => {
+    const { office, computer, send, run } = await withFolder();
+    for (const text of ["a", "b", "waits"]) await send(text);
+    await run(1);
+    office.jobs.close();
+    for (const { end } of office.runs) end({ ok: false, error: "quit" });
+    await vi.waitFor(() => expect(office.jobs.list(computer.id).map(({ state }) => state)).toEqual(["TASK_STATE_SUBMITTED", "TASK_STATE_FAILED", "TASK_STATE_FAILED"]));
+    expect(office.runs).toHaveLength(2);
+    const later = await vi.waitFor(async () => {
+      const opened = await office.openJobs();
+      expect(opened.list(computer.id).filter(({ state }) => state === "TASK_STATE_FAILED")).toHaveLength(2);
+      return opened;
+    });
+    later.refresh();
+    expect((await run(2)).job.text).toBe("waits");
+  });
+
+  it("keeps the detail of a failure, which may name files here, on this computer", async () => {
+    const { send, read, run } = await withFolder();
+    const job = await send("a");
+    (await run()).end({ ok: false, error: "ENOENT: /Users/owner/private/keys.txt" });
+    await vi.waitFor(async () => expect((await read(job.id)).phase).toBe("failed"));
+    expect(JSON.stringify(await read(job.id))).not.toContain("/Users");
   });
 
   it("runs two at a time and stops one on request, also one that waits", async () => {
@@ -543,7 +604,7 @@ describe("jobs from a paired computer", () => {
     await expect(send()).resolves.toEqual({ ok: false, error: "not-permitted" });
     await office.work.allow(computer.id, [folder]);
     await expect(send()).resolves.toMatchObject({ ok: true });
-    expect((await office.openWork(() => undefined)).current()).toEqual([{ computerId: computer.id, way: "tailscale", folders: ["/work/reports"], allowedAt: expect.any(Number) }]);
+    expect((await office.openWork()).current()).toEqual([{ computerId: computer.id, way: "tailscale", folders: ["/work/reports"], allowedAt: expect.any(Number) }]);
   });
 
   it("stops the jobs when the permission ends or loses their folder, and keeps the pairing", async () => {
@@ -600,7 +661,7 @@ describe("jobs from a paired computer", () => {
     const { office, computer } = await withFolder();
     await office.receiver.cut(computer.id, "here");
     expect(office.work.peer(computer.id)).toBeNull();
-    await vi.waitFor(async () => expect((await office.openWork(() => undefined)).current()).toEqual([]));
+    await vi.waitFor(async () => expect((await office.openWork()).current()).toEqual([]));
   });
 
   it("answers only for released folders and the sender's own jobs", async () => {

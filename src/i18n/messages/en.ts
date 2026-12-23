@@ -7174,6 +7174,7 @@ export const en = {
   "toolApprovalDialog.rememberScopeCommand": "Remember this exact command in this sandbox, with any timeout, in the folder {path}",
   "toolApprovalDialog.spawnActionTitle": "Start a sub-agent for: {title}?",
   "toolApprovalDialog.spawnActionUntitled": "Start a sub-agent?",
+  "toolApprovalDialog.requestingComputer": "Work handed over by {name}",
   "toolApprovalDialog.requestingAgent": "Requesting sub-agent: {title}",
   "toolApprovalDialog.siteTitle": "Open this site: {origin}?",
   "toolApprovalDialog.siteSessionOnly": "Applies to this session only. Other sessions and child sessions ask separately.",

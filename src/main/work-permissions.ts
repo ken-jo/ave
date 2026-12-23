@@ -7,7 +7,7 @@ import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { createLogger } from "../lib/logger.js";
 import { hasExactKeys, isRecord, isStringArray } from "../shared/is-record.js";
 import { isNonNegativeSafeInteger } from "../shared/safe-integer.js";
-import type { PairedPeer } from "./own-computer-way.js";
+import type { PairedPeer, WorkSource } from "./own-computer-way.js";
 import { openFeatureNamespace, type FeatureNamespaceHandle } from "./storage/feature-namespace.js";
 import { isUuid } from "./tailnet-pairing-binding.js";
 
@@ -28,10 +28,8 @@ function isWorkPermission(value: unknown): value is WorkPermission {
     && isUuid(value.computerId) && value.way === "tailscale" && isStringArray(value.folders) && isNonNegativeSafeInteger(value.allowedAt);
 }
 
-export interface WorkPermissions {
+export interface WorkPermissions extends WorkSource {
   current(): readonly WorkPermission[];
-  /** The computer with what it may use now; null without a permission or a connection. */
-  peer(computerId: string): PairedPeer | null;
   /** The projects of this computer the person can choose from. */
   projects(): PairedPeer["folders"];
   /** Replaces what the computer was permitted before. */
@@ -42,11 +40,10 @@ export interface WorkPermissions {
 }
 
 /** An unreadable file is an error, never an empty list. */
-export async function openWorkPermissions({ connectedName, folderPaths, changed, namespace = openFeatureNamespace("tailnet-sharing", undefined, { role: "authority" }), now = Date.now }: {
+export async function openWorkPermissions({ connectedName, folderPaths, namespace = openFeatureNamespace("tailnet-sharing", undefined, { role: "authority" }), now = Date.now }: {
   /** The computer's name while the connection the permission travels over stands. */
   readonly connectedName: (permission: Pick<WorkPermission, "computerId" | "way">) => string | null;
   readonly folderPaths: () => readonly string[];
-  readonly changed: () => void;
   readonly namespace?: FeatureNamespaceHandle;
   readonly now?: () => number;
 }): Promise<WorkPermissions> {
@@ -58,26 +55,31 @@ export async function openWorkPermissions({ connectedName, folderPaths, changed,
   } catch (error) {
     if (!isMissingPathError(error)) throw new Error("work-permissions-unreadable", { cause: error });
   }
+  const listeners: (() => void)[] = [];
   let written: Promise<void> = Promise.resolve();
   /** In force at once; resolves when it is on disk. */
   const change = (next: readonly WorkPermission[]) => {
     permissions = next;
-    changed();
+    for (const listener of listeners) listener();
     written = written.catch(() => undefined).then(() => namespace.writeJson(FILE_NAME, { version: 1, permissions }));
     return written;
   };
   const projects = () => folderPaths().map((path) => ({ id: sha256Hex(path).slice(0, 24), name: basename(path) || path, path }));
   const without = (computerId: string) => permissions.filter((entry) => entry.computerId !== computerId);
 
+  /** How often each permission ended, so that a new one does not revive what came in under an earlier one. */
+  const ends = new Map<string, number>();
   const peer: WorkPermissions["peer"] = (computerId) => {
     const permission = permissions.find((entry) => entry.computerId === computerId);
     const name = permission && connectedName(permission);
     if (!permission || !name) return null;
-    return { id: computerId, name, isCurrent: () => peer(computerId) !== null, folders: projects().filter(({ path }) => permission.folders.includes(path)) };
+    const ended = ends.get(computerId);
+    return { id: computerId, name, isCurrent: () => ends.get(computerId) === ended && peer(computerId) !== null, folders: projects().filter(({ path }) => permission.folders.includes(path)) };
   };
   const end: WorkPermissions["end"] = async (computerId) => {
     if (!permissions.some((entry) => entry.computerId === computerId)) return false;
     log.info({ computerId }, "work permission ended");
+    ends.set(computerId, (ends.get(computerId) ?? 0) + 1);
     await change(without(computerId));
     return true;
   };
@@ -85,6 +87,7 @@ export async function openWorkPermissions({ connectedName, folderPaths, changed,
   return {
     current: () => permissions,
     peer,
+    subscribe(listener) { listeners.push(listener); },
     projects,
     async allow(computerId, folderIds) {
       const way = "tailscale";

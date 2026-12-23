@@ -172,7 +172,7 @@ export class SystemPromptBuilder {
   }
 
   /** Child builders need fresh mutable project/session state while preserving host catalog callbacks. */
-  createIsolated(overrides: Pick<SystemPromptBuilderDeps, "memoryManager" | "toolRegistry">): SystemPromptBuilder {
+  createIsolated(overrides: Pick<SystemPromptBuilderDeps, "memoryManager" | "toolRegistry" | "getAvailableSkills" | "getPluginCards" | "mcpServerGuidanceProvider">): SystemPromptBuilder {
     // A child's memory store is not the user's: its injected ids must not enter the user's memory use log.
     return new SystemPromptBuilder({ ...this.deps, memoryUsageLog: undefined, ...overrides });
 

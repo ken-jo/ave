@@ -437,6 +437,8 @@ async function main() {
   }
   if (isAppQuitRequested()) return;
 
+  registerShutdownHook("own-computer-jobs", () => ownComputers?.close());
+
   const { registerIpcHandlers } = await desktop.ipc().catch((cause: unknown) => {
     throw new DesktopIpcLoadError("Could not load desktop IPC", { cause });
   });
