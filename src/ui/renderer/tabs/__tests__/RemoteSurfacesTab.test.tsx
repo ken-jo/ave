@@ -196,7 +196,7 @@ describe("RemoteSurfacesTab", () => {
 
     fireEvent.click(await screen.findByTestId("connection:local-api:toggle"));
     expect(await screen.findByTestId("local-api-surfaces-local-api")).toBeTruthy();
-    expect(screen.getByTestId("local-api-surfaces-a2a-remote-receiver")).toBeTruthy();
+    expect(screen.getByTestId("local-api-surfaces-a2a-loopback")).toBeTruthy();
 
     // Rows open independently — setting two connections up side by side is a real thing to want, so opening the next one must
     // not close the last.
@@ -342,51 +342,10 @@ describe("RemoteSurfacesTab", () => {
     render(<RemoteSurfacesTab api={api} />);
 
     await waitFor(() => {
-      // Off, not "setup needed": four switches all down is a resting state.
+      // Off, not "setup needed": switches all down is a resting state.
       expect(screen.getByTestId("connection:local-api:state").textContent).toBe("꺼짐");
     });
     expect(screen.getByTestId("connection:local-api:endpoint").textContent)
-      .toBe("127.0.0.1 · 4개 중 0개 켜짐");
-  });
-
-  describe("the local-API row reads the remote A2A runtime, not only its switch", () => {
-    async function localApiRowFor(status: "start-failed" | "disabled" | "rejected" | "restart-pending") {
-      const { api } = makeApi();
-      vi.mocked(api.getSettings).mockResolvedValue({
-        marketplace: { installedMessagingConnections: [TELEGRAM] },
-        system: {},
-        features: { a2aRemoteRouting: true },
-      } as never);
-      const read = vi.mocked(api.remoteA2a.status);
-      if (status === "rejected") read.mockRejectedValue(new Error("ipc closed"));
-      else if (status === "restart-pending") {
-        read.mockResolvedValue({ ok: false, error: "a2a-remote-disabled", restartPending: true });
-      }
-      else if (status === "start-failed") {
-        read.mockResolvedValue({ ok: false, error: "a2a-remote-start-failed", reason: "a2a-remote-outbound-config-incomplete" });
-      }
-      const view = render(<RemoteSurfacesTab api={api} />);
-      let text = "";
-      await waitFor(() => {
-        text = screen.getByTestId("connection:local-api:state").textContent ?? "";
-        expect(text).not.toBe("");
-      });
-      view.unmount();
-      return text;
-    }
-
-    it("reads a switched-on gate whose runtime did not start as needing attention", async () => {
-      expect(await localApiRowFor("start-failed")).toBe("확인 필요");
-    });
-
-    it("reads a switch flipped since launch as pending a restart, not connected", async () => {
-      expect(await localApiRowFor("restart-pending")).toBe("대기 중");
-    });
-
-    it("keeps reading a switched-on gate as connected when nothing failed to start", async () => {
-      expect(await localApiRowFor("disabled")).toBe("연결됨");
-      // A status read that itself failed claims nothing either way.
-      expect(await localApiRowFor("rejected")).toBe("연결됨");
-    });
+      .toBe("127.0.0.1 · 2개 중 0개 켜짐");
   });
 });
