@@ -139,6 +139,8 @@ test("a message goes to the other computer, works in the permitted folder, and c
   test.setTimeout(300_000);
   const model = await startScriptedModel([
     { tool: "write_file", args: { path: "june.md", content: "June: 12\n" } },
+    // The container is the one of the shell itself; Windows has no `bash`.
+    ...(process.platform === "win32" ? [] : [{ tool: "bash", args: { command: "cat *.md ../shop-api/notes.txt; echo ran" } }]),
     { tool: "write_file", args: { path: ".git/config", content: "[core]\n\thooksPath = /tmp/hooks\n" } },
     { text: "June is summed up." },
   ]);
@@ -150,6 +152,7 @@ test("a message goes to the other computer, works in the permitted folder, and c
       const reports = projects.find((path) => path.endsWith("reports")) ?? "";
       const gitConfig = join(reports, ".git", "config");
       await mkdir(join(reports, ".git"));
+      await writeFile(join(reports, "..", "shop-api", "notes.txt"), "of another project");
       await writeFile(gitConfig, "[core]\n");
       await pages.office.evaluate(async () => {
         await window.aveApi.setApiKey("openai-compatible", "sk-e2e-loopback");
@@ -185,6 +188,8 @@ test("a message goes to the other computer, works in the permitted folder, and c
       const card = pages.office.getByTestId("tool-approval-panel");
       await expect(card).toContainText(".git/config", { timeout: 30_000 });
       expect(await readFile(join(reports, "june.md"), "utf8")).toBe("June: 12\n");
+      if (process.platform === "darwin") expect(model.toolResults()[1]).toMatch(/June: 12[\s\S]*ran/);
+      expect(model.toolResults().join("\n")).not.toContain("of another project");
       await expect(pages.laptop.getByTestId("tool-approval-panel")).toHaveCount(0);
       await expect(job).toContainText("office이(가) 하는 중reports그 컴퓨터에서 답을 기다립니다.", { timeout: 15_000 });
       await shoot("job-running");

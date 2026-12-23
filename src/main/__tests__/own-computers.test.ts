@@ -509,14 +509,15 @@ describe("jobs from a paired computer", () => {
     expect(office.runs).toHaveLength(1);
   });
 
-  it("ends a job with the permission it came in under, also when the same computer is permitted again at once", async () => {
-    const { office } = await withFolder();
+  /** Another way beside the work permissions, as a tunnel that opens and closes is one. */
+  async function withTunnel(office: { readonly work: WorkSource; readonly namespace: { readonly dir: string } }) {
     const listeners: (() => void)[] = [];
-    let opening = { open: true };
+    const reports = [{ id: "reports", name: "reports", path: "/work/reports" }];
+    let opening = { open: true, folders: reports };
     const tunnel: WorkSource = {
       peer(id) {
         const mine = opening;
-        return mine.open && id === "remote" ? { id, name: "remote", folders: [{ id: "reports", name: "reports", path: "/work/reports" }], isCurrent: () => mine.open } : null;
+        return mine.open && id === "remote" ? { id, name: "remote", folders: mine.folders, isCurrent: () => mine.open } : null;
       },
       subscribe: (listener) => { listeners.push(listener); },
     };
@@ -530,18 +531,47 @@ describe("jobs from a paired computer", () => {
     });
     const from = tunnel.peer("remote");
     assert(from);
-    const job = await jobs.start(from, "reports", "first", "Sum up June");
-    assert(job !== "busy");
+    return {
+      tunnel, runs, jobs, notify: () => { for (const listener of listeners) listener(); },
+      reopen() { opening.open = false; opening = { open: true, folders: reports }; },
+      loseFolders() { opening.folders = []; },
+      async start(messageId: string) {
+        const job = await jobs.start(from, "reports", messageId, "Sum up June");
+        assert(job !== "busy");
+        return job;
+      },
+    };
+  }
+
+  it("ends a job with the permission it came in under, also when the same computer is permitted again at once", async () => {
+    const { office } = await withFolder();
+    const { tunnel, runs, jobs, notify, reopen, start } = await withTunnel(office);
+    const job = await start("first");
     const { authority } = (await vi.waitFor(() => { const found = runs[0]; assert(found); return found; })).job;
     expect(authority.isCurrent()).toBe(true);
-    opening.open = false;
-    opening = { open: true };
+    reopen();
     // Between two effects, before any notice: the permission is there again, and still not for this job.
     expect(tunnel.peer("remote")?.isCurrent()).toBe(true);
     expect(authority.isCurrent()).toBe(false);
-    for (const listener of listeners) listener();
+    notify();
     await vi.waitFor(() => expect(jobs.list("remote")[0]).toMatchObject({ id: job.id, state: "TASK_STATE_CANCELED" }));
     expect(authority.isCurrent()).toBe(false);
+  });
+
+  it("goes by the folder: a connected computer without folders runs nothing and starts nothing", async () => {
+    const { office } = await withFolder();
+    const { tunnel, runs, jobs, notify, loseFolders, start } = await withTunnel(office);
+    for (const id of ["first", "second", "waits"]) await start(id);
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    loseFolders();
+    expect(tunnel.peer("remote")?.isCurrent()).toBe(true);
+    expect(runs.map(({ job }) => job.authority.isCurrent())).toEqual([false, false]);
+    // One ends before any notice: what waits is not started in its place.
+    runs[0]?.end({});
+    await vi.waitFor(() => expect(jobs.list("remote")[0]?.state).toBe("TASK_STATE_FAILED"));
+    notify();
+    await vi.waitFor(() => expect(jobs.list("remote")[1]?.state).toBe("TASK_STATE_CANCELED"));
+    expect(runs).toHaveLength(2);
   });
 
   it("starts nothing while Ave quits, and what waited starts after the restart", async () => {
