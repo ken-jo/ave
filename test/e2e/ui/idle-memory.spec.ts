@@ -124,6 +124,7 @@ test("tidies memory once while the person is away, stops when they return, and t
   const model = await startModel();
   const settings = buildLlmSettings("openai-compatible", "idle-model") as { llm: { vendors: Record<string, Record<string, unknown>> }; features: Record<string, unknown> };
   Object.assign(requiredFixture(settings.llm.vendors["openai-compatible"]), { baseUrl: model.baseUrl });
+  Object.assign(settings, { system: { idleMemoryNoticeSeen: false } });
   // What every settings file from a version with the old default holds.
   Object.assign(settings.features, { idlePreferenceRefresh: false, idleMemoryConsolidation: false });
   let present = Promise.resolve();

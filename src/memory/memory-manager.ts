@@ -8,6 +8,7 @@ import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespac
 import { AVE_HOME_TRUST_MANIFEST_NAME } from "../shared/windows-home-boundary.js";
 import { bindAveHomeFilesSync, openReadOnlyFileSync, replaceAveHomeAuthorityFileIf, withAveHomeAuthorityLock } from "../shared/ave-home-authority.js";
 import {
+  assertAveHomeInputWritable,
   AveHomeInputSizeLimitError,
   aveHomeMemoryNoteProvenance,
   completeAveHomeMemoryNoteReadmissionSync,
@@ -1762,6 +1763,11 @@ export class MemoryManager implements PromptMemorySource {
       writeHomeDocSync(targetPath, content);
     });
     this.userPreferences = content;
+  }
+
+  /** Throws when a write of the profile would be refused, for example while an edit made outside Ave waits for review. */
+  assertUserPreferencesWritable(): void {
+    assertAveHomeInputWritable(join(this.aveDir, "user-preferences.md"));
   }
 
   // Background preference refresh must compare-and-swap against concurrent manual edits.

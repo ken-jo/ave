@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { registerAveHomeTrustFixture } from "../../shared/__tests__/ave-home-trust-fixture.js";
 import { openMemoryStore } from "./support/memory-store.js";
+import { trustedMemoryStore } from "./support/trusted-memory-store.js";
 import { IdleSchedulerService } from "../../main/idle-scheduler.js";
 import { readIdleWork, undoIdleWork } from "../idle-work-log.js";
 import { MemoryConsolidationService, MemoryMaintenanceCoordinator } from "../memory-consolidation-service.js";
@@ -15,6 +17,7 @@ import { PreferenceRefreshService } from "../preference-refresh-service.js";
 
 const PROFILE = "# User Preferences\n## Summary\n- Short Korean answers.\n## Communication Style\n- Direct.\n## Workflow Preferences\n## Standing Constraints\n";
 
+const trust = registerAveHomeTrustFixture();
 let dir: string;
 let store: MemoryManager;
 
@@ -80,6 +83,18 @@ it.each([
   expect(again.review).not.toHaveBeenCalled();
   expect(store.getUserPreferences()).toBe("# User Preferences\n- Mine\n");
   expect(readIdleWork(store, {})).toEqual([]);
+});
+
+it("sends nothing for a profile edited outside Ave, which waits for the person's review", async () => {
+  const { dir: home, manager } = trustedMemoryStore(trust);
+  await manager.saveMemory("Language", "Answer in Korean.", { kind: "preference", source: "user" }, "user");
+  const edited = "# User Preferences\n- Written in an editor\n";
+  writeFileSync(join(home, "user-preferences.md"), edited);
+  const { coordinator, tasks } = wire(manager);
+  await coordinator.runOnIdle();
+  expect(tasks()).not.toContain("preference");
+  expect(readFileSync(join(home, "user-preferences.md"), "utf8")).toBe(edited);
+  expect(readIdleWork(manager, {}).map(({ kind }) => kind)).toEqual(["overview"]);
 });
 
 it("does not rewrite a profile that is longer than what one request carries", async () => {

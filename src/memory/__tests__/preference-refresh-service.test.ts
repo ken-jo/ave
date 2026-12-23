@@ -22,6 +22,7 @@ function makeMemoryManager() {
     getUserPreferences: vi.fn(() => "# User Preferences\nExisting."),
     getMemoryIndex: vi.fn(() => "# Memory Index\n- Project"),
     updateUserPreferences: vi.fn(async () => undefined),
+    assertUserPreferencesWritable: () => {},
     updateUserPreferencesIfUnchanged: vi.fn(async () => true),
     saveMemory: vi.fn(),
     idleWork: new IdleWorkLog(mkdtempSync(join(tmpdir(), "ave-idle-work-"))),

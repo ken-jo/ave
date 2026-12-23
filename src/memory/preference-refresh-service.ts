@@ -75,6 +75,8 @@ export class PreferenceRefreshService {
 
   private async refreshInternal(options: PreferenceRefreshOptions): Promise<PreferenceRefreshResult> {
     const { memoryManager } = this.deps;
+    // A profile edited outside Ave waits for the person's review: its rewrite would be refused, so nothing is sent for it.
+    memoryManager.assertUserPreferencesWritable();
     const userPreferencesBefore = memoryManager.getUserPreferences();
     const evidence = collectPreferenceEvidence(memoryManager);
     const sources = [
@@ -97,10 +99,13 @@ export class PreferenceRefreshService {
     const undoEntry = options.reason === "idle" && content !== userPreferencesBefore
       ? await memoryManager.idleWork.add({ kind: "preferences", before: userPreferencesBefore, after: content })
       : undefined;
-    if (!await memoryManager.updateUserPreferencesIfUnchanged(userPreferencesBefore, content)) {
-      if (undoEntry) await memoryManager.idleWork.remove(undoEntry);
-      throw new Error("user-preferences-changed-during-refresh");
+    let written = false;
+    try {
+      written = await memoryManager.updateUserPreferencesIfUnchanged(userPreferencesBefore, content);
+    } finally {
+      if (!written && undoEntry) await memoryManager.idleWork.remove(undoEntry);
     }
+    if (!written) throw new Error("user-preferences-changed-during-refresh");
 
     return {
       content,
