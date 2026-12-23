@@ -206,13 +206,17 @@ plugin reports its directory, also when it uses a built-in name.
 A release can add system records at any time. A system record is metadata and is
 ignored unless its class reports activity that Ave did not start: hooks, native
 tasks and agents, local commands, plugin installs, native permission decisions, or
-an answer retried on another model. Other unknown records, and an answer before
+an answer continued on another model. Other unknown records, and an answer before
 the session starts or from another session, stop the conversation.
+
+The CLI continues an answer that reached the output limit or was refused once. It
+records its own prompt for that as a user record marked `isSynthetic`. Ave ignores
+the text of that record outside an agent and keeps every part of the answer.
 
 A stopped conversation writes one fixed reason code to the log, without CLI text.
 Only failures that another attempt can change are retried. A refused record, a
-rejected sign-in, a reached usage limit and an unavailable model end the turn at
-once with a text that says what to do.
+rejected sign-in or request, a reached usage limit, a declined or too long request
+and an unavailable or changed model end the turn at once with a text that says why.
 
 The shared `JsonLineReader` frames stdout. The transport additionally bounds actual
 stdout/stderr bytes and queued events, validates UTF-8, and checks the native

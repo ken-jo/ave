@@ -665,6 +665,12 @@ export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntim
         return "subscription-sign-in-rejected";
       case "claude-code-usage-limit":
         return "subscription-usage-limit";
+      case "claude-code-model-changed":
+        return "subscription-model-changed";
+      case "claude-code-request-declined":
+        return "subscription-request-declined";
+      case "claude-code-input-too-long":
+        return "subscription-input-too-long";
       case "claude-code-model-unavailable":
         return "subscription-model-not-supported";
       case "claude-code-request-rejected":

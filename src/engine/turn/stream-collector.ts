@@ -25,6 +25,8 @@ const SUBSCRIPTION_STOP_TEXT = {
   "subscription-runtime-incompatible": "be_streamCollector.subscriptionOutputRefused",
   "subscription-sign-in-rejected": "be_streamCollector.subscriptionSignInRejected",
   "subscription-usage-limit": "be_streamCollector.subscriptionUsageLimit",
+  "subscription-model-changed": "be_streamCollector.subscriptionModelChanged",
+  "subscription-input-too-long": "be_errorClassifier.contextLengthExceeded",
 } as const;
 
 export interface ActiveRuntimeStreamGuard {

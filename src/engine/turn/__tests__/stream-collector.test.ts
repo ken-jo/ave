@@ -212,6 +212,10 @@ describe("provider completion boundary", () => {
     ["ko", "subscription-runtime-incompatible", "unknown", "설치된 CLI의 응답 형식을 이 버전의 Ave가 받아들이지 못해 중단했습니다. 다시 시도해도 해결되지 않습니다. Ave와 CLI를 업데이트하거나 설정에서 다른 제공자를 선택하세요."],
     ["ko", "subscription-sign-in-rejected", "unknown", "구독 서비스가 로그인을 거부했습니다. 설정에서 구독에 다시 로그인하고, 계정과 요금제가 활성 상태인지 확인하세요."],
     ["ko", "subscription-usage-limit", "unknown", "구독 사용 한도에 도달했거나 결제 확인이 필요합니다. 한도가 초기화될 때까지 기다리거나, 계정을 확인하거나, 설정에서 다른 제공자를 선택하세요."],
+    ["en", "subscription-model-changed", "unknown", "Claude wanted to continue this answer with another model, and Ave does not change your model on its own. Rephrase the request or choose another model, then send it again."],
+    ["en", "subscription-input-too-long", "unknown", "Conversation context exceeds the model's maximum input limit — auto-compaction or a new conversation is required."],
+    ["ko", "subscription-model-changed", "unknown", "Claude가 다른 모델로 답변을 이어가려 했지만 Ave는 모델을 임의로 바꾸지 않습니다. 요청을 바꿔 쓰거나 다른 모델을 선택한 뒤 다시 보내세요."],
+    ["ko", "subscription-input-too-long", "unknown", "대화 컨텍스트가 모델의 최대 입력 한도를 넘었습니다 — 자동 압축 또는 새 대화가 필요합니다."],
   ] as const)("localizes %s %s without exposing diagnostics", async (locale, code, classification, userMessage) => {
     setLocale(locale);
     const result = await collectRoundStream({

@@ -61,6 +61,11 @@ export type ClaudeCodeSubscriptionErrorCode =
   /** The account's usage limit or billing stops the request. */
   | "claude-code-usage-limit"
   | "claude-code-model-unavailable"
+  /** The CLI announced an answer from another model than the selected one. */
+  | "claude-code-model-changed"
+  /** The model declined the request. */
+  | "claude-code-request-declined"
+  | "claude-code-input-too-long"
   | "claude-code-request-rejected"
   | "claude-code-operation-failed";
 

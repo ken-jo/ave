@@ -273,7 +273,8 @@ describe("CLI conversation boundary", () => {
     ["startup hook", [{ type: "system", subtype: "hook_started", session_id: SESSION }]],
     ["sub-agent", [init(), { type: "system", subtype: "task_started", session_id: SESSION }]],
     ["native permission decision", [init(), { type: "system", subtype: "permission_denied", session_id: SESSION }]],
-    ["another model", [init(), { type: "system", subtype: "model_refusal_fallback", session_id: SESSION }]],
+    ["continuation inside an agent", [init(), { type: "user", isSynthetic: true, parent_tool_use_id: "toolu_1", session_id: SESSION, message: { role: "user", content: [{ type: "text", text: "Resume" }] } }]],
+    ["unmarked user text", [init(), { type: "user", session_id: SESSION, message: { role: "user", content: [{ type: "text", text: "Resume" }] } }]],
     ["agent answer", [init(), { ...assistant(), parent_tool_use_id: "toolu_1" }]],
     ["unknown record", [init(), { type: "tool_progress", session_id: SESSION }]],
     ["plugin", [{ ...init(), plugins: [{ name: "unexpected" }] }]],
@@ -290,7 +291,7 @@ describe("CLI conversation boundary", () => {
 
   // Lines the CLI wrote for a local fake service, started with Ave's own arguments; only paths are replaced.
   const recorded = JSON.parse(readFileSync(new URL("./fixtures/claude-code-stream-2.1.357.json", import.meta.url), "utf8")) as
-    Record<"answer" | "signInRejected", unknown[]>;
+    Record<"answer" | "signInRejected" | "continued" | "declined" | "badRequest" | "tooLong", unknown[]>;
 
   it("completes a recorded conversation with metadata before init and between answers", async () => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
@@ -298,10 +299,29 @@ describe("CLI conversation boundary", () => {
     expect(await done).toEqual([{ type: "text_delta", text: "pong" }, { type: "message_complete", stopReason: "end_turn" }]);
   });
 
-  it("reports a recorded sign-in rejection as such", async () => {
+  it("keeps every part of a recorded answer that the CLI continued at the output limit", async () => {
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
+    for (const record of recorded.continued) child.send(record); child.close();
+    expect(await done).toEqual([
+      ...["part1 ", "part2 ", "part3"].map((text) => ({ type: "text_delta", text })), { type: "message_complete", stopReason: "end_turn" },
+    ]);
+  });
+
+  it.each([
+    ["signInRejected", [], "claude-code-sign-in-rejected", "service-authentication_failed"],
+    ["declined", [TOOL], "claude-code-request-declined", "service-refusal"],
+    ["badRequest", [], "claude-code-request-rejected", "service-bad_request"],
+    ["tooLong", [], "claude-code-input-too-long", "service-context_full"],
+  ] as const)("reports the recorded failure %s as such", async (name, tools, code, reason) => {
+    const h = await conversation([...tools]); const failure = rejection(collect(h.runtime.streamTurn("hello"))); const child = await h.started;
+    for (const record of recorded[name]) child.send(record); child.close();
+    expect(await failure).toMatchObject({ code, reason });
+  });
+
+  it.each(["model_refusal_fallback", "model_fallback", "model_consent_fallback"])("stops an answer from another model (%s)", async (subtype) => {
     const h = await conversation(); const failure = rejection(collect(h.runtime.streamTurn("hello"))); const child = await h.started;
-    for (const record of recorded.signInRejected) child.send(record); child.close();
-    expect(await failure).toMatchObject({ code: "claude-code-sign-in-rejected", reason: "service-authentication_failed" });
+    child.send(init()); child.send({ type: "system", subtype, session_id: SESSION }); child.close();
+    expect(await failure).toMatchObject({ code: "claude-code-model-changed", reason: `system-${subtype}` });
   });
 
   it("ignores metadata with a name it does not know, before init, between records and after the result", async () => {
@@ -990,6 +1010,9 @@ describe("Claude service integration", () => {
     ["provider startup", "subscription-operation-failed", "exit-code"],
     ["rejected sign-in", "subscription-sign-in-rejected", "service-authentication_failed"],
     ["usage limit", "subscription-usage-limit", "service-rate_limit"],
+    ["model change", "subscription-model-changed", "system-model_fallback"],
+    ["declined request", "subscription-request-declined", "service-refusal"],
+    ["long input", "subscription-input-too-long", "service-context_full"],
   ])("revokes %s and re-verifies before the next session", async (failure, code, reason) => {
     const directories = await paths(); const h = spawnHarness(); const audit = vi.fn();
     const namespace: FeatureNamespaceHandle = {
@@ -1019,6 +1042,9 @@ describe("Claude service integration", () => {
     else if (failure === "provider startup") { child.stderr.write("Error: service unavailable\n"); child.close(1); }
     else if (failure === "unsupported catalog") child.send(init(["Bash"]));
     else if (failure === "rejected sign-in") { child.send(init()); child.send({ ...assistant(), error: "authentication_failed" }); child.close(); }
+    else if (failure === "model change") { child.send(init()); child.send({ type: "system", subtype: "model_fallback" }); child.close(); }
+    else if (failure === "declined request") { for (const record of [init(), { ...assistant(), message: { content: [], stop_reason: "refusal" }, error: "invalid_request" }]) child.send(record); child.close(); }
+    else if (failure === "long input") { child.send(init()); child.send({ ...assistant(), error: "invalid_request", api_error_params: { context_full: "single_exchange" } }); child.close(); }
     else if (failure === "usage limit") { child.send(init()); child.send({ ...assistant(), error: "rate_limit" }); child.close(); }
     else { child.send(init()); child.send(result({ is_error: true })); child.close(); }
     expect(await failed).toMatchObject({ code });
