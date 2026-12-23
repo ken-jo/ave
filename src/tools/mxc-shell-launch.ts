@@ -33,6 +33,7 @@ import {
 import { buildPolicyModel, isPolicyFloorRow, isPolicyGrantRow, policyFloorRow, policyGrantRow, requiredWriteDenyRow, type PolicyFloorRow, type PolicyModel } from "../permissions/policy-model.js";
 import { requireMxcContainerStartRoot } from "../permissions/mxc-runtime-root.js";
 import { assertIssuedContainerHomeInPlace, heldIssuedContainerHome, isIssuedContainerHome, issuedContainerHome } from "../permissions/sandbox-home-registry.js";
+import { holdGitFolders } from "../permissions/windows-directory-hold.js";
 import { claimMxcWatchedRows, hasWatchedWork, sweepWatchedRows, WatchedQuarantineError } from "../permissions/windows-watched-rows.js";
 import type { ContainedShellLifecycle } from "./contained-shell-lifecycle.js";
 import { openShellEgressAdmission } from "./shell-egress-admission.js";
@@ -370,6 +371,8 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     }
     preparedReadPolicy.seal.verify();
   }
+  // A parser launch runs no command code.
+  if (input.rowScope === undefined) lifecycle.defer(holdGitFolders(input.filesystem.allowWrite));
   const baseline = preparedReadPolicy ?? pathFacts(() => observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome));
   const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined
     || unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) ? undefined

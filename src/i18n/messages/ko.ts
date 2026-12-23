@@ -5523,6 +5523,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "sandboxPolicy.namedEntryLinksToWriteRoot": "샌드박스 보호를 적용할 수 없습니다. 작업 폴더의 {entry} 항목이 작업 폴더 자체 또는 그 상위 폴더를 가리키는 링크라서 쓰기를 가둘 수 없습니다. 링크를 지우거나 다른 곳을 가리키게 한 뒤 다시 시도하세요",
   "sandboxPolicy.namedEntryLinksToWriteBoundary": "{entry} 항목이 쓰기 루트 또는 그 아래의 .ave 폴더를 포함하는 경로를 가리켜 샌드박스 쓰기를 거부했습니다. 링크를 지우거나 다른 곳을 가리키게 한 뒤 다시 시도하세요.",
   "sandboxPolicy.windowsGitDiscoveryCeilingRefused": "Git 검색 경계 {path}이(가) 하나의 로컬 폴더가 아니어서 격리된 셸을 시작하지 못했습니다.",
+  "sandboxPolicy.windowsGitFolderInUse": "다른 프로그램이 프로젝트의 Git 폴더를 사용하고 있습니다. 그 프로그램을 닫거나 다시 시도하세요.",
   "sandboxPolicy.windowsGitDiscoveryParentRefused": "{path}의 상위 폴더를 확인할 수 없어 격리된 셸을 시작하지 못했습니다.",
   "sandboxPolicy.windowsGitDiscoveryUnsupported": "Windows에서 존재하지 않는 .git 경로의 읽기 전용 보호를 확인하지 못해 격리된 셸을 시작하지 못했습니다. KB5132057이 포함된 Windows 업데이트를 설치하고 Ave를 다시 시작하세요.",
   "sandboxPolicy.windowsProtectedWriteRefused": "보호 경로 {path}에 대한 쓰기 제한을 적용할 수 없어 Windows 샌드박스 쓰기를 거부했습니다.",
