@@ -1,3 +1,4 @@
+import { proxyDoorEnvironment } from "../main/proxy-door.js";
 import type { McpStdioAccess } from "./stdio-access.js";
 import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
@@ -2087,6 +2088,14 @@ class StdioTransport implements McpTransport {
     }
   };
 
+  /** The entered proxy for an unconfined server, `npx` and `uvx` included. Proxy variables in the server's own settings win; a confined server has its own relay. */
+  private async withProxy(env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+    if (Object.keys(env).some((name) => /^(https?|all)_proxy$/iu.test(name))) return env;
+    const door = await proxyDoorEnvironment();
+    // Node's own `fetch` reads the variables only when asked to.
+    return door ? { NODE_USE_ENV_PROXY: "1", ...door, ...env } : env;
+  }
+
   private async openOrdinary(
     spawnCommand: { command: string; args: string[] },
     baseEnv: NodeJS.ProcessEnv,
@@ -2101,6 +2110,7 @@ class StdioTransport implements McpTransport {
       : { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: takeExtensionStartGrant(startKey) };
     if (start) assertExtensionStartAllowed({ start: { ...start, spend: false } });
 
+    const environment = await this.withProxy(baseEnv);
     assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
     const executable = resolveHostProgram(spawnCommand.command, baseEnv);
@@ -2123,7 +2133,7 @@ class StdioTransport implements McpTransport {
       assertHostCreate();
       const job = await startWindowsExtensionJob({
         attempt: this.attempt, cwd, image: executable, args: spawnCommand.args,
-        environment: Object.fromEntries(Object.entries(baseEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+        environment: Object.fromEntries(Object.entries(environment).filter((entry): entry is [string, string] => entry[1] !== undefined)),
         signal: this.startSignal ?? new AbortController().signal,
         beforeCreate: () => this.attempt.handoff("host"), assertCreate: assertHostCreate,
       });
@@ -2150,7 +2160,7 @@ class StdioTransport implements McpTransport {
         detached: processGroup,
         // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
         windowsHide: true,
-        env: baseEnv,
+        env: environment,
         ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
       });
     });

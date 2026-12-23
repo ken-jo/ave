@@ -1,3 +1,4 @@
+import { ProxyWidenedNotice } from "./components/ProxyWidenedNotice.js";
 import { isSecondaryMainWindow } from "./utils/main-window-role.js";
 import { isChatNewResetUnavailable, isRefusedChatHistory, type LiveChatHistory } from "../../shared/chat-history-types.js";
 import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } from "./components/project-home/composer-offer.js";
@@ -2935,6 +2936,7 @@ export function App() {
             {...(idleMemoryNoticeUndelivered ? { onDelivered: handleIdleMemoryNoticeDelivered } : {})}
             onOpenSettings={openIdleMemorySettings} onOpenMemory={openMemoryView} />
           <ReleaseNotice scenarioId={onboarding.releaseNotice} onOpen={openReleaseNotes} onDismiss={markReleaseSeen} />
+          <ProxyWidenedNotice />
           <GettingStartedContext.Provider value={gettingStarted}>
           <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest
             ? onboarding.autoTip : null}>

@@ -7,6 +7,7 @@ export const SETTINGS_TABS = [
   "startup",
   "shortcuts",
   "permissions",
+  "proxy",
   "remote-surfaces",
   "roles",
   "usage",
@@ -31,6 +32,7 @@ export const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTab, string> = {
   startup: "settingsContent.tabStartup",
   shortcuts: "settingsContent.tabShortcuts",
   permissions: "settingsContent.tabPermissions",
+  proxy: "settingsContent.tabProxy",
   "remote-surfaces": "settingsContent.tabRemoteSurfaces",
   roles: "settingsContent.tabRoles",
   usage: "settingsContent.tabUsage",
@@ -78,6 +80,7 @@ export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
     "permissions-rules",
     "permissions-directories",
   ],
+  proxy: ["proxy-connection"],
   "remote-surfaces": [
     "remote-tailnet",
     "remote-tailnet-observer",
