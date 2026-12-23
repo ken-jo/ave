@@ -1302,11 +1302,14 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
         return { ok: false as const, error: "subscription-chat-unavailable" as const };
       }
       const selectionIntentRevision = ++activeChatRuntimeSelectionIntentRevision;
+      // Once a newer choice was made, this one not taking is no failure to show.
+      const refused = (failure: SubscriptionRuntimeActionResult): SubscriptionRuntimeStatusResult =>
+        selectionIntentRevision === activeChatRuntimeSelectionIntentRevision ? failure : { ...failure, superseded: true };
       // The switch below announces the chosen model itself.
       const verified = await runSubscriptionMutation(providerValue, (runtime, provider) => runtime.verify(provider), true);
       if (!verified.ok) {
         auditSubscriptionMutation("use-for-chat", providerValue, "failed", verified.error);
-        return verified;
+        return refused(verified);
       }
       let status = verified.status;
       if (model !== undefined) {
@@ -1318,7 +1321,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
             ...(models.status ? { status: models.status } : {}),
           };
           auditSubscriptionMutation("use-for-chat", providerValue, "failed", failure.error);
-          return failure;
+          return refused(failure);
         }
         if (!models.models.some((candidate) => candidate.id === model)) {
           const failure: SubscriptionRuntimeActionResult = {
@@ -1327,7 +1330,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
             status: models.status,
           };
           auditSubscriptionMutation("use-for-chat", providerValue, "rejected", failure.error);
-          return failure;
+          return refused(failure);
         }
         status = models.status;
       }
@@ -1338,7 +1341,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
           status,
         };
         auditSubscriptionMutation("use-for-chat", providerValue, "failed", failure.error);
-        return failure;
+        return refused(failure);
       }
       if (selectionIntentRevision !== activeChatRuntimeSelectionIntentRevision) {
         // Another chat selection began while this runtime was verifying or listing models. It must not revive this older selection afterwards.
@@ -1348,7 +1351,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
           status,
         };
         auditSubscriptionMutation("use-for-chat", providerValue, "cancelled", failure.error);
-        return failure;
+        return refused(failure);
       }
       try {
         await setActiveChatRuntime({
@@ -1365,7 +1368,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
           status,
         };
         auditSubscriptionMutation("use-for-chat", providerValue, "failed", failure.error);
-        return failure;
+        return refused(failure);
       }
     },
   );

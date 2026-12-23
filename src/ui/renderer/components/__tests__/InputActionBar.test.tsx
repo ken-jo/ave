@@ -1082,6 +1082,16 @@ describe("model card (status-row model cell)", () => {
     await waitFor(() => expect(view.queryByRole("alert")).toBeNull());
   });
 
+  it("says nothing when a newer choice overtook the pick", async () => {
+    const view = renderBar();
+    const answer = await pickPlanAndClose(view);
+    await act(async () => { answer.resolve({ ok: false, error: "subscription-operation-failed", superseded: true }); });
+    expect(view.queryByRole("alert")).toBeNull();
+    const card = await openPicker(view);
+    fireEvent.click(await waitFor(() => view.getByTestId("model-picker-tab:codex")));
+    expect(await findOption(card, "codex::plan-large")).not.toHaveAttribute("aria-disabled");
+  });
+
   it("keeps a reopened card open, with the pick still on its way, when the earlier pick finishes", async () => {
     const view = renderBar();
     const answer = await pickPlanAndClose(view);

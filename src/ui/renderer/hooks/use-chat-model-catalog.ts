@@ -130,7 +130,7 @@ export function useChatModelCatalog(settings: AppSettings) {
     const turn = ++latestPick;
     if (isSubscriptionRuntimeId(parsed.providerId)) {
       const result = await api.subscriptionUseForChat(parsed.providerId, parsed.modelId || undefined);
-      return result.ok ? null : t(ERROR_MESSAGE_KEYS[result.error]);
+      return result.ok || result.superseded ? null : t(ERROR_MESSAGE_KEYS[result.error]);
     }
     const rowId = parsed.providerId.slice(API_PROVIDER_PREFIX.length);
     const pickedPreset = marketplaceProviderPresetIdFromSecretId(rowId);

@@ -1120,8 +1120,27 @@ describe("common subscription runtime IPC", () => {
     await invoke(CHANNELS.settings.update, { llm });
     delayedVerify.resolve(readyStatus("kimi-code"));
 
-    await expect(selection).resolves.toMatchObject({ ok: subscriptionWins });
+    await expect(selection).resolves.toMatchObject(subscriptionWins ? { ok: true } : { ok: false, superseded: true });
     expect(state.currentLlm().activeChatRuntime).toEqual(subscriptionWins ? { kind: "subscription", provider: "kimi-code" } : { kind: "api" });
+  });
+
+  it("marks a selection that failed after a newer choice as overtaken, and one that just failed as failed", async () => {
+    const state = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "gpt-5", baseUrl: null } }, activeChatRuntime: { kind: "api" },
+    });
+    const release = deferred<void>();
+    runtime.verify.mockImplementation(async () => {
+      await release.promise;
+      throw new runtimeServiceMock.RuntimeError("subscription-operation-failed");
+    });
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(state.deps as never);
+    const overtaken = invoke(CHANNELS.settings.subscriptionUseForChat, "kimi-code");
+    await vi.waitFor(() => expect(runtime.verify).toHaveBeenCalledTimes(1));
+    const latest = invoke(CHANNELS.settings.subscriptionUseForChat, "kimi-code");
+    release.resolve();
+    await expect(overtaken).resolves.toMatchObject({ ok: false, superseded: true });
+    await expect(latest).resolves.not.toHaveProperty("superseded");
   });
 
   it("does not apply a stale locale, settings snapshot, or status after delayed selection broadcast", async () => {

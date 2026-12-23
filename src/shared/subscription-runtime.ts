@@ -561,6 +561,7 @@ export type SubscriptionRuntimeActionResult =
       status?: SubscriptionRuntimeStatus;
     };
 
+/** `superseded`: a newer request made this answer moot, so a failure in it is not for the user. */
 export type SubscriptionRuntimeStatusResult = SubscriptionRuntimeActionResult & { superseded?: true };
 
 export type SubscriptionRuntimeModelsResult =
