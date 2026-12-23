@@ -15,6 +15,7 @@ import * as hostListener from "../../permissions/egress-host-listener.js";
 import * as invocationProxy from "../../permissions/egress-invocation-listener.js";
 import * as shellPermit from "../../permissions/host-shell-execution-permit.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
+import * as gitDiscovery from "../../permissions/mxc-git-discovery.js";
 import * as mxc from "../../permissions/mxc-windows.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
@@ -112,6 +113,8 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
     setShellSandboxRequestedAtBoot(true);
     vi.spyOn(mxc, "getHostWxcExecIdentity").mockReturnValue("fixture-launcher");
+    // The launcher is replaced, so the runner's own Windows update level says nothing about these reads.
+    vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
     vi.spyOn(shellPermit, "holdHostShellSpawnDirectory").mockResolvedValue({ assertHeld: () => {},
       command: (executable, args) => ({ executable, args: [...args] }), launcherArgs: ["--hold"], stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], bind: () => undefined, dispose: () => {} });
     vi.spyOn(hostListener, "openHostEgressListener").mockImplementation(async (_token, admission) => {
