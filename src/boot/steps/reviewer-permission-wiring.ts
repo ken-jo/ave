@@ -2,7 +2,7 @@
 import { sendToWindow } from "../../ipc/safe-send.js";
 import { broadcastPermissionConfigChangedFromHost } from "../permission-config-broadcast.js";
 import { PERMISSIONS } from "../../shared/ipc-channels.js";
-import { createSystemSubagentProviderPlan } from "../../engine/system-subagent-route.js";
+import { createSystemSubagentProviderPlan, systemSubagentLlmSettings } from "../../engine/system-subagent-route.js";
 import type { LLMProvider } from "../../engine/llm/types.js";
 import type { SystemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
 import {
@@ -181,6 +181,9 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
         ? (vendor) => reviewerStreamProviderFor(secrets, vendor, selectedReviewerModel.model, selectedReviewerModel.route)
         : (vendor) => reviewerStreamProviderFor(secrets, vendor),
       ...(reviewerModelSelection ? { selectedModel: reviewerModelSelection } : {}),
+      ...(selectedReviewerModel
+        ? { selectedModelLlm: () => systemSubagentLlmSettings(settingsService, selectedReviewerModel) }
+        : {}),
       onRecentlyDeniedChanged: (summary) => {
         for (const window of ctx.host.desktop?.getAppWindows() ?? [getMainWindow()]) {
           sendToWindow(window, PERMISSIONS.recentlyDeniedChanged, summary, log);
@@ -198,6 +201,7 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
       ...(judgeSettings.chainRejected === true ? { chainRejected: true } : {}),
       ...(judgeSettings.unreadable === true ? { settingsUnreadable: true } : {}),
       providerForModel: (model) => reviewerStreamProviderFor(secrets, model.vendor, model.model, model.route),
+      llmForModel: (model) => systemSubagentLlmSettings(settingsService, model),
       selectedModelCacheScope,
       networkFetch: singleHopNetworkFetch,
       resolveRootSessionId: ctx.resolveRootSessionId,

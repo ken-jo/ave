@@ -96,9 +96,9 @@ describe("runPreflightGuard — estimate-based trigger", () => {
     }));
     const compactArgs = vi.mocked(compactWithBoundary).mock.calls[0]?.[0];
     const generate = vi.spyOn(loop, "generateCompactionText").mockResolvedValue("originating summary");
-    await expect(compactArgs?.memoryReviewer.review("recap", "history", { systemPrompt: "recap contract" }))
+    await expect(compactArgs?.memoryReviewer.review("recap", "history", { systemPrompt: "recap contract", rejectCutOff: true }))
       .resolves.toBe("originating summary");
-    expect(generate).toHaveBeenCalledWith("history", expect.stringContaining("recap contract"), undefined, 1_200);
+    expect(generate).toHaveBeenCalledWith("history", expect.stringContaining("recap contract"), undefined, 4_000, true);
     expect(compactArgs).not.toHaveProperty("llm");
     expect(compactArgs).not.toHaveProperty("model");
     expect(compactOccurredCb).toHaveBeenCalled();
@@ -353,7 +353,7 @@ describe("runPreflightGuard — context-token secondary trigger", () => {
 });
 
 describe("queryLoop — rate-limit reactive compact", () => {
-  it("runs auto-compact when provider reports rate_limit_exceeded for TPM", async () => {
+  it.each(["", "partial answer"])("runs auto-compact when provider reports rate_limit_exceeded for TPM and keeps the shown text %j", async (shown) => {
     const settings = makeSettings(true, "gpt-5.4-mini", "openai");
     const history: GenericMessage[] = [
       { role: "user", content: "prior" },
@@ -367,6 +367,7 @@ describe("queryLoop — rate-limit reactive compact", () => {
       "Rate limit reached for gpt-5.4-mini on tokens per min (TPM): Limit 200000, Used 161755, Requested 45096. Please try again in 2.055s.";
     const provider = new ScriptedProvider([
       [
+        ...(shown ? [{ type: "text_delta" as const, text: shown }] : []),
         {
           type: "error",
           error: message,
@@ -420,6 +421,7 @@ describe("queryLoop — rate-limit reactive compact", () => {
     expect(errorCb).not.toHaveBeenCalled();
     expect(textDeltaCb).toHaveBeenCalledWith(expect.stringContaining("자동 압축"));
     expect(result.text).toContain("압축된 컨텍스트");
+    expect(loop.getHistory().getMessages().at(-1)?.content).toBe(shown ? `${shown}\n\n${result.text}` : result.text);
   });
 
   it("does not compact for request-per-minute rate limits", async () => {

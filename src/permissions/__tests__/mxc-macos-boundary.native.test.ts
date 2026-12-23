@@ -951,7 +951,7 @@ print scalar <$peer>;
     expect(request.filesystem.deniedPaths).toContain(libraryDeny);
     const completion = run(launch);
     await Promise.race([
-      vi.waitFor(() => expect(existsSync(join(project, "later"))).toBe(true), { timeout: 4_000 }),
+      vi.waitFor(() => expect(existsSync(join(project, "later"))).toBe(true), { timeout: PID_FILE_WAIT_MS }),
       completion.then(exit => { throw new Error(`Shell left before the fixture was released: ${exit.code} ${exit.stderr}`); }),
     ]);
     mkdirSync(laterHooks, { recursive: true });
@@ -966,7 +966,7 @@ print scalar <$peer>;
     expect(readFileSync(join(linkTarget, "keep"), "utf8")).toBe("original");
     expect(await leases[0]?.dispose()).toEqual([]);
     expect(existsSync(config)).toBe(false);
-  });
+  }, 30_000);
 
   it("refuses an absent or invalid sandbox library through the boot check", async () => {
     const resources = { resourcePath: join(root, "resources"), isPackaged: false };

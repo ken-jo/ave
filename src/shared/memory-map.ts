@@ -41,13 +41,17 @@ export interface MemoryMapProgress { jobId: string; phase: 'embedding' | 'neighb
 export interface MemoryEmbeddingProvider {
   id: string;
   models: string[];
-  route?: { endpointId: string; origin: string };
+  /** Models of this route whose kind nobody states; one is tried before it is saved. */
+  otherModels?: string[];
+  /** Models this route says it passes on, and to which host. */
+  forwardedTo?: Record<string, string>;
+  route?: { endpointId: string; origin: string; onThisDevice?: true };
   reason?: 'provider-no-embedding-model' | 'provider-route-ineligible';
 }
 export type MemoryEmbeddingSelection = { source: 'local' } | { source: 'provider'; providerId: string; modelId: string; endpointId: string; consent: boolean };
 type MemoryEmbeddingSettingsUpdate = MemoryEmbeddingSelection | { localInferenceWithoutSandbox: boolean };
 export interface MemoryEmbeddingSettings { source: 'local' | 'provider'; namespace: EmbeddingNamespace; providerAvailable: boolean; providers: MemoryEmbeddingProvider[]; consent?: MemoryEmbeddingConsent; localInferenceWithoutSandbox?: boolean }
-export type MemoryMapError = 'unauthorized-frame' | 'invalid-input' | 'catalog-too-large' | 'project-not-allowed' | 'model-unconfigured' | 'model-integrity-failed' | 'local-runtime-unavailable' | 'local-inference-disabled' | 'sandbox-home-unavailable' | 'graph-unavailable' | 'graph-stale' | 'graph-build-failed' | 'build-exit-unconfirmed' | 'request-stale' | 'provider-unavailable' | 'provider-no-embedding-model' | 'provider-route-ineligible' | 'provider-consent-required' | 'provider-embedding-failed' | 'provider-dimension-mismatch' | 'model-download-failed' | 'model-folder-invalid' | 'model-cancelled';
+export type MemoryMapError = 'unauthorized-frame' | 'invalid-input' | 'catalog-too-large' | 'project-not-allowed' | 'model-unconfigured' | 'model-integrity-failed' | 'local-runtime-unavailable' | 'local-inference-disabled' | 'sandbox-home-unavailable' | 'graph-unavailable' | 'graph-stale' | 'graph-build-failed' | 'build-exit-unconfirmed' | 'request-stale' | 'provider-unavailable' | 'provider-no-embedding-model' | 'provider-route-ineligible' | 'provider-consent-required' | 'provider-embedding-failed' | 'provider-dimension-mismatch' | 'provider-model-trial-failed' | 'model-download-failed' | 'model-folder-invalid' | 'model-cancelled';
 type MemoryMapResult<T> = { ok: true; value: T } | { ok: false; error: MemoryMapError };
 export interface MemoryMapScope { projectRoot?: string; projectName?: string; includeUnscoped?: boolean }
 export type MemoryBuildOutcome = { kind: 'ready' } | { kind: 'cancelled' } | { kind: 'failed'; code: MemoryMapError };

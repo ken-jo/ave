@@ -159,9 +159,9 @@ function createChannelDispatch(deps: LocalApiDeps): ChannelDispatch {
       case PERMISSIONS.getMode:
         return handleGetMode(ipc);
       case CHANNELS.usage.summary:
-        return handleUsageSummary(ipc.memoryManager.sessions, args as Parameters<typeof handleUsageSummary>[1]);
+        return handleUsageSummary(ipc.memoryManager.sessions, args as Parameters<typeof handleUsageSummary>[1], ipc.backgroundUsage);
       case CHANNELS.usage.range:
-        return handleUsageRange(ipc.memoryManager.sessions, args as Parameters<typeof handleUsageRange>[1]);
+        return handleUsageRange(ipc.memoryManager.sessions, args as Parameters<typeof handleUsageRange>[1], ipc.backgroundUsage);
       default: {
         const _exhaustive: never = channel;
         return _exhaustive;

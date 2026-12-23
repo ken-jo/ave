@@ -801,28 +801,40 @@ describe("LlmTab provider cards", () => {
     expect(setFallbackChain).toHaveBeenLastCalledWith([{ provider: "openai", model: "draft-model", midConversation: true }]);
   });
 
-  it("disables the incompatible fallback provider while a marketplace route is active", async () => {
-    const api = makeApi();
-    await renderTab(api, { fallbackOpen: true, marketplaceProviderPresetId: "fixture-preset", fallbackChain: [{ provider: "openai", model: "draft-model" }] });
+  it("shows why the custom provider cannot be a fallback while a marketplace route is active", async () => {
+    const api = profileApi({
+      vendors: { openai: { model: "gpt-5.4" }, "openai-compatible": { model: "own-model", baseUrl: "https://models.example/v1" } },
+    }, { hasApiKey: storedKeysFor("openai", "openai-compatible") }).api;
+    const setFallbackChain = vi.fn();
+    await renderTab(api, { setFallbackChain, fallbackOpen: true, marketplaceProviderPresetId: "fixture-preset", fallbackChain: [{ provider: "openai", model: "draft-model" }] });
     const fallback = screen.getByTestId("fallback-chain-section");
     expect(within(fallback).getByRole("status")).toHaveTextContent("마켓플레이스 공급자를 사용하는 동안에는 사용자 지정 공급자를 대체 모델 목록에 추가할 수 없습니다.");
-    const [providerPicker] = within(fallback).getAllByRole("combobox");
-    assert.exists(providerPicker);
-    openMenu(providerPicker);
-    expect(await screen.findByRole("option", { name: getVendorOption("openai-compatible").label })).toHaveAttribute("aria-disabled", "true");
+    const trigger = within(fallback).getByRole("combobox");
+    expect(trigger).toHaveTextContent("draft-model");
+    openMenu(trigger);
+    fireEvent.click(await screen.findByTestId("model-picker-tab:api:openai-compatible"));
+    const own = screen.getByRole("option", { name: /own-model/ });
+    expect(own).toHaveAttribute("aria-disabled", "true");
+    expect(own).toHaveTextContent(t("modelPicker.notForThisJob"));
+    fireEvent.click(own);
+    expect(setFallbackChain).not.toHaveBeenCalled();
   });
 
-  it("offers the catalog in release order in the fallback chooser without a key", async () => {
-    const api = makeApi();
-    await renderTab(api, { hasKey: false, model: "", fallbackOpen: true, fallbackChain: [{ provider: "claude", model: "" }] });
+  it("offers a connected provider's catalog in release order as fallback, and saves provider and model together", async () => {
+    const api = makeApi({ hasApiKey: storedKeysFor("claude") });
+    const setFallbackChain = vi.fn();
+    await renderTab(api, { setFallbackChain, hasKey: false, model: "", fallbackOpen: true, fallbackChain: [{ provider: "openai", model: "saved-elsewhere", midConversation: true }] });
     await settleModelListRequests();
-    const fallback = screen.getByTestId("fallback-chain-section");
-    openMenu(within(fallback).getAllByRole("combobox")[1]!);
+    const trigger = within(screen.getByTestId("fallback-chain-section")).getByRole("combobox");
+    expect(trigger).toHaveTextContent("saved-elsewhere");
+    openMenu(trigger);
+    // The saved entry keeps its place although its provider is not connected.
+    expect(screen.getByRole("option", { name: /saved-elsewhere/ })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByTestId("model-picker-tab:api:claude"));
     const ids = [...document.querySelectorAll('[role="option"] [data-model-id]')].map((node) => node.getAttribute("data-model-id"));
     expect(ids).toEqual(catalogChatModelIds("claude"));
-    expect(ids).toEqual(expect.arrayContaining(["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"]));
-    expect(document.querySelector('[role="option"][aria-selected="true"]')).toBeNull();
-    expect(api.listLlmModels).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("option", { name: new RegExp(ids[0]!) }));
+    expect(setFallbackChain).toHaveBeenCalledWith([{ provider: "claude", model: ids[0], midConversation: true }]);
   });
 
   it("offers only catalog models in release order on a newly connected route", async () => {

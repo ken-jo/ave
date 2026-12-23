@@ -9,6 +9,7 @@ import type { FireOptions, NotificationService } from "../main/notification-serv
 import type { JsonObject } from "../core-protocol/json.js";
 import { createLogger } from "../lib/logger.js";
 import { errorMessage } from "../shared/error-message.js";
+import { isRecord } from "../shared/is-record.js";
 import { createLoopbackCalls, loopbackNotice, loopbackRequest } from "../core-protocol/loopback-method.js";
 import type { PowerMonitorLike } from "../main/idle-scheduler.js";
 
@@ -43,7 +44,9 @@ export function createDesktopPower(native: NativePower) {
       if (!active) {
         const listeners = new Set<Listener>();
         // Stop disables wake recording and cancels timers. Submit observed events before it can run.
-        const forward = (state: unknown) => {
+        // The native thermal event carries its state as a field of the event object.
+        const forward = (details: unknown) => {
+          const state = isRecord(details) ? details.state : undefined;
           const thermalState = event === "thermal-state-change" && typeof state === "string" ? state : undefined;
           for (const handle of [...listeners]) handle(thermalState);
         };

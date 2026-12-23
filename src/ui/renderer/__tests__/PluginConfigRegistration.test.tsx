@@ -5,6 +5,7 @@ import { PluginConfigTab } from "../tabs/PluginConfigTab.js";
 import { SettingsEditorProvider, useSettingsEditorControls } from "../context/SettingsEditorContext.js";
 import { makeMockAveApi, makeMockAveNamespace } from "../../../../test/renderer/mock-ave-api.js";
 import { makePluginCard } from "./support/plugin-card.js";
+import { t } from "../../../i18n/runtime.js";
 import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import type { PluginCardSummary } from "../types.js";
 
@@ -54,6 +55,8 @@ const CONFIG_PLUGIN = makePluginCard({ id: "settings-extension", name: "Settings
     optionalToken: { type: "string", format: "secret" },
   }, required: ["requiredToken"],
 } });
+
+const CONFIG_PLUGIN_TWO = makePluginCard({ id: "second-extension", name: "Second extension", configSchema: { properties: { note: { type: "string" } } } });
 
 describe("plugin setting registration and owning reset adapters", () => {
   it("registers real controls and nonselected stored secrets without recording secret drafts", async () => {
@@ -105,6 +108,94 @@ describe("plugin setting registration and owning reset adapters", () => {
     fireEvent.click(saveEndpoint);
     expect(f.pluginConfig.set).toHaveBeenLastCalledWith("settings-extension", "installed", { endpoint: "https://newer.test" });
     await act(async () => answers[2]());
+  });
+
+  describe("while the options are read again", () => {
+    const RAW_PLUGIN = makePluginCard({ id: "raw-extension", name: "Raw extension" });
+    const TOGGLE_PLUGIN = makePluginCard({ id: "settings-extension", name: "Settings extension", configSchema: {
+      properties: { notify: { type: "boolean", default: false }, note: { type: "string" } },
+    } });
+    /** Starts a re-read that stays open until the returned function answers it. */
+    async function reread(f: ReturnType<typeof setup>) {
+      const read = requiredFixture(f.pluginConfig.get.getMockImplementation());
+      const before = f.pluginConfig.get.mock.calls.length;
+      let release = () => {};
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      f.pluginConfig.get.mockImplementation(async (id) => { await held; return read(id); });
+      act(() => { for (const [listener] of vi.mocked(f.api.onPluginInstallResult).mock.calls) listener({ success: true } as never); });
+      await waitFor(() => expect(f.pluginConfig.get.mock.calls.length).toBeGreaterThan(before));
+      return async () => { f.pluginConfig.get.mockImplementation(read); await act(async () => { release(); await held; }); };
+    }
+    const option = () => requiredFixture(document.getElementById("pcfg:settings-extension:notify"));
+
+    it("keeps the option enabled and focused, with other extensions on the page", async () => {
+      const f = setup([TOGGLE_PLUGIN, CONFIG_PLUGIN_TWO], { "settings-extension": {}, "second-extension": { note: "x" } }, {});
+      await waitFor(() => expect(option().matches(":disabled")).toBe(false));
+      option().focus();
+      const answer = await reread(f);
+      expect(option().matches(":disabled")).toBe(false);
+      await answer();
+      expect(document.activeElement).toBe(option());
+    });
+
+    it("saves a change after the read, on top of what it brought", async () => {
+      const configs: Record<string, Record<string, unknown>> = { "settings-extension": { note: "old" } };
+      const f = setup([TOGGLE_PLUGIN], configs, {});
+      await waitFor(() => expect(option().matches(":disabled")).toBe(false));
+      const answer = await reread(f);
+      fireEvent.click(option());
+      expect(f.pluginConfig.set).not.toHaveBeenCalled();
+      configs["settings-extension"] = { note: "from another window" };
+      await answer();
+      await waitFor(() => expect(f.pluginConfig.set).toHaveBeenCalledExactlyOnceWith("settings-extension", "installed", { notify: true, note: "from another window" }));
+      expect(option().getAttribute("aria-checked")).toBe("true");
+    });
+
+    it("does not save a change when the extension now comes from another source, and says so", async () => {
+      const f = setup([TOGGLE_PLUGIN], { "settings-extension": {} }, {});
+      await waitFor(() => expect(option().matches(":disabled")).toBe(false));
+      const read = requiredFixture(f.pluginConfig.get.getMockImplementation());
+      f.pluginConfig.get.mockImplementation(async (id) => ({ ...await read(id), sourceToken: "local:other" as never }));
+      const answer = await reread(f);
+      fireEvent.click(option());
+      await answer();
+      expect(await screen.findByText(t("pluginConfigTab.errorSourceChanged"))).toBeTruthy();
+      expect(f.pluginConfig.set).not.toHaveBeenCalled();
+      expect(option().getAttribute("aria-checked")).toBe("false");
+    });
+
+    it("keeps an unsaved edit of the raw list", async () => {
+      const configs: Record<string, Record<string, unknown>> = { "raw-extension": { one: "1", two: "2" } };
+      const f = setup([RAW_PLUGIN], configs, {});
+      const field = await screen.findByDisplayValue("1");
+      fireEvent.change(field, { target: { value: "edited" } });
+      const answer = await reread(f);
+      configs["raw-extension"] = { one: "1", two: "changed elsewhere" };
+      await answer();
+      expect(await screen.findByDisplayValue("changed elsewhere")).toBeTruthy();
+      expect(screen.getByDisplayValue("edited")).toBeTruthy();
+    });
+  });
+
+  it("keeps what is typed into another row of the raw list while a save runs", async () => {
+    const configs: Record<string, Record<string, unknown>> = { "raw-extension": { one: "1", two: "2" } };
+    const f = setup([makePluginCard({ id: "raw-extension", name: "Raw extension" })], configs, {});
+    let answer = () => {};
+    f.pluginConfig.set.mockImplementation((id, _sourceToken, config) => new Promise((resolve) => {
+      answer = () => { configs[id] = structuredClone(config); resolve({ ok: true, config: structuredClone(config) }); };
+    }));
+    fireEvent.change(await screen.findByDisplayValue("1"), { target: { value: "saved" } });
+    const save = screen.getByRole("button", { name: t("pluginConfigTab.saveButton") });
+    fireEvent.click(save);
+    await waitFor(() => expect(f.pluginConfig.set).toHaveBeenCalledOnce());
+    fireEvent.change(screen.getByDisplayValue("2"), { target: { value: "typed meanwhile" } });
+    await act(async () => answer());
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.getByDisplayValue("saved")).toBeTruthy();
+    expect(screen.getByDisplayValue("typed meanwhile")).toBeTruthy();
+    fireEvent.click(save);
+    await waitFor(() => expect(f.pluginConfig.set).toHaveBeenLastCalledWith("raw-extension", "installed", { one: "saved", two: "typed meanwhile" }));
+    await act(async () => answer());
   });
 
   it("clears an optional secret through its secret writer and rechecks presence while preserving required secrets", async () => {

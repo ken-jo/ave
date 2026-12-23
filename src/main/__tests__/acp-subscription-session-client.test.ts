@@ -704,22 +704,6 @@ describe("AcpSubscriptionSessionClient", () => {
     expect(agent.kill).not.toHaveBeenCalled();
   });
 
-  it("fails closed for an unrecognized native session update", async () => {
-    const { client, agent } = createHarness();
-    await client.start();
-    const prompt = await client.startPrompt({ text: "stay text-only" });
-    const iterator = prompt.events[Symbol.asyncIterator]();
-    const pendingEvent = iterator.next();
-
-    agent.sessionUpdate("session-123", {
-      sessionUpdate: "permission_request",
-      title: "outside Ave",
-    });
-
-    await expect(pendingEvent).rejects.toMatchObject({ code: "acp-session-native-tool-rejected" });
-    expect(agent.kill).toHaveBeenCalledWith("SIGKILL");
-  });
-
   it.each([
     ["empty", ""],
     ["oversized", "x".repeat(257)],

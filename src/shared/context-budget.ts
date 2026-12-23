@@ -40,6 +40,12 @@ function reservedUsableContext(contextWindow: number): number {
   return Math.max(contextWindow - 40_000, Math.floor(contextWindow * 0.8));
 }
 
+/** The output limit of a compaction summary: an eighth of the window, from 1,200 to 4,000 tokens. The rest is for the request,
+ * which can be 1.6 times its estimate in dense Korean. An unknown window may be a small local model's, so it gets the least. */
+export function getSummaryOutputLimit(contextWindow: number, source: ContextWindowSource | "subscription-fallback"): number {
+  return source === "fallback" ? 1_200 : Math.min(4_000, Math.max(1_200, Math.floor(contextWindow / 8)));
+}
+
 /** A valid prompt cap independently bounds usable capacity even when the context window is larger. */
 function promptCap(inputLimit: number | undefined): number {
   return typeof inputLimit === "number" && Number.isSafeInteger(inputLimit) && inputLimit > 0 ? inputLimit : Number.POSITIVE_INFINITY;
@@ -142,7 +148,8 @@ export function resolveModelRetirement(params: {
     && listingJudgesRetirement(params.vendor, params.baseUrl)
     && listingCanProveRetirement(listing, hit.model.releaseDate)) {
     const wanted = model.toLowerCase();
-    if (!listing.models.some((id) => id.toLowerCase() === wanted)) return "unlisted";
+    const listed = [...listing.models, ...(listing.modelEntries ?? []).map((entry) => entry.id)];
+    if (!listed.some((id) => id.toLowerCase() === wanted)) return "unlisted";
   }
   return hit?.model.status === "deprecated" ? "catalog-deprecated" : undefined;
 }
