@@ -6,7 +6,7 @@ import { isRecord } from "../shared/is-record.js";
 import { meetsMinimumCliVersion } from "../shared/subscription-runtime.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { windowsPowerShellEnv } from "../shared/windows-powershell-env.js";
-import { hashExecutableFile, openExecutableFile } from "./codex-executable-artifact.js";
+import { hashExecutableFile, openExecutableFile, type ExecutableArtifactFile } from "./codex-executable-artifact.js";
 import { assertCodexExecutableLocation, createPrivateTempDirectory } from "./codex-executable-location.js";
 import { queryWindowsSystemDirectory } from "./windows-path-kind-launcher.js";
 
@@ -101,11 +101,16 @@ async function executeVerifier(command: string, args: readonly string[], env: No
   });
 }
 
-async function sealedHash(executable: string): Promise<string> {
-  const file = await openExecutableFile(executable);
-  try { return await hashExecutableFile(file); } finally { await file.close(); }
+async function assertSealed(files: readonly ExecutableArtifactFile[]): Promise<void> {
+  for (const { executable, contentHash } of files) {
+    const file = await openExecutableFile(executable);
+    try {
+      if (await hashExecutableFile(file) !== contentHash) throw new ClaudeCodeAuthenticityError();
+    } finally { await file.close(); }
+  }
 }
 
+// Given the main executable of an app bundle, codesign verifies the whole bundle around it.
 async function authenticateDarwin(executable: string): Promise<void> {
   const identity = PUBLISHER_IDENTITIES.darwin;
   const requirement = [
@@ -287,7 +292,8 @@ async function authenticateLinux(
 }
 
 // Authentication examines the sealed bytes. No command here executes the candidate or learns its identity from its own output. `releaseFetch` is the
-// host network stack behind the release allowlist ({@link createClaudeCodeReleaseFetch}); only Linux uses it.
+// host network stack behind the release allowlist ({@link createClaudeCodeReleaseFetch}); only Linux uses it. `resources` are the other sealed files of
+// a macOS app bundle.
 export async function authenticateClaudeCodeExecutable(
   executable: string,
   source: string,
@@ -295,16 +301,18 @@ export async function authenticateClaudeCodeExecutable(
   platform: NodeJS.Platform,
   arch: NodeJS.Architecture,
   releaseFetch: typeof fetch,
+  resources: readonly ExecutableArtifactFile[] = [],
 ): Promise<void> {
+  const sealed = [{ executable, contentHash }, ...resources];
   try {
-    if (await sealedHash(executable) !== contentHash) throw new ClaudeCodeAuthenticityError();
+    await assertSealed(sealed);
     switch (platform) {
       case "darwin": await authenticateDarwin(executable); break;
       case "win32": await authenticateWindows(executable); break;
       case "linux": await authenticateLinux(executable, source, contentHash, arch, releaseFetch); break;
       default: throw new ClaudeCodeAuthenticityError();
     }
-    if (await sealedHash(executable) !== contentHash) throw new ClaudeCodeAuthenticityError();
+    await assertSealed(sealed);
   } catch (error) {
     if (error instanceof ClaudeCodeAuthenticityError || error instanceof ClaudeCodeVersionUnsupportedError) throw error;
     throw new ClaudeCodeAuthenticityError();
