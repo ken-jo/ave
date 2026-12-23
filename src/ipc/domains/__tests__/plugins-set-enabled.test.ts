@@ -1033,14 +1033,17 @@ describe("ave:plugins:config:set", () => {
 
   it.each([
     ["returned failed", (restart: ReturnType<typeof vi.fn>) => restart.mockResolvedValueOnce("failed"), "runtime reload returned failed"],
-    ["threw", (restart: ReturnType<typeof vi.fn>) => restart.mockRejectedValueOnce(new Error("still stopping")), "still stopping"],
+    ["threw", (restart: ReturnType<typeof vi.fn>) => restart.mockRejectedValueOnce(new Error("text of the extension")), "runtime reload ended with an error"],
   ])("answers a stored config with its values when the restart %s", async (_name, fail, restartError) => {
     const { restartPlugin, setPluginConfig } = await setup();
     fail(restartPlugin);
 
+    const warned = vi.spyOn(console, "warn");
+
     const result = await invoke("ave:plugins:config:set", "plugin-config", "installed", { kept: "new" });
 
-    expect(result).toEqual({ ok: true, config: { kept: "new" }, restartError: expect.stringContaining(restartError) });
+    expect(result).toEqual({ ok: true, config: { kept: "new" }, restartError: `Plugin config saved but ${restartError}` });
+    expect(warned.mock.calls).toEqual([[expect.stringContaining("did not restart after its config save"), `Plugin config saved but ${restartError}`]]);
     expect(setPluginConfig).toHaveBeenCalledOnce();
   });
 
@@ -1182,7 +1185,7 @@ describe("config and secret saves whose restart the child factory refused", () =
 
     expect(result).toMatchObject({
       ok: true,
-      restartError: `Plugin config saved but runtime reload refused: ${REFUSAL_MESSAGE}`,
+      restartError: "Plugin config saved but runtime reload refused: incompatible-host-protocol",
     });
     expect(harness.setPluginConfig).toHaveBeenCalledOnce();
   });

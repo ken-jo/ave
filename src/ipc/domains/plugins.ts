@@ -146,8 +146,8 @@ function runtimeReloadFailureMessage(
     .find((card) => card.id === pluginId || card.installAliases?.includes(pluginId))
     ?.lastAttemptRefusal;
   if (result === "failed" && refusal?.attempt === "restart" && refusal.at >= attemptedAt) {
-    // The refusal's message can hold text from the extension, which may already have read the new secret.
-    return `${prefix} but runtime reload refused: ${saved === "secret" ? refusal.kind : refusal.message}`;
+    // The refusal's message can hold text from the extension, which may already have read the new values.
+    return `${prefix} but runtime reload refused: ${refusal.kind}`;
   }
   return `${prefix} but runtime reload returned ${result ?? "not-loaded"}`;
 }
@@ -614,6 +614,27 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
+  /** Answers why the restart after a stored write did not happen, in fixed text: a thrown error can hold text from the extension. */
+  const restartAfterStoredWrite = async (
+    pluginId: string, manifest: ReturnType<typeof pluginRuntime.getPluginManifest>, saved: "config" | "secret",
+  ): Promise<string | undefined> => {
+    let restartError: string;
+    if (pluginRuntime.getPluginManifest(pluginId) !== manifest) {
+      restartError = `Plugin instance changed before ${saved} reload`;
+    } else {
+      const restartAttemptedAt = new Date().toISOString();
+      try {
+        const restartResult = await pluginRuntime.restartPlugin(pluginId, { skipPreparation: true });
+        if (restartResult === "started") return undefined;
+        restartError = runtimeReloadFailureMessage(pluginRuntime, pluginId, saved, restartResult, restartAttemptedAt);
+      } catch {
+        restartError = `Plugin ${saved} saved but runtime reload ended with an error`;
+      }
+    }
+    log.warn(`plugin did not restart after its ${saved} save (${pluginId}): %s`, restartError);
+    return restartError;
+  };
+
   handleCall(CHANNELS.plugins.configSet, ["pluginId", "sourceToken", "config"], async ({ pluginId, sourceToken, config }: { pluginId: string; sourceToken: unknown; config: unknown }) => {
     try {
       const canonicalId = resolveConfigPluginId(pluginId);
@@ -663,24 +684,9 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       const stored = { ok: true as const, config: persisted.savedConfig };
       if (persisted.local) return stored;
       // The values are stored from here on, so a restart that does not happen is reported beside them, never as a failed save.
-      try {
-        // Host config writes may restart safely; see plugins/config-restart-policy.ts.
-        if (pluginRuntime.getPluginManifest(canonicalId) !== persisted.manifest) {
-          throw new Error(`Plugin instance changed before config reload: ${pluginId}`);
-        }
-        const restartAttemptedAt = new Date().toISOString();
-        const restartResult = await pluginRuntime.restartPlugin(
-          canonicalId,
-          { skipPreparation: true },
-        );
-        if (restartResult !== "started") {
-          throw new Error(runtimeReloadFailureMessage(pluginRuntime, canonicalId, "config", restartResult, restartAttemptedAt));
-        }
-      } catch (err) {
-        const restartError = errMessage(err);
-        log.warn(`plugin did not restart after its config save (${canonicalId}): %s`, restartError);
-        return { ...stored, restartError };
-      }
+      // Host config writes may restart safely; see plugins/config-restart-policy.ts.
+      const restartError = await restartAfterStoredWrite(canonicalId, persisted.manifest, "config");
+      if (restartError !== undefined) return { ...stored, restartError };
       return stored;
     } catch (err) {
       return pluginConfigError("plugin-config-save-failed", (err as Error).message);
@@ -756,27 +762,9 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       ) {
         return persisted;
       }
-      // The secret is stored from here on, as in configSet. A thrown error is not passed on: its text can come from the extension.
-      let restartError: string | undefined;
-      if (pluginRuntime.getPluginManifest(canonicalId) !== persisted.manifest) {
-        restartError = "Plugin instance changed before secret reload";
-      } else {
-        const restartAttemptedAt = new Date().toISOString();
-        try {
-          const restartResult = await pluginRuntime.restartPlugin(
-            canonicalId,
-            { skipPreparation: true },
-          );
-          if (restartResult !== "started") {
-            restartError = runtimeReloadFailureMessage(pluginRuntime, canonicalId, "secret", restartResult, restartAttemptedAt);
-          }
-        } catch {
-          restartError = "Plugin secret saved but runtime reload ended with an error";
-        }
-      }
-      if (restartError === undefined) return { ok: true as const };
-      log.warn(`plugin did not restart after its secret save (${canonicalId}): %s`, restartError);
-      return { ok: true as const, restartError };
+      // The secret is stored from here on, as in configSet.
+      const restartError = await restartAfterStoredWrite(canonicalId, persisted.manifest, "secret");
+      return restartError === undefined ? { ok: true as const } : { ok: true as const, restartError };
     } catch (err) {
       return pluginConfigError("plugin-config-secret-save-failed", (err as Error).message);
     }
