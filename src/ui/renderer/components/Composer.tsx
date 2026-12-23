@@ -411,6 +411,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   });
   const {
     open: mentionOpen,
+    limitReached: mentionLimitReached,
     move: mentionMove,
     accept: mentionAccept,
     close: mentionClose,
@@ -781,11 +782,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           mentionAccept();
           return;
         }
-        if (e.key === "Escape") {
-          e.preventDefault();
-          mentionClose();
-          return;
-        }
+      }
+      if ((mentionOpen || mentionLimitReached) && e.key === "Escape") {
+        e.preventDefault();
+        mentionClose();
+        return;
       }
 
       // Prompt-history recall. After both menus (they own the arrows while open) and only without modifiers; `stepPromptHistory`
@@ -921,6 +922,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       // Include mention state in keyboard dependencies; catalog arrival alone can open the first menu and stale closures would
       // send a bare @.
       mentionOpen,
+      mentionLimitReached,
       mentionMove,
       mentionAccept,
       mentionClose,
@@ -1064,6 +1066,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       />
       <ResourceMentionMenu
         open={mentionOpen}
+        limitReached={mentionLimitReached}
         items={resourceMention.items}
         activeIndex={resourceMention.activeIndex}
         anchorRef={taRef}

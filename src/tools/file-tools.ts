@@ -2153,24 +2153,23 @@ async function listEntries(
 
 export async function collectFiles(
   root: string,
-  request: number | { pattern: string; limit: number },
+  request: { pattern: string; limit: number },
   seal?: TargetSeal,
-  withDrive = createWindowsDriveOperation(),
 ): Promise<Result<{ base: string; files: ListedEntry[]; truncated: boolean; skippedUnreadable: SkippedUnreadable }>> {
-  const limit = typeof request === "number" ? request : request.limit;
-  const glob = typeof request === "number" ? undefined : globToRegExp(request.pattern);
+  const { limit } = request;
+  const glob = globToRegExp(request.pattern);
   try {
     seal?.verify();
     const rootStat = await stat(root);
     seal?.verify();
     const files: ListedEntry[] = [];
-    const state = newWalkState(withDrive);
-    if (withDrive(() => admissionDeniedFilePattern(root))) {
+    const state = newWalkState();
+    if (state.withDrive(() => admissionDeniedFilePattern(root))) {
       return { ok: true, value: { base: root, files, truncated: false, skippedUnreadable: state.skipped } };
     }
     if (rootStat.isFile()) {
       const relativePath = root.split(sep).pop() ?? root;
-      if (!glob || glob.test(relativePath)) files.push({
+      if (glob.test(relativePath)) files.push({
         path: root,
         relativePath,
         type: "file",
@@ -2374,6 +2373,101 @@ async function walk(
     }
     start = end;
   }
+}
+
+/** What a listing below `root` leaves out. Create and use it inside one locality decision: it answers for that decision only. */
+export function createWalkJudge(root: string): (path: string) => boolean {
+  const policy = createFilePathPolicy("read");
+  const secretRoot = policy.sensitive(root) !== null;
+  const skip = createStageWorkspacesSkip(root);
+  return path => withLocalityDecision(() =>
+    policy.admissionDenied(path) !== null || (!secretRoot && policy.sensitive(path) !== null) || skip(path));
+}
+
+/** Folders judged in one locality decision and opened in the same turn. */
+const NAME_WALK_FOLDERS = 64;
+
+interface NamedEntry {
+  path: string;
+  file: boolean;
+  /** Folder levels left to list from here; 0 for a file and for a folder the walk does not enter. */
+  depth: number;
+  /** Set once the folder was read. */
+  entries?: NamedEntry[];
+}
+
+/**
+ * File names below `root` in the order, and with the limits, of `walk`. Every folder is judged right before it is opened, the
+ * next ones in listing order together. Files are NOT judged, so a refused one counts towards the limit: whoever shows a file
+ * judges it with `createWalkJudge`.
+ */
+export async function listFileNames(
+  root: string,
+  limit: number,
+  { withDrive = createWindowsDriveOperation(), signal }: { withDrive?: ReturnType<typeof createWindowsDriveOperation>; signal?: AbortSignal } = {},
+): Promise<{ files: Array<{ path: string; relativePath: string }>; truncated: boolean }> {
+  const state = newWalkState(withDrive);
+  const readFolders = async (folders: readonly NamedEntry[]) => {
+    signal?.throwIfAborted();
+    const leftOut = withDrive(() => withLocalityDecision(() => {
+      const judge = createWalkJudge(root);
+      return folders.map(folder => judge(folder.path));
+    }));
+    await Promise.all(folders.map(async (folder, index) => {
+      folder.entries = [];
+      if (leftOut[index]) return;
+      try {
+        const dirents = await readdir(folder.path, { withFileTypes: true });
+        dirents.sort((a, b) => a.name.localeCompare(b.name));
+        folder.entries = dirents.map(dirent => ({
+          path: join(folder.path, dirent.name),
+          file: dirent.isFile(),
+          depth: dirent.isDirectory() && !DEFAULT_SKIP_DIRS.has(dirent.name) ? folder.depth - 1 : 0,
+        }));
+      } catch (err) {
+        if (!skipUnreadable(err, root, folder.path, state)) throw err;
+      }
+    }));
+  };
+  const files: string[] = [];
+  // Entries still to list, the next one last. A folder is replaced by its entries, so the order is that of `walk`.
+  const pending: NamedEntry[] = [{ path: root, file: false, depth: MAX_LIST_DEPTH }];
+  const nextFolders = () => {
+    const found: NamedEntry[] = [];
+    const visit = (entry: NamedEntry): void => {
+      if (found.length >= NAME_WALK_FOLDERS || entry.depth < 1) return;
+      if (entry.entries === undefined) found.push(entry);
+      else for (const below of entry.entries) visit(below);
+    };
+    for (let index = pending.length - 1; index >= 0 && found.length < NAME_WALK_FOLDERS; index--) {
+      const entry = pending[index];
+      if (entry) visit(entry);
+    }
+    return found;
+  };
+  try {
+    for (let entry = pending.at(-1); entry !== undefined; entry = pending.at(-1)) {
+      if (entry.depth > 0 && entry.entries === undefined) await readFolders(nextFolders());
+      pending.pop();
+      // The root is not an entry of the walk.
+      if (entry.path !== root && ++state.visited > MAX_SCAN_ENTRIES) {
+        state.truncated = true;
+        break;
+      }
+      if (entry.file) {
+        files.push(entry.path);
+        if (files.length >= limit) {
+          state.truncated = true;
+          break;
+        }
+      }
+      for (const below of entry.entries?.toReversed() ?? []) pending.push(below);
+    }
+  } catch {
+    // An unreadable root or a cancelled search lists nothing.
+    return { files: [], truncated: false };
+  }
+  return { files: files.map(path => ({ path, relativePath: normalizeRelativePath(relative(root, path)) })), truncated: state.truncated };
 }
 
 async function noClobberMoveFile(
