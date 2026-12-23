@@ -10,11 +10,13 @@ const SDK_FILES: Readonly<Record<string, readonly string[] | "any">> = {
   "src/engine/llm/vercel/adapter.ts": "any",
   // Embedding dispatch: its model still comes from the gated adapter through `createEmbeddingModel`.
   "src/main/memory-map/provider-embeddings.ts": ["embedMany"],
+  // Decision dispatch: its model comes from the gated adapter through `createDecisionModel`.
+  "src/engine/decision/decision-model.ts": ["AISDKError", "APICallError", "experimental_decide", "Experimental_DecisionRefusalError"],
 };
 /** Tracing registers the SDK's telemetry hook. It may load the SDK lazily and must never name a dispatch function. */
 const TELEMETRY_FILE = "src/engine/telemetry/tracing.ts";
 const TELEMETRY_SPECIFIERS = new Set(["ai", "@ai-sdk/otel"]);
-const SDK_DISPATCH = /\b(?:streamText|generateText|streamObject|generateObject|embed|embedMany|generateImage|generateSpeech|transcribe|rerank)\b/;
+const SDK_DISPATCH = /\b(?:streamText|generateText|streamObject|generateObject|embed|embedMany|experimental_decide|generateImage|generateSpeech|transcribe|rerank)\b/;
 /** Only a source that can touch one of the rules is parsed. */
 const RELEVANT = /@ai-sdk\/|["'`]ai(?:\/[^"'`]*)?["'`]|getRetiredModelId|VercelUnifiedProvider/;
 const ADAPTER = "src/engine/llm/vercel/adapter.ts";
@@ -33,6 +35,8 @@ const REVIEWED_FETCH_CONSTRUCTORS = new Set([
 ]);
 /** The SDK's gateway resolves a model by string and sends on its own transport. */
 const GATEWAY_BINDINGS = new Set(["gateway", "createGateway"]);
+/** Turns a chat model into a decision model. It sends nothing itself, so its model must be a gated one. */
+const DECISION_WRAPPER = "Experimental_DecisionLanguageModel";
 const DISPATCH_CALLS = new Set(["streamText", "generateText", "streamObject", "generateObject"]);
 const FACTORY = "src/engine/llm/provider-factory.ts";
 const SERVED_REQUEST_OBSERVER = "observeServedRequest";
@@ -426,6 +430,12 @@ export function inspectModelTransportStructure(sources: ReadonlyMap<string, stri
     each(source, (node) => {
       if (!ts.isIdentifier(node) || !sdkFactories.has(node.text) || ts.isImportSpecifier(node.parent)) return;
       const call = node.parent;
+      if (node.text === DECISION_WRAPPER) {
+        const wraps = ts.isNewExpression(call) && call.expression === node
+          && /^\{ model: this\.resolveModel\([^{}]*(?:\{\})?\) \}$/.test(compact(call.arguments?.[0]?.getText() ?? ""));
+        if (!wraps) violations.push(`${file}: ${node.text} must wrap a model from this.resolveModel(…)`);
+        return;
+      }
       if (!ts.isCallExpression(call) || call.expression !== node) {
         violations.push(`${file}: ${node.text} is aliased or passed around instead of being called with a gated fetch`);
         return;

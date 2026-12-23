@@ -10,6 +10,7 @@
  */
 import { reasoningEffortForBudget } from "../../../shared/reasoning-effort.js";
 import { allowsImplicitModelLimits } from "../../../shared/model-catalog/resolve.js";
+import type { DecisionWire } from "../../../shared/decision-model.js";
 import { customProviderWire, type CustomProviderWire } from "../../../shared/custom-provider.js";
 import {
   generateText,
@@ -21,6 +22,7 @@ import {
   tool,
   AISDKError,
   APICallError,
+  type Experimental_DecisionModel,
   type ModelMessage,
 } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
@@ -29,6 +31,8 @@ import { createVertex } from "@ai-sdk/google-vertex";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createAzure } from "@ai-sdk/azure";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { createTypeSafeAi } from "@ai-sdk/typesafe-ai";
+import { Experimental_DecisionLanguageModel } from "@ai-sdk/provider-utils/experimental-decision";
 import type {
   GenericMessage,
   InvalidToolCallInput,
@@ -913,6 +917,40 @@ export class VercelUnifiedProvider implements LLMProvider {
       }).embeddingModel(modelId);
     }
     throw new Error('Provider has no embedding factory');
+  }
+
+  /** A model that answers typed questions: this route's decision endpoint, or its chat model as the judge.
+   * Undefined when the route has no such endpoint. */
+  decisionModel(modelId: string, wire: DecisionWire): Experimental_DecisionModel | undefined {
+    const slot = this.protocolVendor();
+    const baseURL = slot === "vertex-ai" ? undefined : this.providerMetadata?.baseUrl ?? this.baseUrl;
+    if (wire === "chat") {
+      const responses = slot === "azure-foundry" || this.usesResponsesWire(
+        modelId, resolveReasoningSupport({ vendor: slot, model: modelId, baseUrl: baseURL }), baseURL,
+      );
+      return new Experimental_DecisionLanguageModel({ model: this.resolveModel(modelId, responses, () => {}) });
+    }
+    assertCredentialedBaseUrlUsesHttps(slot, baseURL, this.apiKey, this.customFetch);
+    const decisionFetch = this.wireFetch(modelId);
+    if (wire === "openai-decisions" && slot === "openai") {
+      return createOpenAI({
+        apiKey: this.apiKey,
+        baseURL: baseURL || undefined,
+        fetch: decisionFetch,
+      }).decisionModel(modelId);
+    }
+    const systemOneBaseUrl = baseURL?.trim().replace(/\/+$/u, "");
+    if (wire === "systemone" && isOpenAICompatibleVendor(this.vendorSlot) && systemOneBaseUrl?.endsWith("/v1")) {
+      return createTypeSafeAi({
+        // A string, even an empty one, keeps the SDK from reading a key out of the environment.
+        apiKey: this.apiKey,
+        baseURL: systemOneBaseUrl,
+        // A server without a key gets no Authorization header; the SDK drops an undefined one.
+        headers: (this.apiKey ? {} : { Authorization: undefined }) as Record<string, string>,
+        fetch: decisionFetch,
+      }).decisionModel(modelId);
+    }
+    return undefined;
   }
 
   private resolveModel(

@@ -72,6 +72,7 @@ describe("model transport structure", () => {
     expect(inspectModelTransportStructure(production).probeSites).toEqual([
       { file: "src/engine/llm/provider-factory.ts", probe: "cfg.getRetiredModelId" },
       { file: "src/engine/llm/provider-factory.ts", probe: "config.getRetiredModelId" },
+      { file: "src/engine/llm/provider-factory.ts", probe: "config.getRetiredModelId" },
       {
         file: "src/engine/llm/vercel/fallback-chain.ts",
         probe: "retirement ? (model) => retirement.getBlockedModelId?.() ?? retirement.getRetiredModelId({ ...entry, model }) : noRetirementEvidence",
@@ -112,6 +113,13 @@ describe("model transport structure", () => {
       expect(mutate({
         "src/main/side-dispatch.ts": 'export async function send() { const { streamText } = await import("ai"); return streamText; }',
       })).toEqual(["src/main/side-dispatch.ts: loads the model SDK (ai) dynamically"]);
+    });
+
+    it("rejects a chat judge around a model the gate did not build", () => {
+      expect(mutate({
+        [ADAPTER]: (source) => replaceOnce(source, "new Experimental_DecisionLanguageModel({ model: this.resolveModel(modelId, responses, () => {}) })",
+          "new Experimental_DecisionLanguageModel({ model: this.sideModel })"),
+      })).toEqual([`${ADAPTER}: Experimental_DecisionLanguageModel must wrap a model from this.resolveModel(…)`]);
     });
 
     it("rejects a dispatch function named beside the telemetry registration", () => {
