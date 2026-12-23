@@ -91,9 +91,9 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     const originalStop = instance.stop.bind(instance);
     let entered!: () => void;
     const inStop = new Promise<void>((resolve) => { entered = resolve; });
-    let confirm!: () => void;
+    let confirmStop!: () => void;
     let refuse!: (error: Error) => void;
-    const gate = new Promise<void>((resolve, reject) => { confirm = resolve; refuse = reject; });
+    const gate = new Promise<void>((resolve, reject) => { confirmStop = resolve; refuse = reject; });
     gate.catch(() => undefined);
     vi.spyOn(instance, "stop").mockImplementation(async () => {
       entered();
@@ -109,7 +109,7 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     await vi.advanceTimersByTimeAsync(STOP_LIMIT_MS);
     expect(card(runtime)).toMatchObject({ loadStatus: "failed", lifecycleQuarantined: { grantsRetained: false } });
     updated.mockClear();
-    return { runtime, confirm, refuse };
+    return { runtime, confirmStop, refuse };
   }
 
   /** Reach the next retirement attempt, then let the real child's exit and the rest of the retirement finish. */
@@ -140,8 +140,8 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
   }, 30_000);
 
   it("takes the failure back when the end of the old process is confirmed late", async () => {
-    const { runtime, confirm } = await startWithLateStop();
-    confirm();
+    const { runtime, confirmStop } = await startWithLateStop();
+    confirmStop();
     await nextAttempt();
     await vi.waitFor(() => expect(updated).toHaveBeenCalledExactlyOnceWith(ID), { timeout: 10_000 });
     expect(card(runtime)).toMatchObject({ loadStatus: "loaded", active: true });
@@ -150,7 +150,7 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
   });
 
   it("holds a second save until the old process ends, then runs it", async () => {
-    const { runtime, confirm } = await startWithLateStop();
+    const { runtime, confirmStop } = await startWithLateStop();
     const running = runtime.getRuntimeGenerationProjection(ID)?.instance;
     let settled = false;
     const save = runtime.restartPlugin(ID).finally(() => { settled = true; });
@@ -158,7 +158,7 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(settled).toBe(false);
     expect(runtime.getRuntimeGenerationProjection(ID)?.instance).toBe(running);
-    confirm();
+    confirmStop();
     await nextAttempt();
     await expect(save).resolves.toBe("started");
     await expect(runtime.restartPlugin(ID)).resolves.toBe("started");
@@ -166,12 +166,12 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
   });
 
   it("stays failed when the old process never ends, and refuses the save that waited for it", async () => {
-    const { runtime, confirm } = await startWithLateStop();
+    const { runtime, confirmStop } = await startWithLateStop();
     const save = expect(runtime.restartPlugin(ID)).rejects.toMatchObject({ code: "plugin-lifecycle-quarantined" });
     await vi.advanceTimersByTimeAsync(RETIREMENT_WINDOW_MS);
     await save;
     // Dispatch to the successor closed with the failed retirement, so a still later end cannot make it usable.
-    confirm();
+    confirmStop();
     await nextAttempt();
     expect(card(runtime)?.loadStatus).toBe("failed");
     expect(updated).not.toHaveBeenCalled();
@@ -218,11 +218,11 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
       return () => undefined;
     }],
   ])("stays failed when the extension %s in between", async (_name, change) => {
-    const { runtime, confirm } = await startWithLateStop();
+    const { runtime, confirmStop } = await startWithLateStop();
     const state = runtime as unknown as State;
     const attempts = vi.spyOn(state, "stopPluginInstance");
     const restore = change(state);
-    confirm();
+    confirmStop();
     await nextAttempt();
     // The retry sees the confirmed end, and still the failure stays.
     await vi.waitFor(() => expect(attempts).toHaveBeenCalled(), { timeout: 10_000 });
@@ -233,9 +233,9 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
   });
 
   it("does not bring the extension back while the host is quitting", async () => {
-    const { runtime, confirm } = await startWithLateStop();
+    const { runtime, confirmStop } = await startWithLateStop();
     const quit = runtime.stopAll();
-    confirm();
+    confirmStop();
     await nextAttempt();
     await quit;
     expect((runtime as unknown as State).quarantinedPluginLifecycles.has(ID)).toBe(true);
@@ -243,7 +243,7 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
   });
 
   it("stays off when switched off before the old process ends, and can be switched on afterwards", async () => {
-    const { runtime, confirm } = await startWithLateStop();
+    const { runtime, confirmStop } = await startWithLateStop();
     const running = runtime.getRuntimeGenerationProjection(ID)?.instance;
     let settled = false;
     const disable = runtime.setPluginEnabled(ID, false).finally(() => { settled = true; });
@@ -252,7 +252,7 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     // The switch-off is queued behind the end of the old process.
     expect(settled).toBe(false);
     expect(runtime.getRuntimeGenerationProjection(ID)?.instance).toBe(running);
-    confirm();
+    confirmStop();
     await nextAttempt();
     await disable;
     expect((runtime as unknown as State).quarantinedPluginLifecycles.has(ID)).toBe(false);
