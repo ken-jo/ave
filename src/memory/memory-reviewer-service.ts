@@ -40,7 +40,8 @@ export const MEMORY_REVIEWER_MAX_TOKENS: Readonly<Record<MemoryReviewTask, numbe
   capture: 380,
   preference: 1_600,
   consolidation: 1_400,
-  recap: 1_200,
+  // Twelve sections: 1,200 was about what a mid-size Korean conversation needs, and a cut loses blockers and unsafe actions first.
+  recap: 4_000,
   "skill-improvement": 2_500,
   "write-decision": 700,
   retirement: 900,

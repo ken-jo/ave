@@ -333,12 +333,14 @@ function compactionReviewer(self: ConversationLoop, previous?: PreviousCompactio
               functionId: MODEL_CALL_FUNCTION_IDS.compaction,
               modelOverride,
               outputTokenLimit: generation.maxTokens,
+              rejectCutOff: generation.rejectCutOff,
             });
           }
           return cachedPrefix === undefined
-            ? self.generateCompactionText(text, generation.systemPrompt, generation.signal, generation.maxTokens)
+            ? self.generateCompactionText(text, generation.systemPrompt, generation.signal, generation.maxTokens, generation.rejectCutOff)
             : self.generateCompactionTextOnCachedPrefix(
               cachedPrefix as CachedChatRequest, text, generation.systemPrompt, generation.signal, generation.maxTokens,
+              generation.rejectCutOff,
             );
         },
       });

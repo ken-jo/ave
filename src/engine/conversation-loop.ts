@@ -601,12 +601,14 @@ export class ConversationLoop {
     systemPrompt?: string,
     abortSignal?: AbortSignal,
     outputTokenLimit?: number,
+    rejectCutOff?: boolean,
   ): Promise<string> {
     const llm = this.deps.settingsService.get("llm");
     const selection = compactionModelSelection(llm, this.deps.settingsService.get("marketplace").installedProviderPresets);
     const options = {
       functionId: MODEL_CALL_FUNCTION_IDS.compaction,
       ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
+      ...(rejectCutOff ? { rejectCutOff } : {}),
     };
     if (selection.unavailableLabel) {
       throw new Error(`Compaction model unavailable: ${selection.unavailableLabel}`);
@@ -645,6 +647,7 @@ export class ConversationLoop {
     systemPrompt?: string,
     abortSignal?: AbortSignal,
     outputTokenLimit?: number,
+    rejectCutOff?: boolean,
   ): Promise<string> {
     const userText = systemPrompt === undefined || systemPrompt.trim() === "" ? prompt : `${systemPrompt}\n\n${prompt}`;
     return generateTextOnCachedPrefix(
@@ -658,6 +661,7 @@ export class ConversationLoop {
         this.tracer.step("COMPACTION_CACHED_PREFIX", { ...this.lastCompactionPrefixUsage, cold: cacheReadTokens === 0 });
         if (cacheReadTokens === 0) log.warn(`compaction: cached-prefix summary read nothing from the prompt cache (write=${cacheWriteTokens})`);
       },
+      rejectCutOff,
     );
   }
 
