@@ -97,7 +97,7 @@ function capture(root: HTMLElement, turns: TranscriptTurn[], shift = stuck(root)
 
 function windowState() {
   return {
-    previous: undefined as ReturnType<TranscriptHeights["range"]> | undefined,
+    previous: undefined as (ReturnType<TranscriptHeights["range"]> & { held: boolean }) | undefined,
     blocks: new WeakMap<object, number>(),
     selection: new TranscriptSelection(), snapshot: new LocalTranscriptRange(), heights: new TranscriptHeights(), turns: [] as TranscriptTurn[],
     reveal: undefined as number | undefined,
@@ -105,14 +105,18 @@ function windowState() {
     origin: 0, top: 0, height: 800, lead: 0, pinned: true, layout: "", dragging: false,
     anchor: undefined as Anchor | undefined, target: undefined as number | undefined,
     frame: 0, restoring: true, locked: false,
-    whole: false, // Every row is mounted for a selection across all of them.
+    span: undefined as { first: number; last: number } | undefined, // Turns that stay mounted for a selection.
     shown: undefined as TranscriptTurn[] | undefined, live: false,
   };
 }
 
 function rangeOf(state: ReturnType<typeof windowState>, count: number, keep?: number) {
   const range = state.heights.range(state.pinned ? state.heights.top(count) : state.top, state.height, state.origin, state.lead, keep);
-  return state.whole || count <= WHOLE_TURNS ? { first: 0, end: count, base: 0, before: 0, after: 0 } : range;
+  const span = count <= WHOLE_TURNS ? { first: 0, last: count } : state.span;
+  if (!span) return { ...range, held: false };
+  const first = Math.min(range.first, span.first);
+  const end = Math.min(count, Math.max(range.end, span.last + 1));
+  return { first, end, base: 0, before: state.heights.top(first), after: state.heights.top(count) - state.heights.top(end), held: true };
 }
 
 const views = new WeakMap<TranscriptView, ReturnType<typeof windowState>>();
@@ -169,9 +173,9 @@ export function useTranscriptWindow(
     return bindTranscriptSelection(root, () => state.turns, scope, transfer, result => {
       state.notice = result;
       redraw();
-    }, state.selection, index => windowNavigation(root)?.around(index), whole => {
-      if (state.whole === whole) return;
-      state.whole = whole;
+    }, state.selection, index => windowNavigation(root)?.around(index), (first, last) => {
+      if (first === state.span?.first && last === state.span?.last) return;
+      state.span = first === undefined || last === undefined ? undefined : { first, last };
       flushSync(redraw);
     });
   }, [state, element, enabled, scope, transfer, hidden]);

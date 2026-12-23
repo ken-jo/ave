@@ -16,7 +16,7 @@ import { locateStar } from "../hooks/use-starred.js";
 import { contentMatch, searchBlockEnd, transcriptFinder } from "../state/transcript-find.js";
 import { TranscriptHeights } from "../state/transcript-heights.js";
 import { LocalTranscriptRange, locateTurn, windowNavigation } from "../state/transcript-range.js";
-import { bindTranscriptSelection, selectedText, TranscriptSelection } from "../state/transcript-selection.js";
+import { bindTranscriptSelection, holdsSelection, selectedText, TranscriptSelection } from "../state/transcript-selection.js";
 import { classifyTurnEntries } from "../utils/classify-turn-entries.js";
 
 function makeTurn(start: number, entries: ChatEntry[], active = false): TranscriptTurn {
@@ -905,7 +905,24 @@ describe("transcript window", () => {
       expect(visible().map(({ id, rect }) => [id, rect.top])).toEqual(before);
     });
 
-    it("puts the caret of an earlier click back for a click with Shift after it left the page", () => {
+    it("gives the browser the kept selection for a right click, with its rows", () => {
+      const { host, settle, around } = mountRows(rows(600), () => 120);
+      onTestFinished(() => document.getSelection()?.removeAllRanges());
+      const row = (index: number) => host.querySelector(`[data-chat-entry-index="${index}"]`);
+      const text = (index: number) => document.createTreeWalker(row(index) as Node, NodeFilter.SHOW_TEXT).nextNode() as Text;
+      around(300);
+      document.getSelection()?.setBaseAndExtent(text(299), 1, text(300), 2);
+      act(() => { document.dispatchEvent(new Event("selectionchange")); });
+      around(400);
+      settle();
+      expect(row(300)).toBeNull();
+      expect(holdsSelection()).toBe(true);
+      act(() => { fireEvent.pointerDown(row(400) as Element, { button: 2 }); });
+      const selection = document.getSelection();
+      expect([selection?.anchorNode, selection?.anchorOffset, selection?.focusNode, selection?.focusOffset]).toEqual([text(299), 1, text(300), 2]);
+    });
+
+    it.each([["is still away", 400], ["came back", 301]])("puts the caret of an earlier click back for a click with Shift once its row left the page and %s", (_name, last) => {
       const { host, settle, around } = mountRows(rows(600), () => 120);
       onTestFinished(() => document.getSelection()?.removeAllRanges());
       const text = (index: number) => {
@@ -921,7 +938,9 @@ describe("transcript window", () => {
       around(400);
       settle();
       expect(host.querySelector('[data-chat-entry-index="300"]')).toBeNull();
-      fireEvent.pointerDown(text(400).parentElement as HTMLElement, { shiftKey: true });
+      around(last);
+      settle();
+      fireEvent.pointerDown(text(last).parentElement as HTMLElement, { shiftKey: true });
       expect(document.getSelection()?.anchorNode).toBe(text(300));
       expect(document.getSelection()?.anchorOffset).toBe(1);
     });

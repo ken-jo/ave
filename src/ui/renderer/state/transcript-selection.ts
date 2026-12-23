@@ -115,10 +115,17 @@ function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, P
   return runs;
 }
 
+const bound = new Map<HTMLElement, TranscriptSelection>();
+
+/** Whether a transcript in view holds a selection that the browser no longer has, because rows of it left the page. */
+export function holdsSelection() {
+  return [...bound].some(([root, state]) => root.clientHeight > 0 && state.retained && state.anchor && state.focus);
+}
+
 export function bindTranscriptSelection(
   root: HTMLElement, turns: () => TranscriptTurn[], sessionId: string, transfer: Transfer | undefined,
   notify: (result: TransferResult) => void, state: TranscriptSelection, around: (entry: number) => void,
-  mountAll: (all: boolean) => void,
+  mount: (first?: number, last?: number) => void,
 ) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
@@ -126,12 +133,13 @@ export function bindTranscriptSelection(
   const events = new win.AbortController();
   const options = { capture: true, signal: events.signal };
   const { rows } = state;
+  bound.set(root, state);
   let pending: { turn: number; forward: boolean } | undefined;
   let pointer: PointerEvent | undefined;
   let frame = 0;
   let highlight: Highlight | undefined;
   // Where the last click put the caret. A click with Shift selects from there, however far the view has moved since.
-  let caret: Point | undefined;
+  let caret: Point & { message: string } | undefined;
   let pressed = false;
   const mounted = (turn: number) => !!root.querySelector(`[data-window-turn="${turn}"]`);
   const fail = () => notify({ ok: false, error: "transfer-failed" });
@@ -177,7 +185,7 @@ export function bindTranscriptSelection(
   };
   const capture = () => {
     const selection = doc.getSelection();
-    if (root.clientHeight && selection?.isCollapsed) mountAll(false);
+    if (root.clientHeight && selection?.isCollapsed) mount();
     if (state.retained || !root.clientHeight || !selection || !root.contains(selection.anchorNode)) return;
     if (selection.isCollapsed) {
       if (!pointer && state.anchor && mounted(state.anchor.turn)) clear();
@@ -227,20 +235,46 @@ export function bindTranscriptSelection(
     }
     if (dy) frame = win.requestAnimationFrame(extend);
   };
+  // The browser's own selection, from one point to another. Its rows and those up to the view are mounted for it.
+  const select = (from: Point, to: Point) => {
+    mount(Math.min(from.turn, to.turn), Math.max(from.turn, to.turn));
+    const runs = project(root, turns(), new Map(), turn => turn === from.turn || turn === to.turn);
+    const [start, end] = [from, to].map(({ turn, offset }) => {
+      const run = runs.findLast(item => item.turn === turn && item.offset <= offset);
+      return run && { node: run.node, offset: Math.min(run.node.length, offset - run.offset) };
+    });
+    if (start && end) doc.getSelection()?.setBaseAndExtent(start.node, start.offset, end.node, end.offset);
+    return !!start && !!end;
+  };
+  const secondary = (event: PointerEvent) => event.button > 0 || (event.ctrlKey && win.navigator.platform.startsWith("Mac"));
   doc.addEventListener("pointerdown", event => {
+    if (secondary(event)) {
+      // The menu and its Copy act on the browser's selection.
+      const { retained, anchor, focus } = state;
+      if (!root.clientHeight || !retained || !anchor || !focus || selectedText(turns(), rows, anchor, focus) === undefined) return;
+      if (select(anchor, focus)) {
+        detach();
+        state.retained = false;
+      }
+      return;
+    }
     pressed = true;
     if (!root.clientHeight) return;
     clear();
-    if (!event.shiftKey || !caret || !root.contains(event.target as Node) || mounted(caret.turn)) return;
-    // The browser extends its own selection from the caret, so put it back between mounted rows.
-    mountAll(true);
-    const { turn, offset } = caret;
-    const run = project(root, turns(), new Map(), index => index === turn).findLast(item => item.offset <= offset);
-    if (run) doc.getSelection()?.collapse(run.node, Math.min(run.node.length, offset - run.offset));
+    if (!event.shiftKey || !caret || !root.contains(event.target as Node)) return;
+    const { message, offset } = caret;
+    const turn = turns().findIndex(item => item.messageKey === message);
+    const selection = doc.getSelection();
+    const held = selection && point(project(root, turns(), new Map()), selection.anchorNode, selection.anchorOffset);
+    // The browser extends its selection from the caret, and loses the caret with its row.
+    if (turn >= 0 && (held?.turn !== turn || held.offset !== offset)) select({ turn, offset }, { turn, offset });
   }, options);
   // The command that selects everything, from a key or a menu, starts at an element around the transcript.
   doc.addEventListener("selectstart", event => {
-    if (!pressed && root.clientHeight && event.target !== root && (event.target as Node).contains(root)) mountAll(true);
+    if (!pressed && root.clientHeight && event.target !== root && (event.target as Node).contains(root)) {
+      caret = undefined;
+      mount(0, Infinity);
+    }
   }, options);
   doc.addEventListener("focusin", event => { if (root.clientHeight && !root.contains(event.target as Node)) clear(); }, options);
   doc.addEventListener("selectionchange", capture, options);
@@ -252,10 +286,12 @@ export function bindTranscriptSelection(
     }
   }, options);
   const release = (event: PointerEvent) => {
+    if (secondary(event)) return;
     const selection = doc.getSelection();
     if (root.clientHeight && !event.shiftKey) {
-      caret = selection && root.contains(selection.anchorNode)
+      const place = selection && root.contains(selection.anchorNode)
         ? point(project(root, turns(), new Map()), selection.anchorNode, selection.anchorOffset) : undefined;
+      caret = place && { ...place, message: turns()[place.turn].messageKey };
     }
     pointer = undefined;
     pressed = false;
@@ -340,6 +376,7 @@ export function bindTranscriptSelection(
   };
   refresh();
   return () => {
+    bound.delete(root);
     state.onLayout = undefined;
     state.projected();
     observer.disconnect();
