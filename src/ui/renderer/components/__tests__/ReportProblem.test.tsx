@@ -19,7 +19,7 @@ beforeEach(() => {
   Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
 });
 
-const SECRET = "/Users/somebody/letter.md sk-secret person@example.test build.internal.example.test";
+const SECRET = "/Users/victim/letter.md sk-secret person@example.test build.internal.example.test";
 
 function Broken(): never {
   throw new TypeError(`Cannot read properties of undefined (reading '${SECRET}')`);
@@ -44,14 +44,14 @@ describe("reporting a problem", () => {
     render(<AssistantCard entry={failedReply("provider")} />);
     const field = await openReport();
     expect(field.value).toContain("[provider]");
-    expect(field.value).not.toMatch(/somebody|sk-secret|example\.test/u);
+    expect(field.value).not.toMatch(/victim|sk-secret|example\.test/u);
     expect(screen.getByText(ko["errorReport.publicNotice"])).toBeTruthy();
     expect(api.openExternalUrl).not.toHaveBeenCalled();
     fireEvent.change(field, { target: { value: `${field.value}\nIt stopped.` } });
     fireEvent.click(screen.getByTestId("error-report-open"));
     await waitFor(() => expect(api.openExternalUrl).toHaveBeenCalledTimes(1));
     expect(new URL(openedAddress()).searchParams.get("report")).toContain("It stopped.");
-    expect(openedAddress()).not.toMatch(/somebody|sk-secret|example\.test/u);
+    expect(openedAddress()).not.toMatch(/victim|sk-secret|example\.test/u);
     expect(writeText).not.toHaveBeenCalled();
   });
 
@@ -85,7 +85,7 @@ describe("reporting a problem", () => {
     render(<ErrorBoundary><Broken /></ErrorBoundary>);
     const field = await openReport();
     expect(field.value).toContain("TypeError: Cannot read a property of undefined");
-    expect(field.value).not.toMatch(/somebody|sk-secret|example\.test/u);
+    expect(field.value).not.toMatch(/victim|sk-secret|example\.test/u);
     quiet.mockRestore();
   });
 
@@ -97,6 +97,6 @@ describe("reporting a problem", () => {
     rerender(problem("SOURCE_LIST_UNREADABLE"));
     const field = await openReport();
     expect(field.value).toContain("[SOURCE_LIST_UNREADABLE]");
-    expect(field.value).not.toMatch(/somebody|sk-secret|example\.test/u);
+    expect(field.value).not.toMatch(/victim|sk-secret|example\.test/u);
   });
 });

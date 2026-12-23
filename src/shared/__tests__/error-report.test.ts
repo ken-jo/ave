@@ -12,7 +12,7 @@ const CONTEXT: ErrorReportContext = {
   lines: [{ time: Date.UTC(2026, 0, 2, 3, 4, 5), level: "error", module: "ave", message: "child process gone", facts: ["type GPU", "exit 5"] }],
 };
 const PRIVATE = [
-  "/Users/somebody/Secret Project/plan.md", "somebody", "C:\\Users\\somebody\\notes.txt", "sk-ant-api03-abcdefghijklmnop",
+  "/Users/victim/Secret Project/plan.md", "victim", "C:\\Users\\victim\\notes.txt", "sk-ant-api03-abcdefghijklmnop",
   "person@example.test", "please summarise my salary letter", "build.internal.example.test", "Secret Project",
 ];
 
@@ -22,8 +22,8 @@ function hostileError(text: string): Error {
   error.stack = [
     `TypeError: ${text}`,
     `    at ${text} (${BASE}ui/index.js:1:2)`,
-    `    at render (file:///Users/somebody/Secret%20Project/dist/src/index.js:3:4)`,
-    `    at run (${BASE}../../../../../../Users/somebody/x.js:3:4)`,
+    `    at render (file:///Users/victim/Secret%20Project/dist/src/index.js:3:4)`,
+    `    at run (${BASE}../../../../../../Users/victim/x.js:3:4)`,
     `    at ok (${BASE}ui/renderer/index.js:10:20)`,
     `    at https://build.internal.example.test/app.js:1:1`,
   ].join("\n");

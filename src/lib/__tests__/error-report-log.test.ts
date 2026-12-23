@@ -23,7 +23,7 @@ describe("log lines of a problem report", () => {
   it("keeps time, level, module and known messages, and nothing an error said", () => {
     write(
       row(2, 0, 30, "boot: starting..."),
-      row(2, 1, 50, "could not read /Users/somebody/letter.md with key sk-secret", "tools", { err: { message: "person@example.test" } }),
+      row(2, 1, 50, "could not read /Users/victim/letter.md with key sk-secret", "tools", { err: { message: "person@example.test" } }),
       row(2, 2, 50, "child process gone for person@example.test"),
       row(2, 3, 50, "x", "Private Project"),
       row(2, 4, 30, "child process gone"),
@@ -34,7 +34,7 @@ describe("log lines of a problem report", () => {
       { time: T + 1000, level: "error", module: "tools" },
       { time: T + 2000, level: "error", module: "ave", message: "child process gone" },
     ]);
-    expect(JSON.stringify(lines)).not.toMatch(/somebody|secret|example|private/iu);
+    expect(JSON.stringify(lines)).not.toMatch(/victim|secret|example|private/iu);
   });
 
   it("adds the provider's status, class, phase and kind and a process's type, reason and exit code", () => {
@@ -53,7 +53,7 @@ describe("log lines of a problem report", () => {
   });
 
   it("drops every value outside the closed lists", () => {
-    const text = "/Users/somebody/letter.md";
+    const text = "/Users/victim/letter.md";
     write(
       row(2, 1, 40, "queryLoop: EARLY-EXIT(stream-error)", "ave", { classification: text, providerError: { statusCode: text, transport: { phase: text, kind: "constructor" } } }),
       row(2, 2, 50, "child process gone", "ave", { type: text, reason: { text }, exitCode: 1.5 }),

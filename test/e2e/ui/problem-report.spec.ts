@@ -8,8 +8,8 @@ import { expect, test } from "./fixtures.js";
 import { openInlineSettings } from "./inline-settings.js";
 import { applyScheme, buildLlmSettings, launchSeededElectron, quitElectron, setWindowSize } from "./seeded-electron.js";
 
-const PRIVATE = "Cannot open /Users/somebody/letter.md for person@example.test with sk-secret-value at build.internal.example.test";
-const HIDDEN = /somebody|letter|sk-secret|example\.test|my salary/u;
+const PRIVATE = "Cannot open /Users/victim/letter.md for person@example.test with sk-secret-value at build.internal.example.test";
+const HIDDEN = /victim|letter|sk-secret|example\.test|my salary/u;
 const MODEL = "problem-report-model";
 
 /** The outside browser must not open: the main process records the address instead. */
