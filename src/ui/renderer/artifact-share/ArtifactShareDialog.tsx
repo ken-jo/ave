@@ -147,6 +147,20 @@ function CurrentShare() {
       </>
     );
   }
+  if (snapshot.state === "stop-failed") {
+    return (
+      <>
+        <DialogHeader>
+          <DialogTitle>{t("artifactShare.stopFailedTitle")}</DialogTitle>
+          <DialogDescription className="text-warning" data-testid="artifact-share-stop-failed">{t("artifactShare.stopFailed")}</DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <Button type="button" variant="danger" onClick={() => void artifactShareApi()?.stop()} data-testid="artifact-share-dialog-stop">{t("artifactShare.stopAgain")}</Button>
+          {close}
+        </DialogFooter>
+      </>
+    );
+  }
   if (snapshot.state !== "running") return null;
   return (
     <>
@@ -169,7 +183,7 @@ export function ArtifactShareDialog() {
     <Dialog open={dialogOpen} onOpenChange={(open) => { if (!open) closeShareDialog(); }}>
       <DialogContent size="sm" data-testid="artifact-share-dialog">
         {/* The setup stays mounted while a start is tried, so a refusal finds what the person chose. */}
-        {snapshot.state === "running" || snapshot.state === "ended" ? <CurrentShare /> : <ShareSetup />}
+        {snapshot.state === "idle" || snapshot.state === "starting" ? <ShareSetup /> : <CurrentShare />}
       </DialogContent>
     </Dialog>
   );

@@ -1,7 +1,7 @@
 import { request as httpRequest } from "node:http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fakeNgrok, processIsRunning } from "../../../__tests__/support/fake-ngrok.js";
-import type { ArtifactShareEndReason, ArtifactShareMode, ArtifactShareSnapshot } from "../../../shared/artifact-share.js";
+import { fakeNgrok, independentNgrok, processIsRunning } from "../../../__tests__/support/fake-ngrok.js";
+import type { ArtifactShareEndReason, ArtifactShareMinutes, ArtifactShareMode, ArtifactShareSnapshot } from "../../../shared/artifact-share.js";
 import { _startNgrokTunnelForTest, NgrokTunnelError, stopNgrokTunnel, type NgrokTunnel } from "../../ngrok-tunnel.js";
 import { checkShareStart, type CheckedShareStart } from "../share-input.js";
 import { createArtifactShareService, type ArtifactShareService } from "../share-service.js";
@@ -147,6 +147,34 @@ describe("artifact share", () => {
     expect(await visit(port, "/")).toBe("closed");
   });
 
+  it("refuses everyone but keeps the port while ngrok does not end, and closes on the next stop", async () => {
+    const tunnel = tunnelInProcess();
+    const service = createArtifactShareService(tunnel, () => undefined);
+    await service.start(shareInput("public"));
+    const path = new URL(running(service).url).pathname;
+    expect(await visit(tunnel.port(), path)).toBe(200);
+    tunnel.stop.mockRejectedValueOnce(new Error("still running"));
+    await service.stop();
+    expect(service.snapshot()).toEqual({ state: "stop-failed", mode: "public", title: "Page" });
+    expect(await visit(tunnel.port(), path)).toBe(410);
+    expect(await service.start(shareInput("public"))).toEqual({ ok: false, error: "already-sharing" });
+    await service.stop();
+    expect(service.snapshot()).toMatchObject({ state: "ended", reason: "stopped" });
+    expect(await visit(tunnel.port(), path)).toBe("closed");
+  });
+
+  it("gives its port back only after the tunnel is gone", async () => {
+    const tunnel = tunnelInProcess();
+    const service = createArtifactShareService(tunnel, () => undefined);
+    await service.start(shareInput("public"));
+    const path = new URL(running(service).url).pathname;
+    const duringStop: unknown[] = [];
+    tunnel.stop.mockImplementationOnce(async () => { duringStop.push(await visit(tunnel.port(), path), service.snapshot().state); });
+    await service.stop();
+    expect(duringStop).toEqual([410, "running"]);
+    expect(await visit(tunnel.port(), path)).toBe("closed");
+  });
+
   it("says why ngrok did not start and which feature holds it", async () => {
     const tunnel = tunnelInProcess();
     const service = createArtifactShareService(tunnel, () => undefined);
@@ -189,5 +217,18 @@ describe("artifact share", () => {
     await service.stop();
     expect(await visit(port, path)).toBe("closed");
     await vi.waitFor(() => expect(processIsRunning(pid)).toBe(false), 5_000);
+  });
+
+  it("ends its own ngrok when the time is over, and no other", async () => {
+    const other = await independentNgrok();
+    const fake = await fakeNgrok();
+    const service = createArtifactShareService({ start: (asked) => _startNgrokTunnelForTest(fake.program, asked), stop: stopNgrokTunnel }, () => undefined);
+    const twoSeconds = (2 / 60) as ArtifactShareMinutes;
+    expect(await service.start({ ...shareInput("public"), minutes: twoSeconds })).toEqual({ ok: true });
+    const { pid } = fake.seen();
+    expect(processIsRunning(pid)).toBe(true);
+    await vi.waitFor(() => expect(service.snapshot()).toMatchObject({ state: "ended", reason: "expired" }), 15_000);
+    await vi.waitFor(() => expect(processIsRunning(pid)).toBe(false), 5_000);
+    expect(processIsRunning(other)).toBe(true);
   });
 });

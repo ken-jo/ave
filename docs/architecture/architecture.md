@@ -994,6 +994,12 @@ quits; it is never restarted under another address. The page
 passes through ngrok's servers, which can read it. ngrok's local API on this
 computer is open to the user's other programs; that is a known limit.
 
+Ave ends only the ngrok process it started: with the app also after a crash, by the
+job object on Windows and by the launch group's watcher elsewhere. The share server
+refuses every request but keeps its port until ngrok is gone, and a share whose
+ngrok does not end is shown as such, not as closed. Another ngrok on the computer
+is never looked for, used or ended.
+
 ## Project Identity
 
 Project identity is not inferred from `process.cwd()`. Ave is a desktop app,

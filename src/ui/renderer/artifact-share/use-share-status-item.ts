@@ -23,6 +23,15 @@ export function useShareStatusItem(): ToolbarStatusItem | null {
       ],
     };
   }
+  if (snapshot.state === "stop-failed") {
+    return {
+      ...base,
+      tone: "warning",
+      label: t("artifactShare.stopFailedTitle"),
+      message: t("artifactShare.stopFailed"),
+      actions: [{ label: t("artifactShare.stopAgain"), onClick: () => void artifactShareApi()?.stop(), testId: "artifact-share-stop" }],
+    };
+  }
   const dismiss = { label: t("artifactShare.close"), onClick: dismissShareNotice, testId: "artifact-share-dismiss" };
   if (snapshot.state === "ended" && snapshot.reason !== "stopped" && !dialogOpen) {
     return { ...base, tone: "warning", label: t("artifactShare.endedTitle"), message: t(`artifactShare.ended.${snapshot.reason}`), actions: [{ ...show, label: t("artifactShare.show") }], dismiss };

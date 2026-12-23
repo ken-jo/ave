@@ -30,6 +30,8 @@ export interface ShareServer {
   readonly number?: string;
   /** Requests are answered only for the public host, and only from this call until `endsAt`; null has no end of its own. Returns the link. */
   open(publicBaseUrl: string, endsAt: number | null): string;
+  /** Refuses every request from now on but keeps the port, so that no other program can take it while the address still leads here. */
+  refuseAll(): void;
   close(): Promise<void>;
 }
 
@@ -135,6 +137,10 @@ export async function startShareServer({ mode, document, onTooManyWrongNumbers }
       closesAt = endsAt ?? Number.POSITIVE_INFINITY;
       publicUrl = new URL(publicBaseUrl);
       return `${publicUrl.origin}${base}`;
+    },
+    refuseAll() {
+      closesAt = 0;
+      server.closeIdleConnections();
     },
     close: () => new Promise((resolve) => {
       server.close(() => resolve());

@@ -183,6 +183,17 @@ describe("the sign of a running share", () => {
     expect(stop).toHaveBeenCalled();
   });
 
+  it("does not call a share closed whose address is still open, and can stop it again", async () => {
+    const dialog = await openSetup();
+    show({ state: "stop-failed", mode: "private", title: "Page" });
+    await waitFor(() => expect(dialog).toHaveTextContent("링크 주소가 아직 열려 있습니다"));
+    expect(screen.queryByTestId("artifact-share-ended")).toBeNull();
+    fireEvent.click(screen.getByTestId("artifact-share-dialog-stop"));
+    expect(stop).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole("button", { name: "닫기" }));
+    expect(await screen.findByText("ngrok이 아직 끝나지 않았습니다")).toBeInTheDocument();
+  });
+
   it("says that a share ended by itself, also when the window was closed", async () => {
     render(<Surface />);
     show({ state: "ended", mode: "public", title: "Page", reason: "expired" });

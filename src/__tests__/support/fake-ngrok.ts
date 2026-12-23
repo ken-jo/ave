@@ -1,9 +1,10 @@
+import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { onTestFinished } from "vitest";
+import { onTestFinished, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { findHostProgram } from "../../shared/host-program-path.js";
 
@@ -36,15 +37,23 @@ export async function fakeNgrok({ startTimeoutMs = 15_000, addressFrom = "api", 
   const optionsPath = join(directory, "options.json");
   const apiPort = await freePort();
   writeFileSync(optionsPath, JSON.stringify({ ...behaviour, addressFrom, apiPort, reportPath, publicUrl: FAKE_PUBLIC_URL }));
+  const script = fileURLToPath(new URL("./fake-ngrok-program.mjs", import.meta.url));
   return {
     program: {
       executable: node,
-      leadingArgs: [fileURLToPath(new URL("./fake-ngrok-program.mjs", import.meta.url)), optionsPath],
-      localApiPorts: [apiPort],
+      leadingArgs: [script, optionsPath],
       startTimeoutMs,
     },
     seen: () => JSON.parse(readFileSync(reportPath, "utf8")) as { pid: number; args: string[]; environmentNames: string[] },
   };
+}
+
+/** An ngrok the user started on their own, for another program: nothing here may end it. */
+export async function independentNgrok(): Promise<number> {
+  const { program, seen } = await fakeNgrok();
+  const child = spawn(program.executable, [...program.leadingArgs, "http", "127.0.0.1:1"], { stdio: "ignore", windowsHide: true });
+  onTestFinished(() => { child.kill("SIGKILL"); });
+  return vi.waitFor(() => seen().pid, 15_000);
 }
 
 export function processIsRunning(pid: number): boolean {

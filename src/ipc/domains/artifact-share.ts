@@ -30,7 +30,8 @@ export function registerArtifactShareHandlers(
     (onChanged) => createArtifactShareService({ start: startNgrokTunnel, stop: stopNgrokTunnel }, onChanged),
 ): void {
   const service = createService(() => { broadcastToAppWindows(deps, channels.changed); });
-  registerShutdownHook("artifact-share", () => service.stop());
+  // The child drain of the quit waits for an ngrok that is still opening or ending.
+  registerShutdownHook("artifact-share", () => { void service.stop(); });
 
   const read = (channel: string, run: () => unknown) => {
     ipcMain.handle(channel, async (event) => admitTopFrame(event, channel) ? run() : UNAUTHORIZED_FRAME);

@@ -32,6 +32,8 @@ export type ArtifactShareSnapshot =
   | { state: "idle" }
   | { state: "starting"; mode: ArtifactShareMode; title: string }
   | { state: "running"; mode: ArtifactShareMode; title: string; url: string; number?: string; endsAt: number | null }
+  /** ngrok did not end: nothing is shown any more, but the address still exists. */
+  | { state: "stop-failed"; mode: ArtifactShareMode; title: string }
   | { state: "ended"; mode: ArtifactShareMode; title: string; reason: ArtifactShareEndReason };
 
 export type ArtifactShareStartResult =

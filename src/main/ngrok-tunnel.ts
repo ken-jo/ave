@@ -2,6 +2,10 @@
  * The one ngrok tunnel this app may hold. A free account has a single public address, so a second start is refused instead of
  * competing for it. ngrok is the user's own install with the user's own sign-in: this module never fetches it, never reads or
  * changes its configuration and handles no token.
+ *
+ * ngrok must not outlive this app: its address would lead to a local port that any other program can take next. It ends with the
+ * app also after a crash, through the job object on Windows and the launch group's watcher elsewhere. Only the process started
+ * here is ever ended or asked for its address; another ngrok on this computer is not looked for.
  */
 import type { ChildProcess } from "node:child_process";
 import { get } from "node:http";
@@ -13,7 +17,7 @@ import { findHostProgram } from "../shared/host-program-path.js";
 import {
   assertManagedChildProcessAdmissionOpen,
   forceKillManagedChildProcess,
-  spawnManaged,
+  spawnGatedManagedProcess,
   trackManagedChildProcess,
 } from "./managed-child-processes.js";
 import { spawnWindowsJobProcess } from "./windows-job-launcher.js";
@@ -26,8 +30,6 @@ const STOP_TIMEOUT_MS = 5_000;
 const ADDRESS_POLL_MS = 250;
 const LOCAL_API_TIMEOUT_MS = 1_000;
 const LOCAL_API_MAX_CHARS = 256 * 1024;
-/** ngrok takes the next port when another ngrok already holds the first. */
-const LOCAL_API_PORTS: readonly number[] = [4040, 4041, 4042, 4043];
 const LOOPBACK = "127.0.0.1";
 
 type NgrokTunnelErrorCode = "not-installed" | "not-signed-in" | "limit-reached" | "start-failed" | "in-use";
@@ -44,13 +46,13 @@ export interface NgrokTunnel {
   readonly publicBaseUrl: string;
   /** Resolves once, when the tunnel is gone for either reason. */
   readonly stopped: Promise<{ reason: "stopped" | "died" }>;
+  /** Resolves when ngrok is gone. Rejects while it still runs; the tunnel then stays held and this can be called again. */
   stop(): Promise<void>;
 }
 
 interface NgrokProgram {
   readonly executable: string;
   readonly leadingArgs?: readonly string[];
-  readonly localApiPorts: readonly number[];
   readonly startTimeoutMs: number;
 }
 
@@ -94,13 +96,15 @@ function forwardsTo(target: unknown, port: number): boolean {
 
 /**
  * Everything this app assumes about ngrok's log output. The error codes are documented; the shape of the address record is not
- * and has not been confirmed against the real program, so the address comes from the local API first.
+ * and has not been confirmed against the real program, so the local API is asked too, where this very ngrok says it listens.
  */
-function readLogLine(line: string, port: number): { address?: string; ngrokError?: string } {
+function readLogLine(line: string, port: number): { address?: string; ngrokError?: string; apiPort?: number } {
   const ngrokError = /\bERR_NGROK_(\d+)\b/u.exec(line)?.[1];
   if (ngrokError !== undefined) return { ngrokError };
   try {
-    const record = JSON.parse(line) as { url?: unknown; addr?: unknown } | null;
+    const record = JSON.parse(line) as { obj?: unknown; url?: unknown; addr?: unknown } | null;
+    const apiPort = record?.obj === "web" && typeof record.addr === "string" ? /^127\.0\.0\.1:(\d+)$/u.exec(record.addr)?.[1] : undefined;
+    if (apiPort !== undefined) return { apiPort: Number(apiPort) };
     const address = record !== null && forwardsTo(record.addr, port) ? publicOrigin(record.url) : null;
     return address === null ? {} : { address };
   } catch {
@@ -131,14 +135,12 @@ function readLocalApi(apiPort: number): Promise<unknown> {
   });
 }
 
-async function askLocalApi(apiPorts: readonly number[], port: number): Promise<string | null> {
-  for (const answer of await Promise.all(apiPorts.map(readLocalApi))) {
-    const endpoints = (answer as { endpoints?: unknown } | null)?.endpoints;
-    if (!Array.isArray(endpoints)) continue;
-    for (const endpoint of endpoints as ({ url?: unknown; upstream?: { url?: unknown } } | null)[]) {
-      const address = forwardsTo(endpoint?.upstream?.url, port) ? publicOrigin(endpoint?.url) : null;
-      if (address !== null) return address;
-    }
+async function askLocalApi(apiPort: number, port: number): Promise<string | null> {
+  const endpoints = (await readLocalApi(apiPort) as { endpoints?: unknown } | null)?.endpoints;
+  if (!Array.isArray(endpoints)) return null;
+  for (const endpoint of endpoints as ({ url?: unknown; upstream?: { url?: unknown } } | null)[]) {
+    const address = forwardsTo(endpoint?.upstream?.url, port) ? publicOrigin(endpoint?.url) : null;
+    if (address !== null) return address;
   }
   return null;
 }
@@ -149,11 +151,18 @@ function launch(program: NgrokProgram, port: number): ChildProcess {
     "--inspect=false", "--log=stdout", "--log-format=json", "--log-level=info"];
   const options = { cwd: homedir(), env: childEnv() };
   if (process.platform !== "win32") {
-    return spawnManaged(program.executable, args, { ...options, stdio: ["ignore", "pipe", "pipe"] }, { label: LABEL });
+    let launched: ChildProcess | undefined;
+    // The gate reports the process before it lets ngrok run, so a stop finds it from the start; a gate that fails ends it.
+    const gate = spawnGatedManagedProcess(program.executable, args, { ...options, stdio: ["ignore", "pipe", "pipe"] },
+      { label: LABEL, onSpawn: (child) => { launched = child; }, assertStillValid: () => undefined });
+    gate.catch(() => log.warn("ngrok was not launched"));
+    if (!launched) throw new NgrokTunnelError("start-failed");
+    return launched;
   }
   assertManagedChildProcessAdmissionOpen(LABEL);
   const child = spawnWindowsJobProcess(program.executable, args, options);
-  trackManagedChildProcess(child, { label: LABEL });
+  // Ending the launcher ends its job, and with it ngrok.
+  trackManagedChildProcess(child, { label: LABEL, cooperativeStop: () => { child.kill(); } });
   return child;
 }
 
@@ -169,10 +178,11 @@ function waitForAddress(child: ChildProcess, program: NgrokProgram, port: number
       resolve(outcome);
     };
     let asking = false;
+    let apiPort: number | undefined;
     const poll = setInterval(() => {
-      if (asking) return;
+      if (asking || apiPort === undefined) return;
       asking = true;
-      void askLocalApi(program.localApiPorts, port).then((address) => {
+      void askLocalApi(apiPort, port).then((address) => {
         asking = false;
         if (address !== null) finish({ address });
       });
@@ -183,7 +193,8 @@ function waitForAddress(child: ChildProcess, program: NgrokProgram, port: number
       if (!stream) continue;
       createInterface({ input: stream, crlfDelay: Infinity }).on("line", (line) => {
         if (done) return;
-        const { address, ngrokError } = readLogLine(line, port);
+        const { address, ngrokError, apiPort: listening } = readLogLine(line, port);
+        apiPort ??= listening;
         if (ngrokError !== undefined) finish({ ngrokError });
         else if (address !== undefined) finish({ address });
       });
@@ -192,7 +203,7 @@ function waitForAddress(child: ChildProcess, program: NgrokProgram, port: number
   });
 }
 
-function open(program: NgrokProgram, port: number): { tunnel: Promise<NgrokTunnel>; stop(): Promise<void> } {
+function open(program: NgrokProgram, port: number): Pick<NgrokTunnel, "stopped" | "stop"> & { tunnel: Promise<NgrokTunnel> } {
   let child: ChildProcess;
   try {
     child = launch(program, port);
@@ -207,21 +218,21 @@ function open(program: NgrokProgram, port: number): { tunnel: Promise<NgrokTunne
   });
   const stop = async (): Promise<void> => {
     stopping = true;
-    // On Windows the job launcher takes ngrok with it; elsewhere the whole process group is ended.
-    if (process.platform === "win32") child.kill();
-    else await forceKillManagedChildProcess(child, "ngrok tunnel stopped");
+    await forceKillManagedChildProcess(child, "ngrok tunnel stopped");
     let timer: ReturnType<typeof setTimeout> | undefined;
-    await Promise.race([stopped, new Promise((resolve) => { timer = setTimeout(resolve, STOP_TIMEOUT_MS); })]);
-    clearTimeout(timer);
+    const late = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("ngrok still runs after it was stopped")), STOP_TIMEOUT_MS);
+    });
+    await Promise.race([stopped, late]).finally(() => clearTimeout(timer));
   };
   const tunnel = waitForAddress(child, program, port, stopped).then(async (outcome) => {
     if ("address" in outcome) return { publicBaseUrl: outcome.address, stopped, stop };
-    await stop();
+    await stop().catch(() => log.warn("ngrok still runs after a failed start"));
     const code = outcome.ngrokError === null ? "start-failed" : failureOf(outcome.ngrokError);
     log.warn({ code, ngrokError: outcome.ngrokError }, "ngrok did not open a tunnel");
     throw new NgrokTunnelError(code);
   });
-  return { tunnel, stop };
+  return { tunnel, stopped, stop };
 }
 
 let holder: { readonly feature: TunnelFeature; stop(): Promise<void> } | null = null;
@@ -233,20 +244,14 @@ async function startWith(findProgram: () => NgrokProgram | null, { port, feature
   const opening = open(program, port);
   const mine = { feature, stop: opening.stop };
   holder = mine;
-  const release = () => { if (holder === mine) holder = null; };
-  try {
-    const tunnel = await opening.tunnel;
-    void tunnel.stopped.then(release);
-    return tunnel;
-  } catch (error) {
-    release();
-    throw error;
-  }
+  // Held until the program is gone, not until somebody asked it to go.
+  void opening.stopped.then(() => { if (holder === mine) holder = null; });
+  return opening.tunnel;
 }
 
 function installedNgrok(): NgrokProgram | null {
   const executable = findHostProgram("ngrok");
-  return executable === null ? null : { executable, localApiPorts: LOCAL_API_PORTS, startTimeoutMs: START_TIMEOUT_MS };
+  return executable === null ? null : { executable, startTimeoutMs: START_TIMEOUT_MS };
 }
 
 export function startNgrokTunnel(request: TunnelRequest): Promise<NgrokTunnel> {
@@ -257,7 +262,7 @@ export function isNgrokInstalled(): boolean {
   return installedNgrok() !== null;
 }
 
-/** Ends the tunnel `feature` holds or is starting. Its owner learns of it through `stopped`, or through the failed start. */
+/** Ends the tunnel `feature` holds or is starting. Its owner learns of it through `stopped`, or through the failed start. Rejects while ngrok still runs. */
 export async function stopNgrokTunnel(feature: TunnelFeature): Promise<void> {
   if (holder?.feature === feature) await holder.stop();
 }

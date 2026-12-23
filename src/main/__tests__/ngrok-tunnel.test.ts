@@ -1,9 +1,23 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { ChildProcess } from "node:child_process";
+import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import { FAKE_PUBLIC_URL, fakeNgrok, processIsRunning } from "../../__tests__/support/fake-ngrok.js";
+import { FAKE_PUBLIC_URL, fakeNgrok, independentNgrok, processIsRunning } from "../../__tests__/support/fake-ngrok.js";
+import { awaitSacrificialHostReady, spawnSacrificialHost } from "../../__tests__/support/sacrificial-host.js";
+import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProcesses } from "../managed-child-processes.js";
 import { _startNgrokTunnelForTest, isNgrokInstalled, startNgrokTunnel, stopNgrokTunnel } from "../ngrok-tunnel.js";
+
+/** A stand-in app that opens the tunnel and then waits to be killed. */
+const HOST = String.raw`
+  const [tunnelPath, resourcesPath, resources, program] = process.argv.slice(1);
+  const { configureHostResources } = await import(resourcesPath);
+  configureHostResources({ resourcePath: resources, isPackaged: false });
+  const { _startNgrokTunnelForTest } = await import(tunnelPath);
+  const { publicBaseUrl } = await _startNgrokTunnelForTest(JSON.parse(program), { port: 41234, feature: "artifact-share" });
+  process.send({ ready: publicBaseUrl });
+  setInterval(() => undefined, 1_000);
+`;
 
 const request = { port: 41_234, feature: "artifact-share" } as const;
 
@@ -15,6 +29,7 @@ afterEach(async () => {
 
 describe("ngrok tunnel", () => {
   it("gives the address of its own port from the local API and ends the program on stop", async () => {
+    const other = await independentNgrok();
     const fake = await fakeNgrok();
     const tunnel = await _startNgrokTunnelForTest(fake.program, request);
     expect(tunnel.publicBaseUrl).toBe(FAKE_PUBLIC_URL);
@@ -24,6 +39,7 @@ describe("ngrok tunnel", () => {
     await tunnel.stop();
     expect(await tunnel.stopped).toEqual({ reason: "stopped" });
     await vi.waitFor(() => expect(processIsRunning(pid)).toBe(false), 5_000);
+    expect(processIsRunning(other)).toBe(true);
   });
 
   it("takes the address from the log when the local API has none", async () => {
@@ -78,6 +94,55 @@ describe("ngrok tunnel", () => {
     await starting;
     await vi.waitFor(() => expect(processIsRunning(fake.seen().pid)).toBe(false), 5_000);
   });
+
+  it("rejects a stop that did not end the program, holds the tunnel, and ends it on the next stop", async () => {
+    const fake = await fakeNgrok();
+    const tunnel = await _startNgrokTunnelForTest(fake.program, request);
+    const { pid } = fake.seen();
+    const signal = process.kill.bind(process);
+    const failing = [
+      vi.spyOn(ChildProcess.prototype, "kill").mockReturnValue(false),
+      vi.spyOn(process, "kill").mockImplementation((target, name) => name === 0 ? signal(target, name) : true),
+    ];
+    await expect(tunnel.stop()).rejects.toThrow("still runs");
+    for (const spy of failing) spy.mockRestore();
+    expect(processIsRunning(pid)).toBe(true);
+    await expect(_startNgrokTunnelForTest(fake.program, request)).rejects.toMatchObject({ code: "in-use" });
+    await tunnel.stop();
+    expect(await tunnel.stopped).toEqual({ reason: "stopped" });
+    await vi.waitFor(() => expect(processIsRunning(pid)).toBe(false), 5_000);
+  }, 60_000);
+
+  it.each(["is open", "is still opening"])("ends with the quit of the app while it %s, and leaves another ngrok alone", async (stage) => {
+    const other = await independentNgrok();
+    onTestFinished(() => __resetManagedChildProcessesForTest());
+    const fake = await fakeNgrok(stage === "is open" ? {} : { addressFrom: "nowhere" });
+    const starting = _startNgrokTunnelForTest(fake.program, request).then(() => "opened", () => "ended");
+    await vi.waitFor(() => fake.seen(), 15_000);
+    if (stage === "is open") expect(await starting).toBe("opened");
+    const stopping = stopNgrokTunnel("artifact-share");
+    await forceKillAndDrainManagedChildProcesses("test quit", 10_000);
+    await vi.waitFor(() => expect(processIsRunning(fake.seen().pid)).toBe(false), 5_000);
+    await Promise.all([starting, stopping]);
+    expect(processIsRunning(other)).toBe(true);
+    await expect(_startNgrokTunnelForTest(fake.program, request)).rejects.toMatchObject({ code: "start-failed" });
+  }, 60_000);
+
+  it("ends when the app is killed, and leaves another ngrok alone", async () => {
+    const other = await independentNgrok();
+    const fake = await fakeNgrok();
+    const host = spawnSacrificialHost(HOST, [
+      new URL("../ngrok-tunnel.ts", import.meta.url).href, new URL("../host-resources.ts", import.meta.url).href,
+      resolve("resources"), JSON.stringify(fake.program),
+    ]);
+    onTestFinished(() => { host.kill("SIGKILL"); });
+    expect((await awaitSacrificialHostReady(host, 60_000)).value).toBe(FAKE_PUBLIC_URL);
+    const { pid } = fake.seen();
+    expect(processIsRunning(pid)).toBe(true);
+    host.kill("SIGKILL");
+    await vi.waitFor(() => expect(processIsRunning(pid)).toBe(false), 15_000);
+    expect(processIsRunning(other)).toBe(true);
+  }, 120_000);
 
   it("gives ngrok none of the app's own keys, and its own sign-in the way it looks for it", async () => {
     vi.stubEnv("OPENROUTER_API_KEY", "made-up-provider-key");
