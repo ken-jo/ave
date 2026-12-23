@@ -205,8 +205,8 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     const opened = ({ filesystem }: typeof both) => JSON.parse(JSON.stringify(filesystem).replace(/ave-sandbox-home-[0-9a-f]+/gu, "ave-sandbox-home"));
     expect(opened(both)).toEqual(opened(alone));
     const { readwritePaths = [], readonlyPaths = [], deniedPaths = [] } = both.filesystem ?? {};
-    const git = join(root, ".git");
-    if ([...readwritePaths, ...readonlyPaths].some(path => git.startsWith(`${path}\\`))) expect(deniedPaths).toContain(git);
+    const metadata = join(root, ".git");
+    if ([...readwritePaths, ...readonlyPaths].some(path => metadata.startsWith(`${path}\\`))) expect(deniedPaths).toContain(metadata);
   });
 
   it("reads a linked worktree without its store", async () => {
