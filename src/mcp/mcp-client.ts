@@ -2099,7 +2099,11 @@ class StdioTransport implements McpTransport {
     if (Object.keys(env).some((name) => /^(https?|all)_proxy$/iu.test(name))) return env;
     const door = await proxyDoorEnvironment();
     // Node's own `fetch` reads the variables only when asked to.
-    return door ? { NODE_USE_ENV_PROXY: "1", ...door, ...env } : env;
+    if (!door) return env;
+    // Windows keeps one spelling of a name, and not always the server's own.
+    const own = new Set(Object.keys(env).map((name) => name.toLowerCase()));
+    const added = Object.entries({ NODE_USE_ENV_PROXY: "1", ...door }).filter(([name]) => !own.has(name.toLowerCase()));
+    return { ...Object.fromEntries(added), ...env };
   }
 
   private async openOrdinary(

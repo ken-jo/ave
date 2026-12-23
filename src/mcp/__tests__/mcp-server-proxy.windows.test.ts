@@ -75,7 +75,7 @@ describe.runIf(process.platform === "win32")("an unconfined server while a proxy
       expect(await environmentOf({ https_proxy: OWN }, extra)).toEqual([OWN, null, null, null]);
     });
 
-    it.each(["NO_PROXY"])("keeps %s from its own settings", async name => {
+    it.each(["NO_PROXY", "no_proxy"])("keeps %s from its own settings", async name => {
       expect(await environmentOf({ [name]: "internal.test" }, extra)).toEqual([door, door, "internal.test", "1"]);
     });
   });
