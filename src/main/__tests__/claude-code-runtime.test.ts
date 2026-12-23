@@ -382,12 +382,15 @@ describe("CLI conversation boundary", () => {
     child.send(init([HOST_TOOL, "EndConversation"]));
     child.send(assistant([{ type: "tool_use", id: "announced", name: HOST_TOOL, input: { path: "a" } }]));
     expect(child.kill).not.toHaveBeenCalled();
-    await h.bridge.invoke("read_project_file", { path: "a" });
+    const answered = vi.fn();
+    void h.bridge.invoke("read_project_file", { path: "a" }).then(answered, answered);
     const events = await done;
     expect(events).toEqual([{ type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: "a" } },
       { type: "message_complete", stopReason: "tool_use" }]);
     expect(child.kill).toHaveBeenCalledTimes(1); expect(readdirSync(h.runtimeTempDir)).toEqual([]);
     await expect(h.bridge.invoke("read_project_file", { path: "b" })).rejects.toThrow();
+    // An answer would start another model request in the CLI.
+    expect(answered).not.toHaveBeenCalled();
   });
 
   it("does not treat an announced but uncalled MCP tool as completion", async () => {

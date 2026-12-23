@@ -33,7 +33,6 @@ import type { ClaudeCodeExecutable } from "./claude-code-executable.js";
 import type { SubscriptionPlanUsageWindow } from "../shared/subscription-plan-usage.js";
 
 const MAX_QUEUED_EVENTS = 256;
-const HOST_TOOL_ACCEPTED = "Ave accepted the host tool request and will provide its result in the next model round.";
 const ARGUMENT_ERROR_MARKERS = ["error: unknown option ", "error: unknown argument ", "error: too many arguments"] as const;
 
 export interface ClaudeCodeConversationRuntimeOptions {
@@ -172,7 +171,8 @@ export class ClaudeCodeConversationRuntime {
           notify();
           kill();
         });
-        return HOST_TOOL_ACCEPTED;
+        // An answer would let the CLI start another paid model request before it ends. The call stays open until its connection closes.
+        return new Promise<never>(() => undefined);
       });
       await validateClaudeCodeRuntimeDirectories([runtimeHome, workspaceDir, runtimeTempDir]);
       await runtime.verify();

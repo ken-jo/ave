@@ -27,6 +27,23 @@ afterEach(async () => {
   await Promise.all(bridges.splice(0).map((bridge) => bridge.stop()));
 });
 
+describe("SubscriptionToolBridge held tool call", () => {
+  it("closes the connection of an unanswered call when it stops", async () => {
+    const bridge = createBridge();
+    const { env } = await bridge.startMcpServer();
+    const accepted = new Promise<void>((resolve) => {
+      bridge.setHandler(() => { resolve(); return new Promise<never>(() => undefined); });
+    });
+    const call = fetch(`${env.AVE_SUBSCRIPTION_TOOL_BRIDGE_URL}/v1/tools/call`, {
+      method: "POST", headers: { "authorization": `Bearer ${env.AVE_SUBSCRIPTION_TOOL_BRIDGE_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ name: bridge.tools[0]?.name, arguments: { query: "held" } }),
+    }).then(() => "answered", () => "closed");
+    await accepted;
+    await bridge.stop();
+    expect(await call).toBe("closed");
+  });
+});
+
 describe("SubscriptionToolBridge remote tool aliases", () => {
   it("uses Node mode for the default Electron-hosted ACP MCP child while preserving explicit command and args", async () => {
     const defaultBridge = createBridge();

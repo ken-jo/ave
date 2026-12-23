@@ -205,6 +205,9 @@ servers are disabled. Only an authenticated bridge invocation becomes
 an Ave tool call. A stdout tool announcement cannot execute a host tool or finish
 the round. The CLI's `EndConversation` control is allowed when present because the
 CLI retains it while MCP tools exist; it is never exposed as an Ave tool call.
+The bridge does not answer an accepted call. An answer would let the CLI start
+another model request with the whole conversation before Ave has ended it. The call
+stays open until the CLI ends or the bridge stops.
 
 User and project settings sources, slash commands, Chrome integration, and hooks
 are disabled for the invocation. The runtime uses an isolated working directory.
