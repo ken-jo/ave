@@ -2651,7 +2651,7 @@ export class SubAgentRunner {
       memoryManager: this.deps.subAgentMemoryManager,
       toolRegistry: scopedRegistry,
       // Skills, extensions and MCP servers are not offered to such a job, so it does not hear of them either.
-      ...(args.ownComputer ? { getAvailableSkills: undefined, getPluginCards: undefined, mcpServerGuidanceProvider: undefined } : {}),
+      ...(args.ownComputer ? { getAvailableSkills: undefined, getPluginCards: undefined, mcpServerGuidanceProvider: undefined, projectInstructionsFolderOnly: true } : {}),
     });
 
     const childDeps: ConversationLoopDeps = {
