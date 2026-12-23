@@ -104,7 +104,6 @@ async function flushTranscript(self: LoopContext, reason: string): Promise<void>
   }
 }
 
-/** Run under an active turn span so generated spans inherit it; no tracer creates no span. */
 /** Says that a turn failed, never why: the reason and the conversation stay in the app. */
 async function notifyTurnFailed(self: LoopContext): Promise<void> {
   try {
@@ -119,6 +118,7 @@ async function notifyTurnFailed(self: LoopContext): Promise<void> {
   }
 }
 
+/** Run under an active turn span so generated spans inherit it; no tracer creates no span. */
 export async function runTurn(
   self: LoopContext,
   input: string,

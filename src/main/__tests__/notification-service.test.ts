@@ -934,13 +934,17 @@ describe("the OS notification master", () => {
 });
 
 describe("turn failure notification", () => {
-  it("fires for every failed turn in the background, also right after a success, and only records it in front", () => {
+  it("fires in the background, also right after a success, and only records it in front", () => {
+    let now = 100_000;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => now);
+    onTestFinished(() => clock.mockRestore());
     const factory = makeNotificationFactoryStub();
     let focused = false;
     const win = makeMockWindow();
     const service = createService(win, factory.factory, { isAnyWindowFocused: () => focused });
     service.fire({ kind: "turn-end", title: "Done", body: "ok" });
     service.fire({ kind: "turn-failed", title: "Failed", body: "Open", contextRef: { sessionId: "s1" } });
+    now += 30_000;
     service.fire({ kind: "turn-failed", title: "Failed", body: "Open", contextRef: { sessionId: "s2" } });
     expect(factory.calls.map(({ title }) => title)).toEqual(["Done", "Failed", "Failed"]);
     factory.calls[1]?.clickHandler?.();

@@ -52,8 +52,8 @@ export const IPC_NOTIFICATION_CLICKED = CHANNELS.notification.clicked;
 // Cooldowns reset on restart and bound bursts; zero-cooldown lifecycle kinds always fire.
 const COOLDOWN_MS_BY_KIND: Record<NotificationKind, number> = {
   "turn-end": 30_000,
-  // Fired once per failed turn; a success just before must not hide it.
-  "turn-failed": 0,
+  // Apart from turn-end, so a success just before cannot hide a failure; a session goal can fail many rounds in a row.
+  "turn-failed": 30_000,
   approval: 2_000,
   routine: 0,
   "ask-user": 0,
