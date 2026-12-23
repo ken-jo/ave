@@ -47,12 +47,11 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "node:util": ["TextDecoder"],
     "../engine/llm/types.js": ["StreamEvent", "ToolSchema"],
     "../lib/json-line-reader.js": ["JsonLineReader"],
-    "../shared/is-record.js": ["isRecord"],
-    "../shared/claude-code-subscription.js": ["CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID"],
+    "../shared/claude-code-subscription.js": ["CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID", "ClaudeCodeSubscriptionErrorCode"],
     "../shared/subscription-plan-usage.js": ["SubscriptionPlanUsageWindow"],
     "../shared/tool-timeout-policy.js": ["TOOL_TIMEOUT_POLICY"],
     "./claude-code-subscription-client.js": ["ClaudeCodeSubscriptionError", "claudeCodeLocationError", "sanitizedClaudeCodeEnvironment", "validateClaudeCodeRuntimeDirectories"],
-    "./claude-code-stream.js": ["CLAUDE_CODE_MAX_OUTPUT_BYTES", "CLAUDE_CODE_MAX_PROMPT_BYTES", "CLAUDE_CODE_MCP_SERVER_NAME", "claudeCodePrintArgs", "ClaudeCodeStream"],
+    "./claude-code-stream.js": ["CLAUDE_CODE_MAX_OUTPUT_BYTES", "CLAUDE_CODE_MAX_PROMPT_BYTES", "CLAUDE_CODE_MCP_SERVER_NAME", "claudeCodePrintArgs", "ClaudeCodeStream", "ClaudeCodeStreamError"],
     "./managed-child-processes.js": ["forceKillManagedChildProcess", "spawnManaged"],
     "./storage/feature-namespace.js": ["writeFileAtomicAtPath"],
     "./subscription-attachment-input.js": ["SubscriptionAttachmentTransportError"],
@@ -102,7 +101,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "qualify": "81f861d5ef6826959f50114311c601673f1ffefe0e5e3d0b340f694bf0fcaffb"
   },
   "claude-code-conversation-runtime.ts": {
-    "streamTurn": "158d7cfb5f45f10c9b3c3c9c8593b6150c650a962e5b89982f895f0c62025cc5"
+    "streamTurn": "90b197e62f3894bbe1b948b92c65723c9a6d166dcc701357a6649d440145b90e"
   },
   "claude-code-executable.ts": {
     "pinClaudeCodeExecutable": "386e489ecfd9482b4dd79228860f8229f8e53c356a2ceb8b286794028f47a9a4"
@@ -389,9 +388,13 @@ describe("subscription launch policy", () => {
     const spawn = vi.fn((command: string, args: readonly string[], options: SpawnOptions) => {
       assertIsolatedSpawn(command, options, f);
       const config = args[args.indexOf("--mcp-config") + 1]!;
+      const enabledPlugins = {
+        "agents-md@builtin": false, "cc-plugin-agents-md@builtin": false, "cc-plugin-plugin-authoring@builtin": false,
+        "cc-plugin-easel@builtin": false, "cc-plugin-you-should-know@builtin": false, "cc-plugin-telemetry@builtin": false,
+      };
       expect(args).toEqual([
         "-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--permission-mode", "default",
-        "--strict-mcp-config", "--mcp-config", config, "--setting-sources", "", "--settings", '{"disableAllHooks":true}',
+        "--strict-mcp-config", "--mcp-config", config, "--setting-sources", "", "--settings", JSON.stringify({ disableAllHooks: true, enabledPlugins }),
         "--disable-slash-commands", "--no-chrome", "--no-session-persistence",
         ...(model ? ["--model", model] : []),
         ...(tools ? ["--allowedTools", toolNames.join(",")] : []),

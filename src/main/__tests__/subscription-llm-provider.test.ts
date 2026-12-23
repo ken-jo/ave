@@ -1012,6 +1012,12 @@ describe("SubscriptionLlmProvider", () => {
     ["subscription-runtime-native-required", "native subscription runtime installation required"],
     ["subscription-runtime-unauthenticated", "subscription runtime publisher could not be authenticated"],
     ["subscription-runtime-release-metadata-unavailable", "subscription runtime release metadata unavailable"],
+    ["subscription-runtime-incompatible", "subscription runtime output refused"],
+    ["subscription-sign-in-rejected", "subscription sign-in rejected"],
+    ["subscription-usage-limit", "subscription usage limit reached"],
+    ["subscription-model-changed", "subscription answer from another model refused"],
+    ["subscription-input-too-long", "subscription input exceeds the model limit"],
+    ["subscription-request-declined", "subscription request declined by the model"],
   ] as const)("reports %s without retrying or creating an API route", async (code, messagePreview) => {
     const service = {
       openTextSession: vi.fn(async () => {
@@ -1026,6 +1032,7 @@ describe("SubscriptionLlmProvider", () => {
     expect(events).toEqual([{
       type: "error",
       error: code,
+      ...(code === "subscription-request-declined" ? { code: "provider-refusal" } : {}),
       classification: "subscription-chat-unavailable",
       providerError: {
         origin: "unknown", providerCode: code, isRetryable: false,

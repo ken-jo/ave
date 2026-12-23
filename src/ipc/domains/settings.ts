@@ -1,4 +1,4 @@
-import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
+import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../../lib/permission-log.js";
 import { showNativeMessage, pickNativeFiles } from "../../main/desktop-approval-presentation.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { hasUserKeyboardIntent, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
@@ -431,7 +431,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
   const resolveSubscriptionRuntime = (): Promise<SubscriptionRuntimeService> =>
     getSubscriptionRuntimeService(openSubscriptionLogin, {
       audit: (event) => {
-        logPermissionEvent("subscription_runtime_warning", { sessionId: permissionLogId("subscription-runtime"), provider: permissionLogId(event.provider), outcome: permissionLogId(event.outcome) }, "warn");
+        logPermissionEvent("subscription_runtime_warning", { sessionId: permissionLogId("subscription-runtime"), provider: permissionLogId(event.provider), outcome: permissionLogId(event.outcome), reason: event.reason === undefined ? undefined : permissionLogReasonCode(event.reason) }, "warn");
       },
     });
   const runSubscriptionAction = async (

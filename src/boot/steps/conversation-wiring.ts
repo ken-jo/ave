@@ -1,7 +1,7 @@
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { createChatGroupLifecycle } from "../chat-group-lifecycle.js";
-import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
+import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../../lib/permission-log.js";
 /** Wire loop-dependent services late; retain the event-bridge disposer for refresh and shutdown. */
 import { openOAuthLogin, type OpenOAuthLogin } from "../../main/oauth-login.js";
 import { createRoutineEngine } from "../routine.js";
@@ -113,6 +113,7 @@ export function createSubscriptionChatLoopBindings(): SubscriptionChatLoopBindin
     logPermissionEvent("subscription_runtime_warning", {
       sessionId: "subscription-runtime", provider: permissionLogId(event.provider),
       outcome: permissionLogId(event.outcome), requestKind,
+      reason: event.reason === undefined ? undefined : permissionLogReasonCode(event.reason),
     }, "warn");
   };
   return Object.freeze({

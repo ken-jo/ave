@@ -534,6 +534,11 @@ export type SubscriptionRuntimeErrorCode =
   | "subscription-verification-url-unavailable"
   | "subscription-logout-not-supported"
   | "subscription-chat-unavailable"
+  | "subscription-sign-in-rejected"
+  | "subscription-usage-limit"
+  | "subscription-model-changed"
+  | "subscription-request-declined"
+  | "subscription-input-too-long"
   | "subscription-model-not-supported"
   | "subscription-operation-failed";
 

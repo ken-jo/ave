@@ -196,10 +196,33 @@ User and project settings sources, slash commands, Chrome integration, and hooks
 are disabled for the invocation. The runtime uses an isolated working directory.
 These controls are not an OS sandbox: administrator-managed CLI policies still
 apply and may require hooks that the CLI will not let a caller override. Unexpected
-catalog entries, plugins, or hook records fail the host stream; detecting a hook
+catalog entries, plugins, or hook records fail the host stream; the CLI's own
+built-in plugins are the exception below. Detecting a hook
 record is not proof that a managed hook did not run. `--bare` is unsuitable here
 because it excludes subscription OAuth authentication. Administratively managed
 installations need their own compatible policy; Ave does not bypass that policy.
+
+The CLI also reports plugins that are part of its own signed program. The options
+that stop installed plugins do not stop those, so the invocation settings disable
+the ones documented to add instructions, tools or a side agent or to send
+analytics, and a conversation stops when one of them still reports itself. Other
+entries are accepted only with the CLI's built-in path and source. An installed
+plugin reports its directory, also when it uses a built-in name.
+
+A release can add system records at any time. A system record is metadata and is
+ignored unless its class reports activity that Ave did not start: hooks, native
+tasks and agents, local commands, plugin installs, native permission decisions, or
+an answer continued on another model. Other unknown records, and an answer before
+the session starts or from another session, stop the conversation.
+
+The CLI continues an answer that reached the output limit or was refused once. It
+records its own prompt for that as a user record marked `isSynthetic`. Ave ignores
+the text of that record outside an agent and keeps every part of the answer.
+
+A stopped conversation writes one fixed reason code to the log, without CLI text.
+Only failures that another attempt can change are retried. A refused record, a
+rejected sign-in or request, a reached usage limit, a declined or too long request
+and an unavailable or changed model end the turn at once with a text that says why.
 
 The shared `JsonLineReader` frames stdout. The transport additionally bounds actual
 stdout/stderr bytes and queued events, validates UTF-8, and checks the native
