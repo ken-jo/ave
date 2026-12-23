@@ -8,7 +8,12 @@ let proxy: DesktopProxy | undefined;
 export function desktopProxy(): DesktopProxy {
   if (proxy) return proxy;
   const created = new DesktopProxy(() => session.defaultSession, () => environmentSessionProxy(process.env)?.config);
-  app.on("session-created", (added) => created.addSession(added));
+  app.on("session-created", (added) => {
+    // On Windows and Linux a new session at once downloads a spelling dictionary, past any proxy that is set later. Ave
+    // shows no suggestions. On macOS the system checks the spelling and this does nothing.
+    added.setSpellCheckerLanguages([]);
+    created.addSession(added);
+  });
   app.on("login", (event, _contents, details, auth, respond) => {
     if (created.answer(auth, !details.firstAuthAttempt, respond)) event.preventDefault();
   });

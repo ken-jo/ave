@@ -95,7 +95,8 @@ const log = createLogger("ave");
 // must not fail here, before the anchor gives the process a directory again.
 const launchCwd = execModeRequested(process.argv) ? process.cwd() : null;
 runEarlyBootEnv(launchCwd === null);
-// Watches for sessions from here on, so none is created without the proxy setting.
+// Watches for sessions from here on. Some exist before the settings are read and get the proxy setting then; until that point
+// the boot only shows the splash page and serves its own files, so nothing of Ave's goes out on the other route.
 desktopProxy();
 const preLockHomeUnavailable = getAveHomePrivacyFailure()?.category === "helper-unavailable";
 

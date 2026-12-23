@@ -1,10 +1,12 @@
 import { expect, test } from "@playwright/test";
 import { readFileSync, readdirSync, statSync } from "node:fs";
+import { createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import type { ElectronApplication } from "playwright";
 import { PROXY_USER, passwordProxy, recordingTarget } from "../../../src/__tests__/support/password-proxy.js";
+import { openUserBrowserTab, typeAddress } from "./browser-review-fixture.js";
 import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
-import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, teardownSeededElectron, type SeededElectronContext } from "./seeded-electron.js";
+import { MAIN_ENTRY, buildE2eBaseSettings, buildIsolatedElectronEnv, buildLlmSettings, launchElectron, launchSeededElectron, quitElectron, teardownSeededElectron, type SeededElectronContext } from "./seeded-electron.js";
 
 /** Every file below `root` that contains `text`. */
 function filesWith(root: string, text: string): string[] {
@@ -97,6 +99,59 @@ test("the proxy page sends models and pages through a proxy with a password, and
     expect(await page.content()).not.toContain(PROXY_USER.password);
   } finally {
     if (context) await teardownSeededElectron(context, { terminate: true });
+    await proxy.close();
+    await target.close();
+  }
+});
+
+test("a start with an entered proxy sends nothing past it, with a browser tab to restore", async () => {
+  test.setTimeout(180_000);
+  const target = await recordingTarget();
+  const proxy = await passwordProxy(target.port);
+  // Every name leads here when it is asked for directly, whatever the protocol.
+  let direct = 0;
+  const sockets = new Set<Socket>();
+  const everywhere = createServer((socket) => { direct += 1; sockets.add(socket); socket.on("error", () => undefined); socket.end(); });
+  await new Promise<void>((resolve) => { everywhere.listen(0, "127.0.0.1", resolve); });
+  const launchArgs = ["--use-mock-keychain", "--no-proxy-server", `--host-resolver-rules=MAP * 127.0.0.1:${(everywhere.address() as AddressInfo).port}, EXCLUDE 127.0.0.1`];
+  let context: SeededElectronContext | undefined;
+  try {
+    const settings = buildLlmSettings("openai", "gpt-4.1");
+    settings.appearance = buildE2eBaseSettings(true, "en").appearance;
+    context = await launchSeededElectron({ settings, seedApiKey: true, sessionTitle: "Proxy", historyRows: [{ role: "user", content: "Hello" }], launchArgs });
+    const { app, page, userDataDir, tempHome, aveHome } = context;
+    const saved = await page.evaluate(({ port, user }) => (window as unknown as { ave: { permission: { upstreamProxySet(patch: object): Promise<{ ok?: boolean }> } } })
+      .ave.permission.upstreamProxySet({ mode: "manual", manualUrl: `http://127.0.0.1:${port}`, ...user }), { port: proxy.port, user: PROXY_USER });
+    expect(saved).toMatchObject({ ok: true });
+    await openUserBrowserTab(page);
+    await typeAddress(page, "http://tab.x.test/restored");
+    await expect.poll(() => target.proxied).toContain("GET /restored");
+    await quitElectron(app);
+
+    // The recording works, and the second start begins with an empty one.
+    target.proxied.length = 0;
+    direct = 0;
+    context.app = await launchElectron({
+      args: [MAIN_ENTRY, `--user-data-dir=${userDataDir}`, "--no-sandbox", ...launchArgs],
+      env: buildIsolatedElectronEnv({ HOME: tempHome, USERPROFILE: tempHome, AVE_HOME: aveHome, AVE_DEV: "1", AVE_E2E: "1", AVE_MAIN_ENTRY: MAIN_ENTRY, NODE_ENV: "test" }),
+      timeout: 30_000,
+    });
+    await (await context.app.firstWindow()).getByTestId("main-toolbar").first().waitFor({ timeout: 60_000 });
+    await expect.poll(() => target.proxied, { timeout: 30_000 }).toContain("GET /restored");
+    await context.app.evaluate(() => new Promise((resolve) => { setTimeout(resolve, 5_000); }));
+    expect(direct).toBe(0);
+    expect(target.direct).toEqual([]);
+    // Without the proxy the same start would be seen: a session that goes direct reaches the recording.
+    await context.app.evaluate(async ({ session }) => {
+      const other = session.fromPartition("direct-control");
+      await other.setProxy({ mode: "direct" });
+      await other.fetch("http://control.x.test/").catch(() => undefined);
+    });
+    expect(direct).toBeGreaterThan(0);
+  } finally {
+    if (context) await teardownSeededElectron(context, { terminate: true });
+    for (const socket of sockets) socket.destroy();
+    everywhere.close();
     await proxy.close();
     await target.close();
   }
