@@ -1768,9 +1768,11 @@ function rankAdmittedMxcFilesystem(
   for (const deny of readDenies) {
     if (!denied.includes(deny) && reads.some(grant => inside(grant, deny))) denied.push(deny);
   }
-  // Discovery rows held for vacancy block creation. Pattern reach includes them, but the object walk does not.
+  // Discovery rows and config.worktree rows held for an absent name block creation. Pattern reach includes them, but the object walk
+  // does not: there is no object to walk, and a name that appears is found through its folder or by its watch.
   const protectedReads = spend === undefined ? undefined : scanProtectedReadRows(
-    [...writes, ...reads].filter(entry => entry.origin.source !== "git-discovery" || entry.kind !== "missing"),
+    [...writes, ...reads].filter(entry => entry.kind !== "missing"
+      || (entry.origin.source !== "git-discovery" && !isWorktreeConfig(entry.target))),
     denied, spend, gitLayouts, ordinaryReadRoot,
   );
   const coveredVacantMarkers = new Set<AdmittedObligation>();
@@ -1893,11 +1895,14 @@ function rankAdmittedMxcFilesystem(
 // so it is held this way only on a runtime proven to block creating it; elsewhere it stays denied.
 function absentHeldName(target: string, parentExists: boolean): boolean {
   if (!parentExists) return false;
-  const name = winPath.basename(target);
-  if (/^config\.worktree$/iu.test(name)) return hostSupportsVacantGitRows();
+  if (isWorktreeConfig(target)) return hostSupportsVacantGitRows();
   const parent = winPath.dirname(target);
-  return /^(?:http-)?alternates$/iu.test(name)
+  return /^(?:http-)?alternates$/iu.test(winPath.basename(target))
     && /^info$/iu.test(winPath.basename(parent)) && /^objects$/iu.test(winPath.basename(winPath.dirname(parent)));
+}
+
+function isWorktreeConfig(path: string): boolean {
+  return /^config\.worktree$/iu.test(winPath.basename(path));
 }
 
 // The MXC 1.1.0 one-shot request Ave launches. Only the fields Ave sets.

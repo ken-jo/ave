@@ -30,6 +30,7 @@ import { rankAdmittedMxcLists, rankMxcLists } from "../../__tests__/support/mxc-
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
 import * as gitDiscovery from "../mxc-git-discovery.js";
+import { claimMxcWatchedRows } from "../windows-watched-rows.js";
 
 const PROBE_BASE_CONTAINER = JSON.stringify({
   tier: "base-container",
@@ -381,6 +382,36 @@ describe("rankMxcFilesystem", () => {
     } finally {
       supported.mockRestore();
       rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it.runIf(process.platform === "win32")("completes a protected read scan beside an absent config.worktree", () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const project = realpathSync(mkdtempSync(join(tmpdir(), "ave-scan-held-")));
+    const supported = vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+    try {
+      // Outside a folder named .git, which the scan denies as a whole.
+      const store = join(project, "store");
+      const file = join(store, "config.worktree");
+      mkdirSync(store);
+      const model = shellPolicyModel({ allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [file], protectedFloor: [] });
+      const scan = { deadline: Number.POSITIVE_INFINITY };
+      const scanned = rankMxcFilesystem(model, undefined, scan);
+      expect(scanned).toEqual(rankMxcFilesystem(model));
+      expect(scanned.readonly).toEqual([file]);
+      // The name appears after the scan: the watch refuses the start.
+      const rows = scanned.watched ?? [];
+      expect(rows.map(row => row.path)).toEqual([file]);
+      writeFileSync(file, "fixture");
+      expect(() => claimMxcWatchedRows(rows, { commandId: "scan-held" }).start()).toThrow(file);
+      rmSync(file);
+      const marker = join(project, ".git");
+      mkdirSync(marker);
+      const local = shellPolicyModel({ allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [join(marker, "config.worktree")], protectedFloor: [] });
+      expect(rankMxcFilesystem(local, undefined, scan)).toEqual({ readwrite: [project], readonly: [], denied: [marker] });
+    } finally {
+      supported.mockRestore();
+      rmSync(project, { recursive: true, force: true });
     }
   });
 
