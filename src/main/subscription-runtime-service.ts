@@ -1,4 +1,5 @@
 // Keep subscription credentials, process transports, safe status projection, and shutdown within this main-process boundary.
+import { SubscriptionProxyError } from "./subscription-proxy.js";
 import { join } from "node:path";
 import type { OpenOAuthLogin } from "./oauth-login.js";
 import { claimPrivateOwnership } from "./codex-executable-location.js";
@@ -588,6 +589,7 @@ function codexRuntimeErrorCode(
 // Maps every provider-specific failure to the stable renderer-safe union.
 export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntimeErrorCode {
   if (error instanceof SubscriptionRuntimeServiceError) return error.code;
+  if (error instanceof SubscriptionProxyError) return error.code;
   if (error instanceof ChatGptPlanRuntimeError) return error.code;
   if (error instanceof CodexUserRuntimeError) return codexRuntimeErrorCode(error.code);
   if (error instanceof CodexAppServerError) {

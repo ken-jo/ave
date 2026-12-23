@@ -841,11 +841,7 @@ export interface ProviderConfig {
   apiKey: string;
   model?: string;
   baseUrl?: string;
-  /**
-   * Optional fetch implementation for SDK-backed providers that need the
-   * Electron main-process network stack. Production boot currently wires this
-   * only for Azure Foundry private-endpoint host mappings.
-   */
+  /** The host transport every model call goes through; a call without it is refused. */
   fetch?: typeof fetch;
   /**
    * Live retirement evidence for this route, reread on every wire attempt. A route with no listing that could prove

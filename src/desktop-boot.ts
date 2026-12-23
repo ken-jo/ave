@@ -8,6 +8,8 @@ import { logStartStep } from "./main/start-step-log.js";
 import { join } from "node:path";
 
 import { bootstrap as bootstrapHost, type BootLaunch } from "./boot.js";
+import { session } from "electron";
+import { applyEnvironmentProxy } from "./boot/desktop-environment-proxy.js";
 import { createDesktopBootHost } from "./boot/desktop-host-runtime.js";
 
 export async function bootstrap(
@@ -25,6 +27,8 @@ export async function bootstrap(
   await acquireHostInstanceLock();
   startupSignal?.throwIfAborted();
   if (isAppQuitRequested()) return null;
+  // Before the first request, so no connection opens on the other route.
+  await applyEnvironmentProxy(() => session.defaultSession);
   const host = createDesktopBootHost(projectRoot);
   logStartStep("host boot");
   const start = () => bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal, onSandboxCheckStarted);

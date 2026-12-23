@@ -48,7 +48,7 @@ function fakeSettings(input: FakeSettingsInput) {
 }
 
 function providerFor(settingsService: SettingsService) {
-  return buildProvider({ settingsService } as unknown as ConversationLoopDeps);
+  return buildProvider({ settingsService, providerFetch: () => fetch } as unknown as ConversationLoopDeps);
 }
 
 describe("main's active chat model", () => {

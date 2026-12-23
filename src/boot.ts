@@ -132,6 +132,7 @@ import { snapshotA2ARemoteGates } from "./main/a2a-remote-gates.js";
 import { buildSingleFlightAgentActionApprover } from "./permissions/agent-action-approver.js";
 import { PluginBundleLifecycle } from "./plugins/plugin-bundle-lifecycle.js";
 import { configureChatGptPlanRuntime } from "./main/chatgpt-plan/runtime.js";
+import { configureSubscriptionProxy } from "./main/subscription-proxy.js";
 import { configureClaudeCodeReleaseFetch } from "./main/claude-code-authenticity.js";
 const log = createLogger("ave");
 // Passing boots finish the approval-gate window in about 50 ms.
@@ -777,6 +778,8 @@ export async function bootstrap(
   // Claude Code publisher verification on Linux fetches Anthropic's signed release metadata through the host network stack (OS proxy and trust store)
   // behind its own request allowlist. Configured before the subscription service is first created.
   configureClaudeCodeReleaseFetch(host.networkFetch);
+  // Every subscription runtime starts on the route the host resolves for its provider.
+  configureSubscriptionProxy(host.resolveProviderRoutes);
   // ChatGPT plan usage keeps its account record in the encrypted secret store and sends every request through the
   // host network stack behind its own egress allowlist. Configured before the subscription service is first created.
   configureChatGptPlanRuntime({

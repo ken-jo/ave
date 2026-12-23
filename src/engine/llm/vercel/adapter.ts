@@ -1032,6 +1032,8 @@ export class VercelUnifiedProvider implements LLMProvider {
         project,
         location,
         fetch: observedFetch,
+        // The sign-in library otherwise opens its own direct connection for the access token.
+        googleAuthOptions: { clientOptions: { transporterOptions: { fetchImplementation: this.customFetch } } },
       });
       return vertex(modelId);
     }

@@ -1007,6 +1007,9 @@ export const en = {
   "be_errorClassifier.contextLengthExceeded": "Conversation context exceeds the model's maximum input limit — auto-compaction or a new conversation is required.",
   "be_errorClassifier.modelNotFound": "The selected model could not be found. Please check the model in your settings.",
   "be_errorClassifier.networkError": "Network connection error.",
+  "be_errorClassifier.proxyUnreachable": "The configured proxy did not accept the connection. Check the proxy in your system settings or in HTTPS_PROXY.",
+  "be_errorClassifier.proxyPassword": "The configured proxy asks for a password that Ave does not have.",
+  "be_errorClassifier.proxyUnusable": "Ave cannot use the configured proxy. Only HTTP and HTTPS proxies are supported, not SOCKS.",
   "be_errorClassifier.rateLimitWithReason": "The provider refused the request for a rate limit — retry shortly. Provider message: {reason}",
   "be_errorClassifier.unknownError": "An error occurred: {raw}",
 
@@ -1434,6 +1437,7 @@ export const en = {
   // be_streamCollector
   "be_streamCollector.runtimeUnauthenticated": "The subscription runtime publisher could not be verified. Follow the official setup guide to verify or reinstall it, then check again.",
   "be_streamCollector.runtimeReleaseMetadataUnavailable": "The subscription runtime release could not be verified: on Linux, Ave checks Anthropic's signed release manifest from downloads.claude.ai, and that host could not be reached. Allow HTTPS access to downloads.claude.ai (directly or through the system proxy), then check again. Verification has no offline bypass.",
+  "be_streamCollector.subscriptionProxyUnusable": "Ave cannot start the subscription runtime on the configured proxy. It needs one HTTP or HTTPS proxy without a password for all hosts of the subscription.",
   "be_streamCollector.subscriptionOutputRefused": "The installed CLI answered in a way this version of Ave does not accept, so Ave stopped. Trying again will not help. Update Ave and the CLI, or choose another provider in Settings.",
   "be_streamCollector.subscriptionSignInRejected": "The subscription service rejected the sign-in. Open Settings, sign in to the subscription again, and check that the account and plan are active.",
   "be_streamCollector.subscriptionUsageLimit": "The usage limit of your subscription is reached, or its billing needs attention. Wait until the limit resets, check the account, or choose another provider in Settings.",
@@ -2549,6 +2553,7 @@ export const en = {
   // formatIpcError
   "formatIpcError.subscriptionRuntimeUnauthenticated": "The subscription runtime publisher could not be verified. Follow the official setup guide to verify or reinstall it, then check again.",
   "formatIpcError.subscriptionRuntimeReleaseMetadataUnavailable": "The subscription runtime release could not be verified: on Linux, Ave checks Anthropic's signed release manifest from downloads.claude.ai, and that host could not be reached. Allow HTTPS access to downloads.claude.ai (directly or through the system proxy), then check again. Verification has no offline bypass.",
+  "formatIpcError.subscriptionProxyUnusable": "Ave cannot start the subscription runtime on the configured proxy. It needs one HTTP or HTTPS proxy without a password for all hosts of the subscription.",
   "formatIpcError.subscriptionRuntimeNativeRequired": "This subscription runtime requires a native installation. Run claude install or use the official native installer, then remove the npm-installed copy and check again.",
   "formatIpcError.subscriptionModelNotSupported": "The selected model is unavailable. Choose a supported model in Settings.",
   "formatIpcError.missingPluginPromptEnvelope": "Template prompt source information is missing.",

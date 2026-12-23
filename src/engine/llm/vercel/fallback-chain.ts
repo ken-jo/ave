@@ -17,6 +17,7 @@ import { createLogger } from "../../../lib/logger.js";
 import { sleep } from "../../../shared/abortable-deadline.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { estimateRequestInputProjection } from "../../request-input-projection.js";
+import { isPermanentProxyFailure } from "../error-classifier.js";
 import { noRetirementEvidence } from "../model-wire-gate.js";
 import { RetiredModelError } from "../retired-model-error.js";
 
@@ -123,6 +124,7 @@ function isNonRetryableStreamEvent(event: ErrorStreamEvent): boolean {
   ) {
     return true;
   }
+  if (isPermanentProxyFailure(event.error)) return true;
   const diagnostics = event.providerError;
   if (diagnostics?.isRetryable === false) return true;
   const status = diagnostics?.statusCode;

@@ -47,14 +47,8 @@ describe("gateModelFetch", () => {
     expect(send).toHaveBeenCalledOnce();
   });
 
-  it("reads the ambient fetch per request when the transport was given none", async () => {
-    const gated = gateModelFetch(undefined, () => undefined);
-    const ambient = vi.fn<typeof fetch>(async () => new Response("ok"));
-    vi.stubGlobal("fetch", ambient);
-
-    await gated("https://models.example.test/v1");
-
-    expect(ambient).toHaveBeenCalledOnce();
+  it("refuses a route without a host transport instead of sending on the ambient fetch", () => {
+    expect(() => gateModelFetch(undefined, () => undefined)).toThrow("model transport requires the host provider fetch");
   });
 
   it("checks after a declared wait instead of before it", async () => {

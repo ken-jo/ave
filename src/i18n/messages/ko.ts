@@ -1009,6 +1009,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_errorClassifier.contextLengthExceeded": "대화 컨텍스트가 모델의 최대 입력 한도를 넘었습니다 — 자동 압축 또는 새 대화가 필요합니다.",
   "be_errorClassifier.modelNotFound": "선택한 모델을 찾을 수 없습니다. 설정에서 모델을 확인해주세요.",
   "be_errorClassifier.networkError": "네트워크 연결 문제입니다.",
+  "be_errorClassifier.proxyUnreachable": "설정된 프록시가 연결을 받지 않습니다. 시스템 설정이나 HTTPS_PROXY 의 프록시를 확인하세요.",
+  "be_errorClassifier.proxyPassword": "설정된 프록시가 비밀번호를 요구하지만 Ave 에 비밀번호가 없습니다.",
+  "be_errorClassifier.proxyUnusable": "설정된 프록시를 사용할 수 없습니다. HTTP·HTTPS 프록시만 지원하며 SOCKS 는 지원하지 않습니다.",
   "be_errorClassifier.rateLimitWithReason": "프로바이더가 요청 한도로 거절했습니다 — 잠시 후 다시 시도하세요. 프로바이더 메시지: {reason}",
   "be_errorClassifier.unknownError": "오류가 발생했습니다: {raw}",
 
@@ -1436,6 +1439,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // be_streamCollector
   "be_streamCollector.runtimeUnauthenticated": "구독 실행 환경의 배포자를 확인할 수 없습니다. 공식 설치 안내에 따라 서명을 확인하거나 다시 설치한 뒤 다시 확인하세요.",
   "be_streamCollector.runtimeReleaseMetadataUnavailable": "구독 실행 환경의 릴리스를 확인하지 못했습니다. Linux에서는 downloads.claude.ai에서 Anthropic이 서명한 릴리스 매니페스트를 받아 확인하는데, 이 호스트에 연결할 수 없었습니다. downloads.claude.ai로의 HTTPS 연결(직접 또는 시스템 프록시 경유)을 허용한 뒤 다시 확인하세요. 오프라인으로 확인을 건너뛰는 방법은 없습니다.",
+  "be_streamCollector.subscriptionProxyUnusable": "설정된 프록시로는 구독 실행 환경을 시작할 수 없습니다. 구독이 쓰는 모든 주소에 비밀번호 없는 HTTP 또는 HTTPS 프록시 하나가 필요합니다.",
   "be_streamCollector.subscriptionOutputRefused": "설치된 CLI의 응답 형식을 이 버전의 Ave가 받아들이지 못해 중단했습니다. 다시 시도해도 해결되지 않습니다. Ave와 CLI를 업데이트하거나 설정에서 다른 제공자를 선택하세요.",
   "be_streamCollector.subscriptionSignInRejected": "구독 서비스가 로그인을 거부했습니다. 설정에서 구독에 다시 로그인하고, 계정과 요금제가 활성 상태인지 확인하세요.",
   "be_streamCollector.subscriptionUsageLimit": "구독 사용 한도에 도달했거나 결제 확인이 필요합니다. 한도가 초기화될 때까지 기다리거나, 계정을 확인하거나, 설정에서 다른 제공자를 선택하세요.",
@@ -2551,6 +2555,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   // formatIpcError
   "formatIpcError.subscriptionRuntimeUnauthenticated": "구독 실행 환경의 배포자를 확인할 수 없습니다. 공식 설치 안내에 따라 서명을 확인하거나 다시 설치한 뒤 다시 확인하세요.",
   "formatIpcError.subscriptionRuntimeReleaseMetadataUnavailable": "구독 실행 환경의 릴리스를 확인하지 못했습니다. Linux에서는 downloads.claude.ai에서 Anthropic이 서명한 릴리스 매니페스트를 받아 확인하는데, 이 호스트에 연결할 수 없었습니다. downloads.claude.ai로의 HTTPS 연결(직접 또는 시스템 프록시 경유)을 허용한 뒤 다시 확인하세요. 오프라인으로 확인을 건너뛰는 방법은 없습니다.",
+  "formatIpcError.subscriptionProxyUnusable": "설정된 프록시로는 구독 실행 환경을 시작할 수 없습니다. 구독이 쓰는 모든 주소에 비밀번호 없는 HTTP 또는 HTTPS 프록시 하나가 필요합니다.",
   "formatIpcError.subscriptionRuntimeNativeRequired": "이 구독 실행 환경은 네이티브 설치가 필요합니다. claude install 또는 공식 네이티브 설치 프로그램으로 설치한 다음 npm으로 설치한 복사본을 제거하고 다시 확인하세요.",
   "formatIpcError.subscriptionModelNotSupported": "선택한 모델을 사용할 수 없습니다. 설정에서 지원되는 모델을 선택하세요.",
   "formatIpcError.missingPluginPromptEnvelope": "템플릿 프롬프트의 출처 정보가 없습니다.",
