@@ -38,8 +38,11 @@ export interface ErrorReportContext {
   readonly lines: readonly ErrorReportLogLine[];
 }
 
-/** `previous` is the run before this one, and only when it ended in a crash. `crash-notice` is the same, but answered once per run of the app. */
-export type ErrorReportScope = "current" | "previous" | "crash-notice";
+/**
+ * `previous` is the run before this one, and only when it ended in a crash. `crash-notice` is the same for the inbox
+ * entry: one window at a time gets it, until `crash-notice-settled` says that the person opened or cleared the entry.
+ */
+export type ErrorReportScope = "current" | "previous" | "crash-notice" | "crash-notice-settled";
 export type ErrorReportContextResult =
   /** Null when the previous run was asked for and did not crash. */
   | { readonly ok: true; readonly context: ErrorReportContext | null }

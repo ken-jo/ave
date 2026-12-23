@@ -16,7 +16,13 @@ describe("CrashNotice", () => {
     vi.mocked(api.getErrorReportContext).mockResolvedValue({ ok: true, context: { version: "0.17.0", platform: "darwin", osVersion: "15.5", arch: "arm64", lines: [] } });
     render(<CrashNotice />);
     await waitFor(() => expect(useBannerNotice).toHaveBeenLastCalledWith("previous-crash", expect.objectContaining({ severity: "info" })));
-    expect(api.getErrorReportContext).toHaveBeenCalledWith("crash-notice");
+    expect(vi.mocked(api.getErrorReportContext).mock.calls).toEqual([["crash-notice"]]);
+    const notice = useBannerNotice.mock.lastCall?.[1];
+    act(() => notice.onClear());
+    expect(vi.mocked(api.getErrorReportContext).mock.lastCall).toEqual(["crash-notice-settled"]);
+    vi.mocked(api.getErrorReportContext).mockClear();
+    await act(async () => notice.actions[0].run());
+    expect(api.getErrorReportContext).toHaveBeenCalledWith("crash-notice-settled");
   });
 
   it("adds none after a normal end", async () => {

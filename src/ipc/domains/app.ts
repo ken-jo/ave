@@ -1,7 +1,7 @@
 import { logPermissionEvent } from "../../lib/permission-log.js";
 // Use the shared app version; the runtime's version API reports the binary version in unpackaged runs.
 // The host-renderer guard is the disclosure boundary for this unprojected response.
-import { ipcMain } from "electron";
+import { ipcMain, type WebContents } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
@@ -70,15 +70,21 @@ export function registerAppHandlers(deps: IpcDeps): void {
       ...bootSettings,
     };
   });
-  // Every window asks when it opens; the first one shows the entry.
-  let crashNoticeAnswered = false;
+  // Every window asks when it opens. One window at a time shows the entry, also after a reload, until the person opens or clears it.
+  let crashNoticeWindow: WebContents | null = null;
+  let crashNoticeSettled = false;
   ipcMain.handle(CHANNELS.app.errorReportContext, async (e, raw: unknown): Promise<ErrorReportContextResult | typeof UNAUTHORIZED_FRAME> => {
     if (!admitHostRendererSender(e, CHANNELS.app.errorReportContext)) return UNAUTHORIZED_FRAME;
     const request = raw && typeof raw === "object" ? raw as { scope?: unknown; at?: unknown } : {};
     const previous = request.scope === "previous" || request.scope === "crash-notice";
+    if (request.scope === "crash-notice-settled") {
+      crashNoticeSettled = true;
+      return { ok: true, context: null };
+    }
     if (request.scope === "crash-notice") {
-      if (crashNoticeAnswered) return { ok: true, context: null };
-      crashNoticeAnswered = true;
+      const shownElsewhere = crashNoticeWindow !== null && crashNoticeWindow !== e.sender && !crashNoticeWindow.isDestroyed();
+      if (crashNoticeSettled || shownElsewhere) return { ok: true, context: null };
+      crashNoticeWindow = e.sender;
     }
     const { app } = await import("electron");
     const runs = readLogRuns(join(aveHome(), "logs"), process.pid);
