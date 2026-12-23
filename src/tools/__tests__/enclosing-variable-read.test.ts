@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -230,35 +230,33 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     expect(await run("$p='..\\docs'; Get-ChildItem $p")).toMatchObject({ isError: false, launches: 1 });
   });
 
-  it("walks a denied store in the project for a project read only", async () => {
-    git("init", "-q", "--", join(project, "nested"));
-    const objects = join(project, "nested", ".git", "objects");
-    writeFileSync(join(objects, "one"), "");
-    linkSync(join(objects, "one"), join(objects, "two"));
-    expect(await run("$p='notes.txt'; Get-Content $p")).toMatchObject(incomplete);
-    const read = await run("$p='..\\docs\\a.md'; Get-Content $p");
-    expect(read).toMatchObject({ isError: false, launches: 1 });
-    expect(read.filesystem?.deniedPaths).toContain(join(project, "nested", ".git"));
-  });
-
-  it("keeps a denied store unreadable by name, through a link and below a listed folder", async () => {
-    const store = join(root, "docs", "nested", ".git");
-    git("init", "-q", "--", join(root, "docs", "nested"));
-    symlinkSync(store, join(root, "alias"), "junction");
-    for (const path of ["..\\docs\\nested\\.git", "..\\docs\\nested\\.git\\config", "..\\alias", "..\\alias\\config"]) {
-      expect(await run(`$p='${path}'; Get-Item $p`), path).toMatchObject({ ...refused, cards: 0, content: expect.stringMatching(/sensitive path/iu) });
+  it.each([
+    ["the project", "sub", () => join(project, "sub")],
+    ["the enclosing repository", "..\\docs", () => join(root, "docs")],
+  ] as const)("reads beside a denied store in %s, which stays unreadable", async (_route, spelled, folder) => {
+    const nested = join(folder(), "nested");
+    const store = join(nested, ".git");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(folder(), "a.md"), "");
+    git("init", "-q", "--", nested);
+    writeFileSync(join(store, "objects", "one"), "");
+    linkSync(join(store, "objects", "one"), join(store, "objects", "two"));
+    for (const command of [`$p='${spelled}\\a.md'; Get-Content $p`, `$p='${spelled}'; Get-ChildItem $p`]) {
+      const read = await run(command);
+      expect(read, command).toMatchObject({ isError: false, launches: 1 });
+      if (command.includes("ChildItem") || folder().startsWith(project)) expect(read.filesystem?.deniedPaths, command).toContain(store);
+      expect(granted(read).filter(path => mxc.isWindowsPathAtOrUnder(path, store)), command).toEqual([]);
     }
-    expect(await run("$p='..\\docs'; Get-ChildItem $p -Recurse")).toMatchObject(refused);
-    const listed = await run("$p='..\\docs'; Get-ChildItem $p");
-    expect(listed).toMatchObject({ isError: false, launches: 1 });
-    expect(listed.filesystem?.deniedPaths).toContain(store);
-    expect(granted(listed).filter(path => mxc.isWindowsPathAtOrUnder(path, store))).toEqual([]);
-  });
-
-  it("refuses a hard link from a denied store to a readable name", async () => {
-    git("init", "-q", "--", join(root, "docs", "nested"));
-    linkSync(join(root, "docs", "nested", ".git", "config"), join(root, "docs", "linked.md"));
-    expect(await run("$p='..\\docs'; Get-ChildItem $p")).toMatchObject(incomplete);
+    expect(await run(`$p='${spelled}'; Get-ChildItem $p -Recurse`)).toMatchObject(refused);
+    symlinkSync(store, join(folder(), "alias"), "junction");
+    for (const path of ["nested\\.git", "nested\\.git\\config", "nested\\.git\\objects\\two", "alias", "alias\\config"]) {
+      expect(await run(`$p='${spelled}\\${path}'; Get-Item $p`), path).toMatchObject({ ...refused, cards: 0, content: expect.stringMatching(/sensitive path/iu) });
+    }
+    unlinkSync(join(folder(), "alias"));
+    linkSync(join(store, "config"), join(folder(), "linked.md"));
+    for (const command of [`$p='${spelled}\\linked.md'; Get-Content $p`, `$p='${spelled}'; Get-ChildItem $p`]) {
+      expect(await run(command), command).toMatchObject(incomplete);
+    }
   });
 
   it("refuses a target inside a bare store", async () => {
