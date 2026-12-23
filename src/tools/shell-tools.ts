@@ -4680,7 +4680,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     } catch (error) {
       if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError) throw error;
       return notStarted({ output: `PowerShell parser failed: ${(error as Error).message}`, isError: true,
-        metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }, parsesInMxc ? "container-refused" : "denied");
+        metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }, ctx.abortSignal?.aborted ? "cancelled-before-start" : parsesInMxc ? "container-refused" : "denied");
     }
     const structuralViolation = validatePowerShellAstStructure(commandAst);
     if (structuralViolation !== null) {

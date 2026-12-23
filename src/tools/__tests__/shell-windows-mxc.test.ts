@@ -1511,6 +1511,23 @@ describe("builtin shell — Windows MXC containers", () => {
       check.resolve();
     });
 
+    it("a container command that is stopped during it says so, and does not blame the container", async () => {
+      const { check, adopt } = pendingCheck();
+      const finish = vi.fn();
+      setAgentTerminalObservationSink({ start: vi.fn<AgentTerminalObservationSink["start"]>(() =>
+        ({ signal: new AbortController().signal, write: vi.fn(), finish, bindEgress: vi.fn(), releaseHeldOutput: vi.fn(), revoke: vi.fn() })), egress: vi.fn(), releaseSessions: vi.fn() });
+      const identity = { sessionId: "early-check", turnId: "early-check-turn", toolUseId: "early-check-command" };
+      const cancel = new AbortController();
+      const running = runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation(
+        { ...identity, commandRoute: { kind: "contained", backend: "process-container" } },
+        () => routes[0][1](cwd, cancel.signal)));
+      await vi.waitFor(() => expect(adopt).toHaveBeenCalledOnce());
+      cancel.abort(new Error("Command cancelled"));
+      expect((await running).isError).toBe(true);
+      expect(finish).toHaveBeenCalledExactlyOnceWith({ kind: "not-run", reason: "cancelled-before-start" });
+      check.resolve();
+    });
+
     it.runIf(ORIGINAL_PLATFORM === "win32")("does not hold a command that runs outside the container", async () => {
       const { adopt } = pendingCheck();
       installationMock.resolve.mockReturnValue(null);
