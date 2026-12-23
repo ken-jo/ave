@@ -107,7 +107,7 @@ function SafetyFilterRows({ api, appSettings, filter, onOpenProviders }: { api: 
   return (
     <SettingsSection data-settings-section={SECTION} title={t("safetyFilter.title")} description={t("safetyFilter.description")}
       actions={(
-        <Switch checked={shown} aria-label={t("safetyFilter.title")} data-testid="safety-filter-on" data-setting-id="safetyFilter.on"
+        <Switch className="after:right-0" checked={shown} aria-label={t("safetyFilter.title")} data-testid="safety-filter-on" data-setting-id="safetyFilter.on"
           onCheckedChange={(checked) => chooseOn(checked === true)} />
       )}>
       <div className={SETUP_ROWS_CLASS} aria-busy={busy}>
