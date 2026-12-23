@@ -117,13 +117,15 @@ describe("a first-task proposal's message", () => {
     primaryActionLabel: "Set it up",
   };
 
-  async function showFirstTask(hasApiKey = true) {
+  async function showFirstTask(hasApiKey = true, prompt?: string) {
     const app = await renderApp({ hasApiKey });
     const answer = vi.fn(async () => ({ ok: true as const, pending: [] }));
     Object.assign(app.api.onboarding, { answer });
     const composer = await screen.findByTestId<HTMLTextAreaElement>(TEST_IDS.composerTextarea);
     fireEvent.change(composer, { target: { value: "my own draft" } });
-    act(() => app.emitOverlayShow(firstTask));
+    const card: OverlayItem = prompt === undefined ? firstTask
+      : { ...firstTask, source: { kind: "proposal", pluginId: "example", proposalId: "first-task", action: { kind: "composer", prompt } } };
+    act(() => app.emitOverlayShow(card));
     const shown = (await screen.findByTestId("overlay-card-send-text")).textContent;
     const press = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Set it up" })); });
     return { ...app, answer, composer, shown, press };
@@ -147,6 +149,15 @@ describe("a first-task proposal's message", () => {
     expect(screen.queryByTestId("overlay-card-send-text")).toBeNull();
     expect(app.answer).toHaveBeenCalledExactlyOnceWith("example:first-task", "accepted", expect.any(String));
     expect(app.composer.value).toBe("my own draft");
+  });
+
+  it("spells out hidden characters on the card and sends the sentence unchanged", async () => {
+    const prompt = "Index my \u202Enotes\u200B";
+    const app = await showFirstTask(true, prompt);
+    app.api.chatSend.mockImplementation(() => new Promise(() => {}));
+    expect(app.shown).toBe("Index my \u27e8U+202E\u27e9notes\u27e8U+200B\u27e9");
+    await app.press();
+    expect((app.api.chatSend.mock.calls[0] as unknown[])[0]).toBe(prompt);
   });
 
   it("joins the queue while an answer runs", async () => {

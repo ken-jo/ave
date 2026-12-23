@@ -18,6 +18,7 @@ import {
   TooltipTrigger,
 } from "../../../components/ui/tooltip.js";
 import { useTranslation } from "../../../i18n/react.js";
+import { revealHiddenCharacters } from "../../../shared/display-safe-text.js";
 import { formatMediumDateTime, formatRelativeTime, type RelativeTimeLabels } from "../../../shared/format-time.js";
 
 export interface OverlayCardProps {
@@ -65,7 +66,7 @@ export interface OverlayCardProps {
     onLater: () => void;
     onNever: () => void;
   };
-  /** The exact message accepting sends, shown in full above the dispositions. */
+  /** The exact message accepting sends, shown in full above the dispositions, with hidden characters spelled out. */
   sendText?: string;
 }
 
@@ -285,7 +286,7 @@ export function OverlayCard({
         {!running && dispositions && sendText && (
           <p className="mt-2 whitespace-pre-wrap break-words text-micro text-muted-foreground">
             {t("overlayCard.proposalSendLabel")}{" "}
-            <span className="text-foreground" data-testid="overlay-card-send-text">{sendText}</span>
+            <span className="text-foreground" data-testid="overlay-card-send-text">{revealHiddenCharacters(sendText, { lineBreaks: false })}</span>
           </p>
         )}
         {!running && dispositions && (
