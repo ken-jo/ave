@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -294,6 +294,64 @@ describe("document observation desktop ownership", () => {
       state.root = allowedRoot;
       read.mockRestore();
     }
+  });
+
+  it("opens no view for a conversation that the window no longer shows", () => {
+    state.holder = null;
+    expect(runtime.registerView(event, "session-one", path, Buffer.from("old"), table("old"))).toBeUndefined();
+    expect(sender.listenerCount("destroyed")).toBe(0);
+  });
+
+  it("frees a view whose file may no longer be read when another file opens", () => {
+    const allowedRoot = state.root;
+    baseline();
+    state.root = join(allowedRoot, "inner");
+    try {
+      mkdirSync(state.root);
+      const inner = join(state.root, "values.csv");
+      writeFileSync(inner, "old");
+      const binding = runtime.registerView(event, "session-one", inner, Buffer.from("old"), table("old"));
+      expect(binding).toBeDefined();
+      expect([...(runtime as unknown as { views: Map<string, unknown> }).views.keys()]).toEqual([binding?.targetId]);
+      expect(sender.listenerCount("destroyed")).toBe(1);
+    } finally { state.root = allowedRoot; }
+  });
+
+  it("sends nothing after its conversation changed, even when the daemon delivers without asking", () => {
+    const binding = baseline();
+    state.holder = null;
+    // Ending a target is the daemon's one delivery that does not ask the view first.
+    (runtime as unknown as { daemon: ObservationDaemon }).daemon.endTarget(binding.targetId);
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(sender.listenerCount("destroyed")).toBe(0);
+  });
+
+  it("does not report a rendered view as ready once its conversation changed", async () => {
+    vi.useFakeTimers();
+    try {
+      baseline();
+      state.holder = null;
+      const ready = runtime.waitForRendered(identity, path, Date.now() + 100);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await ready).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("reads no further file before an agent write once the conversation changed during the first read", async () => {
+    baseline();
+    const second = join(state.root, "second.csv");
+    writeFileSync(second, "old");
+    expect(runtime.registerView(event, "session-one", second, Buffer.from("old"), table("old"))).toBeDefined();
+    const original = documentInput.readPreviewDocumentInput;
+    const read = vi.spyOn(documentInput, "readPreviewDocumentInput").mockImplementation((...args) => {
+      state.holder = null;
+      return original(...args);
+    });
+    try {
+      await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, () =>
+        observeAgentDocumentMutation([{ path, content: "new" }, { path: second, content: "new" }], async () => {})));
+      expect(read.mock.calls.map(([file]) => file)).toEqual([path]);
+    } finally { read.mockRestore(); }
   });
 
   it("re-evaluates the read policy once the reused verdict's microtask has run", async () => {
