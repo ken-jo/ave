@@ -90,7 +90,7 @@ import { finishPreBootTiming, markPreBoot } from "./main/pre-boot-timing.js";
 import { writeExitDiagnostic } from "./shared/exit-diagnostic.js";
 import { configureTracing, parseTelemetrySpec } from "./engine/telemetry/tracing.js";
 import { getAveAppVersion } from "./shared/app-version.js";
-import { ensureAveHomePrivate, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
+import { ensureAveHomePrivate, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeWriteCheckFailureReporter, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
 import { migrateAveHomeConfigurationAtBoot } from "./shared/ave-home-configuration.js";
 import { evaluateAveHomeTrustAtBoot, finishAveHomeInheritanceScan } from "./shared/ave-home-trust.js";
 import { isAveHomeConfigurationOwner } from "./shared/ave-home-configuration-access.js";
@@ -232,6 +232,7 @@ export async function bootstrap(
     log.info({ phase: `home-protection-${step}`, durationMs: Math.round(durationMs) }, "boot: phase completed");
   });
   setAveHomePrivacyAtBoot(homePrivacy);
+  setAveHomeWriteCheckFailureReporter((failure) => log.warn(failure, "ave_home_write_check_failed"));
   if (homePrivacy.enforcement === "win32-dacl" && homePrivacy.removedRootAces !== undefined) {
     log.info({ phase: "home-protection", outcome: "repaired", removedAceCount: homePrivacy.removedRootAces }, "ave_home_root_dacl_reapplied");
   }
