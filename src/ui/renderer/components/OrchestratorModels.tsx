@@ -6,7 +6,7 @@ import { RadioGroup, RadioGroupItem } from "../../../components/ui/radio-group.j
 import { cn } from "../../../lib/utils.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ChatRouteRef } from "../../../shared/chat-route.js";
-import { hasLoopbackAddress, type DecisionModelRef } from "../../../shared/decision-model.js";
+import { hasLoopbackAddress, type DecisionModelRef, type DecisionUse } from "../../../shared/decision-model.js";
 import type { OrchestratorSettings } from "../../../shared/orchestrator.js";
 import { isSubscriptionRuntimeId, subscriptionRuntimeDescriptor } from "../../../shared/subscription-runtime.js";
 import { systemSubagentModelKey } from "../../../shared/system-subagent-model.js";
@@ -30,11 +30,11 @@ function optionOfRoute(route: ChatRouteRef): UnifiedModelOption {
   };
 }
 
-const optionOfJudge = ({ vendor, model, route }: DecisionModelRef) =>
+export const optionOfJudge = ({ vendor, model, route }: DecisionModelRef) =>
   apiModelOption({ vendor, presetId: route?.marketplaceProviderPresetId, model });
 
 /** Where the questions go, as the person knows it: the provider, and its address when it has one. */
-function destinationOf(option: UnifiedModelOption, { route }: JudgeDraft["route"]): string {
+export function destinationOf(option: UnifiedModelOption, { route }: JudgeDraft["route"]): string {
   const host = URL.parse(route.baseUrl)?.host;
   return host ? `${option.providerLabel} (${host})` : option.providerLabel;
 }
@@ -185,6 +185,7 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
             model={draft.option.modelId}
             mayBeLocal={hasLoopbackAddress({ ...draft.route, wire: "chat" })}
             busy={busy}
+            offersFilter={orchestrator.offersFilter && !compact}
             onCancel={() => { setDraft(null); setRefusal(null); }}
             onConfirm={(given) => {
               void run(() => orchestrator.addJudge(draft, given, completed({}, true))).then((added) => { if (added) setDraft(null); });
@@ -202,18 +203,23 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
 }
 
 /** Before a model may judge: where the text goes, and the person's word on it. */
-function JudgeConsent({ destination, model, mayBeLocal, busy, onCancel, onConfirm }: {
+export function JudgeConsent({ destination, model, mayBeLocal, busy, use = "message", offersFilter = false, onCancel, onConfirm }: {
   destination: string;
   model: string;
   /** Its server is on this computer, which does not say where the model runs. Only the person can. */
   mayBeLocal: boolean;
   busy: boolean;
+  /** What the model will read, so what the agreement names. */
+  use?: DecisionUse;
+  /** The safety filter has no model yet, so this one can take it on too. */
+  offersFilter?: boolean;
   onCancel: () => void;
-  onConfirm: (given: { runsOnThisComputer: boolean; consent: boolean }) => void;
+  onConfirm: (given: { runsOnThisComputer: boolean; consent: boolean; alsoFilter: boolean }) => void;
 }) {
   const { t } = useTranslation();
   const id = useId();
   const [answer, setAnswer] = useState<"local" | "send" | "">("");
+  const [alsoFilter, setAlsoFilter] = useState(false);
   const firstRef = useRef<HTMLButtonElement>(null);
   // The list that opened this has closed, so the caret goes to the first answer.
   useEffect(() => { firstRef.current?.focus(); }, []);
@@ -233,17 +239,25 @@ function JudgeConsent({ destination, model, mayBeLocal, busy, onCancel, onConfir
           </div>
           <div className="flex items-start gap-2">
             <RadioGroupItem value="send" id={`${id}-consent`} />
-            <Label htmlFor={`${id}-consent`} className="min-w-0 font-normal leading-snug wrap-anywhere">{t("agentSetup.consentElsewhere", { destination })}</Label>
+            <Label htmlFor={`${id}-consent`} className="min-w-0 font-normal leading-snug wrap-anywhere">{t(use === "message" ? "agentSetup.consentElsewhere" : "safetyFilter.consentElsewhere", { destination })}</Label>
           </div>
         </RadioGroup>
       ) : (
         <div className="flex items-start gap-2">
           <Checkbox ref={firstRef} id={`${id}-consent`} checked={answer === "send"} onCheckedChange={(checked) => setAnswer(checked === true ? "send" : "")} disabled={busy} />
-          <Label htmlFor={`${id}-consent`} className="min-w-0 font-normal leading-snug wrap-anywhere">{t("agentSetup.consent", { destination })}</Label>
+          <Label htmlFor={`${id}-consent`} className="min-w-0 font-normal leading-snug wrap-anywhere">{t(use === "message" ? "agentSetup.consent" : "safetyFilter.consent", { destination })}</Label>
         </div>
       )}
+      {offersFilter && answer !== "" ? (
+        <div className="flex items-start gap-2">
+          <Checkbox id={`${id}-filter`} checked={alsoFilter} onCheckedChange={(checked) => setAlsoFilter(checked === true)} disabled={busy} data-testid="agent-setup-also-filter" />
+          <Label htmlFor={`${id}-filter`} className="min-w-0 font-normal leading-snug wrap-anywhere">
+            {answer === "local" ? t("safetyFilter.alsoLocal") : t("safetyFilter.alsoConsent", { destination })}
+          </Label>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={answer === ""} onClick={() => onConfirm({ runsOnThisComputer: answer === "local", consent: answer === "send" })} data-testid="agent-setup-confirm">
+        <Button size="sm" disabled={answer === ""} onClick={() => onConfirm({ runsOnThisComputer: answer === "local", consent: answer === "send", alsoFilter })} data-testid="agent-setup-confirm">
           {t("agentSetup.confirm")}
         </Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>{t("agentSetup.cancel")}</Button>

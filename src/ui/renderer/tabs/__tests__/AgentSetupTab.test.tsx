@@ -10,6 +10,7 @@ import type { DecisionModelDraft, DecisionModelEntry } from "../../../../shared/
 import { getLlmVendorSettings } from "../../../../shared/llm-vendor-defaults.js";
 import { llmModelListCacheKey } from "../../../../shared/llm-model-list.js";
 import type { ConversationModelChoice, OrchestratorSettings } from "../../../../shared/orchestrator.js";
+import { DEFAULT_SAFETY_FILTER_SETTINGS, type SafetyFilterSettings } from "../../../../shared/safety-filter.js";
 import { ModelPickerCard } from "../../components/ModelPickerCard.js";
 import { SettingsEditorProvider, _unregisteredSettingsControlsForTest } from "../../context/SettingsEditorContext.js";
 import { ConversationModelContext } from "../../hooks/use-conversation-model.js";
@@ -253,5 +254,57 @@ describe("Auto in the composer's list", () => {
     fireEvent.click(row);
     expect(choose).not.toHaveBeenCalled();
     await act(async () => undefined);
+  });
+});
+
+describe("the safety filter on the page", () => {
+  function filterHost() {
+    const page = host();
+    let filter: SafetyFilterSettings = DEFAULT_SAFETY_FILTER_SETTINGS;
+    let models: DecisionModelEntry[] = [];
+    const calls = {
+      safetyFilter: vi.fn(async () => ({ ok: true, settings: filter })),
+      safetyFilterSet: vi.fn(async (next: SafetyFilterSettings) => { filter = next; return { ok: true, settings: next }; }),
+      decisionModels: vi.fn(async () => ({ ok: true, models })),
+      decisionModelAdd: vi.fn(async ({ consent, uses, ...entry }: DecisionModelDraft): Promise<object> => {
+        const at = "2026-01-02T03:04:05.000Z";
+        models = [...models, { ...entry, ...(consent && uses?.includes("tool-results") ? { resultsConsentedAt: at } : {}), ...(consent && (!uses || uses.includes("message")) ? { consentedAt: at } : {}) }];
+        return { ok: true, latencyMs: 210, models };
+      }),
+    };
+    Object.assign(page.api, calls);
+    return { ...page, calls: { ...page.calls, ...calls }, filter: () => filter };
+  }
+
+  it("turns on with the model that was missing, after consent that names the provider and what is sent", async () => {
+    const { api, calls, filter } = filterHost();
+    await openPage(api);
+    fireEvent.click(await screen.findByTestId("safety-filter-on"));
+    expect(calls.safetyFilterSet).not.toHaveBeenCalled();
+    await pickModel("far-judge");
+    fireEvent.click(await screen.findByRole("checkbox", { name: t("safetyFilter.consent", { destination: "OpenAI (api.example.test)" }) }));
+    fireEvent.click(screen.getByTestId("agent-setup-confirm"));
+    await waitFor(() => { expect(filter()).toMatchObject({ on: true, judge: { model: "far-judge" } }); });
+    expect(calls.decisionModelAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ consent: true, uses: ["tool-results"] }));
+    expect(await screen.findByText(t("safetyFilter.judgeSends", { destination: "OpenAI (api.example.test)" }))).toBeVisible();
+    // It judges tool results only: the choice by task has no judge from it.
+    expect(screen.getByTestId("agent-setup-judge")).toHaveTextContent(t("agentSetup.choose"));
+    fireEvent.click(screen.getByTestId("safety-filter-on"));
+    await waitFor(() => { expect(filter().on).toBe(false); });
+  });
+
+  it("comes on with a new judge only where the person says so", async () => {
+    const { api, filter } = filterHost();
+    await openPage(api);
+    fireEvent.click(screen.getByTestId("agent-setup-judge"));
+    await pickModel("far-judge");
+    await screen.findByTestId("agent-setup-confirm");
+    expect(screen.queryByTestId("agent-setup-also-filter")).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: /api\.example\.test/ }));
+    const also = screen.getByTestId("agent-setup-also-filter");
+    expect(also).not.toBeChecked();
+    fireEvent.click(also);
+    fireEvent.click(screen.getByTestId("agent-setup-confirm"));
+    await waitFor(() => { expect(filter()).toMatchObject({ on: true, judge: { model: "far-judge" } }); });
   });
 });

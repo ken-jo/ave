@@ -127,7 +127,7 @@ function host(options: { orchestrator?: Partial<OrchestratorSettings>; judges?: 
     },
   }));
   const sections: Record<string, unknown> = {
-    orchestrator, decisionModels: options.judges ?? [entry], marketplace: DEFAULT_SETTINGS.marketplace,
+    orchestrator, decisionModels: options.judges ?? [entry], marketplace: DEFAULT_SETTINGS.marketplace, safetyFilter: DEFAULT_SETTINGS.safetyFilter,
     chat: { autoCompact: false, progressNudgeRounds: 10 }, features: { suggestedRepliesEnabled: false },
   };
   // Reads only: a write to Settings would throw.

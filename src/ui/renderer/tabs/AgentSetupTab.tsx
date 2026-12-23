@@ -8,6 +8,7 @@ import { BackgroundModelSections } from "../components/BackgroundModelSection.js
 import { LocalModelsSection } from "../components/LocalModelsSection.js";
 import { MemoryEmbeddingsSection } from "../components/MemoryEmbeddingsSection.js";
 import { OrchestratorModels } from "../components/OrchestratorModels.js";
+import { SafetyFilterSection } from "../components/SafetyFilterSection.js";
 import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
 import { SETUP_ROWS_CLASS, SetupRow } from "../components/SetupRow.js";
 import { useAppSettingsControls, useSettingsControls, useSettingsEditor } from "../context/SettingsEditorContext.js";
@@ -46,6 +47,7 @@ export function AgentSetupTab({ api, background, settingsLoaded, onSaved, onOpen
             {failed ? <p role="alert" className="text-body-sm text-destructive">{t("settingsEditor.defaultsFailed")}</p> : null}
           </SettingsSection>
         )}
+      <SafetyFilterSection api={api} settings={settings} onOpenProviders={onOpenProviders} />
       <SettingsSection data-settings-section="agent-background" title={t("agentSetup.others")}>
         <div className="space-y-4">
           <div className={SETUP_ROWS_CLASS}>

@@ -1,6 +1,8 @@
-import type { DecisionModelAddResult, DecisionModelCheckResult, DecisionModelEntry, DecisionModelRef, DecisionModelRemoveResult, DecisionModelsReadResult } from "../../shared/decision-model.js";
-import { hasLoopbackAddress, isDecisionInputLimit, isDecisionModelRef, MAX_DECISION_MODELS, mayReceiveContent, sameDecisionModel } from "../../shared/decision-model.js";
+import type { DecisionModelAddResult, DecisionModelCheckResult, DecisionModelEntry, DecisionModelRef, DecisionModelRemoveResult, DecisionModelsReadResult, DecisionUse } from "../../shared/decision-model.js";
+import { hasLoopbackAddress, isDecisionInputLimit, isDecisionModelRef, MAX_DECISION_MODELS, mayReceiveContent, sameDecisionModel, withoutUse } from "../../shared/decision-model.js";
 import { resumeJudge } from "../../engine/orchestrator.js";
+import { resumeSafetyFilter } from "../../engine/safety-filter.js";
+import { activeOrchestrator } from "../../shared/orchestrator.js";
 import { SETTINGS } from "../../shared/ipc-channels.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createCoreChannels } from "../core-command.js";
@@ -14,6 +16,7 @@ async function checkModel(deps: IpcDeps, entry: DecisionModelEntry): Promise<Dec
   if (outcome.kind === "answers" && outcome.latencyMs > TOOL_TIMEOUT_POLICY.orchestratorMs) outcome = await askTestQuestion(deps, entry);
   if (outcome.kind === "answers") {
     const { latencyMs } = outcome;
+    if (latencyMs <= TOOL_TIMEOUT_POLICY.safetyFilterMs) resumeSafetyFilter(entry);
     if (latencyMs > TOOL_TIMEOUT_POLICY.orchestratorMs) return { ok: true, latencyMs, tooSlow: true };
     resumeJudge(entry);
     return { ok: true, latencyMs };
@@ -34,13 +37,21 @@ export function registerDecisionModelHandlers(deps: IpcDeps): void {
     const { ref, inputLimitBytes } = body;
     if (!isDecisionModelRef(ref) || !isDecisionInputLimit(inputLimitBytes)) return { ok: false, error: "invalid-decision-model" };
     if (body.runsOnThisComputer === true && !hasLoopbackAddress(ref)) return { ok: false, error: "invalid-decision-model" };
+    const uses: readonly DecisionUse[] = Array.isArray(body.uses) && body.uses.includes("tool-results")
+      ? body.uses.includes("message") ? ["message", "tool-results"] : ["tool-results"] : ["message"];
+    const known = settingsService.get("decisionModels").find((stored) => sameDecisionModel(stored.ref, ref));
+    const now = new Date().toISOString();
+    const given = body.consent !== true ? {} : Object.fromEntries(uses.map((use) => [use === "message" ? "consentedAt" : "resultsConsentedAt", now]));
     const entry: DecisionModelEntry = {
       ref,
       inputLimitBytes,
       runsOnThisComputer: body.runsOnThisComputer === true,
-      ...(body.consent === true ? { consentedAt: new Date().toISOString() } : {}),
+      // The agreement of the other use stays.
+      ...(known?.consentedAt ? { consentedAt: known.consentedAt } : {}),
+      ...(known?.resultsConsentedAt ? { resultsConsentedAt: known.resultsConsentedAt } : {}),
+      ...given,
     };
-    if (!mayReceiveContent(entry)) return { ok: false, error: "decision-model-consent-required" };
+    if (!uses.every((use) => mayReceiveContent(entry, use))) return { ok: false, error: "decision-model-consent-required" };
     const checked = await checkModel(deps, entry);
     if (!checked.ok) return checked;
     const kept = others(ref);
@@ -56,9 +67,14 @@ export function registerDecisionModelHandlers(deps: IpcDeps): void {
     return entry ? checkModel(deps, entry) : { ok: false, error: "invalid-decision-model" };
   });
 
-  handleChange(SETTINGS.decisionModelRemove, async ({ ref }): Promise<DecisionModelRemoveResult> => {
+  handleChange(SETTINGS.decisionModelRemove, async ({ ref, use }): Promise<DecisionModelRemoveResult> => {
     if (!isDecisionModelRef(ref)) return { ok: false, error: "invalid-decision-model" };
-    const models = others(ref);
+    // The other feature may use the same model: then only the agreement of this one goes.
+    const isFilter = use === "tool-results";
+    const other = isFilter ? activeOrchestrator(settingsService.get("orchestrator"), settingsService.get("decisionModels"))?.judge.ref ?? settingsService.get("orchestrator").judge : settingsService.get("safetyFilter").judge;
+    const entry = settingsService.get("decisionModels").find((stored) => sameDecisionModel(stored.ref, ref));
+    const rest = entry && withoutUse(entry, isFilter ? "tool-results" : "message", other !== undefined && sameDecisionModel(other, ref));
+    const models = rest ? [...others(ref), rest] : others(ref);
     await settingsService.set("decisionModels", models);
     await broadcastSettingsFromMain();
     return { ok: true, models };

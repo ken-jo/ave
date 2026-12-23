@@ -30,6 +30,7 @@ import { formatHhMm } from "../../../shared/format-time.js";
 import { entryRenderRevision } from "../utils/chat-entry-revision.js";
 import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
+import { SafetyFilterSummary } from "./SafetyFilterNote.js";
 import { AssistantCard } from "./AssistantCard.js";
 import { SentMessageBody } from "./SentMessageBody.js";
 import { sentMessageControls } from "../utils/sent-message.js";
@@ -418,9 +419,11 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     const commands = terminalObservation.commands.filter((command) => toolIds.has(command.toolUseId));
     if (commands.length > 0) rendered.push(<TerminalObservationCommands key={key} observation={terminalObservation} commands={commands} />);
   };
-  // Pages the agent opened stay reachable below the turn's work, which folds away when the turn ends.
+  // Pages the agent opened, and what the safety filter held back, stay reachable below the turn's work, which folds away when the turn ends.
   const pushBrowserPages = (groups: ChatEntry[], key: string): void => {
-    if (groups.some((entry) => entry.kind === "tool_group")) rendered.push(<BrowserToolPageLines key={key} groups={groups} sessionId={currentSessionId} trail={pageTrail} />);
+    if (!groups.some((entry) => entry.kind === "tool_group")) return;
+    rendered.push(<BrowserToolPageLines key={key} groups={groups} sessionId={currentSessionId} trail={pageTrail} />);
+    rendered.push(<SafetyFilterSummary key={`${key}-filter`} groups={groups} sessionId={currentSessionId} />);
   };
   // Reasoning, permission-review and tool-group rows draw the same whether the entry is the live tail of a turn or an
   // unclassified straggler.
