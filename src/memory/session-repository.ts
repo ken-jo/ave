@@ -1173,13 +1173,7 @@ export class SessionRepository {
     }
     const path = turnInflightPath(this.sessionsDir, sessionId);
     liveTurnJournals.set(path, (liveTurnJournals.get(path) ?? 0) + 1);
-    try {
-      await writeTurnInflightRecord(path, { v: 1, startedAt });
-    } catch (error) {
-      // The caller goes on without a journal and never ends it.
-      this.endTurnJournal(sessionId);
-      throw error;
-    }
+    await writeTurnInflightRecord(path, { v: 1, startedAt });
   }
 
   // Undefined partial content preserves the in-flight marker.
