@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
 import type { SettingsService } from "../../../data/settings-store.js";
 import { createProviderTransport } from "../../../main/provider-transport.js";
+import { llmModelListCacheKey } from "../../../shared/llm-model-list.js";
 import type { DecisionModelRef, DecisionWire } from "../../../shared/decision-model.js";
 import { getLlmVendorSettings, type LLMVendor } from "../../../shared/llm-vendor-defaults.js";
 import { systemSubagentCurrentRouteIdentity } from "../../system-subagent-route.js";
@@ -42,17 +43,20 @@ const answer = (body: unknown, status = 200) => (response: ServerResponse) => {
 };
 
 function connected(vendor: LLMVendor, wire: DecisionWire, options: {
-  baseUrl?: string; key?: string; providerWire?: "openai-responses"; model?: string; providerFetch?: ProviderFetch;
+  baseUrl?: string; key?: string; providerWire?: "openai-responses"; model?: string; providerFetch?: ProviderFetch; preset?: string;
 } = {}) {
   const llm = structuredClone(DEFAULT_SETTINGS.llm);
   llm.vendors[vendor] = {
     ...getLlmVendorSettings(llm.vendors, vendor), ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}), ...(options.providerWire ? { wire: options.providerWire } : {}),
   };
+  const installedProviderPresets = options.preset === undefined ? [] : [{
+    providerId: options.preset, baseUrl: `${origin}/v1`, requiresApiKey: false, defaultModel: "judge", modelOptions: ["judge"], modelDiscoveryPolicy: "static" as const,
+  }];
   const settingsService = {
-    get: (section: string) => section === "llm" ? llm : DEFAULT_SETTINGS.marketplace,
+    get: (section: string) => section === "llm" ? llm : { ...DEFAULT_SETTINGS.marketplace, installedProviderPresets },
     getSecret: async () => options.key ?? null,
   } as unknown as SettingsService;
-  const route = systemSubagentCurrentRouteIdentity(llm, [], vendor);
+  const route = systemSubagentCurrentRouteIdentity(llm, installedProviderPresets, vendor, options.preset);
   if (!route) throw new Error("route");
   const ref: DecisionModelRef = { vendor, model: options.model ?? "judge", route, wire };
   return { deps: { settingsService, providerFetch: options.providerFetch ?? transport.providerFetch }, ref, llm };
@@ -175,6 +179,25 @@ describe("decide on a connected route", () => {
     await expect(decide(deps, ref, request)).resolves.toMatchObject({ kind: "answers" });
     expect(received[0]?.headers).not.toHaveProperty("authorization");
   });
+
+  it("asks a decision-only service that an installed preset connects", async () => {
+    respond = answer(systemOneAnswers);
+    const { deps, ref } = connected("openai-compatible", "systemone", { preset: "decision-service" });
+    await expect(decide(deps, ref, request)).resolves.toMatchObject({ kind: "answers", answers: parsedAnswers });
+    expect(received[0]?.url).toBe("/v1/systemone");
+  });
+
+  it.each([["openai-compatible", "systemone"], ["openai", "openai-decisions"]] as const)(
+    "asks a %s model over %s that the provider's list of chat models leaves out", async (vendor, wire) => {
+      const send = vi.fn(async (..._args: Parameters<typeof fetch>) => Response.json(wire === "systemone" ? systemOneAnswers : decisionsAnswers));
+      const { deps, ref, llm } = connected(vendor, wire, {
+        key: "secret-key", providerFetch: () => send, ...(vendor === "openai" ? {} : { baseUrl: `${origin}/v1` }),
+      });
+      llm.modelListCache[llmModelListCacheKey(vendor, ref.route?.baseUrl)] = {
+        vendor, baseUrl: ref.route?.baseUrl ?? "", endpoint: `${ref.route?.baseUrl}/models`, models: ["gpt-5.4"], fetchedAt: "2026-12-01T00:00:00.000Z", complete: true,
+      };
+      await expect(decide(deps, ref, request)).resolves.toMatchObject({ kind: "answers" });
+    });
 
   it("refuses a route whose address changed after it was chosen", async () => {
     respond = answer(systemOneAnswers);
