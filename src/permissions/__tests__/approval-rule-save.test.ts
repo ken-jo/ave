@@ -4,11 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { saveApprovalCardRule } from "../approval-rule-save.js";
 import { PermissionManager } from "../permission-manager.js";
-
-useConfigurationOwner();
 
 type Snapshot = Parameters<typeof saveApprovalCardRule>[0];
 type Answer = Parameters<typeof saveApprovalCardRule>[2];

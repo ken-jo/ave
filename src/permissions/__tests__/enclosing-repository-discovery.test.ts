@@ -118,9 +118,10 @@ describe.runIf(process.platform === "win32")("an ordinary repository above the p
     const grant = await discover();
     expect(refusals).toEqual([]);
     expect(grant).toMatchObject({ root, gitdir, common: gitdir });
-    expect(() => grant!.verify()).not.toThrow();
+    if (grant === undefined) throw new Error("No grant");
+    expect(() => grant.verify()).not.toThrow();
     writeFileSync(join(gitdir, "config"), "[core]\n\tbare = false\n\thooksPath = elsewhere\n");
-    expect(() => grant!.verify()).toThrow("Enclosing repository changed before launch");
+    expect(() => grant.verify()).toThrow("Enclosing repository changed before launch");
   });
 
   it.each([
