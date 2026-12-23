@@ -1807,13 +1807,14 @@ access token goes through one transport,
 [`provider-transport.ts`](../../src/main/provider-transport.ts). There is no
 host-specific route, and a model call without this transport is refused.
 
-- Each connection takes its route from the upstream proxy resolver: proxy
-  variables and `NO_PROXY`, then the computer's proxy or PAC answer. Loopback is
+- Each connection takes its route from the upstream proxy resolver: the proxy
+  entered in Settings → Connections → Proxy, or else the proxy variables and
+  `NO_PROXY`, then the computer's proxy or PAC answer. Loopback is
   always direct. The resolver caches an answer briefly and asks again after a
   failed connection; sockets belong to one route and are never reused on another.
 - A configured proxy that fails is reported and never bypassed. A direct route
   is used only when the PAC answer lists it or the computer has no proxy.
-- A password in a proxy variable is sent to that proxy only. SOCKS is refused,
+- A password is sent to its own proxy only. SOCKS is refused,
   and `ALL_PROXY` is ignored here; only the sandbox's upstream proxy follows it.
 - Node cannot sign in with Kerberos or NTLM, so a proxy that needs either is
   reported as asking for a password.
@@ -1831,8 +1832,47 @@ marketplace downloads take the same route. That session cannot send a password
 and Ave does not support SOCKS, so when a variable carries a password or names a
 SOCKS proxy the session keeps the computer's settings.
 Browser tabs, sign-in windows, MCP apps and the updater keep the computer's
-settings. The sandbox's upstream proxy setting stays separate: it governs what
-confined commands may reach.
+settings.
+
+A proxy entered in Settings (the `upstreamProxy` setting) replaces all of this
+for every session, confined commands included.
+[`desktop-proxy.ts`](../../src/boot/desktop-proxy.ts) hears of each session when
+Electron creates it and sets the proxy at once; a change
+closes the sessions' connections and forgets their sign-ins. Chromium asks for
+the password through `login` events, which `net.fetch` does not raise: the host
+fetch and the updater first sign their session in with one `HEAD` without a key.
+A saved password is tested with one `CONNECT` before it is stored. When the
+proxy later refuses it, Ave holds it back from every following request until a new
+one is saved or a check succeeds, and clears the sessions' remembered sign-ins.
+Until then Chromium attaches the old password by itself, once for every connection
+it is opening at that moment: a page with 20 hosts can send it 20 times. A password that cannot be
+decrypted counts as none; the proxy still applies. The
+renderer gets the user name and whether a password is stored, never the
+password. Remote agents (A2A) do not use the proxy. The agent's
+`browser.fetch` refuses a site behind a proxy, because the site's address cannot be
+checked from here; its error names the browser tab as the way. The public-address guard still looks names up on this
+computer, also for a model server the person entered.
+
+Programs that Ave starts outside the sandbox (the subscription CLIs, marketplace
+git, uv, and local MCP servers with `npx` and `uvx`) get the entered proxy through
+[`proxy-door.ts`](../../src/main/proxy-door.ts): a listener on loopback with a
+random token that takes each route from the same resolver and signs in itself.
+- A program never sees the proxy's password. The token travels in the environment
+  only, never in a command line, and is removed from output before it is logged.
+- The door opens with the first program and stays until Ave ends. It follows a
+  changed setting, and a change ends its open connections.
+- It does not connect to this computer. A sandboxed command would need an approval
+  for the door's port and the token, which it never gets.
+- Git uses it only for a proxied address. An exception keeps git's own address check.
+- Proxy variables in an MCP server's own settings win. Node servers also get
+  `NODE_USE_ENV_PROXY`, without which Node ignores the variables; a program that
+  ignores them still connects directly.
+- While Ave follows the computer, these programs keep what they had.
+
+Marketplace, extension and extension dependency downloads
+([`pinned-fetch.ts`](../../src/marketplace/net/pinned-fetch.ts)) sign in to an entered
+proxy themselves, on the desktop and on the headless host. A refused password is
+sent once, and an exception keeps the address check of a direct connection.
 
 The [installed CLI subscription runtime](claude-code-subscription-runtime.md)
 defines its model selection, billing disclosure and isolated authentication.
@@ -4026,7 +4066,7 @@ setting gives that upstream the remote treatment, which accepts the residual
 risk that the local proxy resolves the name to this host after the check.
 
 Where the upstream comes from (owner decision 2026-10-20) is the main-owned
-`upstreamProxy` setting (Settings → Permissions → OS Tool Sandbox; written
+`upstreamProxy` setting (Settings → Connections → Proxy; written
 only through the permissions `upstreamProxySet` channel, refused by
 `settings:update`, absent from the renderer snapshot; manual credentials in
 the secret store, bound to the proxy's scheme, canonical host and effective
@@ -4038,7 +4078,8 @@ process's own `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` (either case,
 lowercase first) when any is set, and otherwise the OS configuration through
 Chromium's `session.resolveProxy` (macOS system settings, Windows
 WinINET/WinHTTP, Linux environment/GNOME/KDE, PAC and WPAD); "Manual" is a
-URL plus a bypass list; "Off" is direct. `NO_PROXY` and the manual bypass list
+URL plus a bypass list. A stored "Off", which older versions offered, reads as
+"Use system settings", and the inbox says so once. `NO_PROXY` and the manual bypass list
 follow [current curl master `lib/proxy.c`](https://github.com/curl/curl/blob/master/lib/proxy.c):
 comma-separated domains, IP literals and CIDR ranges, with optional spaces or tabs
 around entries. Spaces alone do not separate entries. Older versions differ:

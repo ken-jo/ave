@@ -64,6 +64,7 @@ export async function* streamBackgroundCall(
     for await (const event of source.streamTurn(params)) {
       if (event.type !== "error") answered = true;
       if (event.type === "text_delta") text += event.text;
+      else if (event.type === "text_replaced") text = event.text;
       else if (event.type === "reasoning_delta") thought += event.text;
       else if (event.type === "message_complete" || event.type === "error") {
         usage = event.usage;

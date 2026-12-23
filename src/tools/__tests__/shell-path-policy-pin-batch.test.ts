@@ -9,6 +9,7 @@ import { hostShellAnalysisFacts } from "../prepared-shell-invocation.js";
 import { findShellPathPolicyViolation } from "../shell-path-policy.js";
 
 const unreadable = vi.hoisted(() => ({ name: "" }));
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const counted = (await import("../../__tests__/support/windows-helper-spawns.js")).countingChildProcess(actual);

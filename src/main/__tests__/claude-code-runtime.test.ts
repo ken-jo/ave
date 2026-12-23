@@ -319,13 +319,16 @@ describe("CLI conversation boundary", () => {
   it("completes a recorded conversation with metadata before init and between answers", async () => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
     for (const record of recorded.answer) child.send(record); child.close();
-    expect(await done).toEqual([{ type: "text_delta", text: "pong" }, { type: "message_complete", stopReason: "end_turn" }]);
+    expect(await done).toEqual([
+      { type: "reasoning_delta", text: "hm" }, { type: "text_delta", text: "pong" }, { type: "message_complete", stopReason: "end_turn" },
+    ]);
   });
 
   it("keeps every part of a recorded answer that the CLI continued at the output limit", async () => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
     for (const record of recorded.continued) child.send(record); child.close();
     expect(await done).toEqual([
+      { type: "reasoning_delta", text: "hm" },
       ...["part1 ", "part2 ", "part3"].map((text) => ({ type: "text_delta", text })), { type: "message_complete", stopReason: "end_turn" },
     ]);
   });
@@ -559,6 +562,7 @@ describe("an answer while it is written", () => {
     for (const record of recorded.answer) await h.send(record);
     h.child.close();
     expect(await h.done).toEqual([
+      { type: "reasoning_delta", text: "hmm" },
       ...["one ", "two ", "three ", "four ", "five"].map((text) => ({ type: "text_delta", text })), { type: "message_complete", stopReason: "end_turn" },
     ]);
   });
@@ -587,12 +591,43 @@ describe("an answer while it is written", () => {
     ["a part of the record", ["he"], [{ type: "text", text: "hello" }], [{ type: "text_delta", text: "he" }, { type: "text_delta", text: "llo" }]],
     ["several blocks in one record", ["he", "llo"], [{ type: "text", text: "hel" }, { type: "text", text: "lo" }], [{ type: "text_delta", text: "he" }, { type: "text_delta", text: "llo" }]],
     ["other text than the record", ["draft"], [{ type: "text", text: "hello" }], [{ type: "text_delta", text: "draft" }, { type: "text_replaced", text: "hello" }]],
-    ["text the record does not have", ["draft"], [{ type: "thinking", thinking: "hm" }], [{ type: "text_delta", text: "draft" }, { type: "text_replaced", text: "" }, { type: "text_delta", text: "hello" }]],
+    ["text the record does not have", ["draft"], [{ type: "thinking", thinking: "hm" }], [{ type: "text_delta", text: "draft" }, { type: "reasoning_delta", text: "hm" }, { type: "text_replaced", text: "" }, { type: "text_delta", text: "hello" }]],
   ])("follows the complete record when the partial records held %s", async (_name, parts, content, expected) => {
     const h = await turn();
     for (const part of parts) await h.send(textPart(part));
     await h.send(assistant(content)); await h.send(result()); h.child.close();
     expect(await h.done).toEqual([...expected, { type: "message_complete", stopReason: "end_turn" }]);
+  });
+
+  it.each([
+    ["streamed whole", ["Let me ", "see."], "Let me see.", ["Let me ", "see."]],
+    ["streamed in part", ["Let me "], "Let me see.", ["Let me ", "see."]],
+    ["only in the complete record", [], "Let me see.", ["Let me see."]],
+    ["other than the complete record", ["Hm."], "Let me see.", ["Hm."]],
+    ["left out by the service", [""], "", []],
+  ])("shows thinking once: %s", async (_name, parts, complete, shown) => {
+    const h = await turn(); await h.send(messageStart);
+    for (const thinking of parts) await h.send(partial({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking } }));
+    await h.send(partial({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "opaque" } }));
+    await h.send(assistant([{ type: "thinking", thinking: complete, signature: "opaque" }]));
+    await h.send(assistant([{ type: "redacted_thinking", data: "opaque" }]));
+    await h.send(textPart("hello")); await h.send(assistant()); await h.send(result()); h.child.close();
+    expect(await h.done).toEqual([
+      ...shown.map((text) => ({ type: "reasoning_delta", text })),
+      { type: "text_delta", text: "hello" }, { type: "message_complete", stopReason: "end_turn" },
+    ]);
+  });
+
+  const thinkingPart = (thinking: string) => partial({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking } });
+  const thinkingRecord = (thinking: string) => assistant([{ type: "thinking", thinking, signature: "opaque" }]);
+  it.each([
+    ["a new message", [thinkingPart("Hm"), messageStart, thinkingPart("Let"), thinkingRecord("Let me")], ["Hm", "Let", " me"]],
+    ["a complete record", [thinkingPart("one"), thinkingRecord("one"), thinkingPart("tw"), thinkingRecord("two")], ["one", "tw", "o"]],
+  ])("completes the thinking that follows %s", async (_name, records, shown) => {
+    const h = await turn(); await h.send(messageStart);
+    for (const record of records) await h.send(record);
+    await h.send(assistant()); await h.send(result()); h.child.close();
+    expect((await h.done).filter(({ type }) => type === "reasoning_delta")).toEqual(shown.map((text) => ({ type: "reasoning_delta", text })));
   });
 
   it("takes the text of the result when no complete record came", async () => {

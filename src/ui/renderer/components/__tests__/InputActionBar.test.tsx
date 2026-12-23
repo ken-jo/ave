@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { ConversationModelContext, type ConversationModel } from "../../hooks/use-conversation-model.js";
 import "../../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, fireEvent, waitFor, within } from "@testing-library/react";
@@ -148,7 +149,7 @@ const flattenItems = (items: NativeMenuItem[]): NativeMenuItem[] =>
 type BarProps = Parameters<typeof InputActionBar>[0];
 type RowProps = Parameters<typeof ComposerStatusRow>[0];
 
-function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number) {
+function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number, conversation: ConversationModel | null = null) {
   const barProps: BarProps = {
     plugins: [],
     onSelectPlugin: vi.fn(),
@@ -184,7 +185,9 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number)
   return render(
     <TooltipProvider>
       <div data-testid="composer-frame" style={{ width }}>
-        <InputActionBar {...barProps} statusSlot={<ComposerStatusRow {...rowProps} />} />
+        <ConversationModelContext.Provider value={conversation}>
+          <InputActionBar {...barProps} statusSlot={<ComposerStatusRow {...rowProps} />} />
+        </ConversationModelContext.Provider>
       </div>
       <ComposerSandboxRow statusRow={rowProps.statusRow} />
     </TooltipProvider>,
@@ -1002,6 +1005,21 @@ describe("model card (status-row model cell)", () => {
       llm: { ...base.llm, activeChatRuntime: { kind: "subscription", provider: "codex", ...(model ? { model } : {}) } },
     };
   };
+
+  it.each([true, false])("gives a pick to an open conversation, else to Settings (open: %s)", async (picksHere) => {
+    getSettings.mockResolvedValue(settingsWithPins());
+    updateSettings.mockImplementation(async () => settingsWithPins());
+    const choose = vi.fn(async () => null);
+    const card = await openPicker(renderBar({}, undefined, {
+      value: null, choose,
+      view: { sessionId: "s", own: null, pick: null, automatic: false, movesUp: false, auto: "setup", picksHere, hard: "qwen3.8-27b-gguf", easy: null },
+    }));
+    const row = await findOption(card, "api:openai-compatible::qwen3.8-27b-nvfp4");
+    await act(async () => { fireEvent.click(row); });
+    if (picksHere) expect(choose).toHaveBeenCalledExactlyOnceWith({ kind: "api", vendor: "openai-compatible", model: "qwen3.8-27b-nvfp4" });
+    else expect(choose).not.toHaveBeenCalled();
+    expect(updateSettings).toHaveBeenCalledTimes(picksHere ? 0 : 1);
+  });
 
   it("opens on the favorites, in their order, with the model in use marked", async () => {
     const card = await openPicker(renderBar());

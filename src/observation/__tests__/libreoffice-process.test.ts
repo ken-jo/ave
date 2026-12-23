@@ -380,7 +380,7 @@ describe("private conversion process ownership", () => {
       await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.documentEngineConversionMs - 1);
       expect(jobs().at(-1)?.ended).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
-      await expect(result).resolves.toMatchObject({ code: "parse-limit", message: "Document engine conversion timed out." });
+      await expect(result).resolves.toMatchObject({ code: "parse-timeout", message: "Document engine conversion timed out." });
     } finally {
       verification.resolve();
       vi.useRealTimers();

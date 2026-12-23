@@ -66,12 +66,12 @@ vi.mock("../codex-executable-artifact.js", async (original) => {
   return { ...actual, openExecutableFile: async (path: string) => {
     if (typeof constants.O_NOFOLLOW === "number") return actual.openExecutableFile(path);
     const before = await fs.lstat(path, { bigint: true });
-    if (!before.isFile() || before.isSymbolicLink()) throw new actual.CodexExecutableArtifactError();
+    if (!before.isFile() || before.isSymbolicLink()) throw new Error();
     const handle = await fs.open(path, constants.O_RDONLY);
     const opened = await handle.stat({ bigint: true });
     if (opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size) {
       await handle.close();
-      throw new actual.CodexExecutableArtifactError("Executable changed while opening");
+      throw new Error("Executable changed while opening");
     }
     return handle;
   } };

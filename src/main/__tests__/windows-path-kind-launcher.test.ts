@@ -6,6 +6,7 @@ import { helperImage } from "../../__tests__/support/windows-helper-image.js";
 const mocks = vi.hoisted(() => ({
   execFile: vi.fn(), execFileSync: vi.fn(), accessSync: vi.fn(), access: vi.fn(), readFileSync: vi.fn(), lockWindowsExecutableAsync: vi.fn(),
 }));
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", () => ({ execFile: mocks.execFile, execFileSync: mocks.execFileSync }));
 vi.mock("node:fs", () => ({ accessSync: mocks.accessSync, readFileSync: mocks.readFileSync }));
 vi.mock("node:fs/promises", () => ({ access: mocks.access }));

@@ -15,6 +15,9 @@ import { buildPolicy, governanceWithPolicy, stdioApproval } from "./test-helpers
 
 withSourceHostResources();
 
+/** Plain Node: the test runner itself is Electron. */
+const node = process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath;
+
 const processIsRunning = (pid: number) => {
   try { return process.kill(pid, 0); } catch { return false; }
 };
@@ -70,7 +73,7 @@ describe.skipIf(process.platform === "win32")("an MCP server that a launcher suc
     writeFileSync(script, SERVER);
     const config = {
       id: "tree", transport: "stdio" as const, command: "/bin/sh",
-      args: ["-c", '"$@"; exit $?', "launcher", process.execPath, script, pidFile],
+      args: ["-c", '"$@"; exit $?', "launcher", node, script, pidFile],
       ...(sandboxEnabled === undefined ? {} : { sandboxEnabled }),
     };
     const client = new McpClient(config, governanceWithPolicy(buildPolicy([stdioApproval(config.id, config.command)])), new ToolRegistry(), unusedNetworkFetch);
@@ -92,7 +95,7 @@ describe.skipIf(process.platform === "win32")("an MCP server that a launcher suc
       const children = ["sleep 300", "trap '' TERM HUP; sleep 300 & wait"].map((code) => spawn("/bin/sh", ["-c", code], { stdio: "inherit" }).pid);
       require("node:fs").writeFileSync(process.argv[2] + "-children", children.join(" "));
       ${SERVER}`);
-    const config = { id: "tree", transport: "stdio", command: "/bin/sh", args: ["-c", '"$@"; exit $?', "launcher", process.execPath, script, pidFile], sandboxEnabled: false };
+    const config = { id: "tree", transport: "stdio", command: "/bin/sh", args: ["-c", '"$@"; exit $?', "launcher", node, script, pidFile], sandboxEnabled: false };
     const host = spawnSacrificialHost(HOST, [
       ...["../mcp-client.ts", "../../tools/registry.ts", "../stdio-route.ts", "./test-helpers.ts", "../../main/host-resources.ts"]
         .map((path) => new URL(path, import.meta.url).href), resolve("resources"), JSON.stringify(config),
@@ -112,7 +115,7 @@ describe.skipIf(process.platform === "win32")("an MCP server that a launcher suc
     const script = join(root, "server.cjs");
     const pidFile = join(root, "pid");
     writeFileSync(script, `require("node:fs").writeFileSync(process.argv[2] + "-env", String(process.env["MY-KEY"]));${SERVER}`);
-    const config = { id: "tree", transport: "stdio" as const, command: process.execPath, args: [script, pidFile], env: { "MY-KEY": "kept" }, sandboxEnabled: false };
+    const config = { id: "tree", transport: "stdio" as const, command: node, args: [script, pidFile], env: { "MY-KEY": "kept" }, sandboxEnabled: false };
     const client = new McpClient(config, governanceWithPolicy(buildPolicy([stdioApproval(config.id, config.command)])), new ToolRegistry(), unusedNetworkFetch);
     await client.connect(undefined, { hostChoice: { owner: () => true, image: reviewedHostImage(config).identity } });
     expect(readFileSync(`${pidFile}-env`, "utf8")).toBe("kept");

@@ -152,6 +152,10 @@ async function readBoundedTextBody(response: Response, method: "GET" | "HEAD", s
   return redactedBody(combined, needles);
 }
 
+/** Beyond a proxy the site's address cannot be checked here. The text tells the agent what works instead. */
+const PROXIED_ROUTE = "browser.fetch() does not go through a proxy, and this site needs one. Repeating it will not help. "
+  + "Open the address in the tab with browser.navigate() and read it with browser.readText() or browser.eval().";
+
 /**
  * Executes a read-only same-origin GET/HEAD request over a connection-pinned public socket.
  * Credentials are read from the host session only for validated same-origin hops, routed only on
@@ -241,10 +245,10 @@ export async function executeBrowserPageFetch<G extends BrowserGuest>(
         try {
           route = routeFromPac(pac, hopUrl.hostname);
         } catch {
-          throw new BrowserActionError("proxy-disallowed", "browser.fetch() refused request routed through an unsupported proxy");
+          throw new BrowserActionError("proxy-disallowed", PROXIED_ROUTE);
         }
         if (route.kind !== "DIRECT") {
-          throw new BrowserActionError("proxy-disallowed", `browser.fetch() refuses proxied routes (${route.kind}); only DIRECT connections are allowed`);
+          throw new BrowserActionError("proxy-disallowed", PROXIED_ROUTE);
         }
 
         const url = hopValidated.url;
