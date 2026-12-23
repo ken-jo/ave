@@ -1489,7 +1489,8 @@ export function App() {
     deprecatedLlmModel,
     dismissDeprecatedLlmModel,
     idleMemoryNoticeVisible,
-    markIdleMemoryNoticeSeen,
+    idleMemoryNoticeUndelivered,
+    markIdleMemoryNotice,
     subscriptionRuntimePolicy,
     refresh: refreshLlmSettings,
     settingsLoaded,
@@ -1507,10 +1508,12 @@ export function App() {
   // Hide billing/context projections until the authoritative runtime snapshot loads.
   const apiUsageProjectionAvailable = settingsLoaded && !subscriptionRuntimeSelected;
   const handleIdleMemoryNoticeSeen = useCallback(() => {
-    void markIdleMemoryNoticeSeen().catch(() => {
+    void markIdleMemoryNotice("seen").catch(() => {
       statusPushToast({ severity: "error", message: t("useSettingsOrchestration.saveFailed") });
     });
-  }, [markIdleMemoryNoticeSeen, statusPushToast, t]);
+  }, [markIdleMemoryNotice, statusPushToast, t]);
+  // Not saved means not told: the idle work keeps waiting and the next session records it.
+  const handleIdleMemoryNoticeDelivered = useCallback(() => { void markIdleMemoryNotice("delivered").catch(() => {}); }, [markIdleMemoryNotice]);
   const openIdleMemorySettings = useCallback(() => navigateToSettingsPath({ tab: "chat", section: "chat-experimental" }), [navigateToSettingsPath]);
   const openMemoryView = useCallback(() => setActiveView("memory"), [setActiveView]);
   const effectiveLlmReady = useMemo(
@@ -2906,6 +2909,7 @@ export function App() {
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
           <IdleMemoryNotice visible={idleMemoryNoticeVisible} onSeen={handleIdleMemoryNoticeSeen}
+            {...(idleMemoryNoticeUndelivered ? { onDelivered: handleIdleMemoryNoticeDelivered } : {})}
             onOpenSettings={openIdleMemorySettings} onOpenMemory={openMemoryView} />
           <GettingStartedContext.Provider value={gettingStarted}>
           <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest

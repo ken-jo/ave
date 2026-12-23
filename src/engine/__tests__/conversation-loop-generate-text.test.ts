@@ -171,6 +171,15 @@ describe("ConversationLoop.generateText", () => {
     expect(estimateTokens(result)).toBeLessThanOrEqual(12);
   });
 
+  it("rejects an answer the provider ended at its limit when the caller needs a whole one", async () => {
+    const events: StreamEvent[] = [{ type: "text_delta", text: "- 결론부터\n- 금요일" }, { type: "message_complete", stopReason: "max_tokens" }];
+    await expect(buildLoop(new FakeProvider(events)).generateText("prompt", "system", undefined, { outputTokenLimit: 1_600, rejectCutOff: true }))
+      .rejects.toMatchObject({ name: "CutOffAnswerError", text: "- 결론부터\n- 금요일" });
+    await expect(buildLoop(new FakeProvider(events)).generateText("prompt", "system", undefined, { outputTokenLimit: 1_600 })).resolves.toContain("금요일");
+    await expect(buildLoop(new OutputCapAbortProvider()).generateText("prompt", "system", undefined, { outputTokenLimit: 5, rejectCutOff: true }))
+      .rejects.toMatchObject({ name: "CutOffAnswerError" });
+  });
+
   it("still throws when the caller-owned signal aborts a capped generation", async () => {
     const controller = new AbortController();
     const provider = new CallerAbortProvider(controller);

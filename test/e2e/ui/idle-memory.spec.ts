@@ -124,7 +124,7 @@ test("tidies memory once while the person is away, stops when they return, and t
   const model = await startModel();
   const settings = buildLlmSettings("openai-compatible", "idle-model") as { llm: { vendors: Record<string, Record<string, unknown>> }; features: Record<string, unknown> };
   Object.assign(requiredFixture(settings.llm.vendors["openai-compatible"]), { baseUrl: model.baseUrl });
-  Object.assign(settings, { system: { idleMemoryNoticeSeen: false } });
+  Object.assign(settings, { system: { idleMemoryNoticeSeen: undefined } });
   // What every settings file from a version with the old default holds.
   Object.assign(settings.features, { idlePreferenceRefresh: false, idleMemoryConsolidation: false });
   let present = Promise.resolve();
@@ -144,6 +144,14 @@ test("tidies memory once while the person is away, stops when they return, and t
     await setWindowSize(app, 1280, 860);
     const before = digest();
     await expect.poll(() => page.evaluate(async () => (await window.aveApi.getSettings()).features)).toMatchObject({ idlePreferenceRefresh: true, idleMemoryConsolidation: true });
+
+    // Nobody has used this window since the notice arrived: only the forgetting pass, which was on before, asks anything.
+    await setAway(app, true);
+    await expect.poll(() => model.idle.length, { timeout: 60_000 }).toBe(1);
+    await page.waitForTimeout(4_000);
+    expect(model.idle.map(({ task }) => task.split(" ").slice(0, 2).join(" "))).toEqual(["Name existing"]);
+    await setAway(app, false);
+    const [forgetting] = model.idle.splice(0);
 
     for (const mode of ["light", "dark"] as const) {
       await page.evaluate((value) => window.aveApi.updateSettings({ appearance: { mode: value } }), mode);
@@ -180,15 +188,15 @@ test("tidies memory once while the person is away, stops when they return, and t
     await setAway(app, true);
     await expect.poll(profile, { timeout: 30_000 }).toContain("결론부터 짧게 답하기");
     await expect.poll(() => readdirSync(notesDir).filter((name) => name.endsWith(".md") && !name.startsWith("note-") && name !== "MEMORY.md").length).toBe(1);
-    // The review of the last turn (again, since it was cut off), the forgetting pass, the profile and the global summary: one request each.
+    // The review of the last turn (again, since it was cut off), the profile and the global summary: one request each.
     const sent = model.idle.length;
     expect(model.idle.map(({ task, closedEarly }) => [task.split(" ").slice(0, 3).join(" "), closedEarly])).toEqual([
-      ["Extract only concise", true], ["Extract only concise", false], ["Name existing memories", false],
+      ["Extract only concise", true], ["Extract only concise", false],
       ["Extract only durable", false], ["Create a compact,", false],
     ]);
     expect(digest()).toBe(before);
     testInfo.annotations.push({ type: "idle-requests", description: JSON.stringify(model.idle) });
-    writeFileSync(testInfo.outputPath("idle-requests.json"), JSON.stringify(model.idle, null, 2));
+    writeFileSync(testInfo.outputPath("idle-requests.json"), JSON.stringify([forgetting, ...model.idle], null, 2));
 
     // Away again, with nothing changed: nothing is sent.
     await setAway(app, false);

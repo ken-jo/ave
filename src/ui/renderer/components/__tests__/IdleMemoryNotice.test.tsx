@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { NotificationHistoryContext } from "../../context/NotificationHistoryContext.js";
 import { createNotificationHistory } from "../../notification-history.js";
@@ -32,4 +32,19 @@ it("counts clearing the row, or all rows, as seen", () => {
   const all = mount();
   act(() => { all.history.clearAll(); });
   expect(all.onSeen).toHaveBeenCalledOnce();
+});
+
+it("records that the person used the window with the entry in the inbox, once, and not while it is absent", () => {
+  const onDelivered = vi.fn();
+  const history = createNotificationHistory();
+  const view = (visible: boolean) => <NotificationHistoryContext.Provider value={history}>
+    <IdleMemoryNotice visible={visible} onSeen={vi.fn()} onOpenSettings={vi.fn()} onOpenMemory={vi.fn()} onDelivered={onDelivered} />
+  </NotificationHistoryContext.Provider>;
+  const { rerender } = render(view(false));
+  fireEvent.pointerDown(document.body);
+  rerender(view(true));
+  expect(onDelivered).not.toHaveBeenCalled();
+  fireEvent.keyDown(document.body, { key: "a" });
+  fireEvent.pointerDown(document.body);
+  expect(onDelivered).toHaveBeenCalledOnce();
 });

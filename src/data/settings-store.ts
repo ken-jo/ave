@@ -664,7 +664,8 @@ export interface SystemSettings {
   /** When launching at startup, start hidden (tray only) instead of showing the main window. The host applies this preference to
    * macOS login launches; Windows uses a --hidden launch argument. Default `false`. Only meaningful when `launchAtStartup` is `true`. */
   launchMinimized?: boolean;
-  /** The person opened or cleared the notice that Ave tidies memory while they are away. */
+  /** The notice that Ave tidies memory while the person is away: absent until they used Ave with it in the inbox (nothing is sent
+   * before that), `false` from then on, `true` once they opened or cleared it. */
   idleMemoryNoticeSeen?: boolean;
   /** Opt-in loopback HTTP+SSE server for the CLI / automation surface (#1409 external API, #1436 lifecycle wiring). Default OFF; the app never opens a listener socket unless the user turns this on here OR the environment sets `AVE_LOCAL_API=1`.
    * When enabled, the server binds 127.0.0.1 on an ephemeral port and requires a per-boot bearer secret (persisted for the CLI under `~/.ave/local-api/`). Independent of every other flag: it only controls whether the aux transport is started. */

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
 import { registerAveHomeTrustFixture } from "../../shared/__tests__/ave-home-trust-fixture.js";
 import { openMemoryStore } from "./support/memory-store.js";
 import { trustedMemoryStore } from "./support/trusted-memory-store.js";
@@ -72,7 +73,7 @@ it("asks for nothing when there is no saved memory", async () => {
 it.each([
   ["an empty answer", ""],
   ["a refusal", "I cannot help with that."],
-  ["an answer cut at the output limit", `${PROFILE}- ${"word ".repeat(3_000)}`],
+  ["headings and empty bullets only", "# User Preferences\n## Summary\n- \n## Communication Style\n-\n## Workflow Preferences\n"],
 ])("keeps the profile when the model returns %s", async (_name, answer) => {
   await store.updateUserPreferences("# User Preferences\n- Mine\n");
   await save("Language", "Answer in Korean.");
@@ -83,6 +84,46 @@ it.each([
   expect(again.review).not.toHaveBeenCalled();
   expect(store.getUserPreferences()).toBe("# User Preferences\n- Mine\n");
   expect(readIdleWork(store, {})).toEqual([]);
+});
+
+it("leaves a profile alone once its rewrite was cut off, until the person changes it", async () => {
+  await store.updateUserPreferences("# User Preferences\n- 금요일에는 배포하지 않기\n");
+  await save("Language", "Answer in Korean.");
+  const cut: Answer = (task, _prompt, options) => {
+    if (task !== "preference") return goodAnswer(task, "", options);
+    expect(options.rejectCutOff).toBe(true);
+    throw new CutOffAnswerError(PROFILE);
+  };
+  await wire(store, cut).coordinator.runOnIdle();
+  expect(store.getUserPreferences()).toBe("# User Preferences\n- 금요일에는 배포하지 않기\n");
+  await save("Tone", "Be brief.");
+  const next = wire(openMemoryStore(dir));
+  await next.coordinator.runOnIdle();
+  expect(next.tasks()).not.toContain("preference");
+  await store.updateUserPreferences("# User Preferences\n- 짧게\n");
+  const edited = wire(openMemoryStore(dir));
+  await edited.coordinator.runOnIdle();
+  expect(edited.tasks()).toContain("preference");
+});
+
+it("does not ask for a Korean profile that would not fit in the answer", async () => {
+  await store.updateUserPreferences(`# User Preferences\n## Summary\n${"- 보고서는 결론을 먼저 쓴다\n".repeat(280)}`);
+  await save("Language", "Answer in Korean.");
+  const { coordinator, tasks } = wire(store);
+  await coordinator.runOnIdle();
+  expect(tasks()).not.toContain("preference");
+});
+
+it("keeps whole lines of an overview that was cut off", async () => {
+  await save("Language", "Answer in Korean.");
+  await wire(store, (task, prompt, options) => {
+    if (task !== "consolidation") return goodAnswer(task, prompt, options);
+    throw new CutOffAnswerError("- Answer in Korean.\n- Deploy on Friday only if");
+  }).coordinator.runOnIdle();
+  const overview = readdirSync(join(dir, "memories")).map((name) => join(dir, "memories", name))
+    .filter((path) => path.endsWith(".md")).map((path) => readFileSync(path, "utf8")).find((text) => text.includes("# Long-term Memory Overview"));
+  expect(overview).toContain("- Answer in Korean.");
+  expect(overview).not.toContain("Deploy on Friday");
 });
 
 it("sends nothing for a profile edited outside Ave, which waits for the person's review", async () => {

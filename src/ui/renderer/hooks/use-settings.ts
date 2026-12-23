@@ -144,7 +144,9 @@ export interface UseSettingsResult {
   deprecatedLlmModel: ModelDeprecation | null;
   /** The person has not yet opened or cleared the notice about idle memory upkeep, and it is on. */
   idleMemoryNoticeVisible: boolean;
-  markIdleMemoryNoticeSeen: () => Promise<void>;
+  /** The person has not used Ave yet while that notice was in the inbox. */
+  idleMemoryNoticeUndelivered: boolean;
+  markIdleMemoryNotice: (state: "delivered" | "seen") => Promise<void>;
   dismissDeprecatedLlmModel: () => Promise<void>;
   /** Single source of truth for selected subscription chat and attachment UX. */
   subscriptionRuntimePolicy: SubscriptionRuntimeUiPolicy;
@@ -188,6 +190,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
   const [llmReadyWithoutApiKey, setLlmReadyWithoutApiKey] = useState(false);
   const [retiredLlmProvider, setRetiredLlmProvider] = useState<LlmRouteRetirement | null>(null);
   const [idleMemoryNoticeVisible, setIdleMemoryNoticeVisible] = useState(false);
+  const [idleMemoryNoticeUndelivered, setIdleMemoryNoticeUndelivered] = useState(false);
   const [deprecatedLlmModel, setDeprecatedLlmModel] = useState<ModelDeprecation | null>(null);
   const [activeSubscriptionRuntime, setActiveSubscriptionRuntime] =
     useState<SubscriptionChatRuntimeSelection | null>(null);
@@ -267,6 +270,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
       const nextNotice = deprecation && !settings.llm.dismissedModelDeprecations?.some((entry) => modelDeprecationKey(entry) === key)
         ? deprecation : null;
       setDeprecatedLlmModel((current) => current && nextNotice && modelDeprecationKey(current) === key ? current : nextNotice);
+      setIdleMemoryNoticeUndelivered(settings.system?.idleMemoryNoticeSeen === undefined);
       setIdleMemoryNoticeVisible(settings.system?.idleMemoryNoticeSeen !== true
         && (settings.features?.idlePreferenceRefresh === true || settings.features?.idleMemoryConsolidation === true));
       const nextSubscriptionRuntime = activeSubscriptionRuntimeFromSettings(settings);
@@ -306,8 +310,8 @@ export function useSettings(api: AveApi): UseSettingsResult {
     await refresh();
   }, [api, deprecatedLlmModel, refresh]);
 
-  const markIdleMemoryNoticeSeen = useCallback(async () => {
-    const result = await api.updateSettings({ system: { idleMemoryNoticeSeen: true } });
+  const markIdleMemoryNotice = useCallback(async (state: "delivered" | "seen") => {
+    const result = await api.updateSettings({ system: { idleMemoryNoticeSeen: state === "seen" } });
     if (isIpcErrorResult(result)) throw new Error(result.error);
     await refresh();
   }, [api, refresh]);
@@ -451,7 +455,8 @@ export function useSettings(api: AveApi): UseSettingsResult {
     retiredLlmProvider,
     deprecatedLlmModel,
     idleMemoryNoticeVisible,
-    markIdleMemoryNoticeSeen,
+    idleMemoryNoticeUndelivered,
+    markIdleMemoryNotice,
     dismissDeprecatedLlmModel,
     subscriptionRuntimePolicy,
     activeSubscriptionRuntime: subscriptionRuntimePolicy.activeSubscriptionRuntime,

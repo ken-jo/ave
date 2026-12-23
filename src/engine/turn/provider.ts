@@ -1,3 +1,4 @@
+import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
 import type { ModelCallFunctionId } from "../telemetry/model-call-ids.js";
 import { createProvider, secretKeyFor } from "../llm/provider-factory.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
@@ -33,6 +34,8 @@ export interface GenerateTextOptions {
   // Validate and clamp internal output limits before transport.
   outputTokenLimit?: number;
   modelOverride?: string;
+  /** Throw `CutOffAnswerError` for an answer that ended at its output limit, instead of returning the part that arrived. */
+  rejectCutOff?: boolean;
   /** The call class the one-shot request is recorded under. */
   functionId?: ModelCallFunctionId;
 }
@@ -310,7 +313,7 @@ export async function generateTextForRoute(
       model,
       ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
       ...(options?.functionId === undefined ? {} : { functionId: options.functionId }),
-    }, abortSignal, outputTokenLimit);
+    }, abortSignal, outputTokenLimit, undefined, options?.rejectCutOff);
 }
 
 /**
@@ -342,6 +345,7 @@ async function collectOneShotText(
   abortSignal: AbortSignal | undefined,
   outputTokenLimit: number | undefined,
   onUsage?: (usage: TokenUsage | undefined) => void,
+  rejectCutOff = false,
 ): Promise<string> {
     if (abortSignal?.aborted) throw new Error("LLM generation aborted");
     const outputLimitController = outputTokenLimit === undefined
@@ -353,6 +357,7 @@ async function collectOneShotText(
         : outputLimitController.signal
       : abortSignal;
     let outputLimitReached = false;
+    let stoppedAtLimit = false;
     let text = "";
     try {
     for await (const ev of provider.streamTurn({ ...request, functionId: request.functionId, abortSignal: providerAbortSignal })) {
@@ -375,6 +380,7 @@ async function collectOneShotText(
       }
       if (ev.type === "message_complete") {
         onUsage?.(ev.usage);
+        stoppedAtLimit = ev.stopReason === "max_tokens";
         break;
       }
       if (ev.type === "error") throw new Error(`LLM stream error: ${ev.error}`);
@@ -383,5 +389,6 @@ async function collectOneShotText(
       if (!outputLimitReached || abortSignal?.aborted) throw error;
     }
     if (abortSignal?.aborted) throw new Error("LLM generation aborted");
+    if (rejectCutOff && (outputLimitReached || stoppedAtLimit)) throw new CutOffAnswerError(text.trim());
     return text.trim();
 }
