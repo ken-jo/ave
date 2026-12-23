@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { supportsVision } from "../../../../engine/llm/vendor-capabilities.js";
 import type { ConversationModelView } from "../../../../shared/conversation-model.js";
 import type { ModelPick } from "../../../../shared/orchestrator.js";
+import type { SubAgentModel } from "../../../../shared/subagent-events.js";
+import { t } from "../../../../i18n/runtime.js";
 import type { ChatGroupEnvironment } from "../../components/ChatGroupSession.js";
-import { ModelPickLines } from "../../components/ModelPickLine.js";
+import { ModelPickLines, SubAgentModelLine } from "../../components/ModelPickLine.js";
 import type { AveApi } from "../../types.js";
 import { selectSubscriptionRuntimeUiPolicy } from "../../utils/subscription-runtime-ui-policy.js";
 import { useReasoningLevel } from "../../components/ReasoningSlider.js";
@@ -28,7 +30,7 @@ const own = {
   reasoning: { vendor: "claude", model: EASY, enableThinking: true, thinkingBudgetTokens: 4_000, outputTokenLimit: 32_000, catalogModel: undefined },
 } satisfies ConversationModelView["own"];
 const viewOf = (over: Partial<ConversationModelView> = {}): ConversationModelView => ({
-  sessionId: "s1", own, pick: judged, automatic: true, movesUp: true, auto: "ready", picksHere: true, hard: HARD, easy: EASY, ...over,
+  sessionId: "s1", own, pick: judged, automatic: true, movesUp: true, auto: "ready", picksHere: true, subAgentsByTask: null, hard: HARD, easy: EASY, ...over,
 });
 
 function host(initial: ConversationModelView) {
@@ -188,5 +190,37 @@ describe("the composer of a conversation with its own model", () => {
     expect(choiceOfRow("api:claude::m")).toEqual({ kind: "api", vendor: "claude", model: "m" });
     expect(choiceOfRow("claude-code::m")).toEqual({ kind: "subscription", provider: "claude-code", model: "m" });
     expect(choiceOfRow("api:nobody::m")).toBeNull();
+  });
+});
+
+function OpenSubAgent({ api, model, parent = "s1" }: { api: AveApi; model: SubAgentModel; parent?: string }) {
+  return (
+    <ConversationModelContext.Provider value={useConversationModel(api, "s1")}><SubAgentModelLine model={model} parentSessionId={parent} /></ConversationModelContext.Provider>
+  );
+}
+
+describe("the model of a sub-agent", () => {
+  const easyModel: SubAgentModel = { name: EASY, pick: judged };
+
+  it("says why, and lets the person choose for the next ones, there and back", async () => {
+    const { api, change } = host(viewOf({ subAgentsByTask: true }));
+    render(<OpenSubAgent api={api} model={easyModel} />);
+    expect(screen.getByRole("status").textContent).toBe(t("modelPick.first.easy", { model: EASY }));
+    fireEvent.click(await screen.findByRole("button", { name: t("modelPick.subAgent.keepHard", { model: HARD }) }));
+    expect(api.chatConversationModelSet).toHaveBeenCalledWith(expect.objectContaining({ choice: { kind: "sub-agents", byTask: false } }));
+    act(() => { change(viewOf({ subAgentsByTask: false })); });
+    expect(await screen.findByRole("button", { name: t("modelPick.subAgent.byTask") })).toBeTruthy();
+  });
+
+  it("offers nothing while the choice is off, and for a sub-agent of another conversation", async () => {
+    const { api } = host(viewOf({ subAgentsByTask: null }));
+    const { unmount } = render(<OpenSubAgent api={api} model={{ name: HARD }} />);
+    await act(async () => {});
+    expect(screen.getByRole("status").textContent).toBe(t("modelPick.subAgent.model", { model: HARD }));
+    expect(screen.queryByTestId("model-pick-change")).toBeNull();
+    unmount();
+    render(<OpenSubAgent api={host(viewOf({ subAgentsByTask: true })).api} model={easyModel} parent="other" />);
+    await act(async () => {});
+    expect(screen.queryByTestId("model-pick-change")).toBeNull();
   });
 });

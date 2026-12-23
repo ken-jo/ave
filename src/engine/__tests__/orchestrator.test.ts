@@ -10,6 +10,8 @@ import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js"
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import type { LLMSettings } from "../../data/settings-store.js";
 import { createProviderTransport } from "../../main/provider-transport.js";
+import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
+import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import type { ChatRouteRef } from "../../shared/chat-route.js";
 import type { DecisionModelEntry } from "../../shared/decision-model.js";
@@ -21,6 +23,7 @@ import { type TurnExtensionPolicy, turnExtensionPolicyContext } from "../../shar
 import { createDynamicTool } from "../../tools/base.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { ConversationLoop } from "../conversation-loop.js";
+import { PARENT_ALL_TOOL_SCOPE, SubAgentRunner, type SubAgentSpawnInput } from "../subagent-runner.js";
 import { createProvider } from "../llm/provider-factory.js";
 import type { StreamEvent } from "../llm/types.js";
 import { resumeJudge, wakeLocalJudge } from "../orchestrator.js";
@@ -105,6 +108,8 @@ function host(options: { orchestrator?: Partial<OrchestratorSettings>; judges?: 
   const orchestrator: OrchestratorSettings = { mode: "by-task", easy, raise: true, ...options.orchestrator };
   const secrets = new Map<string, string>([["llm.apiKey.claude", "claude-key"], ["llm.apiKey.openai", "openai-key"]]);
   const models: string[] = [];
+  /** The tools of each request, beside `models`. */
+  const offered: string[][] = [];
   /** Models whose server is closed, and its port. */
   const down = new Map<string, number>();
   const script: StreamEvent[][] = [];
@@ -116,7 +121,7 @@ function host(options: { orchestrator?: Partial<OrchestratorSettings>; judges?: 
       { type: "message_complete", stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 10 } },
     ];
   };
-  vi.mocked(createProvider).mockReset().mockImplementation(({ vendor }) => ({ vendor, streamTurn: ({ model }) => answer(model) }));
+  vi.mocked(createProvider).mockReset().mockImplementation(({ vendor }) => ({ vendor, streamTurn: ({ model, tools }) => { offered.push(tools?.map(({ name }) => name) ?? []); return answer(model); } }));
   const tool = { fails: true, run: undefined as undefined | (() => Promise<void>) };
   const toolRegistry = new ToolRegistry();
   toolRegistry.register(createDynamicTool({
@@ -152,7 +157,7 @@ function host(options: { orchestrator?: Partial<OrchestratorSettings>; judges?: 
     ]);
   };
   resumeJudge(entry);
-  return { down, llm, saved, secrets, models, entry, easy, tool, openLoop, callTool, script, sections };
+  return { offered, toolRegistry, down, llm, saved, secrets, models, entry, easy, tool, openLoop, callTool, script, sections };
 }
 
 const send = (loop: ConversationLoop, text: string, callbacks?: TurnCallbacks, options: Partial<RunTurnOptions> = {}) =>
@@ -806,5 +811,161 @@ describe("a conversation on the easy model moves up, once", () => {
     await send(loop, "Go on.");
     expect(new Set(models)).toEqual(new Set([EASY]));
     expect(loop.modelPick?.pinned).toBe(true);
+  });
+});
+
+describe("a sub-agent gets its model by its task", () => {
+  const TASK = "List the files that mention the old name.";
+  const ORIGIN = "11111111-1111-4111-8111-111111111111";
+  const delegating = async (options?: Parameters<typeof host>[0]) => {
+    const context = host(options);
+    const memoryManager = new MemoryManager({ aveDir: dir });
+    const parent = await context.openLoop({
+      memoryManager, systemPromptBuilder: new SystemPromptBuilder({ memoryManager, toolRegistry: context.toolRegistry }),
+      getDefaultProject: () => ({ projectRoot: dir, projectName: "project", isDefault: true }),
+    });
+    const runner = new SubAgentRunner({ parentDeps: parent.deps, toolRegistry: context.toolRegistry, subAgentMemoryManager: memoryManager });
+    const spawn = (input: Partial<SubAgentSpawnInput> = {}) => runner.spawn({
+      title: "Search", instructions: `Private profile text\n${TASK}`, toolScope: PARENT_ALL_TOOL_SCOPE, originSessionId: ORIGIN, spawnId: "one",
+      delegatedTask: { text: TASK, fromOutside: false }, ...input,
+    });
+    const { sessions } = memoryManager;
+    return { ...context, parent, runner, spawn, sessions };
+  };
+  const service = (entry: DecisionModelEntry, consents: Partial<DecisionModelEntry> = {}): DecisionModelEntry =>
+    ({ ...entry, runsOnThisComputer: false, consentedAt: "2026-12-01T00:00:00.000Z", ...consents });
+
+  it("runs an easy one on the easy model, with the judge reading the parent's words alone, and stays there when continued", async () => {
+    const { models, runner, spawn, sessions, saved, llm, callTool } = await delegating();
+    // Its rounds are used up, so it can be continued.
+    callTool("a");
+    const frames: unknown[] = [];
+    const { childSessionId } = await runner.spawn({
+      title: "Search", instructions: `Private profile text\n${TASK}`, toolScope: PARENT_ALL_TOOL_SCOPE, originSessionId: ORIGIN, spawnId: "one",
+      delegatedTask: { text: TASK, fromOutside: false }, maxRounds: 1,
+    }, { onActivity: ({ model }) => { frames.push(model); } });
+    expect(asked.map(({ state }) => JSON.parse(state) as unknown)).toEqual([{ message: TASK }]);
+    expect(models).toEqual([EASY]);
+    expect(frames.at(-1)).toMatchObject({ name: EASY, pick: { first: { reason: "easy", probability: 0.93 } } });
+    expect(sessions.loadSessionMetadata(childSessionId)).toMatchObject({ chatRoute: { model: EASY }, modelPick: { first: { reason: "easy" } } });
+    expect(runner.listPersistedSpawnsForOrigin(ORIGIN)).toMatchObject([{ childSessionId, model: { name: EASY } }]);
+    expect(recordModelCallUsage).toHaveBeenCalledWith(expect.objectContaining({ functionId: MODEL_CALL_FUNCTION_IDS.orchestrator }));
+
+    await runner.resume(childSessionId, "And the tests.", "Search", undefined, ORIGIN, "two");
+    expect(models).toEqual([EASY, EASY]);
+    expect(asked).toHaveLength(1);
+    says({ easy: 0.4 });
+    await spawn();
+    expect(models.at(-1)).toBe(HARD);
+    expect(llm).toEqual(saved);
+  });
+
+  it("offers the same tools on either model", async () => {
+    const { offered, spawn } = await delegating();
+    await spawn();
+    says({ easy: 0.1 });
+    await spawn();
+    expect(offered[0]).toContain("read_item");
+    expect(offered[1]).toEqual(offered[0]);
+  });
+
+  it("goes on with the hard model when it got stuck", async () => {
+    const { models, callTool, spawn, sessions, runner } = await delegating();
+    for (const id of ["a", "b", "c"]) callTool(id);
+    const { childSessionId } = await spawn({ maxRounds: 3 });
+    expect(models).toEqual([EASY, EASY, EASY]);
+    await vi.waitFor(() => { expect(sessions.loadSessionMetadata(childSessionId)?.modelPick?.raised?.reason).toBe("tools-failed"); });
+    // The row names the model that did the work so far.
+    expect(runner.listPersistedSpawnsForOrigin(ORIGIN)).toMatchObject([{ model: { name: EASY } }]);
+    await runner.resume(childSessionId, "Go on.", "Search", undefined, ORIGIN, "two");
+    expect(models.at(-1)).toBe(HARD);
+  });
+
+  it.each<[string, Partial<SubAgentSpawnInput>, Parameters<typeof host>[0]?]>([
+    ["its caller takes no part", { delegatedTask: undefined }],
+    ["the profile names a model", { profileModel: "gpt-5.4-mini" }],
+    ["the mode is always the same model", {}, { orchestrator: { mode: "same" } }],
+    ["nobody can answer", {}, { deps: { headless: true } }],
+    ["no window can show a question", {}, { deps: { approvalSurface: "unavailable" } }],
+  ])("is not judged when %s", async (_name, input, options) => {
+    const { models, spawn } = await delegating(options);
+    await spawn(input);
+    expect(models).toHaveLength(1);
+    expect(models).not.toContain(EASY);
+    expect(asked).toEqual([]);
+  });
+
+  it.each<[string, TurnExtensionPolicy]>([
+    ["a schedule in the open conversation", { allowExternalHooks: true, withholdSessionAuthority: true }],
+    ["a headless run", { allowExternalHooks: true, headless: true }],
+  ])("is not judged when it was started by %s", async (_name, policy) => {
+    const { models, spawn } = await delegating();
+    await turnExtensionPolicyContext.run(policy, () => spawn());
+    expect(models).toEqual([HARD]);
+    expect(asked).toEqual([]);
+  });
+
+  it("leaves the person's choice in the parent conversation alone", async () => {
+    const { parent, models, spawn, easy } = await delegating();
+    const originSessionId = parent.getSessionId();
+    await parent.pickSubAgentModels(false);
+    await spawn({ originSessionId });
+    expect(models).toEqual([HARD]);
+    await parent.pickSubAgentModels(true);
+    await spawn({ originSessionId });
+    expect(models).toEqual([HARD, EASY]);
+    await parent.setConversationRoute(easy);
+    await spawn({ originSessionId });
+    expect(models).toEqual([HARD, EASY, HARD]);
+    expect(asked).toHaveLength(1);
+  });
+
+  it("sends text that may come from outside only to a judge that may read tool results", async () => {
+    const { entry, sections, models, sessions, spawn } = await delegating();
+    const outside = { delegatedTask: { text: TASK, fromOutside: true } };
+    sections.decisionModels = [service(entry)];
+    const { childSessionId } = await spawn(outside);
+    expect(asked).toEqual([]);
+    expect(sessions.loadSessionMetadata(childSessionId)?.modelPick?.first).toMatchObject({ reason: "outside-text", model: HARD });
+    sections.decisionModels = [service(entry, { resultsConsentedAt: "2026-12-01T00:00:00.000Z" })];
+    await spawn(outside);
+    sections.decisionModels = [entry];
+    await spawn(outside);
+    expect(asked).toHaveLength(2);
+    expect(models).toEqual([HARD, EASY, EASY]);
+  });
+
+  it("knows from the parent's turn whether the text may come from outside", async () => {
+    const { entry, sections, script, toolRegistry, parent, runner, models } = await delegating();
+    sections.decisionModels = [service(entry)];
+    toolRegistry.register(createAgentSpawnTool({ getRunner: () => runner, emit: () => {} }));
+    toolRegistry.register(createDynamicTool({
+      name: "web_fetch", description: "web", source: "builtin", category: "read", isReadOnly: () => true, arbitraryEgress: true, externalContentResult: true,
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "page", isError: false }),
+    }));
+    const calls = (name: string, input: Record<string, unknown>): StreamEvent[] => [
+      { type: "tool_call", id: `call-${name}-${script.length}`, name, input },
+      { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 40, outputTokens: 4 } },
+    ];
+    const delegate = () => calls("agent_spawn", { title: "Search", instructions: TASK });
+    const messages = () => asked.map(({ state }) => (JSON.parse(state) as { message: string }).message);
+    says({ easy: 0.1 });
+    script.push(delegate());
+    await send(parent, "Clean up.");
+    expect(messages()).toEqual(["Clean up.", TASK]);
+    script.push(calls("web_fetch", {}), delegate());
+    await send(parent, "Look on the web.");
+    expect(messages()).toEqual(["Clean up.", TASK]);
+    expect(models.every((model) => model === HARD)).toBe(true);
+  });
+
+  it("lets several wait side by side for a silent judge, one second in all, and runs them on the hard model", async () => {
+    const { models, spawn } = await delegating();
+    judge = () => undefined;
+    const startedAt = performance.now();
+    await Promise.all(["a", "b", "c", "d"].map((spawnId) => spawn({ spawnId })));
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+    expect(models).toEqual([HARD, HARD, HARD, HARD]);
+    expect(asked).toHaveLength(4);
   });
 });

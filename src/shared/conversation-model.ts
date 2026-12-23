@@ -25,6 +25,8 @@ export interface ConversationModelView {
   /** The two sides, by name; `easy` is null while none is set. */
   hard: string;
   easy: string | null;
+  /** Whether the next sub-agents get their model by their task; null while the orchestrator is off or the person picked the model here. */
+  subAgentsByTask: boolean | null;
 }
 
 export type ConversationModelReadResult = { ok: true; view: ConversationModelView } | { ok: false; error: string };

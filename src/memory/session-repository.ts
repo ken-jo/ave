@@ -36,7 +36,7 @@ import {
   isA2ATerminalTaskState,
   type A2AProjectedTaskState,
 } from "../shared/a2a.js";
-import type { SubAgentSuspensionReason } from "../shared/subagent-events.js";
+import { storedSubAgentModel, type SubAgentModel, type SubAgentSuspensionReason } from "../shared/subagent-events.js";
 import {
   buildToolResultStrippedStub,
   buildToolResultTruncatedStub,
@@ -267,6 +267,7 @@ export interface RestoredSubAgentSession {
   modifiedAt: Date;
   taskState?: A2AProjectedTaskState;
   toolUseId?: string;
+  model?: SubAgentModel;
 }
 
 export interface ListSessionsOptions {
@@ -385,6 +386,8 @@ export interface SessionMetadata {
   chatRoute?: ChatRouteRef;
   /** Why it runs there, when the orchestrator or the person picked. */
   modelPick?: ModelPick;
+  /** The person keeps the sub-agents of this conversation on the model in Settings. */
+  subAgentsOnHard?: true;
 }
 
 function asTerminalA2ATaskState(value: unknown): A2AProjectedTaskState | undefined {
@@ -838,6 +841,7 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
     goal,
     chatRoute: isChatRouteRef(raw.chatRoute) ? raw.chatRoute : undefined,
     modelPick: normalizeModelPick(raw.modelPick),
+    subAgentsOnHard: raw.subAgentsOnHard === true ? true : undefined,
     archivedAt: typeof raw.archivedAt === "string" ? raw.archivedAt : undefined,
     unreadSince: typeof raw.unreadSince === "string" ? raw.unreadSince : undefined,
     paneTabId: typeof raw.paneTabId === "string" && raw.paneTabId.length > 0 ? raw.paneTabId : undefined,
@@ -2127,6 +2131,7 @@ export class SessionRepository {
       // Never index a failed read or attribute metadata to a replacement file.
       if (metadata && version && version === metadataVersion(path)) next.set(id, { origin, version });
       if (origin !== originSessionId || !metadata?.spawnId) continue;
+      const model = storedSubAgentModel(metadata);
       rows.push({
         spawnId: metadata.spawnId,
         childSessionId: id,
@@ -2134,6 +2139,7 @@ export class SessionRepository {
         modifiedAt: stat.mtime,
         ...(metadata.subAgentTaskState ? { taskState: metadata.subAgentTaskState } : {}),
         ...(metadata.originToolUseId ? { toolUseId: metadata.originToolUseId } : {}),
+        ...(model ? { model } : {}),
       });
     }
     this.spawnVersions = next;

@@ -1,5 +1,5 @@
 import type { ConversationModelReadResult, ConversationModelRequest, ConversationModelSetResult } from "../../shared/conversation-model.js";
-import { conversationModelView, routeOfChoice } from "../handlers/conversation-model.js";
+import { conversationModelView, isSubAgentChoice, routeOfChoice } from "../handlers/conversation-model.js";
 import { captureKeyboardSurface, surfaceForContents } from "../../main/approval-surfaces.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
 import { SHA256_HEX } from "../../lib/hex-digest-equal.js";
@@ -1995,6 +1995,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if ((choice as Partial<ConversationModelRequest["choice"]> | null)?.kind === "auto") {
       if (conversationModelView(settingsService, conversationLoop).auto !== "ready") return { ok: false, error: "invalid-args" };
       await conversationLoop.resumeModelPick();
+      return { ok: true };
+    }
+    if (isSubAgentChoice(choice)) {
+      await conversationLoop.pickSubAgentModels(choice.byTask);
       return { ok: true };
     }
     const chosen = routeOfChoice(settingsService, choice);

@@ -15,7 +15,9 @@ import { endShellSession } from "../tools/shell-tools.js";
 import { endSessionScopedPermissions } from "../permissions/session-scope-end.js";
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
 import { updateApprovalSurface } from "../permissions/approval-surface-registry.js";
+import { chatRouteModelName, conversationModelOverride } from "./conversation-route.js";
 import type {
+  DelegatedTask,
   TurnCallbacks,
   TurnInputRequired,
   TurnStopReason,
@@ -125,11 +127,13 @@ import {
   subAgentRunStatusFromTaskState,
   type A2AProjectedTaskState,
 } from "../shared/a2a.js";
-import type {
-  SessionActivity,
-  SessionActivitySnapshot,
-  SubAgentRunStatus,
-  SubAgentSuspension,
+import {
+  type SessionActivity,
+  type SessionActivitySnapshot,
+  storedSubAgentModel,
+  type SubAgentModel,
+  type SubAgentRunStatus,
+  type SubAgentSuspension,
 } from "../shared/subagent-events.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityForLifetime } from "../shared/turn-extension-policy.js";
@@ -217,6 +221,8 @@ export interface SubAgentSpawnInput {
   /** The task the PARENT wrote, before any agent-profile body is rendered around it. Only a caller that can vouch for that sets it, and only a run that has it can have its child's approvals routed to its parent. Separate from `instructions`
    * because `instructions` is what the CHILD is given, which for a profile spawn is the profile body followed by the task. A judgement made against the profile body is a judgement against a role description that justifies almost anything. */
   parentAuthoredTask?: string;
+  /** Picks the sub-agent's model by its task. Set only by callers whose sub-agents take part in that choice. */
+  delegatedTask?: DelegatedTask;
   /** Authorized project root inherited from the spawning conversation/work item. */
   projectRoot?: string;
   /** Human-readable project name paired with the project root. */
@@ -256,7 +262,7 @@ interface StageSubAgentScope {
 }
 
 type StageSubAgentInput = Pick<SubAgentSpawnInput,
-  "title" | "instructions" | "spawnId" | "toolUseId" | "toolScope" | "profileModel" | "profileMode"> & {
+  "title" | "instructions" | "spawnId" | "toolUseId" | "toolScope" | "profileModel" | "profileMode" | "delegatedTask"> & {
     approvalProvenance?: SubAgentApprovalProvenance | null;
   };
 
@@ -265,6 +271,7 @@ export interface SubAgentActivityUpdate {
    * overwrites the spawn's entries with this array rather than appending. Already DLP-masked at the accumulator source. */
   entries: ChatEntry[];
   toolCallCount: number;
+  model?: SubAgentModel;
 }
 
 export interface SubAgentSpawnResult {
@@ -815,6 +822,14 @@ function buildChildSessionId(originSessionId?: string): string {
 function originSessionTag(originSessionId: string): string {
   return sha256Hex(originSessionId).slice(0, 8);
 }
+
+/** What a sub-agent's session file keeps of its model, so that a continued one stays on it. */
+const routeToKeep = (child: ConversationLoop) => ({ chatRoute: child.nextConversationRoute, modelPick: child.modelPick });
+
+const modelOf = (child: ConversationLoop): SubAgentModel => ({
+  name: conversationModelOverride(child) ?? chatRouteModelName(child.deps.settingsService, child.conversationRoute),
+  ...(child.modelPick ? { pick: child.modelPick } : {}),
+});
 
 /** Resolve model overrides against the active provider; null retains its model and explicit IDs need catalog support.
  * Subscription candidates require independent main-owned live-catalog validation before transport. */
@@ -1660,6 +1675,14 @@ export class SubAgentRunner {
     };
   }
 
+  /** The person's or the profile's own choice comes before the choice by task. */
+  private picksModelFor({ delegatedTask, profileModel, originSessionId }: SubAgentSpawnInput): boolean {
+    const { settingsService, memoryManager } = this.deps.parentDeps;
+    if (!delegatedTask || profileModel || settingsService.get("orchestrator")?.mode !== "by-task") return false;
+    const parent = originSessionId === undefined ? undefined : memoryManager.sessions.loadSessionMetadata(originSessionId);
+    return !parent?.modelPick?.pinned && !parent?.subAgentsOnHard;
+  }
+
   /** Authorize downward directives from host-written spawn ownership, never transcript claims; nested parents are refused.
    * Persist before queueing and acknowledge only on injection; retain undelivered guidance for resume and refuse children that are neither live nor resumable. */
   async queueParentMessageToChild(
@@ -2257,6 +2280,7 @@ export class SubAgentRunner {
         .filter(isGenericMessage)
         .map(hideUnhydratedToolResultStub)
         .map(serializeHistoryMessage);
+      const model = meta ? storedSubAgentModel(meta) : undefined;
       return {
         ok: true as const,
         childSessionId: id,
@@ -2264,6 +2288,7 @@ export class SubAgentRunner {
         ...(meta?.subAgentTitle ? { title: meta.subAgentTitle } : {}),
         ...(meta?.spawnId ? { spawnId: meta.spawnId } : {}),
         ...(meta?.originToolUseId ? { originToolUseId: meta.originToolUseId } : {}),
+        ...(model ? { model } : {}),
       };
     };
 
@@ -3225,6 +3250,7 @@ export class SubAgentRunner {
       terminalResult: SubAgentSpawnResult,
     ): Parameters<MemoryManager["sessions"]["saveSessionMetadata"]>[1] => ({
       ...spawnMetadata,
+      ...routeToKeep(child),
       cumulativeRounds: terminalResult.turnCount,
       subAgentTaskState: projectSubAgentResultState(terminalResult),
       subAgentSuspensionReason: terminalResult.suspension?.reason,
@@ -3351,6 +3377,7 @@ export class SubAgentRunner {
       callbacks?.onActivity?.({
         entries,
         toolCallCount: totalToolCalls,
+        model: modelOf(child),
       });
     };
     const streamEmitter = createCoalescedEmitter(
@@ -3414,6 +3441,7 @@ export class SubAgentRunner {
           claimRound,
           sessionIdOverride: childSessionId,
           spawnDepth: stageParent ? 2 : 1,
+          ...(this.picksModelFor(input) ? { delegatedTask: input.delegatedTask } : {}),
           ...(stageScope ? { stageSubAgents: true as const } : {}),
           ...(executionPolicy
             ? { approvalReasonPrefix: executionPolicy.approvalReasonPrefix }
@@ -4281,6 +4309,7 @@ export class SubAgentRunner {
       callbacks?.onActivity?.({
         entries,
         toolCallCount: totalToolCalls,
+        model: modelOf(child),
       });
     };
     const streamEmitter = createCoalescedEmitter(
@@ -4390,6 +4419,7 @@ export class SubAgentRunner {
       + (result.ok && persistedResumeReason === "question" ? 1 : 0);
     const metadataForResult = (terminalResult: SubAgentSpawnResult) => ({
       ...meta,
+      ...routeToKeep(child),
       sessionKind: "subagent" as const,
       budgetResumeCount: nextBudgetResumeCount,
       questionAnswerCount: nextQuestionAnswerCount,

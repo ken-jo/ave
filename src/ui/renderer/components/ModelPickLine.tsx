@@ -1,13 +1,15 @@
-import { useId, useState } from "react";
+import { useContext, useId, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ConversationModelChoice, ModelPick } from "../../../shared/orchestrator.js";
-import type { ConversationModel } from "../hooks/use-conversation-model.js";
+import type { SubAgentModel } from "../../../shared/subagent-events.js";
+import { ConversationModelContext, type ConversationModel } from "../hooks/use-conversation-model.js";
 
 const FIRST_TEXT = {
   easy: "modelPick.first.easy",
   hard: "modelPick.first.hard",
   "judge-failed": "modelPick.first.judgeFailed",
   "easy-unavailable": "modelPick.first.easyUnavailable",
+  "outside-text": "modelPick.first.outsideText",
   attachment: "modelPick.first.attachment",
   "too-long": "modelPick.first.tooLong",
 } as const;
@@ -81,8 +83,35 @@ export function ModelPickLines({ model, messageId, onOpenProviders }: {
   );
 }
 
+/** Which model a sub-agent runs on and why, with the way to choose for the next ones of the open conversation. */
+export function SubAgentModelLine({ model, parentSessionId }: { model: SubAgentModel; parentSessionId: string | undefined }) {
+  const { t } = useTranslation();
+  const conversation = useContext(ConversationModelContext);
+  const { pick, name } = model;
+  const step = pick?.raised ?? pick?.first;
+  const text = !step ? t("modelPick.subAgent.model", { model: name })
+    : step === pick?.raised ? pick.raised.held
+      ? t("modelPick.held", { model: pick.raised.model, held: pick.raised.held })
+      : t(RAISED_TEXT[pick.raised.reason], { model: pick.raised.model })
+      : pick?.first ? t(FIRST_TEXT[pick.first.reason], { model: name, easy: conversation?.view.easy ?? "" }) : "";
+  const byTask = conversation && conversation.view.sessionId === parentSessionId ? conversation.view.subAgentsByTask : null;
+  const other = byTask === null ? undefined : {
+    choice: { kind: "sub-agents" as const, byTask: !byTask },
+    label: byTask ? t("modelPick.subAgent.keepHard", { model: conversation?.view.hard ?? "" }) : t("modelPick.subAgent.byTask"),
+  };
+  return (
+    <PickLine
+      step={step ?? {}}
+      text={text}
+      probabilityLabel={t(pick?.raised?.reason === "answer-was-wrong" ? "modelPick.wrongProbability" : pick?.raised ? "modelPick.hardProbability" : "modelPick.easyProbability")}
+      {...(other ? { other } : {})}
+      choose={conversation?.choose ?? (async () => null)}
+    />
+  );
+}
+
 function PickLine({ step, text, probabilityLabel, other, chosen, choose, onConnect }: {
-  step: Step;
+  step: Partial<Pick<Step, "judge" | "probability" | "latencyMs" | "reason">>;
   text: string;
   probabilityLabel: string;
   other?: { choice: ConversationModelChoice; label: string };

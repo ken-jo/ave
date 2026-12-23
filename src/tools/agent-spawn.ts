@@ -3,6 +3,7 @@ import { createDynamicTool, toolSessionId, type Tool } from "./base.js";
 import {
   exactToolScope,
   PARENT_ALL_TOOL_SCOPE,
+  type SubAgentActivityUpdate,
   type SubAgentRunner,
   type SubAgentSpawnResult,
   type SubAgentToolScope,
@@ -314,13 +315,14 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               ...promptPayload,
             });
           },
-          onActivity: (u: { entries: ChatEntry[]; toolCallCount: number }) =>
+          onActivity: (u: SubAgentActivityUpdate) =>
             emit({
               spawnId,
               type: "activity" as const,
               taskState: projectSubAgentRunState("running"),
               entries: u.entries,
               toolCallCount: u.toolCallCount,
+              model: u.model,
               ...promptPayload,
               ...linkedPayload(),
             }),
@@ -339,6 +341,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
           toolScope,
           profileModel: profile?.model,
           profileMode: profile?.mode,
+          delegatedTask: { text: instructions, fromOutside: ctx.metadata?.memoryWriteTainted !== false },
         };
         const activePluginIds = ctx.metadata?.activePluginIds;
         const run = async () => stageSpawn

@@ -5,6 +5,7 @@
  */
 import type { SerializedHistoryMessage } from "./chat-history.js";
 import type { SessionKind } from "./session-lookup.js";
+import type { SubAgentModel } from "./subagent-events.js";
 
 /** A sub-agent row rebuilt from persisted metadata; live spawn events do not survive restart. */
 export interface RestoredSubAgentRow {
@@ -14,6 +15,7 @@ export interface RestoredSubAgentRow {
   modifiedAt: string;
   taskState?: string;
   toolUseId?: string;
+  model?: SubAgentModel;
 }
 
 /** The active loop's history. A refused read gets {@link RefusedChatHistory} instead. */
