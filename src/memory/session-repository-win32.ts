@@ -199,10 +199,16 @@ export class WindowsSessionRepository extends SessionRepository {
     const path = turnInflightPath(this.sessionsDir, sessionId);
     const hadJournal = lstatSync(path, { throwIfNoEntry: false }) !== undefined;
     liveTurnJournals.set(path, (liveTurnJournals.get(path) ?? 0) + 1);
-    if (hadJournal) {
-      await this.withSearchSourceWrite(sessionId, () => writeTurnInflightRecord(path, { v: 1, startedAt }));
-    } else {
-      await writeTurnInflightRecord(path, { v: 1, startedAt });
+    try {
+      if (hadJournal) {
+        await this.withSearchSourceWrite(sessionId, () => writeTurnInflightRecord(path, { v: 1, startedAt }));
+      } else {
+        await writeTurnInflightRecord(path, { v: 1, startedAt });
+      }
+    } catch (error) {
+      // The caller goes on without a journal and never ends it.
+      this.endTurnJournal(sessionId);
+      throw error;
     }
   }
 
@@ -361,11 +367,19 @@ export class WindowsSessionRepository extends SessionRepository {
   private flushSearchWrites(...[admit, readPolicy]: Parameters<SearchIndexWork>): void {
     const pending = this.pendingSearchWrites;
     if (pending.size === 0 && !this.searchRepairOwed) return;
-    // The sources moved during the check. The rows stay owed; only a refused policy asks for a full repair.
+    // The sources moved during the check: the rows stay owed.
     if (admit() === "inactive" && readPolicy() !== "inactive") return;
     this.searchRepairOwed = false;
+    if (!this.canUseSearchIndex("write", admit)) {
+      if (readPolicy() === "inactive") {
+        // The full repair marked on disk covers the rows. Kept, they would ask for a check again and again.
+        this.recordSearchRepairIntent();
+        pending.clear();
+      }
+      return;
+    }
     // Recovery may have already projected every pending source change.
-    if (!this.canUseSearchIndex("write", admit) || pending.size === 0) return;
+    if (pending.size === 0) return;
     try {
       if (!this.searchIndex.open()) throw new Error("could not open session search index for writing");
       for (const sessionId of pending.keys()) {

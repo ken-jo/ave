@@ -5,6 +5,7 @@ import { deferred } from "../../__tests__/support/deferred.js";
 import { useTempDirs } from "../../__tests__/test-helpers.js";
 import { SessionSearchIndex, type SessionSearchIndexPolicy } from "../session-search-index.js";
 import { WindowsSessionRepository } from "../session-repository-win32.js";
+import * as journal from "../session-turn-journal.js";
 
 const ID = "aaaaaaaa-1111-4222-8333-555555555555";
 const OTHER = "bbbbbbbb-1111-4222-8333-555555555555";
@@ -194,5 +195,45 @@ describe("index maintenance while a turn runs", () => {
     repository.endTurnJournal(ID);
     await settled(repository);
     expect(check).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks once for the row of another conversation while the policy refuses, and repairs everything afterwards", async () => {
+    const { repository, check, marker, aveDir } = await running();
+    check.mockResolvedValue(() => "inactive");
+    await repository.saveSession(OTHER, [row("user", "changed text", "row-c")]);
+    await settled(repository);
+    const rows = [ASKED, ANSWER];
+    for (const round of [1, 2, 3]) {
+      rows.push(row("assistant", `result ${round}`, `round-${round}`));
+      await repository.appendSessionProgress(ID, [...rows]);
+      await settled(repository);
+    }
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(existsSync(marker)).toBe(true);
+
+    check.mockResolvedValue(live);
+    repository.endTurnJournal(ID);
+    repository.clearTurnJournal(ID);
+    await settled(repository);
+    expect(check).toHaveBeenCalledTimes(2);
+    expect(matches(aveDir, "changed text")).toEqual([OTHER]);
+    expect(matches(aveDir, "finished answer")).toEqual([ID]);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it.each([["", false], [" over an interrupted one", true]])("does not wait for a turn whose journal could not be written%s", async (_name, interrupted) => {
+    const { repository, check, marker, aveDir } = await running();
+    repository.endTurnJournal(ID);
+    if (!interrupted) repository.clearTurnJournal(ID);
+    await settled(repository);
+    vi.spyOn(journal, "writeTurnInflightRecord").mockRejectedValueOnce(new Error("disk full"));
+    await expect(repository.beginTurnJournal(ID, 2000)).rejects.toThrow("disk full");
+    await settled(repository);
+    check.mockClear();
+    await repository.saveSession(ID, [ASKED, ANSWER]);
+    await settled(repository);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(matches(aveDir, "finished answer")).toEqual([ID]);
+    expect(existsSync(marker)).toBe(false);
   });
 });
