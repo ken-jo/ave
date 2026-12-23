@@ -198,7 +198,7 @@ For local unsigned verification:
 node scripts/build-installers.mjs --current --skip-code-sign
 ```
 
-macOS installer and macOS development support Apple Silicon only. Intel Mac (`darwin/x64`) is not supported and fails fast during `uv` bootstrap or installer build.
+macOS installer and macOS development support Apple Silicon only. The installed app needs macOS 15 or later. Intel Mac (`darwin/x64`) is not supported and fails fast during `uv` bootstrap or installer build.
 
 The packaged app includes the `ave://` deep link protocol and the target-specific `uv` binary for Python bootstrap. Development `postinstall` prepares only the current platform binary under `resources/uv/<platform>-<arch>/uv`; installer builds stage the target binary under `resources/uv-runtime/` immediately before packaging.
 
