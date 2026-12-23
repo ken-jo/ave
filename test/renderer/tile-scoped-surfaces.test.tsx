@@ -341,10 +341,10 @@ describe("overlay cards with two tiles", () => {
       freshHistory.resolve({ sessionId: freshSessionId, messages: [] });
       // Main and the session-list refresh can finish before React publishes the new owner.
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      expect(api.chatSend).not.toHaveBeenCalled();
     });
 
-    // Start a fresh conversation and preserve plugin provenance on its first staged prompt.
+    // Start a fresh conversation and preserve plugin provenance on its first staged prompt. The session a send expects is the one its
+    // committed render holds, so a send that overtook the new owner would name the old session here, however fast React committed.
     await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(1));
     expect(api.chatNew.mock.invocationCallOrder[0]!).toBeLessThan(api.chatSend.mock.invocationCallOrder[0]!);
     expect(api.chatSend.mock.calls[0]![2]).toBe("plugin-emitted");

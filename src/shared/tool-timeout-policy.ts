@@ -234,6 +234,12 @@ export function nativePluginChildStopBudgetMs(): number {
     + containerHolderStopMs();
 }
 
+/** Ending a plugin child that runs no stop hook of its own: stdin EOF grace, the force signal's delay, then its exit. */
+export function pluginChildTerminationBudgetMs(): number {
+  return TOOL_TIMEOUT_POLICY.pluginShutdownKillGraceMs + TOOL_TIMEOUT_POLICY.pluginChildForceKillMs
+    + TOOL_TIMEOUT_POLICY.processTreeKillMs;
+}
+
 /** Constructing a native plugin child: native startup, the construct request (import plus factory), and, after a
  * refused bring-up, the disposal deadline, so a termination verified in time never becomes a factory timeout.
  * Row-2 admission also runs inside this budget: the egress lease and the holder's own start with its `mxcExtensionReadinessMs` (30 s) deadline. */
