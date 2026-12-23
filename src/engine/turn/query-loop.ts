@@ -15,7 +15,7 @@ import {
 import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
 import { hostContextBaseline, hostPartsPatch, latestSystemPromptSha256, SKILL_MEMORY_KEY, systemPromptSha256, turnContextBaseline } from "./host-parts.js";
 import { renderTurnContext } from "../../prompts/turn-context.js";
-import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { isUnattendedTurn, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
 import type { CachedChatRequest, GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
@@ -2036,7 +2036,7 @@ export async function queryLoop(
           checkToolResult: createToolResultCheck({
             deps: self.deps,
             sessionId: bounds?.sessionIdOverride ?? self.sessionId,
-            unattended: bounds.unattendedAuthority !== undefined || self.deps.headless === true || turnExtensionPolicyContext.getStore()?.unattendedStage !== undefined,
+            unattended: isUnattendedTurn(bounds.sessionIdOverride ?? self.sessionId),
             canShow: self.sessionKind === "main" && self.deps.headless !== true && (bounds.spawnDepth ?? 0) === 0,
             findTool: (name) => self.deps.toolRegistry.findByName(name),
             producerOf: toolResultProducerIn(self.history.getMessages()),

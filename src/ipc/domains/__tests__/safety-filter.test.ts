@@ -79,7 +79,7 @@ describe("a result that was held back", () => {
     expect(await call(SETTINGS.heldResult, { sessionId: SESSION, id: "../../settings" })).toEqual({ ok: false, error: "held-result-gone" });
   });
 
-  it("lies where the agent's file tools and shell cannot read", () => {
+  it("lies in a protected folder, which the agent's file tools read only after the person allows it on a card", () => {
     expect(isSensitivePath(join(home, "safety-filter", "abc", `${ID}.json`), "read")).toBeTruthy();
     expect(isSensitivePath(join(home, "safety-filter", "abc", `${ID}.json`), "write")).toBeTruthy();
   });
