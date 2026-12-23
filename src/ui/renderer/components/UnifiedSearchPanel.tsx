@@ -1,5 +1,5 @@
 import { EmptyState } from "../../../components/ui/empty-state.js";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import { BookMarked, Clock3, FileText, Repeat2, Search, Pin, X } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
@@ -133,6 +133,7 @@ export function UnifiedSearchPanel({
     reset: resetMemorySearch,
   } = useMemorySearch(api, project, { sessionsVisible: open, keepNotes: true });
 
+  const conversationSection = useRef<HTMLElement>(null);
   const trimmedQuery = query.trim();
 
   useEffect(() => {
@@ -408,6 +409,7 @@ export function UnifiedSearchPanel({
 
             {/* Last, because it is answered last: nothing above it moves. */}
             <SearchSection
+              ref={conversationSection}
               title={t("unifiedSearchPanel.sectionConversationContent")}
               count={sessionResults.length}
               icon={<Clock3 className="h-3.5 w-3.5" />}
@@ -432,7 +434,7 @@ export function UnifiedSearchPanel({
         )}
         {/* Below the list and outside its scroll area: always in view, and it moves no result. */}
         {open && (
-          <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={trimmedQuery ? sessionResults.length : undefined} onRetry={retrySessions} />
+          <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={trimmedQuery ? sessionResults.length : undefined} onRetry={retrySessions} section={conversationSection} />
         )}
       </div>
     </div>
@@ -440,12 +442,14 @@ export function UnifiedSearchPanel({
 }
 
 function SearchSection({
+  ref,
   title,
   count,
   icon,
   loading,
   children,
 }: {
+  ref?: React.Ref<HTMLElement>;
   title: string;
   count: number;
   icon: React.ReactNode;
@@ -455,7 +459,7 @@ function SearchSection({
   const { t } = useTranslation();
   if (!loading && count === 0) return null;
   return (
-    <section className="border-b last:border-b-0" data-testid={`unified-search-section-${title}`}>
+    <section ref={ref} className="border-b last:border-b-0" data-testid={`unified-search-section-${title}`}>
       <div className="flex items-center gap-2 px-3 py-2 text-micro font-medium text-muted-foreground">
         {icon}
         <span>{title}</span>
