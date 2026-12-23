@@ -336,7 +336,7 @@ export async function runHostFetchHops(options: HostFetchHopOptions): Promise<Re
         assertHopAllowed();
         credentialUse?.assertLive("before-send");
         handedOff = true;
-        onHandedOff?.();
+        try { onHandedOff?.(); } catch { /* an observer never changes the request */ }
         if (hop > 0) {
           auditHop?.({ method: METHODS.includes(method) ? method : "OTHER", effect: methodEffect(method), hop });
         }
