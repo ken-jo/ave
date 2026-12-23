@@ -41,6 +41,8 @@ export interface MemoryMapProgress { jobId: string; phase: 'embedding' | 'neighb
 export interface MemoryEmbeddingProvider {
   id: string;
   models: string[];
+  /** Everything else this route lists; it may be picked when a listing tags an embedding model wrongly or not at all. */
+  otherModels?: string[];
   route?: { endpointId: string; origin: string };
   reason?: 'provider-no-embedding-model' | 'provider-route-ineligible';
 }

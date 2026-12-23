@@ -42,6 +42,8 @@ import { createLogger } from "../../lib/logger.js";
 const log = createLogger("ave");
 
 const DEFAULT_TIMEOUT_MS = 8_000;
+/** For the second question that only adds kinds; the chat list is already in hand. */
+const KIND_LIST_TIMEOUT_MS = 3_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_MODEL_IDS = 2_000;
 const MAX_MODEL_ID_LENGTH = 256;
@@ -100,21 +102,24 @@ function modelListPageRows(vendor: LLMVendor, payload: unknown): unknown[] {
     });
   }
   if (vendor !== "gemini") return rows;
-  const chatRows: unknown[] = [];
+  const geminiRows: unknown[] = [];
   for (const row of rows) {
     if (row === null || typeof row !== "object") continue;
     const record = row as Record<string, unknown>;
     const methods = record.supportedGenerationMethods;
-    if (!Array.isArray(methods) || !methods.includes("generateContent")) continue;
+    if (!Array.isArray(methods)) continue;
+    const chat = methods.includes("generateContent");
+    if (!chat && !methods.includes("embedContent")) continue;
     if (typeof record.name !== "string") continue;
-    chatRows.push({
+    geminiRows.push({
       ...record,
       id: record.name.replace(/^models\//u, ""),
       context_length: record.inputTokenLimit,
       max_output_tokens: record.outputTokenLimit,
+      ...(chat ? {} : { supported_output_modalities: ["embedding"] }),
     });
   }
-  return chatRows;
+  return geminiRows;
 }
 
 export type LlmModelListFetchOptions = {
@@ -635,8 +640,17 @@ export function modelListPayloadIsComplete(payload: unknown, modelCount: number)
 }
 
 export function parseStandardModelListEntries(payload: unknown): LlmModelListEntry[] {
-  const rows = modelListRows(payload);
+  const entries = modelListEntriesFrom(modelListRows(payload));
+  if (entries.length === 0) {
+    throw new ModelListError(
+      "invalid-model-list-response",
+      "model list response did not contain model ids",
+    );
+  }
+  return entries;
+}
 
+function modelListEntriesFrom(rows: readonly unknown[]): LlmModelListEntry[] {
   const entries: LlmModelListEntry[] = [];
   const seen = new Set<string>();
   for (const row of rows) {
@@ -646,14 +660,50 @@ export function parseStandardModelListEntries(payload: unknown): LlmModelListEnt
     entries.push(entry);
     if (entries.length >= MAX_MODEL_IDS) break;
   }
-
-  if (entries.length === 0) {
-    throw new ModelListError(
-      "invalid-model-list-response",
-      "model list response did not contain model ids",
-    );
-  }
   return entries;
+}
+
+/** The second address of a vendor that states kinds somewhere else than in the list chat uses. */
+function kindListUrl(vendor: LLMVendor, endpoint: string): string | null {
+  const url = new URL(endpoint);
+  if (vendor === "openrouter") {
+    // The default answer lists text models only.
+    url.searchParams.set("output_modalities", "embeddings,decisions");
+    return url.toString();
+  }
+  const path = vendor === "ollama" ? "/api/tags" : vendor === "lmstudio" ? "/api/v1/models" : null;
+  if (path === null || !url.pathname.endsWith("/v1/models")) return null;
+  url.pathname = url.pathname.replace(/\/v1\/models$/u, path);
+  return url.toString();
+}
+
+/** The local servers' own rows in the shape of a standard list. A row that states no kind says nothing and is left out. */
+function kindListRows(vendor: LLMVendor, payload: unknown): unknown[] {
+  const rows = modelListRows(payload);
+  if (vendor === "openrouter") return rows;
+  return rows.flatMap((row) => {
+    const record = optionalRecord(row);
+    const id = vendor === "ollama" ? record?.name : record?.key;
+    const stated = vendor === "ollama" ? optionalStringArray(record?.capabilities)
+      : typeof record?.type === "string" ? [record.type] : undefined;
+    // Both name text generation in their own word; tools, vision and the like are not kinds.
+    const outputs = stated?.flatMap((kind) => kind === "completion" || kind === "llm" ? ["text"]
+      : kind === "embedding" || kind === "decision" ? [kind] : []);
+    return outputs && outputs.length > 0 ? [{ id, supported_output_modalities: outputs }] : [];
+  });
+}
+
+/** The chat list's entries with the kinds a vendor states elsewhere, then its models of another kind. */
+function withStatedKinds(chat: readonly LlmModelListEntry[], stated: readonly LlmModelListEntry[]): LlmModelListEntry[] {
+  const byId = new Map(stated.map((entry) => [entry.id, entry]));
+  const listed = new Set(chat.map((entry) => entry.id));
+  return [
+    ...chat.map((entry) => {
+      const outputModalities = entry.outputModalities ?? byId.get(entry.id)?.outputModalities;
+      return outputModalities ? { ...entry, outputModalities } : entry;
+    }),
+    ...stated.filter((entry) => !listed.has(entry.id) && entry.outputModalities !== undefined && !entry.outputModalities.includes("text")),
+  ];
 }
 
 export function parseStandardModelListResponse(payload: unknown): string[] {
@@ -820,21 +870,37 @@ export async function listLlmModelsFromSettings(
         ...networkAccess,
       },
     )).toString();
+    const get = async (url: string, timeoutMs: number) => await (
+      options.fetchPublicHttpResponseImpl ?? fetchPublicHttpResponse
+    )(url, {
+      method: "GET",
+      headers,
+      fetchImpl: options.fetchImpl,
+      maxRedirects: 0,
+      timeoutMs,
+      ...networkAccess,
+    });
+    const maxResponseBytes = options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    /** Empty when the vendor has no second list or it did not answer: the kinds stay unknown and the chat list stands. */
+    const statedKindEntries = async (): Promise<LlmModelListEntry[]> => {
+      const url = kindListUrl(listingVendor, requestEndpoint);
+      if (url === null) return [];
+      try {
+        const response = await get(url, KIND_LIST_TIMEOUT_MS);
+        if (!response.ok) return [];
+        const payload = JSON.parse(await readResponseTextLimited(response, maxResponseBytes)) as unknown;
+        return modelListEntriesFrom(kindListRows(listingVendor, payload));
+      } catch (error) {
+        log.info(`model list: ${listingVendor} did not state model kinds (${errorMessageWithCauseCode(error)})`);
+        return [];
+      }
+    };
     const rows: unknown[] = [];
     let cursor: string | null = null;
     let lastPayload: unknown;
     for (let page = 0; page < MAX_MODEL_LIST_PAGES; page += 1) {
       const pageUrl = modelListPageUrl(listingVendor, requestEndpoint, cursor);
-      const response = await (
-        options.fetchPublicHttpResponseImpl ?? fetchPublicHttpResponse
-      )(pageUrl, {
-        method: "GET",
-        headers,
-        fetchImpl: options.fetchImpl,
-        maxRedirects: 0,
-        timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        ...networkAccess,
-      });
+      const response = await get(pageUrl, options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
       if (!response.ok) {
         return {
           ok: false,
@@ -847,7 +913,7 @@ export async function listLlmModelsFromSettings(
 
       const text = await readResponseTextLimited(
         response,
-        options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
+        maxResponseBytes,
       );
       try {
         lastPayload = JSON.parse(text) as unknown;
@@ -861,14 +927,19 @@ export async function listLlmModelsFromSettings(
       cursor = modelListNextCursor(listingVendor, lastPayload);
       if (cursor === null || rows.length >= MAX_MODEL_IDS) break;
     }
-    const modelEntries = parseStandardModelListEntries({ data: rows });
+    const listedEntries = parseStandardModelListEntries({ data: rows });
+    // This list names its embedding models beside the chat ones; they are not chat choices.
+    const chatEntries = listingVendor === "gemini"
+      ? listedEntries.filter((entry) => !entry.outputModalities?.includes("embedding")) : listedEntries;
+    if (chatEntries.length === 0) throw new ModelListError("invalid-model-list-response", "model list response did not contain model ids");
     // Page or ID caps leave a listing incomplete and cannot prove retirement.
-    const complete = cursor === null && modelListPayloadIsComplete(lastPayload, modelEntries.length);
+    const complete = cursor === null && modelListPayloadIsComplete(lastPayload, chatEntries.length);
+    const modelEntries = withStatedKinds(chatEntries, listingVendor === "gemini" ? listedEntries : await statedKindEntries());
     return {
       ok: true,
       vendor: request.vendor,
       endpoint: requestEndpoint,
-      models: modelEntries.map((entry) => entry.id),
+      models: chatEntries.map((entry) => entry.id),
       modelEntries,
       ...(complete ? { complete: true as const } : {}),
       fetchedAt: new Date().toISOString(),

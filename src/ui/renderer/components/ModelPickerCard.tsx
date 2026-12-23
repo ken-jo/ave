@@ -1,6 +1,6 @@
 import { useContext } from "react";
 import { choiceOfRow, ConversationModelContext } from "../hooks/use-conversation-model.js";
-import { useChatModelCatalog } from "../hooks/use-chat-model-catalog.js";
+import { useChatModelCatalog } from "../hooks/use-model-catalog.js";
 import type { AppSettings } from "../types.js";
 import { ModelPickerList } from "./ModelPickerList.js";
 
