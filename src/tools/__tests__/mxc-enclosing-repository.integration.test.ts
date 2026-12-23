@@ -1,15 +1,17 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
+import { createLocalAppDataFixtureRoot } from "../../__tests__/support/fixture-owner.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
+import { baseAllowedDirectories } from "../../permissions/base-allowed-directories.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import { configureEnclosingRepository } from "../../permissions/enclosing-repository-discovery.js";
 import { enclosingGitMetadataRows } from "../../permissions/enclosing-repository-policy.js";
@@ -18,8 +20,10 @@ import * as mxc from "../../permissions/mxc-windows.js";
 import { buildMxcShellRequest, getHostWxcExecIdentity, openMxcRequestTransport, powerShellMxcCommandLine, resolveHostWxcExecPath, selectMxcEnclosingRequest } from "../../permissions/mxc-windows.js";
 import { getBuiltinShellReadPolicy, initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
-  setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+  getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
 import { sandboxProcessProfileEnvironment } from "../../permissions/sandbox-process-home.js";
+import { isGrantPathWithin } from "../../permissions/sandbox-write-policy.js";
+import * as workspaceRoots from "../../permissions/workspace-authorized-roots.js";
 import { systemGitCandidates } from "../../shared/host-git-executable.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -27,6 +31,7 @@ import { holdWindowsDirectory } from "../../shared/windows-path-facts.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { createContainedShellLifecycle } from "../contained-shell-lifecycle.js";
 import { prepareMxcShellLaunch } from "../mxc-shell-launch.js";
+import { PowerShellTool } from "../shell-tools.js";
 
 const CHILD_TIMEOUT_MS = TOOL_TIMEOUT_POLICY.shellDefaultMs;
 
@@ -460,3 +465,111 @@ describe.runIf(process.platform === "win32")("explicit enclosing repository requ
     },
   );
 });
+
+/** Lines for cmd.exe, run in the project, each of which answers `<name>=ok` or `<name>=denied`. A write adds nothing to its file. */
+function addedFolderProbes(store: string): string[] {
+  const read = (name: string, path: string) => `type ${path} >nul 2>&1 && echo ${name}-read=ok || echo ${name}-read=denied`;
+  const write = (name: string, path: string) => `(type NUL >> ${path}) >nul 2>&1 && echo ${name}-write=ok || echo ${name}-write=denied`;
+  return [
+    read("own", "own.txt"), write("own", "own.txt"),
+    read("docs", "..\\docs\\a.txt"), write("docs", "..\\docs\\a.txt"),
+    read("other", "..\\other\\a.txt"), write("other", "..\\other\\a.txt"),
+    "git -c safe.directory=* status >nul 2>&1 && echo git-status=ok || echo git-status=denied",
+    read("config", `${store}\\config`), write("config", `${store}\\config`),
+    write("hook", `${store}\\hooks\\planted`),
+    // The marker of a linked worktree is a file; elsewhere this is a folder, which no line can write.
+    write("marker", "..\\.git"),
+  ];
+}
+
+it.runIf(process.platform === "win32")("starts with an added folder that overlaps the surrounding repository, and keeps that repository's Git data closed",
+  { timeout: 6 * CHILD_TIMEOUT_MS + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs }, async ({ skip }) => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const parent = process.env.AVE_TEST_JOB_HOME_PARENT;
+    const base = realpathSync.native(parent ? mkdtempSync(join(parent, "ave-added-")) : createLocalAppDataFixtureRoot());
+    const home = join(base, "home");
+    const repo = join(home, "repo");
+    const linked = join(home, "linked");
+    try {
+      // The temporary folder has rules of its own, so a project in it would prove nothing about the added folder.
+      expect(isGrantPathWithin(realpathSync.native(tmpdir()), base)).toBe(false);
+      for (const name of ["app", "docs", "other"]) mkdirSync(join(repo, name), { recursive: true });
+      writeFileSync(join(repo, "app", "own.txt"), "fixture");
+      for (const name of ["docs", "other"]) writeFileSync(join(repo, name, "a.txt"), "fixture");
+      const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+        "-c", "commit.gpgSign=false", ...args], { windowsHide: true, stdio: "pipe" });
+      git("init", "-q");
+      git("add", ".");
+      git("commit", "-q", "-m", "seed");
+      git("worktree", "add", "-q", "-b", "linked", linked);
+      mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
+
+      const { windowsBuild } = await requireMxcCapability(skip);
+      vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([home]);
+      vi.spyOn(workspaceRoots, "registeredWorkspaceRoots").mockReturnValue([join(repo, "app"), join(linked, "app")].map(path => ({ path, isDefault: false })));
+      establishMxcRuntimeRoot();
+      establishMxcSandboxHomesParent();
+      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild });
+      setWindowsSandboxSubstrate(substrate, mxcShellCapability());
+      setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
+      setShellSandboxRequestedAtBoot(true);
+      configureEnclosingRepository(() => true);
+
+      const inRepo = { project: join(repo, "app"), probes: addedFolderProbes("..\\.git") };
+      const inLinked = { project: join(linked, "app"), probes: addedFolderProbes("..\\..\\repo\\.git") };
+      const evidence: Record<string, { readonly answers: Record<string, string | undefined>; readonly failure?: string }> = {};
+      const answersOf = (output: string) => Object.fromEntries(output.split(/\r?\n/u)
+        .flatMap(line => /^[a-z-]+=(ok|denied)\s*$/u.test(line) ? [line.trim().split("=")] : []));
+      // Every shell is heard before anything is judged, so one that does not start does not hide the others.
+      const launch = async (label: string, { project, probes }: typeof inRepo, added: readonly string[]) => {
+        try {
+          const context = { cwd: project, extraAllowedDirectories: [...baseAllowedDirectories(), ...added], metadata: { sessionId: "added-folder" },
+            blockReadsOutsideWorkingDirectories: false, hostShellExecutionPlan: getHostShellExecutionPlan() };
+          const command = `@(${probes.map(quotePowerShell).join(", ")}) | cmd.exe`;
+          const result = await new PowerShellTool().execute({ command, timeoutSeconds: CHILD_TIMEOUT_MS / 1000 }, context);
+          const contained = context.hostShellExecutionPlan.mode === "os-sandbox" && result.metadata?.sandboxed === true;
+          evidence[label] = { answers: answersOf(result.output), ...(contained ? {} : { failure: `not contained: ${result.output}` }) };
+        } catch (error) {
+          evidence[label] = { answers: {}, failure: String(error) };
+        }
+        console.info(`added folder evidence ${JSON.stringify({ label, ...evidence[label] })}`);
+      };
+      await launch("nothing added", inRepo, []);
+      await launch("repository added", inRepo, [repo]);
+      await launch("docs added", inRepo, [join(repo, "docs")]);
+      await launch("linked worktree added", inLinked, [linked]);
+      // The same lines without a container, last because they plant a hook: what a container refuses is there to be opened.
+      for (const [label, { project, probes }] of [["host", inRepo], ["host in the linked worktree", inLinked]] as const) {
+        evidence[label] = { answers: answersOf(execFileSync("cmd.exe", { cwd: project, input: `${probes.join("\r\n")}\r\n`, encoding: "utf8", windowsHide: true })) };
+      }
+
+      const judge = (label: string, expected: "ok" | "denied", rows: readonly string[]) => {
+        for (const row of rows) expect.soft(evidence[label]?.answers[row], `${label}: ${row}`).toBe(expected);
+      };
+      const own = ["own-read", "own-write"];
+      const docs = ["docs-read", "docs-write"];
+      const other = ["other-read", "other-write"];
+      const metadata = ["git-status", "config-read", "config-write", "hook-write"];
+      for (const [label, { failure }] of Object.entries(evidence)) expect.soft(failure, label).toBeUndefined();
+      judge("host", "ok", [...own, ...docs, ...other, ...metadata]);
+      judge("host in the linked worktree", "ok", [...own, ...docs, ...other, ...metadata, "marker-write"]);
+      judge("nothing added", "ok", [...own, "docs-read", "other-read", "git-status", "config-read"]);
+      judge("nothing added", "denied", ["docs-write", "other-write"]);
+      judge("repository added", "ok", [...own, ...docs, ...other]);
+      judge("repository added", "denied", metadata);
+      judge("docs added", "ok", [...own, ...docs]);
+      judge("docs added", "denied", [...other, ...metadata]);
+      judge("linked worktree added", "ok", [...own, ...docs, ...other]);
+      judge("linked worktree added", "denied", ["git-status", "config-write", "hook-write", "marker-write"]);
+    } finally {
+      configureEnclosingRepository(() => false);
+      await resetOsSandbox();
+      vi.restoreAllMocks();
+      __resetActiveSandboxCapabilityForTest();
+      __resetSandboxRequestedAtBootForTest();
+      __resetWindowsSandboxSubstrateForTest();
+      try { rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+      catch (error) { console.warn(`left behind: ${String(error)}`); }
+    }
+  });

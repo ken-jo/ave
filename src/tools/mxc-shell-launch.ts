@@ -395,7 +395,12 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   }
   // A parser launch runs no command code.
   if (input.rowScope === undefined) lifecycle.defer(holdGitFolders(input.filesystem.allowWrite));
-  const baseline = preparedReadPolicy ?? withWindowsRuntimePathFacts(() => observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome));
+  // An added folder that overlaps the repository keeps what it opens by itself; the repository is left out, also when the caller found it.
+  const { enclosingRepository: handedOver, ...withoutRepository } = input;
+  const overlapped = handedOver !== undefined && input.gitDiscovery !== undefined && input.protectedReadScan === undefined
+    && !enclosingRepositoryFitsWrites(handedOver, input.gitDiscovery.project, input.filesystem.allowWrite);
+  const baseline = preparedReadPolicy
+    ?? withWindowsRuntimePathFacts(() => observeMxcShellFilesystem(overlapped ? withoutRepository : input, assertRuntimeRoot, issuedHome));
   // The scan of a protected read covers exactly its prepared policy, so nothing may widen that policy here.
   const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined || input.protectedReadScan !== undefined
     || unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) ? undefined
