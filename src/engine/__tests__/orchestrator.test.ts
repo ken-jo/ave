@@ -1,4 +1,5 @@
-import { mkdtempSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -11,6 +12,7 @@ import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import type { LLMSettings } from "../../data/settings-store.js";
 import { createProviderTransport } from "../../main/provider-transport.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
+import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import type { ChatRouteRef } from "../../shared/chat-route.js";
 import type { DecisionModelEntry } from "../../shared/decision-model.js";
 import { getLlmVendorSettings, type LLMVendor } from "../../shared/llm-vendor-defaults.js";
@@ -23,6 +25,7 @@ import { ConversationLoop } from "../conversation-loop.js";
 import { createProvider } from "../llm/provider-factory.js";
 import type { StreamEvent } from "../llm/types.js";
 import { resumeJudge, wakeLocalJudge } from "../orchestrator.js";
+import { SubAgentRunner } from "../subagent-runner.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { recordModelCallUsage } from "../telemetry/model-call-usage.js";
 import type { ConversationLoopDeps, RunTurnOptions, TurnCallbacks } from "../turn/types.js";
@@ -639,6 +642,27 @@ describe("the orchestrator stays out", () => {
     await loop.runTurn("Do it.", undefined, undefined, { inputOrigin: "agent-message" });
     expect(models).toEqual([HARD]);
     expect(asked).toEqual([]);
+  });
+
+  it("when another computer of the person's handed the work over", async () => {
+    const { models, openLoop } = host();
+    const project = join(dir, "reports");
+    mkdirSync(project);
+    const memoryManager = new MemoryManager({ aveDir: dir });
+    const toolRegistry = new ToolRegistry();
+    const { deps } = await openLoop({ systemPromptBuilder: new SystemPromptBuilder({ memoryManager, toolRegistry }), authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }) });
+    const runner = new SubAgentRunner({ parentDeps: deps, toolRegistry, subAgentMemoryManager: memoryManager });
+    const result = await runner.runOwnComputerJob({
+      id: randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: project,
+      authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true },
+    }, {});
+    expect(result).toMatchObject({ ok: true, summary: "Done." });
+    // The model of Settings here, and no judge sees text of the other computer.
+    expect(models).toEqual([HARD]);
+    expect(asked).toEqual([]);
+    // The same message of the person here is judged.
+    await send(await openLoop(), "Sum up June");
+    expect(asked).toHaveLength(1);
   });
 
   it("once the person chose, also while the judge is still asked", async () => {
