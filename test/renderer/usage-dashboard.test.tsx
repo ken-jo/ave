@@ -327,6 +327,12 @@ describe("UsageDashboard", () => {
     await waitFor(() => expect(screen.getByText(shortSessionId("sess-abc123"))).toBeTruthy());
   });
 
+  it("marks a trend of a single day", async () => {
+    await renderDashboard(usageDashboardApi({ trend: MOCK_SUMMARY.trend.slice(0, 1) }));
+    const card = (await screen.findByText(t("usageDashboard.tokenTrend"))).parentElement?.parentElement;
+    expect(card?.querySelectorAll("circle")).toHaveLength(1);
+  });
+
   it("renders monthly projection line", async () => {
     await renderDashboard();
     await waitFor(() => expect(screen.getByText(/이 속도로면 월 약/)).toBeTruthy());
