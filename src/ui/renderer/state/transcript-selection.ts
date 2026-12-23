@@ -1,0 +1,327 @@
+import { COPY_FILE_BYTES, type Transfer, type TransferResult } from "../../../shared/transcript-blocks.js";
+import type { TranscriptTurn } from "../hooks/use-transcript-turns.js";
+
+interface Point { turn: number; offset: number }
+interface Projection { revision: TranscriptTurn; text: string; changed?: boolean }
+// Keep the logical selection in memory with its view, independent of the
+// lifetime of a mounted viewport or of the browser's native selection.
+export class TranscriptSelection {
+  readonly rows = new Map<number, Projection>();
+  anchor?: Point;
+  focus?: Point;
+  retained = false;
+  dragging = false;
+  onLayout?: () => void;
+  private dragTop?: number;
+
+  // During a drag visit overlapping windows even when native auto-scroll
+  // jumps several screens between frames. Only the rendered, masked text
+  // can tell us what was actually expanded in this view.
+  limit(top: number, requested: number, height: number) {
+    if (!this.dragging || !this.anchor) return requested;
+    // Multiple native scroll events can arrive before one layout. All of
+    // them share the last projected frame's budget.
+    this.dragTop ??= top;
+    const delta = requested - this.dragTop;
+    return this.dragTop + Math.sign(delta) * Math.min(Math.abs(delta), height / 2);
+  }
+
+  projected() {
+    this.dragTop = undefined;
+  }
+
+  // Keep the pinned display only for the selected interval. Scrolling a
+  // settled selection through history must not retain every intervening turn.
+  trim() {
+    if (this.dragging || !this.anchor || !this.focus) return;
+    const start = Math.min(this.anchor.turn, this.focus.turn);
+    const end = Math.max(this.anchor.turn, this.focus.turn);
+    for (const turn of this.rows.keys()) if (turn < start || turn > end) this.rows.delete(turn);
+  }
+
+  clear() {
+    this.rows.clear();
+    this.projected();
+    this.anchor = this.focus = undefined;
+    this.retained = this.dragging = false;
+  }
+}
+
+/** Display text that is not laid out, such as the rest of a long result or a closed pasted text, by its placeholder. */
+export const unshownText = new WeakMap<Node, string>();
+
+interface Run { node: Text; turn: number; offset: number }
+
+function sameRevision(saved: TranscriptTurn, current: TranscriptTurn | undefined) {
+  return !!saved && (saved === current || (!!current && saved.start === current.start && saved.active === current.active
+    && saved.entries.length === current.entries.length && saved.entries.every((entry, i) => entry === current.entries[i])));
+}
+
+function compare(a: Point, b: Point) {
+  return a.turn - b.turn || a.offset - b.offset;
+}
+
+// The map is scoped to a single selection. Never substitute a raw tool result,
+// a hidden step or a freshly rendered revision for a missing displayed run.
+export function selectedText(
+  turns: TranscriptTurn[], rows: Map<number, Projection>, anchor: Point, focus: Point,
+) {
+  const [from, to] = compare(anchor, focus) <= 0 ? [anchor, focus] : [focus, anchor];
+  const text: string[] = [];
+  for (let i = from.turn; i <= to.turn; i++) {
+    const row = rows.get(i);
+    if (!row || row.changed || !sameRevision(row.revision, turns[i])) return;
+    const start = i === from.turn ? from.offset : 0;
+    const end = i === to.turn ? to.offset : row.text.length;
+    if (start < 0 || end > row.text.length || start > end) return;
+    text.push(row.text.slice(start, end));
+  }
+  return text.join("\n");
+}
+
+function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, Projection>, include?: (turn: number) => boolean) {
+  const runs: Run[] = [];
+  for (const marker of root.querySelectorAll<HTMLElement>("[data-window-turn]")) {
+    const turn = Number(marker.dataset.windowTurn);
+    if (include && !include(turn)) continue;
+    let text = "";
+    let block: Element | null = null;
+    for (let row = marker.nextElementSibling; row && !row.hasAttribute("data-window-turn") && !row.hasAttribute("data-window-end");
+      row = row.nextElementSibling) {
+      const walker = root.ownerDocument.createTreeWalker(row, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const parent = node.parentElement;
+        if (!parent || parent.closest("button:not([data-file-mention]),textarea,script,style,[hidden],[aria-hidden=true],.sr-only,.select-none")) continue;
+        text += unshownText.get(node) ?? "";
+        if (node.nodeName === "BR") text += "\n";
+        // Separate rows and cells by element: an empty cell has no text node.
+        if (node.nodeName === "TR" && text && !text.endsWith("\n")) text += "\n";
+        if (node.nodeName === "TD" || node.nodeName === "TH") {
+          if ((node as Element).previousElementSibling) text += "\t";
+          block = node as Element;
+        }
+        if (node.nodeType !== Node.TEXT_NODE) continue;
+        const next = parent.closest("div,p,li,pre,td,th,h1,h2,h3,h4,h5,h6,blockquote");
+        if (block && next !== block && text && !text.endsWith("\n")) text += "\n";
+        block = next;
+        runs.push({ node: node as Text, turn, offset: text.length });
+        text += node.nodeValue;
+      }
+    }
+    const saved = rows.get(turn);
+    if (!saved && turns[turn]) rows.set(turn, { revision: turns[turn], text });
+    else if (saved && saved.text !== text) saved.changed = true;
+  }
+  return runs;
+}
+
+export function bindTranscriptSelection(
+  root: HTMLElement, turns: () => TranscriptTurn[], sessionId: string, transfer: Transfer | undefined,
+  notify: (result: TransferResult) => void, state: TranscriptSelection, around: (entry: number) => void,
+) {
+  const doc = root.ownerDocument;
+  const win = doc.defaultView;
+  if (!win) return;
+  const events = new win.AbortController();
+  const options = { capture: true, signal: events.signal };
+  const { rows } = state;
+  let pending: { turn: number; forward: boolean } | undefined;
+  let pointer: PointerEvent | undefined;
+  let frame = 0;
+  let highlight: Highlight | undefined;
+  const fail = () => notify({ ok: false, error: "transfer-failed" });
+  const detach = () => {
+    if (highlight && win.CSS.highlights.get("transcript-selection") === highlight) win.CSS.highlights.delete("transcript-selection");
+    highlight = undefined;
+    pending = pointer = undefined;
+    state.dragging = false;
+    win.cancelAnimationFrame(frame);
+    frame = 0;
+  };
+  const clear = () => { detach(); state.clear(); };
+  const paint = (runs: Run[]) => {
+    const { anchor, focus } = state;
+    if (!anchor || !focus || !win.CSS?.highlights || !win.Highlight) return;
+    const [from, to] = compare(anchor, focus) <= 0 ? [anchor, focus] : [focus, anchor];
+    highlight = new win.Highlight();
+    for (const run of runs) {
+      const saved = rows.get(run.turn);
+      if (run.turn < from.turn || run.turn > to.turn || !saved || saved.changed || !sameRevision(saved.revision, turns()[run.turn])) continue;
+      const start = from.turn === run.turn ? Math.max(0, from.offset - run.offset) : 0;
+      const end = to.turn === run.turn ? Math.min(run.node.length, to.offset - run.offset) : run.node.length;
+      if (start >= end) continue;
+      const range = doc.createRange();
+      range.setStart(run.node, start);
+      range.setEnd(run.node, end);
+      highlight.add(range);
+    }
+    win.CSS.highlights.set("transcript-selection", highlight);
+  };
+  const point = (runs: Run[], node: Node | null, offset: number, start = true) => {
+    const run = runs.find(candidate => candidate.node === node);
+    if (run) return { turn: run.turn, offset: run.offset + offset };
+    // Native selection may end between inline elements. The offset then
+    // counts children, not characters. Resolve toward the selected text.
+    if (node?.nodeType !== Node.ELEMENT_NODE || node === root || node === root.querySelector('[role="log"]')) return;
+    const boundary = doc.createRange();
+    boundary.setStart(node, offset);
+    boundary.collapse(true);
+    const eligible = (item: Run) => node.contains(item.node) && boundary.comparePoint(item.node, 0) === (start ? 1 : -1);
+    const edge = start ? runs.find(eligible) : runs.findLast(eligible);
+    return edge && { turn: edge.turn, offset: edge.offset + (start ? 0 : edge.node.length) };
+  };
+  const capture = () => {
+    const selection = doc.getSelection();
+    if (state.retained || !root.clientHeight || !selection || !root.contains(selection.anchorNode)) return;
+    if (selection.isCollapsed) {
+      if (!pointer && state.anchor && root.querySelector(`[data-window-turn="${state.anchor.turn}"]`)) clear();
+      return;
+    }
+    const runs = project(root, turns(), rows);
+    const range = selection.getRangeAt(0);
+    const forward = range.startContainer === selection.anchorNode && range.startOffset === selection.anchorOffset;
+    const start = point(runs, selection.anchorNode, selection.anchorOffset, forward);
+    const end = point(runs, selection.focusNode, selection.focusOffset, !forward);
+    if (start && end) {
+      state.anchor = start;
+      state.focus = end;
+    }
+    state.trim();
+  };
+  const refresh = () => {
+    const { anchor, focus } = state;
+    if (!anchor || !focus || !root.clientHeight) return;
+    const first = Math.min(anchor.turn, focus.turn);
+    const last = Math.max(anchor.turn, focus.turn);
+    const runs = project(root, turns(), rows, turn =>
+      state.dragging || turn === pending?.turn || (turn >= first && turn <= last));
+    if (pending) {
+      const next = rows.get(pending.turn);
+      if (next) {
+        state.focus = { turn: pending.turn, offset: pending.forward ? 0 : next.text.length };
+        pending = undefined;
+        state.trim();
+      }
+    }
+    if (!runs.some(run => run.turn === anchor?.turn) || !runs.some(run => run.turn === focus?.turn)) state.retained = true;
+    if (state.retained) paint(runs);
+  };
+  const extend = () => {
+    frame = 0;
+    if (!pointer || !state.anchor || !root.clientHeight) return;
+    const bounds = root.getBoundingClientRect();
+    const y = pointer.clientY;
+    const dy = y < bounds.top + 16 ? -24 : y > bounds.bottom - 16 ? 24 : 0;
+    if (dy) root.scrollTop += dy;
+    const caret = doc.caretRangeFromPoint?.(pointer.clientX, Math.max(bounds.top + 4, Math.min(y, bounds.bottom - 4)));
+    if (caret && state.retained) {
+      const runs = project(root, turns(), rows);
+      state.focus = point(runs, caret.startContainer, caret.startOffset) ?? state.focus;
+      paint(runs);
+    }
+    if (dy) frame = win.requestAnimationFrame(extend);
+  };
+  doc.addEventListener("pointerdown", () => {
+    if (root.clientHeight) clear();
+  }, options);
+  doc.addEventListener("focusin", event => { if (root.clientHeight && !root.contains(event.target as Node)) clear(); }, options);
+  doc.addEventListener("selectionchange", capture, options);
+  doc.addEventListener("pointermove", event => {
+    if (state.anchor && event.buttons === 1 && root.clientHeight) {
+      state.dragging = true;
+      pointer = event;
+      if (!frame) frame = win.requestAnimationFrame(extend);
+    }
+  }, options);
+  const release = () => {
+    pointer = undefined;
+    state.dragging = false;
+    state.projected();
+    state.trim();
+  };
+  doc.addEventListener("pointerup", release, options);
+  doc.addEventListener("pointercancel", release, options);
+  doc.addEventListener("keydown", event => {
+    const { anchor, focus } = state;
+    if (event.isComposing || !anchor || !focus || !root.clientHeight) return;
+    if (event.key === "Escape") return clear();
+    const arrow = ["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(event.key);
+    if (state.retained && !event.shiftKey && (arrow || event.key === "Home" || event.key === "End"
+      || (event.key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey)))) {
+      const selection = doc.getSelection();
+      if (root.contains(selection?.anchorNode ?? null)) selection?.removeAllRanges();
+      return clear();
+    }
+    if (pending || !event.shiftKey || !arrow) return;
+    if ((event.target as Element | null)?.closest?.("textarea,input,[contenteditable=true]")) return;
+    const forward = event.key === "ArrowRight" || event.key === "ArrowDown";
+    const text = rows.get(focus.turn)?.text;
+    if (text === undefined) return;
+    const edge = forward ? focus.offset === text.length : focus.offset === 0;
+    const nextTurn = focus.turn + (forward ? 1 : -1);
+    if (!state.retained && (!edge || !turns()[nextTurn])) return;
+    event.preventDefault();
+    state.retained = true;
+    if (edge && turns()[nextTurn]) {
+      pending = { turn: nextTurn, forward };
+      around(turns()[nextTurn].start);
+    }
+    else if (event.key === "ArrowDown") {
+      const next = text.indexOf("\n", focus.offset);
+      focus.offset = next < 0 ? text.length : next + 1;
+    } else if (event.key === "ArrowUp") focus.offset = focus.offset < 2 ? 0 : text.lastIndexOf("\n", focus.offset - 2) + 1;
+    else if (forward) focus.offset = Math.min(text.length, focus.offset + ((text.codePointAt(focus.offset) ?? 0) > 65535 ? 2 : 1));
+    else focus.offset = Math.max(0, focus.offset - ((text.codePointAt(focus.offset - 2) ?? 0) > 65535 ? 2 : 1));
+    refresh();
+  }, options);
+  doc.addEventListener("copy", event => {
+    const { retained, anchor, focus } = state;
+    if (!event.isTrusted || !root.clientHeight || doc.hidden || doc.querySelector('[aria-modal="true"],dialog[open]')) return;
+    const selection = doc.getSelection();
+    if (!retained && (!selection || selection.isCollapsed || !selection.containsNode(root, true))) return;
+    if (!retained && selection?.rangeCount) {
+      const native = selection.getRangeAt(0);
+      for (const gap of root.querySelectorAll<HTMLElement>("[data-window-start],[data-window-end]")) {
+        if (gap.offsetHeight && native.intersectsNode(gap)) {
+          event.preventDefault();
+          fail();
+          return;
+        }
+      }
+    }
+    if (!retained && (!root.contains(selection?.anchorNode ?? null) || !root.contains(selection?.focusNode ?? null))) return;
+    if (pending) { event.preventDefault(); fail(); return; }
+    const text = retained && anchor && focus ? selectedText(turns(), rows, anchor, focus) : selection?.toString();
+    if (text === undefined) { event.preventDefault(); fail(); return; }
+    if (new Blob([text]).size <= COPY_FILE_BYTES) {
+      if (!retained) return;
+      event.preventDefault();
+      if (event.clipboardData) event.clipboardData.setData("text/plain", text);
+      else fail();
+      return;
+    }
+    event.preventDefault();
+    if (!transfer) return fail();
+    void transfer({ action: "copy", sessionId, text }).then(result => {
+      if (!events.signal.aborted) notify(result);
+    }, fail);
+  }, options);
+  const observer = new win.MutationObserver(refresh);
+  observer.observe(root, { childList: true, characterData: true, subtree: true });
+  // A layout correction can commit a second range before mutation delivery.
+  // Save the displayed runs synchronously before those siblings disappear.
+  state.onLayout = () => {
+    state.projected();
+    if (observer.takeRecords().length) refresh();
+  };
+  refresh();
+  return () => {
+    state.onLayout = undefined;
+    state.projected();
+    observer.disconnect();
+    events.abort();
+    if (state.anchor && state.focus) state.retained = true;
+    detach();
+    state.trim();
+  };
+}
