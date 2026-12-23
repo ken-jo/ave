@@ -75,6 +75,16 @@ type PluginSettingsRead = {
   secrets?: Record<string, boolean>;
 };
 
+/** The running settings write per extension. Kept outside the component: a page opened again during a write must wait for it. */
+const runningConfigWrites = new Map<string, Promise<unknown>>();
+
+function trackConfigWrite<T>(pluginId: string, write: Promise<T>): Promise<T> {
+  runningConfigWrites.set(pluginId, write);
+  const settled = () => { if (runningConfigWrites.get(pluginId) === write) runningConfigWrites.delete(pluginId); };
+  write.then(settled, settled);
+  return write;
+}
+
 async function readPluginSettings(pluginId: string) {
   const config = await window.ave.pluginConfig.get(pluginId);
   if (!config.ok) throw new Error("Extension settings unavailable");
@@ -539,6 +549,22 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     setNewValue("");
   }, [formKey]);
 
+  // A write that began before this form was opened: its answer went to the earlier form, so wait for it and read again.
+  const [earlierWrite, setEarlierWrite] = useState(false);
+  useLayoutEffect(() => {
+    const write = selectedId ? runningConfigWrites.get(selectedId) : undefined;
+    setEarlierWrite(write !== undefined);
+    if (!write) return;
+    let current = true;
+    const settled = () => {
+      if (!current) return;
+      setEarlierWrite(false);
+      setRegistryRevision((revision) => revision + 1);
+    };
+    write.then(settled, settled);
+    return () => { current = false; };
+  }, [selectedId]);
+
   useEffect(() => {
     if (!selectedId) {
       setEntries([]);
@@ -601,7 +627,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     setSaving(true);
     try {
       const config = entriesToConfig(entries);
-      const result = await window.ave.pluginConfig.set(selectedId, sourceToken, config);
+      const result = await trackConfigWrite(selectedId, window.ave.pluginConfig.set(selectedId, sourceToken, config));
       if (!result.ok) {
         showBanner("error", result.error === "plugin-config-secret-required"
           ? t("pluginConfigSchemaForm.errorRequired")
@@ -680,6 +706,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
   }, [editorEnabled, plugins, selectedId, pluginSettingsRequestId, t]);
 
   const resetPluginField = useCallback(async (pluginId: string, key: string, expectedSource: PluginConfigSourceToken) => {
+    await runningConfigWrites.get(pluginId)?.catch(() => undefined);
     const current = await window.ave.pluginConfig.get(pluginId);
     if (!current.ok) throw new Error(t("pluginConfigTab.errorLoadConfig"));
     if (current.sourceToken !== expectedSource) {
@@ -689,7 +716,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     }
     const next = { ...current.config };
     delete next[key];
-    const result = await window.ave.pluginConfig.set(pluginId, expectedSource, next);
+    const result = await trackConfigWrite(pluginId, window.ave.pluginConfig.set(pluginId, expectedSource, next));
     if (!result.ok) {
       const message = result.invalidOption && current.schema
         ? invalidOptionError(current.schema, next, result.invalidOption, locale).message : configWriteError(result.error);
@@ -701,7 +728,8 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
   }, [configWriteError, locale, refreshPlugins, showBanner, t]);
 
   const resetPluginSecret = useCallback(async (pluginId: string, key: string, expectedSource: PluginConfigSourceToken) => {
-    const result = await window.ave.pluginConfig.setSecret(pluginId, expectedSource, key, "");
+    await runningConfigWrites.get(pluginId)?.catch(() => undefined);
+    const result = await trackConfigWrite(pluginId, window.ave.pluginConfig.setSecret(pluginId, expectedSource, key, ""));
     if (!result.ok) {
       const message = configWriteError(result.error, true);
       showBanner("error", message);
@@ -1417,6 +1445,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         schema={selectedSchema}
                         values={mergedConfigValues}
                         secretsPresent={secretsPresent}
+                        saving={earlierWrite}
                         loading={selectedConfigLoading}
                         loadError={configRead.error}
                         onResetField={(key) => {
@@ -1429,11 +1458,11 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           if (!sourceToken) throw new Error(t("pluginConfigTab.errorLoadConfig"));
                           setSaving(true);
                           try {
-                            const result = await window.ave.pluginConfig.set(
+                            const result = await trackConfigWrite(selectedPlugin.id, window.ave.pluginConfig.set(
                               selectedPlugin.id,
                               sourceToken,
                               values,
-                            );
+                            ));
                             if (!result.ok) {
                               throw result.invalidOption ? invalidOptionError(selectedSchema, values, result.invalidOption, locale)
                                 : new Error(configWriteError(result.error));
@@ -1454,12 +1483,12 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         }}
                         onSetSecret={async (key, value) => {
                           if (!sourceToken) throw new Error(t("pluginConfigTab.errorLoadConfig"));
-                          const result = await window.ave.pluginConfig.setSecret(
+                          const result = await trackConfigWrite(selectedPlugin.id, window.ave.pluginConfig.setSecret(
                             selectedPlugin.id,
                             sourceToken,
                             key,
                             value,
-                          );
+                          ));
                           // A secret save may restart the plugin; its card carries the outcome either way.
                           void refreshPlugins();
                           if (!result.ok) {
@@ -1477,7 +1506,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                     </fieldset>
                   </div>
                 ) : (
-                  <fieldset disabled={!sourceToken} className="flex min-w-0 flex-col gap-2">
+                  <fieldset disabled={!sourceToken || earlierWrite} className="flex min-w-0 flex-col gap-2">
                     {/* Environment variables section — schema-less plugins use the raw
                         key/value editor. Without an explicit heading the
                         user can't tell what this list represents (missing

@@ -1,10 +1,11 @@
 import "../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { PluginConfigTab } from "../tabs/PluginConfigTab.js";
 import { SettingsEditorProvider, useSettingsEditorControls } from "../context/SettingsEditorContext.js";
 import { makeMockAveApi, makeMockAveNamespace } from "../../../../test/renderer/mock-ave-api.js";
 import { makePluginCard } from "./support/plugin-card.js";
+import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import type { PluginCardSummary } from "../types.js";
 
 function Metadata() {
@@ -79,6 +80,31 @@ describe("plugin setting registration and owning reset adapters", () => {
     await waitFor(() => expect(f.pluginConfig.set).toHaveBeenCalledWith("settings-extension", "installed", { endpoint: "https://custom.test", keep: "before", external: "new external value" }));
     await waitFor(() => expect(f.container.querySelector('input[data-setting-id="pluginConfig.settings-extension.note"]')).toHaveValue(""));
     expect(f.api.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("runs a reset after the running save, and a save after the running reset", async () => {
+    const configs: Record<string, Record<string, unknown>> = { "settings-extension": { endpoint: "https://custom.test", note: "saved" } };
+    const f = setup([CONFIG_PLUGIN], configs, { "settings-extension": ["requiredToken"] });
+    await waitFor(() => expect(f.action("pluginConfig.settings-extension.note")).not.toBeDisabled());
+    const answers: Array<() => void> = [];
+    f.pluginConfig.set.mockImplementation((id, _sourceToken, config) => new Promise((resolve) => {
+      answers.push(() => { configs[id] = structuredClone(config); resolve({ ok: true, config: structuredClone(config) }); });
+    }));
+    const endpoint = requiredFixture(document.getElementById("pcfg:settings-extension:endpoint"));
+    const saveEndpoint = screen.getByTestId("pcfg:settings-extension:endpoint:save");
+    fireEvent.change(endpoint, { target: { value: "https://new.test" } });
+    fireEvent.click(saveEndpoint);
+    fireEvent.click(f.action("pluginConfig.settings-extension.note"));
+    await act(async () => answers[0]());
+    await waitFor(() => expect(f.pluginConfig.set).toHaveBeenCalledTimes(2));
+    expect(f.pluginConfig.set).toHaveBeenLastCalledWith("settings-extension", "installed", { endpoint: "https://new.test" });
+    fireEvent.change(endpoint, { target: { value: "https://newer.test" } });
+    expect(saveEndpoint).toBeDisabled();
+    await act(async () => answers[1]());
+    await waitFor(() => expect(saveEndpoint).toBeEnabled());
+    fireEvent.click(saveEndpoint);
+    expect(f.pluginConfig.set).toHaveBeenLastCalledWith("settings-extension", "installed", { endpoint: "https://newer.test" });
+    await act(async () => answers[2]());
   });
 
   it("clears an optional secret through its secret writer and rechecks presence while preserving required secrets", async () => {
