@@ -175,6 +175,31 @@ describe("content inventory loss", () => {
         expect(await backups()).toEqual([]);
         expect(persistedMarker()).toBeUndefined();
       }));
+
+      // Every update that adds a settings migration has one pending on its first start. Held or not, that start is not the person's save.
+      it("leaves the file alone while a held start has a migration pending, and saves the migration once verified", () => withHome(async () => {
+        await writeSettings({ appliedMigrations: [] });
+        await skippedDefault();
+        await publishing(null, [current]);
+        const original = readFileSync(settingsFilePath(fixture.root));
+        const commit = vi.spyOn(SettingsService.prototype as unknown as { commit(): Promise<void> }, "commit");
+        try {
+          const held = new SettingsService(options());
+          expect(held.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable", retainedPayload: true });
+          expect(commit).not.toHaveBeenCalled();
+          expect(readFileSync(settingsFilePath(fixture.root))).toEqual(original);
+          await publishing(current, [current]);
+          const reopened = new SettingsService(options());
+          expect(reopened.getSavedMarketplaceContentSelection().status).toBe("verified");
+          expect(commit).toHaveBeenCalledTimes(1);
+          await commit.mock.results[0]?.value;
+          expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).appliedMigrations).toContain("system-app-mode-removed");
+          expect(await backups()).toEqual([]);
+          expect(persistedMarker()).toBeUndefined();
+        } finally {
+          commit.mockRestore();
+        }
+      }));
     });
 
     it("names the backup of a readable settings file for recovery, not corruption", () => withHome(async () => {
