@@ -96,6 +96,13 @@ function isChannelDefinitionOrListener(path: string, node: ts.Node): boolean {
     && (parent.expression.name.text === "on" || parent.expression.name.text === "removeListener");
 }
 
+/** The list of what the screen of a paired computer may ask and hear names the channels; it sends nothing itself. */
+function isNameInRemoteScreenList(path: string, node: ts.Node): boolean {
+  let name = node;
+  while (ts.isPropertyAccessExpression(name.parent)) name = name.parent;
+  return path === "shared/remote-environment-access.ts" && ts.isArrayLiteralExpression(name.parent);
+}
+
 function violations(sources: Map<string, string>): string[] {
   const candidates = new Map([...sources].filter(([path, source]) =>
     path !== DESKTOP_PRESENTATION && /electron|show(?:MessageBox|SaveDialog|OpenDialog|ErrorBox)|IPC_(?:APPROVAL|ASK_USER_QUESTION)_REQUEST|approval|askUserQuestion|ask-user-question|sendDecisionCard|\bCHANNELS\b/i.test(source)));
@@ -150,7 +157,7 @@ function violations(sources: Map<string, string>): string[] {
         }
       }
       const property = propertyOf(node);
-      if (property && APPROVAL_CHANNEL_GROUP.test(property.name) && fromChannelTable(property.owner)) record(node, "approval channel group");
+      if (property && APPROVAL_CHANNEL_GROUP.test(property.name) && fromChannelTable(property.owner) && !isNameInRemoteScreenList(path, node)) record(node, "approval channel group");
       if (ts.isElementAccessExpression(node) && !property && fromChannelTable(node.expression)) record(node, "computed approval channel group access");
       if (ts.isVariableDeclaration(node) && node.initializer && ts.isObjectBindingPattern(node.name) && fromChannelTable(node.initializer)) {
         for (const entry of node.name.elements) {
@@ -201,6 +208,13 @@ picker["showSaveDialogSync"]({});`]]))).toEqual([
     `${path}:1 electron dialog import`,
     `${path}:2 native dialog`,
   ]);
+});
+
+it("lets the list for paired computers name an approval channel, and not send on it", () => {
+  const path = "shared/remote-environment-access.ts";
+  expect(violations(new Map([[path, `import { CHANNELS } from "../contract/app-contract.js";
+export const EVENTS = [CHANNELS.approval.request];
+export const added = (win: Electron.WebContents) => win.send(CHANNELS.approval.request, {});`]]))).toEqual([`${path}:3 approval channel group`]);
 });
 
 it("rejects an extra native dialog and approval send in an existing presenter", () => {
