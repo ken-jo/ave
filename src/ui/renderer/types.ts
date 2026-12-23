@@ -40,7 +40,7 @@ import type { SerializedHistoryMessage } from "../../shared/chat-history.js";
 import type { LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import type { AttachFileRejectReason } from "../../shared/attachment-rejection.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../../shared/subagent-transcript.js";
-import type { PluginConfigRecord, PluginConfigSourceToken } from "../../shared/plugin-config.js";
+import type { InvalidPluginConfigOption, PluginConfigRecord, PluginConfigSourceToken } from "../../shared/plugin-config.js";
 import type {
   SubscriptionLoginMethod,
   SubscriptionRuntimeActionResult,
@@ -1528,7 +1528,7 @@ export type AvePluginConfigApi = {
   >;
   set: (pluginId: string, sourceToken: PluginConfigSourceToken, config: Record<string, unknown>) => Promise<
     | { ok: true; config: PluginConfigRecord }
-    | { ok: false; error: string; message?: string }
+    | { ok: false; error: string; message?: string; invalidOption?: InvalidPluginConfigOption }
   >;
   /** Fetch the manifest's declarative settings schema. */
   getSchema: (pluginId: string) => Promise<

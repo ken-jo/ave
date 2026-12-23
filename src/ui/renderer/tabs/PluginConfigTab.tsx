@@ -31,7 +31,7 @@ import {
   type PluginProtocolUpdatePath,
 } from "./plugin-doctor-match.js";
 import { requestDirectInstall, requestUpdateReview } from "./git-marketplace/update-review-request.js";
-import { PluginConfigSchemaForm, pluginConfigFieldLabel } from "./PluginConfigSchemaForm.js";
+import { invalidOptionError, PluginConfigSchemaForm, pluginConfigFieldLabel } from "./PluginConfigSchemaForm.js";
 import { SettingsControlActions, useSettingsControls, useSettingsEditor, type SettingsControlDescriptor } from "../context/SettingsEditorContext.js";
 import { settingValuesEqual } from "../settings-modified.js";
 import { PluginPerfTab } from "./PluginPerfTab.js";
@@ -691,13 +691,14 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     delete next[key];
     const result = await window.ave.pluginConfig.set(pluginId, expectedSource, next);
     if (!result.ok) {
-      const message = configWriteError(result.error);
+      const message = result.invalidOption && current.schema
+        ? invalidOptionError(current.schema, next, result.invalidOption, locale).message : configWriteError(result.error);
       showBanner("error", message);
       throw new Error(message);
     }
     setRegistryRevision((revision) => revision + 1);
     await refreshPlugins();
-  }, [configWriteError, refreshPlugins, showBanner, t]);
+  }, [configWriteError, locale, refreshPlugins, showBanner, t]);
 
   const resetPluginSecret = useCallback(async (pluginId: string, key: string, expectedSource: PluginConfigSourceToken) => {
     const result = await window.ave.pluginConfig.setSecret(pluginId, expectedSource, key, "");
@@ -1433,7 +1434,10 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                               sourceToken,
                               values,
                             );
-                            if (!result.ok) throw new Error(configWriteError(result.error));
+                            if (!result.ok) {
+                              throw result.invalidOption ? invalidOptionError(selectedSchema, values, result.invalidOption, locale)
+                                : new Error(configWriteError(result.error));
+                            }
                             if (formKeyRef.current === formKey) {
                               setSavedConfig(result.config);
                               setEntries(configToEntries(result.config));

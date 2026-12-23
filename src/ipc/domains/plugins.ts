@@ -19,7 +19,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { emitEvent as emitHostEvent } from "../../boot/types.js";
 import { PluginDeploymentDeniedError } from "../../plugins/deployment-guard.js";
-import { applyConfigDefaults, compileConfigSchemaValidator, listSecretKeys, stripSecretFields } from "../../plugins/config-schema.js";
+import { compileConfigSchemaValidator, findInvalidConfigOption, listSecretKeys, stripSecretFields } from "../../plugins/config-schema.js";
 import { shouldBlockPluginSecretRead, validateApiKeyLikeSecretValue } from "../../plugins/secret-shape.js";
 import { emitPluginConfigChange, SECRET_REDACTED_SENTINEL } from "../../plugins/config-change-bus.js";
 import { latestBootstrapStatus } from "../../boot/bootstrap-status.js";
@@ -634,14 +634,12 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
               return pluginConfigError("plugin-config-secret-required", "Required secret must be stored before saving configuration.");
             }
           }
-          const validator = compileConfigSchemaValidator({
-            ...schema,
-            properties: Object.fromEntries(Object.entries(schema.properties).filter(([key]) => !secretKeys.has(key))),
-            required: schema.required?.filter((key) => !secretKeys.has(key)),
-          });
-          if (!validator) throw new Error("Plugin configuration schema is invalid.");
-          if (!validator(stripSecretFields(schema, applyConfigDefaults(schema, stripped)))) {
-            throw new Error("Plugin configuration does not match its schema.");
+          const invalidOption = findInvalidConfigOption(schema, stripped);
+          if (invalidOption) {
+            return {
+              ...pluginConfigError("plugin-config-save-failed", `Option '${invalidOption.key}' does not match the extension's schema.`),
+              invalidOption,
+            };
           }
         }
         const previous = settingsService.getPluginConfig(slot) ?? {};
