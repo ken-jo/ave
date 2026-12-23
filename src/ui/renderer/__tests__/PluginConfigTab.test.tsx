@@ -1,6 +1,7 @@
 import "../../../../test/renderer/setup.js";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
+import { t } from "../../../i18n/runtime.js";
 import { PluginConfigTab } from "../tabs/PluginConfigTab.js";
 import { PluginBackgroundEffectsPrompt } from "../dialogs/PluginBackgroundEffectsPrompt.js";
 import { PluginConfigSchemaForm } from "../tabs/PluginConfigSchemaForm.js";
@@ -1177,7 +1178,7 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
 });
 
 describe("PluginConfigTab — option saves in a row", () => {
-  type Answer = "stored" | "refused";
+  type Answer = "stored" | "stored, not restarted" | "refused";
   /** A host that stores the whole option set it is sent, once the test answers the write. */
   function host() {
     const configSchema = { properties: { first: { type: "string" as const }, second: { type: "string" as const } } };
@@ -1185,8 +1186,8 @@ describe("PluginConfigTab — option saves in a row", () => {
     const answers: Array<(answer: Answer) => Promise<void>> = [];
     const set = vi.fn((_id: string, _source: string, config: Record<string, unknown>) => new Promise((resolve) => {
       answers.push(async (answer) => act(async () => {
-        if (answer === "stored") store.config = config;
-        resolve(answer === "stored" ? { ok: true, config } : { ok: false, error: "plugin-config-save-failed" });
+        if (answer !== "refused") store.config = config;
+        resolve(answer !== "refused" ? { ok: true, config, ...(answer === "stored" ? {} : { restartError: "still stopping" }) } : { ok: false, error: "plugin-config-save-failed" });
       }));
     }));
     Object.assign(window.ave, { pluginConfig: {
@@ -1203,7 +1204,7 @@ describe("PluginConfigTab — option saves in a row", () => {
     return page;
   }
 
-  it.each([["stored", { first: "a2", second: "b2" }], ["refused", { first: "a", second: "b2" }]] as const)(
+  it.each([["stored", { first: "a2", second: "b2" }], ["stored, not restarted", { first: "a2", second: "b2" }], ["refused", { first: "a", second: "b2" }]] as const)(
     "sends the second option with the answered state of the first (%s)", async (answer, stored) => {
       const { store, answers } = host();
       await openPage();
@@ -1218,6 +1219,18 @@ describe("PluginConfigTab — option saves in a row", () => {
       await answers[1]("stored");
       expect(store.config).toEqual(stored);
     });
+
+  it("shows the stored value and says that the extension did not restart", async () => {
+    const { store, answers } = host();
+    await openPage();
+    fireEvent.change(input("first"), { target: { value: "a2" } });
+    fireEvent.click(saveButton("first"));
+    await answers[0]("stored, not restarted");
+    expect(await screen.findByText(t("pluginConfigTab.savedNotRestarted"))).toBeInTheDocument();
+    expect(screen.queryByText(t("pluginConfigTab.errorSave"))).toBeNull();
+    expect(store.config.first).toBe("a2");
+    expect(input("first")).toHaveValue("a2");
+  });
 
   it.each(["another extension", "another page"])("waits for the running save after coming back from %s", async (left) => {
     const { store, answers, set } = host();
@@ -1607,6 +1620,43 @@ describe("PluginConfigTab — auth UI", () => {
     await waitFor(() => {
       expect(screen.getByTestId("plugin-config:enabled-toggle:retired-plugin")).toHaveAttribute("data-state", "checked");
     });
+  });
+
+  it("shows a kept switch-on as on and waiting, and a click takes it back", async () => {
+    const pending = (enableKept: boolean) => makePluginCard({
+      active: false, runtimeLoaded: false, loadStatus: enableKept ? "disabled" : "failed", enableKept,
+    });
+    const cards = vi.fn(async (): Promise<PluginCardSummary[]> => [pending(false)]);
+    let refresh!: () => void;
+    const setPluginEnabled = vi.fn(async (_pluginId: string, enabled: boolean) => {
+      cards.mockResolvedValue([pending(enabled)]);
+      refresh();
+      return enabled ? { ok: false, error: "enable-deferred", message: t("mainDialog.pluginEnableDeferred") } : { ok: true };
+    });
+    setRendererApi({
+      listPluginCards: cards,
+      setPluginEnabled,
+      onPluginRuntimeUpdated: (listener: () => void) => {
+        refresh = listener;
+        return () => undefined;
+      },
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    const toggle = () => screen.getByTestId("plugin-config:enabled-toggle:meeting");
+    expect(await screen.findByTestId("plugin-config:enabled-toggle:meeting")).toHaveAttribute("data-state", "unchecked");
+
+    fireEvent.click(toggle());
+    expect(await screen.findByTestId("plugin-config:enable-kept:meeting")).toHaveTextContent(t("mainDialog.pluginEnableDeferred"));
+    await waitFor(() => expect(toggle()).not.toBeDisabled());
+    expect(toggle()).toHaveAttribute("data-state", "checked");
+    expect(screen.getByTestId("plugin-config:row-status:meeting")).toHaveTextContent(t("pluginConfigTab.statusStopping"));
+    expect(screen.getByTestId("plugin-config:detail-status:meeting")).toHaveTextContent(t("pluginConfigTab.statusStopping"));
+
+    fireEvent.click(toggle());
+    await waitFor(() => expect(screen.queryByTestId("plugin-config:enable-kept:meeting")).toBeNull());
+    expect(toggle()).toHaveAttribute("data-state", "unchecked");
+    expect(setPluginEnabled.mock.calls).toEqual([["meeting", true], ["meeting", false]]);
   });
 
   it("does not render an active-state switch for failed plugins", async () => {
@@ -2084,7 +2134,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       const live = liveCards(loaded);
       const set = vi.fn(async () => {
         live.record({ ...loaded, lastAttemptRefusal: refusalOf("restart", "declares no served protocol") });
-        return { ok: false as const, error: "plugin-config-save-failed", message: "Plugin config saved but runtime reload refused: declares no served protocol" };
+        return { ok: true as const, config: {}, restartError: "Plugin config saved but runtime reload refused: declares no served protocol" };
       });
       Object.defineProperty(window, "ave", { value: { pluginConfig: { get: mockGet, set } }, writable: true, configurable: true });
       stubPluginCards(live.cards);
@@ -2119,7 +2169,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       const live = liveCards(withSchema);
       const set = vi.fn(async () => {
         live.record({ ...withSchema, lastAttemptRefusal: refusalOf("restart", "schema save refused") });
-        return { ok: false as const, error: "plugin-config-save-failed", message: "Plugin config saved but runtime reload refused: schema save refused" };
+        return { ok: true as const, config: {}, restartError: "Plugin config saved but runtime reload refused: schema save refused" };
       });
       Object.defineProperty(window, "ave", {
         value: { pluginConfig: { get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: withSchema.configSchema, config: {} })), set, setSecret: vi.fn(), listSecretKeys: vi.fn(async () => ({ ok: true, sourceToken: "installed" as const, keys: [] })) } },
@@ -2143,7 +2193,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       const live = liveCards(withSecret);
       const setSecret = vi.fn(async () => {
         live.record({ ...withSecret, lastAttemptRefusal: refusalOf("restart", "secret save refused") });
-        return { ok: false as const, error: "plugin-config-secret-save-failed", message: "Plugin secret saved but runtime reload refused: secret save refused" };
+        return { ok: true as const, restartError: "Plugin secret saved but runtime reload refused: incompatible-host-protocol" };
       });
       Object.defineProperty(window, "ave", {
         value: { pluginConfig: { get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: withSecret.configSchema, config: {} })), set: vi.fn(), setSecret, listSecretKeys: vi.fn(async () => ({ ok: true, sourceToken: "installed" as const, keys: [] })) } },
@@ -2157,6 +2207,8 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       fireEvent.click(screen.getByTestId("pcfg:meeting:apiKey:save"));
       await waitFor(() => expect(setSecret).toHaveBeenCalledWith("meeting", "installed", "apiKey", "sk-live"));
       expect(await screen.findByTestId("plugin-config:row-refusal:meeting")).toHaveTextContent("마지막 재시작 거부됨: secret save refused");
+      expect(await screen.findByText(t("pluginConfigTab.savedNotRestarted"))).toBeInTheDocument();
+      expect(screen.getByTestId("pcfg:meeting:apiKey:input")).toHaveValue("");
     });
 
     it("keeps a newer card list when an older read answers after it", async () => {
@@ -2168,7 +2220,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
         .mockImplementationOnce(() => new Promise((resolve) => { answerOlderRead = resolve; }))
         .mockResolvedValue([loaded]);
       const set = vi.fn()
-        .mockResolvedValueOnce({ ok: false, error: "plugin-config-save-failed", message: "Plugin config saved but runtime reload refused: older" })
+        .mockResolvedValueOnce({ ok: true, config: { apiKey: "abc" }, restartError: "Plugin config saved but runtime reload refused: older" })
         .mockResolvedValue({ ok: true, config: { apiKey: "abc" } });
       Object.defineProperty(window, "ave", { value: { pluginConfig: { get: mockGet, set } }, writable: true, configurable: true });
       stubPluginCards(cards);

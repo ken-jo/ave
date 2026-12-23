@@ -177,6 +177,8 @@ export type PluginCardSummary = {
   loadStatus?: "loaded" | "preparing" | "failed" | "disabled";
   /** Retirement is in progress; a failed attempt clears this flag. */
   stopping?: boolean;
+  /** Present while the process of a switched-off plugin has not ended; true when a switch-on is kept until it has. */
+  enableKept?: boolean;
   /** Whether the plugin's tools are currently exposed to the model. */
   active?: boolean;
   /** Whether an active immutable plugin generation is currently instantiated. */
@@ -1527,7 +1529,8 @@ export type AvePluginConfigApi = {
     | { ok: false; error: string; message?: string }
   >;
   set: (pluginId: string, sourceToken: PluginConfigSourceToken, config: Record<string, unknown>) => Promise<
-    | { ok: true; config: PluginConfigRecord }
+    /** `restartError`: the values are stored, but the extension did not restart with them. */
+    | { ok: true; config: PluginConfigRecord; restartError?: string }
     | { ok: false; error: string; message?: string; invalidOption?: InvalidPluginConfigOption }
   >;
   /** Fetch the manifest's declarative settings schema. */
@@ -1541,7 +1544,8 @@ export type AvePluginConfigApi = {
    * stale cleartext mirror from `pluginConfigs`.
    */
   setSecret: (pluginId: string, sourceToken: PluginConfigSourceToken, key: string, value: string) => Promise<
-    | { ok: true }
+    /** `restartError`: the secret is stored, but the extension did not restart. It never holds text from the extension. */
+    | { ok: true; restartError?: string }
     | { ok: false; error: string; message?: string }
   >;
 
