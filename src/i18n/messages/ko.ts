@@ -2071,7 +2071,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "chatView.approvalScopeGlobal": "모든 곳",
   "chatView.approvalScopeSession": "세션",
   "chatView.approvalScopeRun": "실행",
-  "chatView.approvalWaitingBand": "승인을 기다리는 중: {tools}. 승인 카드에 답하면 응답이 이어집니다.",
   "chatView.approvalUnansweredNotice": "⚠️ {tools} 승인에 답하지 않아 응답이 중단되었습니다. 다시 요청하면 승인 카드가 다시 표시됩니다 — 이번 1회만 / 이 세션 / 항상 중에서 고르세요.",
   "chatView.permissionReviewSuggestionTitle": "LLM 권한 검증으로 전환",
   "chatView.permissionReviewSuggestionAllowAlways": "항상 허용을 사용했습니다.",
@@ -2189,7 +2188,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "composerPlaceholder.openingConversation": "새 대화를 여는 중…",
   "composerBusyEnter.steerAction": "진행 중인 응답에 반영",
   "composerBusyEnter.queueAction": "끝난 뒤 보내기",
-  "composerPlaceholder.approvalHeldHint": "승인 카드에 답할 때까지 메시지는 대기합니다",
   "composerPlaceholder.defaultHint": "입력, {pasteShortcut} 또는 /",
 
   // composerProjectSelector
@@ -7126,6 +7124,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "toolApprovalDialog.unknown": "알 수 없음",
   "toolApprovalDialog.dialogDescription": "현재 대화 루프에서 실행 전 사용자 승인이 필요한 도구 요청입니다.",
   "toolApprovalDialog.pendingCount": "대기 중 {count}개",
+  "toolApprovalDialog.waitingForApproval": "승인을 기다리는 중",
   "toolApprovalDialog.tileToolSource": "도구 / 출처",
   "toolApprovalDialog.sourcePrefix": "출처",
   "toolApprovalDialog.pluginPrefix": "익스텐션",

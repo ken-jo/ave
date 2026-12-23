@@ -272,7 +272,11 @@ describe("Composer — @file mention", () => {
 });
 
 /** The composer inside a surface that is its drop zone, with a conversation area beside the input, as both chats mount it. */
-function Surface({ onDropFiles, disabled = false }: { onDropFiles?: (files: FileList | readonly File[]) => void; disabled?: boolean }) {
+function Surface({ onDropFiles, disabled = false, covered = false }: {
+  onDropFiles?: (files: FileList | readonly File[]) => void;
+  disabled?: boolean;
+  covered?: boolean;
+}) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const counter = useRef(0);
@@ -284,7 +288,7 @@ function Surface({ onDropFiles, disabled = false }: { onDropFiles?: (files: File
       <Composer ref={composer} text={text} onTextChange={setText} attachments={attachments}
         onAttachmentsChange={setAttachments} allocateN={() => ++counter.current}
         saveClipboardImage={vi.fn(async () => ({ ok: false }))} onSend={vi.fn()}
-        onDropFiles={onDropFiles} disabled={disabled} />
+        onDropFiles={onDropFiles} disabled={disabled} covered={covered} />
     </div>
   );
 }
@@ -381,6 +385,53 @@ describe("Composer — drop zone and pasted files", () => {
     expect(onDropFiles).not.toHaveBeenCalled();
     expect(lastAttachments).toEqual([]);
   });
+
+  it("refuses a drop while an approval card covers it, and shows that at the pointer", () => {
+    const onDropFiles = vi.fn();
+    const { rerender } = render(<Surface onDropFiles={onDropFiles} />);
+    const conversation = screen.getByTestId("conversation");
+    fireEvent.dragEnter(conversation, fileDrag("dragenter"));
+    expect(screen.getByTestId("composer-drop-overlay")).toBeTruthy();
+    rerender(<Surface onDropFiles={onDropFiles} covered />);
+    for (const drag of [fileDrag("dragover", [new File(["x"], "notes.txt")]), mentionDrag("/w/src/app.ts")]) {
+      drag.dataTransfer.dropEffect = "copy";
+      const over = createEvent.dragOver(conversation, drag);
+      fireEvent(conversation, over);
+      expect(over.defaultPrevented).toBe(true);
+      expect((over as unknown as { dataTransfer: DataTransfer }).dataTransfer.dropEffect).toBe("none");
+      expect(screen.queryByTestId("composer-drop-overlay")).toBeNull();
+      expect(fireEvent.drop(conversation, drag)).toBe(false);
+    }
+    expect(onDropFiles).not.toHaveBeenCalled();
+    expect(lastAttachments).toEqual([]);
+    expect(textarea().value).toBe("");
+
+    rerender(<Surface onDropFiles={onDropFiles} />);
+    fireEvent.drop(conversation, fileDrag("drop", [new File(["x"], "notes.txt")]));
+    expect(onDropFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["/se", "inline-slash-menu"], ["@app", "resource-mention-menu"]])(
+    "closes the menu of %s when an approval card covers it, and keeps it closed", async (draft, menu) => {
+      installWorkspace();
+      const { rerender } = render(<Surface />);
+      const ta = textarea();
+      ta.focus();
+      fireEvent.change(ta, { target: { value: draft } });
+      await waitFor(() => expect(screen.getByTestId(menu)).toBeTruthy());
+      rerender(<Surface covered />);
+      expect(screen.queryByTestId(menu)).toBeNull();
+      // Longer than the file search takes: a late answer opens nothing.
+      await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+      fireEvent.select(ta);
+      expect(screen.queryByTestId(menu)).toBeNull();
+      expect(ta.value).toBe(draft);
+
+      rerender(<Surface />);
+      expect(ta.value).toBe(draft);
+      fireEvent.change(ta, { target: { value: draft.slice(0, -1) } });
+      await waitFor(() => expect(screen.getByTestId(menu)).toBeTruthy());
+    });
 
   function paste(files: File[], text = "") {
     const items = files.map((file) => ({ kind: "file", type: file.type, getAsFile: () => file }));
