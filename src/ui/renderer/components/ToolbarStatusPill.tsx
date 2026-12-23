@@ -1,4 +1,4 @@
-import { useContext } from "react";
+import { useContext, useRef } from "react";
 import { DropdownMenuItem } from "../../../components/ui/dropdown-menu.js";
 import { ToolbarStatusMenuContext } from "./toolbar-status-menu.js";
 import type { LucideIcon } from "lucide-react";
@@ -32,16 +32,6 @@ const TONE_INERT_CLASS: Record<ToolbarStatusPillTone, string> = {
     "aria-disabled:hover:bg-destructive/(--opacity-subtle) aria-disabled:hover:text-destructive",
 };
 
-/** The trailing icon-only control: skip a version, dismiss a report. */
-interface ToolbarStatusPillAction {
-  icon: LucideIcon;
-  title: string;
-  ariaLabel: string;
-  onClick: () => void;
-  testId: string;
-  disabled?: boolean;
-}
-
 export interface ToolbarStatusPillProps {
   tone: ToolbarStatusPillTone;
   icon: LucideIcon;
@@ -50,7 +40,7 @@ export interface ToolbarStatusPillProps {
   /** Hover text and tooltip body. The place the long form goes. */
   title: string;
   ariaLabel: string;
-  /** Rendered inside the pill after the label — a keyboard hint, a count. It is decoration on top of `label`, not a second
+  /** Rendered inside the pill after the label — a keyboard hint, a count; dropped with the label. It is decoration on top of `label`, not a second
    * label: `ariaLabel` already carries everything a reader needs, so the pill reads the same without it. */
   trailing?: React.ReactNode;
   /** Work is in flight: the icon spins and the cursor reads as progress. */
@@ -60,7 +50,6 @@ export interface ToolbarStatusPillProps {
    * still be reached. */
   disabled?: boolean;
   testId: string;
-  secondaryAction?: ToolbarStatusPillAction;
   /** Drop the visible label where the band is narrow; `ariaLabel` and `title` still carry it. */
   iconOnly?: boolean;
   /** A click opens this explanation instead of acting. */
@@ -85,12 +74,12 @@ export function ToolbarStatusPill({
   onClick,
   disabled = false,
   testId,
-  secondaryAction,
   iconOnly = false,
   popover,
   onFocusChange,
 }: ToolbarStatusPillProps) {
   const inMenu = useContext(ToolbarStatusMenuContext);
+  const returningFocus = useRef(false);
   if (inMenu) {
     return (
       <DropdownMenuItem onSelect={onClick} disabled={disabled} aria-label={ariaLabel} title={title} data-testid={testId}>
@@ -113,49 +102,29 @@ export function ToolbarStatusPill({
       data-testid={testId}
     >
       {busy ? <Loader size={12} icon={Icon} /> : <Icon className="h-3 w-3" />}
-      {!iconOnly && <span>{label}</span>}
-      {trailing}
+      {!iconOnly && <><span>{label}</span>{trailing}</>}
     </Button>
   );
   const tooltip = (
     <Tooltip>
-      <TooltipTrigger asChild>{popover ? <PopoverTrigger asChild>{button}</PopoverTrigger> : button}</TooltipTrigger>
+      <TooltipTrigger asChild onFocus={(event) => { if (returningFocus.current) event.preventDefault(); }}>{popover ? <PopoverTrigger asChild>{button}</PopoverTrigger> : button}</TooltipTrigger>
       <TooltipContent>{title}</TooltipContent>
     </Tooltip>
   );
-  const pill = popover ? (
+  if (!popover) return tooltip;
+  return (
     <Popover open={popover.open} onOpenChange={popover.onOpenChange}>
       {tooltip}
-      <PopoverContent align="end" aria-label={popover.label} data-testid={`${testId}-popover`} onCloseAutoFocus={popover.onCloseAutoFocus}
+      <PopoverContent align="end" aria-label={popover.label} data-testid={`${testId}-popover`} onFocus={onFocusChange && (() => onFocusChange(true))} onBlur={onFocusChange && (() => onFocusChange(false))}
+        onCloseAutoFocus={() => {
+          // Focus comes back in this same task; it is a return, not a visit that asks for the tooltip.
+          returningFocus.current = true;
+          queueMicrotask(() => { returningFocus.current = false; });
+          popover.onCloseAutoFocus?.();
+        }}
         className="w-80 max-w-[calc(100vw-1rem)] max-h-(--radix-popover-content-available-height) overflow-y-auto p-0">
         {popover.content}
       </PopoverContent>
     </Popover>
-  ) : tooltip;
-
-  if (!secondaryAction) return pill;
-
-  const { icon: ActionIcon } = secondaryAction;
-  return (
-    <div className="flex items-center gap-1">
-      {pill}
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-(--chrome-control-height) w-(--chrome-control-height) aspect-square text-muted-foreground hover:text-foreground aria-disabled:opacity-60 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground"
-            onClick={secondaryAction.disabled ? undefined : secondaryAction.onClick}
-            aria-disabled={secondaryAction.disabled}
-            title={secondaryAction.title}
-            aria-label={secondaryAction.ariaLabel}
-            data-testid={secondaryAction.testId}
-          >
-            <ActionIcon className="h-3.5 w-3.5" />
-          </Button>
-        </TooltipTrigger>
-        <TooltipContent>{secondaryAction.title}</TooltipContent>
-      </Tooltip>
-    </div>
   );
 }

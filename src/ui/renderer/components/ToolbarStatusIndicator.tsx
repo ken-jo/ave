@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import type { LucideIcon } from "lucide-react";
-import { X } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -9,6 +8,9 @@ import { ToolbarStatusPill, type ToolbarStatusPillTone } from "./ToolbarStatusPi
 
 interface ToolbarStatusItemAction {
   label: string;
+  /** Names the subject where `label` alone does not. */
+  ariaLabel?: string;
+  title?: string;
   onClick: () => void;
   disabled?: boolean;
   testId: string;
@@ -27,9 +29,9 @@ export interface ToolbarStatusItem {
   message: string;
   /** Shown only on request; `raw` is program output, copyable and set in the code face. */
   detail?: { text: string; raw: boolean };
-  /** The first one is what the state asks for. */
+  /** What the state asks for. */
   actions?: ToolbarStatusItemAction[];
-  /** Close the report without solving it. */
+  /** Let the state go without acting on it: skip an update, clear a report. */
   dismiss?: ToolbarStatusItemAction;
 }
 
@@ -42,7 +44,7 @@ const ICON_TONE: Record<ToolbarStatusPillTone, string> = {
 export function ToolbarStatusIndicator({ items, iconOnly = false, onEmptied }: {
   items: readonly ToolbarStatusItem[];
   iconOnly?: boolean;
-  /** The indicator left the band while it held focus. */
+  /** The indicator left the band while it or its explanation held focus. */
   onEmptied?: () => void;
 }) {
   const { t } = useTranslation();
@@ -71,10 +73,11 @@ export function ToolbarStatusIndicator({ items, iconOnly = false, onEmptied }: {
       busy={lead.busy}
       label={lead.label}
       title={lead.message}
+      trailing={items.length > 1 && <span className="tabular-nums" data-testid="toolbar-status-more">+{items.length - 1}</span>}
       ariaLabel={items.length === 1 ? status : t("toolbarStatus.withMore", { status, count: items.length - 1 })}
       iconOnly={iconOnly}
       testId="toolbar-status-indicator"
-      onFocusChange={(focused) => { if (focused) heldFocus.current = true; else if (document.hasFocus()) heldFocus.current = false; }}
+      onFocusChange={(focused) => { if (focused || document.hasFocus()) heldFocus.current = focused; }}
       popover={{
         open,
         onOpenChange: setOpen,
@@ -88,7 +91,7 @@ export function ToolbarStatusIndicator({ items, iconOnly = false, onEmptied }: {
         },
         content: (
           <ul className="divide-y">
-            {ordered.map((item) => <StatusRow key={`${item.id}:${item.message}`} item={item} run={run} />)}
+            {ordered.map((item) => <StatusRow key={item.id} item={item} lead={item === lead} run={run} />)}
           </ul>
         ),
       }}
@@ -96,12 +99,18 @@ export function ToolbarStatusIndicator({ items, iconOnly = false, onEmptied }: {
   );
 }
 
-function StatusRow({ item, run }: { item: ToolbarStatusItem; run: (action: () => void) => void }) {
+function StatusRow({ item, lead, run }: { item: ToolbarStatusItem; lead: boolean; run: (action: () => void) => void }) {
   const { t } = useTranslation();
-  const [expanded, setExpanded] = useState(false);
+  // The text the user opened: another one starts closed, while a repeat of the same state stays as it is.
+  const [openedDetail, setOpenedDetail] = useState<string | null>(null);
   const { copied, copy } = useCopyFlash();
   const Icon = item.icon;
   const { detail, actions = [], dismiss } = item;
+  const expanded = detail !== undefined && openedDetail === detail.text;
+  const button = (action: ToolbarStatusItemAction, variant: "default" | "outline" | "ghost") => (
+    <Button key={action.testId} type="button" size="compact" variant={variant} className={action === dismiss ? "text-muted-foreground" : undefined}
+      disabled={action.disabled} aria-label={action.ariaLabel} title={action.title} data-testid={action.testId} onClick={() => run(action.onClick)}>{action.label}</Button>
+  );
   return (
     <li className="flex items-start gap-2 p-3" data-testid="toolbar-status-row" data-status={item.id}>
       <span aria-hidden="true" className={`mt-0.5 shrink-0 ${ICON_TONE[item.tone]}`}>
@@ -109,20 +118,20 @@ function StatusRow({ item, run }: { item: ToolbarStatusItem; run: (action: () =>
       </span>
       <div className="min-w-0 flex-1 space-y-2">
         <p className="text-body-sm break-keep [overflow-wrap:anywhere]">{item.message}</p>
-        {(actions.length > 0 || detail) && <div className="flex flex-wrap gap-1.5">
-          {actions.map((action, index) => <Button key={action.testId} type="button" size="compact" variant={index === 0 ? "default" : "outline"}
-            disabled={action.disabled} data-testid={action.testId} onClick={() => run(action.onClick)}>{action.label}</Button>)}
+        {(actions.length > 0 || detail || dismiss) && <div className="flex flex-wrap gap-1.5">
+          {actions.map((action) => button(action, lead ? "default" : "outline"))}
           {detail && <Button type="button" size="compact" variant="outline" aria-expanded={expanded} data-testid="toolbar-status-details"
-            onClick={() => setExpanded((value) => !value)}>{t("toolbarStatus.details")}</Button>}
-          {detail?.raw && expanded && <Button type="button" size="compact" variant="ghost" data-testid="toolbar-status-copy"
-            onClick={() => copy(detail.text)}>{copied ? t("toolbarStatus.copied") : t("toolbarStatus.copy")}</Button>}
+            onClick={() => setOpenedDetail(expanded ? null : detail.text)}>{t("toolbarStatus.details")}</Button>}
+          {dismiss && button(dismiss, "ghost")}
         </div>}
         {detail && expanded && (detail.raw
-          ? <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-sm border bg-background p-2 font-mono text-micro [overflow-wrap:anywhere] select-text" data-testid="toolbar-status-detail">{detail.text}</pre>
+          ? <div className="relative rounded-sm border bg-background">
+              <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap p-2 pt-7 font-mono text-micro [overflow-wrap:anywhere] select-text" data-testid="toolbar-status-detail">{detail.text}</pre>
+              <Button type="button" size="compact" variant="ghost" className="absolute right-0.5 top-0.5" data-testid="toolbar-status-copy"
+                onClick={() => copy(detail.text)}>{copied ? t("toolbarStatus.copied") : t("toolbarStatus.copy")}</Button>
+            </div>
           : <p className="text-micro break-keep text-muted-foreground" data-testid="toolbar-status-detail">{detail.text}</p>)}
       </div>
-      {dismiss && <Button type="button" variant="ghost" size="icon-xs" className="shrink-0 text-muted-foreground" aria-label={dismiss.label} title={dismiss.label}
-        disabled={dismiss.disabled} data-testid={dismiss.testId} onClick={() => run(dismiss.onClick)}><X className="h-3.5 w-3.5" aria-hidden="true" /></Button>}
     </li>
   );
 }

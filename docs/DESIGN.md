@@ -676,9 +676,16 @@ What is deliberately NOT in this frame, and where it goes instead:
     It never acts on the click that opens it.
   - Several states share the one indicator: the most serious is in front, all of them are in its
     list, and its accessible name says how many more there are.
-  - With 768px or more of toolbar width it shows its label, and each update keeps its own pill
-    (`ToolbarStatusPill`) beside it. Below that it is an icon, and the updates join its list.
-  - Closing the last state hands keyboard focus to the notices button.
+  - It has room for its label, and "+2" when two more wait, with 768px or more of toolbar width.
+    Below that it is an icon without a number, which would read as a second notice count.
+  - Only the first row's action is solid. Letting a state go ("Dismiss this notice", "Skip") is a
+    quiet worded button in its row; Escape and an outside click only close the popover, so nothing
+    in it looks like a close button.
+  - At the 360px minimum width the band still holds the indicator, "…", the notices button and
+    whole window buttons after one zoom step: under 320 CSS px `CustomTitleBar` narrows its window
+    buttons to 32px, and a cramped band drops its alignment with the rail.
+  - When the last state ends while the indicator or its popover has keyboard focus, focus goes to
+    the notices button.
 - **The "…" menu** exists only in the narrow band and holds only commands (zoom, direct send, dev
   tools). It carries no number and is absent when there is no command to offer.
 - **An announcement from the marketplace** is external content: a dismissible banner in the

@@ -67,6 +67,7 @@ describe("bootstrapStatusItem in the status indicator", () => {
 
   it("reports a bootstrap that could not start, with its message behind details", async () => {
     const { user, open, handlers } = renderStatus({ phase: "error", message: "registry unreachable" });
+    expect(screen.getByTestId("toolbar-status-indicator")).toHaveTextContent("익스텐션 설치 실패");
     const popover = await open();
     expect(popover).toHaveTextContent("익스텐션 설치를 시작하지 못했습니다.");
     expect(popover).not.toHaveTextContent("registry unreachable");
@@ -119,7 +120,7 @@ describe("bootstrapStatusItem in the status indicator", () => {
     const { user, open, handlers } = renderStatus({ phase: "complete", installed: [], failed: [], skipped: { reason: "e2e-isolated" } });
     expect(await open()).toHaveTextContent(translate("ko", "bootstrapStatusPill.skippedE2eIsolated"));
     expect(screen.queryByTestId("toolbar-status-details")).toBeNull();
-    await user.click(screen.getByRole("button", { name: "닫기" }));
+    await user.click(screen.getByRole("button", { name: "이 알림 지우기" }));
     await waitFor(() => expect(handlers.onDismiss).toHaveBeenCalledOnce());
   });
 });

@@ -1,5 +1,5 @@
 import { ToolbarStatusMenuButton } from "./toolbar-status-menu.js";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { RadioTower, RefreshCw, RotateCcw, Send, Square } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { Label } from "../../../components/ui/label.js";
@@ -79,24 +79,29 @@ function remoteA2APollDelayMs(step: number): number {
   return Math.min(2_000 * 2 ** Math.min(step, 16), 60_000);
 }
 
-/** The approved agents this window can send to; null until the host answers. */
-export function useRemoteA2ATargets(): Target[] | null {
+/** The approved agents this window can send to, null until the host answers, and a way to ask again. */
+export function useRemoteA2ATargets(): { targets: Target[] | null; refresh: () => void } {
   const [targets, setTargets] = useState<Target[] | null>(null);
-  useEffect(() => {
-    let live = true;
+  const latest = useRef(0);
+  const refresh = useCallback(() => {
+    const request = ++latest.current;
+    const settle = (next: Target[]) => { if (request === latest.current) setTargets(next); };
     const api = window.aveApi?.remoteA2a;
-    if (!api) { setTargets([]); return; }
-    void api.targets().then((result) => { if (live) setTargets(result.ok ? result.targets : []); })
-      .catch(() => { if (live) setTargets([]); });
-    return () => { live = false; };
+    if (!api) { settle([]); return; }
+    void api.targets().then((result) => settle(result.ok ? result.targets : [])).catch(() => settle([]));
   }, []);
-  return targets;
+  useEffect(() => {
+    refresh();
+    return () => { latest.current += 1; };
+  }, [refresh]);
+  return { targets, refresh };
 }
 
 export function RemoteA2AActionButton({ targets }: { targets: Target[] | null }) {
   const { t, locale } = useTranslation();
   const [chosen, setSelected] = useState("");
-  const selected = chosen || (targets?.[0] ? String(targets[0].targetAgentId) : "");
+  const known = targets?.some((target) => String(target.targetAgentId) === chosen);
+  const selected = known ? chosen : targets?.[0] ? String(targets[0].targetAgentId) : "";
   const [intent, setIntent] = useState("");
   const [status, setStatus] = useState<RemoteA2AActionStatus | null>(null);
   const [sending, setSending] = useState(false);

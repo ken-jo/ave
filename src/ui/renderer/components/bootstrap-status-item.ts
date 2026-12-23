@@ -30,7 +30,7 @@ export function bootstrapStatusItem(t: Translate, { status, onDismiss, onRetry, 
   const retry = { label: t("bootstrapStatusPill.retry"), onClick: onRetry, testId: "bootstrap-status-retry" };
   if (status.phase === "error") {
     if (status.reason !== "pending-review") {
-      return { ...problem, label: t("bootstrapStatusPill.pillError"), message: t("bootstrapStatusPill.bootstrapError"), detail: { text: status.message, raw: true }, actions: [retry] };
+      return { ...problem, label: t("bootstrapStatusPill.pillFailed"), message: t("bootstrapStatusPill.bootstrapError"), detail: { text: status.message, raw: true }, actions: [retry] };
     }
     // A retry fails again until the file is reviewed, so the action leads to the review instead.
     return {

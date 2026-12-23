@@ -247,7 +247,7 @@ for (const width of [360, 1243]) {
   });
 }
 
-for (const [width, zoomLevel] of [[360, 0], [360, 2], [1243, 0]] as const) {
+for (const [width, zoomLevel] of [[360, 0], [360, 1], [360, 2], [1243, 0]] as const) {
   test(`the bell and update controls hit-test at ${width}px and zoom ${zoomLevel}`, async ({ app, mainWindow: page }, testInfo) => {
     await setWindowSize(app, width, 640);
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -274,19 +274,16 @@ for (const [width, zoomLevel] of [[360, 0], [360, 2], [1243, 0]] as const) {
     await expectControlReceivesClick(page.getByTestId("view-path-forward"));
     await expect(page.getByRole("searchbox")).toBeVisible();
 
-    if (width < 768) {
-      await expect(page.getByTestId("app-update-badge-available")).toHaveCount(0);
-      await expect(page.getByTestId("marketplace-update-action")).toHaveCount(0);
-      // Every state shares one icon; none of them is behind the command menu.
-      await expectUnclippedHit(page.getByTestId("toolbar-status-indicator"));
-      await expectControlReceivesClick(page.getByTestId("toolbar-status-indicator"));
-      const popover = page.getByTestId("toolbar-status-indicator-popover");
-      await expect(popover.getByTestId("toolbar-status-row")).toHaveCount(3);
-      await expectUnclippedHit(popover.getByTestId("app-update-badge-available"));
-    } else {
-      await expect(page.getByTestId("toolbar-more-menu-trigger")).toHaveCount(0);
-      await expectUnclippedHit(page.getByTestId("app-update-badge-available"));
-    }
+    // One indicator at every width: no update runs from the band, and none is behind the command menu.
+    await expect(page.getByTestId("app-update-badge-available")).toHaveCount(0);
+    await expect(page.getByTestId("marketplace-update-action")).toHaveCount(0);
+    if (width < 768) await expectUnclippedHit(page.getByTestId("toolbar-more-menu-trigger"));
+    // The close button stays whole up to one zoom step at the minimum width.
+    if (process.platform === "win32" && zoomLevel < 2) await expectUnclippedHit(page.getByTestId("titlebar-close"));
+    await expectControlReceivesClick(page.getByTestId("toolbar-status-indicator"));
+    const popover = page.getByTestId("toolbar-status-indicator-popover");
+    await expect(popover.getByTestId("toolbar-status-row")).toHaveCount(3);
+    await expectUnclippedHit(popover.getByTestId("app-update-badge-available"));
     await expectControlReceivesClick(page.getByTestId("marketplace-update-action"));
     const review = liveByTestId(page, "git-marketplace:sheet");
     await expect(review).toBeVisible();

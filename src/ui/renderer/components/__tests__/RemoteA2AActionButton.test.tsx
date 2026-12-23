@@ -29,7 +29,7 @@ beforeEach(() => {
   document.body.innerHTML = "";
 });
 
-function ActionButton() { return <RemoteA2AActionButton targets={useRemoteA2ATargets()} />; }
+function ActionButton() { return <RemoteA2AActionButton targets={useRemoteA2ATargets().targets} />; }
 
 async function openPanel() {
   await act(async () => { render(<TooltipProvider><ActionButton /></TooltipProvider>); });

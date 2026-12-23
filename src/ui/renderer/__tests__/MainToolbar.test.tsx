@@ -43,22 +43,36 @@ function DismissibleFailure() {
   return <TooltipProvider><MainToolbar {...defaultProps({ bootstrapStatus: { status, onDismiss: () => setStatus(null), onRetry: vi.fn(), onOpenPermissions: vi.fn() } })} /></TooltipProvider>;
 }
 
-/** The band's own controls, in the order the row is asserted to hold them. */
-const TRACKED_TOOLBAR_IDS = [
-  "app-update-badge-available",
-  "marketplace-update-action",
-  "toolbar-status-indicator",
-  "dev-tools-toggle",
-];
-
 describe("MainToolbar", () => {
   // The band hosts right-aligned lifecycle and development controls. The search / star / export controls + the
   // collapse toggle moved into the floating sidebar's cluster strip next to the
   // traffic lights (see Sidebar.tsx / Sidebar tests).
-  it("keeps update pills inline without a command menu on wide screens", () => {
-    renderWithProvider(defaultProps({ appUpdateState: { kind: "available", version: "9.9.9" } }));
+  it("explains an app update before anything runs, in a wide band too", async () => {
+    const onInstall = vi.fn();
+    const onSkip = vi.fn();
+    renderWithProvider(defaultProps({ appUpdateState: { kind: "downloaded", version: "9.9.9" }, onInstallAppUpdate: onInstall, onSkipAppUpdate: onSkip }));
+    const user = userEvent.setup();
     expect(screen.queryByTestId("toolbar-more-menu-trigger")).toBeNull();
-    expect(screen.getByRole("button", { name: /9.9.9/ })).toBe(screen.getByTestId("app-update-badge-available"));
+    await user.click(screen.getByRole("button", { name: /9\.9\.9/ }));
+    expect(onInstall).not.toHaveBeenCalled();
+    expect(screen.getByTestId("app-update-skip")).toHaveAccessibleName(t("mainToolbar.skipUpdateAriaLabel", { version: "9.9.9" }));
+    expect(screen.getByTestId("app-update-skip")).toHaveAttribute("title", t("mainToolbar.skipUpdateTitle", { version: "9.9.9" }));
+    await user.click(screen.getByTestId("app-update-badge-downloaded"));
+    await waitFor(() => expect(onInstall).toHaveBeenCalledOnce());
+    expect(onSkip).not.toHaveBeenCalled();
+  });
+
+  it("asks for the direct-send targets again when the narrow menu opens", async () => {
+    await act(async () => { setContainerWidths({ canvasWidth: 360 }); });
+    vi.stubGlobal("__aveDevMode", true);
+    const targets = vi.fn(async () => ({ ok: true, targets: [] as Array<{ targetAgentId: number; label: string }> }));
+    vi.stubGlobal("aveApi", { remoteA2a: { targets, status: vi.fn(async () => ({ ok: false })) } });
+    renderWithProvider(defaultProps({ onOpenDevTools: vi.fn() }));
+    await waitFor(() => expect(targets).toHaveBeenCalledOnce());
+    targets.mockResolvedValue({ ok: true, targets: [{ targetAgentId: 7, label: "Peer" }] });
+    await userEvent.setup().click(await screen.findByTestId("toolbar-more-menu-trigger"));
+    expect(await screen.findByTestId("remote-a2a-trigger")).toBeVisible();
+    expect(targets).toHaveBeenCalledTimes(2);
   });
 
   it("puts back / forward and then the location on its leading edge", () => {
@@ -154,35 +168,20 @@ describe("MainToolbar", () => {
     expect(screen.queryByTestId("toolbar-more-menu")).toBeNull();
   });
 
-  it("lines the lifecycle pills up in one row, app update first", () => {
+  it("gives a wide band one labelled indicator for every state too", async () => {
     renderWithProvider(defaultProps({
       appUpdateState: { kind: "available", version: "9.9.9" },
-      pluginUpdates: {
-        updates: [{ key: { sourceId: "ave", kind: "plugin", name: "meeting" }, displayName: "Meeting", from: "1.0.0", to: "2.0.0", state: "manual" }],
-        onSkip: vi.fn(),
-        onReview: vi.fn(),
-      },
-      bootstrapStatus: {
-        status: { phase: "complete", installed: [], failed: [{ id: "meeting", error: "tarball 404" }] },
-        onDismiss: vi.fn(),
-        onRetry: vi.fn(),
-        onOpenPermissions: vi.fn(),
-      },
+      pluginUpdates: { updates: [UPDATE], onSkip: vi.fn(), onReview: vi.fn() },
+      bootstrapStatus: { status: FAILED, onDismiss: vi.fn(), onRetry: vi.fn(), onOpenPermissions: vi.fn() },
     }));
-
-    const toolbar = screen.getByTestId("main-toolbar");
-    const order = Array.from(toolbar.querySelectorAll("[data-testid]"))
-      .map((el) => el.getAttribute("data-testid"))
-      .filter((id): id is string => id !== null && TRACKED_TOOLBAR_IDS.includes(id));
-
-    expect(order).toEqual([
-      "app-update-badge-available",
-      "marketplace-update-action",
-      "toolbar-status-indicator",
-    ]);
+    const indicator = screen.getByTestId("toolbar-status-indicator");
+    expect(indicator).toHaveTextContent("익스텐션 설치 실패+2");
+    expect(screen.queryByTestId("app-update-badge-available")).toBeNull();
+    await userEvent.setup().click(indicator);
+    expect(screen.getAllByTestId("toolbar-status-row").map((row) => row.dataset.status)).toEqual(["bootstrap", "app-update", "extension-updates"]);
   });
 
-  it("keeps a lifecycle pill out of the band while its subject is at rest", () => {
+  it("keeps the indicator out of the band while every subject is at rest", () => {
     renderWithProvider(defaultProps({
       pluginUpdates: {
         updates: [],
@@ -192,9 +191,7 @@ describe("MainToolbar", () => {
       bootstrapStatus: { status: null, onDismiss: vi.fn(), onRetry: vi.fn(), onOpenPermissions: vi.fn() },
     }));
 
-    expect(screen.queryByTestId("marketplace-update-action")).toBeNull();
     expect(screen.queryByTestId("toolbar-status-indicator")).toBeNull();
-    expect(screen.queryByTestId("app-update-badge-available")).toBeNull();
   });
 
   it("draws the Dev badge as the band's shared status pill, keyboard hint and all", () => {

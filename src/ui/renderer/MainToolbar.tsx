@@ -1,6 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { Kbd } from "../../components/ui/kbd.js";
-import { ArrowDownToLine, Download, RefreshCw, Wrench, X, MoreHorizontal } from "lucide-react";
+import { ArrowDownToLine, Download, RefreshCw, Wrench, MoreHorizontal } from "lucide-react";
 import { Button } from "../../components/ui/button.js";
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent } from "../../components/ui/dropdown-menu.js";
 import { ToolbarStatusMenuContext } from "./components/toolbar-status-menu.js";
@@ -12,7 +12,7 @@ import { RemoteA2AActionButton, useRemoteA2ATargets } from "./components/RemoteA
 import { ToolbarStatusPill } from "./components/ToolbarStatusPill.js";
 import { ToolbarStatusIndicator, type ToolbarStatusItem } from "./components/ToolbarStatusIndicator.js";
 import { bootstrapStatusItem, type BootstrapStatusProps } from "./components/bootstrap-status-item.js";
-import { PluginUpdatesPill, pluginUpdatesItem, type PluginUpdatesPillProps } from "./components/PluginUpdatesPill.js";
+import { pluginUpdatesItem, type PluginUpdatesProps } from "./components/plugin-updates-item.js";
 import type { WorkApprovalsProps } from "./components/work-approvals/WorkApprovalsList.js";
 import { NotificationBell } from "./components/NotificationBell.js";
 import type { NoticeRecord, NotificationHistory } from "./notification-history.js";
@@ -61,7 +61,7 @@ export interface MainToolbarProps {
   /** Hide the current available/downloaded app update until a newer version exists. */
   onSkipAppUpdate?: () => void | Promise<void>;
   /** Plugin-update pill wiring. Omitted where no marketplace detector runs. */
-  pluginUpdates?: PluginUpdatesPillProps;
+  pluginUpdates?: PluginUpdatesProps;
   /** Managed-plugin bootstrap pill wiring. Omitted where no bootstrap runs. */
   bootstrapStatus?: BootstrapStatusProps;
   /** Work-level approvals share the notification centre. */
@@ -89,16 +89,15 @@ export function MainToolbar({
   const { isNarrow: overflow } = useContainerNarrow(toolbar, { enter: STATUS_OVERFLOW_WIDTH, exit: STATUS_OVERFLOW_WIDTH });
   const inboxRef = useRef<HTMLButtonElement>(null);
   const focusInbox = useCallback(() => inboxRef.current?.focus(), []);
-  const remoteTargets = useRemoteA2ATargets();
+  const { targets: remoteTargets, refresh: refreshRemoteTargets } = useRemoteA2ATargets();
   const hasDevTools = isDevMode() && onOpenDevTools !== undefined;
   const zoomLevel = useZoomLevel();
   const hasCommands = hasDevTools || zoomLevel !== 0 || (remoteTargets?.length ?? 0) > 0;
   const appUpdate: AppUpdateProps = { state: appUpdateState, inFlight: appUpdateInFlight, onDownload: onDownloadAppUpdate, onInstall: onInstallAppUpdate, onSkip: onSkipAppUpdate };
-  // A wide band has room for each update beside the indicator; a narrow one folds them into it, never into the command menu.
   const statusItems = [
     bootstrapStatus ? bootstrapStatusItem(t, bootstrapStatus) : null,
-    overflow ? appUpdateItem(t, appUpdate) : null,
-    overflow && pluginUpdates ? pluginUpdatesItem(t, pluginUpdates) : null,
+    appUpdateItem(t, appUpdate),
+    pluginUpdates ? pluginUpdatesItem(t, pluginUpdates) : null,
   ].filter((item): item is ToolbarStatusItem => item !== null);
   const devControl = (<>
       {hasDevTools && (
@@ -134,7 +133,7 @@ export function MainToolbar({
     <div
       ref={setToolbar}
       data-testid="main-toolbar"
-      className="flex min-w-min flex-1 items-center gap-(--chrome-gap-tight) max-[300px]:gap-(--chrome-gap-hair) sm:gap-(--chrome-gap)"
+      className="flex min-w-min flex-1 items-center gap-(--chrome-gap-tight) max-[320px]:gap-(--chrome-gap-hair) sm:gap-(--chrome-gap)"
     >
       {/* ── Location path, on the band's LEADING edge. The band itself reserves
           the sidebar card's width (CustomTitleBar's `leadClearance`), so this
@@ -158,17 +157,13 @@ export function MainToolbar({
 
       <div className="min-w-0 flex-1" data-testid="main-toolbar-drag-band" />
 
-      {!overflow && <>
-        <NoDrag className="shrink-0 empty:hidden"><AppUpdateBadge {...appUpdate} /></NoDrag>
-        {pluginUpdates && <NoDrag className="shrink-0 empty:hidden"><PluginUpdatesPill {...pluginUpdates} /></NoDrag>}
-        {commandControls}
-      </>}
+      {!overflow && commandControls}
       <NoDrag className="shrink-0 empty:hidden">
         <ToolbarStatusIndicator items={statusItems} iconOnly={overflow} onEmptied={focusInbox} />
       </NoDrag>
       {overflow && hasCommands && (
         <NoDrag className="shrink-0">
-          <DropdownMenu modal={false}>
+          <DropdownMenu modal={false} onOpenChange={(open) => { if (open) refreshRemoteTargets(); }}>
             <DropdownMenuTrigger asChild>
               <Button variant="outline" size="icon" className="h-(--chrome-control-height) w-(--chrome-control-height) shrink-0" aria-label={t("mainToolbar.moreMenu")} title={t("mainToolbar.moreMenu")} data-testid="toolbar-more-menu-trigger">
                 <MoreHorizontal className="h-4 w-4" />
@@ -204,7 +199,6 @@ interface AppUpdateProps {
   onSkip?: () => void | Promise<void>;
 }
 
-/** The app update as the band's status slot and the wide band's badge both show it. */
 function appUpdateItem(t: ReturnType<typeof useTranslation>["t"], { state, inFlight, onDownload, onInstall, onSkip }: AppUpdateProps): ToolbarStatusItem | null {
   if (state.kind === "idle") return null;
   const id = "app-update";
@@ -221,41 +215,12 @@ function appUpdateItem(t: ReturnType<typeof useTranslation>["t"], { state, inFli
     message: t(available ? "mainToolbar.updateAvailableTitle" : "mainToolbar.downloadedTitle", { version }),
     actions: [
       available
-        ? { label: t("mainToolbar.updateDownload"), onClick: () => void onDownload?.(), disabled: inFlight, testId: "app-update-badge-available" }
+        ? { label: t("mainToolbar.updateDownload"), ariaLabel: t("mainToolbar.updateDownloadAriaLabel", { version }), onClick: () => void onDownload?.(), disabled: inFlight, testId: "app-update-badge-available" }
         : { label: t("mainToolbar.updateRestart"), onClick: () => void onInstall?.(), disabled: inFlight, testId: "app-update-badge-downloaded" },
-      ...(onSkip ? [{ label: t("mainToolbar.updateSkip"), onClick: () => void onSkip(), disabled: inFlight, testId: "app-update-skip" }] : []),
     ],
+    ...(onSkip ? { dismiss: {
+      label: t("mainToolbar.updateSkip"), ariaLabel: t("mainToolbar.skipUpdateAriaLabel", { version }), title: t("mainToolbar.skipUpdateTitle", { version }),
+      onClick: () => void onSkip(), disabled: inFlight, testId: "app-update-skip",
+    } } : {}),
   };
-}
-
-function AppUpdateBadge(props: AppUpdateProps) {
-  const { t } = useTranslation();
-  const { state } = props;
-  const item = appUpdateItem(t, props);
-  if (state.kind === "idle" || !item) return null;
-  const { version } = state;
-  const [act, skip] = item.actions ?? [];
-  return (
-    <ToolbarStatusPill
-      tone={item.tone}
-      icon={item.icon}
-      busy={item.busy}
-      label={item.label}
-      title={item.message}
-      ariaLabel={state.kind === "downloading"
-        ? t("mainToolbar.downloadingAriaLabel", { percent: state.percent })
-        : t(state.kind === "available" ? "mainToolbar.updateDownloadAriaLabel" : "mainToolbar.updateInstallAriaLabel", { version })}
-      onClick={act?.onClick}
-      disabled={act ? act.disabled : true}
-      testId={act?.testId ?? "app-update-badge-downloading"}
-      secondaryAction={skip && {
-        icon: X,
-        title: t("mainToolbar.skipUpdateTitle", { version }),
-        ariaLabel: t("mainToolbar.skipUpdateAriaLabel", { version }),
-        onClick: skip.onClick,
-        disabled: skip.disabled,
-        testId: skip.testId,
-      }}
-    />
-  );
 }
