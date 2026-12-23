@@ -7722,6 +7722,7 @@ export const en = {
   "workflowTemplates.requestChanges": "Request changes",
   "workflowTemplates.openJoinFolder": "Open join folder",
   "workflowTemplates.openJoinFailed": "The join folder could not be opened.",
+  "workflowTemplates.joinResolveHint": "Ave undid the failed merge, so the join folder shows no conflict marks. To resolve the conflict, open a terminal in that folder. `git worktree list` shows the commit of each stage. Run `git merge COMMIT` for the stages named above, fix the files and commit. Then choose Retry merge.",
   "workflowTemplates.examples": "Example templates",
   "workflowTemplates.exampleSteps": "Example stages",
   "workflowTemplates.exampleParallel": "Parallel",
