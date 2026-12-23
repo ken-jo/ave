@@ -12,6 +12,7 @@ import { invokeAppIpcHandlerFromFrame, invokeFileIpcHandler } from "./test-helpe
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 
+vi.mock("../../../shared/sync-process.js", async () => (await import("../../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   spawn: vi.fn(),

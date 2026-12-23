@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { win32 } from "node:path";
 import { z } from "zod";
@@ -6,6 +5,7 @@ import { windowsPathKindHelperUnavailable, withWindowsPathKindHelper } from "../
 import type { WindowsDirectoryDacl } from "./ave-home.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
+import { spawnProcessSync } from "./sync-process.js";
 
 const MAX_START = 0x40000000;
 const Count = z.number().int().nonnegative();
@@ -102,8 +102,8 @@ export function protectWindowsHome(paths: readonly string[], timing?: HomeProtec
     const input = encodeWindowsHomeProtectionRequest(paths[0] ?? "", start, timing !== undefined);
     const output = _launchForTest ? _launchForTest(input) : runWindowsNative(() => withWindowsPathKindHelper(helper => {
       // The verified executable stays pinned through exit. A timeout terminates the one-shot process.
-      const result = spawnSync(helper, ["--protect-home-v1"], {
-        input, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+      const result = spawnProcessSync(helper, ["--protect-home-v1"], {
+        input,
         timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
         maxBuffer: 4 * 1024 * 1024,
       });
