@@ -23,6 +23,7 @@ import type { HostShellExecutionPlan } from "../../permissions/host-shell-execut
 import type { ToolExecutionContext } from "../types.js";
 import { runWithToolExecutionCwd } from "../execution-context.js";
 import { cardGate, probe } from "../../__tests__/support/forced-shell-card.js";
+import { runWithTurnDenials } from "../pipeline/turn-denials.js";
 import { NO_APPROVER_MESSAGE, SHELL_UNRESOLVED_OPERAND_REASON } from "../../permissions/decision-pipeline.js";
 import { SHELL_RULE_CANONICAL_VERSION } from "../../shared/shell-rule-version.js";
 
@@ -239,6 +240,22 @@ describe.runIf(process.platform === "win32")("Windows PowerShell host preflight 
     expect(approvals.cards()).toHaveLength(1);
     expect(approvals.cards()[0]?.reason).toContain(".git");
     expect(approvals.cards()[0]?.allowedChoices).toEqual(["allow-once", "deny-once"]);
+  });
+
+  it.each([
+    ["remembers the denial of a write", 1, "Set-Content", "Set-Content -LiteralPath $p -Value x", [{ kind: "parameter" as const, text: "-LiteralPath", name: "LiteralPath" },
+      { kind: "dynamic" as const, text: "$p" }, { kind: "parameter" as const, text: "-Value", name: "Value" }, literal("x")]],
+    ["asks again for a copy", 2, "Copy-Item", "Copy-Item $p x.txt", [{ kind: "dynamic" as const, text: "$p" }, literal("x.txt")]],
+  ])("%s through a variable that names an outside file", async (_label, cards, name, text, args) => {
+    parsedAs({ errors: [], redirections: [], unsupported: [], members: [], commands: [{ name, text, arguments: [literal(name), ...args] }] });
+    const execute = vi.fn();
+    const approvals = cardGate("deny-once");
+    const pm = manager([{ pattern: "powershell", action: "allow" }]);
+    await runWithTurnDenials(async () => {
+      for (let repeat = 0; repeat < 2; repeat += 1) await run(pm, approvals.gate, execute, String.raw`$p='..\..\o\a.txt'; ` + text);
+    });
+    expect(approvals.cards().map((card) => card.kind)).toEqual(Array(cards).fill("out-of-allowed-dir"));
+    expect(execute).not.toHaveBeenCalled();
   });
 
   it("still raises the floor after an approved outside-directory card for a variable write", async () => {

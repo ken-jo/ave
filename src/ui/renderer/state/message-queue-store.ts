@@ -24,7 +24,8 @@ export function isQueueItemPending(item: MessageQueueItem): boolean {
 export interface MessageQueueView {
   getItems(): readonly MessageQueueItem[];
   subscribe(listener: () => void): () => void;
-  update(id: string, text: string, onStale?: () => void): void;
+  /** Resolves to false when the edit was refused, so the row can keep what was typed. */
+  update(id: string, text: string, onStale?: () => void): Promise<boolean>;
   remove(id: string, onStale?: () => void): void;
   move(id: string, direction: -1 | 1): Promise<readonly MessageQueueItem[]>;
   toggleSelect(id: string): void;

@@ -76,10 +76,13 @@ export function createCoreChannels({ command, gestureCommand } = createCoreComma
       const read = command(channel, run);
       ipcMain.handle(channel, (event, payload: unknown) => admitHostRendererSender(event, channel) && narrow(event, channel) ? read(bodyOf(payload)) : UNAUTHORIZED_FRAME);
     },
-    handleChange<R>(channel: string, run: (body: CommandBody, surface: SurfaceRef) => R, narrow = admitAny) {
+    /** `refuse` answers a payload that is not worth sending; it sees the payload as the page built it. */
+    handleChange<R>(channel: string, run: (body: CommandBody, surface: SurfaceRef) => R, narrow = admitAny, refuse?: (payload: unknown) => object | Promise<object> | undefined) {
       const change = gestureCommand(channel, run);
       ipcMain.handle(channel, (event, payload: unknown) => {
         if (!admitHostRendererSender(event, channel) || !narrow(event, channel)) return UNAUTHORIZED_FRAME;
+        const refusal = refuse?.(payload);
+        if (refusal) return refusal;
         const { intent, ...body } = bodyOf(payload);
         return change(event.sender, intent, body);
       });

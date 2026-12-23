@@ -20,7 +20,7 @@ vi.mock("../main/project-root-authorization.js", () => ({ isAuthorizedWorkspaceP
 vi.mock("../main/host-instance-lock.js", () => ({ acquireHostInstanceLock: vi.fn(async () => undefined) }));
 vi.mock("../main/host-runtime-probe.js", () => ({ probeHostRuntimeResources: vi.fn() }));
 vi.mock("../main/managed-child-processes.js", () => ({ sealManagedChildProcessAdmission: vi.fn() }));
-vi.mock("../main/app-state.js", () => ({ setAppShutdownStarted: vi.fn() }));
+vi.mock("../main/app-state.js", () => ({ setAppShutdownStarted: vi.fn(), setServices: vi.fn() }));
 vi.mock("../main/app-shutdown.js", () => ({
   runAppShutdownCleanup: vi.fn(async () => "completed"),
   runIncompleteBootShutdown: vi.fn(async () => "completed"),
@@ -30,9 +30,11 @@ vi.mock("../workload/runtime.js", () => ({
   initializeWorkloadBroker: vi.fn(),
   isActiveWorkloadBrokerCwd: vi.fn(() => false),
 }));
-vi.mock("../main/windowless-host.js", () => ({
-  createWindowlessHost: vi.fn(async () => ({
-    services: { conversationLoop: { abortCurrentTurn: vi.fn((reason?: Error) => { turn.controller.abort(reason); }) } },
+vi.mock("../boot.js", () => ({
+  bootstrap: vi.fn(async () => ({ conversationLoop: { abortCurrentTurn: vi.fn((reason?: Error) => { turn.controller.abort(reason); }) } })),
+}));
+vi.mock("../main/start-core.js", () => ({
+  startCore: vi.fn(() => ({
     conversationSurfaceRuntime: { sharedProjection: { stop: vi.fn() } },
     startLocalApi,
     startTailnetSurface,
@@ -115,16 +117,16 @@ describe("headless --serve", () => {
     }
   });
 
-  it("makes its first AVE_HOME write through ensureWorkspaceCwd, before the host-instance lock and the windowless host", async () => {
+  it("makes its first AVE_HOME write through ensureWorkspaceCwd, before the host-instance lock and bootstrap", async () => {
     // ensureWorkspaceCwd only creates a missing home (create-only helper); repair runs in bootstrap() under the lock.
     startTailnetSurface.mockResolvedValue({ ok: true, enabled: false });
     const { ensureWorkspaceCwd } = await import("../main/ensure-workspace-cwd.js");
     const { acquireHostInstanceLock } = await import("../main/host-instance-lock.js");
-    const { createWindowlessHost } = await import("../main/windowless-host.js");
+    const { bootstrap } = await import("../boot.js");
     await serveUntilReady();
     const first = vi.mocked(ensureWorkspaceCwd).mock.invocationCallOrder[0]!;
     expect(first).toBeLessThan(vi.mocked(acquireHostInstanceLock).mock.invocationCallOrder[0]!);
-    expect(first).toBeLessThan(vi.mocked(createWindowlessHost).mock.invocationCallOrder[0]!);
+    expect(first).toBeLessThan(vi.mocked(bootstrap).mock.invocationCallOrder[0]!);
   });
 
   it("keeps serving the local API when the Tailnet surface fails to start", async () => {

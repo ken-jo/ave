@@ -26,7 +26,7 @@ import { ciShardCount, readPlanFile, runsCoverage } from "./verify-ci-shard-coun
 
 export { expandMustRunTests, MUST_RUN_TESTS_PATH, readPlanFile, testOnlyFilesForDiff };
 
-// Broad affected selections use the full suite on non-integration bases.
+// A change that reaches more tests than this uses the full suite on non-integration bases.
 export const AFFECTED_TEST_LIMIT = 600;
 
 // Computed imports escape the module graph and require full checks on non-integration bases.
@@ -271,8 +271,12 @@ export function selectCiTests({ changes: allChanges, trackedTests, mustRunTests,
   }
 
   const traced = new Set([...fast.testFiles, ...related, ...textReaders]);
-  if (traced.size > AFFECTED_TEST_LIMIT) {
-    const reason = `${traced.size} changed and related test files exceed ${AFFECTED_TEST_LIMIT}`;
+  // Suites that scan a whole top-level directory run for every change there, so they say nothing about how far this one reaches.
+  const scansChangedRoot = (test) => namedRepositoryPaths(test, readText(test) ?? "")
+    .some((name) => /^[^/]+\/?$/u.test(name) && changedPaths.some((path) => namesChangedPath(name, path)));
+  const reached = new Set([...fast.testFiles, ...related, ...textReaders.filter((test) => !scansChangedRoot(test))]);
+  if (reached.size > AFFECTED_TEST_LIMIT) {
+    const reason = `${reached.size} changed and related test files exceed ${AFFECTED_TEST_LIMIT}`;
     if (!scoped) return full(reason);
     fullReasons.push(reason);
   }

@@ -78,7 +78,7 @@ it("refuses a page that is not the app's on every channel of the domain, before 
   setup();
   const { registerMarketplaceContentHandlers } = await import("../marketplace-content.js");
   registerMarketplaceContentHandlers({ settingsService: { onChanged: () => {} } } as never, undefined, async () => { throw new Error("must not load"); });
-  await expectForeignFramesRefused(handlers, 50, [CHANNELS.bootstrap.statusGet]);
+  await expectForeignFramesRefused(handlers, 50, { [CHANNELS.bootstrap.statusGet]: null });
 });
 
 describe("a plugin's own command", () => {

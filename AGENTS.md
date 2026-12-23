@@ -311,7 +311,7 @@ bases, and untrusted selections run it whole; an added or changed `scripts/perf/
 file runs the suites that name that directory. Mandatory domain suites are
 change-triggered; child-process/bundle and tracked-tree invariants plus smoke
 contracts remain unconditional. Proven renderer-only PRs omit native
-platform jobs; selected native jobs must succeed in the existing aggregate. Do not manually duplicate
+platform jobs unless a selected suite needs one; selected native jobs must succeed in the existing aggregate. Do not manually duplicate
 the full trio around a push. After failure, rerun only failed or invalidated
 checks. No release gate runs the UI suite. The default suite
 (`bun run test:ui-e2e`) runs locally, with a required background subset in CI;

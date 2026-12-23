@@ -150,7 +150,7 @@ export function MessageQueuePanel({
                   running={running}
                   showPaused={item.paused === true && !paused}
                   onRemove={() => { setRowNotice(undefined); store.remove(item.id, announceStale); }}
-                  onEdit={next => { setRowNotice(undefined); store.update(item.id, next, announceStale); }}
+                  onEdit={next => { setRowNotice(undefined); return store.update(item.id, next, announceStale); }}
                   onMoveFocus={delta => {
                     const next = editable[(editableIndex + delta + editable.length) % editable.length];
                     if (next) rowRefs.current.get(next.id)?.focus();
@@ -193,7 +193,7 @@ interface MessageQueueRowProps {
   showPaused: boolean;
   running?: boolean;
   onRemove: () => void;
-  onEdit: (newText: string) => void;
+  onEdit: (newText: string) => Promise<boolean>;
   onMoveFocus: (delta: 1 | -1) => void;
   onFocusRow: () => void;
   position: number;
@@ -247,7 +247,10 @@ function MessageQueueRow({
     if (restoreFocus) requestAnimationFrame(onFocusRow);
     const next = draft.trim();
     if (!next) onRemove();
-    else if (next !== item.text) onEdit(next);
+    else if (next !== item.text) {
+      // A refused edit left the row as it was: put the typed text back in the editor.
+      void onEdit(next).then(saved => { if (!saved) setDraft(current => current ?? draft); });
+    }
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLLIElement>) => {
