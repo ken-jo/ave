@@ -350,9 +350,8 @@ loopback. The sharing headers are trusted on that local hop. See the
 
 ### Pairing two of the owner's computers
 
-Not reachable yet: the app does not hand the listener its `ownComputers` option,
-so these routes answer 404. The part that hands work over connects it together
-with its settings section. A pairing starts no work and grants no conversation.
+Reachable only once the owner set up the Tailscale connection; without it there
+is no listener. A pairing starts no work and grants no conversation.
 
 ```text
 POST /tailnet/v4/peers/request     { publicKey, nodeId }  no key; one at a time, five in five minutes

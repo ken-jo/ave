@@ -289,6 +289,17 @@ export const CHANNELS = {
     // Main → renderer only. Carries no data; consumers pull a fresh safe snapshot.
     changed: "ave:tailnet-sharing:changed",
   },
+  // Local-owner-only pairing of the owner's own computers. INTERNAL for the same reasons as tailnetSharing.
+  ownComputers: {
+    snapshot: "ave:own-computers:snapshot",
+    ask: "ave:own-computers:ask",
+    cancel: "ave:own-computers:cancel",
+    allow: "ave:own-computers:allow",
+    decline: "ave:own-computers:decline",
+    cut: "ave:own-computers:cut",
+    // Main → renderer only. Carries no data.
+    changed: "ave:own-computers:changed",
+  },
   // Local-owner-only Tailnet observer configuration. INTERNAL for the same
   // reasons as tailnetSharing: `apply` decides whether a listener comes up at
   // all, which capability key authorizes it, and whether remote control and the
@@ -996,6 +1007,11 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.tailnetSharing.createCurrentConversationShare]: "required",
   [CHANNELS.tailnetSharing.revokeShare]: "required",
   [CHANNELS.tailnetSharing.revokePairing]: "required",
+  [CHANNELS.ownComputers.ask]: "required",
+  [CHANNELS.ownComputers.cancel]: "required",
+  [CHANNELS.ownComputers.allow]: "required",
+  [CHANNELS.ownComputers.decline]: "required",
+  [CHANNELS.ownComputers.cut]: "required",
   // Enabling the observer, moving its port, or widening its scope is an owner
   // decision made at this keyboard, exactly like a share.
   [CHANNELS.tailnetObserver.apply]: "required",

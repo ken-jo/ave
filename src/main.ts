@@ -300,7 +300,7 @@ async function main() {
     deleteConversations, isConversationHeldByTurn, setPluginEnabledState, uninstallPluginAndBroadcast,
     previewWorkspaceRootRemoval, removeWorkspaceRoot, startCore,
     maybeStartRemoteA2AReceiverServer, stopRemoteA2AReceiverServer, loadTailnetObserverConfig, createTailnetObserverConfigService,
-    createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
+    createOwnComputers, createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
     stopTelegramBridgeServer, createTelegramConnectionStore, createNetworkOnlineSource, createTelegramConnectionService,
     reconcileTelegramActorKey, startTelegramConnectionActivation, telegramConversationDigest, telegramConversationDigestFor,
   } = await desktop.connections().catch((cause: unknown) => {
@@ -331,6 +331,7 @@ async function main() {
   let tailnetPairedSharingRuntime:
     | Awaited<ReturnType<typeof createTailnetPairedSharingRuntime>>
     | undefined;
+  let ownComputers: Awaited<ReturnType<typeof createOwnComputers>> | undefined;
   let tailnetPairedSharingBootstrapUnavailable = false;
   let tailnetSharingOwnerService:
     | ReturnType<typeof createTailnetSharingOwnerService>
@@ -348,6 +349,13 @@ async function main() {
         runtime: tailnetPairedSharingRuntime,
         getCurrentConversationId,
       });
+      // Its own failure must not take the phone connection down.
+      ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime.authorizer, encryption: desktopSecretEncryption })
+        .catch((err: unknown) => {
+          log.error({ err }, "pairing own computers is unavailable");
+          return undefined;
+        });
+      if (isAppQuitRequested()) return;
     }
   } catch (err) {
     tailnetPairedSharingBootstrapUnavailable = true;
@@ -445,6 +453,7 @@ async function main() {
     createTailnetObserverConfigService({
       pairedSharingBootstrapFailed: () => tailnetPairedSharingBootstrapUnavailable,
     }),
+    ownComputers,
   );
   // Host model-list probes also write settings directly, without passing through settings IPC.
   const settingsService = services.settingsService;
@@ -511,6 +520,7 @@ async function main() {
     const observer = await core.startTailnetSurface({
       tailnetPairedSharingRuntime: tailnetPairedSharingBootstrapUnavailable
         ? null : tailnetPairedSharingRuntime,
+      ownComputers: ownComputers?.receiver,
       // An own-device pairing the owner never clicked to approve is still a
       // grant, so it lands in the same audit log every other one does.
       log: (message) => log.info(message),

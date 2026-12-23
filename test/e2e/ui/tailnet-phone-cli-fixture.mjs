@@ -1,4 +1,6 @@
 import childProcess from "node:child_process";
+import http from "node:http";
+import https from "node:https";
 import { syncBuiltinESMExports } from "node:module";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,10 +15,25 @@ if (AVE_E2E !== "1" || NODE_ENV !== "test" || !AVE_TAILNET_FIXTURE_ENTRY || !AVE
 }
 
 const hostname = new URL(AVE_TAILNET_WEB_ORIGIN).hostname;
+/** Other computers of the account: name to the port its listener has on this machine. */
+const others = JSON.parse(process.env.AVE_TAILNET_FIXTURE_COMPUTERS ?? "{}");
+const node = (host) => ({ ID: `n${host.split(".")[0].replaceAll("-", "")}CNTRL`, UserID: 1, DNSName: `${host}.`, OS: "macOS", Online: true });
 const status = {
   BackendState: "Running",
-  Self: { UserID: 1, DNSName: `${hostname}.` },
+  Self: node(hostname),
   User: { 1: { LoginName: AVE_TAILNET_FIXTURE_LOGIN } },
+  Peer: Object.fromEntries(Object.entries(others).map(([host, port]) => [host, { ...node(host), Online: port !== null }])),
+};
+
+// What the tailnet and the other computer's Serve do: reach its listener and name the caller's account.
+const httpsRequest = https.request;
+https.request = (url, options, onResponse) => {
+  const target = new URL(url);
+  const port = others[target.hostname];
+  if (!port) return httpsRequest(url, options, onResponse);
+  return http.request(`http://127.0.0.1:${port}${target.pathname}`, {
+    ...options, agent: undefined, headers: { ...options.headers, "Tailscale-User-Login": AVE_TAILNET_FIXTURE_LOGIN },
+  }, onResponse);
 };
 const serve = {
   TCP: { 443: { HTTPS: true } },

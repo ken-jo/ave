@@ -103,6 +103,7 @@ function makeApi(options: {
     remoteA2a: {
       status: vi.fn(async () => ({ ok: false as const, error: "a2a-remote-disabled" })),
     },
+    ownComputers: { snapshot: vi.fn(async () => ({ ok: false as const, error: "own-computers-unavailable" })), onChanged: vi.fn(() => () => undefined) },
     tailnetObserver: {
       snapshot: vi.fn(async () => ({ ok: true as const, snapshot: observerSnapshot() })),
       apply: vi.fn(async () => ({ ok: true as const, outcome: "applied" as const, restartNeeded: false })),

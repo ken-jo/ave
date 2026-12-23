@@ -9,6 +9,7 @@ import { deliverWorkBoardFailure } from "./work-board-project-scope.js";
 const CHANNEL_OF = {
   telegram: CHANNELS.telegramConnection.changed,
   tailnetSharing: CHANNELS.tailnetSharing.changed,
+  ownComputers: CHANNELS.ownComputers.changed,
   prompts: CHANNELS.prompts.updated,
   sessionTasks: CHANNELS.sessionTasks.changed,
   sessionGoal: CHANNELS.sessionGoal.changed,

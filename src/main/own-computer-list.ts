@@ -1,4 +1,4 @@
-import { tailnetOwnerLoginFromStatus } from "./tailnet-owner-identity.js";
+import { readTailscaleStatus, tailnetOwnerLoginFromStatus } from "./tailnet-owner-identity.js";
 import { isRecord } from "../shared/is-record.js";
 import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
 
@@ -37,4 +37,9 @@ export function ownComputersFromStatus(status: unknown): OwnComputerList | null 
     return computerFrom(node) ?? [];
   });
   return { self, others: others.sort((left, right) => left.name.localeCompare(right.name)) };
+}
+
+export async function readOwnComputers(): Promise<OwnComputerList | null> {
+  const read = await readTailscaleStatus();
+  return "status" in read ? ownComputersFromStatus(read.status) : null;
 }

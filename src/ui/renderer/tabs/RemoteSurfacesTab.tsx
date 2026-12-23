@@ -7,6 +7,7 @@ import {
   MessagingConnectionsSection,
   messagingConnectionRowForSection,
 } from "./MessagingConnectionsSection.js";
+import { OwnComputersSection } from "./OwnComputersSection.js";
 import { TailnetAccessContent } from "./TailnetAccessContent.js";
 import type { AveApi } from "../types.js";
 import type { TailnetObserverSnapshot } from "../../../shared/tailnet-observer-config.js";
@@ -152,6 +153,8 @@ export function RemoteSurfacesTab({ api, sectionTarget = null }: RemoteSurfacesT
         title={t("settingsContent.tabRemoteSurfaces")}
         description={t("remoteSurfacesTab.pageDescription")}
       />
+      <OwnComputersSection api={api} onSetUpTailscale={() => setExpandedRowIds((open) => open.includes(TAILNET_ROW) ? open : [...open, TAILNET_ROW])} />
+      <h3 className="pt-3 text-body font-semibold leading-6">{t("ownComputers.otherConnections")}</h3>
       <div
         className="flex flex-col gap-3"
         data-testid="remote-connections-list"

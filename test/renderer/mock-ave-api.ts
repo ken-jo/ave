@@ -1161,6 +1161,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       onChanged: vi.fn(() => () => undefined),
     },
     tailnetObserver: { snapshot: vi.fn(async () => ({ ok: false, error: "observer-unavailable" })) },
+    ownComputers: { snapshot: vi.fn(async () => ({ ok: false, error: "own-computers-unavailable" })), onChanged: vi.fn(() => () => {}) },
     tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })) },
     getUsageRange: vi.fn(async () => { throw new Error("Usage fixture unavailable"); }),
   });

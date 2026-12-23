@@ -5,6 +5,7 @@ import { isRecord } from "../shared/is-record.js";
 import { agreePairing, commitmentHolds, isRaw32Bytes, newPairingKeyPair, newPairingNonce } from "./own-computer-keys.js";
 import type { OwnComputerList } from "./own-computer-list.js";
 import type { OwnComputerRecords } from "./own-computer-records.js";
+import type { OwnComputerPairingFailure } from "../shared/own-computers.js";
 import { isUuid } from "./tailnet-pairing-binding.js";
 
 const log = createLogger("own-computers");
@@ -17,13 +18,11 @@ type OwnComputerPath = "request" | "confirm" | "status" | "withdraw" | "self" | 
 /** One request to another computer of the person; null when no usable answer came. */
 export type SendToOwnComputer = (origin: string, path: OwnComputerPath, body: object, key?: string) => Promise<{ readonly status: number; readonly body: Record<string, unknown> } | null>;
 
-type PairingFailure = "offline" | "no-answer" | "not-ready" | "busy" | "declined" | "expired" | "not-saved";
-
 interface OutgoingPairing {
   readonly nodeId: string;
   readonly name: string;
   readonly digits: string | null;
-  readonly failure: PairingFailure | null;
+  readonly failure: OwnComputerPairingFailure | null;
 }
 
 type OutgoingState = "connected" | "offline" | "ended";
@@ -69,7 +68,7 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
     await records.change({ outgoing: records.current().outgoing.filter((entry) => !ids.includes(entry.id)) });
   };
 
-  const run = async (nodeId: string, show: (next: Partial<OutgoingPairing>) => boolean, isCurrent: () => boolean): Promise<PairingFailure | null> => {
+  const run = async (nodeId: string, show: (next: Partial<OutgoingPairing>) => boolean, isCurrent: () => boolean): Promise<OwnComputerPairingFailure | null> => {
     const list = await computers();
     const target = list?.others.find((computer) => computer.nodeId === nodeId);
     if (!list || !target) return "offline";
@@ -141,7 +140,7 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
         return true;
       };
       pairing = shown;
-      let failure: PairingFailure | null;
+      let failure: OwnComputerPairingFailure | null;
       try {
         failure = await run(nodeId, show, isCurrent);
       } catch (err) {
