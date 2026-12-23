@@ -182,6 +182,16 @@ describe("a download", () => {
     expect(statusOf(await models.status()).owned).toEqual([]);
   });
 
+  it.each([{}, null, { models: null }])("keeps its records when the server answers %j instead of a list", async (answer) => {
+    const models = make();
+    await models.offers("decision");
+    await models.start("maker/judge-GGUF", "decision");
+    await settled(models);
+    const odd = make({ fetchImpl: async () => Response.json(answer) });
+    expect(statusOf(await odd.status())).toMatchObject({ server: "not-running", owned: [{ name: NAME }] });
+    expect(statusOf(await models.status()).owned).toHaveLength(1);
+  });
+
   it("is finished, with its use unknown, when the server says nothing more after it", async () => {
     const answers = make();
     const models = make({ fetchImpl: async (input, init) => {

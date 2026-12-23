@@ -242,6 +242,8 @@ export class LocalModels {
       const response = await this.ask("/api/tags", { method: "GET" });
       if (!response.ok) return { state: "not-running" };
       const { models } = asRecord(JSON.parse(await readResponseTextLimited(response, LIST_MAX_BYTES)));
+      // An answer without the list says nothing about what is there, and taking it for an empty one would drop every record.
+      if (!Array.isArray(models)) return { state: "not-running" };
       return { state: "running", installed: asList(models).flatMap((model) => {
         const { name } = asRecord(model);
         return typeof name === "string" ? [name] : [];
