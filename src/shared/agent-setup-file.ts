@@ -43,7 +43,7 @@ const isName = (value: unknown): value is string =>
   isBoundedSafeText(value, NAME_MAX_CHARS) && !hasControlChars(value) && !hasHiddenCharacters(value);
 
 /** A local server may name a model after the file it loaded, and that names the person's folders. */
-const namesAPlace = (name: string) => /^[/~]|\\|:\/\/|^[a-z]:|\/(?:users|home)\//i.test(name);
+const namesAPlace = (name: string) => /^[/~]|\\|:\/\/|^[a-z]:|\/(?:users|home)\/|^[^/@]+@[^/]+\/|^[^/]+:\d+\//i.test(name);
 
 export function agentSetupModelOf(ref: ChatRouteRef | DecisionModelRef | SystemSubagentModelRef): AgentSetupModel {
   if ("provider" in ref) return { provider: ref.provider, ...(ref.model === undefined ? {} : { model: ref.model }) };
@@ -131,7 +131,7 @@ const READERS = {
 /** One wrong value refuses the whole file: a file that is half right says nothing certain about the other half. */
 export function readAgentSetup(text: string): { ok: true; setup: AgentSetupFile } | { ok: false; error: AgentSetupRefusal } {
   try {
-    const file: unknown = JSON.parse(text);
+    const file: unknown = JSON.parse(text.replace(/^\uFEFF/, ""));
     if (!isRecord(file) || file.kind !== KIND || typeof file.version !== "number") return { ok: false, error: "agent-setup-invalid" };
     if (file.version !== VERSION) return { ok: false, error: file.version > VERSION ? "agent-setup-newer" : "agent-setup-invalid" };
     const { orchestrator = {}, safetyFilter = {}, jobs = {}, idle = {} } = file;

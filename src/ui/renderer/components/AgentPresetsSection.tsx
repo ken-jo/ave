@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { cn } from "../../../lib/utils.js";
-import type { AgentSetupFile, AgentSetupSource } from "../../../shared/agent-setup-file.js";
+import type { AgentSetupFile } from "../../../shared/agent-setup-file.js";
 import { compactionModelSelection } from "../../../shared/compaction-model.js";
 import { memoryManagerModelSelection } from "../../../shared/memory-manager-model.js";
 import { formatIpcError } from "../format-ipc-error.js";
@@ -11,7 +11,7 @@ import { useModelCatalog } from "../hooks/use-model-catalog.js";
 import type { Orchestrator } from "../hooks/use-orchestrator.js";
 import { useSafetyFilter, type SafetyFilter } from "../hooks/use-safety-filter.js";
 import type { AppSettings, AveApi } from "../types.js";
-import { beforeOf, changeOf, currentPreset, lacksModel, planFile, planPreset, stillHolds, writeSetup, type PlanRow, type PresetId, type SetupChange } from "../utils/agent-setup-plan.js";
+import { beforeOf, changeOf, currentPreset, lacksModel, planFile, planPreset, stillHolds, writeOrPutBack, type PlanRow, type PresetId, type SetupChange, type SetupNow } from "../utils/agent-setup-plan.js";
 import { requestSettingsSection } from "../utils/app-shell-requests.js";
 import { SettingsSection } from "./PageShell.js";
 import { SETUP_ROWS_CLASS } from "./SetupRow.js";
@@ -46,17 +46,25 @@ function AgentPresets({ api, settings, orchestrator, onSaved, filter }: {
 }) {
   const { t } = useTranslation();
   const [review, setReview] = useState<{ preset: typeof PRESETS[number] } | { setup: AgentSetupFile } | null>(null);
+  // The button is disabled while its file dialog is open, so the caret has to be brought back to it by name.
+  const openerRef = useRef<HTMLButtonElement | null>(null);
   const [applied, setApplied] = useState(lastApplied);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; failed?: boolean } | null>(null);
-  const now = useMemo((): AgentSetupSource => ({
-    orchestrator: orchestrator.settings,
-    safetyFilter: filter.settings,
-    compaction: compactionModelSelection(settings.llm, settings.marketplace?.installedProviderPresets).model,
-    memoryManager: memoryManagerModelSelection(settings.llm),
-    idlePreferenceRefresh: settings.features?.idlePreferenceRefresh ?? false,
-    idleMemoryConsolidation: settings.features?.idleMemoryConsolidation ?? false,
-  }), [filter.settings, orchestrator.settings, settings]);
+  const now = useMemo((): SetupNow => {
+    const { llm, marketplace, features } = settings;
+    const summary = compactionModelSelection(llm, marketplace?.installedProviderPresets);
+    return {
+      orchestrator: orchestrator.settings,
+      safetyFilter: filter.settings,
+      compaction: summary.model,
+      ...(summary.unavailableLabel === undefined ? {}
+        : { oldCompaction: { compactionModel: llm.compactionModel ?? "", compactionModelRoute: llm.compactionModelRoute ?? "" } }),
+      memoryManager: memoryManagerModelSelection(llm),
+      idlePreferenceRefresh: features?.idlePreferenceRefresh ?? false,
+      idleMemoryConsolidation: features?.idleMemoryConsolidation ?? false,
+    };
+  }, [filter.settings, orchestrator.settings, settings]);
   const current = currentPreset(now);
 
   const remember = (next: typeof lastApplied) => { lastApplied = next; setApplied(next); };
@@ -71,30 +79,25 @@ function AgentPresets({ api, settings, orchestrator, onSaved, filter }: {
       setBusy(false);
     }
   };
-  const apply = (rows: readonly PlanRow[]) => run(async () => {
+  const apply = async (rows: readonly PlanRow[]) => {
+    const refused = await run(() => write(rows));
+    if (refused === null) setReview(null);
+    return refused;
+  };
+  const write = async (rows: readonly PlanRow[]): Promise<string | null> => {
     const change = await changeOf(api, rows);
     if (!change) return t("modelPicker.saveFailed");
     const before = beforeOf(now, change);
-    let refused: string | null;
-    try {
-      refused = await writeSetup(api, change);
-    } catch (error) {
-      await writeSetup(api, before);
-      throw error;
-    }
-    if (refused !== null) {
-      await writeSetup(api, before);
-      return refused;
-    }
+    const refused = await writeOrPutBack(api, change, before);
+    if (refused !== null) return refused;
     remember({ change, before });
     setNote({ text: t("agentPresets.applied") });
-    setReview(null);
     onSaved();
     return null;
-  });
+  };
   const undo = async () => {
     if (!applied) return;
-    const refused = await run(() => writeSetup(api, applied.before));
+    const refused = await run(() => writeOrPutBack(api, applied.before, applied.change));
     if (refused !== null) { setNote({ text: refused, failed: true }); return; }
     remember(null);
     setNote({ text: t("agentPresets.undone") });
@@ -110,13 +113,15 @@ function AgentPresets({ api, settings, orchestrator, onSaved, filter }: {
     if (refused !== null) setNote({ text: refused, failed: true });
   };
   const importSetup = async () => {
+    let setup: AgentSetupFile | null = null;
     const refused = await run(async () => {
       const result = await api.agentSetupImport();
       if (!result.ok) return formatIpcError(result.error, undefined);
-      if (result.setup) { setNote(null); setReview({ setup: result.setup }); }
+      ({ setup } = result);
       return null;
     });
     if (refused !== null) setNote({ text: refused, failed: true });
+    else if (setup) { setNote(null); setReview({ setup }); }
   };
 
   const ready = { judge: orchestrator.judge !== undefined, filterJudge: filter.judge !== undefined };
@@ -126,7 +131,7 @@ function AgentPresets({ api, settings, orchestrator, onSaved, filter }: {
       actions={(
         <div className="flex items-center gap-2">
           <Button type="button" size="sm" variant="outline" disabled={busy} data-testid="agent-setup-export" onClick={() => { void exportSetup(); }}>{t("agentPresets.export")}</Button>
-          <Button type="button" size="sm" variant="outline" disabled={busy} data-testid="agent-setup-import" onClick={() => { void importSetup(); }}>{t("agentPresets.import")}</Button>
+          <Button type="button" size="sm" variant="outline" disabled={busy} data-testid="agent-setup-import" onClick={({ currentTarget }) => { openerRef.current = currentTarget; void importSetup(); }}>{t("agentPresets.import")}</Button>
         </div>
       )}>
       <div className="@container">
@@ -134,7 +139,7 @@ function AgentPresets({ api, settings, orchestrator, onSaved, filter }: {
           {PRESETS.map((preset) => {
             const { id, label, detail } = preset;
             return <button key={id} type="button" aria-pressed={current === id} disabled={busy} data-testid={`agent-preset-${id}`}
-              onClick={() => { setNote(null); setReview({ preset }); }}
+              onClick={({ currentTarget }) => { openerRef.current = currentTarget; setNote(null); setReview({ preset }); }}
               className={cn("rounded-lg border bg-card px-4 py-3 text-left hover:bg-accent/(--opacity-half) focus-visible:outline-2 focus-visible:outline-ring",
                 current === id && "border-primary")}>
               <span className="flex items-center justify-between gap-2 text-body-sm font-medium">{t(label)}{current === id ? <span aria-hidden="true">✓</span> : null}</span>
@@ -154,37 +159,63 @@ function AgentPresets({ api, settings, orchestrator, onSaved, filter }: {
           title={t("agentPresets.reviewPreset", { name: t(review.preset.label) })}
           description={t("agentPresets.reviewPresetDetail")}
           rows={planPreset(t, review.preset.id, now, { ...ready, proposedEasy: orchestrator.proposedEasy })}
-          busy={busy} onApply={apply} onClose={() => setReview(null)} />
-      ) : <FileDialog settings={settings} setup={review.setup} now={now} busy={busy} onApply={apply} onClose={() => setReview(null)} />}
+          busy={busy} openerRef={openerRef} onApply={apply} onClose={() => setReview(null)} />
+      ) : <FileDialog settings={settings} setup={review.setup} now={now} busy={busy} openerRef={openerRef} onApply={apply} onClose={() => setReview(null)} />}
     </SettingsSection>
   );
 }
 
-type PlanActions = { busy: boolean; onApply: (rows: readonly PlanRow[]) => Promise<string | null>; onClose: () => void };
+type PlanActions = { busy: boolean; openerRef: RefObject<HTMLButtonElement | null>; onApply: (rows: readonly PlanRow[]) => Promise<string | null>; onClose: () => void };
 
-/** Asks the providers for their models only once a file is there to compare. */
-function FileDialog({ settings, setup, now, ...actions }: { settings: AppSettings; setup: AgentSetupFile; now: AgentSetupSource } & PlanActions) {
+/** A provider that has not listed its models by then is treated as one that failed to. */
+const LIST_WAIT_MS = 10_000;
+
+/** Asks the providers for their models only once a file is there to compare. The changes are listed when every model the file names is
+ * settled, and stay as listed: nothing moves under the pointer. */
+function FileDialog({ settings, setup, now, ...actions }: { settings: AppSettings; setup: AgentSetupFile; now: SetupNow } & PlanActions) {
   const { t } = useTranslation();
-  const { options } = useModelCatalog(settings);
-  return <PlanDialog title={t("agentPresets.reviewFile")} description={t("agentPresets.reviewFileDetail")} rows={planFile(t, setup, now, options)} {...actions} />;
+  const { options, listOf } = useModelCatalog(settings);
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setLate(true), LIST_WAIT_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  const [settled, setSettled] = useState<readonly PlanRow[] | null>(null);
+  if (!settled) {
+    const rows = planFile(t, setup, now, options, (provider) => {
+      const list = listOf(provider);
+      return late && list === "waiting" ? "failed" : list;
+    });
+    if (!rows.some(({ state }) => state === "waiting")) setSettled(rows);
+  }
+  return <PlanDialog title={t("agentPresets.reviewFile")} description={t("agentPresets.reviewFileDetail")} rows={settled} {...actions} />;
 }
 
-function PlanDialog({ title, description, rows, busy, onApply, onClose }: { title: string; description: string; rows: readonly PlanRow[] } & PlanActions) {
+function PlanDialog({ title, description, rows: listed, busy, openerRef, onApply, onClose }: {
+  title: string; description: string; /** Null while they are worked out. */ rows: readonly PlanRow[] | null;
+} & PlanActions) {
+  const rows = listed ?? [];
+  const leaving = useRef(false);
   const { t } = useTranslation();
   const [refusal, setRefusal] = useState<string | null>(null);
   const needed = rows.filter(({ state }) => state === "needed");
   const changes = rows.filter(({ state }) => state === "change");
   const left = rows.filter(({ state }) => state !== "change" && state !== "needed");
   const show = ({ id }: PlanRow) => {
+    leaving.current = true;
     onClose();
     requestSettingsSection({ tab: "agent-setup", section: id.startsWith("safetyFilter.") ? "agent-safety-filter" : "agent-orchestrator" });
   };
   const reason = ({ id, state, to }: PlanRow) => state === "needed" ? t(id === "orchestrator.easy" ? "agentPresets.neededEasy" : "agentPresets.neededJudge")
     : state === "by-hand" ? t("agentPresets.byHand", { value: to })
-      : state === "missing" ? t("agentPresets.missing", { value: to }) : t("agentPresets.otherModel", { value: to.replace("%", "") });
+      : state === "missing" ? t("agentPresets.missing", { value: to })
+        : state === "unlisted" ? t("agentPresets.unlisted", { value: to }) : t("agentPresets.otherModel", { value: to.replace("%", "") });
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-      <DialogContent className="max-w-lg" data-testid="agent-setup-review">
+      <DialogContent className="max-w-lg" data-testid="agent-setup-review" onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        if (!leaving.current) openerRef.current?.focus();
+      }}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
@@ -215,7 +246,7 @@ function PlanDialog({ title, description, rows, busy, onApply, onClose }: { titl
               </ul>
             </section>
           ))}
-          {changes.length + needed.length === 0 ? <p className="text-body-sm">{t("agentPresets.nothing")}</p> : null}
+          <p role="status" className="text-body-sm">{listed === null ? t("agentPresets.waiting") : changes.length + needed.length === 0 ? t("agentPresets.nothing") : ""}</p>
         </div>
         {refusal === null ? null : <p role="alert" className="text-body-sm text-destructive">{refusal}</p>}
         <DialogFooter>

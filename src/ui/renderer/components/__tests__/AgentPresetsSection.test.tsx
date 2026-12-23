@@ -1,7 +1,8 @@
 import "../../../../../test/renderer/setup.js";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeMockAveApi, makeMockAveNamespace } from "../../../../../test/renderer/mock-ave-api.js";
+import { mergeLlmPatch } from "../../../../data/settings-normalization.js";
 import { DEFAULT_SETTINGS } from "../../../../data/settings-defaults.js";
 import { t } from "../../../../i18n/runtime.js";
 import type { AgentSetupFile } from "../../../../shared/agent-setup-file.js";
@@ -13,7 +14,7 @@ import { DEFAULT_SAFETY_FILTER_SETTINGS, type SafetyFilterSettings } from "../..
 import { announceModelByTaskOn } from "../../onboarding/guide-signals.js";
 import { useOrchestrator } from "../../hooks/use-orchestrator.js";
 import type { AppSettings, AveApi } from "../../types.js";
-import { apiModelListBaseUrl } from "../../utils/model-options.js";
+import { apiModelListBaseUrl, getVendorInfo } from "../../utils/model-options.js";
 import { handleSettingsSectionRequests } from "../../utils/app-shell-requests.js";
 import { AgentPresetsSection } from "../AgentPresetsSection.js";
 
@@ -52,14 +53,15 @@ function Page({ api, held }: { api: AveApi; held: { settings: AppSettings } }) {
 function openSection({ orchestrator = {}, filter = {}, judges = [JUDGE], setup }: {
   orchestrator?: Partial<OrchestratorSettings>; filter?: Partial<SafetyFilterSettings>; judges?: DecisionModelEntry[]; setup?: Partial<AgentSetupFile>;
 } = {}) {
+  const listeners = new Set<() => void>();
   const held = {
     settings: appSettings(),
     orchestrator: { mode: "same", raise: true, ...orchestrator } as OrchestratorSettings,
     filter: { ...DEFAULT_SAFETY_FILTER_SETTINGS, ...filter },
+    changed: () => { for (const listener of listeners) listener(); },
   };
   const { api: mock } = makeMockAveApi({ settings: held.settings });
-  const listeners = new Set<() => void>();
-  const changed = () => { for (const listener of listeners) listener(); };
+  const { changed } = held;
   const writes = {
     orchestratorSet: vi.fn(async (next: OrchestratorSettings): ReturnType<AveApi["orchestratorSet"]> => { held.orchestrator = next; changed(); return { ok: true, settings: next }; }),
     safetyFilterSet: vi.fn(async (next: SafetyFilterSettings): ReturnType<AveApi["safetyFilterSet"]> => { held.filter = next; changed(); return { ok: true, settings: next }; }),
@@ -169,6 +171,21 @@ describe("a preset", () => {
   });
 });
 
+it("an undo that is refused halfway changes nothing and can be tried again", async () => {
+  const { held, writes } = openSection({ orchestrator: { mode: "by-task", easy: EASY, judge: JUDGE.ref }, filter: { on: true, judge: JUDGE.ref } });
+  await press("agent-preset-base");
+  await press("agent-setup-apply");
+  await screen.findByTestId("agent-setup-undo");
+  writes.orchestratorSet.mockResolvedValueOnce({ ok: false, error: "invalid-orchestrator" });
+  await press("agent-setup-undo");
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect(held.filter.on).toBe(false);
+  await press("agent-setup-undo");
+  await screen.findByText(t("agentPresets.undone"));
+  expect(held.filter.on).toBe(true);
+  expect(held.orchestrator.mode).toBe("by-task");
+});
+
 describe("a file from elsewhere", () => {
   const name = (model: string) => ({ provider: "openai", model });
   const HOSTILE: Partial<AgentSetupFile> = {
@@ -211,6 +228,95 @@ describe("a file from elsewhere", () => {
     expect(row("safetyFilter.on")).toHaveAttribute("data-state", "by-hand");
     expect(row("safetyFilter.hideFrom")).toHaveAttribute("data-state", "change");
     expect(row("safetyFilter.hideFrom")).toHaveTextContent(t("agentPresets.weaker"));
+  });
+
+  it.each(["constructor", "toString", "nobody"])("shows the provider %s by the name in the file", async (provider) => {
+    openSection({ setup: { orchestrator: { easy: { provider, model: "m1" } } } });
+    await press("agent-setup-import");
+    await review();
+    expect(row("orchestrator.easy")).toHaveAttribute("data-state", "missing");
+    expect(row("orchestrator.easy")).toHaveTextContent(`m1 · ${provider}`);
+  });
+
+  it("takes a filter limit only where both sides name a filter model", async () => {
+    openSection({ setup: { safetyFilter: { hideFrom: 0.95 } } });
+    await press("agent-setup-import");
+    await review();
+    expect(row("safetyFilter.hideFrom")).toHaveAttribute("data-state", "other-model");
+  });
+
+  describe("while a provider still lists its models", () => {
+    const listing = (setup: Partial<AgentSetupFile>) => {
+      const page = openSection({ setup });
+      page.held.settings.llm.modelListCache = {};
+      let answer: (result: object) => void = () => undefined;
+      // The other providers never answer: only the one the file names is waited for.
+      const listLlmModels = vi.fn(({ vendor }: { vendor: string }) => new Promise((done) => { if (vendor === "openai") answer = done; }));
+      Object.assign(page.api, { listLlmModels });
+      const open = async () => {
+        await press("agent-setup-import");
+        await waitFor(() => { expect(listLlmModels).toHaveBeenCalled(); });
+        expect(screen.getByTestId("agent-setup-review")).toHaveTextContent(t("agentPresets.waiting"));
+        expect(screen.queryByTestId("agent-setup-row:orchestrator.easy")).toBeNull();
+        expect(screen.getByTestId("agent-setup-apply")).toBeDisabled();
+      };
+      return { open, answer: (result: object) => { answer(result); } };
+    };
+    afterEach(() => { vi.useRealTimers(); });
+
+    it("waits with the changes until it is known which models are there", async () => {
+      const { open, answer } = listing({ orchestrator: { easy: name("light") } });
+      await open();
+      answer({ ok: true, models: ["light"], endpoint: BASE, fetchedAt: "2026-01-02T00:00:00.000Z" });
+      expect(await screen.findByTestId("agent-setup-row:orchestrator.easy")).toHaveAttribute("data-state", "change");
+      expect(screen.getByTestId("agent-setup-apply")).toBeEnabled();
+    });
+
+    it("says that it could not check when the list fails", async () => {
+      const { open, answer } = listing({ orchestrator: { easy: name("light"), raise: false } });
+      await open();
+      answer({ ok: false, error: "network" });
+      const easy = await screen.findByTestId("agent-setup-row:orchestrator.easy");
+      expect(easy).toHaveAttribute("data-state", "unlisted");
+      expect(easy).toHaveTextContent(t("agentPresets.unlisted", { value: `light · ${getVendorInfo("openai").label}` }));
+      expect(screen.getByTestId("agent-setup-apply")).toBeEnabled();
+    });
+
+    it("does not wait for ever, and keeps what it listed when an answer comes after all", async () => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { open, answer } = listing({ orchestrator: { easy: name("light") } });
+      await open();
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(row("orchestrator.easy")).toHaveAttribute("data-state", "unlisted");
+      await act(async () => { answer({ ok: true, models: ["light"], endpoint: BASE, fetchedAt: "2026-01-02T00:00:00.000Z" }); });
+      expect(row("orchestrator.easy")).toHaveAttribute("data-state", "unlisted");
+    });
+  });
+
+  it("gives the caret back to the button it came from", async () => {
+    openSection({ setup: { orchestrator: { raise: false } } });
+    await press("agent-setup-import");
+    fireEvent.keyDown(await screen.findByTestId("agent-setup-review"), { key: "Escape" });
+    await waitFor(() => { expect(screen.getByTestId("agent-setup-import")).toHaveFocus(); });
+  });
+
+  it("can be undone to a summary model from before models had addresses", async () => {
+    const { held, writes } = openSection({ setup: { jobs: { compaction: name("light") } } });
+    const old = { compactionModel: "short-one", compactionModelRoute: "" };
+    held.settings.llm = { ...held.settings.llm, ...old, compactionModelSelection: undefined };
+    writes.updateSettings.mockImplementation(async (patch) => {
+      held.settings = { ...held.settings, llm: mergeLlmPatch(held.settings.llm, patch.llm ?? {}, []) } as AppSettings;
+      held.changed();
+      return held.settings;
+    });
+    await press("agent-setup-import");
+    await review();
+    expect(row("llm.compactionModelSelection")).toHaveTextContent("short-one");
+    await press("agent-setup-apply");
+    await press("agent-setup-undo");
+    await screen.findByText(t("agentPresets.undone"));
+    expect(held.settings.llm).toMatchObject(old);
+    expect(held.settings.llm.compactionModelSelection ?? null).toBeNull();
   });
 
   it("that says what is already so has nothing to apply", async () => {

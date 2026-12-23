@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { readAgentSetup } from "../agent-setup-file.js";
+import { readAgentSetup, writeAgentSetup } from "../agent-setup-file.js";
+import { DEFAULT_SAFETY_FILTER_SETTINGS } from "../safety-filter.js";
 
 const read = (parts: object) => readAgentSetup(JSON.stringify({ kind: "ave-agent-setup", version: 1, ...parts }));
 const EMPTY = { orchestrator: {}, safetyFilter: {}, jobs: {}, idle: {} };
@@ -31,6 +32,22 @@ describe("reading an agent setup from elsewhere", () => {
     ["a version that never was", { version: 0 }],
   ])("refuses the whole file for %s", (_what, parts) => {
     expect(read(parts)).toEqual({ ok: false, error: "agent-setup-invalid" });
+  });
+
+  it("reads a file that an editor saved with a byte order mark", () => {
+    expect(readAgentSetup(`\uFEFF${JSON.stringify({ kind: "ave-agent-setup", version: 1 })}`)).toEqual({ ok: true, setup: EMPTY });
+  });
+
+  it.each([
+    ["host.example.test:8080/light", 1], ["person@host.example.test/light", 1], ["person@host.example.test:8080/a/light", 1],
+    ["@cf/meta/light", 0], ["hf.co/maker/light:Q4_K_M", 0], ["light:7b", 0], ["maker/light@2026", 0],
+  ])("writes the model name %s with %i left out", (model, leftOut) => {
+    const written = writeAgentSetup({
+      orchestrator: { mode: "same", raise: true }, safetyFilter: DEFAULT_SAFETY_FILTER_SETTINGS, compaction: { vendor: "openai", model }, memoryManager: null,
+      idlePreferenceRefresh: true, idleMemoryConsolidation: true,
+    });
+    expect(written.leftOut).toBe(leftOut);
+    expect(written.text.includes(model)).toBe(leftOut === 0);
   });
 
   it("refuses text that is not JSON, and tells a newer file from a wrong one", () => {

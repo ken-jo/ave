@@ -143,6 +143,9 @@ for (const { mode, language, width } of [{ mode: "light", language: "ko", width:
       await expect(row("llm.compactionModelSelection")).toHaveAttribute("data-state", "change");
       expect(await held()).toEqual(before);
       await shot("6-import");
+      await page.keyboard.press("Escape");
+      await expect(presets.getByTestId("agent-setup-import")).toBeFocused();
+      await presets.getByTestId("agent-setup-import").click();
       await page.getByTestId("agent-setup-apply").click();
       await expect(presets.getByRole("status")).toHaveText(t("agentPresets.applied"));
       expect(await held()).toEqual({ ...before, raise: false, web: false, compaction: LIGHT, idle: !before.idle });

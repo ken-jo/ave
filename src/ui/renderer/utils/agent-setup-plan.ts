@@ -3,16 +3,25 @@ import { agentSetupModelOf, sameAgentSetupModel, type AgentSetupFile, type Agent
 import type { ChatRouteRef } from "../../../shared/chat-route.js";
 import type { DecisionModelRef } from "../../../shared/decision-model.js";
 import type { SafetyFilterSettings } from "../../../shared/safety-filter.js";
+import { isLLMVendor } from "../../../shared/llm-vendor-defaults.js";
+import { marketplaceProviderPresetSecretId } from "../../../shared/marketplace-package-assets.js";
 import { isSubscriptionRuntimeId } from "../../../shared/subscription-runtime.js";
 import { requirePersistedResult } from "../hooks/use-settings-persistence.js";
 import { choiceOfRow } from "../hooks/use-conversation-model.js";
 import type { AveApi } from "../types.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { announceModelByTaskOn } from "../onboarding/guide-signals.js";
-import { apiModelOption, type UnifiedModelOption } from "./model-options.js";
+import { apiProviderId, getVendorInfo, type UnifiedModelOption } from "./model-options.js";
+
+/** A summary model chosen before models had addresses, which today's settings cannot name. */
+type OldCompaction = { compactionModel: string; compactionModelRoute: string };
+export type SetupNow = AgentSetupSource & { oldCompaction?: OldCompaction };
+
+/** What is known about a provider's models: asked and not answered yet, not to be had, or as listed. */
+export type ListState = "waiting" | "failed" | "known";
 
 /** Settings to write; what is absent stays. */
-export type SetupChange = { [Part in keyof AgentSetupSource]?: AgentSetupSource[Part] extends boolean ? boolean
+export type SetupChange = { oldCompaction?: OldCompaction } & { [Part in keyof AgentSetupSource]?: AgentSetupSource[Part] extends boolean ? boolean
   : Part extends "orchestrator" | "safetyFilter" ? Partial<AgentSetupSource[Part]> : AgentSetupSource[Part] };
 
 export type PresetId = "base" | "save" | "care";
@@ -24,7 +33,7 @@ export interface PlanRow {
   from: string;
   to: string;
   /** `change` is written. The others say why not: nothing is chosen yet, a file may not do it, or the file does not fit this computer. */
-  state: "change" | "needed" | "by-hand" | "missing" | "other-model";
+  state: "change" | "needed" | "by-hand" | "missing" | "waiting" | "unlisted" | "other-model";
   /** The filter is on and stops less afterwards. */
   weaker?: boolean;
   set?: SetupChange;
@@ -39,8 +48,7 @@ const percent = (part: number) => `${Math.round(part * 100)}%`;
 function modelText(model: AgentSetupModel, options: readonly UnifiedModelOption[] = []): string {
   const option = optionOf(model, options);
   const provider = option?.providerLabel
-    ?? (isSubscriptionRuntimeId(model.provider) || model.model === undefined ? model.provider
-      : apiModelOption({ vendor: model.provider, presetId: model.preset, model: model.model }).providerLabel);
+    ?? [isLLMVendor(model.provider) ? getVendorInfo(model.provider).label : model.provider, ...(model.preset === undefined ? [] : [model.preset])].join(" · ");
   return model.model === undefined ? provider : `${model.model} · ${provider}`;
 }
 
@@ -106,22 +114,28 @@ function filterRow<Part extends keyof typeof FILTER_TEXT>(t: TranslateFn, { safe
   };
 }
 
+const MISSING = { waiting: "waiting", failed: "unlisted", known: "missing" } as const satisfies Record<ListState, PlanRow["state"]>;
+
+const providerIdOf = ({ provider, preset }: AgentSetupModel) => isSubscriptionRuntimeId(provider) ? provider
+  : apiProviderId(preset === undefined ? provider : marketplaceProviderPresetSecretId(preset));
+
 /** What a file from elsewhere would change here. It never turns on the choice by task or the filter and never names their models:
  * those need the test and the person's own agreement. */
-export function planFile(t: TranslateFn, { orchestrator: wanted, safetyFilter: filter, jobs, idle }: AgentSetupFile, now: AgentSetupSource,
-  options: readonly UnifiedModelOption[]): PlanRow[] {
+export function planFile(t: TranslateFn, { orchestrator: wanted, safetyFilter: filter, jobs, idle }: AgentSetupFile, now: SetupNow,
+  options: readonly UnifiedModelOption[], listOf: (providerId: string) => ListState): PlanRow[] {
   const { orchestrator, safetyFilter } = now;
   const rows: PlanRow[] = [];
   const modelRow = (field: NonNullable<PlanRow["pick"]>["field"], id: string, label: string, next: AgentSetupModel | null | undefined, unset: string) => {
     const ref = field === "easy" ? orchestrator.easy : now[field];
     const current = ref ? agentSetupModelOf(ref) : null;
     if (next === undefined || sameAgentSetupModel(current, next)) return;
-    const row = { id, label, from: current ? modelText(current, options) : unset, to: next ? modelText(next, options) : unset };
+    const old = field === "compaction" ? now.oldCompaction?.compactionModel : undefined;
+    const row = { id, label, from: current ? modelText(current, options) : old ?? unset, to: next ? modelText(next, options) : unset };
     const option = next && optionOf(next, options);
     // The app's own jobs cannot run on a subscription.
     const usable = option && (field === "easy" || !isSubscriptionRuntimeId(option.providerId));
     if (next === null) rows.push({ ...row, state: "change", set: { [field]: null } });
-    else rows.push(usable ? { ...row, state: "change", pick: { field, value: option.value } } : { ...row, state: "missing" });
+    else rows.push(usable ? { ...row, state: "change", pick: { field, value: option.value } } : { ...row, state: option ? "missing" : MISSING[listOf(providerIdOf(next))] });
   };
   const judgeRow = (id: string, label: string, next: AgentSetupModel | undefined, ref: DecisionModelRef | undefined) => {
     if (!next || (ref && sameAgentSetupModel(next, agentSetupModelOf(ref)))) return;
@@ -148,7 +162,8 @@ export function planFile(t: TranslateFn, { orchestrator: wanted, safetyFilter: f
     if (next === undefined || next === safetyFilter[part]) continue;
     const row = filterRow(t, now, part, next);
     // A probability means something only for the model it was measured with.
-    const fits = part !== "hideFrom" || sameAgentSetupModel(filter.judge, safetyFilter.judge && agentSetupModelOf(safetyFilter.judge));
+    const fits = part !== "hideFrom" || (filter.judge !== undefined && safetyFilter.judge !== undefined
+      && sameAgentSetupModel(filter.judge, agentSetupModelOf(safetyFilter.judge)));
     rows.push(fits ? row : { id: row.id, label: row.label, from: row.from, to: row.to, state: "other-model" });
   }
 
@@ -195,16 +210,17 @@ const partOf = <T extends object>(whole: T, change: Partial<T>): Partial<T> =>
   Object.fromEntries(keysOf(change).map((key) => [key, whole[key]])) as Partial<T>;
 
 /** The present values of everything a change touches, which is what undoes it. */
-export function beforeOf(now: AgentSetupSource, { orchestrator, safetyFilter, ...rest }: SetupChange): SetupChange {
+export function beforeOf(now: SetupNow, { orchestrator, safetyFilter, ...rest }: SetupChange): SetupChange {
   return {
-    ...partOf(now, rest as Partial<AgentSetupSource>),
+    ...partOf(now, rest as Partial<SetupNow>),
+    ...(rest.compaction !== undefined && now.oldCompaction ? { oldCompaction: now.oldCompaction } : {}),
     ...(orchestrator ? { orchestrator: partOf(now.orchestrator, orchestrator) } : {}),
     ...(safetyFilter ? { safetyFilter: partOf(now.safetyFilter, safetyFilter) } : {}),
   };
 }
 
 /** Whether the settings are still as a change left them. An undo after that would take back a later choice of the person. */
-export const stillHolds = (now: AgentSetupSource, change: SetupChange): boolean => sameChange(beforeOf(now, change), change);
+export const stillHolds = (now: SetupNow, change: SetupChange): boolean => sameChange(beforeOf(now, change), change);
 
 /** Whether a change turns something on whose model is not there any more, such as an undo after the model was removed. */
 export const lacksModel = (now: AgentSetupSource, { orchestrator, safetyFilter }: SetupChange, ready: { judge: boolean; filterJudge: boolean }): boolean =>
@@ -219,10 +235,23 @@ const sameChange = (a: SetupChange, b: SetupChange): boolean => {
   return text(a) === text(b);
 };
 
+/** Writes a change, and what was there before when a part of it is refused. */
+export async function writeOrPutBack(api: AveApi, change: SetupChange, before: SetupChange): Promise<string | null> {
+  let refused: string | null;
+  try {
+    refused = await writeSetup(api, change);
+  } catch (error) {
+    await writeSetup(api, before);
+    throw error;
+  }
+  if (refused !== null) await writeSetup(api, before);
+  return refused;
+}
+
 /** Writes a change through the same calls as the rows of the page, so main refuses here what it refuses there. Answers null, or why
  * one part was refused. */
-export async function writeSetup(api: AveApi, change: SetupChange): Promise<string | null> {
-  const { orchestrator, safetyFilter, compaction, memoryManager, ...features } = change;
+async function writeSetup(api: AveApi, change: SetupChange): Promise<string | null> {
+  const { orchestrator, safetyFilter, compaction, oldCompaction, memoryManager, ...features } = change;
   if (safetyFilter) {
     const { settings } = await api.safetyFilter();
     const result = await api.safetyFilterSet({ ...settings, ...safetyFilter });
@@ -235,7 +264,7 @@ export async function writeSetup(api: AveApi, change: SetupChange): Promise<stri
     if (result.settings.mode === "by-task") announceModelByTaskOn();
   }
   const llm = {
-    ...(compaction === undefined ? {} : { compactionModelSelection: compaction }),
+    ...(oldCompaction ?? (compaction === undefined ? {} : { compactionModelSelection: compaction })),
     ...(memoryManager === undefined ? {} : { memoryManagerModelSelection: memoryManager }),
   };
   if (Object.keys(llm).length + Object.keys(features).length > 0) {
