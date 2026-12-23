@@ -408,6 +408,8 @@ describe("desktop host resource startup", () => {
     vi.stubEnv("AVE_SECRET_KEY_FILE", key);
     io.realpath.mockImplementation((path: string) => path === key ? physical : path);
 
+    // Loading the module pins the WindowsApps folder; only checks made by the host start count here.
+    io.lstat.mockClear();
     const host = await createNodeBootHost({ userDataPath: "C:\\profile", resourcePath: PACKAGED_RESOURCES, isPackaged: true, keyFilePath: key });
     try {
       expect(io.accessHelper.mock.calls).toEqual([[binary], [binary]]);
