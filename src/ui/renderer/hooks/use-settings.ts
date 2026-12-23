@@ -1,6 +1,6 @@
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { llmRouteModel } from "../../../shared/llm-vendor-defaults.js";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { projectChatModel } from "../../../shared/chat-model-projection.js";
 import { isIpcErrorResult, type AveApi } from "../types.js";
 import {
   canUseLlmVendorWithoutApiKey,
@@ -12,18 +12,14 @@ import {
   type LlmRouteRetirement,
 } from "../../../shared/llm-vendor-defaults.js";
 import {
-  DEFAULT_SUBSCRIPTION_RUNTIME_CAPABILITIES,
   isSubscriptionRuntimeId,
-  isSubscriptionRuntimeProvableOnUse,
   type SubscriptionChatRuntimeSelection,
-  type SubscriptionRuntimeCapabilities,
 } from "../../../shared/subscription-runtime.js";
-import { selectSubscriptionRuntimeUiPolicy, type SubscriptionRuntimeUiPolicy } from "../utils/subscription-runtime-ui-policy.js";
-import {
-  resolveContextWindowForRoute,
-  resolveSubscriptionImageTokenRoute,
-  type ResolvedOutputTokenLimit,
-  type RouteInputModalities,
+import { useSubscriptionRuntimePolicy } from "./use-subscription-runtime-policy.js";
+import type { SubscriptionRuntimeUiPolicy } from "../utils/subscription-runtime-ui-policy.js";
+import type {
+  ResolvedOutputTokenLimit,
+  RouteInputModalities,
 } from "../../../shared/context-budget.js";
 import { modelDeprecationForRoute, modelDeprecationKey, type ModelDeprecation } from "../../../shared/model-deprecation.js";
 import type { ModelPricingRoute } from "../../../shared/model-pricing.js";
@@ -170,7 +166,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
   const [autoCompactEnabled, setAutoCompactEnabled] = useState<boolean | undefined>(undefined);
   const [llmRoutePricing, setLlmRoutePricing] = useState<ModelPricingRoute>({});
   const [llmRouteModalities, setLlmRouteModalities] = useState<UseSettingsResult["llmRouteModalities"]>(undefined);
-  const [apiImageTokenRoute, setApiImageTokenRoute] = useState<ImageTokenRoute>({ kind: "conservative" });
+  const [llmImageTokenRoute, setLlmImageTokenRoute] = useState<ImageTokenRoute>({ kind: "conservative" });
   const [enableThinkingChat, setEnableThinkingChat] = useState<boolean>(true);
   const [busyEnterMode, setBusyEnterMode] = useState<"steer" | "queue">("steer");
   const [processingDisplayLevel, setProcessingDisplayLevel] = useState<ProcessingDisplayLevel>(
@@ -181,10 +177,6 @@ export function useSettings(api: AveApi): UseSettingsResult {
   const [deprecatedLlmModel, setDeprecatedLlmModel] = useState<ModelDeprecation | null>(null);
   const [activeSubscriptionRuntime, setActiveSubscriptionRuntime] =
     useState<SubscriptionChatRuntimeSelection | null>(null);
-  const [subscriptionRuntimeCapabilities, setSubscriptionRuntimeCapabilities] =
-    useState<SubscriptionRuntimeCapabilities | null>(null);
-  const [subscriptionRuntimeProvableOnUse, setSubscriptionRuntimeProvableOnUse] = useState(false);
-  const [subscriptionStatusRevision, setSubscriptionStatusRevision] = useState(0);
   const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [activeChatModel, setActiveChatModel] = useState<ActiveChatModel | null>(null);
   // Guard late callbacks firing after unmount (matches pattern in renderer.tsx where this state lived before the hook
@@ -192,8 +184,6 @@ export function useSettings(api: AveApi): UseSettingsResult {
   const isMountedRef = useRef(true);
   const snapshotRevisionRef = useRef(0);
   const activeSubscriptionRuntimeRef = useRef<SubscriptionChatRuntimeSelection | null>(null);
-  const subscriptionStatusRequestRef = useRef(0);
-  const subscriptionStatusRevisionByProviderRef = useRef(new Map<string, number>());
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -209,15 +199,8 @@ export function useSettings(api: AveApi): UseSettingsResult {
       setLlmVendor(provider);
       setActiveChatModel((current) =>
         JSON.stringify(current) === JSON.stringify(settings.activeChatModel) ? current : settings.activeChatModel);
-      const routeModel = llmRouteModel(
-        block,
-        provider === "openai-compatible" ? settings.llm.marketplaceProviderPresetId : undefined,
-      );
-      setLlmModel(routeModel);
-      const route = resolveContextWindowForRoute(
-        { ...settings.llm, provider },
-        settings.marketplace?.installedProviderPresets,
-      );
+      const route = projectChatModel(settings.llm, settings.marketplace?.installedProviderPresets);
+      setLlmModel(route.model);
       // A saved price correction arrives as a settings snapshot; the list in force is main's answer, which the environment can
       // override.
       void syncPricingOverrides(api).catch((error: unknown) => {
@@ -226,18 +209,13 @@ export function useSettings(api: AveApi): UseSettingsResult {
       setLlmContextWindow(route.contextWindow);
       setLlmOutputTokenLimit(route.output);
       setLlmInputLimit(route.inputLimit);
-      const nextRoutePricing: ModelPricingRoute = {
-        ...(route.baseUrl !== undefined ? { baseUrl: route.baseUrl } : {}),
-        ...(route.reportedPricing !== undefined ? { reported: route.reportedPricing } : {}),
-        ...(route.reportedPricingEndpoint !== undefined ? { reportedAt: route.reportedPricingEndpoint } : {}),
-      };
       // Content-compared: every settings broadcast resolves a fresh object, and a new identity would re-render every chat tile
       // for the same route.
       setLlmRoutePricing((current) =>
-        JSON.stringify(current) === JSON.stringify(nextRoutePricing) ? current : nextRoutePricing);
-      setLlmRouteModalities(route.inputModalities !== undefined ? { inputModalities: route.inputModalities } : {});
+        JSON.stringify(current) === JSON.stringify(route.pricing) ? current : route.pricing);
+      setLlmRouteModalities(route.modalities);
       // Content-compared for the same reason as the pricing route.
-      setApiImageTokenRoute((current) =>
+      setLlmImageTokenRoute((current) =>
         JSON.stringify(current) === JSON.stringify(route.imageTokenRoute) ? current : route.imageTokenRoute);
       setEnableThinkingChat(block.enableThinking);
       setProcessingDisplayLevel(
@@ -258,19 +236,10 @@ export function useSettings(api: AveApi): UseSettingsResult {
         ? deprecation : null;
       setDeprecatedLlmModel((current) => current && nextNotice && modelDeprecationKey(current) === key ? current : nextNotice);
       const nextSubscriptionRuntime = activeSubscriptionRuntimeFromSettings(settings);
-      const runtimeChanged = !sameSubscriptionRuntime(
-        activeSubscriptionRuntimeRef.current,
-        nextSubscriptionRuntime,
-      );
       activeSubscriptionRuntimeRef.current = nextSubscriptionRuntime;
       setActiveSubscriptionRuntime((current) =>
         sameSubscriptionRuntime(current, nextSubscriptionRuntime) ? current : nextSubscriptionRuntime,
       );
-      if (runtimeChanged) {
-        subscriptionStatusRequestRef.current += 1;
-        setSubscriptionRuntimeCapabilities(null);
-        setSubscriptionRuntimeProvableOnUse(false);
-      }
       setSettingsLoaded(true);
     },
     [api],
@@ -312,59 +281,6 @@ export function useSettings(api: AveApi): UseSettingsResult {
     return unsubscribe;
   }, [api, applySettingsSnapshot]);
 
-  useEffect(() => {
-    return api.onSubscriptionRuntimeStatusUpdated((event) => {
-      const activeRuntime = activeSubscriptionRuntimeRef.current;
-      if (!activeRuntime || activeRuntime.provider !== event.provider) return;
-      const previousRevision =
-        subscriptionStatusRevisionByProviderRef.current.get(event.provider) ?? 0;
-      if (event.revision <= previousRevision) return;
-      subscriptionStatusRevisionByProviderRef.current.set(event.provider, event.revision);
-      // Invalidate synchronously before React schedules the re-probe. A status response that was already in flight must not put
-      // stale capabilities back after logout, login, verification, or a runtime reconfiguration.
-      subscriptionStatusRequestRef.current += 1;
-      setSubscriptionRuntimeCapabilities(null);
-      setSubscriptionRuntimeProvableOnUse(false);
-      setSubscriptionStatusRevision(event.revision);
-    });
-  }, [api]);
-
-  useEffect(() => {
-    if (!activeSubscriptionRuntime) {
-      subscriptionStatusRequestRef.current += 1;
-      setSubscriptionRuntimeCapabilities(null);
-      setSubscriptionRuntimeProvableOnUse(false);
-      return;
-    }
-
-    const provider = activeSubscriptionRuntime.provider;
-    setSubscriptionRuntimeCapabilities(null);
-    setSubscriptionRuntimeProvableOnUse(false);
-    let poll: number | undefined;
-    const readStatus = async (refresh = false): Promise<void> => {
-      window.clearTimeout(poll);
-      const request = ++subscriptionStatusRequestRef.current;
-      const result = await (refresh
-        ? api.subscriptionRuntimeStatus(provider, { refresh: true })
-        : api.subscriptionRuntimeStatus(provider)).catch(() => null);
-      if (!isMountedRef.current || request !== subscriptionStatusRequestRef.current) return;
-      const status = result?.ok && result.status.provider === provider ? result.status : null;
-      if (status?.connection === "pending" || status?.pendingLogin != null) {
-        poll = window.setTimeout(() => void readStatus(), 3_000);
-      }
-      setSubscriptionRuntimeProvableOnUse(status !== null && isSubscriptionRuntimeProvableOnUse(status));
-      setSubscriptionRuntimeCapabilities(status?.capabilities ?? DEFAULT_SUBSCRIPTION_RUNTIME_CAPABILITIES);
-    };
-    const handleFocus = () => void readStatus(true);
-    void readStatus();
-    window.addEventListener("focus", handleFocus);
-    return () => {
-      window.clearTimeout(poll);
-      window.removeEventListener("focus", handleFocus);
-      subscriptionStatusRequestRef.current += 1;
-    };
-  }, [api, activeSubscriptionRuntime, subscriptionStatusRevision]);
-
   const toggleThinking = useCallback(
     async (next: boolean) => {
       // A subscription runtime owns its own effort controls. The renderer can
@@ -401,20 +317,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
     [api, settingsLoaded],
   );
 
-  const subscriptionRuntimePolicy = useMemo(
-    () => selectSubscriptionRuntimeUiPolicy({
-      activeSubscriptionRuntime,
-      settingsLoaded,
-      capabilities: subscriptionRuntimeCapabilities,
-      provableOnUse: subscriptionRuntimeProvableOnUse,
-    }),
-    [activeSubscriptionRuntime, settingsLoaded, subscriptionRuntimeCapabilities, subscriptionRuntimeProvableOnUse],
-  );
-
-  const llmImageTokenRoute = useMemo(
-    () => activeSubscriptionRuntime ? resolveSubscriptionImageTokenRoute(activeSubscriptionRuntime) : apiImageTokenRoute,
-    [activeSubscriptionRuntime, apiImageTokenRoute],
-  );
+  const subscriptionRuntimePolicy = useSubscriptionRuntimePolicy(api, activeSubscriptionRuntime, settingsLoaded);
 
   return {
     llmVendor,

@@ -763,6 +763,10 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       return made;
     }),
     chatGroupRelease,
+    // A conversation without a model of its own and no orchestrator: the composer shows Settings.
+    chatConversationModel: vi.fn(async (): ReturnType<AveApi["chatConversationModel"]> => ({ ok: false, error: "unavailable" })),
+    chatConversationModelSet: vi.fn(async (): ReturnType<AveApi["chatConversationModelSet"]> => ({ ok: true })),
+    onChatConversationModelChanged: vi.fn(() => () => undefined),
     chatQueueInput: primaryInput.chatQueueInput,
     onChatQueueUpdated: primaryInput.onChatQueueUpdated,
     captureUserKeyboardIntent: vi.fn(() => ({ inputOrigin: "user-keyboard", token: "mock-user-intent" })),

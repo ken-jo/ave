@@ -76,8 +76,15 @@ export function conversationRouteWithModel(self: RoutedConversation, model: stri
   const llm = conversationLlmSettings(self);
   if (llm.activeChatRuntime?.kind === "subscription") return { ...llm.activeChatRuntime, model };
   const presetId = llm.provider === "openai-compatible" ? llm.marketplaceProviderPresetId : undefined;
-  const route = apiDestination(self.deps.settingsService, llm.provider, presetId);
-  return route && { kind: "api", vendor: llm.provider, model, route };
+  return apiChatRoute(self.deps.settingsService, llm.provider, model, presetId);
+}
+
+/** A model of a connected provider at its present address; null when its provider package is gone. */
+export function apiChatRoute(
+  settingsService: RouteSettings, vendor: LLMSettings["provider"], model: string, presetId?: string,
+): Extract<ChatRouteRef, { kind: "api" }> | null {
+  const route = apiDestination(settingsService, vendor, presetId);
+  return route && { kind: "api", vendor, model, route };
 }
 
 /** Why no turn can run on the present route. A conversation's own route is named, since Settings may look fine. */

@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { choiceOfRow, ConversationModelContext } from "../hooks/use-conversation-model.js";
 import { useChatModelCatalog } from "../hooks/use-chat-model-catalog.js";
 import type { AppSettings } from "../types.js";
 import { ModelPickerList } from "./ModelPickerList.js";
@@ -14,7 +16,9 @@ export function ModelPickerCard({ settings, pendingValue, refusal, onPick, onRef
   onPicked: () => void;
   onOpenProvider: () => void;
 }) {
-  const { options, tabs, value, pinned, pick, togglePin } = useChatModelCatalog(settings);
+  const { options, tabs, value: settingsValue, pinned, pick, togglePin } = useChatModelCatalog(settings);
+  const conversation = useContext(ConversationModelContext);
+  const value = conversation?.value ?? settingsValue;
   return (
     <>
       <ModelPickerList
@@ -24,8 +28,10 @@ export function ModelPickerCard({ settings, pendingValue, refusal, onPick, onRef
         pinned={pinned}
         pendingValue={pendingValue}
         onPick={(picked) => {
-          if (picked === value) onPicked();
-          else onPick(picked, () => pick(picked));
+          const choice = conversation?.view.picksHere ? choiceOfRow(picked) : null;
+          // While the orchestrator chooses, naming the model it chose keeps it.
+          if (picked === value && !conversation?.view.automatic) onPicked();
+          else onPick(picked, () => conversation && choice ? conversation.choose(choice) : pick(picked));
         }}
         onTogglePin={(option) => {
           onRefusal(null);

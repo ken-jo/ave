@@ -458,6 +458,9 @@ export type AvePreloadApi = {
   getSettings: () => Promise<AppSettings>;
   getSettingsDefaults: () => Promise<AppSettings>;
   openSettingsFile: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Whether and how a new conversation gets its model by task. */
+  orchestrator: () => Promise<import("../../shared/orchestrator.js").OrchestratorReadResult>;
+  orchestratorSet: (settings: import("../../shared/orchestrator.js").OrchestratorSettings) => Promise<import("../../shared/orchestrator.js").OrchestratorSetResult>;
   decisionModels: () => Promise<import("../../shared/decision-model.js").DecisionModelsReadResult>;
   /** Test the model with a fixed harmless question and save it when it answers. */
   decisionModelAdd: (model: import("../../shared/decision-model.js").DecisionModelDraft) => Promise<import("../../shared/decision-model.js").DecisionModelAddResult>;
@@ -676,7 +679,12 @@ export type AvePreloadApi = {
    * the primary group refuses it.
    */
   chatGroupRelease: () => Promise<{ ok: boolean; released?: boolean; error?: string }>;
-  onChatFallback: (h: (payload: { from: string; to: string; streamId?: number }) => void) => () => void;
+  /** The model of this group's conversation, why it was picked, and the person's own choice for it. */
+  chatConversationModel: () => Promise<import("../../shared/conversation-model.js").ConversationModelReadResult>;
+  chatConversationModelSet: (request: import("../../shared/conversation-model.js").ConversationModelRequest) => Promise<import("../../shared/conversation-model.js").ConversationModelSetResult>;
+  onChatConversationModelChanged: (h: () => void) => () => void;
+  /** `cause`: the orchestrator moved the conversation up; without one, the model could not be reached. */
+  onChatFallback: (h: (payload: { from: string; to: string; cause?: import("../../shared/orchestrator.js").RaiseReason; streamId?: number }) => void) => () => void;
   /** Resolves to the refusal reply, never a history, when main refuses the sender. */
   chatGetHistory: () => Promise<LiveChatHistoryReply>;
   transcriptTransfer?: import("../../shared/transcript-blocks.js").Transfer;

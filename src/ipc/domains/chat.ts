@@ -1,3 +1,5 @@
+import type { ConversationModelReadResult, ConversationModelRequest, ConversationModelSetResult } from "../../shared/conversation-model.js";
+import { conversationModelView, routeOfChoice } from "../handlers/conversation-model.js";
 import { captureKeyboardSurface, surfaceForContents } from "../../main/approval-surfaces.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
 import { SHA256_HEX } from "../../lib/hex-digest-equal.js";
@@ -14,7 +16,7 @@ import { showNativeMessage, pickNativeFiles, pickNativeSavePath } from "../../ma
 import { isAttendedSkillMemoryOwner, registerSkillMemoryHandlers } from "./skill-memory.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { runWithSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
-import { createCoreChannels } from "../core-command.js";
+import { createCoreChannels, createCoreCommands } from "../core-command.js";
 import { registerMemoryMapHandlers } from './memory-map.js';
 import { registerWindowsMemoryMapHandlers } from './memory-map-win32.js';
 import type { MemoryRetrievalEmbedder } from './memory-retrieval-embeddings.js';
@@ -1204,6 +1206,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     );
     const offHold = deps.approvalGate?.onConversationInputHoldChanged?.(binding.reconcile);
     const offActivation = loop.onTurnActivated?.(binding.reconcile);
+    const offModel = loop.onModelPickChanged?.(() => {
+      sendToWebContents(contents, CHANNELS.chat.conversationModelChanged, { chatGroupId: group.rendererGroupId }, log);
+    });
+    if (offModel) binding.observe(offModel);
     if (offHold) binding.observe(offHold);
     if (offActivation) binding.observe(offActivation);
     readiness.probe();
@@ -1965,6 +1971,30 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const group = groupOf(e, chatGroupId, CHANNELS.chat.rewindTo);
     if (typeof messageId !== "string" || messageId.length === 0) return { ok: false, error: "invalid-message-id" };
     return rewind(group, { messageId, mode });
+  });
+
+  const readModel = groupCommand(CHANNELS.chat.conversationModel, (group): ConversationModelReadResult =>
+    ({ ok: true, view: conversationModelView(settingsService, group.loop) }));
+  ipcMain.handle(CHANNELS.chat.conversationModel, async (e, chatGroupId?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.chat.conversationModel)) return UNAUTHORIZED_FRAME;
+    return readModel(groupOf(e, chatGroupId, CHANNELS.chat.conversationModel), {});
+  });
+  // The person's own choice for one conversation: it wins over the orchestrator and over an earlier one, from the next turn on.
+  const setModel = createCoreCommands().gestureCommand(CHANNELS.chat.conversationModelSet, async (
+    { loop, sessionId, choice }: { loop: CoreTurnLoop; sessionId: unknown; choice: unknown },
+  ): Promise<ConversationModelSetResult> => {
+    const conversationLoop = groupAt(loop).loop;
+    if (sessionId !== conversationLoop.getSessionId()) return { ok: false, error: "session-mismatch" };
+    const chosen = routeOfChoice(settingsService, choice);
+    if (!chosen) return { ok: false, error: "invalid-args" };
+    await conversationLoop.setConversationRoute(chosen.route);
+    return { ok: true };
+  });
+  ipcMain.handle(CHANNELS.chat.conversationModelSet, async (e, payload: unknown, chatGroupId?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.chat.conversationModelSet)) return UNAUTHORIZED_FRAME;
+    const { sessionId, choice, intent } = (payload ?? {}) as Partial<ConversationModelRequest> & { intent?: unknown };
+    const { address } = groupOf(e, chatGroupId, CHANNELS.chat.conversationModelSet);
+    return setModel(e.sender, intent, { loop: address, sessionId, choice });
   });
 
   const forkAt = groupCommand("chat.fork", (group, { messageId }: { messageId: unknown }) => {

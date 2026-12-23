@@ -1,3 +1,4 @@
+import { RAISED_TEXT } from "../components/ModelPickLine.js";
 import type { TranscriptView } from "../state/transcript-view.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../../../i18n/runtime.js";
@@ -423,9 +424,9 @@ export function useChatState(
   );
 
   // Provider fallback — announced when the LLM provider auto-switches.
-  useEffect(() => api.onChatFallback(({ from, to }) => {
+  useEffect(() => api.onChatFallback(({ from, to, cause }) => {
     if (!aliveRef.current) return;
-    onProviderFallback(t("useChatState.fallbackToast", { from, to }));
+    onProviderFallback(cause ? t(RAISED_TEXT[cause], { model: to }) : t("useChatState.fallbackToast", { from, to }));
   }), [api, onProviderFallback]);
 
   const captureHostStreamOwnership = useCallback(() => {

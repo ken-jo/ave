@@ -203,6 +203,8 @@ export const SETTINGS = {
   decisionModelAdd: "ave:settings:decision-model-add",
   decisionModelCheck: "ave:settings:decision-model-check",
   decisionModelRemove: "ave:settings:decision-model-remove",
+  orchestrator: "ave:settings:orchestrator",
+  orchestratorSet: "ave:settings:orchestrator-set",
 } as const;
 
 export const MARKETPLACE = {

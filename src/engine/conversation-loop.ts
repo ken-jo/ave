@@ -167,6 +167,8 @@ export class ConversationLoop {
   #nextRoute: { route: ChatRouteRef | undefined } | null = null;
   /** This conversation's own model route; undefined follows Settings. Read it through conversationLlmSettings. */
   get conversationRoute(): ChatRouteRef | undefined { return this.#conversationRoute; }
+  /** The route the next turn starts on. */
+  get nextConversationRoute(): ChatRouteRef | undefined { return this.#nextRoute ? this.#nextRoute.route : this.#conversationRoute; }
   #modelPick: ModelPick | undefined;
   /** Why the conversation runs on its model, when the orchestrator or the person picked it. */
   get modelPick(): ModelPick | undefined { return this.#modelPick; }
@@ -602,7 +604,7 @@ export class ConversationLoop {
     // Taken before the write, so an answer still under way sees that it was overtaken.
     this.#modelPick = pick;
     try {
-      await saveConversationRoute(this, move ? move.route : this.#nextRoute ? this.#nextRoute.route : this.#conversationRoute, pick);
+      await saveConversationRoute(this, move ? move.route : this.nextConversationRoute, pick);
     } catch (error) {
       if (this.#modelPick === pick) this.#modelPick = previous;
       throw error;
