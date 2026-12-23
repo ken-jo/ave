@@ -1086,7 +1086,7 @@ describe("Claude chat after a restart", () => {
     const announced: string[] = [];
     owners.push({ stop: async () => unsubscribe() });
     const unsubscribe = onSubscriptionRuntimeStatusChanged((provider) => announced.push(provider));
-    return { service, announced, verify: vi.spyOn(h.client, "verify"), commands: () => h.calls.map(({ args }) => args[0] === "auth" ? "auth" : "prompt") };
+    return { service, announced, executable: h.executable, verify: vi.spyOn(h.client, "verify"), commands: () => h.calls.map(({ args }) => args[0] === "auth" ? "auth" : "prompt") };
   }
 
   it("proves a signed-in runtime on the first turn, before the prompt is sent", async () => {
@@ -1135,6 +1135,26 @@ describe("Claude chat after a restart", () => {
     expect(h.verify).toHaveBeenCalledTimes(1);
     expect(h.announced).toEqual(["claude-code"]);
     expect(h.commands()).not.toContain("prompt");
+  });
+
+  it.each([
+    ["a sign-out", async (h: Awaited<ReturnType<typeof restarted>>) => { await h.service.logout("claude-code"); }],
+    ["a changed executable", async (h: Awaited<ReturnType<typeof restarted>>) => {
+      writeCli(h.executable, "#!/bin/sh\n# replaced\n");
+      expect(await h.service.getStatus("claude-code")).toMatchObject({ runtime: "unverified", connection: "connected" });
+    }],
+  ] as const)("refuses the turn when %s lands before the finished proof is recorded", async (_name, interrupt) => {
+    const h = await restarted();
+    const prove = h.verify.getMockImplementation() ?? subscriptionClient.ClaudeCodeSubscriptionClient.prototype.verify;
+    h.verify.mockImplementationOnce(async function (this: ClaudeCodeSubscriptionClient) {
+      const proven = await prove.call(this);
+      expect(proven).toMatchObject({ runtime: "ready", connection: "connected" });
+      await interrupt(h);
+      return proven;
+    });
+    await expect(h.service.openTextSession(SELECTION)).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
+    expect(h.commands()).not.toContain("prompt");
+    expect((await h.service.getStatus("claude-code")).capabilities.chat).toBe(false);
   });
 
   it("does not attempt a proof for a signed-out account", async () => {
