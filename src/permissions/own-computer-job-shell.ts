@@ -10,10 +10,20 @@ import { registeredWorkspaceRoots } from "./workspace-authorized-roots.js";
 /** Where a system mounts the disks a person adds. */
 const MOUNTS: Partial<Record<NodeJS.Platform, readonly string[]>> = { darwin: ["/Volumes"], linux: ["/media", "/mnt"] };
 
+/** Hold what the system itself runs from, so a folder below one of them does not close it. */
+const SYSTEM_FOLDERS = new Set(["/opt", "/usr", "/var", "/private"]);
+
+/** What lies around the folder, such as the repository it is part of. */
+function foldersAround(folder: string): string[] {
+  const above: string[] = [];
+  for (let at = dirname(folder); dirname(at) !== at; at = dirname(at)) if (!SYSTEM_FOLDERS.has(at)) above.push(at);
+  return above;
+}
+
 export function holdJobShellToFolder(sessionId: string, folder: string): () => void {
   const homes = policyHomeAnchors();
   const toolchainReadRoots = getUnattendedPathReadRoots(homes, process.env.PATH ?? "");
-  const elsewhere = [...homes, ...homes.map((home) => dirname(home)), ...registeredWorkspaceRoots().map(({ path }) => path), ...baseAllowedDirectories(), ...(MOUNTS[process.platform] ?? [])];
+  const elsewhere = [...foldersAround(folder), ...homes, ...homes.map((home) => dirname(home)), ...registeredWorkspaceRoots().map(({ path }) => path), ...baseAllowedDirectories(), ...(MOUNTS[process.platform] ?? [])];
   return holdJobShellProfile(sessionId, {
     readRoots: [folder, ...toolchainReadRoots], writeRoots: [folder], toolchainReadRoots,
     // A project inside the permitted folder is part of it.

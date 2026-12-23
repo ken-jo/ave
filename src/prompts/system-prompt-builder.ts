@@ -107,6 +107,8 @@ export interface SystemPromptBuilderDeps {
   getBrowserCodeIsolationGuidance?: () => string;
   /** Render approved-server instructions as untrusted metadata through callbacks, without importing network layers. */
   mcpServerGuidanceProvider?: () => Array<{ serverId: string; instructions: string }>;
+  /** The project instructions come from the project folder alone, not from a repository around it. */
+  projectInstructionsFolderOnly?: boolean;
   /** Records injected memory ids; paired with the user's memory store, so isolated child builders never inherit it. */
   memoryUsageLog?: MemoryUsageRecorder;
 }
@@ -172,7 +174,7 @@ export class SystemPromptBuilder {
   }
 
   /** Child builders need fresh mutable project/session state while preserving host catalog callbacks. */
-  createIsolated(overrides: Pick<SystemPromptBuilderDeps, "memoryManager" | "toolRegistry" | "getAvailableSkills" | "getPluginCards" | "mcpServerGuidanceProvider">): SystemPromptBuilder {
+  createIsolated(overrides: Pick<SystemPromptBuilderDeps, "memoryManager" | "toolRegistry" | "getAvailableSkills" | "getPluginCards" | "mcpServerGuidanceProvider" | "projectInstructionsFolderOnly">): SystemPromptBuilder {
     // A child's memory store is not the user's: its injected ids must not enter the user's memory use log.
     return new SystemPromptBuilder({ ...this.deps, memoryUsageLog: undefined, ...overrides });
 
@@ -704,7 +706,7 @@ export class SystemPromptBuilder {
       build: () => {
         const root = this.projectContext?.projectRoot;
         if (!root) return "";
-        const found = memoryManager.getProjectAgentsMd(root);
+        const found = memoryManager.getProjectAgentsMd(root, this.deps.projectInstructionsFolderOnly);
         if (found.layers.length === 0) return "";
         const projectName = this.projectContext?.projectName ?? "";
         const body = found.layers.map((layer) => layer.content).join("\n\n");

@@ -43,7 +43,7 @@ interface WaitingPairingRequest {
 
 export interface OwnComputerReceiver {
   request(input: { readonly publicKey?: unknown; readonly nodeId?: unknown }, actorId: TailnetShareActorId): Promise<Answer<{ id: string; publicKey: string; commitment: string }>>;
-  confirm(id: unknown, nonce: unknown, actorId: TailnetShareActorId): Answer<{ nonce: string }>;
+  reveal(id: unknown, nonce: unknown, actorId: TailnetShareActorId): Answer<{ nonce: string }>;
   status(id: unknown, actorId: TailnetShareActorId): Answer<{ state: "waiting" | "declined" } | { state: "allowed"; pairingId: string }>;
   withdraw(id: unknown, actorId: TailnetShareActorId): void;
   /** The pairing id. Nothing keeps it: each request is checked again once it arrived whole. */
@@ -131,7 +131,7 @@ export function createOwnComputerReceiver({ records, computers, ownerActorId, no
       return { ok: true, id, publicKey: own.publicKey, commitment: pairingCommitment(facts, nonce) };
     },
 
-    confirm(id, nonce, actorId) {
+    reveal(id, nonce, actorId) {
       const request = find(id, actorId);
       if (request?.state !== "unconfirmed") return refused("gone");
       if (!isRaw32Bytes(nonce)) return refused("bad-request");
