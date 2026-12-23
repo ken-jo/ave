@@ -1,6 +1,6 @@
 /** What this window shares or is about to share. The share itself lives in the main process; the number is read from there each time. */
 import { useSyncExternalStore } from "react";
-import type { ArtifactShareApi, ArtifactShareContent, ArtifactShareMode, ArtifactShareSnapshot } from "../../../shared/artifact-share.js";
+import type { ArtifactShareApi, ArtifactShareContent, ArtifactShareMinutes, ArtifactShareMode, ArtifactShareSnapshot, ArtifactShareStartResult } from "../../../shared/artifact-share.js";
 
 /** The artifact as the person saw it at the click. */
 interface ShareDraft {
@@ -19,6 +19,7 @@ interface ShareView {
 
 const INITIAL: ShareView = { dialogOpen: false, draft: null, snapshot: { state: "idle" }, installing: false };
 let view = INITIAL;
+let startUnderWay = false;
 const listeners = new Set<() => void>();
 let stopWatching: (() => void) | null = null;
 
@@ -61,7 +62,21 @@ export function openShareDialog(draft?: ShareDraft): void {
   update({ dialogOpen: true, installing: false, ...(draft ? { draft } : {}) });
 }
 
+/** Starts what waits in the dialog. */
+export async function startShare(api: ArtifactShareApi, draft: ShareDraft, minutes: ArtifactShareMinutes): Promise<ArtifactShareStartResult> {
+  startUnderWay = true;
+  try {
+    return await api.start({ ...draft, minutes });
+  } catch {
+    return { ok: false, error: "start-failed" };
+  } finally {
+    startUnderWay = false;
+  }
+}
+
+/** Closing while a start is under way cancels it, so nothing gets shared unseen. */
 export function closeShareDialog(): void {
+  if (startUnderWay) void artifactShareApi()?.stop();
   update({ dialogOpen: false });
 }
 

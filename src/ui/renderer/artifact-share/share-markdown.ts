@@ -12,6 +12,8 @@ export function renderedMarkdownContent(container: HTMLElement | null): Artifact
     frame.replaceWith(document.createComment(`drawing-${place}`));
   }
   for (const control of copy.querySelectorAll("button")) control.remove();
+  // The visitor's frame opens no other page: a followed link would only blank it. Links within the page stay.
+  for (const link of copy.querySelectorAll("a[href]:not([href^='#'])")) link.removeAttribute("href");
   for (const element of copy.querySelectorAll("[data-testid]")) element.removeAttribute("data-testid");
   return { kind: "markdown", html: copy.innerHTML.replace(/<!--drawing-(\d+)-->/gu, (_mark, place: string) => drawings[Number(place)] ?? "") };
 }

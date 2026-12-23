@@ -1,4 +1,4 @@
-import { wrapRenderHtmlInlineFrameDocument, RENDER_HTML_THEME_TOKEN_NAMES, type RenderHtmlThemeTokens } from "../../shared/render-html-preview.js";
+import { normalizeThemeTokens, wrapRenderHtmlInlineFrameDocument } from "../../shared/render-html-preview.js";
 import {
   ARTIFACT_SHARE_MINUTES,
   type ArtifactShareContent,
@@ -9,7 +9,6 @@ import {
 const MAX_CONTENT_CHARS = 14 * 1024 * 1024;
 const MAX_TITLE_CHARS = 200;
 const IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|gif|webp|avif|bmp|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/u;
-const CSS_TOKEN_VALUE = /^[\w\s.%#(),+\-/]{1,160}$/u;
 
 const MARKDOWN_STYLE = `<style>:root{color-scheme:light dark}html,body{background:#fff;color:#0a0e12}
 body{font:16px/1.65 system-ui,sans-serif;overflow-wrap:anywhere}main{max-width:46rem;margin:0 auto;padding:2rem 1.25rem}
@@ -32,21 +31,10 @@ export interface CheckedShareStart {
   readonly document: SharedDocument;
 }
 
-function themeTokensOf(value: unknown): RenderHtmlThemeTokens | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const given = value as Record<string, unknown>;
-  const tokens: RenderHtmlThemeTokens = {};
-  for (const name of RENDER_HTML_THEME_TOKEN_NAMES) {
-    const token = given[name];
-    if (typeof token === "string" && CSS_TOKEN_VALUE.test(token)) tokens[name] = token;
-  }
-  return tokens;
-}
-
 function documentOf(content: ArtifactShareContent): Omit<SharedDocument, "title"> | null {
   if (content.kind === "html" && typeof content.html === "string" && content.html.length <= MAX_CONTENT_CHARS) {
     const allowScripts = content.allowScripts === true;
-    return { allowScripts, html: wrapRenderHtmlInlineFrameDocument(content.html, { allowScripts, themeTokens: themeTokensOf(content.themeTokens) }) };
+    return { allowScripts, html: wrapRenderHtmlInlineFrameDocument(content.html, { allowScripts, themeTokens: normalizeThemeTokens(content.themeTokens) }) };
   }
   if (content.kind === "markdown" && typeof content.html === "string" && content.html.length <= MAX_CONTENT_CHARS) {
     return { allowScripts: false, html: wrapRenderHtmlInlineFrameDocument(`<head>${MARKDOWN_STYLE}</head><body><main>${content.html}</main></body>`) };

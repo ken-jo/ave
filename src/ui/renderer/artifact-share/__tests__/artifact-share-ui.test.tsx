@@ -162,12 +162,18 @@ describe("sharing an artifact", () => {
     expect(await screen.findByTestId("artifact-share-start")).toBeTruthy();
   });
 
-  it("cancels a start that is still under way", async () => {
+  it.each([
+    ["Cancel", () => fireEvent.click(screen.getByRole("button", { name: t("artifactShare.cancel") }))],
+    ["Escape", () => fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })],
+  ])("cancels a start that is still under way on %s", async (_way, close) => {
     await openSetup();
-    start.mockReturnValueOnce(new Promise(() => undefined));
+    let settle: (result: ArtifactShareStartResult) => void = () => undefined;
+    start.mockReturnValueOnce(new Promise((resolve) => { settle = resolve; }));
     fireEvent.click(screen.getByTestId("artifact-share-start"));
-    fireEvent.click(screen.getByRole("button", { name: t("artifactShare.cancel") }));
+    close();
+    await waitFor(() => expect(screen.queryByTestId("artifact-share-dialog")).toBeNull());
     expect(stop).toHaveBeenCalledTimes(1);
+    await act(async () => settle({ ok: false, error: "start-failed" }));
   });
 });
 
@@ -202,12 +208,13 @@ describe("the sign of a running share", () => {
 describe("a rendered Markdown document", () => {
   it("is copied without the window's controls and with its drawings", () => {
     const container = document.createElement("div");
-    container.innerHTML = '<div class="markdown-body"><h1 data-testid="x">Plan</h1><button>복사</button><iframe srcdoc="<svg><text>flow</text></svg>"></iframe></div>';
+    container.innerHTML = '<div class="markdown-body"><h1 data-testid="x">Plan</h1><button>복사</button><p><a href="docs/x.md">more</a> <a href="#plan">up</a></p><iframe srcdoc="<svg><text>flow</text></svg>"></iframe></div>';
     const content = renderedMarkdownContent(container);
     expect(content?.kind).toBe("markdown");
     const html = content?.kind === "markdown" ? content.html : "";
     expect(html).toContain("<h1>Plan</h1>");
     expect(html).toContain("<svg>");
+    expect(html).toContain('<a>more</a> <a href="#plan">up</a>');
     expect(html).not.toMatch(/button|iframe|data-testid/u);
     expect(container.querySelector("button")).not.toBeNull();
   });

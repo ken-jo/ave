@@ -15,7 +15,7 @@ import { InstallCommandRow } from "../components/InstallCommandRow.js";
 import { NGROK_SIGN_IN_COMMAND } from "../../../shared/ngrok-setup.js";
 import { NgrokInstallGuide } from "../components/NgrokInstallGuide.js";
 import { useCopyFlash } from "../hooks/use-copy-flash.js";
-import { artifactShareApi, closeShareDialog, prepareShareAgain, stepAsideForInstall, useArtifactShare } from "./share-store.js";
+import { artifactShareApi, closeShareDialog, prepareShareAgain, startShare, stepAsideForInstall, useArtifactShare } from "./share-store.js";
 import { useTimeLeft } from "./use-time-left.js";
 
 type StartFailure = Extract<ArtifactShareStartResult, { ok: false }>;
@@ -77,7 +77,7 @@ function ShareSetup() {
 
   const start = async (): Promise<void> => {
     setBusy(true);
-    const result = await api.start({ ...draft, minutes }).catch((): StartFailure => ({ ok: false, error: "start-failed" }));
+    const result = await startShare(api, draft, minutes);
     setBusy(false);
     if (result.ok) return;
     setFailure(result);
@@ -113,7 +113,7 @@ function ShareSetup() {
         {message ? <p role="alert" className="text-destructive" data-testid="artifact-share-failure">{message}</p> : null}
       </div>
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={() => { if (busy) void api.stop(); closeShareDialog(); }}>{t("artifactShare.cancel")}</Button>
+        <Button type="button" variant="outline" onClick={closeShareDialog}>{t("artifactShare.cancel")}</Button>
         {usedBy ? (
           <Button type="button" variant="danger" onClick={() => void api.stopOther().then(() => setFailure(null), () => undefined)}>{t(`ngrokSetup.stop.${usedBy}`)}</Button>
         ) : installed ? (
