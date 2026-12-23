@@ -17,6 +17,7 @@ import type { ProviderErrorDiagnostics } from "../llm/provider-error-diagnostics
 import { subscriptionRateLimit, subscriptionTransportFailure } from "../../main/subscription-transport-error-diagnostics.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
+import { OpenAiProvider } from "../llm/openai/provider.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { createSystemSubagentProviderPlan } from "../system-subagent-route.js";
 import { buildProvider } from "../turn/provider.js";
@@ -77,17 +78,18 @@ interface Observation {
   recovered: boolean;
 }
 
-/** One failing response, then success; everything is driven on a fake clock for two minutes. */
+/** Failing responses (one by default), then success; everything is driven on a fake clock for two minutes. */
 async function observe(
   transient: Transient,
   success: () => Response,
   run: (wire: typeof fetch) => Promise<{ text: string }>,
+  failures = 1,
 ): Promise<Observation> {
   const startedAt = Date.now();
   const requestsAtMs: number[] = [];
   const wire: typeof fetch = async () => {
     requestsAtMs.push(Date.now() - startedAt);
-    return requestsAtMs.length === 1 ? failureResponse(transient) : success();
+    return requestsAtMs.length <= failures ? failureResponse(transient) : success();
   };
   const outcome = run(wire).then(({ text }) => text, () => "");
   await vi.advanceTimersByTimeAsync(120_000);
@@ -171,14 +173,16 @@ async function viaPlan(wire: typeof fetch): Promise<{ text: string }> {
       close: () => undefined,
     }),
   }, () => undefined);
-  const transport = new ChatGptPlanTransport({ kind: "subscription", provider: "chatgpt-plan", model: "gpt-6.1-sol" }, async () => runtime);
+  const selection = { kind: "subscription", provider: "chatgpt-plan", model: "gpt-6.1-sol" } as const;
+  const transport = new ChatGptPlanTransport(selection, async () => runtime);
   // Chat reaches the plan transport through the host walk, as the subscription branch of buildProvider wires it.
-  const walk = new FallbackProvider({ vendor: "openai", streamTurn: (params) => transport.streamTurn(params) } as LLMProvider, [], () => "");
+  const walk = new FallbackProvider(new OpenAiProvider({ kind: "chatgpt-plan", selection, transport }), [], () => "");
   return textOf(await collect(walk.streamTurn({ ...TURN, model: "gpt-6.1-sol" })));
 }
 
 /** A native subscription session that fails once with an HTTP status nested in its transport diagnostic. */
 async function observeNativeSession(providerError: ProviderErrorDiagnostics) {
+  const retriesShownAtMs: number[] = [];
   const sessionsAtMs: number[] = [];
   const startedAt = Date.now();
   const openTextSession = vi.fn(async (): Promise<SubscriptionTextSession> => {
@@ -206,10 +210,12 @@ async function observeNativeSession(providerError: ProviderErrorDiagnostics) {
     selection: { kind: "subscription", provider: "codex" },
     service: { openTextSession } as unknown as Parameters<typeof createSubscriptionLlmProvider>[0]["service"],
   });
-  const outcome = collect(new FallbackProvider(provider, [], () => "").streamTurn({ ...TURN, model: "default" }))
+  const outcome = collect(new FallbackProvider(provider, [], () => "").withCallbacks({
+    onStatus: ({ phase }) => { if (phase === "retry") retriesShownAtMs.push(Date.now() - startedAt); },
+  }).streamTurn({ ...TURN, model: "default" }))
     .then((events) => textOf(events).text, () => "");
   await vi.advanceTimersByTimeAsync(120_000);
-  return { sessionsAtMs, recovered: (await outcome) === "recovered" };
+  return { sessionsAtMs, retriesShownAtMs, recovered: (await outcome) === "recovered" };
 }
 
 beforeAll(async () => {
@@ -260,12 +266,19 @@ describe("transient failure recovery matches the base branch", () => {
     expect(await observe(transient, completedResponse, viaPlan)).toEqual(expected);
   });
 
+  it("ChatGPT plan: the SDK alone waits a named time", async () => {
+    expect(await observe(TRANSIENTS.retryAfterSeconds503, completedResponse, viaPlan, 3))
+      .toEqual({ requestsAtMs: [0, 4_000, 8_000, 8_000], recovered: true });
+  });
+
   it.each([
     ["a server failure", subscriptionTransportFailure({ phase: "native-request", kind: "server", statusCode: 503 }), [0, 1_000]],
     ["a rate limit without a time", subscriptionRateLimit({ kind: "unknown" }, 429), [0, 1_000]],
     ["a rate limit that names 4 seconds", subscriptionRateLimit({ kind: "unknown", retryAfterSeconds: 4 }, 429), [0, 4_000]],
     ["a rate limit that names a longer time than Ave waits", subscriptionRateLimit({ kind: "unknown", retryAfterSeconds: 90 }, 429), [0]],
   ])("native subscription: %s", async (_label, providerError, sessionsAtMs) => {
-    expect(await observeNativeSession(providerError)).toEqual({ sessionsAtMs, recovered: sessionsAtMs.length === 2 });
+    expect(await observeNativeSession(providerError)).toEqual({
+      sessionsAtMs, retriesShownAtMs: sessionsAtMs.length === 2 ? [0] : [], recovered: sessionsAtMs.length === 2,
+    });
   });
 });

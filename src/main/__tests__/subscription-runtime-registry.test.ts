@@ -246,6 +246,8 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
   it.each([
     ["kimi-code", "a usage limit", { error: { code: -32_603, message: "You've reached your weekly usage limit.", data: { code: "provider.api_error" } } }, "subscription-usage-limit"],
     ["grok-build", "a usage limit", { error: { code: -32_603, message: "private detail", data: { status: 402 } } }, "subscription-usage-limit"],
+    ["grok-build", "a spent free plan (text)", { error: { code: -32_003, message: "Rate limited", data: "429: subscription:free-usage-exhausted" } }, "subscription-usage-limit"],
+    ["grok-build", "a spent free plan (object)", { error: { code: -32_003, message: "Rate limited", data: { message: "subscription:free-usage-exhausted" } } }, "subscription-usage-limit"],
     ["kimi-code", "a rejected sign-in", { error: { code: -32_000, message: "private detail" } }, "subscription-sign-in-rejected"],
     ["grok-build", "a rejected sign-in", { error: { code: -32_603, message: "private detail", data: { status: 401 } } }, "subscription-sign-in-rejected"],
     ["kimi-code", "a declined request", { result: { stopReason: "refusal" } }, "subscription-request-declined"],
@@ -261,6 +263,7 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
   it.each([
     ["kimi-code", { code: -32_603, message: "private detail", data: { code: "provider.rate_limit" } }],
     ["grok-build", { code: -32_603, message: "Too many requests" }],
+    ["grok-build", { code: -32_003, message: "Rate limited", data: "Too many requests" }],
   ] as const)("sends the message again after a short rate limit of %s", async (provider, error) => {
     const limited = new AnsweringAcpChild("after", [], { error });
     const answering = new AnsweringAcpChild("after", [
