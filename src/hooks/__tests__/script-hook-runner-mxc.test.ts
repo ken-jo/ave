@@ -264,7 +264,7 @@ describe("plugin hook under a selected container backend", () => {
     const localExecution = { source: "linked", scope: "user", sourceId: "sample", launchReason: "approved", signal: new AbortController().signal,
       assertStart: () => {}, isCurrent: () => true };
     await runOneHookScript({ ...hook, isPluginActivationCurrent: () => true,
-      pluginOwner: { ...hook.pluginOwner, ...(local ? { localExecution: localExecution as never } : {}) } }, PAYLOAD);
+      pluginOwner: { ...(hook.pluginOwner as NonNullable<typeof hook.pluginOwner>), ...(local ? { localExecution: localExecution as never } : {}) } }, PAYLOAD);
     expect(state.holderSpawn).toHaveBeenCalledOnce();
     expect(state.holderSpawn.mock.calls[0]?.[0].localPackage).toBe(local || undefined);
   });
