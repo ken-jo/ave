@@ -2540,21 +2540,25 @@ abstract class PluginRuntimeState {
     if (only && running && running.instance !== instance) this.lateStops.set(pluginId, { running, instance });
   }
 
-  /** The predecessor's stop, which includes its verified exit, succeeded after its limit: use the running successor. */
+  /** The predecessor's stop, which includes its verified exit, succeeded after its limit. True when the successor is still in use. */
   private recoverFromLateStop(pluginId: string, instance: RuntimePlugin): boolean {
     const late = this.lateStops.get(pluginId);
     if (late?.instance !== instance) return false;
     this.lateStops.delete(pluginId);
-    if (this.isShuttingDown() || this.plugins.get(pluginId) !== late.running || this.inactivePluginIds.has(pluginId)) return false;
+    const running = this.plugins.get(pluginId);
+    const off = this.inactivePluginIds.has(pluginId);
+    if (this.isShuttingDown() || (running ? running !== late.running : !off)) return false;
     for (const id of [pluginId, ...(this.knownInstallAliases.get(pluginId) ?? [])]) this.quarantinedPluginLifecycles.delete(id);
     this.failedPluginIds.delete(pluginId);
     log.info(`${pluginId} recovered: its previous process ended after the stop limit`);
     this.onRuntimeUpdated?.(pluginId);
-    return true;
+    return !off;
   }
 
   /** The predecessor ended after its last stop attempt. Calls to the successor are closed by then, so replace it. */
   private async restartAfterLateStop(pluginId: string, instance: RuntimePlugin): Promise<void> {
+    // A switch-off in progress finishes first; whether the extension is off is not settled before. No lock is given while Ave updates itself.
+    if (!await withPluginInstallLock(pluginId, async () => true).catch(() => false)) return;
     if (!this.recoverFromLateStop(pluginId, instance)) return;
     const closed = this.plugins.get(pluginId);
     let failure = "restart after a late stop failed";

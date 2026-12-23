@@ -207,6 +207,50 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     expect(card(runtime)?.lifecycleQuarantined).toBeUndefined();
   }, 20_000);
 
+  const quarantineLifted = (runtime: Awaited<ReturnType<typeof start>>["runtime"]) =>
+    vi.waitFor(() => expect(card(runtime)?.lifecycleQuarantined).toBeUndefined(), { timeout: 10_000 });
+
+  it("can be switched on again when it was switched off before the very late end", async () => {
+    const { runtime, confirm } = await outliveAttempts();
+    await runtime.setPluginEnabled(ID, false);
+    await expect(runtime.setPluginEnabled(ID, true)).rejects.toMatchObject({ code: "plugin-lifecycle-quarantined" });
+    const restart = vi.spyOn(runtime, "restartPlugin");
+    confirm();
+    await quarantineLifted(runtime);
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false });
+    expect(await storedEnabled()).toBe(false);
+    expect(restart).not.toHaveBeenCalled();
+    await runtime.setPluginEnabled(ID, true);
+    await expect(runtime.call("late_stop_note")).resolves.toBe("saved while blocked");
+    expect(await storedEnabled()).toBe(true);
+  }, 20_000);
+
+  it("can be switched on again when the very late end comes during the switch-off", async () => {
+    const { runtime, confirm } = await outliveAttempts();
+    const { inStop, confirm: confirmSuccessor } = holdStop(runtime);
+    const off = runtime.setPluginEnabled(ID, false);
+    await inStop;
+    confirm();
+    await new Promise((resolve) => setImmediate(resolve));
+    confirmSuccessor();
+    await off;
+    await quarantineLifted(runtime);
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false });
+    await runtime.setPluginEnabled(ID, true);
+    await expect(runtime.call("late_stop_pid")).resolves.toEqual(expect.any(Number));
+  }, 20_000);
+
+  it("stays blocked after a switch-off when there is another reason", async () => {
+    const { runtime, confirm } = await outliveAttempts();
+    await runtime.setPluginEnabled(ID, false);
+    const state = runtime as unknown as State;
+    state.quarantinePluginLifecycle(ID, "another reason");
+    confirm();
+    // The end is handled under the install lock, so a switch-on asked for now comes after it.
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(runtime.setPluginEnabled(ID, true)).rejects.toMatchObject({ code: "plugin-lifecycle-quarantined" });
+  }, 20_000);
+
   it("stays failed when the start after a very late end does not succeed", async () => {
     const { runtime, confirm } = await outliveAttempts();
     const restart = vi.spyOn(runtime, "restartPlugin").mockResolvedValueOnce("failed");
@@ -228,7 +272,6 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
 
   type State = {
     plugins: Map<string, object>;
-    inactivePluginIds: Set<string>;
     quarantinedPluginLifecycles: Map<string, string>;
     quarantinePluginLifecycle(pluginId: string, reason: string): void;
     markFailed(pluginId: string): void;
@@ -253,10 +296,6 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
       const plugins = state.plugins;
       state.plugins = new Map([[ID, { ...plugins.get(ID) }]]);
       return () => { state.plugins = plugins; };
-    }],
-    ["was disabled", (state) => {
-      state.inactivePluginIds.add(ID);
-      return () => { state.inactivePluginIds.delete(ID); };
     }],
     ["was quarantined for another reason", (state) => {
       state.quarantinePluginLifecycle(ID, "another reason");
