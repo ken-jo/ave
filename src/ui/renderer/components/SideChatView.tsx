@@ -224,7 +224,8 @@ function SideChatSession({
     const current = claimRef.current!;
     onSessionClaimRef.current?.(() => current.claims.isClaimCurrent(`side-chat:${next}`, current.ownsSession));
   }, [approvals.claims, hasCurrentClaim]);
-  const { persistent, visibleToast, pendingCount, pushToast, upsertToast, removeToast, setCovered: setNoticesCovered } = useStatusNotices();
+  const { persistent, visibleToast, pendingCount, pushToast, upsertToast, removeToast, setCovered: setNoticesCovered,
+    dropWithConversation: dropNoticeWithConversation } = useStatusNotices();
   const handleToastDismiss = useCallback((toast: ToastItem) => removeToast(toast.id), [removeToast]);
   const announceProviderFallback = useCallback((message: string) => {
     upsertToast("provider-fallback", { severity: "warning", message, ttlMs: DEFAULT_TOAST_TTL_MS });
@@ -244,7 +245,7 @@ function SideChatSession({
     clear,
     abort,
   } = useSideChat(api, { retainRail: true, onSessionBound: handleSessionBound, paneTabId: boundSurface?.tabId, onProviderFallback: announceProviderFallback });
-  useEffect(() => { removeToast("provider-fallback"); }, [sessionId, removeToast]);
+  dropNoticeWithConversation("provider-fallback", sessionId);
   // A pane chat is its pane's conversation: it opens on what the pane already said, read without moving the side loop, and
   // "New" ends it for the pane instead of switching the loop under another view's turn.
   const paneTabId = boundSurface?.tabId;

@@ -765,6 +765,25 @@ describe("a turn parked on an approval, with two tiles", () => {
     expect(field(second!.element).value).toBe("/se");
   });
 
+  it("does not carry a provider notice held behind the card into a new chat", async () => {
+    const { container, api, emitApproval, emitChatFallback } = await renderApp({ hasApiKey: true });
+    api.chatNew.mockImplementationOnce(async () => {
+      api.chatGetHistory.mockResolvedValue({ sessionId: "sess-fresh", messages: [] });
+      return { ok: true };
+    });
+    const toast = () => container.querySelector('[data-testid="status-toast-message"]');
+    await act(async () => { emitApproval(request({ sessionId: MOCK_DEFAULT_SESSION_ID })); });
+    await waitFor(() => expect(dock(container)).toHaveLength(1));
+    await act(async () => { emitChatFallback(MAIN_CHAT_GROUP_ID, { from: "primary-provider", to: "standby-provider" }); });
+
+    await act(async () => { fireEvent.click(container.querySelector('[data-testid="sidebar-new-chat"]')!); });
+    await waitFor(() => expect(dock(container)).toHaveLength(0));
+    expect(toast()).toBeNull();
+    // The new conversation's own notice still shows.
+    await act(async () => { emitChatFallback(MAIN_CHAT_GROUP_ID, { from: "standby-provider", to: "third-provider" }); });
+    await waitFor(() => expect(toast()?.textContent).toContain("third-provider"));
+  });
+
   it("calls the conversation by its title on the card, and keeps the id for the review details", async () => {
     const { container, emitApproval } = await renderApp({ hasApiKey: true });
     const [, second] = await splitIntoTwoTiles(container);

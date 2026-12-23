@@ -366,7 +366,7 @@ export function ChatGroupSession({
     persistent: tileNoticePersistent, visibleToast: tileNoticeVisible, pendingCount: tileNoticePending,
     pushToast: pushTileNotice, upsertToast: upsertTileNotice, removeToast: removeTileNotice,
     upsertPersistent: upsertTilePersistent, removePersistent: removeTilePersistent,
-    setCovered: setTileNoticesCovered,
+    setCovered: setTileNoticesCovered, dropWithConversation: dropTileNoticeWithConversation,
   } = useStatusNotices();
   const announceProviderFallback = useCallback((message: string) => {
     // One stable id: a second swap in the same turn replaces the notice instead of queueing behind the first.
@@ -439,6 +439,7 @@ export function ChatGroupSession({
   useLayoutEffect(() => {
     currentSessionIdRef.current = currentSessionId;
   }, [currentSessionId]);
+  dropTileNoticeWithConversation("provider-fallback", currentSessionId);
 
   const initialOpening = useRef(createdChat?.opening);
   const opening = initialOpening.current;

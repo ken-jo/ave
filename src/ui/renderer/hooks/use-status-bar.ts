@@ -144,6 +144,15 @@ export function useStatusNotices(opts: { defaultToastTtlMs?: number } = {}) {
 
   const removeToast = useCallback((id: string) => removeToastsWhere((t) => t.id === id), [removeToastsWhere]);
 
+  // The queue outlives the conversation it reports on, and a card can hold a notice for minutes. Dropped during render: an
+  // effect would first draw, announce and then fade out the old notice in the new conversation.
+  const [conversation, setConversation] = useState<string | null>(null);
+  const dropWithConversation = (id: string, next: string | null) => {
+    if (next === conversation) return;
+    setConversation(next);
+    removeToast(id);
+  };
+
   /** "Don't show again": silence this kind from now on and drop every queued notice of it. */
   const suppressToastKind = useCallback(
     (kind: string) => {
@@ -218,6 +227,8 @@ export function useStatusNotices(opts: { defaultToastTtlMs?: number } = {}) {
     suppressToastKind,
     /** Tells the queue whether an approval card stands over the dock that draws it. Call it on every render of the owner. */
     setCovered,
+    /** Drops the notice `id` when the owner turns to another conversation. Call it on every render of the owner. */
+    dropWithConversation,
     upsertPersistent,
     removePersistent,
   };
