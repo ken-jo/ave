@@ -1157,7 +1157,7 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
     });
     await renderPermissionsTab();
     expect(screen.getByTestId("worker-confinement-runtime-reason")).toHaveTextContent("익스텐션 격리를 사용할 수 없습니다");
-    expect(screen.getByText(/명령과 익스텐션을 각각 별도 컨테이너에서 실행합니다/)).toBeTruthy();
+    expect(screen.getByText(/익스텐션은 익스텐션 격리가 켜져 있는 동안에만 컨테이너에서 실행합니다/)).toBeTruthy();
   });
 
   it("shows forced extension confinement as on and not clickable, whatever is stored", async () => {
@@ -1914,6 +1914,13 @@ describe("PermissionsTab — Windows confinement and privacy", () => {
     const row = screen.getByTestId("os-sandbox-linux-holder");
     expect(row).toHaveAttribute("data-state", "unavailable");
     expect(row).toHaveTextContent(t("sandboxStatus.extensionsUnavailable"));
+  });
+
+  it("says beside the switch that approved extensions run without confinement after it is turned off", async () => {
+    installApiWithWindows();
+    await renderPermissionsTab();
+    const row = document.querySelector('[data-setting-row="features.pluginWorkerConfinement"]');
+    expect(row).toHaveTextContent("이미 승인한 익스텐션은 Ave를 다시 시작한 뒤 격리 없이 실행되며");
   });
 
   it("shows no Linux extensions line before the holder route is on", async () => {
