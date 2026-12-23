@@ -136,7 +136,7 @@ verification creates no transport proof. Failed identity qualification is
 `claude-code-runtime-incompatible`, shown as update guidance; verdicts are
 cached by content identity and probes that cannot run are retried. An update or
 reinstall requires fresh publisher and account verification. Authentication
-commands use a separate application-owned home and `CLAUDE_CONFIG_DIR`; Ave
+commands use a separate application-owned `CLAUDE_CONFIG_DIR`; Ave
 does not read OAuth tokens, reuse API keys, or forward auth output to the renderer.
 The status projection accepts the CLI's `claude.ai` first-party authentication
 with subscription metadata. Missing or contradictory metadata remains unavailable.
@@ -162,8 +162,21 @@ or the configured API key. Local routes without required API keys carry no
 API-key billing claim.
 The host drops every inherited `ANTHROPIC_*` and `CLAUDE_*` variable before
 spawn; its own `CLAUDE_CONFIG_DIR` points to the isolated runtime home. Login
-uses only `auth login` in that same home. Credential files and account tokens
+uses only `auth login` with that same folder. Credential files and account tokens
 remain owned by the CLI, outside the host's settings and secret stores.
+
+On macOS the CLI keeps its sign-in in the login keychain, and the system finds
+that keychain only below the account's own home. With an isolated `HOME` there is
+no default keychain, and macOS shows the user windows about a missing one. Account
+commands and conversations on macOS therefore get the `HOME` and `USER` of the
+account database, not inherited values. `CLAUDE_CONFIG_DIR`, the `XDG_*` folders
+and the temporary folder stay in Ave's folder, so settings, instructions, hooks,
+plugins and sessions of the user's own CLI take no part. The CLI names its keychain
+item after `CLAUDE_CONFIG_DIR`, so it is separate from the user's own sign-in. A
+sign-in that an earlier version of Ave left in the CLI's file is still used. Probes
+of an unqualified binary keep an empty isolated home, and so do Windows and Linux,
+where the CLI keeps its sign-in in a file.
+
 Every isolated invocation also receives the documented `DISABLE_UPDATES=1`
 environment setting, which the official runtime uses to disable automatic
 and manual self-updates. This is a runtime behavior setting, not filesystem

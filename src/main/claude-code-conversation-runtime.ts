@@ -10,6 +10,7 @@ import { CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID, type ClaudeCodeSubscriptionErrorC
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   ClaudeCodeSubscriptionError,
+  claudeCodeAccount,
   claudeCodeLocationError,
   sanitizedClaudeCodeEnvironment,
   validateClaudeCodeRuntimeDirectories,
@@ -175,7 +176,8 @@ export class ClaudeCodeConversationRuntime {
       assertActive();
       const spawned = this.spawn(runtime.executable, claudeCodePrintArgs(configPath, toolNames, this.options.model), {
         cwd: workspaceDir,
-        env: sanitizedClaudeCodeEnvironment(runtimeHome, process.env, this.options.platform, runtimeTempDir),
+        env: sanitizedClaudeCodeEnvironment(runtimeHome, process.env, this.options.platform, runtimeTempDir,
+          claudeCodeAccount(this.options.platform)),
         stdio: ["pipe", "pipe", "pipe"], shell: false, windowsHide: true,
         detached: (this.options.platform ?? process.platform) !== "win32",
       });
