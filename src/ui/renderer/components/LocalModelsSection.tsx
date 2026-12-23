@@ -32,6 +32,7 @@ function usesOf({ llm }: AppSettings, orchestrator: Orchestrator | null, { embed
     ...(llm.provider === "ollama" && llmRouteModel(getLlmVendorSettings(llm.vendors, "ollama")) === name ? [t("localModels.useChat")] : []),
     ...(easy?.kind === "api" && isIt(easy) ? [t("agentSetup.easy")] : []),
     ...(orchestrator?.judges.some(({ ref }) => isIt(ref)) ? [t("agentSetup.judge")] : []),
+    ...(isIt(orchestrator?.filterJudge) ? [t("safetyFilter.title")] : []),
     ...(isIt(llm.compactionModelSelection) ? [t("agentSetup.compaction")] : []),
     ...(isIt(llm.memoryManagerModelSelection) ? [t("agentSetup.memoryManager")] : []),
     ...(llm.fallbackChain.some(({ provider, model }) => isIt({ vendor: provider, model })) ? [t("llmTab.fallbackTitle")] : []),

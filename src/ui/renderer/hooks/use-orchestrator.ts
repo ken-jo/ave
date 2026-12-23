@@ -16,8 +16,8 @@ interface OrchestratorData {
   settings: OrchestratorSettings;
   proposedEasy: ChatRouteRef | null;
   judges: readonly DecisionModelEntry[];
-  /** The safety filter has no model yet. */
-  offersFilter: boolean;
+  /** The model of the safety filter, if it has one. */
+  filterJudge: DecisionModelRef | undefined;
 }
 
 /** A model the person picked as judge, with where its questions go. */
@@ -56,7 +56,7 @@ export function useOrchestrator(api: AveApi): { orchestrator: Orchestrator | nul
       const request = ++latest;
       void Promise.all([api.orchestrator(), api.decisionModels(), api.safetyFilter()]).then(([{ settings, proposedEasy }, { models }, { settings: filter }]) => {
         if (request !== latest) return;
-        setData({ settings, proposedEasy, judges: judgesIn(models), offersFilter: !filter.judge });
+        setData({ settings, proposedEasy, judges: judgesIn(models), filterJudge: filter.judge });
         setFailed(false);
       }).catch(() => { if (request === latest) setFailed(true); });
     };
