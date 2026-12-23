@@ -24,11 +24,11 @@ interface ProxyAddress { scheme: "http" | "https"; host: string; port: number }
 
 /** Asks `proxy` for a tunnel to `target` once. The caller owns the socket, whatever the status. */
 export function requestTunnel(
-  proxy: ProxyAddress, auth: { username: string; password: string } | undefined, target: string,
+  proxy: ProxyAddress, auth: { username: string; password: string } | undefined, target: string, signal?: AbortSignal,
 ): Promise<{ status: number; socket: Duplex; head: Buffer }> {
   return new Promise((resolve, reject) => {
     const request = (proxy.scheme === "https" ? https : http).request({
-      method: "CONNECT", host: proxy.host, port: proxy.port, path: target, agent: false,
+      method: "CONNECT", host: proxy.host, port: proxy.port, path: target, agent: false, signal,
       headers: { host: target, ...(auth ? { "proxy-authorization": basicAuthorization(auth) } : {}) },
       ...(proxy.scheme === "https" && https.globalAgent.options.ca ? { ca: https.globalAgent.options.ca } : {}),
     });

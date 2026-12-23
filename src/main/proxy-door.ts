@@ -112,7 +112,13 @@ async function openDoor({ routes }: ProxyDoorOptions): Promise<Door> {
       client.end(`HTTP/1.1 407 Proxy Authentication Required\r\n${Object.entries(signIn).map(([name, value]) => `${name}: ${value}\r\n`).join("")}\r\n`);
       return;
     }
-    void openTunnel(routes, request.url ?? "").then(({ socket, head: first }) => {
+    // A program that is gone must not hold up the others.
+    const gone = new AbortController();
+    client.once("close", () => gone.abort());
+    // Without a reader a socket does not tell that the other side has left. Early data stays for the tunnel.
+    const notice = () => { if (client.readableLength === 0) client.read(); };
+    client.once("end", () => gone.abort()).on("readable", notice);
+    void openTunnel(routes, request.url ?? "", gone.signal).then(({ socket, head: first }) => {
       if (client.destroyed) return void socket.destroy();
       own(socket);
       socket.once("close", () => client.destroy());
@@ -120,6 +126,7 @@ async function openDoor({ routes }: ProxyDoorOptions): Promise<Door> {
       client.write("HTTP/1.1 200 Connection Established\r\n\r\n");
       if (first.length > 0) client.write(first);
       if (head.length > 0) socket.write(head);
+      client.off("readable", notice);
       socket.pipe(client).pipe(socket);
     }).catch((error: unknown) => {
       const reason = errorMessage(error);
@@ -196,7 +203,7 @@ export async function signIn<T extends { status: number }>(route: ProxyRoute, se
   }
 }
 
-async function openTunnel(routes: ProxyDoorOptions["routes"], target: string): Promise<{ socket: Duplex; head: Buffer }> {
+async function openTunnel(routes: ProxyDoorOptions["routes"], target: string, signal: AbortSignal): Promise<{ socket: Duplex; head: Buffer }> {
   const destination = parseAuthority(target);
   if (!destination) throw new DoorRefusal(400, "the requested address is not a host and a port");
   assertNotThisComputer(destination.host);
@@ -204,13 +211,13 @@ async function openTunnel(routes: ProxyDoorOptions["routes"], target: string): P
   for (const route of await routes(`https://${target}/`)) {
     try {
       if (route.kind === "direct") return { socket: await dial(destination.host, destination.port), head: Buffer.alloc(0) };
-      const { status, socket, head } = await signIn(route, () => requestTunnel({ scheme: route.kind, host: route.host, port: route.port }, route.auth, target));
+      const { status, socket, head } = await signIn(route, () => requestTunnel({ scheme: route.kind, host: route.host, port: route.port }, route.auth, target, signal));
       if (status >= 200 && status < 300) return { socket, head };
       socket.destroy();
       throw refusedBy(route, status);
     } catch (error) {
       // An answer is final; only a route that does not connect hands over to the next.
-      if (error instanceof DoorRefusal) throw error;
+      if (error instanceof DoorRefusal || signal.aborted) throw error;
       last = route.kind === "direct" ? error : new Error(`the configured proxy ${proxyOrigin({ scheme: route.kind, host: route.host, port: route.port })} could not be reached`);
     }
   }

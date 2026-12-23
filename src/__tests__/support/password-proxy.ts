@@ -63,6 +63,24 @@ export async function passwordProxy(targetPort: number, accepts: { username: str
   return { ...await listen(server), asked, accept: (password: string) => { state.authorization = `Basic ${Buffer.from(`${accepts.username}:${password}`).toString("base64")}`; } };
 }
 
+/** A proxy that answers nobody until `answer` is called. */
+export async function silentProxy() {
+  const sockets = new Set<net.Socket>();
+  /** The connections that have sent a request. */
+  const asking = new Set<net.Socket>();
+  let answering = false;
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("error", () => undefined);
+    socket.on("data", () => { asking.add(socket); if (answering) socket.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"); });
+  });
+  await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+  return {
+    sockets, asking, port: (server.address() as net.AddressInfo).port, answer: () => { answering = true; },
+    close: () => new Promise<void>((resolve) => { server.close(() => resolve()); for (const socket of sockets) socket.destroy(); }),
+  };
+}
+
 /** The proxy setting as the settings service answers it, in memory. */
 export function proxySettingFake(port: number, password: string | null = PROXY_USER.password) {
   const listeners = new Set<() => void>();

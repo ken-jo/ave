@@ -93,8 +93,16 @@ function abortError(): Error {
 }
 
 /** Consume only proxy-handshake bytes, leaving subsequent response bytes in the socket. */
+/** A connection can end while it waits for its turn, and that is not announced again. */
+function endedWhileWaiting(socket: Socket, signal: AbortSignal | undefined): Error | undefined {
+  if (signal?.aborted) return abortError();
+  return socket.destroyed ? new Error("the proxy closed the connection before the request") : undefined;
+}
+
 function readBytes(socket: Socket, count: number | "head", signal: AbortSignal | undefined): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
+    const over = endedWhileWaiting(socket, signal);
+    if (over) return void reject(over);
     let buffered = Buffer.alloc(0);
     const done = (error: Error | null, value?: Buffer) => {
       socket.off("data", onData);
@@ -257,6 +265,8 @@ function exchange(socket: Socket, url: URL, absoluteForm: boolean, init: Request
   });
   return new Promise<Response>((resolve, reject) => {
     const signal = init.signal ?? undefined;
+    const over = endedWhileWaiting(socket, signal);
+    if (over) return void reject(over);
     const request = httpRequest({
       method,
       path: absoluteForm ? url.href : `${url.pathname}${url.search}`,

@@ -3,7 +3,7 @@ import http from "node:http";
 import net, { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PROXY_USER, passwordProxy, proxySettingFake, recordingTarget } from "../../__tests__/support/password-proxy.js";
+import { PROXY_USER, passwordProxy, proxySettingFake, recordingTarget, silentProxy } from "../../__tests__/support/password-proxy.js";
 import { openEgressRelay, startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
 import { clearRejectedProxyCredentials } from "../../permissions/upstream-proxy.js";
 import { scrubDiagnosticSecrets, scrubShortError } from "../../shared/dlp.js";
@@ -19,10 +19,10 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-async function fixture(password?: string, refusesAfterMs = 0) {
+async function fixture(password?: string, refusesAfterMs = 0, port?: number) {
   const target = await recordingTarget();
   const proxy = await passwordProxy(target.port, PROXY_USER, refusesAfterMs);
-  const setting = proxySettingFake(proxy.port, password);
+  const setting = proxySettingFake(port ?? proxy.port, password);
   const transport = createProviderTransport({ env: () => ({}), proxySetting: () => setting, resolveProxy: async () => "DIRECT" });
   setting.onChanged("upstreamProxy", transport.invalidateRoutes);
   cleanups.push(target.close, proxy.close, () => transport.close());
@@ -120,6 +120,26 @@ describe("the proxy door for programs Ave starts", () => {
     expect(answers).toEqual(new Set([200]));
     expect(sent).toHaveLength(20);
   });
+
+  it("does not let programs that are gone hold up the next one", async () => {
+    const { sockets, answer, close, port } = await silentProxy();
+    cleanups.push(close);
+    const { url } = await fixture(undefined, 0, port);
+    const token = Buffer.from(`ave:${url.password}`).toString("base64");
+    const programs = [1, 2, 3, 4, 5].map(() => {
+      const socket = net.connect(Number(url.port), "127.0.0.1");
+      socket.write(`CONNECT service.test:443 HTTP/1.1\r\nProxy-Authorization: Basic ${token}\r\n\r\n`);
+      return socket;
+    });
+    await vi.waitFor(() => expect(sockets.size).toBe(1));
+    // The other four have arrived at the door as well.
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    for (const program of programs) program.destroy();
+    answer();
+    const start = Date.now();
+    expect((await connect(url, "service.test:443")).status).toBe(200);
+    expect(Date.now() - start).toBeLessThan(2_000);
+  }, 90_000);
 
   it("lets the next one try when the first gets no answer", async () => {
     const { proxy, setting, url } = await fixture();

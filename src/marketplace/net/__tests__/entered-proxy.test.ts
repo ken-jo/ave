@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PROXY_USER, passwordProxy, proxySettingFake, recordingTarget } from "../../../__tests__/support/password-proxy.js";
+import { PROXY_USER, passwordProxy, proxySettingFake, recordingTarget, silentProxy as openSilentProxy } from "../../../__tests__/support/password-proxy.js";
 import { createNodeBootHost } from "../../../boot/node-host-runtime.js";
 import { enteredProxyRoutes } from "../../../main/proxy-door.js";
 import { clearRejectedProxyCredentials } from "../../../permissions/upstream-proxy.js";
@@ -18,17 +18,22 @@ afterEach(async () => {
 });
 
 /** The headless host, which has no proxy of the computer to ask. */
-async function fixture(password?: string) {
+async function fixture(password?: string, port?: number) {
   const target = await recordingTarget();
   const proxy = await passwordProxy(target.port, PROXY_USER, 100);
   const directory = mkdtempSync(join(tmpdir(), "entered-proxy-"));
   const host = await createNodeBootHost({ userDataPath: join(directory, "profile"), resourcePath: directory, isPackaged: false });
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }), target.close, proxy.close, () => host.close?.());
-  const setting = proxySettingFake(proxy.port, password);
+  const setting = proxySettingFake(port ?? proxy.port, password);
   await host.followProxySetting(setting);
   const lookup = vi.fn(async (_name: string) => ["127.0.0.1"]);
   const resolveProxy = vi.fn(async () => "DIRECT");
   return { target, proxy, setting, lookup, resolveProxy, fetch: createPinnedFetch({ enteredRoutes: enteredProxyRoutes, resolveProxy, lookup }) };
+}
+async function silentProxy() {
+  const proxy = await openSilentProxy();
+  cleanups.push(proxy.close);
+  return proxy;
 }
 const everyAnswer = (answers: readonly string[]) => answers.slice();
 const FAILED = { code: "SOURCE_UNREACHABLE", detail: { reason: "entered-proxy", host: "pkg.test" } };
@@ -54,6 +59,35 @@ describe("marketplace downloads through the proxy entered in Ave", () => {
     expect(proxy.asked.map(({ carried }) => carried)).toEqual(["wrong"]);
     expect([...target.direct, ...target.proxied]).toEqual([]);
   });
+
+  it.each(["http://pkg.test/a", "https://pkg.test/a"])("does not let cancelled downloads hold up the next one: %s", async (url) => {
+    const { sockets, answer, port } = await silentProxy();
+    const { fetch } = await fixture(undefined, port);
+    const controller = new AbortController();
+    const downloads = [1, 2, 3, 4, 5].map(() => fetch(url, { signal: controller.signal }, everyAnswer).catch(() => "cancelled"));
+    await vi.waitFor(() => expect(sockets.size).toBe(5));
+    controller.abort();
+    await Promise.all(downloads);
+    answer();
+    const start = Date.now();
+    await fetch(url, {}, everyAnswer).catch(() => undefined);
+    expect(Date.now() - start).toBeLessThan(2_000);
+  }, 90_000);
+
+  it.each(["http://pkg.test/a", "https://pkg.test/a"])("does not wait on connections the proxy has reset: %s", async (url) => {
+    const { sockets, asking, port } = await silentProxy();
+    const { fetch } = await fixture(undefined, port);
+    const start = Date.now();
+    const downloads = [1, 2, 3, 4, 5].map(() => fetch(url, {}, everyAnswer).catch((error: unknown) => error));
+    await vi.waitFor(() => expect(sockets.size).toBe(5));
+    await vi.waitFor(() => expect(asking.size).toBe(1));
+    // The waiting ones first: their turn comes when their connection is already gone.
+    for (const socket of sockets) if (!asking.has(socket)) socket.resetAndDestroy();
+    await new Promise((resolve) => { setTimeout(resolve, 100); });
+    for (const socket of asking) socket.resetAndDestroy();
+    for (const failure of await Promise.all(downloads)) expect(failure).toBeInstanceOf(Error);
+    expect(Date.now() - start).toBeLessThan(2_000);
+  }, 90_000);
 
   it("does not go round a proxy that is gone", async () => {
     const { target, proxy, fetch } = await fixture();
