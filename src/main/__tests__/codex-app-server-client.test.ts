@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
-import {
+import { CODEX_ACCOUNT_IDLE_END_MS,
   CodexAppServerClient,
   type CodexAppServerClientOptions,
 } from "../codex-app-server-client.js";
@@ -137,7 +137,8 @@ async function createHarness(
   const spawnCalls: Harness["spawnCalls"] = [];
   const spawn: Spawn = (command, args, options) => {
     spawnCalls.push({ command, args, options });
-    return server as unknown as ChildProcess;
+    if (spawnCalls.length > 1) harness.server = new FakeAppServer(handler);
+    return harness.server as unknown as ChildProcess;
   };
   const client = new CodexAppServerClient({
     openAuthorizationUrl,
@@ -151,7 +152,7 @@ async function createHarness(
     clientVersion: "test-version",
     onPlanUsage: options.onPlanUsage,
   });
-  const harness = {
+  const harness: Harness = {
     client,
     openAuthorizationUrl,
     runtimeRoot,
@@ -869,5 +870,61 @@ describe("CodexAppServerClient", () => {
       id: "clean-reverse-id",
       error: { code: -32601, message: "Unsupported request" },
     }));
+  });
+
+  describe("ends its process after a pause", () => {
+    const signedIn = (request: RpcRequest): unknown => {
+      if (request.method === "account/read") return { account: { type: "chatgpt", planType: "plus" } };
+      return standardInitialize(request);
+    };
+    const idle = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+    it("so the installed file is free, and starts it again for the next request", async () => {
+      const harness = await createHarness(signedIn);
+      const first = harness.server;
+      idle();
+      await harness.client.getStatus();
+      await vi.advanceTimersByTimeAsync(CODEX_ACCOUNT_IDLE_END_MS - 1);
+      expect(first.killed).toBe(false);
+      await harness.client.getStatus();
+      await vi.advanceTimersByTimeAsync(CODEX_ACCOUNT_IDLE_END_MS - 1);
+      expect(first.killed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(first.killed).toBe(true);
+      // Its late exit says nothing about the account.
+      first.emit("close", null);
+      expect(harness.client.getCachedStatus()).toMatchObject({ connection: "connected", planType: "plus" });
+      await expect(harness.client.getStatus()).resolves.toMatchObject({ connection: "connected" });
+      expect(harness.spawnCalls).toHaveLength(2);
+      first.dispose();
+    });
+
+    it("but not while a request is unanswered", async () => {
+      const harness = await createHarness((request) => request.method === "account/rateLimits/read" ? DEFER_RESPONSE : signedIn(request),
+        { onPlanUsage: vi.fn() });
+      idle();
+      await harness.client.getStatus();
+      await vi.advanceTimersByTimeAsync(CODEX_RPC_REQUEST_TIMEOUT_MS - 1);
+      expect(harness.server.killed).toBe(false);
+      await vi.advanceTimersByTimeAsync(CODEX_ACCOUNT_IDLE_END_MS + 1);
+      expect(harness.server.killed).toBe(true);
+    });
+
+    it("but not while a sign-in is open", async () => {
+      const harness = await createHarness((request) => {
+        if (request.method === "account/login/start") {
+          return { type: "chatgpt", loginId: "login-1", authUrl: "https://auth.openai.com/oauth/authorize?state=fixture" };
+        }
+        return standardInitialize(request);
+      });
+      idle();
+      await harness.client.startBrowserLogin();
+      await vi.advanceTimersByTimeAsync(CODEX_ACCOUNT_IDLE_END_MS * 3);
+      expect(harness.server.killed).toBe(false);
+      harness.server.stdout.write(`${JSON.stringify({ method: "account/updated", params: { authMode: "chatgpt", planType: "plus" } })}\n`);
+      await vi.advanceTimersByTimeAsync(CODEX_ACCOUNT_IDLE_END_MS);
+      expect(harness.server.killed).toBe(true);
+      expect(harness.client.getCachedStatus().connection).toBe("connected");
+    });
   });
 });

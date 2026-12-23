@@ -128,9 +128,13 @@ function runtimeResolutionError(error: unknown): CodexAppServerError {
   }
 }
 
+/** Longer than the pause between the steps of one message, so a running conversation does not start the program again for each. */
+export const CODEX_ACCOUNT_IDLE_END_MS = 60_000;
+
 // Main-process adapter for the stable App Server account APIs. The server owns browser callbacks, credential persistence, and token refresh. This client
 // intentionally never reads Codex auth files or token values.
 export class CodexAppServerClient {
+  private idleTimer: NodeJS.Timeout | null = null;
   private readonly onPlanUsage: CodexAppServerClientOptions["onPlanUsage"];
   private readonly openAuthorizationUrl: OpenOAuthLogin;
   private readonly resolveRuntime: () => Promise<CodexResolvedRuntime>;
@@ -384,7 +388,8 @@ export class CodexAppServerClient {
       );
       throw resolutionError;
     }
-    this.accountStatus = blankStatus("ready");
+    // After an idle end the account is still the one last reported, until the program says otherwise.
+    if (this.accountStatus.runtime !== "ready") this.accountStatus = blankStatus("ready");
 
     // Parent IPC owns secure namespace creation; validate the ready paths here before passing them to the third-party runtime.
     const proxy = await subscriptionProxyEnvironment("codex");
@@ -437,12 +442,29 @@ export class CodexAppServerClient {
       });
       this.notify("initialized", {});
       await initialized;
-      this.accountStatus = blankStatus("ready");
     } catch {
       const error = new CodexAppServerError("codex-runtime-start-failed");
       this.abortTransport(error, child);
       throw error;
     }
+  }
+
+  // Ends the process a while after its last request. Windows locks the file of a running program, so one kept until Ave quits would stop the
+  // person's own update of it. What it last reported stays; the next request starts the program again.
+  private armIdleEnd(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      const child = this.child;
+      if (!child) return;
+      if (this.pendingLogin || this.pendingRequests.size > 0) {
+        this.armIdleEnd();
+        return;
+      }
+      this.releaseTransport();
+      child.kill();
+    }, CODEX_ACCOUNT_IDLE_END_MS);
+    this.idleTimer.unref?.();
   }
 
   private async withLoginLock<T>(operation: () => Promise<T>): Promise<T> {
@@ -479,6 +501,7 @@ export class CodexAppServerClient {
     if (!child?.stdin || !child.stdin.writable) {
       return Promise.reject(new CodexAppServerError("codex-operation-failed"));
     }
+    this.armIdleEnd();
     const stdin = child.stdin;
     const id = this.pendingRequests.nextRequestId;
     const payload = JSON.stringify({
@@ -651,16 +674,22 @@ export class CodexAppServerClient {
     }
   }
 
+  private releaseTransport(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    this.child = null;
+    this.transportReader?.close();
+    this.transportReader = null;
+    this.startPromise = null;
+  }
+
   private closeTransport(
     error: CodexAppServerError,
     expectedChild?: ChildProcess | null,
   ): void {
     if (expectedChild && this.child !== expectedChild) return;
     this.invalidatePlanUsage();
-    this.child = null;
-    this.transportReader?.close();
-    this.transportReader = null;
-    this.startPromise = null;
+    this.releaseTransport();
     this.pendingLogin?.window.finish();
     this.pendingLogin = null;
     this.accountStatus = blankStatus("ready");

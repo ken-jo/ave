@@ -127,6 +127,11 @@ defend against root or an arbitrary malicious process already running as the
 same user. A same-size change that also restores the
 modification time is not noticed until Ave restarts.
 
+The account process ends a minute after its last request, unless a sign-in is
+open, and starts again when it is needed. Windows locks the file of a running
+program, so a process kept until Ave quits would block an update of the CLI.
+The conversation process ends with its turn.
+
 Copies that earlier Ave versions left in the runtime home are removed after a
 passed check, except one that another running Ave still holds. A copy that is in
 use or locked stays for a later check.
