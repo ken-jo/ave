@@ -1,9 +1,7 @@
 import { promises as fs } from "node:fs";
 import { authenticateClaudeCodeExecutable } from "./claude-code-authenticity.js";
-import { openClaudeCodeRuntimeCopy } from "./subscription-runtime-copies.js";
-import {
-  hashExecutableFile, openExecutableFile, verifyCodexExecutableArtifact, type CodexExecutableArtifact,
-} from "./codex-executable-artifact.js";
+import { openClaudeCodeRuntimeCopy, readClaudeCodeSource } from "./subscription-runtime-copies.js";
+import { openExecutableFile, verifySealedFiles } from "./codex-executable-artifact.js";
 import {
   assertCodexExecutableLocation, assertCodexPrivateRuntimeDirectory, type CodexLocationTrustInputs,
 } from "./codex-executable-location.js";
@@ -46,12 +44,6 @@ function sourceLocationTrust(candidate: string, source: string, platform: NodeJS
   return {};
 }
 
-async function contentHash(path: string, trustInputs: CodexLocationTrustInputs): Promise<string> {
-  await assertCodexExecutableLocation(path, "native", trustInputs);
-  const file = await openExecutableFile(path);
-  try { return await hashExecutableFile(file); } finally { await file.close(); }
-}
-
 // Only native bytes are admitted; scripts and package launchers are never probed or executed. `releaseFetch` carries Linux release-metadata requests.
 export async function pinClaudeCodeExecutable(
   candidate: string,
@@ -69,23 +61,23 @@ export async function pinClaudeCodeExecutable(
   try {
     if (!await isNativeExecutableFile(input, discovery.platform, process.arch)) throw new ClaudeCodeNativeRequiredError();
   } finally { await input.close(); }
-  const sourceHash = await contentHash(source, trustInputs);
+  const content = await readClaudeCodeSource(source, discovery.platform, trustInputs);
   await assertCodexPrivateRuntimeDirectory(runtimeDirectory, "native");
-  const copy = await openClaudeCodeRuntimeCopy(source, runtimeDirectory, sourceHash, discovery.platform, process.arch, trustInputs);
+  const copy = await openClaudeCodeRuntimeCopy(content, runtimeDirectory, discovery.platform, process.arch);
   try {
-    const artifact: CodexExecutableArtifact = Object.freeze({ executable: copy.executable, contentHash: sourceHash, companion: null });
-    await authenticateClaudeCodeExecutable(artifact.executable, source, sourceHash, discovery.platform, process.arch, releaseFetch);
+    const [runtime, ...resources] = copy.files;
+    await authenticateClaudeCodeExecutable(runtime.executable, source, runtime.contentHash, discovery.platform, process.arch, releaseFetch, resources);
     const verify = async (): Promise<void> => {
       await assertCodexExecutableLocation(candidate, "native", trustInputs);
-      if (await fs.realpath(candidate) !== source || await contentHash(source, trustInputs) !== sourceHash) {
+      if (await fs.realpath(candidate) !== source || (await readClaudeCodeSource(source, discovery.platform, trustInputs)).key !== content.key) {
         throw new Error("Subscription executable changed");
       }
-      await verifyCodexExecutableArtifact(artifact, "native");
+      await verifySealedFiles(copy.directory, copy.files);
     };
     await verify();
     await copy.admitted();
-    return Object.freeze({ executable: artifact.executable,
-      identity: JSON.stringify([source, sourceHash]), verify,
+    return Object.freeze({ executable: runtime.executable,
+      identity: JSON.stringify([source, content.key]), verify,
       discard: copy.release,
     });
   } catch (error) {

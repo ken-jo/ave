@@ -126,18 +126,37 @@ describe("PluginConfigSchemaForm validation and secret persistence", () => {
     expect(select).toHaveValue("low");
   });
 
-  it("keeps a newer choice when an earlier write of the same toggle is refused", async () => {
-    const { onSave } = form({ properties: { sync: { type: "boolean" } } }, { sync: false });
+  it("makes every other way to save wait for the running save, and frees them after a refusal", async () => {
+    const { onSave, onSetSecret } = form({ properties: {
+      sync: { type: "boolean" }, effort: { type: "string", enum: ["low", "high"] }, name: { type: "string" }, token: { type: "string", format: "secret" },
+    } }, { sync: false, effort: "low", name: "old" }, { token: true });
     let refuse!: (error: Error) => void;
     onSave.mockImplementationOnce(() => new Promise<undefined>((_resolve, reject) => { refuse = reject; }));
     const toggle = requiredFixture(document.getElementById("pcfg:settings-extension:sync"));
+    const name = screen.getByRole("textbox");
+    const saveName = screen.getByTestId("pcfg:settings-extension:name:save");
+    const saveToken = screen.getByTestId("pcfg:settings-extension:token:save");
+    const waits = [toggle, requiredFixture(document.getElementById("pcfg:settings-extension:effort")), saveName, saveToken,
+      screen.getByTestId("pcfg:settings-extension:token:delete")];
+    fireEvent.change(name, { target: { value: "typed" } });
+    fireEvent.change(screen.getByTestId("pcfg:settings-extension:token:input"), { target: { value: "typed-secret" } });
+    for (const control of waits) expect(control).toBeEnabled();
     fireEvent.click(toggle);
-    fireEvent.click(toggle);
-    fireEvent.click(toggle);
-    expect(onSave).toHaveBeenCalledTimes(3);
+    for (const control of waits) {
+      expect(control).toBeDisabled();
+      fireEvent.click(control);
+    }
+    fireEvent.keyDown(name, { key: "Enter" });
+    expect(saveName).toHaveTextContent(t("pluginConfigSchemaForm.save"));
+    expect(onSave).toHaveBeenCalledExactlyOnceWith({ sync: true, effort: "low", name: "old" });
+    expect(onSetSecret).not.toHaveBeenCalled();
     refuse(new Error("write refused"));
     await waitFor(() => expect(screen.getByText(t("pluginConfigTab.errorSave"))).toBeInTheDocument());
-    expect(toggle).toHaveAttribute("aria-checked", "true");
+    for (const control of waits) expect(control).toBeEnabled();
+    expect(toggle).toHaveAttribute("aria-checked", "false");
+    expect(name).toHaveValue("typed");
+    fireEvent.click(saveName);
+    await waitFor(() => expect(onSave).toHaveBeenLastCalledWith({ sync: false, effort: "low", name: "typed" }));
   });
 
   it("keeps a failed secret draft and reports the failure inline", async () => {

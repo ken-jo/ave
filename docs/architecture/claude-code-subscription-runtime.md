@@ -47,6 +47,12 @@ bytes before the first version, help, account or conversation invocation.
 There is no interpreter, package snapshot, module loader or launcher argument
 prefix. The source and sealed copy must have the same SHA256 hash.
 
+On macOS the installed executable can be the main executable of an app bundle.
+Its signature is valid only inside that bundle, so the sealed copy is then the
+whole bundle in its own layout, and the hashes cover every file in it. A bundle
+that holds a link or anything but directories and regular files is refused. A
+standalone executable is still copied alone.
+
 Publisher verification uses the platform's trust mechanism:
 
 - macOS uses `/usr/bin/codesign` with strict integrity verification and an
