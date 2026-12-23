@@ -54,6 +54,14 @@ starts it:
    shell or interpreter, and its route receives the same checks. An unsafe
    location reports `codex-runtime-unsafe-location`; recovery is to install
    the CLI where its file and path meet these ownership and write rules.
+   Homebrew is the one exception, by the same rule as for the `claude` CLI
+   (`src/main/homebrew-location-trust.ts`): below `/opt/homebrew` and
+   `/usr/local` on macOS and `/home/linuxbrew/.linuxbrew` on Linux, the folders
+   between the prefix and the CLI's own package may be group-writable, for the
+   `codex` cask and for a global npm install through Homebrew's npm. That is how
+   Homebrew sets them up. World-writable folders, a writable program and other
+   owners stay refused. Ave has no publisher check for `codex`, so whoever is in
+   that group can replace the program, as they can for the person's own shell.
 3. **Native program.** The file must carry a complete Mach-O, ELF or PE header
    for the current platform and architecture; a magic prefix alone is
    insufficient. This does not prove the operating system's loader will

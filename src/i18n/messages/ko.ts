@@ -6459,7 +6459,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "subscriptionProvidersSection.statusDeviceCodePending": "디바이스 코드 로그인 대기 중",
   "subscriptionProvidersSection.errorProviderNotSupported": "이 구독 공급자는 지원되지 않습니다.",
   "subscriptionProvidersSection.errorRuntimeUnavailable": "구독 런타임을 사용할 수 없습니다.",
-  "subscriptionProvidersSection.errorRuntimeUnsafeLocation": "CLI 파일과 모든 상위 폴더는 현재 사용자 또는 시스템 소유이며 다른 사용자가 수정할 수 없어야 합니다. 보호된 위치에 설치한 뒤 다시 확인하세요.",
+  "subscriptionProvidersSection.errorRuntimeUnsafeLocation": "CLI 파일과 모든 상위 폴더는 현재 사용자 또는 시스템 소유이며 다른 사용자가 수정할 수 없어야 합니다. Homebrew 의 기본 폴더만 Homebrew 그룹이 수정할 수 있어도 됩니다. 보호된 위치에 설치한 뒤 다시 확인하세요.",
   "subscriptionProvidersSection.errorRuntimeNotConfigured": "계속하기 전에 공급자의 공식 런타임을 선택하세요.",
   "subscriptionProvidersSection.errorRuntimeVersionUnsupported": "설치된 CLI 버전이 Ave가 지원하는 버전보다 낮습니다. 업데이트한 뒤 다시 확인하세요.",
   "subscriptionProvidersSection.errorRuntimeIncompatible": "설치된 CLI가 Ave에 필요한 기능을 모두 지원하지 않습니다. 업데이트한 뒤 다시 확인하세요.",

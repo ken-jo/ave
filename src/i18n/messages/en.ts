@@ -6457,7 +6457,7 @@ export const en = {
   "subscriptionProvidersSection.statusDeviceCodePending": "Device-code sign-in pending",
   "subscriptionProvidersSection.errorProviderNotSupported": "This subscription provider is not supported.",
   "subscriptionProvidersSection.errorRuntimeUnavailable": "The subscription runtime is unavailable.",
-  "subscriptionProvidersSection.errorRuntimeUnsafeLocation": "The CLI file and every parent folder must be owned by your account or the system and must not be writable by other users. Install it in a protected location, then check again.",
+  "subscriptionProvidersSection.errorRuntimeUnsafeLocation": "The CLI file and every parent folder must be owned by your account or the system and must not be writable by other users; only Homebrew's own standard folders may be writable by its group. Install it in a protected location, then check again.",
   "subscriptionProvidersSection.errorRuntimeNotConfigured": "Select the provider's official runtime before continuing.",
   "subscriptionProvidersSection.errorRuntimeVersionUnsupported": "The installed CLI is older than Ave supports. Update it, then check again.",
   "subscriptionProvidersSection.errorRuntimeIncompatible": "The installed CLI does not support everything Ave needs. Update it, then check again.",

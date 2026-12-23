@@ -71,7 +71,8 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
   },
   "claude-code-executable.ts": {
     "./codex-executable-artifact.js": ["openExecutableFile"],
-    "./codex-executable-location.js": ["assertCodexExecutableLocation", "CodexLocationTrustInputs"],
+    "./codex-executable-location.js": ["assertCodexExecutableLocation"],
+    "./homebrew-location-trust.js": ["homebrewLocationTrust", "HomebrewCli"],
     "./claude-code-authenticity.js": ["authenticateClaudeCodeExecutable"],
     "./native-executable-format.js": ["isNativeExecutableFile"],
   },

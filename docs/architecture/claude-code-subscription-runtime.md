@@ -15,7 +15,7 @@ below. Windows uses owner/DACL checks. macOS also inspects extended access
 rules. Linux uses owner and POSIX mode bits, including the effective ACL mask;
 it does not separately enumerate extended ACL entries.
 
-The default cask prefixes are `/opt/homebrew` and `/usr/local` on macOS, and
+The Codex CLI follows the same Homebrew rule. The default cask prefixes are `/opt/homebrew` and `/usr/local` on macOS, and
 `/home/linuxbrew/.linuxbrew` on Linux. A `<prefix>/bin/claude` launcher may
 resolve into that same prefix's
 `Caskroom/claude-code/<version>/claude` or

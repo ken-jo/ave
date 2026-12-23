@@ -9,7 +9,7 @@ import { meetsMinimumCliVersion } from "../shared/subscription-runtime.js";
 import { assertCodexCompanionLocation, openExecutableFile } from "./codex-executable-artifact.js";
 import {
   assertCodexLocations, assertCodexPrivateRuntimeDirectory, CodexExecutableLocationError,
-  createPrivateDirectories, createPrivateTempDirectory, type CodexLocationTrustInputs,
+  createPrivateDirectories, createPrivateTempDirectory,
 } from "./codex-executable-location.js";
 import {
   CODEX_SCHEMA_FILES,
@@ -21,6 +21,7 @@ import {
   validateCodexRuntimeDirectory,
 } from "./codex-conversation-runtime.js";
 import { forceKillManagedChildProcess } from "./managed-child-processes.js";
+import { homebrewLocationTrust, type HomebrewCli } from "./homebrew-location-trust.js";
 import { InstalledCliCheck, isAbsentPath, isStartableCliPath, resolveRunnableFile, type InstalledCli, type WindowsCliFiles } from "./installed-cli.js";
 import { isNativeExecutableFile } from "./native-executable-format.js";
 import { removeCodexCopies } from "./subscription-runtime-copies.js";
@@ -69,8 +70,13 @@ const MAX_PROBE_OUTPUT_BYTES = 256 * 1024;
 const LAUNCHER_PACKAGE_NAME = "@openai/codex";
 // A network share is allowed here because the full check looks at who can write to the program's folders.
 const CODEX_WINDOWS_FILES: WindowsCliFiles = { names: /\.exe$/iu, shares: true };
-// Folders besides the usual ones that may hold the program. None: a package manager's group-writable folders are refused.
-const CODEX_LOCATION_TRUST: CodexLocationTrustInputs = {};
+// The cask holds the whole package or, in some versions, the bare program named after its platform.
+const CODEX_HOMEBREW: HomebrewCli = {
+  command: "codex",
+  casks: ["codex"],
+  caskProgram: /^(?:bin\/codex|codex-[a-z0-9_]+-(?:apple-darwin|unknown-linux-musl))$/u,
+  npmScope: "@openai",
+};
 
 interface PlatformTarget {
   readonly packageName: string;
@@ -346,11 +352,12 @@ export class CodexUserRuntimeLocator {
   // Before anything of the file runs: it and what it is started through are where only this account or the system can change them, and it is native.
   private async admit(cli: InstalledCli): Promise<void> {
     const root = await launcherPackageRoot(cli.candidate, this.platform);
+    const trust = homebrewLocationTrust(cli, this.platform, CODEX_HOMEBREW);
     const paths = [cli.candidate, ...(root ? [join(root, "package.json"), cli.executable] : [])];
     try {
-      await assertCodexLocations(paths.map((path) => ({ path, kind: "executable", routeKind: "native" })), CODEX_LOCATION_TRUST);
+      await assertCodexLocations(paths.map((path) => ({ path, kind: "executable", routeKind: "native" })), trust);
       // The program starts this native companion from its own folder.
-      await assertCodexCompanionLocation(cli.executable, this.platform, CODEX_LOCATION_TRUST);
+      await assertCodexCompanionLocation(cli.executable, this.platform, trust);
     } catch (error) {
       if (error instanceof CodexExecutableLocationError) throw unsafeLocation(error.message);
       throw error;
