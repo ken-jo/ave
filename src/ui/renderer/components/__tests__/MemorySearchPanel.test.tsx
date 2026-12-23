@@ -315,6 +315,16 @@ describe("MemorySearchPanel", () => {
     expect(api.memoryGetDetail).toHaveBeenCalledWith("m1", { ...PROJECT, includeUnscoped: false });
   });
 
+  it("says in the chat list that conversations cannot be searched yet", async () => {
+    const api = memorySearchPanelApi();
+    Object.assign(api, { memorySearchSessions: vi.fn(async () => ({ unanswered: "busy" })) });
+    render(<MemorySearchPanel api={api} onAskAveToFix={noFix} />);
+    await setupUser().click(screen.getByRole("tab", { name: /^채팅 목록/ }));
+    fireEvent.change(screen.getByRole("textbox", { name: "메모리 검색" }), { target: { value: "검색" } });
+    expect(await screen.findByText(/대화를 저장하는 중/)).toBeTruthy();
+    expect(screen.queryByText("결과 없음")).toBeNull();
+  });
+
   it("opens a selected chat session from the memory session list", async () => {
     const api = memorySearchPanelApi();
     const onOpenSession = vi.fn(async () => true);

@@ -7343,6 +7343,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "unifiedSearchPanel.noResults": "검색 결과가 없습니다.",
   "unifiedSearchPanel.noItems": "검색할 항목이 없습니다.",
   "unifiedSearchPanel.searching": "검색 중",
+  "conversationSearch.busy": "대화를 저장하는 중이라 지금은 검색할 수 없습니다. 잠시 후 자동으로 다시 검색합니다.",
+  "conversationSearch.unavailable": "지금은 대화를 검색할 수 없습니다. 자동으로 다시 시도합니다.",
 
   // upstreamProxySettings
   "upstreamProxySettings.title": "상위 프록시",

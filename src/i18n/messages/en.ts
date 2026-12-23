@@ -7341,6 +7341,8 @@ export const en = {
   "unifiedSearchPanel.noResults": "No search results found.",
   "unifiedSearchPanel.noItems": "No items to search.",
   "unifiedSearchPanel.searching": "Searching",
+  "conversationSearch.busy": "Conversations are being saved and can't be searched right now. Ave will search them again in a moment.",
+  "conversationSearch.unavailable": "Conversations can't be searched right now. Ave keeps trying.",
 
   // upstreamProxySettings
   "upstreamProxySettings.title": "Upstream proxy",

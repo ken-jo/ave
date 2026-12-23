@@ -172,4 +172,14 @@ describe("UnifiedSearchPanel", () => {
     await waitFor(() => expect(onLoadSession).toHaveBeenCalledWith("sess-1"));
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it.each([["busy", /저장하는 중/], ["unavailable", /지금은 대화를 검색할 수 없습니다/], ["off", /색인이 꺼져/]] as const)(
+    "says why conversations cannot be searched (%s) instead of finding nothing", async (unanswered, text) => {
+      const props = defaultProps({ query: "nothing else matches", conversationMatches: [], sessions: [], starred: [] });
+      vi.mocked(props.api.memorySearchEntries).mockResolvedValue([]);
+      vi.mocked(props.api.memorySearchSessions).mockResolvedValue({ unanswered });
+      render(<UnifiedSearchPanel {...props} />);
+      await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(text));
+      expect(screen.queryByText("검색 결과가 없습니다.")).toBeNull();
+    });
 });

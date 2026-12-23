@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../i18n/runtime.js";
 import type { MemorySummariesResult } from "../../../shared/memory-detail.js";
+import type { SessionSearchGap } from "../../../shared/session-search.js";
 import type { AveApi } from "../types.js";
 import type { MemoryKind, MemoryOriginV1, MemorySourceKind } from "../../../memory/memory-manager.js";
 import type { ProjectIdentity } from "../../../shared/project-identity.js";
@@ -80,19 +81,30 @@ function memorySearchSessions(api: AveApi, query: string, project: ProjectIdenti
   return opts ? api.memorySearchSessions(query, opts) : api.memorySearchSessions(query);
 }
 
+const SEARCH_DEBOUNCE_MS = 200;
+const NO_SESSIONS: SessionResult[] = [];
+// Each attempt checks the index again in full, so the ones after a lasting refusal are far apart.
+const RETRY_DELAYS_MS: Record<Exclude<SessionSearchGap, "off">, readonly number[]> = {
+  busy: [1_000, 2_000, 3_000, 5_000],
+  unavailable: [2_000, 4_000, 8_000, 16_000, 30_000],
+};
+
 /** Memory search hook. Debounces query (200 ms), fires IPC calls, guards post-unmount setState with aliveRef pattern. */
-export function useMemorySearch(api: AveApi, project?: ProjectIdentity) {
+export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity) {
   const [query, setQuery] = useState("");
   const [summaries, setSummaries] = useState<MemorySummariesResult>();
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [noteCatalog, setNoteCatalog] = useState<NoteResult[]>([]);
   const [sessionCatalog, setSessionCatalog] = useState<SessionResult[]>([]);
   const [noteResults, setNoteResults] = useState<NoteResult[]>([]);
-  const [sessionResults, setSessionResults] = useState<SessionResult[]>([]);
+  const [found, setFound] = useState<{ key: string; sessions: SessionResult[]; gap: SessionSearchGap | undefined }>();
   const [loading, setLoading] = useState(false);
   const aliveRef = useRef(true);
   const refreshId = useRef(0);
-  const projectKey = `${project?.projectRoot ?? ""}\0${project?.projectName ?? ""}\0${project?.isDefault === true ? "default" : ""}`;
+  const projectKey = `${currentProject?.projectRoot ?? ""}\0${currentProject?.projectName ?? ""}\0${currentProject?.isDefault === true ? "default" : ""}`;
+  // Callers build the project on every render; only another project is a change.
+  const project = useMemo(() => currentProject, [projectKey]);
+  const searchKey = `${projectKey}\0${query}`;
 
   useEffect(() => {
     aliveRef.current = true;
@@ -133,11 +145,10 @@ export function useMemorySearch(api: AveApi, project?: ProjectIdentity) {
       setNoteCatalog([]);
       setSessionCatalog([]);
       setNoteResults([]);
-      setSessionResults([]);
     } finally {
       if (aliveRef.current && requestId === refreshId.current) setLoading(false);
     }
-  }, [api, projectKey]);
+  }, [api, project]);
 
   useEffect(() => {
     void refresh();
@@ -151,7 +162,6 @@ export function useMemorySearch(api: AveApi, project?: ProjectIdentity) {
   useEffect(() => {
     if (query.trim() === "") {
       setNoteResults(noteCatalog);
-      setSessionResults(sessionCatalog);
       setLoading(false);
       return;
     }
@@ -160,33 +170,62 @@ export function useMemorySearch(api: AveApi, project?: ProjectIdentity) {
       if (!aliveRef.current) return;
       setLoading(true);
       try {
-        const [memoryIndex, notes, sessions] = await Promise.all([
+        const [memoryIndex, notes] = await Promise.all([
           memoryGetIndex(api, project),
           memorySearchEntries(api, query, project),
-          memorySearchSessions(api, query, project),
         ]);
         if (!aliveRef.current || cancelled) return;
         setNoteResults([
           ...memoryIndexResult(memoryIndex, query),
           ...(notes ?? []),
         ]);
-        setSessionResults(sessions ?? []);
       } catch {
         if (!aliveRef.current || cancelled) return;
         setNoteResults([]);
-        setSessionResults([]);
       } finally {
         if (aliveRef.current && !cancelled) setLoading(false);
       }
-    }, 200);
+    }, SEARCH_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [query, api, noteCatalog, sessionCatalog, projectKey]);
+  }, [query, api, noteCatalog, project]);
+
+  useEffect(() => {
+    if (query.trim() === "") return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const search = async (attempt: number): Promise<void> => {
+      let gap: SessionSearchGap | undefined;
+      let sessions = NO_SESSIONS;
+      try {
+        const answer = await memorySearchSessions(api, query, project);
+        if ("unanswered" in answer) gap = answer.unanswered;
+        else sessions = answer;
+      } catch {
+        gap = "unavailable";
+      }
+      if (cancelled) return;
+      setFound({ key: searchKey, sessions, gap });
+      if (gap === undefined || gap === "off") return;
+      const delays = RETRY_DELAYS_MS[gap];
+      timer = setTimeout(() => void search(attempt + 1), delays[Math.min(attempt, delays.length - 1)]);
+    };
+    timer = setTimeout(() => void search(0), SEARCH_DEBOUNCE_MS);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [api, project, query, searchKey]);
 
   const reset = useCallback(() => {
     setQuery("");
     setNoteResults([]);
-    setSessionResults([]);
+    setFound(undefined);
   }, []);
 
-  return { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, loading, refresh, reset };
+  const searching = query.trim() !== "";
+  const current = found?.key === searchKey ? found : undefined;
+  return {
+    query, setQuery, summaries, catalogRevision, noteCatalog, noteResults,
+    sessionResults: searching ? current?.sessions ?? NO_SESSIONS : sessionCatalog,
+    /** Why conversations have no answer yet; the search repeats itself unless indexing is off. */
+    sessionGap: searching ? current?.gap : undefined,
+    loading: loading || (searching && !current), refresh, reset,
+  };
 }

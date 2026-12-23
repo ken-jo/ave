@@ -10,6 +10,7 @@ import type { RoutineRecord } from "../../../shared/routines-types.js";
 import type { StarredItem } from "../hooks/use-starred.js";
 import type { SessionSummary } from "../hooks/use-sessions.js";
 import { contentMatch, matchingResult } from "../state/transcript-find.js";
+import { ConversationSearchStatus } from "./ConversationSearchStatus.js";
 import { useMemorySearch } from "../hooks/use-memory-search.js";
 import type { AveApi } from "../types.js";
 import type { ProjectIdentity } from "../../../shared/project-identity.js";
@@ -125,6 +126,7 @@ export function UnifiedSearchPanel({
     setQuery: setMemoryQuery,
     noteResults,
     sessionResults,
+    sessionGap,
     loading: memoryLoading,
     reset: resetMemorySearch,
   } = useMemorySearch(api, project);
@@ -220,6 +222,7 @@ export function UnifiedSearchPanel({
     progress === undefined &&
     !memoryLoading &&
     !routinesLoading &&
+    sessionGap === undefined &&
     conversationResults.length === 0 &&
     sessionResults.length === 0 &&
     sessionResultsByTitle.length === 0 &&
@@ -409,6 +412,8 @@ export function UnifiedSearchPanel({
                 </SearchResultButton>
               ))}
             </SearchSection>
+
+            <ConversationSearchStatus gap={sessionGap} />
 
             {noResults && (
               <EmptyState align="center" className="px-3 py-8" title={trimmedQuery ? t("unifiedSearchPanel.noResults") : t("unifiedSearchPanel.noItems")} />
