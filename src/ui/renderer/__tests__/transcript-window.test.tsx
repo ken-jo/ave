@@ -938,7 +938,7 @@ describe("transcript window", () => {
         let all = "";
         while (texts.nextNode()) {
           const { currentNode: node } = texts;
-          if (selection.containsNode(node, true) && !node.parentElement?.closest("[data-window-rows]")?.matches('[style*="hidden"]')) all += `${node.nodeValue}\n`;
+          if (selection.getRangeAt(0).intersectsNode(node) && !node.parentElement?.closest("[data-window-rows]")?.matches('[style*="hidden"]')) all += `${node.nodeValue}\n`;
         }
         return all;
       });
@@ -1007,21 +1007,31 @@ describe("transcript window", () => {
       expect([body.firstElementChild?.textContent, body.children[1].textContent, body.lastElementChild?.textContent]).toEqual(["before", "0", "after"]);
     });
 
-    it("gives the browser every row to copy a part that ends in a turn, without announcing them, and drops them again", () => {
-      const { host, around, row, text, mounted, select, copy, settled, before } = selectable(599);
+    it("copies a part that ends in a turn without mounting the rows between", () => {
+      const { around, row, text, mounted, select, copy, before, after } = selectable(599);
       select(before, 0, text(598), 1);
+      const all = Array.from({ length: 600 }, (_, i) => String(i));
       around(300);
       // The end of the selection stays in the page.
       expect(row(598)).not.toBeNull();
       const kept = mounted();
       expect(kept).toBeLessThan(400);
-      expect(copy()).toBeUndefined();
-      expect(mounted()).toBe(600);
-      expect(host.querySelector('[role="log"]') ?? host).toHaveAttribute("aria-live", "off");
-      settled();
+      expect(copy()?.split("\n\n")).toEqual(["before", ...all.slice(0, 598), "5"]);
       expect(mounted()).toBe(kept);
       select(before, 0, before, 0);
       expect(mounted()).toBeLessThan(kept);
+      select(after, 1, text(300), 1);
+      expect(copy()?.split("\n\n")).toEqual(["00", ...all.slice(301), "after"]);
+    });
+
+    it("keeps the formatting of the turn that a part starts in, without its buttons", () => {
+      const { text, select, send, after } = selectable(1, [{ kind: "assistant", text: "**Bold** one\n\n```js\nconst n = 0;\n```" }, ...rows(599)]);
+      select(text(0), 2, after, 1);
+      const setData = vi.fn();
+      send("copy", { clipboardData: { setData } });
+      const { body } = new DOMParser().parseFromString(setData.mock.calls.find(([type]) => type === "text/html")?.[1], "text/html");
+      expect([...body.querySelectorAll("strong, pre")].map(node => node.textContent)).toEqual(["ld", "const n = 0;\n"]);
+      expect(body.querySelector("button")).toBeNull();
     });
 
     it("mounts the last turn for a key that moves the end of a selection of everything", () => {
@@ -1082,7 +1092,7 @@ describe("transcript window", () => {
     });
 
     it.each([["is still away", 400], ["came back", 301]])("starts a click with Shift from an earlier click whose row left the page and %s", (_name, last) => {
-      const { around, row, text, mounted, select, selection, copy, settled } = selectable(300);
+      const { around, row, text, mounted, select, selection, copy } = selectable(300);
       const click = (index: number, offset: number, shiftKey = false) => {
         const target = text(index).parentElement as HTMLElement;
         fireEvent.pointerDown(target, { shiftKey });
@@ -1099,10 +1109,7 @@ describe("transcript window", () => {
       const few = mounted();
       click(last, 2, true);
       expect(mounted()).toBe(few);
-      // The rows between were never shown, so the browser copies them.
-      expect(copy()).toBeUndefined();
-      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text(300), 1, text(last), 2]);
-      settled();
+      expect(copy()).toBe(last === 301 ? undefined : ["00", ...Array.from({ length: 99 }, (_, i) => String(i + 301)), "40"].join("\n\n"));
       expect(mounted()).toBe(few);
     });
 

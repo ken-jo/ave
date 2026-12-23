@@ -83,40 +83,107 @@ export function selectedText(
   return text.join("\n");
 }
 
-function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, Projection>, include?: (turn: number) => boolean) {
+const UNSELECTED = "button:not([data-file-mention]),textarea,script,style,[hidden],[aria-hidden=true],.sr-only,.select-none";
+
+function rowsAfter(marker: Element) {
+  const found: Element[] = [];
+  for (let row = marker.nextElementSibling; row && !row.hasAttribute("data-window-turn") && !row.hasAttribute("data-window-end");
+    row = row.nextElementSibling) found.push(row);
+  return found;
+}
+
+/** The text of rows as a selection of them gives it. */
+export function read(elements: Element[], turn = 0) {
   const runs: Run[] = [];
+  let text = "";
+  // Asking the growing text for its end would copy all of it each time.
+  let last = "\n";
+  const add = (more: string) => {
+    text += more;
+    last = more.at(-1) ?? last;
+  };
+  let filled = false;
+  let block: Element | null = null;
+  for (const row of elements) {
+    if (row.closest(UNSELECTED)) continue;
+    const walker = row.ownerDocument.createTreeWalker(row, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, node =>
+      node.nodeType === Node.ELEMENT_NODE && !unshownText.has(node) && (node as Element).matches(UNSELECTED) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (!parent) continue;
+      const unshown = unshownText.get(node);
+      if (unshown) filled = true;
+      add(unshown ?? "");
+      if (node.nodeName === "BR") add("\n");
+      // Separate rows and cells by element: an empty cell has no text node.
+      if (node.nodeName === "TR" && last !== "\n") add("\n");
+      if (node.nodeName === "TD" || node.nodeName === "TH") {
+        if ((node as Element).previousElementSibling) add("\t");
+        block = node as Element;
+      }
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      const next = parent.closest("div,p,li,pre,td,th,h1,h2,h3,h4,h5,h6,blockquote");
+      if (block && next !== block && last !== "\n") add("\n");
+      block = next;
+      runs.push({ node: node as Text, turn, offset: text.length });
+      add(node.nodeValue ?? "");
+    }
+  }
+  return { runs, text, filled };
+}
+
+function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, Projection>, include?: (turn: number) => boolean) {
+  const all: Run[] = [];
   for (const marker of root.querySelectorAll<HTMLElement>("[data-window-turn]")) {
     const turn = Number(marker.dataset.windowTurn);
     if (include && !include(turn)) continue;
-    let text = "";
-    let block: Element | null = null;
-    for (let row = marker.nextElementSibling; row && !row.hasAttribute("data-window-turn") && !row.hasAttribute("data-window-end");
-      row = row.nextElementSibling) {
-      const walker = root.ownerDocument.createTreeWalker(row, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
-      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        const parent = node.parentElement;
-        if (!parent || parent.closest("button:not([data-file-mention]),textarea,script,style,[hidden],[aria-hidden=true],.sr-only,.select-none")) continue;
-        text += unshownText.get(node) ?? "";
-        if (node.nodeName === "BR") text += "\n";
-        // Separate rows and cells by element: an empty cell has no text node.
-        if (node.nodeName === "TR" && text && !text.endsWith("\n")) text += "\n";
-        if (node.nodeName === "TD" || node.nodeName === "TH") {
-          if ((node as Element).previousElementSibling) text += "\t";
-          block = node as Element;
-        }
-        if (node.nodeType !== Node.TEXT_NODE) continue;
-        const next = parent.closest("div,p,li,pre,td,th,h1,h2,h3,h4,h5,h6,blockquote");
-        if (block && next !== block && text && !text.endsWith("\n")) text += "\n";
-        block = next;
-        runs.push({ node: node as Text, turn, offset: text.length });
-        text += node.nodeValue;
-      }
-    }
+    const { runs, text } = read(rowsAfter(marker), turn);
+    for (const run of runs) all.push(run);
     const saved = rows.get(turn);
     if (!saved && turns[turn]) rows.set(turn, { revision: turns[turn], text });
     else if (saved && saved.text !== text) saved.changed = true;
   }
-  return runs;
+  return all;
+}
+
+/** Text without formatting of its own, for the formatted side of a copy. */
+function plain(text: string): CopyText {
+  const paragraph = document.createElement("p");
+  paragraph.style.whiteSpace = "pre-wrap";
+  paragraph.textContent = text;
+  return { text, html: text && paragraph.outerHTML };
+}
+
+function join(pieces: (CopyText | undefined)[]): CopyText {
+  const filled = pieces.filter(piece => !!piece?.text) as CopyText[];
+  return { text: filled.map(({ text }) => text).join("\n\n"), html: filled.map(({ html }) => html).join("") };
+}
+
+/** The rows of one turn from a place in their text on, or up to it. */
+function part(elements: Element[], offset: number, after: boolean): CopyText {
+  const { runs, text, filled } = read(elements, 0);
+  const slice = after ? text.slice(offset) : text.slice(0, offset);
+  const run = runs.findLast(item => item.offset <= offset);
+  if (filled || !run) return plain(slice);
+  const host = document.createElement("div");
+  let passed = false;
+  for (const row of elements) {
+    if (!row.contains(run.node)) {
+      if (passed === after) host.append(row.cloneNode(true));
+      continue;
+    }
+    passed = true;
+    const range = document.createRange();
+    range.selectNodeContents(row);
+    const at = Math.min(run.node.length, offset - run.offset);
+    if (after) range.setStart(run.node, at);
+    else range.setEnd(run.node, at);
+    const shell = row.cloneNode(false) as Element;
+    shell.append(range.cloneContents());
+    host.append(shell);
+  }
+  for (const node of host.querySelectorAll(UNSELECTED)) node.remove();
+  return { text: slice, html: host.innerHTML };
 }
 
 const bound = new Map<HTMLElement, { state: TranscriptSelection; copy: () => CopyText }>();
@@ -135,14 +202,13 @@ function gapsOf(root: HTMLElement) {
     .filter(gap => gap.getBoundingClientRect().height > 0 && range.intersectsNode(gap));
 }
 
-/** The content of a selection that covers whole transcripts. Theirs comes from their messages, and the text around them from the
- * page: it is read once with a mark in the place of each transcript. */
-function wholeCopy(selection: Selection): CopyText | undefined {
+/** The content of a selection that covers turns out of the page. Each transcript gives its own, and the text around them comes from
+ * the page: it is read once with a mark in the place of each transcript. */
+function copyAround(selection: Selection): CopyText {
   const parts = [...bound].flatMap(([root, { copy }], index) => {
     const [gap] = gapsOf(root);
     return gap ? [{ root, copy, gap, rows: root.querySelector<HTMLElement>("[data-window-rows]"), mark: `\uE000${index}\uE000` }] : [];
   });
-  if (parts.some(({ root }) => root.contains(selection.anchorNode) || root.contains(selection.focusNode))) return;
   for (const { gap, rows, mark } of parts) {
     if (rows) rows.style.visibility = "hidden";
     gap.textContent = mark;
@@ -153,20 +219,14 @@ function wholeCopy(selection: Selection): CopyText | undefined {
     gap.textContent = "";
   }
   // Every second piece is the number of a mark.
-  const pieces = all.trim().split(/\s*\uE000(\d+)\uE000\s*/).map((text, i) => {
-    if (i % 2) return parts.find(({ mark }) => mark === `\uE000${text}\uE000`)?.copy();
-    const around = document.createElement("p");
-    around.style.whiteSpace = "pre-wrap";
-    around.textContent = text;
-    return { text, html: text && around.outerHTML };
-  }).filter(piece => !!piece?.text) as CopyText[];
-  return { text: pieces.map(({ text }) => text).join("\n\n"), html: pieces.map(({ html }) => html).join("") };
+  return join(all.trim().split(/\s*\uE000(\d+)\uE000\s*/).map((text, i) =>
+    i % 2 ? parts.find(({ mark }) => mark === `\uE000${text}\uE000`)?.copy() : plain(text)));
 }
 
 export function bindTranscriptSelection(
   root: HTMLElement, turns: () => TranscriptTurn[], sessionId: string, transfer: Transfer | undefined,
   notify: (result: TransferResult) => void, state: TranscriptSelection, around: (entry: number) => void,
-  mount: (first?: number, last?: number) => void, copy: () => CopyText,
+  mount: (first?: number, last?: number) => void, copy: (part?: [first: number, end?: number]) => CopyText,
 ) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
@@ -174,18 +234,16 @@ export function bindTranscriptSelection(
   const events = new win.AbortController();
   const options = { capture: true, signal: events.signal };
   const { rows } = state;
-  bound.set(root, { state, copy });
   let pending: { turn: number; forward: boolean } | undefined;
   let pointer: PointerEvent | undefined;
   let frame = 0;
   let highlight: Highlight | undefined;
   // Where the last click put the caret. A click with Shift selects from there, however far the view has moved since.
-  let caret: Point & { message: string } | undefined;
-  // Where a click with Shift starts from while that row is not mounted.
-  let origin: Point | undefined;
+  let caret: Point & { message: string; elements: Element[] } | undefined;
+  // Where a click with Shift starts from while that row is not mounted, with the row as it was.
+  let origin: Point & { elements: Element[] } | undefined;
+  let clicked: typeof origin;
   let pressed = false;
-  // Every row is in the page for the length of a copy.
-  let copying = false;
   // Turns that stay mounted for the browser's selection.
   let kept: [first?: number, last?: number] = [];
   const keep = (...span: typeof kept) => {
@@ -207,7 +265,7 @@ export function bindTranscriptSelection(
     win.cancelAnimationFrame(frame);
     frame = 0;
   };
-  const clear = () => { detach(); state.clear(); };
+  const clear = () => { detach(); clicked = undefined; state.clear(); };
   const paint = (runs: Run[]) => {
     const { anchor, focus } = state;
     if (!anchor || !focus || !win.CSS?.highlights || !win.Highlight) return;
@@ -244,6 +302,31 @@ export function bindTranscriptSelection(
     return Number([...root.querySelectorAll<HTMLElement>("[data-window-turn]")]
       .findLast(marker => marker.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)?.dataset.windowTurn ?? -1);
   };
+  const elementsOf = (turn: number) => {
+    const marker = root.querySelector(`[data-window-turn="${turn}"]`);
+    return marker ? rowsAfter(marker) : [];
+  };
+  // Of a selection that ends in a turn: that turn from the page, the ones between from their messages.
+  const covered = (): CopyText => {
+    const range = doc.getSelection()?.getRangeAt(0);
+    const runs = project(root, turns(), new Map());
+    const place = (node: Node | undefined, offset = 0, after = false) => node && root.contains(node) ? point(runs, node, offset, after) : undefined;
+    const from = place(range?.startContainer, range?.startOffset, true);
+    const to = place(range?.endContainer, range?.endOffset);
+    if (!from && !to) return copy();
+    return join([from && part(elementsOf(from.turn), from.offset, true), copy([from ? from.turn + 1 : 0, to?.turn]),
+      to && part(elementsOf(to.turn), to.offset, false)]);
+  };
+  bound.set(root, { state, copy: covered });
+  // Of a selection from a click to a far click with Shift.
+  const between = (from: Point & { elements: Element[] }, to: Point): CopyText => {
+    const back = to.turn < from.turn;
+    const elements = elementsOf(to.turn);
+    const saved = rows.get(to.turn)?.text ?? "";
+    const end = elements.length ? part(elements, to.offset, back) : plain(back ? saved.slice(to.offset) : saved.slice(0, to.offset));
+    const pieces = [part(from.elements, from.offset, !back), copy([Math.min(from.turn, to.turn) + 1, Math.max(from.turn, to.turn)]), end];
+    return join(back ? pieces.reverse() : pieces);
+  };
   const capture = () => {
     const selection = doc.getSelection();
     if (root.clientHeight && selection?.isCollapsed) keep();
@@ -270,13 +353,14 @@ export function bindTranscriptSelection(
     }
     state.trim();
     if (origin) {
+      clicked = origin;
       origin = undefined;
       refresh();
     }
   };
   const refresh = () => {
     const { anchor, focus } = state;
-    if (copying || !anchor || !focus || !root.clientHeight) return;
+    if (!anchor || !focus || !root.clientHeight) return;
     const first = Math.min(anchor.turn, focus.turn);
     const last = Math.max(anchor.turn, focus.turn);
     const runs = project(root, turns(), rows, turn =>
@@ -334,7 +418,7 @@ export function bindTranscriptSelection(
     if (!root.clientHeight) return;
     clear();
     if (!event.shiftKey || !caret || !root.contains(event.target as Node)) return;
-    const { message, offset } = caret;
+    const { message, offset, elements } = caret;
     const turn = turns().findIndex(item => item.messageKey === message);
     const selection = doc.getSelection();
     const held = selection && point(project(root, turns(), new Map()), selection.anchorNode, selection.anchorOffset);
@@ -347,7 +431,7 @@ export function bindTranscriptSelection(
     const runs = project(root, turns(), new Map());
     const edge = turn < (runs[0]?.turn ?? 0) ? runs[0] : runs[runs.length - 1];
     if (!edge) return;
-    origin = { turn, offset };
+    origin = { turn, offset, elements };
     selection?.collapse(edge.node, edge === runs[0] ? 0 : edge.node.length);
   }, options);
   // The command that selects everything, from a key or a menu, starts at an element around the transcript.
@@ -376,7 +460,7 @@ export function bindTranscriptSelection(
     if (root.clientHeight && !event.shiftKey) {
       const place = selection && root.contains(selection.anchorNode)
         ? point(project(root, turns(), new Map()), selection.anchorNode, selection.anchorOffset) : undefined;
-      caret = place && { ...place, message: turns()[place.turn].messageKey };
+      caret = place && { ...place, message: turns()[place.turn].messageKey, elements: elementsOf(place.turn) };
     }
     pointer = undefined;
     pressed = false;
@@ -429,52 +513,26 @@ export function bindTranscriptSelection(
     refresh();
   }, options);
   doc.addEventListener("copy", event => {
-    const { anchor, focus } = state;
-    let { retained } = state;
+    const { retained, anchor, focus } = state;
     if (!event.isTrusted || event.defaultPrevented || !root.clientHeight || doc.hidden) return;
     const covers = !retained && gapsOf(root).length > 0;
     if (!covers && doc.querySelector('[aria-modal="true"],dialog[open]')) return;
     const selection = doc.getSelection();
     if (!retained && (!selection || selection.isCollapsed || !selection.containsNode(root, true))) return;
     if (covers && selection && event.clipboardData) {
-      const all = wholeCopy(selection);
-      if (all) {
-        event.preventDefault();
-        write(event.clipboardData, all);
-        return;
-      }
-    }
-    // Turns that were never in the page since they were selected have no text kept.
-    const unseen = retained && anchor && focus && !pending
-      && turns().some((_, i) => i >= Math.min(anchor.turn, focus.turn) && i <= Math.max(anchor.turn, focus.turn) && !rows.has(i));
-    if (covers || unseen) {
-      // The browser copies after this event. It gets every row, and what a row hides is filled in by that row.
-      const before = kept;
-      copying = true;
-      if (unseen) select(anchor, focus);
-      else mount(0, Infinity);
-      win.dispatchEvent(new win.Event("copy"));
-      win.setTimeout(() => {
-        if (unseen) selection?.removeAllRanges();
-        keep(...before);
-        copying = false;
-        refresh();
-      });
-      if (gapsOf(root).length || (unseen && !(mounted(anchor.turn) && mounted(focus.turn)))) {
-        event.preventDefault();
-        fail();
-        return;
-      }
-      retained = false;
+      event.preventDefault();
+      write(event.clipboardData, copyAround(selection));
+      return;
     }
     if (!retained && (!root.contains(selection?.anchorNode ?? null) || !root.contains(selection?.focusNode ?? null))) return;
     if (pending) { event.preventDefault(); fail(); return; }
-    const text = retained && anchor && focus ? selectedText(turns(), rows, anchor, focus) : selection?.toString();
+    const far = retained && clicked && clicked === anchor && focus && clicked.turn !== focus.turn ? between(clicked, focus) : undefined;
+    const text = far?.text ?? (retained && anchor && focus ? selectedText(turns(), rows, anchor, focus) : selection?.toString());
     if (text === undefined) { event.preventDefault(); fail(); return; }
     if (new Blob([text]).size <= COPY_FILE_BYTES) {
       if (!retained) return;
       event.preventDefault();
-      if (event.clipboardData) write(event.clipboardData, { text });
+      if (event.clipboardData) write(event.clipboardData, { text, html: far?.html });
       else fail();
       return;
     }
@@ -489,11 +547,7 @@ export function bindTranscriptSelection(
     const selection = doc.getSelection();
     // A link, an image or a draggable control brings its own data.
     if (!selection || !dataTransfer?.types.includes("text/html") || dataTransfer.types.includes("text/uri-list") || !gapsOf(root).length) return;
-    let content: { text: string; html?: string } | undefined = wholeCopy(selection);
-    if (!content) {
-      mount(0, Infinity);
-      content = { text: selection.toString() };
-    }
+    const content = copyAround(selection);
     dataTransfer.clearData();
     write(dataTransfer, content);
   }, options);

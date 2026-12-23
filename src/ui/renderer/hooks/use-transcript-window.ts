@@ -102,7 +102,7 @@ function windowState() {
     previous: undefined as (ReturnType<TranscriptHeights["range"]> & { held: boolean }) | undefined,
     blocks: new WeakMap<object, number>(),
     selection: new TranscriptSelection(), snapshot: new LocalTranscriptRange(), heights: new TranscriptHeights(), turns: [] as TranscriptTurn[],
-    copy: () => ({ text: "", html: "" }),
+    copy: (_part?: [first: number, end?: number]) => ({ text: "", html: "" }),
     reveal: undefined as number | undefined,
     notice: undefined as TransferResult | undefined,
     origin: 0, top: 0, height: 800, lead: 0, pinned: true, layout: "", dragging: false,
@@ -126,7 +126,7 @@ const views = new WeakMap<TranscriptView, ReturnType<typeof windowState>>();
 
 export function useTranscriptWindow(
   options: WindowOptions | undefined, turns: TranscriptTurn[], scope: string, style: string,
-  owner: TranscriptView, records?: readonly ScheduleRunRecord[], copy = () => ({ text: "", html: "" }),
+  owner: TranscriptView, records?: readonly ScheduleRunRecord[], copy = (_part?: [first: number, end?: number]) => ({ text: "", html: "" }),
 ) {
   const viewport = options?.viewport;
   const hidden = options?.hidden;
@@ -181,7 +181,7 @@ export function useTranscriptWindow(
       if (first === state.span?.first && last === state.span?.last) return;
       state.span = first === undefined || last === undefined ? undefined : { first, last };
       flushSync(redraw);
-    }, () => state.copy());
+    }, part => state.copy(part));
   }, [state, element, enabled, scope, transfer, hidden]);
 
   useLayoutEffect(() => {
