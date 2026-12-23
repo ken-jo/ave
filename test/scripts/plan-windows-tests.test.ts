@@ -9,7 +9,7 @@ import { modifiedEntry } from "../../src/__tests__/support/git-diff-entry.js";
 import { planWindowsTests, WINDOWS_TEST_TIMES, windowsTestDurations } from "../../scripts/plan-windows-tests.js";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import { NATIVE_TIER_TESTS } from "../../scripts/lib/vitest-tiers.mjs";
-import { assertWindowsPlan, WINDOWS_BATCH_FILE_BUDGET, WINDOWS_TEST_SHARDS, WINDOWS_TIER_TEST_SHARDS, windowsPlanTiers, windowsShardFiles } from "../../scripts/run-windows-test-list.mjs";
+import { assertWindowsPlan, WINDOWS_BATCH_FILE_BUDGET, WINDOWS_TEST_SHARDS, WINDOWS_TIER_TEST_SHARDS, windowsPlanTiers, windowsShardFiles, windowsTestCommands } from "../../scripts/run-windows-test-list.mjs";
 import { COMMAND_LINE_BUDGET_CHARS, commandLineLength } from "../../scripts/hooks/spawn-command.mjs";
 import { intersectTestOnlyFiles, testOnlyLinuxTests, TEST_ONLY_REASON } from "../../scripts/lib/ci-test-only-selection.mjs";
 import { windowsDefaultSelection } from "../../scripts/lib/windows-test-requirements.mjs";
@@ -214,7 +214,7 @@ describe("Windows shard planning", () => {
         expect(shard.batches.flat()).toEqual(shard.files);
         for (const batch of shard.batches) {
           expect(batch.length).toBeGreaterThan(0);
-          expect(commandLineLength("bun.exe", ["run", "test:vitest", "--", "run", ...batch.map(file => `./${file}`)])).toBeLessThanOrEqual(COMMAND_LINE_BUDGET_CHARS);
+          expect(Math.max(...[true, false].flatMap(coverage => windowsTestCommands([batch], coverage)).map(({ args }) => commandLineLength("bun.exe", args)))).toBeLessThanOrEqual(COMMAND_LINE_BUDGET_CHARS);
           expect(batch.reduce((chars, file) => chars + file.length + 5, 0)).toBeLessThanOrEqual(WINDOWS_BATCH_FILE_BUDGET);
         }
       }
