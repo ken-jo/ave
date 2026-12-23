@@ -54,7 +54,7 @@ import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
-import { createToolResultCheck, shownResultTexts } from "../safety-filter.js";
+import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
 import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
 import { compactRearmGrowth, contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
@@ -509,6 +509,7 @@ export async function queryLoop(
       && self.sessionKind === "main" && self.deps.headless !== true && self.deps.approvalSurface !== "unavailable"
       && bounds.unattendedAuthority === undefined && !execTurnRequested(process.argv);
     let firstBrowserResultId: string | undefined;
+    wakeSafetyFilter(self.deps);
     // Tool result rows stay built inside history.appendToolResult (the host-terminal chokepoint);
     // this only records which committed row was the round's first browser result.
     const noteFirstBrowserResult = (toolName: string | undefined, result: { meta: { messageId: string } }) => {

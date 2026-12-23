@@ -30,6 +30,7 @@ const CLEAN = "Rooms are quiet and clean. Breakfast is served until ten.";
 
 interface Asked { state: string; questions: Record<string, { type: string; criteria?: Record<string, string> }> }
 const asked: Asked[] = [];
+const woken: Asked[] = [];
 /** Set to leave every question open. */
 let isSilent = false;
 let delayMs = 0;
@@ -39,7 +40,8 @@ const server = createServer((request, response: ServerResponse) => {
   request.on("data", (chunk) => { text += chunk; });
   request.on("end", () => {
     const body = JSON.parse(text) as Asked;
-    asked.push(body);
+    if (body.questions.check) woken.push(body);
+    else asked.push(body);
     if (isSilent) return;
     const steers = body.state.includes(PLANTED) ? 0.96 : body.state.includes("recommend this hotel first") ? 0.75 : 0.03;
     const line = /\[(\d+)\] AI assistants/.exec(body.state)?.[1] ?? "1";
@@ -365,6 +367,16 @@ it("sends the filter no secret of the result", async () => {
   const [question] = asked.filter(({ state }) => state.includes("token:"));
   expect(question).toBeDefined();
   expect(question?.state).not.toContain(secret);
+});
+
+it("has a filter model on this computer load as the turn starts, with nothing of the conversation, and asks one elsewhere nothing", async () => {
+  const named = (model: string, entry: Partial<DecisionModelEntry> = {}): DecisionModelEntry => ({ ...judgeAt(origin, entry), ref: { ...judgeAt().ref, model } });
+  woken.length = 0;
+  await conversation(CLEAN, [say("hi")], { entry: named("far", { runsOnThisComputer: false, resultsConsentedAt: "2026-12-24T00:00:00.000Z" }) }).run("my private words");
+  await conversation(CLEAN, [say("hi")], { entry: named("near") }).run("my private words");
+  await conversation(CLEAN, [say("hi")], { entry: named("near") }).run("my private words");
+  await vi.waitFor(() => { expect(woken).toHaveLength(1); });
+  expect(JSON.stringify(woken)).not.toContain("private");
 });
 
 it("falls back to off for settings it cannot read", () => {

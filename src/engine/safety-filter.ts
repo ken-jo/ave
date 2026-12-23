@@ -83,6 +83,22 @@ const slowKey = ({ ref }: DecisionModelEntry) => JSON.stringify([ref.vendor, ref
 /** After a test question was answered in time, the filter's model is asked again. */
 export function resumeSafetyFilter(entry: DecisionModelEntry): void { slow.delete(slowKey(entry)); }
 
+const WAKE_EVERY_MS = 4 * 60_000;
+const wokenAt = new Map<string, number>();
+
+/** Has a filter model on this computer load while the turn starts, so it is ready for the first result. It gets the fixed test question. */
+export function wakeSafetyFilter(deps: SystemSubagentRouteDeps): void {
+  void (async () => {
+    const settings = deps.settingsService.get("safetyFilter");
+    const judge = settings.on ? safetyFilterJudge(settings, deps.settingsService.get("decisionModels")) : undefined;
+    if (!judge?.runsOnThisComputer || Date.now() - (wokenAt.get(slowKey(judge)) ?? 0) < WAKE_EVERY_MS) return;
+    wokenAt.set(slowKey(judge), Date.now());
+    const { askTestQuestion } = await import("./decision/decision-model.js");
+    const outcome = await askTestQuestion(deps, judge);
+    if (outcome.kind === "answers" && outcome.latencyMs <= TOOL_TIMEOUT_POLICY.safetyFilterMs) resumeSafetyFilter(judge);
+  })().catch((error: unknown) => { log.warn({ err: error }, "could not wake the safety filter's model"); });
+}
+
 type Verdict = { finding: SafetyFinding; probability: number; part: string } | { miss: SafetyMiss };
 
 interface Question { text: string; hideFrom: number; timeoutMs: number; signal: AbortSignal | undefined }
