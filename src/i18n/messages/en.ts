@@ -2553,6 +2553,9 @@ export const en = {
   "folderView.kindUnknown": "File",
 
   // formatIpcError
+  "formatIpcError.decisionModelCheckFailed": "The decision model did not answer the test question. Check its address and key.",
+  "formatIpcError.decisionModelConsentRequired": "Agree first that content may be sent to this model.",
+  "formatIpcError.decisionModelLimit": "No more decision models can be added. Remove one you do not use first.",
   "formatIpcError.subscriptionRuntimeUnauthenticated": "The subscription runtime publisher could not be verified. Follow the official setup guide to verify or reinstall it, then check again.",
   "formatIpcError.subscriptionRuntimeReleaseMetadataUnavailable": "The subscription runtime release could not be verified: on Linux, Ave checks Anthropic's signed release manifest from downloads.claude.ai, and that host could not be reached. Allow HTTPS access to downloads.claude.ai (directly or through the system proxy), then check again. Verification has no offline bypass.",
   "formatIpcError.subscriptionProxyUnusable": "Ave cannot start the subscription runtime on the configured proxy. It needs one HTTP or HTTPS proxy without a password for all hosts of the subscription.",
