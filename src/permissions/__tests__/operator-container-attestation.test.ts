@@ -1,5 +1,6 @@
 import { generateKeyPairSync, sign } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { setProcessPlatform } from "../../__tests__/test-helpers.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import {
@@ -13,6 +14,29 @@ import {
   verifyOperatorContainerAttestationEvidence,
   type OperatorAttestationIo,
 } from "../operator-container-attestation.js";
+
+// Only production verification reads through these calls, and only while a test sets the host.
+const production = vi.hoisted(() => ({ host: undefined as OperatorAttestationIo | undefined }));
+vi.mock("node:fs/promises", async original => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  const { constants } = await vi.importActual<typeof import("node:fs")>("node:fs");
+  return {
+    ...actual,
+    open: async (path: string, flags: number) => {
+      if (!production.host) return actual.open(path, flags);
+      const handle = await production.host.openReadOnly(path, { directory: (flags & constants.O_DIRECTORY) !== 0 });
+      return {
+        ...handle,
+        read: async (target: Buffer, offset: number, length: number) =>
+          ({ bytesRead: Buffer.from(await handle.readFile()).copy(target, offset, offset, offset + length) }),
+      };
+    },
+    readFile: async (path: string) => production.host ? production.host.readFile(path) : actual.readFile(path),
+    readlink: async (path: string) => production.host ? production.host.readlink(path) : actual.readlink(path),
+    realpath: async (path: string) => production.host ? production.host.realpath(path) : actual.realpath(path),
+    statfs: async (path: string) => production.host ? { type: await production.host.statfsType(path) } : actual.statfs(path),
+  };
+});
 
 const NOW = 1_800_000_000;
 const TRUST_ROOT = "/etc/ave/operator-trust.d";
@@ -827,5 +851,68 @@ describe("operator container attestation", () => {
     mutate(f);
     await expect(verifyOperatorContainerAttestationEvidence(ATTESTATION_PATH, f.deps))
       .rejects.toThrow(`operator-container-attestation:${code}`);
+  });
+});
+
+describe("published operator container capability", () => {
+  const hostPlatform = process.platform;
+  afterEach(() => {
+    production.host = undefined;
+    setProcessPlatform(hostPlatform);
+    vi.useRealTimers();
+    vi.resetModules();
+  });
+
+  async function productionHost() {
+    const f = fixture();
+    production.host = f.io;
+    setProcessPlatform("linux");
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW * 1_000 });
+    vi.resetModules();
+    return { f, attestation: await import("../operator-container-attestation.js") };
+  }
+
+  async function acquireForGrant(attestation: Awaited<ReturnType<typeof productionHost>>["attestation"]) {
+    const acquired = await attestation.acquirePublishedOperatorContainerCapabilityForGrant();
+    if (!acquired) throw new Error("No capability is published");
+    return acquired;
+  }
+
+  it("publishes verified evidence once and hands out leases that one grant can use", async () => {
+    const { attestation } = await productionHost();
+    expect(attestation.isOperatorContainerPublished()).toBe(false);
+    await expect(attestation.acquirePublishedOperatorContainerCapabilityForGrant()).resolves.toBeNull();
+    const audit = await attestation.verifyAndPublishOperatorContainerAttestation(ATTESTATION_PATH);
+    expect(audit).toMatchObject({ expiresAt: NOW + 120, isolation: validClaims().isolation, limits: validClaims().cgroup.limits });
+    expect(attestation.isOperatorContainerPublished()).toBe(true);
+    await expect(attestation.verifyAndPublishOperatorContainerAttestation(ATTESTATION_PATH))
+      .rejects.toThrow("capability-already-published");
+
+    const { capability, revalidationLease } = await acquireForGrant(attestation);
+    expect(await attestation.acquirePublishedOperatorContainerCapability()).toBe(capability);
+    expect(attestation.getOperatorContainerCapabilityAuditProjection(capability)).toEqual(audit);
+    expect(attestation.isCurrentPublishedOperatorContainerCapability(capability)).toBe(true);
+    expect(attestation.isCurrentPublishedOperatorContainerCapability({ ...capability })).toBe(false);
+    expect(attestation.consumeOperatorContainerRevalidationLease(capability, { ...revalidationLease })).toBe(false);
+    expect(attestation.consumeOperatorContainerRevalidationLease(capability, revalidationLease)).toBe(true);
+    expect(attestation.consumeOperatorContainerRevalidationLease(capability, revalidationLease)).toBe(false);
+  });
+
+  it("withdraws the published capability when the signed time ends", async () => {
+    const { attestation } = await productionHost();
+    await attestation.verifyAndPublishOperatorContainerAttestation(ATTESTATION_PATH);
+    const { capability, revalidationLease } = await acquireForGrant(attestation);
+    vi.setSystemTime((NOW + 120) * 1_000);
+    await expect(attestation.acquirePublishedOperatorContainerCapability()).rejects.toThrow("capability-expired");
+    expect(attestation.isCurrentPublishedOperatorContainerCapability(capability)).toBe(false);
+    expect(attestation.consumeOperatorContainerRevalidationLease(capability, revalidationLease)).toBe(false);
+  });
+
+  it("refuses the published capability after the process left its attested container", async () => {
+    const { f, attestation } = await productionHost();
+    await attestation.verifyAndPublishOperatorContainerAttestation(ATTESTATION_PATH);
+    f.io.links.set(`${PROC_ROOT}/ns/net`, "net:[9999]");
+    await expect(attestation.acquirePublishedOperatorContainerCapabilityForGrant())
+      .rejects.toThrow("capability-process-changed");
   });
 });
