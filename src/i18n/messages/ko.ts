@@ -7485,7 +7485,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "usageDashboard.backgroundKind.suggestedReplies": "후속 입력 제안",
   "usageDashboard.backgroundKind.permission": "권한 검토",
   "usageDashboard.backgroundKind.workReport": "업무 보고",
-  "usageDashboard.backgroundKind.plugin": "플러그인",
+  "usageDashboard.backgroundKind.plugin": "익스텐션",
   "usageDashboard.backgroundKind.usageSummary": "사용량 요약",
   "usageDashboard.backgroundKind.other": "기타",
   "usageDashboard.topConversations": "가격이 확인된 지출 기준 상위 세션 5개",

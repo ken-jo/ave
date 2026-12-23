@@ -7483,7 +7483,7 @@ export const en = {
   "usageDashboard.backgroundKind.suggestedReplies": "Suggested replies",
   "usageDashboard.backgroundKind.permission": "Permission review",
   "usageDashboard.backgroundKind.workReport": "Work reports",
-  "usageDashboard.backgroundKind.plugin": "Plugins",
+  "usageDashboard.backgroundKind.plugin": "Extensions",
   "usageDashboard.backgroundKind.usageSummary": "Usage summary",
   "usageDashboard.backgroundKind.other": "Other",
   "usageDashboard.topConversations": "Top 5 sessions by priced spend",
