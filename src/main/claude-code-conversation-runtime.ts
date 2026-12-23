@@ -194,11 +194,11 @@ export class ClaudeCodeConversationRuntime {
         onMessage: (message, bytes) => {
           if (failure || ended) return;
           try {
-            const value = stream.accept(message);
+            const values = stream.accept(message);
             // Partial records repeat what the complete ones hold, with a frame around every few characters. Only the text kept from them counts.
-            outputBytes += (message as { type?: unknown }).type === "stream_event" ? Buffer.byteLength(value?.text ?? "") : bytes;
+            outputBytes += (message as { type?: unknown }).type === "stream_event" ? values.reduce((total, { text }) => total + Buffer.byteLength(text), 0) : bytes;
             if (outputBytes > CLAUDE_CODE_MAX_OUTPUT_BYTES) throw operationFailed();
-            if (value && !toolBoundary) push(value);
+            if (!toolBoundary) for (const value of values) push(value);
           } catch (error) { fail(streamFailure(error)); }
         },
         onError: () => fail(operationFailed("output")),
