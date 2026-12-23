@@ -26,7 +26,7 @@ test.describe('a profile that also saved a model for the fallback vendor', () =>
     expect(model).toBeTruthy();
 
     await mainWindow.getByTestId('iab-status-model').click();
-    await mainWindow.getByTestId(`model-quick-picker-option:${before.llm.provider}:${model}`).click();
+    await mainWindow.locator(`[data-model-value="api:${before.llm.provider}::${model}"]`).click();
     await expect.poll(async () => {
       const settings = await mainWindow.evaluate(() => (window as unknown as { aveApi: AveApi }).aveApi.getSettings());
       return settings.llm.retiredProvider ?? null;

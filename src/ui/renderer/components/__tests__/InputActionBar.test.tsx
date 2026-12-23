@@ -9,6 +9,8 @@ import { SessionGoalPanel } from "../SessionGoalPanel.js";
 import { SessionTasksPanel } from "../SessionTasksPanel.js";
 import { MAIN_WINDOW_MIN_WIDTH } from "../../../../shared/shell-geometry.js";
 import type { ConversationShellRoute, ConversationShellRouteStatus } from "../../../../shared/conversation-shell-route.js";
+import type { SubscriptionRuntimeId, SubscriptionRuntimeStatus } from "../../../../shared/subscription-runtime.js";
+import { ERROR_MESSAGE_KEYS } from "../../tabs/SubscriptionProvidersSection.js";
 import type { AveApi } from "../../types.js";
 import type { RolePreset } from "../../../../data/role-presets.js";
 import type {
@@ -19,7 +21,7 @@ import type {
 import type { InputStatusRow } from "../../hooks/use-input-status-row.js";
 import { TEST_IDS, testIdSelector } from "../../../../shared/test-ids.js";
 import { getLlmThinkingBudgetRungs } from "../../../../shared/llm-vendor-defaults.js";
-import { deferred, readRepoFile } from "../../../../__tests__/test-helpers.js";
+import { readRepoFile } from "../../../../__tests__/test-helpers.js";
 import { mergeLlmPatch } from "../../../../data/settings-normalization.js";
 import type { LLMSettingsPatch } from "../../../../data/settings-store.js";
 import { fakeAppSettings } from "../../../../../test/renderer/fake-app-settings.js";
@@ -36,8 +38,14 @@ const getSettings = vi.fn();
 const updateSettings = vi.fn();
 const hasApiKey = vi.fn(async () => false);
 const onSettingsUpdated = vi.fn((_listener: (settings: ReturnType<typeof fakeAppSettings>) => void) => () => {});
-const subscriptionUseApiForChat = vi.fn(async () => ({ ok: true }));
-const subscriptionRuntimeStatus = vi.fn(async (provider: string) => ({ ok: true, status: { provider, connection: "connected" } }));
+const subscriptionUseApiForChat = vi.fn<AveApi["subscriptionUseApiForChat"]>(async () => ({ ok: true }));
+const subscriptionUseForChat = vi.fn<AveApi["subscriptionUseForChat"]>();
+const signedIn = (provider: SubscriptionRuntimeId): SubscriptionRuntimeStatus => ({
+  provider, runtime: "ready", connection: "connected",
+} as SubscriptionRuntimeStatus);
+const subscriptionRuntimeStatus = vi.fn<AveApi["subscriptionRuntimeStatus"]>();
+const subscriptionListModels = vi.fn<AveApi["subscriptionListModels"]>();
+let subscriptionStatusChanged: ((event: { provider: SubscriptionRuntimeId }) => void) | null = null;
 // The permission card persists through the same two calls Settings → Permissions makes.
 const setMode = vi.fn();
 const reviewerDispatch = vi.fn();
@@ -71,7 +79,13 @@ vi.mock("../../api-client.js", () => ({
     updateSettings,
     onSettingsUpdated,
     subscriptionUseApiForChat,
+    subscriptionUseForChat,
     subscriptionRuntimeStatus,
+    subscriptionListModels,
+    onSubscriptionRuntimeStatusUpdated: (listener: (event: { provider: SubscriptionRuntimeId }) => void) => {
+      subscriptionStatusChanged = listener;
+      return () => { subscriptionStatusChanged = null; };
+    },
     hasApiKey,
   }),
 }));
@@ -796,6 +810,14 @@ describe("permission card (status-row permission cell)", () => {
   });
 });
 
+const optionValues = (card: HTMLElement) =>
+  [...card.querySelectorAll("[role='option']")].map((option) => option.getAttribute("data-model-value"));
+const findOption = (card: HTMLElement, value: string) => waitFor(() => {
+  const option = card.querySelector<HTMLElement>(`[role='option'][data-model-value="${value}"]`);
+  if (!option) throw new Error(`the picker does not offer ${value}`);
+  return option;
+});
+
 describe("model card (status-row model cell)", () => {
   it.each([{ pinnedModels: [] }, { pinnedModels: ["gpt-5.4"] }])("releases retirement after explicitly picking the migrated model: %j", async ({ pinnedModels }) => {
     const settings = fakeAppSettings({ llm: {
@@ -805,13 +827,16 @@ describe("model card (status-row model cell)", () => {
       vendors: { openai: { model: "gpt-5.4" } },
     } });
     getSettings.mockResolvedValue(settings);
+    hasApiKey.mockResolvedValue(true);
     updateSettings.mockImplementation(async (patch: { llm?: LLMSettingsPatch }) => {
       settings.llm = mergeLlmPatch(settings.llm, patch.llm ?? {}, settings.marketplace.installedProviderPresets);
       return settings;
     });
     const { getByTestId, findByTestId, queryByTestId } = renderBar();
     fireEvent.click(getByTestId("iab-status-model"));
-    const model = await findByTestId("model-quick-picker-option:openai:gpt-5.4");
+    const card = await findByTestId("model-quick-picker");
+    if (pinnedModels.length === 0) fireEvent.click(await findByTestId("model-picker-tab:api:openai"));
+    const model = await findOption(card, "api:openai::gpt-5.4");
     await act(async () => { fireEvent.click(model); });
     await waitFor(() => expect(settings.llm.retiredProvider).toBeUndefined());
     expect(updateSettings).toHaveBeenCalledWith({ llm: { provider: "openai", vendors: { openai: { model: "gpt-5.4" } } } });
@@ -820,6 +845,7 @@ describe("model card (status-row model cell)", () => {
 
   /** Settings where two models are pinned and offered, and one pinned id is offered by nothing. */
   const settingsWithPins = () => ({
+    activeChatModel: { kind: "api", vendor: "openai-compatible", model: "qwen3.8-27b-gguf" },
     llm: {
       provider: "openai-compatible",
       activeChatRuntime: { kind: "api" },
@@ -845,22 +871,19 @@ describe("model card (status-row model cell)", () => {
   beforeEach(() => {
     getSettings.mockReset();
     updateSettings.mockReset();
-    subscriptionUseApiForChat.mockClear();
+    hasApiKey.mockReset().mockResolvedValue(false);
+    subscriptionUseApiForChat.mockReset().mockResolvedValue({ ok: true });
+    subscriptionUseForChat.mockReset().mockImplementation(async (provider) => ({ ok: true, status: signedIn(provider) }));
+    // The one signed-in plan of this suite; the others are not installed.
+    subscriptionRuntimeStatus.mockReset().mockImplementation(async (provider) => ({
+      ok: true,
+      status: provider === "codex" ? signedIn(provider) : { ...signedIn(provider), runtime: "not-configured", connection: "signed-out" },
+    }));
+    subscriptionListModels.mockReset().mockImplementation(async (provider) => ({
+      ok: true, status: signedIn(provider), models: [{ id: "plan-large", displayName: "Plan Large", isDefault: true }],
+    } as Awaited<ReturnType<AveApi["subscriptionListModels"]>>));
     getSettings.mockResolvedValue(settingsWithPins());
     updateSettings.mockResolvedValue({});
-  });
-
-  it("names the vendor in the card, where the status row no longer says it", async () => {
-    // The literal the catalogue holds for this vendor, not the same lookup the component makes; a derived
-    // expectation would agree with a wrong label. The suite renders in Korean (src/i18n/testing/vitest-ambient-intl.ts).
-    const vendorLabel = "사용자 지정 제공업체";
-    const { getByTestId, findByTestId } = renderBar({ onOpenModelSettings: vi.fn() });
-    fireEvent.click(getByTestId("iab-status-model"));
-    const card = await findByTestId("model-quick-picker");
-    await waitFor(() => expect(card.querySelectorAll("[role='option']").length).toBe(2));
-    const current = card.querySelector("[role='option'][aria-selected='true']");
-    expect(current?.textContent).toContain(vendorLabel);
-    expect(current?.textContent).toContain("qwen3.8-27b-gguf");
   });
 
   it("opens the card instead of leaving for Settings", async () => {
@@ -941,31 +964,41 @@ describe("model card (status-row model cell)", () => {
     expect(without.getByTestId("iab-status-model")).toBeTruthy();
   });
 
-  it("lists the pinned models only — in pinned order, and none that nothing offers", async () => {
-    const { getByTestId, findByTestId } = renderBar({ onOpenModelSettings: vi.fn() });
-    fireEvent.click(getByTestId("iab-status-model"));
-    const card = await findByTestId("model-quick-picker");
-    await waitFor(() => expect(card.querySelectorAll("[role='option']").length).toBe(2));
-    const ids = [...card.querySelectorAll("[role='option'] button")].map((b) => b.getAttribute("data-testid"));
-    expect(ids).toEqual([
-      "model-quick-picker-option:openai-compatible:qwen3.8-27b-nvfp4",
-      "model-quick-picker-option:openai-compatible:qwen3.8-27b-gguf",
+  const openPicker = async (view: ReturnType<typeof renderBar>) => {
+    await act(async () => { fireEvent.click(view.getByTestId("iab-status-model")); });
+    return view.findByTestId("model-quick-picker");
+  };
+  const onSubscription = (model: string | null) => {
+    const base = settingsWithPins();
+    return {
+      ...base,
+      activeChatModel: { kind: "subscription", provider: "codex", model },
+      llm: { ...base.llm, activeChatRuntime: { kind: "subscription", provider: "codex", ...(model ? { model } : {}) } },
+    };
+  };
+
+  it("opens on the favorites, in their order, with the model in use marked", async () => {
+    const card = await openPicker(renderBar());
+    await findOption(card, "api:openai-compatible::qwen3.8-27b-gguf");
+    expect(optionValues(card)).toEqual([
+      "api:openai-compatible::qwen3.8-27b-nvfp4",
+      "api:openai-compatible::qwen3.8-27b-gguf",
     ]);
-    // The one the chat is on is marked as such.
-    expect(card.querySelector("[role='option'][aria-selected='true'] button")?.getAttribute("data-testid"))
-      .toBe("model-quick-picker-option:openai-compatible:qwen3.8-27b-gguf");
+    expect(card.querySelector("[role='option'][aria-selected='true']")?.getAttribute("data-model-value"))
+      .toBe("api:openai-compatible::qwen3.8-27b-gguf");
+  });
+
+  it("opens on the tab of the model in use when there are no favorites", async () => {
+    getSettings.mockResolvedValue({ ...settingsWithPins(), llm: { ...settingsWithPins().llm, pinnedModels: [] } });
+    const card = await openPicker(renderBar());
+    await findOption(card, "api:openai-compatible::qwen3.8-27b-gguf");
+    expect(card.querySelector("[role='tab'][aria-selected='true']")?.getAttribute("data-tab-id")).toBe("api:openai-compatible");
   });
 
   it("persists a pick at once and closes", async () => {
-    const { getByTestId, findByTestId, queryByTestId } = renderBar({ onOpenModelSettings: vi.fn() });
-    fireEvent.click(getByTestId("iab-status-model"));
-    const card = await findByTestId("model-quick-picker");
-    const option = await waitFor(() => {
-      const el = card.querySelector<HTMLButtonElement>("[data-testid='model-quick-picker-option:openai-compatible:qwen3.8-27b-nvfp4']");
-      if (!el) throw new Error("not yet");
-      return el;
-    });
-    fireEvent.click(option);
+    const view = renderBar();
+    const card = await openPicker(view);
+    fireEvent.click(await findOption(card, "api:openai-compatible::qwen3.8-27b-nvfp4"));
     expect(updateSettings).toHaveBeenCalledWith({
       llm: {
         provider: "openai-compatible",
@@ -973,100 +1006,74 @@ describe("model card (status-row model cell)", () => {
       },
     });
     // Already on the API path: no runtime switch is sent.
-    await waitFor(() => expect(queryByTestId("model-quick-picker")).toBeNull());
+    await waitFor(() => expect(view.queryByTestId("model-quick-picker")).toBeNull());
     expect(subscriptionUseApiForChat).not.toHaveBeenCalled();
   });
 
-  it("checks current status before showing a saved subscription when opening the picker", async () => {
-    const llm = { activeChatRuntime: { kind: "subscription", provider: "codex", model: "example-model" } } as const;
-    getSettings.mockResolvedValue(fakeAppSettings({ llm, activeChatModel: { ...llm.activeChatRuntime } }));
-    subscriptionRuntimeStatus.mockResolvedValueOnce({ ok: true, status: { provider: "codex", connection: "signed-out" } });
+  it("switches the chat to a picked subscription model", async () => {
     const view = renderBar();
-    await act(async () => { fireEvent.click(view.getByTestId("iab-status-model")); });
-    expect(view.queryByTestId("model-quick-picker-option:codex")).toBeNull();
-    expect(subscriptionRuntimeStatus).toHaveBeenLastCalledWith("codex", { refresh: true });
-  });
-
-  it("checks current status after a settings broadcast beats the initial picker read", async () => {
-    const llm = { activeChatRuntime: { kind: "subscription", provider: "codex", model: "example-model" } } as const;
-    const connected = fakeAppSettings({ llm, activeChatModel: llm.activeChatRuntime });
-    const initialSettings = deferred<typeof connected>();
-    const live = deferred<Awaited<ReturnType<typeof subscriptionRuntimeStatus>>>();
-    getSettings.mockReturnValue(initialSettings.promise);
-    subscriptionRuntimeStatus.mockReturnValueOnce(live.promise);
-    const view = renderBar();
-    fireEvent.click(view.getByTestId("iab-status-model"));
-    const update = onSettingsUpdated.mock.lastCall?.[0];
-    if (!update) throw new Error("Missing settings listener");
-    act(() => update(connected));
-    await act(async () => { initialSettings.resolve(connected); });
-    expect(subscriptionRuntimeStatus).toHaveBeenLastCalledWith("codex", { refresh: true });
-
-    act(() => update(connected));
-    await act(async () => { live.resolve({ ok: true, status: { provider: "codex", connection: "signed-out" } }); });
-    expect(view.queryByTestId("model-quick-picker-option:codex")).toBeNull();
-  });
-
-  it.each([
-    ["sign-out", "connected"],
-    ["reconnect", "signed-out"],
-  ] as const)("keeps the settings projection after a superseded opening reply following %s", async (_change, staleConnection) => {
-    const llm = { activeChatRuntime: { kind: "subscription", provider: "codex", model: "example-model" } } as const;
-    const connected = fakeAppSettings({ llm, activeChatModel: llm.activeChatRuntime });
-    const signedOut = fakeAppSettings({ llm, activeChatModel: { kind: "none", reason: "no-connected-provider" } });
-    const reconnecting = staleConnection === "signed-out";
-    const latest = reconnecting ? connected : signedOut;
-    const live = deferred<Awaited<ReturnType<typeof subscriptionRuntimeStatus>>>();
-    getSettings.mockResolvedValue(reconnecting ? signedOut : connected);
-    subscriptionRuntimeStatus.mockReturnValueOnce(live.promise);
-    const view = renderBar();
-    await act(async () => { fireEvent.click(view.getByTestId("iab-status-model")); });
-    expect(subscriptionRuntimeStatus).toHaveBeenLastCalledWith("codex", { refresh: true });
-    const update = onSettingsUpdated.mock.lastCall?.[0];
-    if (!update) throw new Error("Missing settings listener");
-    act(() => update(latest));
-    const reply = { ok: true, status: { provider: "codex", connection: staleConnection }, superseded: true } as const;
-    await act(async () => { live.resolve(reply); });
-
-    expect(view.getByTestId("model-quick-picker")).toBeInTheDocument();
-    const row = view.queryByTestId("model-quick-picker-option:codex");
-    expect(row?.closest("[role='option']")?.getAttribute("aria-selected") === "true")
-      .toBe(latest.activeChatModel.kind === "subscription");
+    const card = await openPicker(view);
+    fireEvent.click(await waitFor(() => view.getByTestId("model-picker-tab:codex")));
+    fireEvent.click(await findOption(card, "codex::plan-large"));
+    expect(subscriptionUseForChat).toHaveBeenCalledWith("codex", "plan-large");
+    await waitFor(() => expect(view.queryByTestId("model-quick-picker")).toBeNull());
     expect(updateSettings).not.toHaveBeenCalled();
   });
 
-  it("drops a disconnected subscription from an open picker and adds it back after sign-in", async () => {
-    const llm = { activeChatRuntime: { kind: "subscription", provider: "codex", model: "example-model" } } as const;
-    const connected = fakeAppSettings({ llm, activeChatModel: { ...llm.activeChatRuntime } });
-    const signedOut = fakeAppSettings({ llm, activeChatModel: { kind: "none", reason: "no-connected-provider" } });
-    getSettings.mockResolvedValue(connected);
+  it("stays open and says why when a pick is refused", async () => {
+    subscriptionUseForChat.mockResolvedValue({ ok: false, error: "subscription-runtime-unauthenticated" });
     const view = renderBar();
-    fireEvent.click(view.getByTestId("iab-status-model"));
-    const row = "model-quick-picker-option:codex";
-    expect(await view.findByTestId(row)).toHaveTextContent("example-model");
-    const update = onSettingsUpdated.mock.lastCall?.[0];
-    if (!update) throw new Error("Missing settings listener");
-    act(() => update(signedOut));
-    expect(view.queryByTestId(row)).toBeNull();
-    act(() => update(connected));
-    expect(await view.findByTestId(row)).toHaveTextContent("example-model");
+    const card = await openPicker(view);
+    fireEvent.click(await waitFor(() => view.getByTestId("model-picker-tab:codex")));
+    fireEvent.click(await findOption(card, "codex::plan-large"));
+    expect(await view.findByTestId("model-quick-picker-refusal")).toHaveTextContent(t(ERROR_MESSAGE_KEYS["subscription-runtime-unauthenticated"]));
+    updateSettings.mockRejectedValue(new Error("write failed"));
+    fireEvent.click(view.getByTestId("model-picker-tab:api:openai-compatible"));
+    fireEvent.click(await findOption(card, "api:openai-compatible::qwen3.8-27b-nvfp4"));
+    await waitFor(() => expect(view.getByTestId("model-quick-picker-refusal")).toHaveTextContent(t("modelPicker.saveFailed")));
+    expect(card).toBeInTheDocument();
   });
 
-  it("also leaves a subscription runtime for the API path when a pin is chosen", async () => {
-    getSettings.mockResolvedValue({
-      ...settingsWithPins(),
-      activeChatModel: { kind: "subscription", provider: "codex", model: null },
-      llm: { ...settingsWithPins().llm, activeChatRuntime: { kind: "subscription", provider: "codex" } },
-    });
-    const { getByTestId, findByTestId } = renderBar({ onOpenModelSettings: vi.fn() });
-    fireEvent.click(getByTestId("iab-status-model"));
-    const card = await findByTestId("model-quick-picker");
-    const option = await waitFor(() => {
-      const el = card.querySelector<HTMLButtonElement>("[data-testid='model-quick-picker-option:openai-compatible:qwen3.8-27b-nvfp4']");
-      if (!el) throw new Error("not yet");
-      return el;
-    });
-    fireEvent.click(option);
+  it("closes on the model already in use without saving it again", async () => {
+    const view = renderBar();
+    const card = await openPicker(view);
+    fireEvent.click(await findOption(card, "api:openai-compatible::qwen3.8-27b-gguf"));
+    await waitFor(() => expect(view.queryByTestId("model-quick-picker")).toBeNull());
+    expect(updateSettings).not.toHaveBeenCalled();
+  });
+
+  it("shows known models at once, before any settings or subscription read made on opening", async () => {
+    getSettings.mockResolvedValue({ ...onSubscription("plan-large"), llm: { ...onSubscription("plan-large").llm, pinnedModels: [] } });
+    subscriptionRuntimeStatus.mockReturnValue(new Promise(() => {}));
+    const view = renderBar();
+    await act(async () => {});
+    getSettings.mockReturnValue(new Promise(() => {}));
+    fireEvent.click(view.getByTestId("iab-status-model"));
+    const card = view.getByTestId("model-quick-picker");
+    expect(optionValues(card)).toEqual(["codex::plan-large"]);
+    expect(card.querySelector("[role='option']")).toHaveAttribute("aria-selected", "true");
+    expect(subscriptionRuntimeStatus.mock.calls.every(([, options]) => options === undefined)).toBe(true);
+  });
+
+  it("drops a disconnected subscription's models from an open picker and offers them again after sign-in", async () => {
+    getSettings.mockResolvedValue({ ...onSubscription("plan-large"), llm: { ...onSubscription("plan-large").llm, pinnedModels: [] } });
+    const view = renderBar();
+    const card = await openPicker(view);
+    await findOption(card, "codex::plan-large");
+    subscriptionRuntimeStatus.mockImplementation(async (provider) => ({ ok: true, status: { ...signedIn(provider), connection: "signed-out" } }));
+    await act(async () => { subscriptionStatusChanged?.({ provider: "codex" }); });
+    expect(optionValues(card)).toEqual([]);
+    expect(view.getByTestId("model-picker-connect")).toBeInTheDocument();
+    subscriptionRuntimeStatus.mockImplementation(async (provider) => ({ ok: true, status: signedIn(provider) }));
+    await act(async () => { subscriptionStatusChanged?.({ provider: "codex" }); });
+    await findOption(card, "codex::plan-large");
+  });
+
+  it("leaves a subscription runtime for the API path when an API model is chosen", async () => {
+    getSettings.mockResolvedValue(onSubscription(null));
+    const view = renderBar();
+    const card = await openPicker(view);
+    fireEvent.click(await findOption(card, "api:openai-compatible::qwen3.8-27b-nvfp4"));
     expect(updateSettings).toHaveBeenCalledWith({
       llm: {
         provider: "openai-compatible",
@@ -1076,109 +1083,35 @@ describe("model card (status-row model cell)", () => {
     await waitFor(() => expect(subscriptionUseApiForChat).toHaveBeenCalledTimes(1));
   });
 
-  it("checks the subscription provider — not an API model — while a subscription runtime is active", async () => {
-    getSettings.mockResolvedValue({
-      ...settingsWithPins(),
-      activeChatModel: { kind: "subscription", provider: "codex", model: null },
-      llm: { ...settingsWithPins().llm, activeChatRuntime: { kind: "subscription", provider: "codex" } },
-    });
-    const { getByTestId, findByTestId } = renderBar({ onOpenModelSettings: vi.fn() });
-    fireEvent.click(getByTestId("iab-status-model"));
-    const card = await findByTestId("model-quick-picker");
-    await waitFor(() => expect(card.querySelectorAll("[role='option']").length).toBe(3));
-    const checked = card.querySelectorAll("[role='option'][aria-selected='true']");
-    expect(checked).toHaveLength(1);
-    expect(checked[0]?.querySelector("button")?.getAttribute("data-testid")).toBe("model-quick-picker-option:codex");
-    // The plan's brand, never the runtime's own name.
-    expect(checked[0]?.textContent).toContain("ChatGPT");
-    expect(checked[0]?.textContent).not.toContain("Codex");
-    // The API model that happens to share the settings the API path still holds (vendor "openai-compatible",
-    // model "qwen3.8-27b-gguf") is listed as an alternative, not marked as the route the chat is actually on.
-    expect(
-      card
-        .querySelector("[data-testid='model-quick-picker-option:openai-compatible:qwen3.8-27b-gguf']")
-        ?.closest("[role='option']")
-        ?.getAttribute("aria-selected"),
-    ).toBe("false");
-  });
-
-  it("disables the subscription row — it is a marker, not a pick, and stays out of the tab order", async () => {
-    getSettings.mockResolvedValue({
-      ...settingsWithPins(),
-      activeChatModel: { kind: "subscription", provider: "codex", model: null },
-      llm: { ...settingsWithPins().llm, activeChatRuntime: { kind: "subscription", provider: "codex" } },
-    });
-    const { getByTestId, findByTestId } = renderBar({ onOpenModelSettings: vi.fn() });
-    fireEvent.click(getByTestId("iab-status-model"));
-    const card = await findByTestId("model-quick-picker");
-    const button = await waitFor(() => {
-      const el = card.querySelector<HTMLButtonElement>("[data-testid='model-quick-picker-option:codex']");
-      if (!el) throw new Error("not yet");
-      return el;
-    });
-    expect(button.disabled).toBe(true);
-    // A disabled button never dispatches a click; nothing to guard against in the pick handler.
-    fireEvent.click(button);
-    expect(updateSettings).not.toHaveBeenCalled();
-    expect(subscriptionUseApiForChat).not.toHaveBeenCalled();
-  });
-
-  it("omits billing from the model picker without querying credentials", async () => {
-    getSettings.mockResolvedValue({
-      ...settingsWithPins(),
-      activeChatModel: { kind: "subscription", provider: "claude-code", model: null },
-      llm: { ...settingsWithPins().llm, activeChatRuntime: { kind: "subscription", provider: "claude-code" } },
-    });
-    hasApiKey.mockClear();
+  it("marks the subscription's model, not the API model settings still hold, while a subscription answers", async () => {
+    getSettings.mockResolvedValue(onSubscription("plan-large"));
     const view = renderBar();
-    fireEvent.click(view.getByTestId("iab-status-model"));
-    await view.findByTestId("model-quick-picker-option:claude-code");
-    const nvfp4 = await view.findByTestId("model-quick-picker-option:openai-compatible:qwen3.8-27b-nvfp4");
-    const gguf = await view.findByTestId("model-quick-picker-option:openai-compatible:qwen3.8-27b-gguf");
-    expect(view.getByTestId("model-quick-picker")).not.toHaveTextContent("API 키가 아닌 본인의 Claude 구독으로 청구됩니다.");
-    expect(gguf).not.toHaveTextContent("설정한 본인의 API 키로 청구됩니다.");
-    expect(hasApiKey).not.toHaveBeenCalled();
-    expect(nvfp4).not.toHaveTextContent("설정한 본인의 API 키로 청구됩니다.");
+    const card = await openPicker(view);
+    await findOption(card, "api:openai-compatible::qwen3.8-27b-gguf");
+    expect(card.querySelector("[role='option'][aria-selected='true']")).toBeNull();
+    fireEvent.click(view.getByTestId("model-picker-tab:codex"));
+    expect(await findOption(card, "codex::plan-large")).toHaveAttribute("aria-selected", "true");
   });
 
-  it("names the subscription provider in the primary column when the runtime has no model of its own", async () => {
-    getSettings.mockResolvedValue({
-      ...settingsWithPins(),
-      activeChatModel: { kind: "subscription", provider: "kimi-code", model: null },
-      llm: { ...settingsWithPins().llm, activeChatRuntime: { kind: "subscription", provider: "kimi-code" } },
+  it("keeps a starred subscription model in the same list as the starred API models", async () => {
+    const view = renderBar();
+    const card = await openPicker(view);
+    fireEvent.click(await waitFor(() => view.getByTestId("model-picker-tab:codex")));
+    await findOption(card, "codex::plan-large");
+    fireEvent.click(view.getByTestId("model-picker-star:codex::plan-large"));
+    expect(updateSettings).toHaveBeenCalledWith({
+      llm: { pinnedModels: [...settingsWithPins().llm.pinnedModels, "subscription:codex:plan-large"] },
     });
-    const { getByTestId, findByTestId } = renderBar({ onOpenModelSettings: vi.fn() });
-    fireEvent.click(getByTestId("iab-status-model"));
-    const card = await findByTestId("model-quick-picker");
-    const option = await waitFor(() => {
-      const el = card.querySelector<HTMLButtonElement>("[data-testid='model-quick-picker-option:kimi-code']");
-      if (!el) throw new Error("not yet");
-      return el;
-    });
-    const [vendorColumn, primaryColumn] = option.children;
-    // The muted vendor column would otherwise be the only place the label appears, leaving the primary
-    // column visually empty; the label moves there instead when the runtime has no model of its own.
-    expect(vendorColumn?.textContent).toBe("");
-    expect(primaryColumn?.textContent).toBe("Kimi");
+    fireEvent.click(view.getByTestId("model-picker-tab:favorites"));
+    expect(optionValues(card)).toContain("codex::plan-large");
   });
 
-  it("labels an unchosen subscription model as the CLI default", async () => {
-    getSettings.mockResolvedValue({
-      ...settingsWithPins(),
-      activeChatModel: { kind: "subscription", provider: "claude-code", model: null },
-      llm: { ...settingsWithPins().llm, activeChatRuntime: { kind: "subscription", provider: "claude-code" } },
-    });
-    const { getByTestId, findByTestId } = renderBar({ onOpenModelSettings: vi.fn() });
-    fireEvent.click(getByTestId("iab-status-model"));
-    const card = await findByTestId("model-quick-picker");
-    const option = await waitFor(() => {
-      const el = card.querySelector<HTMLButtonElement>("[data-testid='model-quick-picker-option:claude-code']");
-      if (!el) throw new Error("not yet");
-      return el;
-    });
-    const [vendorColumn, primaryColumn] = option.children;
-    expect(vendorColumn?.textContent).toBe("Claude");
-    expect(primaryColumn?.textContent).toBe(t("llmTab.cliDefaultModel"));
+  it("returns focus to the chip on Escape", async () => {
+    const view = renderBar();
+    await openPicker(view);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+    await waitFor(() => expect(view.queryByTestId("model-quick-picker")).toBeNull());
+    await waitFor(() => expect(view.getByTestId("iab-status-model")).toHaveFocus());
   });
 
   it("carries the reasoning control and the way to the full catalogue", async () => {
@@ -1205,25 +1138,6 @@ describe("model card (status-row model cell)", () => {
     } finally {
       unregister();
     }
-  });
-
-  it("still lists the current model when nothing is pinned, and says where to pin", async () => {
-    getSettings.mockResolvedValue({ ...settingsWithPins(), llm: { ...settingsWithPins().llm, pinnedModels: [] } });
-    const { getByTestId, findByTestId, queryByTestId } = renderBar({ onOpenModelSettings: vi.fn() });
-    fireEvent.click(getByTestId("iab-status-model"));
-    const card = await findByTestId("model-quick-picker");
-    await waitFor(() => expect(card.querySelectorAll("[role='option']").length).toBe(1));
-    expect(card.querySelector("[role='option'][aria-selected='true'] button")?.getAttribute("data-testid"))
-      .toBe("model-quick-picker-option:openai-compatible:qwen3.8-27b-gguf");
-    expect(await findByTestId("model-quick-picker-no-pins")).toBeTruthy();
-    // With pins, the hint is not there.
-    getSettings.mockResolvedValue(settingsWithPins());
-    fireEvent.keyDown(document, { key: "Escape" });
-    await waitFor(() => expect(queryByTestId("model-quick-picker")).toBeNull());
-    fireEvent.click(getByTestId("iab-status-model"));
-    const reopened = await findByTestId("model-quick-picker");
-    await waitFor(() => expect(reopened.querySelectorAll("[role='option']").length).toBe(2));
-    expect(queryByTestId("model-quick-picker-no-pins")).toBeNull();
   });
 });
 
@@ -1491,7 +1405,7 @@ describe("localized configured route billing accessibility", () => {
         expect(view.queryByTestId("iab-model-billing")).toBeNull();
         fireEvent.click(button);
         const card = await view.findByTestId("model-quick-picker");
-        await view.findByTestId("model-quick-picker-option:openai-compatible:qwen3.8-27b-nvfp4");
+        await findOption(card, "api:openai-compatible::qwen3.8-27b-nvfp4");
         expect(card).not.toHaveTextContent(apiKeyText);
       } finally {
         setLocale(previousLocale);
