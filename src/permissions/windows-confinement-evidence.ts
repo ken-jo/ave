@@ -1,6 +1,7 @@
 import { windowsExtensionPlan, type SandboxWindowsSubstrateInfo } from "../shared/sandbox-capability-info.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { getWindowsConfinementRoute } from "./os-sandbox.js";
+import { answerBeforeWatchEnds, type MxcEarlyStartAnswer } from "./mxc-start-watch.js";
 import { onWindowsExtensionIntegrityLoss } from "./windows-extension-integrity-loss.js";
 import { detectHostMxcPrerequisites, getHostWxcExecIdentity, isSharedMxcStartLoss, probeHostMxcPowerShellStart, resolveHostWxcExecPath, type WindowsPlatformIncompatibilityCode } from "./mxc-windows.js";
 import { detectMxcShellCapability, getExtensionBackendPlan, getWindowsConfinementIntentEpoch, getWindowsSandboxSubstrate, withdrawWindowsContainerRoutes } from "./sandbox-capability.js";
@@ -136,10 +137,10 @@ export class WindowsBackendEvidenceOwner {
   }
 }
 
-async function probeContainerPowerShellStart() {
+async function probeContainerPowerShellStart(early?: MxcEarlyStartAnswer) {
   const launcher = getHostWxcExecIdentity();
   await resolveHostWxcExecPath(launcher);
-  return await probeHostMxcPowerShellStart(launcher);
+  return await probeHostMxcPowerShellStart(launcher, early);
 }
 
 const containerEvidenceListeners = new Set<() => void>();
@@ -159,7 +160,7 @@ const containerBackend = new WindowsBackendEvidenceOwner({
       capability?.confidence === "verified" || plan?.selectedBackend === "mxc"
         ? getHostWxcExecIdentity() : undefined];
   },
-  probeRoute: async () => (await probeContainerPowerShellStart()).state === "available",
+  probeRoute: async () => (await answerBeforeWatchEnds(probeContainerPowerShellStart)).state === "available",
   probeAbsence: async () => {
     const support = await detectHostMxcPrerequisites();
     if (support.state !== "unavailable" || support.reason !== "container-unavailable"

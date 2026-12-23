@@ -16,6 +16,7 @@ import type { MemorySaveResultEvent, MemoryUndoResult } from "../../shared/memor
 import type { TurnReviewResult } from "../../shared/turn-change-review.js";
 import type { ShellTask, ShellTaskAction, ShellTaskActionResult } from "../../shared/shell-tasks.js";
 import type { SideChatOperationFailure } from "../../shared/side-chat-operation.js";
+import type { SessionSearchUnanswered } from "../../shared/session-search.js";
 import type { AdminPolicyDiagnostic } from "../../shared/policy-editability.js";
 // Types extracted from src/renderer.tsx.
 // Pure type declarations — no React runtime, no hook state, no side effects.
@@ -768,7 +769,7 @@ export type AvePreloadApi = {
   memoryUpdateIndexIfUnchanged: (expectedContent: string, nextContent: string) => Promise<boolean>;
   memoryUpdateIndexSections: (sections: { urgentMemory?: string; references?: string }) => Promise<unknown>;
   memoryListSessions: (opts?: ProjectQueryOptions) => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }>>;
-  memorySearchSessions: (q: string, opts?: ProjectQueryOptions) => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }>>;
+  memorySearchSessions: (q: string, opts?: ProjectQueryOptions) => Promise<Array<{ sessionId: string; title?: string; matchedMessage: string; timestamp: string }> | SessionSearchUnanswered>;
   memoryGetAgentsMd: () => Promise<import("../../shared/agents-md-contract.js").AgentsMdGetResult>;
   memoryUpdateAgentsMd: (baseline: string, content: string) => Promise<import("../../shared/agents-md-contract.js").AgentsMdSaveResult>;
   memoryGetUserPrefs: () => Promise<string>;
