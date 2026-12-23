@@ -63,11 +63,6 @@ registers; unpackaged, E2E, `AVE_HOME`-relocated and `--user-data-dir` launches
 skip and log the reason (`decideAveProtocolClientRegistration`,
 `src/main/ave-protocol-registration.ts`).
 
-A packaged app started with another `AVE_HOME` or with `--user-data-dir` also
-leaves the installed app's notification entry and login item alone: it shows
-notifications only inside the app, and "Launch at startup" is not applied. An
-unpacked copy started on the normal profile behaves like the installed app.
-
 Overrides:
 
 | Variable | Effect |

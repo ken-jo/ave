@@ -11,7 +11,7 @@ import { prepareDesktopRelease } from "./steps/desktop-release.js";
 import { createDesktopPower, desktopCalls, desktopCardPresenters, desktopFloatingDock, desktopEncryption, desktopPresenter, desktopProxy } from "./desktop-loopback.js";
 import { createMcpServerDisconnectedSink } from "../mcp/mcp-server-disconnect-sink.js";
 import { getAppWindows } from "../main/main-window.js";
-import { isIsolatedPackagedStart } from "../main/isolated-start.js";
+import { isIsolatedCopyStart } from "../main/isolated-start.js";
 import { isAppShutdownStarted, findSessionMainWindowContents, getMainWindow, getMainWindows, getPrimaryMainWindow, resolveQuestionSurface } from "../main/app-state.js";
 import { isAppUpdateInstallRequested } from "../main/app-update-install-intent.js";
 import { unregisterAllGlobalShortcuts } from "../main/global-shortcuts.js";
@@ -53,8 +53,8 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
   });
   let capture: AudioCaptureService | undefined;
   // On Windows, Electron's presenter points the user's `Ave` Start menu shortcut and the activator id stored in it at the running
-  // executable, whatever id the app sets. An isolated start therefore never creates it and keeps notifications in the app.
-  const osNotifications = process.platform !== "win32" || !isIsolatedPackagedStart();
+  // executable, whatever id the app sets. An isolated start of another copy therefore never creates it and keeps notifications in the app.
+  const osNotifications = () => !isIsolatedCopyStart();
   const dock = desktopFloatingDock(() => new ElectronFloatingDockSurface(hostDockThemeSource));
   const host: BootHost = {
     execPath: process.execPath,
@@ -85,17 +85,17 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
         });
       },
       // Notification support detection creates the OS presenter; see initializeNotificationPresenter.
-      initializeNotificationPresenter: desktopPresenter(() => osNotifications && Notification.isSupported()),
+      initializeNotificationPresenter: desktopPresenter(() => osNotifications() && Notification.isSupported()),
       notificationOptions: {
         isReady: () => app.isReady(),
         isAnyWindowFocused: () => BaseWindow.getAllWindows().some((window) => !window.isDestroyed() && window.isFocused()),
         notificationFactory: (options) => {
-          if (!osNotifications) throw new Error("OS notifications are off in an isolated start");
+          if (!osNotifications()) throw new Error("OS notifications are off in an isolated start");
           const notification = new Notification(options);
           return { show: () => notification.show(), on: (event, handler) => notification.on(event, handler) };
         },
-        notificationActivationRegistration: osNotifications && process.platform === "win32"
-          ? (handler) => Notification.handleActivation(handler) : null,
+        notificationActivationRegistration: process.platform === "win32"
+          ? (handler) => { if (osNotifications()) Notification.handleActivation(handler); } : null,
       },
       powerMonitor: createDesktopPower(powerMonitor),
       serverDisconnected: createMcpServerDisconnectedSink({

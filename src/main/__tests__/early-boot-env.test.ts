@@ -42,6 +42,11 @@ vi.mock("electron", () => ({
   protocol: mockedElectron.protocol,
   shell: mockedElectron.shell,
 }));
+const marker = vi.hoisted(() => ({ state: "absent" }));
+vi.mock("../ave-protocol-registration.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../ave-protocol-registration.js")>(),
+  getPackagedWindowsProtocolMarkerState: () => marker.state,
+}));
 vi.mock("../ensure-workspace-cwd.js", () => ({
   ensureWorkspaceCwd: mockedElectron.ensureWorkspaceCwd,
 }));
@@ -138,10 +143,12 @@ describe("runEarlyBootEnv", () => {
   });
 
   it.each([
-    { start: "another AVE_HOME", home: "C:\\Temp\\ave-copy", userDataDir: false, off: true },
-    { start: "--user-data-dir", home: undefined, userDataDir: true, off: true },
-    { start: "the normal profile", home: undefined, userDataDir: false, off: false },
-  ])("turns page notifications off in a packaged Windows start only when it is isolated: $start", ({ home, userDataDir, off }) => {
+    { start: "another AVE_HOME", home: "C:\\Temp\\ave-copy", userDataDir: false, installed: false, off: true },
+    { start: "--user-data-dir", home: undefined, userDataDir: true, installed: false, off: true },
+    { start: "another AVE_HOME, installed copy", home: "C:\\Temp\\ave-copy", userDataDir: true, installed: true, off: false },
+    { start: "the normal profile", home: undefined, userDataDir: false, installed: false, off: false },
+  ])("turns page notifications off in a packaged Windows start only for an isolated copy: $start", ({ home, userDataDir, installed, off }) => {
+    marker.state = installed ? "present" : "absent";
     setProcessPlatform("win32");
     vi.stubEnv("AVE_HOME", home);
     mockedElectron.app.commandLine.hasSwitch.mockImplementation((name) => name === "user-data-dir" && userDataDir);
@@ -150,6 +157,7 @@ describe("runEarlyBootEnv", () => {
       runEarlyBootEnv();
     } finally {
       mockedElectron.app.isPackaged = false;
+      marker.state = "absent";
       mockedElectron.app.commandLine.hasSwitch.mockReset().mockReturnValue(false);
     }
     expect(appended.some(({ name }) => name === "disable-notifications")).toBe(off);

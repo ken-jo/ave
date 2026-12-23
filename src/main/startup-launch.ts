@@ -1,8 +1,8 @@
-// Unpackaged builds and isolated starts never register login items; Windows persists --hidden while macOS applies the saved login-launch preference.
+// Unpackaged builds never register login items; Windows persists --hidden while macOS applies the saved login-launch preference.
 import { app } from "electron";
 import { createLogger } from "../lib/logger.js";
 import { getServices } from "./app-state.js";
-import { isIsolatedPackagedStart } from "./isolated-start.js";
+import { isIsolatedCopyStart } from "./isolated-start.js";
 import { readPersistedSystemBooleanSync } from "./persisted-settings-sync.js";
 import { t } from "../i18n/index.js";
 import { HIDDEN_LAUNCH_ARG } from "../shared/startup-launch-args.js";
@@ -42,7 +42,7 @@ export interface StartupLaunchDeps {
 function defaultDeps(): StartupLaunchDeps {
   return {
     isPackaged: () => app.isPackaged,
-    isIsolatedStart: isIsolatedPackagedStart,
+    isIsolatedStart: isIsolatedCopyStart,
     platform: () => process.platform,
     setLoginItemSettings: (settings) => app.setLoginItemSettings(settings),
     getLoginItemSettings: () => app.getLoginItemSettings(),
@@ -80,7 +80,7 @@ export function reconcileStartupLaunch(
     };
   }
 
-  // The login item is one per user: writing it here, on or off, would replace the installed app's.
+  // Windows keeps one login item per user: writing it here, on or off, would replace the installed app's.
   if (deps.isIsolatedStart()) {
     log.info("startup-launch: skipped in an isolated start — launchAtStartup=%s", input.launchAtStartup);
     return {

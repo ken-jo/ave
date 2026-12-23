@@ -1163,9 +1163,7 @@ Important rules:
   tray). Only a packaged app on its real profile registers itself as the OS
   `ave://` handler; unpackaged, E2E, relocated-`AVE_HOME` and `--user-data-dir`
   launches skip (`src/main/ave-protocol-registration.ts`), so a dev or test run
-  cannot take the installed app's deep links. The same isolated starts of a
-  packaged app also leave the user's login item alone, and on Windows they
-  show no OS notifications (`src/main/isolated-start.ts`). Launching the app again without
+  cannot take the installed app's deep links. Launching the app again without
   an `ave://` link restores and focuses
   the primary window — or opens a fresh primary when it was closed — instead of
   opening another beside it. `app-state.ts`

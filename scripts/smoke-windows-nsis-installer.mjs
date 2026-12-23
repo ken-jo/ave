@@ -21,7 +21,6 @@ import {
 } from "./lib/windows-disposable-smoke-gate.mjs";
 import {
   copyFileSync,
-  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -1944,18 +1943,15 @@ async function stopChildProcess(child, label) {
   });
 }
 
-function normalAppProfile() {
-  const { USERPROFILE, APPDATA } = process.env;
-  if (!USERPROFILE || !APPDATA) throw new Error("USERPROFILE and APPDATA must be set");
-  return { home: join(USERPROFILE, ".ave"), userData: join(APPDATA, "Ave") };
-}
-
 async function startInstalledApp(executable, timeoutMs, hostedProfile) {
   if (hostedOperationTimeout(timeoutMs) < timeoutMs) {
     throw new Error("hosted installer smoke has insufficient time for the app readiness window");
   }
-  // Only a start on the user's normal profile provisions the notification shortcut and activator checked below.
-  const { home: homeDir, userData: userDataDir } = normalAppProfile();
+  const userDataDir = hostedProfile?.userData ?? mkdtempSync(join(tmpdir(), "ave-nsis-smoke-user-data-"));
+  const homeDir = hostedProfile?.home ?? (process.env.AVE_HOME || join(process.env.USERPROFILE, ".ave"));
+  const cleanupUserData = () => {
+    if (!hostedProfile) removeTempDirBestEffort(userDataDir);
+  };
   const offerPath = process.env.AVE_PUBLISHED_UPDATER_OFFER;
   if (offerPath && !hostedProfile) throw new Error("Updater observation requires a fresh hosted profile");
   seedRehearsalSettings(userDataDir, { autoCheckEnabled: Boolean(offerPath) });
@@ -1967,92 +1963,107 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
   const logSnapshot = snapshotProductionLogs(homeDir);
   const env = prepareElectronLaunchEnv({
     ...process.env,
+    ...(hostedProfile && { AVE_HOME: homeDir }),
     ELECTRON_ENABLE_LOGGING: "1",
     AVE_DEV_CONSOLE: "0",
+    AVE_USER_DATA_DIR: userDataDir,
   });
-  delete env.AVE_HOME;
   if (process.env.AVE_RELEASE_REHEARSAL === "1") {
     delete env.GH_TOKEN;
     delete env.GITHUB_TOKEN;
     delete env.GITHUB_RUNTIME_TOKEN;
   }
 
-  const args = prepareElectronLaunchArgs([], env, { platform: "win32" });
+  const args = prepareElectronLaunchArgs([], env, {
+    profileName: "Ave",
+    platform: "win32",
+  });
 
-  return new Promise((resolvePromise, reject) => {
-    let output = "";
-    const launchedAt = Date.now();
-    process.stdout.write(`[windows-installer-smoke] installed app boot start: ${launchedAt}\n`);
-    const child = spawn(executable, [...new Set(args)], {
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
+  try {
+    return await new Promise((resolvePromise, reject) => {
+      let output = "";
+      const launchedAt = Date.now();
+      process.stdout.write(`[windows-installer-smoke] installed app boot start: ${launchedAt}\n`);
+      const child = spawn(executable, [...new Set(args)], {
+        env,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      });
 
-    const timer = setTimeout(async () => {
-      cleanupListeners();
-      try {
-        const productionLog = readProductionLogsSince(homeDir, logSnapshot);
-        if (offerPath) {
-          writeFileSync(offerPath, JSON.stringify({
-            ...updaterObservation(productionLog, process.env.AVE_PUBLISHED_EXPECTED_OFFER), feedConfig,
-          }));
-        }
-        process.stdout.write(`[windows-installer-smoke] installed app output:\n${output}\nproduction log tail:\n${productionLog.slice(-8_000)}\n`);
-        const readyAt = bootReadinessTimestamp(productionLog);
-        process.stdout.write(`[windows-installer-smoke] startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);
-        if (hostedProfile && !reachedBootReadiness(productionLog)) {
-          throw new Error(`installed app did not report boot readiness within ${timeoutMs}ms`);
-        }
-        if (hostedProfile) process.stdout.write("[windows-installer-smoke] installed app boot readiness confirmed\n");
-      } catch (error) {
+      const timer = setTimeout(async () => {
+        cleanupListeners();
         try {
-          await stopChildProcess(child, "installed app");
-        } catch (stopError) {
-          reject(new AggregateError([error, stopError], "installed app validation and termination failed"));
+          const productionLog = readProductionLogsSince(homeDir, logSnapshot);
+          if (offerPath) {
+            writeFileSync(offerPath, JSON.stringify({
+              ...updaterObservation(productionLog, process.env.AVE_PUBLISHED_EXPECTED_OFFER), feedConfig,
+            }));
+          }
+          process.stdout.write(`[windows-installer-smoke] installed app output:\n${output}\nproduction log tail:\n${productionLog.slice(-8_000)}\n`);
+          const readyAt = bootReadinessTimestamp(productionLog);
+          process.stdout.write(`[windows-installer-smoke] startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);
+          if (hostedProfile && !reachedBootReadiness(productionLog)) {
+            throw new Error(`installed app did not report boot readiness within ${timeoutMs}ms`);
+          }
+          if (hostedProfile) process.stdout.write("[windows-installer-smoke] installed app boot readiness confirmed\n");
+        } catch (error) {
+          try {
+            await stopChildProcess(child, "installed app");
+          } catch (stopError) {
+            reject(new AggregateError([error, stopError], "installed app validation and termination failed"));
+            return;
+          }
+          reject(error);
           return;
         }
-        reject(error);
-        return;
-      }
-      process.stdout.write(
-        `[windows-installer-smoke] app stayed up for ${timeoutMs}ms; launch smoke passed\n`,
-      );
-      resolvePromise({
-        child,
-        async stop() {
-          await stopChildProcess(child, "installed app");
-        },
+        process.stdout.write(
+          `[windows-installer-smoke] app stayed up for ${timeoutMs}ms; launch smoke passed\n`,
+        );
+        resolvePromise({
+          child,
+          async stop() {
+            try {
+              await stopChildProcess(child, "installed app");
+            } finally {
+              cleanupUserData();
+            }
+          },
+        });
+      }, timeoutMs);
+
+      const cleanupListeners = () => {
+        clearTimeout(timer);
+        child.stdout?.removeAllListeners("data");
+        child.stderr?.removeAllListeners("data");
+        child.removeAllListeners("error");
+        child.removeAllListeners("exit");
+      };
+
+      child.stdout?.on("data", (chunk) => {
+        output = captureOutputChunk(output, chunk).output;
       });
-    }, timeoutMs);
-
-    const cleanupListeners = () => {
-      clearTimeout(timer);
-      child.stdout?.removeAllListeners("data");
-      child.stderr?.removeAllListeners("data");
-      child.removeAllListeners("error");
-      child.removeAllListeners("exit");
-    };
-
-    child.stdout?.on("data", (chunk) => {
-      output = captureOutputChunk(output, chunk).output;
+      child.stderr?.on("data", (chunk) => {
+        output = captureOutputChunk(output, chunk).output;
+      });
+      child.on("error", (error) => {
+        cleanupListeners();
+        cleanupUserData();
+        reject(error);
+      });
+      child.on("exit", (code, signal) => {
+        cleanupListeners();
+        cleanupUserData();
+        reject(
+          new Error(
+            `installed app exited early with code=${code} signal=${signal ?? "none"}\n${output}`,
+          ),
+        );
+      });
     });
-    child.stderr?.on("data", (chunk) => {
-      output = captureOutputChunk(output, chunk).output;
-    });
-    child.on("error", (error) => {
-      cleanupListeners();
-      reject(error);
-    });
-    child.on("exit", (code, signal) => {
-      cleanupListeners();
-      reject(
-        new Error(
-          `installed app exited early with code=${code} signal=${signal ?? "none"}\n${output}`,
-        ),
-      );
-    });
-  });
+  } catch (err) {
+    cleanupUserData();
+    throw err;
+  }
 }
 
 async function assertCleanInstallSurface() {
@@ -2656,6 +2667,7 @@ async function runInstallerPass(
     // Let first launch create its protected home. A plain pre-launch mkdir
     // creates an inherited boundary that startup is required to refuse.
     const dataTargets = userDataTargets();
+    if (hostedProfile && !launchError) dataTargets.push(hostedProfile.home, hostedProfile.userData);
     createUserDataSentinels(dataTargets);
     await seedOwnedCurrentUserProtocol(state.machineInstall);
     // The compatibility-flag pass checks clean owned protocol keys with no
@@ -2695,7 +2707,7 @@ async function runInstallerPass(
     assertUserDataTargetsExist(dataTargets);
     if (launchError) throw launchError;
     hostedOperationTimeout(Infinity);
-    if (hostedProfile) process.stdout.write("[windows-installer-smoke] user-data sentinels preserved\n");
+    if (hostedProfile) process.stdout.write("[windows-installer-smoke] default and isolated user-data sentinels preserved\n");
   } catch (error) {
     if (rehearsal) process.stderr.write(`[windows-installer-smoke] ${new Date().toISOString()} pass failed before cleanup: ${error.message}\n`);
     // The smoke budget has expired. Cleanup uses its own operation limits.
@@ -2752,17 +2764,10 @@ async function main() {
       await runInstallerPass(installer, options, {
         keepAppData: true,
         launchInstalledApp: true,
-        hostedProfile: true,
+        hostedProfile: { home: join(profileRoot, "ave-home"), userData: join(profileRoot, "user-data") },
       });
     } finally {
       hostedDeadline = undefined;
-      // The evidence step reads the app logs here after the profile itself is removed.
-      try {
-        const logs = join(normalAppProfile().home, "logs");
-        if (existsSync(logs)) cpSync(logs, join(profileRoot, "ave-home", "logs"), { recursive: true });
-      } catch (error) {
-        process.stderr.write(`[windows-installer-smoke] warning: could not keep the app logs: ${error.message}\n`);
-      }
     }
     cleanupSmokeUserDataBestEffort();
     assertNoExistingUserDataTargets();
