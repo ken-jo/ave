@@ -210,9 +210,14 @@ test("a paired computer opens this one, works there as the remote user, and is o
       await composer.fill(text);
       await composer.press("Enter");
     };
+    const origin = laptop.evaluate(() => new Promise((resolve) => {
+      window.aveApi.onChatStream((event) => { if (event.type === "user_message") resolve(event.origin); });
+    }));
     await say("Hello from the laptop");
     await expect(laptop.getByText("First answer from the office.")).toBeVisible();
     await expect(office.page.getByText("First answer from the office.")).toHaveCount(0);
+    // The office took it as the remote user's, not as typed at its own keyboard.
+    expect(await origin).toBe("tailnet-surface");
     // Typed once, shown once.
     await expect(laptop.getByTestId("user-message-bubble")).toHaveCount(1);
     await laptop.screenshot({ path: testInfo.outputPath("laptop.png") });

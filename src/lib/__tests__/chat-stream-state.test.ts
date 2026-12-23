@@ -888,6 +888,7 @@ describe("applyUserMessageFrame", () => {
     const frame = { origin: "tailnet-surface" as const, text: "hello", messageId: "m1" };
     expect(applyUserMessageFrame(echo, { ...frame, sendRequestId: "send-1" })).toEqual([{ kind: "user", text: "hello", messageId: "m1" }]);
     expect(applyUserMessageFrame(echo, frame)).toHaveLength(2);
+    expect(applyUserMessageFrame([], { ...frame, sendRequestId: "send-1" })).toHaveLength(1);
   });
 
   it("appends a user row carrying its external origin for a bridge turn", () => {

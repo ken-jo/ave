@@ -450,7 +450,8 @@ export function applyUserMessageFrame(
   }
   // Host-submitted turns have no local echo; text origin alone cannot identify who initiated a turn. A remote user in a tile of
   // their own has one: only a tile names its send.
-  if (frame.hostSubmitted === true || (isExternalSurfaceInputOrigin(frame.origin) && frame.sendRequestId === undefined)) {
+  const echoed = frame.sendRequestId !== undefined && entries.some((e) => e.kind === "user" && e.awaitingHostId === true);
+  if (frame.hostSubmitted === true || (isExternalSurfaceInputOrigin(frame.origin) && !echoed)) {
     const text = typeof frame.text === "string" ? frame.text : "";
     if (text.length === 0) return entries;
     return [

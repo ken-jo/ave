@@ -101,10 +101,12 @@ describe("the screen of an opened computer", () => {
     reply(CHANNELS.settings.get, changedSettings);
     await call(CHANNELS.app.info);
     reply(CHANNELS.app.info, { version: "1", userDataPath: "/home/me" });
-    await vi.waitFor(() => expect(stream.lines()).toHaveLength(2));
-    expect(stream.text.value).not.toMatch(/mine alone|\/home\/me/);
+    await call(PERMISSIONS.sandboxCapability);
+    reply(PERMISSIONS.sandboxCapability, { platform: "win32", homePrivacyError: { path: "/home/me", category: "acl", extraPrincipals: ["someone"] } });
+    await vi.waitFor(() => expect(stream.lines()).toHaveLength(3));
+    expect(stream.text.value).not.toMatch(/mine alone|\/home\/me|someone/);
     reply("never-asked", "x");
-    expect(stream.lines()).toHaveLength(2);
+    expect(stream.lines()).toHaveLength(3);
   });
 
   it("passes on only the listed events, settings filtered there too", async () => {

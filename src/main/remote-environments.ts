@@ -2,7 +2,7 @@
 import { ipcMain, type WebContents } from "electron";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { RemoteEnvironmentIngress, RemoteEnvironmentRequest } from "../api/tailnet-remote-environment.js";
-import { CHANNELS, SETTINGS } from "../contract/app-contract.js";
+import { CHANNELS, PERMISSIONS, SETTINGS } from "../contract/app-contract.js";
 import type { RendererSettingsSnapshot } from "../ipc/domains/settings.js";
 import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
@@ -107,6 +107,8 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
       return settingsForRemoteScreen(value as unknown as RendererSettingsSnapshot, layouts.get(screen.environment));
     }
     if (channel === CHANNELS.app.info && isRecord(value)) return { ...value, userDataPath: "" };
+    // Names a folder of this computer and the accounts on it.
+    if (channel === PERMISSIONS.sandboxCapability && isRecord(value)) return { ...value, homePrivacyError: undefined };
     return value;
   };
 
