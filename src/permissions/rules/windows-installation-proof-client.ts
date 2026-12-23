@@ -11,6 +11,11 @@ import { windowsVerifiedExecutable, type VerifiedExecutable } from "../../shared
 export const WINDOWS_INSTALLATION_PROOF_WORKER_FILE = "windows-installation-proof-worker.js";
 /** A Git for Windows tree walk takes tens of seconds on a typical disk; a stuck walk is replaced after this. */
 const WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS = 300_000;
+/**
+ * A container command waits for a worker of its own, so that one is given up by its silence, not by the length of its
+ * walk: one group of paths took 2 s at most on a fully loaded PC, and its helper is stopped after 15 s.
+ */
+export const INSTALLATION_WORKER_SILENCE_MS = 60_000;
 
 export interface WindowsInstallation {
   readonly executable: string;
@@ -117,9 +122,13 @@ function proofWorker(owner: string): Worker {
   const worker = new Worker(entry, { workerData: { hostResources: getHostResources() } });
   worker.unref();
   worker.on("message", (message: unknown) => {
-    const reply = message as { id?: unknown; identity?: unknown; elapsedMs?: unknown } | null;
+    const reply = message as { id?: unknown; identity?: unknown; elapsedMs?: unknown; progress?: unknown } | null;
     const id = reply !== null && typeof reply === "object" && typeof reply.id === "number" ? reply.id : undefined;
     const request = id === undefined ? undefined : pending.get(id);
+    if (request?.worker === worker && reply?.progress === true) {
+      request.timer.refresh();
+      return;
+    }
     if (id === undefined || request === undefined || request.worker !== worker
       || !(reply?.identity === null || typeof reply?.identity === "string" && reply.identity.length > 0)
       || typeof reply.elapsedMs !== "number" || !Number.isFinite(reply.elapsedMs)
@@ -163,12 +172,12 @@ function requestProof(installation: WindowsInstallation, validationOf?: number):
     const timer = setTimeout(() => {
       refuse(id, "timeout");
       retire(worker, "timeout");
-    }, WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS);
+    }, installation.ownWorker ? INSTALLATION_WORKER_SILENCE_MS : WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS);
     timer.unref();
     pending.set(id, { worker, timer, settle });
     worker.ref();
     try {
-      worker.postMessage({ id, executable: installation.executable, roots: [...installation.roots], validationOf });
+      worker.postMessage({ id, executable: installation.executable, roots: [...installation.roots], validationOf, progress: installation.ownWorker });
     } catch {
       retire(worker, "worker-failed");
     }

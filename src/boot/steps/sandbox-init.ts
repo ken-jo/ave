@@ -29,7 +29,6 @@ import type { MxcSupport } from "../../permissions/mxc-windows.js";
 import type { EgressProtocolCoverage, SandboxContainerShellSupport, SandboxStartFailureCause, SandboxWindowsSubstrateInfo } from "../../shared/sandbox-capability-info.js";
 import type { WindowsMxcShellEgressMeasurement } from "../../permissions/sandbox-capability.js";
 import { denyUnenforceableKind, setWindowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
-import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../../shared/container-platform.js";
 import { checkSandboxSweepRoot } from "../../shared/ave-home-test-guard.js";
@@ -50,17 +49,11 @@ let runtimeRootFailure: "absent" | "unproved" | undefined;
 const PROOF_POLL_MS = 250;
 
 /**
- * How long the first container command waits for the check. The comparison takes 10-40 ms. The walk took 6 s at most and
- * starts over 4 s before a command can ask, so past this limit the worker hangs and the command proves synchronously.
- */
-export const POWERSHELL_CHECK_WAIT_MS = 5_000;
-
-/**
  * Starts proving the trusted installation the contained PowerShell parser runs, off the main thread in a worker of its
- * own. It starts no container, parses and grants nothing. `adopt` waits for that walk, compares its whole snapshot with
- * the tree again and hands the verdict to the synchronous cache; a mismatch, refusal, worker failure or the wait limit
- * adopts nothing and the command proves synchronously. The worker ends with `adopt`, or with `end` when no container
- * command can follow.
+ * own. It starts no container, parses and grants nothing. `adopt` waits for that walk however long it goes on, because
+ * repeating it blocks the window and waiting does not, compares its whole snapshot with the tree again and hands the
+ * verdict to the synchronous cache; a mismatch, refusal, failed or silent worker adopts nothing and the command proves
+ * synchronously. The worker ends with `adopt`, or with `end` when no container command can follow.
  */
 export function startContainedPowerShellCheck(): { readonly adopt: () => Promise<void>; readonly end: () => void } | undefined {
   const trusted = trustedWindowsPowerShellInstallation();
@@ -78,7 +71,7 @@ export function startContainedPowerShellCheck(): { readonly adopt: () => Promise
   const adopt = async (): Promise<void> => {
     const started = performance.now();
     try {
-      const proven = await raceWithTimeout(compare(), POWERSHELL_CHECK_WAIT_MS, () => new Error("PowerShell installation check did not answer in time"));
+      const proven = await compare();
       const adopted = proven !== null && adoptWindowsInstallationProof(installation.executable, installation.roots, proven.identity);
       log.debug({ elapsedMs: Math.round(performance.now() - started), proven: adopted }, "PowerShell installation check adopted for the first container command");
     } catch (error) {

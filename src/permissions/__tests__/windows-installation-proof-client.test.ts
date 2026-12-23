@@ -179,7 +179,11 @@ describe("Windows installation proof", () => {
     let release: string;
     const started: Worker[] = [];
     const exited: Worker[] = [];
-    const onWorker = (worker: Worker): void => { started.push(worker); worker.once("exit", () => exited.push(worker)); };
+    const onWorker = (worker: Worker): void => {
+      started.push(worker);
+      // A worker of the test before can still end now.
+      worker.once("exit", () => { if (started.includes(worker)) exited.push(worker); });
+    };
 
     beforeEach(() => {
       const folder = join(root, "PowerShell");
@@ -224,6 +228,51 @@ describe("Windows installation proof", () => {
       await vi.waitFor(() => expect(exited).toHaveLength(1));
       expect(client.windowsInstallationProofState(walking)).toBeUndefined();
       expect(client.lastWindowsInstallationProofRefusal()).toBe("ended");
+    });
+
+    describe("that goes silent", () => {
+      const turns = async (): Promise<void> => { for (let turn = 0; turn < 20; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
+      /** Sends one message to the worker's client, as if the worker had posted it. */
+      const say = async (message: unknown): Promise<void> => {
+        // Not vi.waitFor: it moves the faked clock.
+        while (started.length === 0) await turns();
+        started[0]?.emit("message", message);
+      };
+      const requestId = (): unknown => permissionEvents().filter(event => event.event === "windows_installation_proof" && event.phase === "start").at(-1)?.proofRequestId;
+
+      beforeEach(() => {
+        paths.mainDir = standInWorker("");
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      });
+      afterEach(() => { vi.useRealTimers(); });
+
+      it("keeps a walk that reports progress and gives up one that stops reporting", async () => {
+        await client.provenWindowsInstallation([own]);
+        for (let step = 0; step < 10; step += 1) {
+          await vi.advanceTimersByTimeAsync(client.INSTALLATION_WORKER_SILENCE_MS - 1);
+          await say({ id: requestId(), progress: true });
+        }
+        expect(client.windowsInstallationProofState(own)?.state).toBe("pending");
+        await vi.advanceTimersByTimeAsync(client.INSTALLATION_WORKER_SILENCE_MS);
+        await turns();
+        expect(client.windowsInstallationProofState(own)).toBeUndefined();
+        expect(client.lastWindowsInstallationProofRefusal()).toBe("timeout");
+        vi.useRealTimers();
+        await vi.waitFor(() => expect(exited).toHaveLength(1));
+      });
+
+      it("gives up a comparison that does not answer", async () => {
+        await client.provenWindowsInstallation([own]);
+        await say({ id: requestId(), identity: "volume:file", elapsedMs: 7 });
+        await vi.waitFor(() => expect(client.windowsInstallationProofState(own)?.state).toBe("ready"));
+        const walk = requestId();
+        const comparing = client.provenWindowsInstallation([own]);
+        await vi.waitFor(() => expect(requestId()).not.toBe(walk));
+        await vi.advanceTimersByTimeAsync(client.INSTALLATION_WORKER_SILENCE_MS);
+        expect(await comparing).toBeNull();
+        expect(client.windowsInstallationProofState(own)).toBeUndefined();
+        expect(client.lastWindowsInstallationProofRefusal()).toBe("timeout");
+      });
     });
 
     it("starts no second walk after a failed comparison", async () => {

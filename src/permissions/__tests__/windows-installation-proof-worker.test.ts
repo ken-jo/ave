@@ -30,10 +30,10 @@ describe.runIf(process.platform === "win32")("Windows installation proof worker"
   let root: string;
   let folder: string;
   let dependency: string;
-  const ask = (id: number, validationOf?: number): Reply => {
+  const ask = (id: number, validationOf?: number, progress?: true, reports: unknown[] = []): Reply => {
     const replies: Reply[] = [];
-    Object.assign(port, { postMessage: (reply: Reply) => replies.push(reply) });
-    port.emit("message", { id, executable: join(root, "tool.exe"), roots: [root], validationOf });
+    Object.assign(port, { postMessage: (reply: Reply | { id: number; progress: true }) => { if ("progress" in reply) reports.push(reply); else replies.push(reply); } });
+    port.emit("message", { id, executable: join(root, "tool.exe"), roots: [root], validationOf, progress });
     const [reply] = replies;
     if (reply === undefined) throw new Error("The worker did not reply");
     return reply;
@@ -58,6 +58,21 @@ describe.runIf(process.platform === "win32")("Windows installation proof worker"
   });
 
   afterEach(() => cleanupTmpDir(root));
+
+  it("reports progress during a walk only when asked, at most once a second", () => {
+    const now = vi.spyOn(performance, "now");
+    let clock = 0;
+    now.mockImplementation(() => clock += 600);
+    try {
+      const reports: unknown[] = [];
+      expect(ask(3, undefined, undefined, reports).identity).toBe("volume:image");
+      expect(reports).toEqual([]);
+      expect(ask(4, undefined, true, reports).identity).toBe("volume:image");
+      expect(reports).toEqual([{ id: 4, progress: true }, { id: 4, progress: true }]);
+    } finally {
+      now.mockRestore();
+    }
+  });
 
   it.each([
     ["a permission change on a checked folder", () => { execFileSync(win32SystemBinary("icacls.exe"), [folder, "/grant", "*S-1-5-32-545:(RX)"], { windowsHide: true }); }],

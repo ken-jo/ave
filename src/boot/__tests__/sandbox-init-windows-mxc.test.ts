@@ -144,7 +144,7 @@ vi.mock("../../permissions/os-sandbox.js", async () => {
 
 vi.mock("../../main/windows-process-token.js", () => ({ windowsTokenInformation: () => h.token }));
 import { stdioRoute } from "../../mcp/stdio-route.js";
-import { initSandboxGate, POWERSHELL_CHECK_WAIT_MS, startContainedPowerShellCheck } from "../steps/sandbox-init.js";
+import { initSandboxGate, startContainedPowerShellCheck } from "../steps/sandbox-init.js";
 import { adoptOfferedWindowsInstallation, offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
@@ -1104,25 +1104,20 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(h.adoptProof).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["walk", () => { h.proofState.mockReturnValue({ state: "pending" }); }],
-    ["comparison", () => {
-      h.proofState.mockReturnValue({ state: "ready", elapsedMs: 7 });
-      h.provenPowerShell.mockResolvedValueOnce(null).mockReturnValue(new Promise(() => {}));
-    }],
-  ])("a %s that does not answer holds the command for the wait limit only, and adopts nothing", async (_label, hang) => {
+  it("waits for a walk of any length and adopts its verdict", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
-      hang();
+      h.proofState.mockReturnValue({ state: "pending" });
       let settled = false;
       const adopting = startContainedPowerShellCheck()?.adopt().then(() => { settled = true; });
-      await vi.advanceTimersByTimeAsync(POWERSHELL_CHECK_WAIT_MS - 1);
+      await vi.advanceTimersByTimeAsync(120_000);
       expect(settled).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(settled).toBe(true);
+      expect(h.endProof).not.toHaveBeenCalled();
+      h.proofState.mockReturnValue({ state: "ready", elapsedMs: 120_000 });
+      h.provenPowerShell.mockResolvedValue({ identity: "system-volume:powershell" });
+      await vi.advanceTimersByTimeAsync(1_000);
       await adopting;
-      expect(h.adoptProof).not.toHaveBeenCalled();
-      expect(h.endProof).toHaveBeenCalledExactlyOnceWith(OWN_WORKER_POWERSHELL);
+      expect(h.adoptProof).toHaveBeenCalledExactlyOnceWith(POWERSHELL.executable, POWERSHELL.roots, "system-volume:powershell");
     } finally {
       vi.useRealTimers();
     }
