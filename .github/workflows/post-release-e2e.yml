@@ -141,7 +141,7 @@ jobs:
         run: |
           set -euo pipefail
           bash .github/scripts/published-release-smoke.sh prior "$INSTALLER_TARGET" 2>&1 | tee published-evidence/prior.log
-      # Git Bash makes the user the owner of every file its child processes create, so an installer
+      # By default Git Bash makes the user the owner of files its child processes create, so an installer
       # started from it fails the check for a protected install folder.
       - name: Observe the exact update offer of the prior Windows client
         if: matrix.target == 'win'

@@ -75,7 +75,7 @@ test("installs both Windows packages from PowerShell so that Git Bash cannot cha
   assert.doesNotMatch(source(".github/scripts/published-release-smoke.sh"), /prior\/win/u);
 });
 
-test("checks the owner and access rights of the installed files for the current and the prior Windows package", () => {
+test("keeps the owner check free of an exception for the prior Windows package", () => {
   const smoke = source("scripts/smoke-windows-nsis-installer.mjs");
   const pass = smoke.slice(smoke.indexOf("async function runInstallerPass("), smoke.indexOf("async function main("));
   assert.match(pass, /if \(hostedProfile\) \{\s*assertHostedGitPlacement\(state\.machineInstall\);\s*await assertHostedInstallAcl\(state\.machineInstall\);\s*\}/u);
