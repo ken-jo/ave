@@ -54,7 +54,8 @@ export class WindowsSessionRepository extends SessionRepository {
   private readonly searchIndexQueue: SearchIndexWork[] = [];
   private searchIndexBatch: typeof this.searchIndexQueue = [];
   private searchIndexDrain: Promise<void> | undefined;
-  private readonly pendingSearchWrites = new Set<string>();
+  /** Rows the index still owes. `true` starts a check for the row; `false` waits for the next one or for a search. */
+  private readonly pendingSearchWrites = new Map<string, boolean>();
   private searchSourceRevision = 0;
   private searchSourceWrites = 0;
   private readonly liveSearchRecovery = new Set<string>();
@@ -135,6 +136,7 @@ export class WindowsSessionRepository extends SessionRepository {
       if ([...query.trim()].length < 2) return [];
       const revision = this.searchSourceRevision;
       const policy = admit();
+      if (policy !== "inactive") this.flushSearchWrites(admit, readPolicy);
       if (!this.canUseSearchIndex("read", admit)) {
         if (this.searchSourceWrites > 0) return { unanswered: "busy" };
         if (policy === "paused") return { unanswered: "off" };
@@ -177,11 +179,11 @@ export class WindowsSessionRepository extends SessionRepository {
     ids: string[],
     rows: unknown[],
   ): Promise<void> {
-    await this.withSearchSourceWrite(() => super.appendSessionProgressLocked(sessionId, targetPath, ids, rows));
+    await this.withSearchSourceWrite(sessionId, () => super.appendSessionProgressLocked(sessionId, targetPath, ids, rows));
   }
 
   protected override rewriteSessionProgressLocked(sessionId: string, targetPath: string, messages: unknown[]): Promise<void> {
-    return this.withSearchSourceWrite(() => super.rewriteSessionProgressLocked(sessionId, targetPath, messages));
+    return this.withSearchSourceWrite(sessionId, () => super.rewriteSessionProgressLocked(sessionId, targetPath, messages));
   }
 
   override async beginTurnJournal(sessionId: string, startedAt: number): Promise<void> {
@@ -192,7 +194,7 @@ export class WindowsSessionRepository extends SessionRepository {
     const hadJournal = lstatSync(path, { throwIfNoEntry: false }) !== undefined;
     liveTurnJournals.set(path, (liveTurnJournals.get(path) ?? 0) + 1);
     if (hadJournal) {
-      await this.withSearchSourceWrite(() => writeTurnInflightRecord(path, { v: 1, startedAt }));
+      await this.withSearchSourceWrite(sessionId, () => writeTurnInflightRecord(path, { v: 1, startedAt }));
     } else {
       await writeTurnInflightRecord(path, { v: 1, startedAt });
     }
@@ -206,7 +208,7 @@ export class WindowsSessionRepository extends SessionRepository {
       await this.writeLivePartial(sessionId, startedAt, partial);
       return;
     }
-    await this.withSearchSourceWrite(async () => {
+    await this.withSearchSourceWrite(sessionId, async () => {
       await writeTurnInflightRecord(
         turnInflightPath(this.sessionsDir, sessionId),
         partial ? { v: 1, startedAt, partial } : { v: 1, startedAt },
@@ -221,8 +223,7 @@ export class WindowsSessionRepository extends SessionRepository {
    * intent covers the crash.
    */
   private async writeLivePartial(sessionId: string, startedAt: number, partial: TurnInflightPartial): Promise<void> {
-    // An intent that predates this turn still needs its full repair.
-    if (this.liveSearchRecovery.size === 0) this.adoptSearchRepairIntent();
+    this.adoptSearchRepairIntent();
     this.persistSearchRepairIntent();
     this.liveSearchRecovery.add(sessionId);
     this.livePartialWrites += 1;
@@ -230,19 +231,21 @@ export class WindowsSessionRepository extends SessionRepository {
       await writeTurnInflightRecord(turnInflightPath(this.sessionsDir, sessionId), { v: 1, startedAt, partial });
     } finally {
       this.livePartialWrites -= 1;
-      if (!this.isTurnJournalLive(sessionId)) this.markSearchSourceChanged();
+      if (!this.isTurnJournalLive(sessionId)) this.markSessionChanged(sessionId);
     }
   }
 
   protected override onTurnJournalEnded(sessionId: string): void {
-    if (this.liveSearchRecovery.delete(sessionId)) this.markSearchSourceChanged();
+    if (!this.liveSearchRecovery.has(sessionId)) return;
+    this.markSessionChanged(sessionId);
+    this.liveSearchRecovery.delete(sessionId);
   }
 
   override clearTurnJournal(sessionId: string): void {
     if (!isValidSessionId(sessionId) || this.isTurnJournalLive(sessionId)) return;
     const path = turnInflightPath(this.sessionsDir, sessionId);
     if (lstatSync(path, { throwIfNoEntry: false }) === undefined) return;
-    this.markSearchSourceChanged();
+    this.markSessionChanged(sessionId);
     removeTurnInflightRecord(path);
   }
 
@@ -256,9 +259,9 @@ export class WindowsSessionRepository extends SessionRepository {
     this.searchSourceRevision += 1;
   }
 
-  /** A marker from a previous batch or process requires a full repair. */
+  /** A marker that nothing here accounts for, neither a write nor a running turn, was left by a crash: full repair. */
   private adoptSearchRepairIntent(): void {
-    if (!this.searchSourceWrites && !this.pendingSearchWrites.size && this.hasSearchRepairIntent()) this.searchIndexState = "stale";
+    if (!this.searchSourceWrites && !this.pendingSearchWrites.size && !this.liveSearchRecovery.size && this.hasSearchRepairIntent()) this.searchIndexState = "stale";
   }
 
   private finishSearchMutation(sessionId: string, messages?: unknown[]): void {
@@ -266,7 +269,7 @@ export class WindowsSessionRepository extends SessionRepository {
       this.indexSessionForSearch(sessionId, messages);
       return;
     }
-    this.pendingSearchWrites.add(sessionId);
+    this.pendingSearchWrites.set(sessionId, true);
     if (!this.searchSourceWrites) this.scheduleSearchWrites();
   }
 
@@ -282,7 +285,7 @@ export class WindowsSessionRepository extends SessionRepository {
   }
 
   private scheduleSearchWrites(): void {
-    this.withSearchIndexPolicy((admit) => this.flushSearchWrites(admit));
+    this.withSearchIndexPolicy((...answer) => this.flushSearchWrites(...answer));
   }
 
   private markSearchSourceChanged(): void {
@@ -290,15 +293,28 @@ export class WindowsSessionRepository extends SessionRepository {
     this.searchSourceRevision += 1;
   }
 
-  private async withSearchSourceWrite<T>(write: () => Promise<T>): Promise<T> {
-    this.markSearchSourceChanged();
+  /** Only this conversation's row is out of date, not the whole index. */
+  private markSessionChanged(sessionId: string): void {
+    if (!this.refreshSearchIndexPolicy) {
+      this.markSearchSourceChanged();
+      return;
+    }
+    this.beginSearchMutation();
+    this.pendingSearchWrites.set(sessionId, this.pendingSearchWrites.get(sessionId) ?? false);
+  }
+
+  private async withSearchSourceWrite<T>(sessionId: string, write: () => Promise<T>): Promise<T> {
+    this.markSessionChanged(sessionId);
     this.searchSourceWrites += 1;
     try {
       return await write();
+    } catch (error) {
+      this.searchIndexState = "stale";
+      throw error;
     } finally {
       this.searchSourceRevision += 1;
       this.searchSourceWrites -= 1;
-      if (this.searchSourceWrites === 0 && this.pendingSearchWrites.size > 0) this.scheduleSearchWrites();
+      if (this.searchSourceWrites === 0 && [...this.pendingSearchWrites.values()].includes(true)) this.scheduleSearchWrites();
     }
   }
 
@@ -312,14 +328,16 @@ export class WindowsSessionRepository extends SessionRepository {
     }
   }
 
-  private flushSearchWrites(admit: () => SessionSearchIndexPolicy): void {
+  private flushSearchWrites(...[admit, readPolicy]: Parameters<SearchIndexWork>): void {
     const pending = this.pendingSearchWrites;
     if (pending.size === 0) return;
+    // The sources moved during the check. The rows stay owed; only a refused policy asks for a full repair.
+    if (admit() === "inactive" && readPolicy() !== "inactive") return;
     // Recovery may have already projected every pending source change.
     if (!this.canUseSearchIndex("write", admit) || pending.size === 0) return;
     try {
       if (!this.searchIndex.open()) throw new Error("could not open session search index for writing");
-      for (const sessionId of pending) {
+      for (const sessionId of pending.keys()) {
         if (!this.writeSessionSearchRow(sessionId)) {
           throw new Error("could not commit session search row");
         }
