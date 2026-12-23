@@ -1,0 +1,57 @@
+// Applies the proxy variables to the app's own session, in the order the sandbox and the model calls use: variables first, then the computer's settings.
+// Browser tabs, sign-in windows and MCP apps have their own sessions and keep the computer's settings.
+import type { ProxyConfig, Session } from "electron";
+import { isIP } from "node:net";
+import { createLogger } from "../lib/logger.js";
+import { environmentNoProxy, environmentProxyConfigured, environmentProxyFor, noProxyEntries, parseProxyUrl, proxyOrigin } from "../permissions/upstream-proxy.js";
+
+const log = createLogger("proxy");
+
+// An unusable variable must fail, not fall back to a direct connection: this reserved name never resolves.
+const UNUSABLE_PROXY = "http://proxy.invalid:1";
+
+// Chromium matches a bare name exactly, NO_PROXY also means its subdomains.
+function bypassRules(list: string): string {
+  return noProxyEntries(list).flatMap((entry) => {
+    if (entry.includes("/")) return [entry];
+    if (isIP(entry) === 6) return [`[${entry}]`];
+    if (isIP(entry) === 4) return [entry];
+    const domain = entry.replace(/\.$/u, "").replace(/^\./u, "");
+    return /^[\w.-]+$/u.test(domain) ? [domain, `*.${domain}`] : [];
+  }).join(",");
+}
+
+export interface EnvironmentProxy {
+  config: ProxyConfig;
+  // Reasons for the log; they name the variable, never its value.
+  warnings: string[];
+}
+
+export function environmentSessionProxy(env: NodeJS.ProcessEnv): EnvironmentProxy | undefined {
+  if (!environmentProxyConfigured(env)) return undefined;
+  const bypass = environmentNoProxy(env);
+  if (bypass === "*") return { config: { mode: "direct" }, warnings: [] };
+  const warnings: string[] = [];
+  const rules = (["http", "https"] as const).flatMap((scheme) => {
+    const chosen = environmentProxyFor(env, scheme);
+    if (!chosen) return [];
+    const parsed = parseProxyUrl(chosen.value);
+    if (!parsed.ok) {
+      warnings.push(`${chosen.name} is ${parsed.reason === "socks" ? "a SOCKS proxy, which Ave does not support" : "not a usable proxy URL"}; requests that need it fail`);
+      return [`${scheme}=${UNUSABLE_PROXY}`];
+    }
+    if (parsed.auth) warnings.push(`${chosen.name} carries a password, which only model calls can send to the proxy`);
+    return [`${scheme}=${proxyOrigin(parsed)}`];
+  });
+  return {
+    config: { mode: "fixed_servers", proxyRules: rules.join(";"), proxyBypassRules: bypassRules(bypass) },
+    warnings: [...new Set(warnings)],
+  };
+}
+
+export async function applyEnvironmentProxy(session: () => Pick<Session, "setProxy">, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const proxy = environmentSessionProxy(env);
+  if (!proxy) return;
+  for (const warning of proxy.warnings) log.warn(warning);
+  await session().setProxy(proxy.config);
+}
