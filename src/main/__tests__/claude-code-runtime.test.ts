@@ -1155,7 +1155,7 @@ describe("Claude chat after a restart", () => {
     interruptFinishedProof(h, async () => { await h.service.logout("claude-code"); signedIn = false; });
     await expect(h.service.openTextSession(SELECTION)).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
     // The status the turn announces and acts on; the later refusal of the unproven executable would hide a wrong one.
-    expect(await verified.mock.results[0]!.value).toMatchObject({ connection: "signed-out", capabilities: { chat: false } });
+    expect(await verified.mock.results[0]?.value).toMatchObject({ connection: "signed-out", capabilities: { chat: false } });
     expect((await h.service.getStatus("claude-code", { allowCached: true })).capabilities.chat).toBe(false);
     expect(h.commands()).not.toContain("prompt");
   });
