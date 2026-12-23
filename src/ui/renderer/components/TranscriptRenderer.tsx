@@ -114,7 +114,6 @@ interface TranscriptActionProps {
   onReturnHere?: (idx: number) => void | Promise<{ ok: boolean }>;
   onToggleStar?: (idx: number) => void | Promise<void>;
   onRetryEffort?: () => void | Promise<void>;
-  onFeedback?: (messageIdx: number, rating: "up" | "down", reason?: string) => void | Promise<void>;
   handleEnterView?: (compactNum: number) => Promise<void> | void;
   handleBranchFrom?: (compactNum: number) => Promise<void> | void;
 }
@@ -332,7 +331,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const onReturnHere = useTranscriptHandler(actions?.onReturnHere);
   const onToggleStar = useTranscriptHandler(actions?.onToggleStar);
   const onRetryEffort = useTranscriptHandler(actions?.onRetryEffort);
-  const onFeedback = useTranscriptHandler(actions?.onFeedback);
   const handleEnterView = useTranscriptHandler(actions?.handleEnterView);
   const handleBranchFrom = useTranscriptHandler(actions?.handleBranchFrom);
 
@@ -1033,7 +1031,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
             isStarred={!!stars?.has(idx)}
             copyText={assistantCopyText(entry)}
             actions={barActions}
-            onFeedback={canMutate && onFeedback ? (rating, reason) => void onFeedback(idx, rating, reason) : undefined}
           />
         </div>
       );
@@ -1067,7 +1064,6 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
     handleBranchFrom,
     handleEnterView,
     onEditSave,
-    onFeedback,
     onFork,
     onRetryEffort,
     onReturnHere,

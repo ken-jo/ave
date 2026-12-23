@@ -4327,6 +4327,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "overlayCard.pluginPrimaryAction": "확인하기",
   "overlayCard.proposalLaterButton": "다음에 다시 보기",
   "overlayCard.proposalNeverButton": "그만 보기",
+  "overlayCard.proposalSendLabel": "보낼 메시지:",
   "overlayCard.routinePrimaryAction": "결과 보기",
   "overlayCard.justNow": "방금",
   "overlayCard.secondsAgo": "{count}초 전",
@@ -7337,10 +7338,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "turnActionBar.retryButton": "다시 시도 (깊이: high)",
   "turnActionBar.forkButton": "분기",
   "turnActionBar.starButton": "핀 고정",
-  "turnActionBar.feedbackUp": "도움이 됐어요",
-  "turnActionBar.feedbackDown": "개선이 필요해요",
-  "turnActionBar.reasonPlaceholder": "이유 (선택)",
-  "turnActionBar.sendButton": "전송",
 
   // unifiedSearchPanel
   "unifiedSearchPanel.executionLlmSession": "LLM 세션",

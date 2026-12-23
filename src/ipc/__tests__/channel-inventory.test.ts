@@ -425,7 +425,6 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:document-engine:install",
         "ave:document-engine:status",
         "ave:document-engine:uninstall",
-        "ave:feedback:submit",
         "ave:git:runtime:status",
         "ave:home-docs:upgrade-markers:list",
         "ave:host:plugin-theme-notify",

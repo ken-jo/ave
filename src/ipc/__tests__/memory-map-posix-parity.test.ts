@@ -153,7 +153,7 @@ const transcriptsOn = () => {
   onTestFinished(() => { vi.unstubAllEnvs(); });
 };
 
-it.each(['darwin', 'win32'] as const)('refuses a foreign page on every chat, memory, starred and feedback channel (%s)', async (platform) => {
+it.each(['darwin', 'win32'] as const)('refuses a foreign page on every chat, memory and starred channel (%s)', async (platform) => {
   setProcessPlatform(platform);
   registerChatHandlers(deps);
   transcriptsOn();

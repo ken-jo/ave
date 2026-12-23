@@ -168,7 +168,7 @@
     | Selection plate (`useSelectionPlate`, `SelectionPlate`) | one convex plate per list (the rail, the sidebar's home row, tree, footer and nav flyout) slides to the new row; text colour changes at once; a resized list moves it with its row, without a slide | `base` (`slow` past 240px) | `spring`; a crossfade when it cannot slide |
     | Number (`useAnimatedNumber`, `<CountSwap>`) | tweens from the shown value; a small count swaps up or down | `slow` / `fast` | `standard` |
     | Determinate progress (`.ave-track-fill`) | `scaleX` from the track's start | `base` | `standard` |
-    | Toggle confirm (star, pin, thumbs, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
+    | Toggle confirm (star, pin, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
     | Expand / collapse (`.ave-anim-expand`) | named exception: `max-height` with an opacity fade | `slow` | `standard` |
     | Composer grow (`.ave-composer-grow`) | named exception: the field's `height` follows its text, up to its cap; the first height is set at once | `fast` | `standard` |
     | Focus ring | never animated | `instant` | — |
@@ -370,10 +370,12 @@ Depth is applied only through the Tailwind shadow utilities (`shadow-(--depth-*)
 focusable element. A raw `box-shadow: var(--depth-*)` would silently replace any ring.
 
 The focus indicator of a depth primitive (the fields, the select trigger, buttons, toggles,
-slider thumbs, segmented options) and of the composer well is the outline, not a ring:
+slider thumbs, segmented options) is the outline, not a ring:
 `focus-visible:outline-2 outline-offset-2 outline-ring`, a 2px foreground line drawn at once.
 The outline never sits in a `transition-property`, so it cannot fade in or ride a press, and it
 leaves the box-shadow to the depth alone. A raw element keeps the global 2px focus outline.
+The composer well, focused most of the time, shows a quiet 1px `ui-line` in its own transparent border slot instead, also
+drawn at once (an outline only in forced colours).
 
 ### Depth roles
 

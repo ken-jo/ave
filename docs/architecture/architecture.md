@@ -3031,11 +3031,15 @@ Key boundaries:
   declares one `firstTask` and up to five `highlights`; the host asks each as a
   tile overlay card once and remembers the answer — accept, later, or never — in
   `~/.ave/onboarding/proposals.json`. Accepting performs the declared `action`
-  and only that (prefill the visible composer, or move the settings view onto a
-  destination written `<tab>` or `<tab>/<section>`, so the reader lands on the
-  control rather than on the page that holds it); nothing auto-submits, starts a
-  turn, or invokes a tool, and undeclared or unusable extensions produce no
-  proposal. The host validates both halves of the path against the tabs and
+  and only that: send the sentence the card shows, or move the settings view
+  onto a destination written `<tab>` or `<tab>/<section>`, so the reader lands on
+  the control rather than on the page that holds it. The card shows the whole
+  sentence above its buttons, with hidden characters spelled out, and pressing the button sends exactly that text as
+  the user's message in the conversation that showed the card, through the
+  ordinary send path; the composer's draft stays as it is. A sentence that
+  cannot be sent leaves the card unanswered, and one that reads as a slash command
+  is not offered. Nothing is sent without that press,
+  and undeclared or unusable extensions produce no proposal. The host validates both halves of the path against the tabs and
   sections its build ships and rejects the manifest otherwise;
 - no package locks or privileges itself. The manifest's retired
   `installPolicy` and `publisher` are refused at install and ignored, with one
