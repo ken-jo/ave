@@ -276,7 +276,10 @@ export function bindTranscriptSelection(
       mount(0, Infinity);
     }
   }, options);
-  doc.addEventListener("focusin", event => { if (root.clientHeight && !root.contains(event.target as Node)) clear(); }, options);
+  doc.addEventListener("focusin", event => {
+    const target = event.target as Element;
+    if (root.clientHeight && !root.contains(target) && target.closest?.("textarea,input,[contenteditable=true]")) clear();
+  }, options);
   doc.addEventListener("selectionchange", capture, options);
   doc.addEventListener("pointermove", event => {
     if (state.anchor && event.buttons === 1 && root.clientHeight) {
@@ -306,8 +309,7 @@ export function bindTranscriptSelection(
     if (event.isComposing || !anchor || !focus || !root.clientHeight) return;
     if (event.key === "Escape") return clear();
     const arrow = ["ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown"].includes(event.key);
-    if (state.retained && !event.shiftKey && (arrow || event.key === "Home" || event.key === "End"
-      || (event.key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey)))) {
+    if (state.retained && !event.shiftKey && event.key.toLowerCase() === "a" && (event.ctrlKey || event.metaKey)) {
       const selection = doc.getSelection();
       if (root.contains(selection?.anchorNode ?? null)) selection?.removeAllRanges();
       return clear();

@@ -457,10 +457,16 @@ describe("transcript window", () => {
       right(false);
       expect(selection.focus).toEqual({ turn: 1, offset: 2 });
       expect(selectedText(rows, selection.rows, selection.anchor, selection.focus)).toBe("처음\n😀");
-      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
-      expect(selection.retained).toBe(false);
-      expect(selection.anchor).toBeUndefined();
-      expect(selection.focus).toBeUndefined();
+      const button = document.createElement("button");
+      const field = document.createElement("textarea");
+      document.body.append(button, field);
+      for (const key of ["ArrowRight", "ArrowDown", "Home", "End"]) document.dispatchEvent(new KeyboardEvent("keydown", { key }));
+      button.focus();
+      expect(holdsSelection()).toBe(true);
+      field.focus();
+      expect(holdsSelection()).toBe(false);
+      button.remove();
+      field.remove();
     } finally {
       release?.();
       root.remove();
