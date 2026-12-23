@@ -1037,8 +1037,9 @@ describe("Claude chat after a restart", () => {
     expect(h.commands()).not.toContain("prompt");
   });
 
-  async function interruptProof(h: Awaited<ReturnType<typeof restarted>>, interrupt: () => Promise<unknown>) {
-    const prove = h.verify.getMockImplementation() ?? subscriptionClient.ClaudeCodeSubscriptionClient.prototype.verify;
+  // Runs `interrupt` after the client finished its proof and before the service records it.
+  function interruptFinishedProof(h: Awaited<ReturnType<typeof restarted>>, interrupt: () => Promise<void>): void {
+    const prove = subscriptionClient.ClaudeCodeSubscriptionClient.prototype.verify;
     h.verify.mockImplementationOnce(async function (this: ClaudeCodeSubscriptionClient) {
       const proven = await prove.call(this);
       expect(proven).toMatchObject({ runtime: "ready", connection: "connected" });
@@ -1047,17 +1048,21 @@ describe("Claude chat after a restart", () => {
     });
   }
 
-  it("refuses the turn when a sign-out lands before the finished proof is recorded", async () => {
-    const h = await restarted();
-    await interruptProof(h, () => h.service.logout("claude-code"));
+  it("records no proof and refuses the turn when a sign-out lands before the finished proof is recorded", async () => {
+    let signedIn = true;
+    const h = await restarted(() => signedIn ? auth : { loggedIn: false });
+    const verified = vi.spyOn(h.service, "verify");
+    interruptFinishedProof(h, async () => { await h.service.logout("claude-code"); signedIn = false; });
     await expect(h.service.openTextSession(SELECTION)).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
+    // The status the turn announces and acts on; the later refusal of the unproven executable would hide a wrong one.
+    expect(await verified.mock.results[0]?.value).toMatchObject({ connection: "signed-out", capabilities: { chat: false } });
+    expect((await h.service.getStatus("claude-code", { allowCached: true })).capabilities.chat).toBe(false);
     expect(h.commands()).not.toContain("prompt");
-    expect((await h.service.getStatus("claude-code")).capabilities.chat).toBe(false);
   });
 
   it("checks an executable that changes before the finished proof is recorded, and sends the message", async () => {
     const h = await restarted();
-    await interruptProof(h, async () => {
+    interruptFinishedProof(h, async () => {
       writeCli(h.executable, "#!/bin/sh\n# replaced\n");
       expect(await h.service.getStatus("claude-code")).toMatchObject({ runtime: "ready", connection: "connected" });
     });
