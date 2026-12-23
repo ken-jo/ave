@@ -9,6 +9,7 @@ import { createOwnComputerJobClient, type OwnComputerJobClient } from "./own-com
 import { openOwnComputerJobs, type JobRunner, type OwnComputerJobs } from "./own-computer-jobs.js";
 import { createTailscaleWay, type AnswerPaired } from "./own-computer-tailscale-way.js";
 import { sendToOwnComputer } from "./own-computer-client.js";
+import { createOwnComputerAddress } from "./own-computer-address.js";
 import { readOwnComputers } from "./own-computer-list.js";
 import { createOwnComputerReceiver, type OwnComputerReceiver } from "./own-computer-receiver.js";
 import { openOwnComputerRecords } from "./own-computer-records.js";
@@ -70,9 +71,9 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, an
   });
   jobs = await openOwnComputerJobs({ runner: jobRunner, peer: work.peer, changed });
   records.subscribe(work.refresh);
-  let ownAddress: string | null = null;
-  void readOwnComputers().then((list) => { ownAddress = list?.self.origin ?? null; });
-  const way = createTailscaleWay({ access: sender.access, address: () => ownAddress, permitted: work.peer });
+  const ownAddress = createOwnComputerAddress(readOwnComputers);
+  void ownAddress.read();
+  const way = createTailscaleWay({ access: sender.access, address: ownAddress.known, permitted: work.peer });
   way.receive(createOwnComputerJobAgent(jobs, way.address));
   work.refresh();
   jobs.refresh();
@@ -83,7 +84,10 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, an
     receiver,
     work,
     answerJobs: way.answer,
-    ...(answerEnvironment ? { remoteEnvironment: { admission, origin: way.address, answer: answerEnvironment } } : {}),
+    ...(answerEnvironment ? { remoteEnvironment: {
+        admission, origin: ownAddress.known, answer: answerEnvironment,
+        ticket: async (id: string) => await ownAddress.read() === null ? null : admission.ticket(id),
+      } } : {}),
     sent: createOwnComputerJobClient(way),
     async snapshot() {
       await authorizer.probeOwnerIdentity();

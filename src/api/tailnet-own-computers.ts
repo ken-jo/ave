@@ -53,7 +53,7 @@ export async function routeOwnComputer(
     readonly actorId: TailnetShareActorId;
     readonly receiver: OwnComputerReceiver;
     /** Absent while this computer cannot be opened as a work environment. */
-    readonly environmentTicket?: (pairingId: string) => string;
+    readonly environmentTicket?: (pairingId: string) => Promise<string | null>;
     readonly assertIdentity: () => void;
     readonly sendJson: (res: ServerResponse, status: number, payload: unknown) => void;
   },
@@ -79,7 +79,10 @@ export async function routeOwnComputer(
   if (pairingId === null) return refuse();
   switch (action) {
     case "self": return accept({});
-    case "open": return environmentTicket ? accept({ ticket: environmentTicket(pairingId) }) : answer({ ok: false, error: "unavailable" });
+    case "open": {
+      const ticket = await environmentTicket?.(pairingId) ?? null;
+      return ticket === null ? answer({ ok: false, error: "unavailable" }) : accept({ ticket });
+    }
     case "leave": await receiver.cut(pairingId, "there"); return accept({});
     default: return sendJson(res, 404, { ok: false, error: "not-found" });
   }
