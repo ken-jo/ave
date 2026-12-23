@@ -129,7 +129,6 @@ export type AcpSubscriptionSessionErrorCode =
   | "acp-session-prompt-timeout"
   | "acp-session-request-timeout"
   | "acp-session-runtime-args-not-allowed"
-  | "acp-session-native-tool-rejected"
   | "acp-session-start-failed"
   | "acp-session-stopped"
   | "acp-session-transport-closed";
@@ -298,10 +297,15 @@ class AsyncEventQueue<T> implements AsyncIterable<T> {
   }
 }
 
+// Prompt and answer text: line breaks and tabs are content.
+function boundedText(value: unknown, maxLength: number): string | null {
+  return typeof value === "string" && value && value.length <= maxLength ? value : null;
+}
+
+// Names and ids.
 function boundedString(value: unknown, maxLength: number): string | null {
-  if (typeof value !== "string") return null;
-  if (!value || value.length > maxLength || CONTROL_CHARACTERS.test(value)) return null;
-  return value;
+  const text = boundedText(value, maxLength);
+  return text !== null && !CONTROL_CHARACTERS.test(text) ? text : null;
 }
 
 function isRpcId(value: unknown): value is RpcId {
@@ -427,7 +431,7 @@ export class AcpSubscriptionSessionClient {
 
   async startPrompt(input: AcpSubscriptionPromptInput): Promise<AcpSubscriptionPromptHandle> {
     if (input.abortSignal?.aborted) throw createAbortError();
-    const text = boundedString(input.text, MAX_PROMPT_TEXT_BYTES);
+    const text = boundedText(input.text, MAX_PROMPT_TEXT_BYTES);
     if (!text) throw new AcpSubscriptionSessionError("acp-session-invalid-prompt");
     await this.ensureStarted();
     if (input.abortSignal?.aborted) throw createAbortError();
@@ -793,41 +797,28 @@ export class AcpSubscriptionSessionClient {
   }
 
   private handleNotification(method: string, params: unknown): void {
-    if (method !== "session/update") {
-      this.abortTransport(new AcpSubscriptionSessionError("acp-session-invalid-response"));
-      return;
-    }
+    // A notification asks for no answer, so one that Ave does not know is ignored.
+    if (method !== "session/update") return;
     const root = isRecord(params) ? params : null;
-    if (!root || root.sessionId !== this.sessionId) {
+    const update = isRecord(root?.update) ? root.update : null;
+    const updateType = boundedString(update?.sessionUpdate, MAX_RPC_METHOD_LENGTH);
+    if (!root || !update || !updateType) {
       this.abortTransport(new AcpSubscriptionSessionError("acp-session-invalid-response"));
       return;
     }
-    const update = isRecord(root.update) ? root.update : null;
-    if (!update) {
-      this.abortTransport(new AcpSubscriptionSessionError("acp-session-invalid-response"));
-      return;
-    }
-    const updateType = boundedString(update.sessionUpdate, MAX_RPC_METHOD_LENGTH);
-    if (!updateType) {
-      this.abortTransport(new AcpSubscriptionSessionError("acp-session-invalid-response"));
-      return;
-    }
-    // Drop raw ACP tool updates: they carry untrusted content without portable provenance.
-    // Only the session-scoped authenticated MCP bridge may emit a validated host tool call.
-    if (updateType === "tool_call" || updateType === "tool_call_update") {
-      return;
-    }
-    let eventType: "text_delta" | "reasoning_delta" | null = null;
+    let eventType: "text_delta" | "reasoning_delta";
     if (updateType === "agent_message_chunk") eventType = "text_delta";
-    if (updateType === "agent_thought_chunk" || updateType === "agent_reasoning_chunk") {
-      eventType = "reasoning_delta";
-    }
-    if (!eventType) {
-      this.abortTransport(new AcpSubscriptionSessionError("acp-session-native-tool-rejected"));
+    else if (updateType === "agent_thought_chunk" || updateType === "agent_reasoning_chunk") eventType = "reasoning_delta";
+    // Every other update is dropped, also before the session is open. Tool updates carry untrusted content without portable provenance:
+    // only the session-scoped authenticated MCP bridge may emit a validated host tool call.
+    else return;
+    if (root.sessionId !== this.sessionId) {
+      this.abortTransport(new AcpSubscriptionSessionError("acp-session-invalid-response"));
       return;
     }
     const content = isRecord(update.content) ? update.content : null;
-    const text = content?.type === "text" ? boundedString(content.text, MAX_STREAM_CHUNK_BYTES) : null;
+    if (content?.type === "text" && content.text === "") return;
+    const text = content?.type === "text" ? boundedText(content.text, MAX_STREAM_CHUNK_BYTES) : null;
     if (!text) {
       this.abortTransport(new AcpSubscriptionSessionError("acp-session-invalid-response"));
       return;
