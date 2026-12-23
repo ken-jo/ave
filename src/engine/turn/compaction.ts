@@ -44,6 +44,7 @@ import { createLogger } from "../../lib/logger.js";
 import { FALLBACK_CONTEXT_WINDOW } from "../../shared/model-host-policy.js";
 import {
   getPreflightThreshold,
+  getSummaryOutputLimit,
   getUsableContext,
   llmRouteCatalogAddress,
   resolveContextWindowForRoute,
@@ -303,7 +304,7 @@ export interface PreviousCompactionTurn {
   /** Where the turn's API route sent the chat; a subscription checks its own account. */
   route: SystemSubagentRouteIdentity | null;
   modelOverride: string | undefined;
-  budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource" | "imageTokenRoute">;
+  budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource" | "imageTokenRoute" | "contextWindow" | "contextWindowSource">;
   vendor: LLMVendor;
 }
 
@@ -380,11 +381,11 @@ function compactionCachedPrefix(self: ConversationLoop, forced = false): Compact
   return { coveredKeys: request.coveredKeys, prefixTokens, maxInputTokens: budget.usableContext, request };
 }
 
-function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryWireRoute"> {
+function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryMaxTokens" | "summaryWireRoute"> {
   const llm = self.deps.settingsService.get("llm");
   const presets = self.deps.settingsService.get("marketplace").installedProviderPresets;
   const { model } = compactionModelSelection(llm, presets);
-  if (!model) return {};
+  if (!model) return summaryOutputLimit(chat);
   const summaryLlm = systemSubagentLlmSettings(self.deps.settingsService, model);
   const route = resolveContextWindowForRoute(summaryLlm, presets, model.model);
   const capacity = {
@@ -396,8 +397,18 @@ function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudge
     summaryInputTokens: summaryRouteInputLimit(capacity) > summaryRouteInputLimit(chat)
       ? summaryRouteInputLimit(capacity)
       : Math.min(chat.preflight, capacity.preflight),
+    summaryMaxTokens: getSummaryOutputLimit(route.contextWindow, route.source),
     summaryWireRoute: { vendor: model.vendor, imageRoute: route.imageTokenRoute },
   };
+}
+
+/** A subscription that states no window keeps the recap limit: its models are large. */
+function summaryOutputLimit(
+  budget: Pick<RuntimeContextBudget, "contextWindow" | "contextWindowSource">,
+): Pick<CompactWithBoundaryArgs, "summaryMaxTokens"> {
+  return budget.contextWindow === undefined
+    ? {}
+    : { summaryMaxTokens: getSummaryOutputLimit(budget.contextWindow, budget.contextWindowSource) };
 }
 
 function summaryRouteInputLimit(budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource">): number {
@@ -429,6 +440,7 @@ async function compactAfterModelSwitch(
       memoryReviewer,
       cachedPrefix: undefined,
       summaryInputTokens: summaryRouteInputLimit(previous.budget),
+      summaryMaxTokens: summaryOutputLimit(previous.budget).summaryMaxTokens,
       summaryWireRoute: { vendor: previous.vendor, imageRoute: previous.budget.imageTokenRoute },
       requireStructuredSummary: true,
     });

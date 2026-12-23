@@ -55,6 +55,37 @@ describe("manualCompact — /compact deadlock guidance (M3 scenarios)", () => {
     }
   });
 
+  it.each([
+    [8_000, 1_200],
+    [16_000, 2_000],
+    [32_000, 4_000],
+    [128_000, 4_000],
+    [undefined, 1_200],
+  ])("limits the summary to its share of a %s-token chat window: %s", async (contextLength, summaryMaxTokens) => {
+    const history: GenericMessage[] = [{ role: "user", content: "question" }, { role: "assistant", content: "answer" }];
+    const llm = structuredClone(DEFAULT_SETTINGS.llm);
+    llm.provider = "openai-compatible";
+    llm.vendors["openai-compatible"] = {
+      ...getLlmVendorSettings(llm.vendors, "openai-compatible"), model: "local-small", baseUrl: "http://models.example.test/v1",
+    };
+    const address = llmRouteCatalogAddress(llm);
+    llm.modelListCache[llmModelListCacheKey(address.vendor, address.baseUrl, address.credentialScope)] = {
+      vendor: "openai-compatible", ...(address.baseUrl ? { baseUrl: address.baseUrl } : {}), endpoint: "http://models.example.test/v1",
+      fetchedAt: new Date().toISOString(), models: ["local-small"],
+      modelEntries: [{ id: "local-small", ...(contextLength === undefined ? {} : { contextLength }) }],
+    };
+    const deps = makeDeps({ memoryManager: makeMemoryManager(history) });
+    const get = deps.settingsService.get.bind(deps.settingsService);
+    const settingsService = { ...deps.settingsService, get: (key: string) => key === "llm" ? llm : get(key as never) } as typeof deps.settingsService;
+    const loop = new ConversationLoop({ ...deps, settingsService });
+    await loop.resetAndResume("abe633f3-a47a-4758-874e-abe9160daf36");
+    loop.provider = { vendor: "openai-compatible", async *streamTurn() { yield { type: "message_complete", stopReason: "end_turn" }; } };
+    vi.mocked(compactWithBoundary).mockResolvedValueOnce({ status: CompressionStatus.NOOP, boundary: null,
+      newHistory: history, removedCount: 0, estimatedAfter: 0, truncatedCount: 0 });
+    await loop.manualCompact();
+    expect(vi.mocked(compactWithBoundary).mock.lastCall?.[0].summaryMaxTokens).toBe(summaryMaxTokens);
+  });
+
   it("derives the separate summarizer input ceiling from its own endpoint capacity", async () => {
     const history: GenericMessage[] = [{ role: "user", content: "question" }, { role: "assistant", content: "answer" }];
     const llm = structuredClone(DEFAULT_SETTINGS.llm);
@@ -80,6 +111,7 @@ describe("manualCompact — /compact deadlock guidance (M3 scenarios)", () => {
     expect(compactWithBoundary).toHaveBeenCalledWith(expect.objectContaining({
       preflightTokens: getModelPreflightThreshold("claude", "claude-sonnet-4-5"),
       summaryInputTokens: getModelPreflightThreshold("claude", "summary-small", 8_000),
+      summaryMaxTokens: 1_200,
     }));
   });
 

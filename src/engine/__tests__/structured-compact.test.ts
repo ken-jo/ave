@@ -20,6 +20,8 @@ import { genericToModelMessages } from "../llm/vercel/adapter.js";
 import { t } from "../../i18n/runtime.js";
 import { estimateMessagesTokens, estimateTokens } from "../auto-compact.js";
 import { requiredFixture } from "../../__tests__/support/required-fixture.js";
+import { getPreflightThreshold, getSummaryOutputLimit } from "../../shared/context-budget.js";
+import { countHangul } from "../../shared/token-estimate.js";
 import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 
@@ -542,6 +544,27 @@ describe("compactWithBoundary — recap reviewer integration", () => {
     expect(counts.summarized).toBe(result.summaryInput?.digestRows.length);
     expect(prompts.length).toBeGreaterThan(0);
     expect(prompts.every((prompt) => estimateTokens(prompt) <= 7_200)).toBe(true);
+  });
+
+  it.each([8_000, 16_000, 32_000, 128_000])("fits a dense Korean request and its summary in a %s-token window", async (window) => {
+    const requests: Array<{ tokens: number; maxTokens: number | undefined }> = [];
+    // 0.67 tokens for each Korean character and 0.3 for any other: above Ave's own estimate, near what real tokenizers give.
+    const tokens = (text: string) => countHangul(text) * 0.67 + (text.length - countHangul(text)) * 0.3;
+    const memoryReviewer: CompactRecapReviewer = { review: async (_task, prompt, options) => {
+      requests.push({ tokens: tokens(prompt + (options?.systemPrompt ?? "")), maxTokens: options?.maxTokens });
+      return makeFullSummaryText();
+    } };
+    const line = "결제 모듈의 재시도 횟수는 세 번이며 간격은 이 초입니다. 연결 풀이 고갈된 것으로 보여 크기를 늘리고 다시 시험하겠습니다.";
+    const messages: GenericMessage[] = Array.from({ length: Math.ceil(window / 20) }, (_, i) => (
+      { role: i % 2 === 0 ? "user" : "assistant", content: `${i}. ${line}` }));
+    const summaryMaxTokens = getSummaryOutputLimit(window, "provider-reported");
+    await compactWithBoundary({ prefixCheckedThinking: true, wireRoute: { imageRoute: { kind: "openai" } }, buildProviderMessages, messages, memoryReviewer,
+      preserveRecentTokens: 200, sessionId: `window-${window}`, preflightTokens: getPreflightThreshold(window), summaryMaxTokens, compactNum: 1 });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.maxTokens).toBe(summaryMaxTokens);
+    // An 8,000 window was already over by a little at 1,200; it must only stay as it was.
+    if (window === 8_000) expect(summaryMaxTokens).toBe(1_200);
+    else expect((requests[0]?.tokens ?? Infinity) + summaryMaxTokens).toBeLessThanOrEqual(window);
   });
 
   it("refuses an over-budget recap before calling a too-small summarizer", async () => {

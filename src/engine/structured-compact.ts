@@ -237,6 +237,7 @@ export interface CompactRecapReviewer {
     options?: {
       systemPrompt?: string;
       signal?: AbortSignal;
+      maxTokens?: number;
       /** Reject with `CutOffAnswerError` when the answer ended at its output limit. */
       rejectCutOff?: boolean;
       /** Send the summary request after this cached prefix (CompactionCachedPrefix.request) instead of on its own. */
@@ -302,6 +303,8 @@ export interface CompactWithBoundaryArgs {
   wireRoute: WireEstimateRoute;
   /** The digest budget and tokenizer belong to the summarizer. Fit and preservation use the chat route. */
   summaryInputTokens?: number;
+  /** The summary's output limit on the route that writes it (getSummaryOutputLimit); absent, the recap limit applies. */
+  summaryMaxTokens?: number;
   summaryWireRoute?: WireEstimateRoute;
   requireStructuredSummary?: boolean;
   /** Keep the accepted question and its following guidance in the current turn. */
@@ -492,6 +495,7 @@ export async function compactWithBoundary(
     abortSignal,
     focus,
     summaryInputTokens,
+    summaryMaxTokens,
     summaryWireRoute = wireRoute,
     keepRecentScheduleRuns = SCHEDULE_RUNS_KEPT_VERBATIM,
     cachedPrefix,
@@ -583,6 +587,7 @@ export async function compactWithBoundary(
           compactNum,
           abortSignal,
           ...(focus !== undefined ? { focus } : {}),
+          ...(summaryMaxTokens !== undefined ? { summaryMaxTokens } : {}),
           cachedPrefix: { instruction, request: cachedPrefix.request },
         });
         lastRawText = text;
@@ -637,6 +642,7 @@ export async function compactWithBoundary(
           compactNum,
           abortSignal,
           ...(focus !== undefined ? { focus } : {}),
+          ...(summaryMaxTokens !== undefined ? { summaryMaxTokens } : {}),
           ...(summaryInputTokens !== undefined ? { summaryInputTokens } : {}),
         });
       } catch (error) {
@@ -1014,6 +1020,7 @@ async function callSummaryLLM(args: {
   abortSignal?: AbortSignal;
   focus?: string;
   summaryInputTokens?: number;
+  summaryMaxTokens?: number;
   /** Prefix the prompt with this instruction and send it after the cached prefix (see CompactionCachedPrefix). */
   cachedPrefix?: { instruction: string; request: unknown };
 }): Promise<string> {
@@ -1046,6 +1053,7 @@ async function callSummaryLLM(args: {
   return (await args.memoryReviewer.review("recap", filledPrompt, {
     systemPrompt: t("be_structuredCompact.callSummarySystemPrompt"),
     rejectCutOff: true,
+    ...(args.summaryMaxTokens !== undefined && { maxTokens: args.summaryMaxTokens }),
     ...(args.abortSignal !== undefined && { signal: args.abortSignal }),
     ...(args.cachedPrefix !== undefined && { cachedPrefix: args.cachedPrefix.request }),
   })).trim();

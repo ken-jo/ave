@@ -1751,8 +1751,9 @@ longer than the cache that could use them. Otherwise, or when that request fails
 not a full 12-section summary, the summary request is the digest alone, as
 above. Both go through the shared reviewer queue, where a summary runs ahead of
 queued background memory work.
-  A summary that ended at its output limit (4,000 tokens) counts as a failed
-  try. When the second one is cut off too, its whole lines are kept, and every
+  The summary's output limit is an eighth of the summarizing model's window,
+  from 1,200 to 4,000 tokens, and 1,200 when the window is unknown. A summary
+  that ended at its limit counts as a failed try. When the second one is cut off too, its whole lines are kept, and every
   section the cut reached says that it is missing or incomplete.
 
 Images follow VS Code Copilot. A tool-produced image stays in history for the
