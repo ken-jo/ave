@@ -2,8 +2,9 @@
  * and carries what goes through it to the opened computer. Loads before the renderer. */
 import { CHANNELS } from "./contract/app-contract.js";
 import { MAIN_WINDOW_ROLE_QUERY_KEY, REMOTE_MAIN_WINDOW_ROLE } from "./shared/main-window-role.js";
+import { createRemoteCallLine } from "./shared/remote-call-line.js";
 import {
-  decodeRemote, encodeRemote, REMOTE_PAGE_START_META, REMOTE_PAGE_TOKEN_HEADER, type RemoteCall, type RemotePageStart, type RemoteStreamLine,
+  decodeRemote, REMOTE_PAGE_START_META, REMOTE_PAGE_TOKEN_HEADER, type RemotePageStart, type RemoteStreamLine,
 } from "./shared/remote-environment-wire.js";
 
 type Listener = (event: object, ...args: unknown[]) => void;
@@ -23,15 +24,24 @@ const listeners = new Map<string, Set<Listener>>();
 const pagePrefix = crypto.randomUUID().slice(0, 8);
 let calls = 0;
 let at = 0;
+let page = "";
+const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
 const post = (path: string, body = "", signal?: AbortSignal) => fetch(`./${path}`, {
   method: "POST", signal: signal ?? null, headers: { "content-type": "application/json", [REMOTE_PAGE_TOKEN_HEADER]: start.pageToken }, body,
 });
 /** Opens the window there that this page works through; nothing can be asked before. */
-const begun = post("start").then(async (response) => {
-  if (!response.ok) throw new Error("remote-environment-unreachable");
-  ({ at } = await response.json() as { at: number });
-});
+const begun = (async () => {
+  for (;;) {
+    const response = await post("start").catch(() => null);
+    if (response?.ok) {
+      ({ at, page } = await response.json() as { at: number; page: string });
+      return;
+    }
+    if (response) throw new Error("remote-environment-unreachable");
+    await pause(RETRY_MS);
+  }
+})();
 
 /** As Electron words it; some callers read the part behind the name. */
 const invokeError = (channel: string, error: string) => new Error(`Error invoking remote method '${channel}': ${error}`);
@@ -78,20 +88,35 @@ async function follow(): Promise<void> {
     } finally {
       clearTimeout(timer);
     }
-    await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+    line.abort();
+    line = new AbortController();
+    await pause(RETRY_MS);
   }
 }
+
+/** Aborted once the line down is known to be gone: a request on the same line would only wait. */
+let line = new AbortController();
+const ask = createRemoteCallLine({
+  post: async (body) => {
+    await begun;
+    return (await post("call", `${page}\n${body}`, line.signal)).status;
+  },
+  again: () => pause(RETRY_MS),
+  refused(ids) {
+    for (const id of ids) {
+      const call = waiting.get(id);
+      waiting.delete(id);
+      call?.reject(invokeError(call.channel, "remote-environment-unreachable"));
+    }
+  },
+});
 
 function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   calls += 1;
   const id = `${pagePrefix}-${calls}`;
   return new Promise((resolve, reject) => {
     waiting.set(id, { channel, resolve, reject });
-    const failed = () => {
-      waiting.delete(id);
-      reject(invokeError(channel, "remote-environment-unreachable"));
-    };
-    begun.then(() => post("call", encodeRemote({ id, channel, args } satisfies RemoteCall))).then((response) => { if (!response.ok) failed(); }, failed);
+    ask({ id, channel, args });
   });
 }
 

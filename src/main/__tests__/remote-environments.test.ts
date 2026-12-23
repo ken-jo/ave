@@ -47,17 +47,23 @@ function setup() {
     await answer({ method: "POST", headers: {} } as never, res as unknown as ServerResponse, { path, session, body: Buffer.from(body) });
     return { res, text, lines: () => text.value.split("\n").filter(Boolean).map((line) => decodeRemote(line) as Record<string, unknown>) };
   };
-  const call = (channel: string, ...args: unknown[]) => post("call", encodeRemote({ id: channel, channel, args }));
+  let page = "";
+  let calls = 0;
+  const batch = (first: number, ...asked: { id: string; channel: string; args: unknown[] }[]) =>
+    post("call", [page, first, ...asked.map((each) => encodeRemote(each))].join("\n"));
+  const call = (channel: string, ...args: unknown[]) => batch(calls += 1, { id: channel, channel, args });
   const sender = () => ({ sender: windows.at(-1)?.webContents });
   const reply = (id: string, value: unknown) => main.listeners.get(CHANNELS.remoteEnvironment.result)?.(sender(), { id, value });
   const event = (channel: string, ...args: unknown[]) => main.listeners.get(CHANNELS.remoteEnvironment.event)?.(sender(), channel, args);
   const open = async () => {
     const started = await post("start");
     await vi.waitFor(() => expect(started.text.value).not.toBe(""));
-    const { at } = JSON.parse(started.text.value) as { at: number };
+    const { at, page: opened } = JSON.parse(started.text.value) as { at: number; page: string };
+    page = opened;
+    calls = 0;
     return { at, stream: await post("events", String(at)) };
   };
-  return { windows, pairing, post, call, reply, event, open };
+  return { windows, pairing, post, call, batch, reply, event, open };
 }
 
 const allNames = () => {
@@ -145,6 +151,41 @@ describe("the screen of an opened computer", () => {
     event(CHANNELS.chat.stream, 3);
     await vi.waitFor(() => expect(again.lines().map(({ args }) => args)).toEqual([[2], [3]]));
     expect(windows).toHaveLength(1);
+  });
+
+  it("carries out calls in their order, each of them once, also when their answer was lost", async () => {
+    const { windows, batch, open } = setup();
+    await open();
+    const asked = ["a", "b", "c"].map((id) => ({ id, channel: CHANNELS.chat.abort, args: [id] }));
+    await batch(1, ...asked.slice(0, 2));
+    const again = await batch(1, ...asked);
+    expect(again.res.status).toBe(202);
+    expect(windows[0]?.webContents.send.mock.calls.map(([, { id }]) => id)).toEqual(["a", "b", "c"]);
+  });
+
+  it("does not take a call of a page that is gone", async () => {
+    const { windows, post, open } = setup();
+    await open();
+    const late = await post("call", ["another-page", 1, encodeRemote({ id: "a", channel: CHANNELS.chat.abort, args: [] })].join("\n"));
+    expect(late.res.status).toBe(409);
+    expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it("sends a message once, however often it is asked for, and answers each time", async () => {
+    const { windows, batch, reply, open } = setup();
+    await open();
+    const message = { input: "Hello", sendRequestId: "message-1" };
+    const send = (id: string, number: number) => batch(number, { id, channel: CHANNELS.chat.send, args: [message] });
+    await send("a", 1);
+    // The page loaded again before the answer came, and the person sent the same once more.
+    const { stream } = await open();
+    await send("b", 1);
+    reply("a", { ok: true });
+    await send("c", 2);
+    await vi.waitFor(() => expect(stream.lines().map(({ id, value }) => ({ id, value }))).toEqual([
+      { id: "b", value: { ok: true } }, { id: "c", value: { ok: true } },
+    ]));
+    expect(windows[0]?.webContents.send).toHaveBeenCalledOnce();
   });
 
   it("makes a page load again that missed too much, or whose window is gone", async () => {

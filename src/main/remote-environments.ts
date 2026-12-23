@@ -1,5 +1,6 @@
 /** Serves this computer's screen to the paired computers that opened it, and carries their calls and events. */
 import { ipcMain, type WebContents } from "electron";
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { RemoteEnvironmentIngress, RemoteEnvironmentRequest } from "../api/tailnet-remote-environment.js";
 import { CHANNELS, PERMISSIONS, SETTINGS } from "../contract/app-contract.js";
@@ -22,6 +23,8 @@ const log = createLogger("remote-environment");
 /** What a page can miss and still go on; beyond it the page starts again from the saved conversations. */
 const MAX_KEPT_BYTES = 8 * 1024 * 1024;
 const ALIVE_EVERY_MS = 15_000;
+const MAX_KEPT_MESSAGES = 200;
+type CallAnswer = { readonly value: unknown } | { readonly error: string };
 type WithoutPlace<T> = T extends unknown ? Omit<T, "at"> : never;
 
 /** One opened screen: its window here, and the stream to its page. */
@@ -32,18 +35,25 @@ class OpenScreen {
   private stream: ServerResponse | null = null;
   /** The name each unanswered call asked for; only its answer leaves this computer. */
   readonly unanswered = new Map<string, string>();
+  /** The page that may ask, and the number of its last call that was carried out. */
+  page = "";
+  done = 0;
+  /** Messages by the id their sender gave them, with the answer once there is one. A repeated one is not sent again. */
+  readonly messages = new Map<string, { asked: string[]; answer?: CallAnswer }>();
 
   constructor(readonly window: MainWindow, readonly environment: RemoteEnvironment) {
     window.on("closed", () => this.endStream());
   }
 
   /** A new page starts here; what the one before it missed is of no use to it. */
-  startPage(): number {
+  startPage(): { at: number; page: string } {
+    this.page = randomUUID();
+    this.done = 0;
     this.kept = [];
     this.unanswered.clear();
     this.keptBytes = 0;
     this.endStream();
-    return this.at;
+    return { at: this.at, page: this.page };
   }
 
   push(entry: WithoutPlace<RemoteStreamLine>): void {
@@ -85,10 +95,19 @@ class OpenScreen {
 const isCall = (value: unknown): value is RemoteCall => isRecord(value)
   && typeof value.id === "string" && value.id.length <= 64 && typeof value.channel === "string" && Array.isArray(value.args);
 
-function readCall(body: Buffer): RemoteCall | null {
+/** The id a sender gave its message; the phone page has the same protection by its own ids. */
+function messageId(channel: string, [message]: readonly unknown[]): string | undefined {
+  const id = channel === CHANNELS.chat.send && isRecord(message) ? message.sendRequestId : undefined;
+  return typeof id === "string" ? id : undefined;
+}
+
+/** The page's id, the number of the first call, then one call a line. */
+function readCalls(body: Buffer): { page: string; first: number; calls: RemoteCall[] } | null {
   try {
-    const call = decodeRemote(body.toString("utf8"));
-    return isCall(call) ? call : null;
+    const [page = "", number, ...lines] = body.toString("utf8").split("\n");
+    const first = Number(number);
+    const calls = lines.map(decodeRemote);
+    return Number.isSafeInteger(first) && first > 0 && calls.length > 0 && calls.every(isCall) ? { page, first, calls } : null;
   } catch {
     return null;
   }
@@ -114,12 +133,17 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
 
   ipcMain.on(CHANNELS.remoteEnvironment.result, ({ sender }, answer: { id: string; value?: unknown; error?: string }) => {
     const screen = byContents.get(sender);
-    const channel = screen?.unanswered.get(answer.id);
-    if (!screen || channel === undefined) return;
+    if (!screen) return;
+    const given: CallAnswer = answer.error === undefined ? { value: answer.value } : { error: answer.error };
+    const message = [...screen.messages.values()].find(({ asked }) => asked[0] === answer.id);
+    if (message && !message.answer) {
+      message.answer = given;
+      for (const id of message.asked.slice(1)) screen.push({ id, ...given });
+    }
+    const channel = screen.unanswered.get(answer.id);
+    if (channel === undefined) return;
     screen.unanswered.delete(answer.id);
-    screen.push(answer.error === undefined
-      ? { id: answer.id, value: forPage(screen, channel, answer.value) }
-      : { id: answer.id, error: answer.error });
+    screen.push({ id: answer.id, ...("error" in given ? given : { value: forPage(screen, channel, given.value) }) });
   });
   ipcMain.on(CHANNELS.remoteEnvironment.event, ({ sender }, channel: string, args: readonly unknown[]) => {
     const screen = byContents.get(sender);
@@ -173,6 +197,23 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
       screen.push({ id, error: "only-at-this-computer" });
       return;
     }
+    const message = messageId(channel, args);
+    if (message !== undefined) {
+      const known = screen.messages.get(message);
+      if (known?.answer) {
+        screen.push({ id, ...known.answer });
+        return;
+      }
+      if (known) {
+        known.asked.push(id);
+        return;
+      }
+      screen.messages.set(message, { asked: [id] });
+      for (const oldest of screen.messages.keys()) {
+        if (screen.messages.size <= MAX_KEPT_MESSAGES) break;
+        screen.messages.delete(oldest);
+      }
+    }
     screen.unanswered.set(id, channel);
     screen.window.webContents.send(CHANNELS.remoteEnvironment.call, { id, channel, args } satisfies RemoteCall);
   };
@@ -192,7 +233,7 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
       if (!await sendScreenFile(req, res, path)) answer(404);
       return;
     }
-    if (path === "start") return answer(200, { at: (await screenOf(environment)).startPage() });
+    if (path === "start") return answer(200, (await screenOf(environment)).startPage());
     const screen = await screens.get(environment);
     // The window of this page is gone: it has to load again.
     if (!screen || screen.window.isDestroyed()) return answer(409);
@@ -201,9 +242,16 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
       return;
     }
     if (path !== "call") return answer(404);
-    const asked = readCall(body);
+    const asked = readCalls(body);
     if (!asked) return answer(400);
-    call(screen, asked);
+    // Left over from a page that is gone; its numbers mean nothing to the present one.
+    if (asked.page !== screen.page) return answer(409);
+    for (const [index, each] of asked.calls.entries()) {
+      const number = asked.first + index;
+      if (number <= screen.done) continue;
+      screen.done = number;
+      call(screen, each);
+    }
     answer(202);
   };
 }
