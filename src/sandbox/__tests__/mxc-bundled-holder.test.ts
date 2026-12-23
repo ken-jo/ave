@@ -485,6 +485,15 @@ describe("node or bun from PATH for an approved local extension", () => {
         allowProtectedNameLimitation: true, allowExternalImageLimitation: true });
     });
 
+  it.each([["an empty", ""], ["a relative", "bin"], ["a parent", "E:\\tools\\other\\.."]])(
+    "contains an attended start without the protected-name card when PATH has %s entry", async (_case, entry) => {
+      const PATH = `${TOOLS};${entry}`;
+      vi.stubEnv("PATH", PATH);
+      await spawnMxcBundledHolder(local({ baseEnv: { PATH, SystemRoot: "C:\\Windows" } }));
+      expect(lastSpec()).toMatchObject({ command: IMAGE, pathRuntime: { image: IMAGE } });
+      expect(lastSpec()).not.toHaveProperty("allowProtectedNameLimitation");
+    });
+
   it("follows a version junction, denies both npm configuration files and ignores the package's PATH", async () => {
     state.dirs.add("E:\\versions\\v22").add("E:\\package");
     state.links.set("E:\\current", "E:\\versions\\v22");

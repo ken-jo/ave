@@ -314,6 +314,16 @@ function resolveHolderExecutable(command: string, env: NodeJS.ProcessEnv): strin
   return canonical;
 }
 
+/** Whether the ordinary program search, stricter than the one for a contained path runtime, also finds the command. */
+function ordinarySearchFinds(command: string, env: NodeJS.ProcessEnv): boolean {
+  try {
+    withWindowsRuntimePathFacts(() => resolveHolderExecutable(command, env));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** macOS: an absolute path, or a bare name found on an all-absolute PATH, resolved to the regular executable file it
  * names. The holder runs that resolved file, whose identity row 2 measures. */
 function resolvePosixHolderExecutable(command: string, env: NodeJS.ProcessEnv): string {
@@ -771,6 +781,10 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
   const executable = pathRuntime?.image ?? input.dependency?.pin.image ?? sealed?.pin.image ?? input.managedPython?.image ?? posixLaunch?.command
     ?? mxcHolderWorkloadCommand(withWindowsRuntimePathFacts(() => resolveHolderExecutable(input.command, input.baseEnv)));
   if (windowsHost()) assertMxcHolderNotBashForm(executable);
+  // Only an attended desktop start brings the external-image admission. A contained path runtime gets the card only there,
+  // and only where the start could reach it without the container.
+  const allowProtectedNameLimitation = input.allowProtectedNameLimitation
+    && (!pathRuntime || (input.allowExternalImageLimitation && ordinarySearchFinds(input.command, input.baseEnv)));
   const workspaceRoots = input.workspaceRoots ?? [];
   withWindowsRuntimePathFacts(() => {
     for (const file of [...(posixLaunch?.files ?? [executable]), ...(input.interpretedFiles ?? [])]) {
@@ -845,8 +859,7 @@ export async function spawnMxcBundledHolder(input: MxcBundledHolderInput): Promi
       ...(input.beforeCreate ? { beforeCreate: input.beforeCreate } : {}),
       ...(input.windowsAttempt ? { windowsAttempt: input.windowsAttempt } : {}),
       ...(input.assertDefinitionCurrent ? { assertDefinitionCurrent: input.assertDefinitionCurrent } : {}),
-      // Only an attended desktop start brings the external-image admission. Without it, a contained path runtime gets no card.
-      ...(input.allowProtectedNameLimitation && (!pathRuntime || input.allowExternalImageLimitation) ? { allowProtectedNameLimitation: true } : {}),
+      ...(allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
       ...(input.allowExternalImageLimitation && !/[\\/:]/u.test(input.command) ? { allowExternalImageLimitation: true } : {}),
       ...(input.workerTransport ? { workerTransport: input.workerTransport } : {}),
       ...(input.parent ? { parent: input.parent } : {}),
