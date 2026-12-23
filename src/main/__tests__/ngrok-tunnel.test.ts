@@ -29,7 +29,7 @@ afterEach(async () => {
 });
 
 describe("ngrok tunnel", () => {
-  it("gives the address of its own port from the local API and ends the program on stop", async () => {
+  it("gives the address ngrok reports for its own port and ends the program on stop", async () => {
     const other = await independentNgrok();
     const fake = await fakeNgrok();
     const tunnel = await _startNgrokTunnelForTest(fake.program, request);
@@ -41,11 +41,6 @@ describe("ngrok tunnel", () => {
     expect(await tunnel.stopped).toEqual({ reason: "stopped" });
     await vi.waitFor(() => expect(processIsRunning(pid)).toBe(false), 5_000);
     expect(processIsRunning(other)).toBe(true);
-  });
-
-  it("takes the address from the log when the local API has none", async () => {
-    const fake = await fakeNgrok({ addressFrom: "log" });
-    expect((await _startNgrokTunnelForTest(fake.program, request)).publicBaseUrl).toBe(FAKE_PUBLIC_URL);
   });
 
   it("says that the program died when it ends by itself, and is free for the next start", async () => {
@@ -62,7 +57,7 @@ describe("ngrok tunnel", () => {
   });
 
   it("gives up when no address comes, and leaves no program behind", async () => {
-    const fake = await fakeNgrok({ addressFrom: "nowhere", startTimeoutMs: 2_000 });
+    const fake = await fakeNgrok({ opens: false, startTimeoutMs: 2_000 });
     await expect(_startNgrokTunnelForTest(fake.program, request)).rejects.toMatchObject({ code: "start-failed" });
     await vi.waitFor(() => expect(processIsRunning(fake.seen().pid)).toBe(false), 5_000);
   });
@@ -88,7 +83,7 @@ describe("ngrok tunnel", () => {
   });
 
   it("can be stopped while it is still starting", async () => {
-    const fake = await fakeNgrok({ addressFrom: "nowhere" });
+    const fake = await fakeNgrok({ opens: false });
     const starting = expect(_startNgrokTunnelForTest(fake.program, request)).rejects.toMatchObject({ code: "start-failed" });
     await vi.waitFor(() => fake.seen(), 5_000);
     await stopNgrokTunnel("artifact-share");
@@ -117,7 +112,7 @@ describe("ngrok tunnel", () => {
   it.each(["is open", "is still opening"])("ends with the quit of the app while it %s, and leaves another ngrok alone", async (stage) => {
     const other = await independentNgrok();
     onTestFinished(() => __resetManagedChildProcessesForTest());
-    const fake = await fakeNgrok(stage === "is open" ? {} : { addressFrom: "nowhere" });
+    const fake = await fakeNgrok(stage === "is open" ? {} : { opens: false });
     const starting = _startNgrokTunnelForTest(fake.program, request).then(() => "opened", () => "ended");
     await vi.waitFor(() => fake.seen(), 15_000);
     if (stage === "is open") expect(await starting).toBe("opened");

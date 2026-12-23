@@ -5,10 +5,9 @@
  *
  * ngrok must not outlive this app: its address would lead to a local port that any other program can take next. It ends with the
  * app also after a crash, through the job object on Windows and the launch group's watcher elsewhere. Only the process started
- * here is ever ended or asked for its address; another ngrok on this computer is not looked for.
+ * here is ever ended; another ngrok on this computer is not looked for, and its local web interface is not used.
  */
 import type { ChildProcess } from "node:child_process";
-import { get } from "node:http";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
 import { createLogger } from "../lib/logger.js";
@@ -27,9 +26,6 @@ const LABEL = "ngrok-tunnel";
 /** The first start of a program from the Windows store can take 15 seconds before it writes its first line. */
 const START_TIMEOUT_MS = 60_000;
 const STOP_TIMEOUT_MS = 5_000;
-const ADDRESS_POLL_MS = 250;
-const LOCAL_API_TIMEOUT_MS = 1_000;
-const LOCAL_API_MAX_CHARS = 256 * 1024;
 const LOOPBACK = "127.0.0.1";
 
 type NgrokTunnelErrorCode = "not-installed" | "not-signed-in" | "limit-reached" | "start-failed" | "in-use";
@@ -90,59 +86,17 @@ function publicOrigin(value: unknown): string | null {
   }
 }
 
-function forwardsTo(target: unknown, port: number): boolean {
-  return typeof target === "string" && target.replace(/\/$/u, "").endsWith(`:${port}`);
-}
-
-/**
- * Everything this app assumes about ngrok's log output. The error codes are documented; the shape of the address record is not
- * and has not been confirmed against the real program, so the local API is asked too, where this very ngrok says it listens.
- */
-function readLogLine(line: string, port: number): { address?: string; ngrokError?: string; apiPort?: number } {
+/** Everything this app assumes about ngrok's log output: the documented error codes, and the record of an open tunnel. */
+function readLogLine(line: string, port: number): { address?: string; ngrokError?: string } {
   const ngrokError = /\bERR_NGROK_(\d+)\b/u.exec(line)?.[1];
   if (ngrokError !== undefined) return { ngrokError };
   try {
-    const record = JSON.parse(line) as { obj?: unknown; url?: unknown; addr?: unknown } | null;
-    const apiPort = record?.obj === "web" && typeof record.addr === "string" ? /^127\.0\.0\.1:(\d+)$/u.exec(record.addr)?.[1] : undefined;
-    if (apiPort !== undefined) return { apiPort: Number(apiPort) };
-    const address = record !== null && forwardsTo(record.addr, port) ? publicOrigin(record.url) : null;
+    const record = JSON.parse(line) as { url?: unknown; addr?: { Host?: unknown } | null } | null;
+    const address = record?.addr?.Host === `${LOOPBACK}:${port}` ? publicOrigin(record.url) : null;
     return address === null ? {} : { address };
   } catch {
     return {};
   }
-}
-
-function readLocalApi(apiPort: number): Promise<unknown> {
-  return new Promise((resolve) => {
-    const request = get({ host: LOOPBACK, port: apiPort, path: "/api/endpoints", timeout: LOCAL_API_TIMEOUT_MS }, (response) => {
-      let body = "";
-      response.setEncoding("utf8");
-      response.on("data", (chunk: string) => {
-        body += chunk;
-        if (body.length > LOCAL_API_MAX_CHARS) request.destroy();
-      });
-      response.on("end", () => {
-        try {
-          resolve(JSON.parse(body));
-        } catch {
-          resolve(null);
-        }
-      });
-      response.on("close", () => resolve(null));
-    });
-    request.on("timeout", () => request.destroy());
-    request.on("error", () => resolve(null));
-  });
-}
-
-async function askLocalApi(apiPort: number, port: number): Promise<string | null> {
-  const endpoints = (await readLocalApi(apiPort) as { endpoints?: unknown } | null)?.endpoints;
-  if (!Array.isArray(endpoints)) return null;
-  for (const endpoint of endpoints as ({ url?: unknown; upstream?: { url?: unknown } } | null)[]) {
-    const address = forwardsTo(endpoint?.upstream?.url, port) ? publicOrigin(endpoint?.url) : null;
-    if (address !== null) return address;
-  }
-  return null;
 }
 
 function launch(program: NgrokProgram, port: number): ChildProcess {
@@ -173,28 +127,16 @@ function waitForAddress(child: ChildProcess, program: NgrokProgram, port: number
     const finish = (outcome: { address: string } | { ngrokError: string | null }) => {
       if (done) return;
       done = true;
-      clearInterval(poll);
       clearTimeout(deadline);
       resolve(outcome);
     };
-    let asking = false;
-    let apiPort: number | undefined;
-    const poll = setInterval(() => {
-      if (asking || apiPort === undefined) return;
-      asking = true;
-      void askLocalApi(apiPort, port).then((address) => {
-        asking = false;
-        if (address !== null) finish({ address });
-      });
-    }, ADDRESS_POLL_MS);
     const deadline = setTimeout(() => finish({ ngrokError: null }), program.startTimeoutMs);
     // Both streams are read to the end so ngrok never blocks on a full pipe; nothing of them is logged.
     for (const stream of [child.stdout, child.stderr]) {
       if (!stream) continue;
       createInterface({ input: stream, crlfDelay: Infinity }).on("line", (line) => {
         if (done) return;
-        const { address, ngrokError, apiPort: listening } = readLogLine(line, port);
-        apiPort ??= listening;
+        const { address, ngrokError } = readLogLine(line, port);
         if (ngrokError !== undefined) finish({ ngrokError });
         else if (address !== undefined) finish({ address });
       });
