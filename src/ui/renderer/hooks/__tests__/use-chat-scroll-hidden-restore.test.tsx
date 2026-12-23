@@ -43,7 +43,7 @@ function Transcript({ hidden, view, match, navigation }: {
     chatEndRef,
     viewMode: null,
     searchOpen: match !== undefined,
-    searchHighlight: navigation ? "answer" : undefined,
+    searchQuery: "answer", windowed: navigation !== undefined,
     searchMatches: match === undefined ? [] : [match],
     searchIdx: 0,
     hidden,
