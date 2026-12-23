@@ -48,6 +48,7 @@ const h = vi.hoisted(() => ({
   afterTransport: undefined as undefined | (() => void),
 }));
 
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async importOriginal => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, execFileSync: ((file: string, args?: readonly string[], options?: unknown) => {

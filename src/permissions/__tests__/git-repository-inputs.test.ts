@@ -14,6 +14,7 @@ import { windowsHandleMetadata } from "../../shared/verified-file-identity.js";
 
 withSourceHostResources();
 
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", { spy: true });
 vi.mock("node:fs", { spy: true });
 vi.mock("../../shared/windows-path-facts.js", { spy: true });

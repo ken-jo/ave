@@ -5,6 +5,7 @@ import * as nativeHost from "../../shared/windows-native-host.js";
 import { checkedWindowsGrantPaths, expandWindowsGrantRequests, pinWindowsGrantRequests, windowsPinnedPaths, windowsRuntimeGrants } from "../windows-stamp-targets.js";
 
 const execute = vi.hoisted(() => vi.fn<(_file: string, args: string[], options: { maxBuffer: number }) => Buffer>());
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(), execFileSync: execute,
 }));

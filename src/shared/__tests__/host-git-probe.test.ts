@@ -11,6 +11,7 @@ import { withSourceHostResources } from "../../__tests__/support/source-host-res
 import { holdSandboxGitWrites } from "../host-git.js";
 import { runGitProbeAsync, runGitProbeSync, runWorkspaceGitProbe } from "../host-git-probe.js";
 
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   execFileSync: vi.fn(),

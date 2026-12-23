@@ -11,6 +11,7 @@ import { queryWindowsSystemDirectory, queryWindowsSystemDirectorySync, windowsPa
 import { pinWindowsPaths } from "../../../shared/windows-path-facts.js";
 import { getMainWindows, registerMainWindow, setSessionContentsLookup, unregisterMainWindow } from "../../../main/app-state.js";
 
+vi.mock("../../../shared/sync-process.js", async () => (await import("../../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) =>
   (await import("../../../__tests__/support/windows-helper-spawns.js")).countingChildProcess(await importOriginal()));
 

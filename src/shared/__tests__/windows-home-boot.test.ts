@@ -5,6 +5,7 @@ import { isWindowsPathKindHelperUnavailable } from "../windows-path-kind-errors.
 vi.mock("../../main/windows-path-kind-launcher.js", () => ({
   withWindowsPathKindHelper: (launch: (path: string) => unknown) => launch("fixture-helper"),
 }));
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(),
   spawnSync: vi.fn(),
