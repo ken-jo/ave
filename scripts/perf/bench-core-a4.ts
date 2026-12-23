@@ -80,8 +80,7 @@ try {
     let bytes: number;
     try {
       const policy = await buildSeatbeltSandboxWritePolicy([project, sandbox.path]);
-      if (!policy.narrowedWriteRoots.some(row => row.root === project && row.reason === "entry-budget")
-        || !policy.allowWrite.includes(sandbox.path)) throw new Error("Unexpected write grants for the fixture");
+      if (policy.narrowedWriteRoots.length > 0 || !policy.allowWrite.includes(project)) throw new Error("Unexpected write grants for the fixture");
       const model = buildPolicyModel({
         floors: [...policy.literalRows, ...policy.patternRows], userGrants: [], extensionManifests: [],
         launchGrants: [policyGrantRow(project, "ro", "launch-grant", true),

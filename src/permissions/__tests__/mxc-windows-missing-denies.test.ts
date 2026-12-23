@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync } from "node:child_process";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, win32 } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -13,7 +13,7 @@ import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 import * as gitDiscovery from "../mxc-git-discovery.js";
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
-import { localFs } from "../../shared/local-path-io.js";
+import { localFs, withLocalityDecision } from "../../shared/local-path-io.js";
 import * as policyHome from "../../shared/policy-home.js";
 import * as facts from "../../shared/windows-path-facts.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
@@ -115,6 +115,92 @@ describe("missing deny parents", () => {
     } finally {
       rmSync(workspace, { recursive: true, force: true });
     }
+  });
+
+  describe.runIf(process.platform === "win32")("protected read scan of an ordinary repository", () => {
+    const initRepository = (path: string): string => {
+      mkdirSync(path);
+      execFileSync("git", ["init", "-q", "--", path], {
+        cwd: path, stdio: "ignore", windowsHide: true, env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" },
+      });
+      writeFileSync(join(path, "notes.txt"), "fixture");
+      return join(path, ".git");
+    };
+    const rank = (...roots: string[]) => {
+      const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(roots, undefined, []));
+      return rankMxcFilesystem(shellPolicyModel({ ...policy([]), allowWrite: [...mandatory.allowWrite],
+        denyWrite: mandatory.denyWrite.map(entry => typeof entry === "string" ? entry : entry.path),
+        requiredWriteDenies: mandatory.windowsRequiredWriteDenies }), undefined, { deadline: Number.POSITIVE_INFINITY });
+    };
+    const namesIn = (store: string) => ["alternates", "http-alternates"].map(name => join(store, "objects", "info", name));
+
+    it("completes without the alternates files, alone or as a second project, and denies .git as a whole", () => {
+      withMxcWorkspace((workspace) => {
+        const [first, second, plain] = ["first", "second", "plain"].map(name => join(workspace, name)) as [string, string, string];
+        const stores = [initRepository(first), initRepository(second)] as const;
+        mkdirSync(plain);
+        expect([...namesIn(stores[0]), ...namesIn(stores[1])].filter(existsSync)).toEqual([]);
+        for (const roots of [[first], [plain, second], [first, second]]) {
+          const grants = rank(...roots);
+          expect([...grants.readwrite].sort()).toEqual([...roots].sort());
+          for (const store of stores.filter(path => roots.includes(win32.dirname(path)))) {
+            expect(grants.denied).toContain(store);
+            expect(grants.readonly.filter(path => isWindowsPathAtOrUnder(path, store))).toEqual([]);
+          }
+        }
+        // One of the two names present leaves the other absent.
+        writeFileSync(namesIn(stores[0])[0] ?? "", "# none\n");
+        expect(rank(first).denied).toContain(stores[0]);
+      });
+    });
+
+    it.each([
+      ["a junction in place of the name", ([name]: string[], outside: string) => symlinkSync(outside, name ?? "", "junction"), /link-spelling/u],
+      ["a hard link in place of the name", ([name]: string[], outside: string) => linkSync(join(outside, "other.txt"), name ?? ""), /File link equivalence/u],
+      ["a junction elsewhere in the project", (_names: string[], outside: string, project: string) =>
+        symlinkSync(outside, join(project, "linked"), "junction"), /link or reparse/u],
+      ["a hard link elsewhere in the project", (_names: string[], outside: string, project: string) =>
+        linkSync(join(outside, "other.txt"), join(project, "linked.txt")), /File link equivalence/u],
+    ] as const)("still fails with %s", (_label, prepare, reason) => {
+      withMxcWorkspace((workspace) => {
+        const project = join(workspace, "project");
+        const outside = join(workspace, "outside");
+        const store = initRepository(project);
+        mkdirSync(outside);
+        writeFileSync(join(outside, "other.txt"), "fixture");
+        prepare(namesIn(store), outside, project);
+        expect(() => rank(project)).toThrow(reason);
+      });
+    });
+
+    it("still fails when a listed entry is missing or unreadable", () => {
+      withMxcWorkspace((workspace) => {
+        const project = join(workspace, "project");
+        initRepository(project);
+        const read = localFs.lstat.bind(localFs);
+        for (const answer of [() => undefined, () => { throw new Error("EACCES"); }]) {
+          const lstat = vi.spyOn(localFs, "lstat").mockImplementation(((path: { path: string }) =>
+            path.path.endsWith("notes.txt") ? answer() : read(path as never)) as never);
+          try { expect(() => rank(project)).toThrow(/Listed entry changed|EACCES/u); }
+          finally { lstat.mockRestore(); }
+        }
+      });
+    });
+
+    it("scans a folder in place of the name and keeps the whole store denied", () => {
+      withMxcWorkspace((workspace) => {
+        const project = join(workspace, "project");
+        const store = initRepository(project);
+        const [name = "", other = ""] = namesIn(store);
+        mkdirSync(name);
+        mkdirSync(other);
+        expect(rank(project).denied).toContain(store);
+        rmdirSync(other);
+        expect(rank(project).denied).toContain(store);
+        linkSync(join(project, "notes.txt"), join(name, "linked.txt"));
+        expect(() => rank(project)).toThrow(/File link equivalence/u);
+      });
+    });
   });
 
   it.runIf(process.platform === "win32")("records a watched name with its anchor's identity through admission, and holds the outcome to that identity", () => {

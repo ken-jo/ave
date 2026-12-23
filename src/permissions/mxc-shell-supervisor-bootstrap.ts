@@ -64,13 +64,7 @@ export function assertMxcShellCallStack(sdkKoffi: KoffiConfig, expected: number)
   }
 }
 
-/**
- * `asyncStackBytes` is the production constant. Only the native suite's regression entry passes `null`, to prove
- * that the carved-profile parity test detects a supervisor without the setting.
- */
-export async function bootstrapMxcShellSupervisor(
-  nodeModules: string, isPackaged: boolean, asyncStackBytes: number | null = MXC_SHELL_ASYNC_STACK_BYTES,
-): Promise<MxcShellRuntime> {
+export async function bootstrapMxcShellSupervisor(nodeModules: string, isPackaged: boolean): Promise<MxcShellRuntime> {
   if (process.platform !== "darwin" || process.arch !== "arm64") {
     throw new MxcCapabilityUnavailableError("Shell supervisor requires macOS arm64");
   }
@@ -81,7 +75,7 @@ export async function bootstrapMxcShellSupervisor(
   try {
     const ffi = createRequire(import.meta.url)(installed.addonPath) as typeof Ffi;
     // koffi refuses configuration changes once any library is loaded, so this precedes the library load.
-    if (asyncStackBytes !== null) ffi.config({ async_stack_size: asyncStackBytes });
+    ffi.config({ async_stack_size: MXC_SHELL_ASYNC_STACK_BYTES });
     // Keep the verified library mapped for the life of this one-run process. A warm standby waits between this check
     // and its first spawn, and the SDK's own load by the same path then reuses this image instead of re-reading disk.
     retainedLibraries.push(ffi.load(library));
@@ -93,6 +87,6 @@ export async function bootstrapMxcShellSupervisor(
   } catch (cause) {
     throw new MxcCapabilityUnavailableError("Cannot load native shell SDK", { cause });
   }
-  if (asyncStackBytes !== null) assertMxcShellCallStack(sdkKoffi, asyncStackBytes);
+  assertMxcShellCallStack(sdkKoffi, MXC_SHELL_ASYNC_STACK_BYTES);
   return { sdk, assertLibraryInPlace: mxcShellLibraryCheck(nodeModules, installed.sdkRoot) };
 }

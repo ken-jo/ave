@@ -1,3 +1,4 @@
+import type { ClosedGitContainer } from "./sandbox-write-policy.js";
 import type { EnclosingRepositoryGrant } from "./enclosing-repository-discovery.js";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync } from "node:fs";
@@ -19,7 +20,8 @@ import { atOrUnder, canonicalPath, posixPolicyLookups, type PosixPolicyLookups }
 import { requireMxcContainerStartRoot } from "./mxc-runtime-root.js";
 import { mxcShellSupervisorLocation, stageMxcShellRequest, startMxcShellSupervisor } from "./mxc-shell-supervisor-client.js";
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel } from "./policy-model.js";
-import { buildSeatbeltShellProfile, seatbeltProfileAllowsOnlyProxyIpEgress, rankSeatbeltPolicy } from "./seatbelt-profile.js";
+import { UnheldWriteRootError } from "./macos-sandbox-wrap.js";
+import { buildSeatbeltShellProfile, isSeatbeltProfileTooLarge, seatbeltProfileAllowsOnlyProxyIpEgress, rankSeatbeltPolicy } from "./seatbelt-profile.js";
 import { quoteSandboxWrappedWord } from "./sandbox-wrapped-command.js";
 
 const PROXY_ENV_KEYS = new Set(["http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"]);
@@ -48,6 +50,7 @@ export function buildSeatbeltShellRequest(input: {
   readonly proxyUrl: string;
   readonly allowLocalPorts?: boolean;
   readonly routingPins?: readonly string[];
+  readonly closedGitContainers?: readonly ClosedGitContainer[];
   readonly enclosingRepository?: EnclosingRepositoryGrant;
 }) {
   const { lookups, model } = input;
@@ -67,8 +70,15 @@ export function buildSeatbeltShellRequest(input: {
     || (!inChain && ![...grants.readonly, ...grants.readwrite].some(coversCwd))) {
     throw new SeatbeltShellRequestError("cwd-ungranted", `Container shell working directory is outside its filesystem grants: ${cwd}`);
   }
-  const profileOverride = buildSeatbeltShellProfile({ model, grants, lookups, unixSocketRoots: [], proxyPort,
-    allowLocalPorts: input.allowLocalPorts, routingPins: input.routingPins, enclosingRepository: input.enclosingRepository });
+  let profileOverride: string;
+  try {
+    profileOverride = buildSeatbeltShellProfile({ model, grants, lookups, unixSocketRoots: [], proxyPort,
+      allowLocalPorts: input.allowLocalPorts, routingPins: input.routingPins, closedGitContainers: input.closedGitContainers, enclosingRepository: input.enclosingRepository });
+  } catch (error) {
+    // A write root split around a denied folder costs name rules for each of its children.
+    if (!isSeatbeltProfileTooLarge(error) || grants.carvedWrites === undefined) throw error;
+    throw new UnheldWriteRootError(grants.carvedWrites.roots, "profile-size", error);
+  }
   const env = Object.entries(input.env).flatMap(([key, value]) => {
     if (!SEATBELT_ENV_NAME.test(key)) throw new SeatbeltShellRequestError("env-invalid", "Container environment name is not a plain identifier");
     return PROXY_ENV_KEYS.has(key.toLowerCase()) ? [] : [`${key}=${value}`];
