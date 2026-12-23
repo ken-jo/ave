@@ -60,7 +60,7 @@ const NAMED_FUNCTION = new RegExp(`(?:function|tool)\\s+['"\`]?(${REMOTE_ERROR_T
 const INVALID_SCHEMA_PREVIEW = new RegExp(`^Invalid schema for function '${REMOTE_ERROR_TOOL_NAME_ECHO_CHARSET}'\\.$`, "u");
 const CONTEXT_SIGNAL = /context[_ -]?(?:length|window)|maximum context length|prompt is too long|too many tokens/iu;
 const TPM_SIGNAL = /tokens?[_ -]?(?:per[_ -]?minute|per min)|\btpm\b/iu;
-const RATE_LIMIT_SIGNAL = /rate[_ -]?limit|too many requests|\b429\b/iu;
+export const RATE_LIMIT_SIGNAL = /rate[_ -]?limit|too many requests|\b429\b/iu;
 
 // An error may carry this private, pre-sanitized diagnostic between main-process layers.
 export interface SubscriptionTransportDiagnosticError extends Error {
@@ -92,7 +92,7 @@ function safeRateValue(value: unknown): number | undefined {
     : undefined;
 }
 
-function directRecords(root: Record<string, unknown>): readonly Record<string, unknown>[] {
+export function directRecords(root: Record<string, unknown>): readonly Record<string, unknown>[] {
   const firstLevel = [
     root,
     ownValue(root, "error"),
@@ -110,7 +110,7 @@ function directRecords(root: Record<string, unknown>): readonly Record<string, u
   ];
 }
 
-function diagnosticText(records: readonly Record<string, unknown>[]): readonly string[] {
+export function diagnosticText(records: readonly Record<string, unknown>[]): readonly string[] {
   const values: string[] = [];
   for (const record of records) {
     for (const key of ["code", "type", "kind", "classification", "message", "reason"] as const) {
@@ -121,9 +121,9 @@ function diagnosticText(records: readonly Record<string, unknown>[]): readonly s
   return values;
 }
 
-function diagnosticStatus(records: readonly Record<string, unknown>[]): number | undefined {
+export function diagnosticStatus(records: readonly Record<string, unknown>[]): number | undefined {
   for (const record of records) {
-    for (const key of ["status", "statusCode", "httpStatus", "http_status"] as const) {
+    for (const key of ["status", "statusCode", "httpStatus", "httpStatusCode", "http_status"] as const) {
       const status = safeStatusCode(ownValue(record, key));
       if (status !== undefined) return status;
     }

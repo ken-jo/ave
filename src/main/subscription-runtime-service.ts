@@ -58,6 +58,7 @@ import {
   type CodexConversationTokenUsage,
 } from "./codex-conversation-runtime.js";
 import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
+import { SUBSCRIPTION_SERVICE_FAILURE_CODES } from "./subscription-service-failure.js";
 import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { SubscriptionToolBridge } from "./subscription-tool-bridge.js";
 import { catalogChatModelIds } from "../shared/model-catalog/vendor-models.js";
@@ -636,8 +637,9 @@ export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntim
     }
   }
   if (error instanceof AcpSubscriptionSessionError) {
+    if (error.serviceFailure) return SUBSCRIPTION_SERVICE_FAILURE_CODES[error.serviceFailure];
     return error.code === "acp-session-authentication-required"
-      ? "subscription-chat-unavailable"
+      ? "subscription-sign-in-rejected"
       : "subscription-operation-failed";
   }
   if (error instanceof ClaudeCodeSubscriptionError) {
@@ -895,7 +897,9 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
         }
         queue.fail(result.status === "interrupted"
           ? abortError()
-          : stableError(result));
+          : result.serviceFailure
+            ? new SubscriptionRuntimeServiceError(SUBSCRIPTION_SERVICE_FAILURE_CODES[result.serviceFailure])
+            : stableError(result));
       },
       (error: unknown) => {
         if (aborted) {

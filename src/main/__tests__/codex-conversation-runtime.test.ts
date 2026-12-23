@@ -707,6 +707,19 @@ describe("CodexConversationRuntime", () => {
     expect(result).toMatchObject({ kind: "ok", text, stopReason: "end_turn" });
   });
 
+  it.each([
+    { codexErrorInfo: "usageLimitExceeded", code: "subscription-usage-limit" },
+    { codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } }, code: "subscription-usage-limit" },
+    { codexErrorInfo: "unauthorized", code: "subscription-sign-in-rejected" },
+    { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } }, code: "subscription-sign-in-rejected" },
+    { codexErrorInfo: "cyberPolicy", code: "subscription-request-declined" },
+    { codexErrorInfo: "modelNotFound", code: "subscription-model-not-supported" },
+  ])("names $code from $codexErrorInfo and sends the message once", async ({ codexErrorInfo, code }) => {
+    const { result } = await collectTurn([], [], { status: "failed", error: { message: "private detail", codexErrorInfo } });
+    expect(result).toMatchObject({ kind: "stream_error", providerError: { providerCode: code, isRetryable: false } });
+    expect(JSON.stringify(result)).not.toContain("private detail");
+  });
+
   it.each(["", "stream disconnected before completion: "])("keeps an answer cut at the output limit and says so (%j)", async (prefix) => {
     const { result } = await collectTurn([], [partial("m1", "cut ans")], {
       status: "failed", error: { message: `${prefix}Incomplete response returned, reason: max_output_tokens`, codexErrorInfo: "other" },

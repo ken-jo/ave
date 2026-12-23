@@ -1,5 +1,6 @@
 import { isRecord } from "../shared/is-record.js";
 import type { SubscriptionPlanUsageWindow } from "../shared/subscription-plan-usage.js";
+import { subscriptionServiceFailureNamed, type SubscriptionServiceFailure } from "./subscription-service-failure.js";
 import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
 import { parseClaudeCodePlanUsage } from "./subscription-plan-usage-parsers.js";
 
@@ -38,7 +39,7 @@ export function claudeCodePrintArgs(mcpConfigPath: string, toolNames: readonly s
   ];
 }
 
-type ClaudeCodeStreamFailure = "refused" | "unfinished" | "sign-in" | "usage-limit" | "model" | "model-change" | "declined" | "too-long" | "request" | "service";
+type ClaudeCodeStreamFailure = SubscriptionServiceFailure | "refused" | "unfinished" | "model-change" | "service";
 
 // Why a conversation stopped: the class decides retry and user text, `reason` is a fixed code for the log and never carries content.
 export class ClaudeCodeStreamError extends Error {
@@ -53,13 +54,6 @@ function invalid(reason = "arguments"): never {
 }
 
 const token = (value: unknown): string => typeof value === "string" && /^[a-z_]{1,40}$/u.test(value) ? value : "unknown";
-
-const SERVICE_FAILURES: ReadonlyMap<string, ClaudeCodeStreamFailure> = new Map([
-  ["authentication_failed", "sign-in"], ["oauth_org_not_allowed", "sign-in"], ["account_on_hold", "sign-in"],
-  ["rate_limit", "usage-limit"], ["billing_error", "usage-limit"],
-  ["model_not_found", "model"],
-  ["invalid_request", "request"], ["max_output_tokens", "request"],
-]);
 
 // A plugin of the authenticated CLI itself. An installed plugin reports its directory and marketplace, also when it borrows a built-in name.
 function isAcceptedPlugin(plugin: unknown): boolean {
@@ -142,7 +136,7 @@ export class ClaudeCodeStream {
           throw new ClaudeCodeStreamError("too-long", "service-context_full");
         }
         if (error === "unknown" && event.api_error_status === 400) throw new ClaudeCodeStreamError("request", "service-bad_request");
-        throw new ClaudeCodeStreamError(SERVICE_FAILURES.get(error) ?? "service", `service-${error}`);
+        throw new ClaudeCodeStreamError(subscriptionServiceFailureNamed(error) ?? "service", `service-${error}`);
       }
       if (!isRecord(event.message) || !Array.isArray(event.message.content)) invalid("assistant");
       let text = "";

@@ -26,6 +26,7 @@ import {
   type AcpSubscriptionMcpServerConfig,
 } from "./acp-subscription-runtime-config.js";
 import { forceKillManagedChildProcess, spawnManaged } from "./managed-child-processes.js";
+import { subscriptionServiceFailure, type SubscriptionServiceFailure } from "./subscription-service-failure.js";
 import {
   projectSubscriptionTransportErrorDiagnostics,
   subscriptionTransportFailure,
@@ -139,6 +140,7 @@ export class AcpSubscriptionSessionError extends Error {
   constructor(
     readonly code: AcpSubscriptionSessionErrorCode,
     readonly providerError?: SubscriptionTransportDiagnosticError["providerError"],
+    readonly serviceFailure?: SubscriptionServiceFailure,
   ) {
     super(code);
     this.name = "AcpSubscriptionSessionError";
@@ -724,11 +726,9 @@ export class AcpSubscriptionSessionClient {
       const pending = this.pending.take(message.id);
       if (!pending) return;
       if (message.error !== undefined) {
-        const providerError = pending.method === "session/prompt"
-          ? projectSubscriptionTransportErrorDiagnostics(message.error)
-          : undefined;
-        pending.reject(providerError
-          ? new AcpSubscriptionSessionError("acp-session-operation-failed", providerError)
+        pending.reject(pending.method === "session/prompt"
+          ? new AcpSubscriptionSessionError("acp-session-operation-failed",
+            projectSubscriptionTransportErrorDiagnostics(message.error), subscriptionServiceFailure(message.error))
           : new AcpRemoteRpcError(authenticationRequired(message.error)));
       } else if (Object.prototype.hasOwnProperty.call(message, "result")) {
         pending.resolve(message.result);
@@ -816,9 +816,14 @@ export class AcpSubscriptionSessionClient {
       active.reject(aborted);
       return;
     }
+    if (stopReason === "refusal") {
+      this.rejectPrompt(active, new AcpSubscriptionSessionError("acp-session-operation-failed", undefined, "declined"));
+      return;
+    }
     const terminalEvent: StreamEvent = {
       type: "message_complete",
-      stopReason: stopReason === "max_tokens" ? "max_tokens" : "end_turn",
+      // Both limits cut the answer, so the engine asks for the rest.
+      stopReason: stopReason === "end_turn" ? "end_turn" : "max_tokens",
     };
     // Never finish a full queue without its required terminal event. Failing closed clears partial output and retains a single unambiguous outcome.
     if (!active.queue.push(terminalEvent)) {

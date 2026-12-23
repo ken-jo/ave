@@ -82,9 +82,14 @@ class AnsweringAcpChild extends EventEmitter {
   readonly exitCode = null;
   readonly kill = vi.fn(() => true);
   prompt = "";
+  prompts = 0;
   private input = "";
 
-  constructor(private readonly commands: "before" | "after", private readonly answer: readonly object[]) {
+  constructor(
+    private readonly commands: "before" | "after",
+    private readonly answer: readonly object[],
+    private readonly outcome: object = { result: { stopReason: "end_turn" } },
+  ) {
     super();
     this.stdin.on("data", (chunk) => {
       this.input += String(chunk);
@@ -95,19 +100,20 @@ class AnsweringAcpChild extends EventEmitter {
   }
 
   private reply({ id, method, params }: { id: number; method: string; params: { prompt?: { text: string }[] } }): void {
-    const send = (updates: readonly object[], result: object, resultFirst: boolean) => {
+    const send = (updates: readonly object[], outcome: object, resultFirst: boolean) => {
       const frames: object[] = updates.map((update) => ({ method: "session/update", params: { sessionId: "session-1", update } }));
-      frames.splice(resultFirst ? 0 : frames.length, 0, { id, result });
+      frames.splice(resultFirst ? 0 : frames.length, 0, { id, ...outcome });
       this.stdout.write(frames.map((frame) => `${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`).join(""));
     };
-    if (method === "initialize") send([], { protocolVersion: 1, authMethods: [{ id: "login" }, { id: "cached_token" }] }, true);
+    if (method === "initialize") send([], { result: { protocolVersion: 1, authMethods: [{ id: "login" }, { id: "cached_token" }] } }, true);
     else if (method === "session/new") {
-      send([{ sessionUpdate: "available_commands_update", availableCommands: [] }], { sessionId: "session-1" }, this.commands === "after");
+      send([{ sessionUpdate: "available_commands_update", availableCommands: [] }], { result: { sessionId: "session-1" } }, this.commands === "after");
     }
     else if (method === "session/prompt") {
       this.prompt = params.prompt?.[0]?.text ?? "";
-      send(this.answer, { stopReason: "end_turn" }, false);
-    } else send([], {}, true);
+      this.prompts += 1;
+      send(this.answer, this.outcome, false);
+    } else send([], { result: {} }, true);
   }
 }
 
@@ -227,5 +233,30 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
       { type: "message_complete", stopReason: "end_turn" },
     ]);
     expect(child.prompt).toContain("an example.");
+  });
+
+  it.each([
+    ["kimi-code", "a usage limit", { error: { code: -32_603, message: "private detail", data: { code: "provider.rate_limit" } } }, "subscription-usage-limit"],
+    ["grok-build", "a usage limit", { error: { code: -32_603, message: "Too many requests" } }, "subscription-usage-limit"],
+    ["kimi-code", "a rejected sign-in", { error: { code: -32_000, message: "private detail" } }, "subscription-sign-in-rejected"],
+    ["grok-build", "a rejected sign-in", { error: { code: -32_603, message: "private detail", data: { status: 401 } } }, "subscription-sign-in-rejected"],
+    ["kimi-code", "a declined request", { result: { stopReason: "refusal" } }, "subscription-request-declined"],
+  ] as const)("names %s's answer to %s and sends the message once", async (provider, _what, outcome, code) => {
+    const child = new AnsweringAcpChild("after", [], outcome);
+    const events = await answerFrom(provider, child);
+    expect(events).toEqual([expect.objectContaining({
+      type: "error", error: code, providerError: expect.objectContaining({ providerCode: code, isRetryable: false }),
+    })]);
+    expect(child.prompts).toBe(1);
+  });
+
+  it("lets the conversation continue an answer that the program cut at its own request limit", async () => {
+    const child = new AnsweringAcpChild("after", [
+      { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "first part" } },
+    ], { result: { stopReason: "max_turn_requests" } });
+    await expect(answerFrom("kimi-code", child)).resolves.toEqual([
+      { type: "text_delta", text: "first part" },
+      { type: "message_complete", stopReason: "max_tokens" },
+    ]);
   });
 });

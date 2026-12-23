@@ -10,6 +10,7 @@ import { getAveAppVersion } from "../shared/app-version.js";
 import type { SubscriptionPlanUsageUpdate } from "../shared/subscription-plan-usage.js";
 import { parseCodexPlanUsage } from "./subscription-plan-usage-parsers.js";
 import { MAX_SUBSCRIPTION_RUNTIME_MODEL_ID_LENGTH, isSubscriptionToolDescription } from "../shared/subscription-runtime.js";
+import { subscriptionServiceFailure, type SubscriptionServiceFailure } from "./subscription-service-failure.js";
 import {
   projectSubscriptionTransportErrorDiagnostics,
   subscriptionTransportFailure,
@@ -251,6 +252,7 @@ type CodexConversationTurnStatus = "completed" | "interrupted" | "failed";
 
 interface PendingTurnCompletion {
   readonly status: CodexConversationTurnStatus;
+  readonly serviceFailure?: SubscriptionServiceFailure;
   readonly stopReason?: "max_tokens";
   readonly providerError?: SubscriptionTransportDiagnosticError["providerError"];
 }
@@ -272,6 +274,7 @@ export interface CodexConversationTurnResult {
   status: CodexConversationTurnStatus;
   // The model reached its output limit; the text so far is the answer.
   stopReason?: "max_tokens";
+  serviceFailure?: SubscriptionServiceFailure;
   // Present only for a completed turn with an exact App Server `last` snapshot.
   tokenUsage?: CodexConversationTokenUsage;
   providerError?: SubscriptionTransportDiagnosticError["providerError"];
@@ -638,7 +641,8 @@ function projectTurnCompletion(turn: CodexJsonRecord | null): PendingTurnComplet
   const error = isCodexJsonRecord(turn?.error) ? turn.error : null;
   if (typeof error?.message === "string" && error.message.endsWith(OUTPUT_LIMIT_ERROR)) return { status: "completed", stopReason: "max_tokens" };
   const providerError = projectSubscriptionTransportErrorDiagnostics(turn, "turn-completion");
-  return { status, ...(providerError ? { providerError } : {}) };
+  const serviceFailure = subscriptionServiceFailure(error);
+  return { status, ...(providerError ? { providerError } : {}), ...(serviceFailure ? { serviceFailure } : {}) };
 }
 
 // Project only `tokenUsage.last`: App Server's `total` is thread-cumulative and must never become a per-turn audit or renderer value.
