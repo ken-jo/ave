@@ -651,6 +651,17 @@ describe.skipIf(process.platform === "win32")("macOS app bundle installations", 
     } finally { await proof.discard(); }
   });
 
+  it("replaces a kept copy that gained a file", async () => {
+    const f = await bundleFixture();
+    const first = await pin(f);
+    await first.discard();
+    writeFileSync(join(copiedContents(first.executable), "extra"), "not installed");
+    const second = await pin(f);
+    try {
+      expect(readdirSync(copiedContents(second.executable)).sort()).toEqual(readdirSync(f.contents).sort());
+    } finally { await second.discard(); }
+  });
+
   it("refuses a link inside the bundle and leaves no copy", async () => {
     const f = await bundleFixture();
     symlinkSync(join(f.contents, "Info.plist"), join(f.contents, "linked"));
