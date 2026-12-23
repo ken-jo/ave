@@ -4,6 +4,9 @@
  */
 export type SessionSearchGap = "busy" | "unavailable" | "off";
 
+/** The most conversations one search returns; an answer of this length may leave out more. */
+export const SESSION_SEARCH_LIMIT = 50;
+
 export interface SessionSearchUnanswered {
   readonly unanswered: SessionSearchGap;
 }

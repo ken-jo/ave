@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { UnifiedSearchPanel, type UnifiedSearchPanelProps } from "../UnifiedSearchPanel.js";
 import { makeMockAveApi, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import type { AveApi } from "../../types.js";
+import { SESSION_SEARCH_LIMIT } from "../../../../shared/session-search.js";
 import { deferred } from "../../../../__tests__/support/deferred.js";
 
 function asApi(mock: MockAveApi): AveApi {
@@ -240,23 +241,23 @@ describe("UnifiedSearchPanel", () => {
       const line = screen.getByRole("status").parentElement;
       const lineClass = line?.className;
       expect(lineClass).toContain("min-h-8");
-      expect(screen.queryByRole("button", { name: /찾은 대화/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /찾은 대화로 이동/ })).toBeNull();
 
       conversations.resolve(["첫", "둘째"].map((name) => ({ sessionId: name, matchedMessage: `${name} 대화`, timestamp: "2026-05-11T00:00:00.000Z" })));
-      const lead = await screen.findByRole("button", { name: "찾은 대화: 2개" });
+      const lead = await screen.findByRole("button", { name: "찾은 대화로 이동 (2개)" });
       expect(line?.contains(lead)).toBe(true);
       expect(line?.className).toBe(lineClass);
 
       act(() => { expect(triggerIntersection(section, true, screen.getByTestId("unified-search-results"))).toBe(1); });
-      expect(screen.queryByRole("button", { name: /찾은 대화/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /찾은 대화로 이동/ })).toBeNull();
       expect(line?.className).toBe(lineClass);
 
       act(() => { triggerIntersection(section, false); });
-      fireEvent.click(screen.getByRole("button", { name: "찾은 대화: 2개" }));
+      fireEvent.click(screen.getByRole("button", { name: "찾은 대화로 이동 (2개)" }));
       expect(scroll.mock.contexts).toEqual([section]);
       expect(document.activeElement).toBe(screen.getByText("첫 대화").closest("button"));
 
-      const again = screen.getByRole("button", { name: "찾은 대화: 2개" });
+      const again = screen.getByRole("button", { name: "찾은 대화로 이동 (2개)" });
       again.focus();
       act(() => { triggerIntersection(section, true); });
       expect(document.activeElement).toBe(line);
@@ -265,12 +266,32 @@ describe("UnifiedSearchPanel", () => {
     }
   });
 
-  it("offers no way to conversations when none was found", async () => {
+  it.each([[SESSION_SEARCH_LIMIT - 1, "49개"], [SESSION_SEARCH_LIMIT, "50개 이상"]])("says that there may be more when a search returned as many as it can (%i)", async (count, said) => {
     const props = defaultProps();
-    vi.mocked(props.api.memorySearchSessions).mockResolvedValue([]);
+    vi.mocked(props.api.memorySearchSessions).mockResolvedValue(Array.from({ length: count }, (_, index) => ({ sessionId: `sess-${index}`, matchedMessage: "대화", timestamp: "2026-05-11T00:00:00.000Z" })));
     render(<UnifiedSearchPanel {...props} />);
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("찾은 대화: 0개"));
-    expect(screen.queryByRole("button", { name: /찾은 대화/ })).toBeNull();
+    expect(await screen.findByRole("button", { name: `찾은 대화로 이동 (${said})` })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(`찾은 대화: ${said}`);
+  });
+
+  it("stops watching the conversations when a new search starts and when the panel closes", async () => {
+    const props = defaultProps();
+    const { rerender } = render(<UnifiedSearchPanel {...props} />);
+    const section = () => screen.getByTestId("unified-search-section-대화 내용");
+    const lead = { name: "찾은 대화로 이동 (1개)" };
+    await screen.findByRole("button", lead);
+    const next = deferred<Awaited<ReturnType<AveApi["memorySearchSessions"]>>>();
+    vi.mocked(props.api.memorySearchSessions).mockReturnValue(next.promise);
+    rerender(<UnifiedSearchPanel {...props} query="검색 둘" />);
+    await waitFor(() => expect(screen.queryByRole("button", lead)).toBeNull());
+    expect(triggerIntersection(section(), false)).toBe(0);
+
+    next.resolve([{ sessionId: "sess-3", matchedMessage: "다음", timestamp: "2026-05-11T00:00:00.000Z" }]);
+    await screen.findByRole("button", lead);
+    const last = section();
+    act(() => { expect(triggerIntersection(last, false)).toBe(1); });
+    rerender(<UnifiedSearchPanel {...props} query="검색 둘" open={false} />);
+    expect(triggerIntersection(last, false)).toBe(0);
   });
 
   it("does not claim that nothing was found while conversations are still being searched", async () => {

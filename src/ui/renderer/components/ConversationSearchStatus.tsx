@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { ArrowDown } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { useTranslation } from "../../../i18n/react.js";
-import type { SessionSearchGap } from "../../../shared/session-search.js";
+import { SESSION_SEARCH_LIMIT, type SessionSearchGap } from "../../../shared/session-search.js";
 
 const GAP_TEXT = {
   busy: "conversationSearch.busy",
@@ -46,17 +46,18 @@ export function ConversationSearchStatus({ loading, gap, found, onRetry, section
     section?.current?.scrollIntoView({ block: "nearest" });
     section?.current?.querySelector("button")?.focus({ preventScroll: true });
   };
-  const leads = hasResults && outOfView;
+  const count = String(found);
+  const limited = found === SESSION_SEARCH_LIMIT;
   const text = gap ? t(onRetry ? "conversationSearch.stopped" : GAP_TEXT[gap])
     : loading ? t("conversationSearch.searching")
-      : found !== undefined && t("conversationSearch.found", { count: String(found) });
+      : found !== undefined && t(limited ? "conversationSearch.foundAtLeast" : "conversationSearch.found", { count });
   return (
     <div ref={line} tabIndex={-1} className={gap || (section && found !== undefined) ? "flex min-h-8 items-center gap-2 px-3 py-1 text-micro text-muted-foreground" : "sr-only"}>
       <p role="status" className={gap || loading ? undefined : "sr-only"}>{text}</p>
-      {leads && (
+      {hasResults && outOfView && (
         <Button type="button" size="compact" variant="secondary" onClick={showSection}>
           <ArrowDown aria-hidden="true" className="h-3 w-3" />
-          {text}
+          {t(limited ? "conversationSearch.goToAtLeast" : "conversationSearch.goTo", { count })}
         </Button>
       )}
       {onRetry && (
