@@ -1,7 +1,10 @@
 import { locateStar } from "./use-starred.js";
+import { findBar, findBarInset, findHit } from "../state/find-bar.js";
 import { windowNavigation } from "../state/transcript-range.js";
+import { usePrefersReducedMotion } from "./use-prefers-reduced-motion.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
+import { flushSync } from "react-dom";
 import type { TranscriptView } from "../state/transcript-view.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { ViewModeState } from "../components/ViewModeBanner.js";
@@ -217,6 +220,51 @@ export function useChatScroll({
   const fullMatches = windowed ? undefined : searchMatches;
   const fullIndex = windowed ? undefined : searchIdx;
   const suspended = windowed && hidden;
+  const reduceMotion = usePrefersReducedMotion();
+  const finding = match !== undefined && !hidden;
+  const revealHit = useRef<(() => void) | undefined>(undefined);
+  const followsHit = useRef(false);
+
+  // The find bar floats over the transcript and grows as its results arrive. Keep every scroll target below it, and give the
+  // first messages room to move there.
+  useLayoutEffect(() => {
+    const viewport = scrollViewportRef.current;
+    const bar = viewport && findBar(viewport);
+    const content = viewport?.firstElementChild;
+    if (!finding || !viewport || !bar || !(content instanceof HTMLElement)) return;
+    let inset = 0;
+    let space = 0;
+    const reserve = (next: number) => {
+      // A short conversation parked near its end counts as pinned there, so the room covers that distance too.
+      const room = next && next + CHAT_BOTTOM_THRESHOLD_PX;
+      viewport.style.scrollPaddingTop = next ? `${next}px` : "";
+      content.style.marginTop = room ? `${room}px` : "";
+      if (room !== space) viewport.scrollTop += room - space;
+      inset = next;
+      space = room;
+    };
+    reserve(findBarInset(viewport));
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      const next = findBarInset(viewport);
+      if (next === inset) return;
+      const covers = next > inset;
+      reserve(next);
+      if (covers && followsHit.current) flushSync(() => revealHit.current?.());
+    });
+    observer?.observe(bar);
+    observer?.observe(viewport);
+    // Once the reader moves the transcript, a growing bar no longer brings the hit back.
+    const release = () => { followsHit.current = false; };
+    const events = ["wheel", "pointerdown", "keydown"];
+    const area = viewport.parentElement ?? viewport;
+    for (const name of events) area.addEventListener(name, release, { capture: true, passive: true });
+    return () => {
+      observer?.disconnect();
+      for (const name of events) area.removeEventListener(name, release, true);
+      reserve(0);
+    };
+  }, [finding]);
+
   const navigatedSearch = useRef<{ view: TranscriptView; match: number; query: string; caseSensitive?: boolean } | undefined>(undefined);
   useEffect(() => {
     if (match === undefined || !windowed) navigatedSearch.current = undefined;
@@ -228,23 +276,31 @@ export function useChatScroll({
     };
     const viewport = scrollViewportRef.current;
     if (!viewport) return;
-    const navigation = windowNavigation(viewport);
-    if (navigation) {
-      remember();
-      cancelAutoBottomPin();
-      pinnedToBottomRef.current = false;
-      navigation.around(match);
-      return;
-    }
-    const frame = window.requestAnimationFrame(() => {
-      const target = viewport.querySelector<HTMLElement>(`[data-chat-entry-index="${match}"]`);
-      if (target) {
+    let frame = 0;
+    const reveal = () => {
+      followsHit.current = true;
+      const navigation = windowNavigation(viewport);
+      if (navigation) {
         remember();
-        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        cancelAutoBottomPin();
+        pinnedToBottomRef.current = false;
+        navigation.around(match);
+        return;
       }
-    });
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        const target = findHit(viewport, match);
+        if (!target) return;
+        remember();
+        // `scrollPaddingTop` keeps both alignments below the find bar.
+        const fits = target.offsetHeight <= viewport.clientHeight - (parseFloat(viewport.style.scrollPaddingTop) || 0);
+        target.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: fits ? "center" : "start" });
+      });
+    };
+    revealHit.current = reveal;
+    reveal();
     return () => window.cancelAnimationFrame(frame);
-  }, [cancelAutoBottomPin, suspended, match, scrollViewportRef, searchHighlight, searchCase, fullMatches, fullIndex, view, windowed]);
+  }, [cancelAutoBottomPin, suspended, match, reduceMotion, scrollViewportRef, searchHighlight, searchCase, fullMatches, fullIndex, view, windowed]);
 
   useEffect(() => {
     setShowJumpToBottom(false);
