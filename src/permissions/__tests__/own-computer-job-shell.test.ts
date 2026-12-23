@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { writePermissionSettingsFixture } from "../../__tests__/support/permission-settings-fixture.js";
@@ -16,6 +16,8 @@ let root: string;
 let home: string;
 let folder: string;
 let tools: string;
+let modules: string;
+let local: string;
 let release: (() => void) | undefined;
 
 beforeEach(() => {
@@ -27,7 +29,11 @@ beforeEach(() => {
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
   vi.stubEnv("AVE_HOME", join(home, ".ave"));
-  vi.stubEnv("PATH", tools);
+  // The layout of Node, whose bin folder only links to programs, and another folder that links elsewhere.
+  modules = join(home, "toolchain", "lib", "node_modules");
+  local = join(home, ".local", "bin");
+  for (const path of [modules, local, join(home, ".local", "lib", "python")]) mkdirSync(path, { recursive: true });
+  vi.stubEnv("PATH", [tools, local].join(delimiter));
 });
 afterEach(() => {
   release?.();
@@ -48,7 +54,7 @@ it.each(["darwin", "linux", "win32"] as const)("gives a job no root the ordinary
     ? ordinary.allowRead.some((given) => isGrantPathWithin(path, given)) : denied(path) === undefined;
   expect(job.allowRead).toContain(folder);
   expect(job.allowRead.filter((path) => !ordinaryReads(path))).toEqual([]);
-  expect(job.allowRead.includes(tools)).toBe(platform !== "win32");
+  expect(job.allowRead.filter((path) => path !== folder)).toEqual(platform === "win32" ? [] : [tools, modules, local]);
 });
 
 it("closes what lies around the folder, such as the home folder it is in, and not what lies in it", () => {

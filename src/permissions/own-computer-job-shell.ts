@@ -1,5 +1,6 @@
 /** What the shell of a job from another of the owner's computers can read on this one: its folder, and what programs need to run. */
-import { dirname } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { policyHomeAnchors } from "../shared/policy-home.js";
 import { isGrantPathWithin } from "./sandbox-write-policy.js";
 import { baseAllowedDirectories } from "./base-allowed-directories.js";
@@ -11,7 +12,7 @@ import { registeredWorkspaceRoots } from "./workspace-authorized-roots.js";
 const MOUNTS: Partial<Record<NodeJS.Platform, readonly string[]>> = { darwin: ["/Volumes"], linux: ["/media", "/mnt"] };
 
 /** Hold what the system itself runs from, so a folder below one of them does not close it. */
-const SYSTEM_FOLDERS = new Set(["/opt", "/usr", "/var", "/private"]);
+const SYSTEM_FOLDERS = new Set(["/opt", "/usr", "/var", "/private", "/private/var"]);
 
 /** What lies around the folder, such as the repository it is part of. */
 function foldersAround(folder: string): string[] {
@@ -20,11 +21,18 @@ function foldersAround(folder: string): string[] {
   return above;
 }
 
+/** Programs a PATH folder of Node only links to, such as npm. No other link is followed: `~/.local/bin` would open all of `~/.local/share`. */
+function nodePrograms(bin: string): string[] {
+  const modules = join(dirname(bin), "lib", "node_modules");
+  return basename(bin) === "bin" && existsSync(modules) ? [modules] : [];
+}
+
 export function holdJobShellToFolder(sessionId: string, folder: string, platform = process.platform): () => void {
   const homes = policyHomeAnchors();
   // The home folder is closed, so programs installed in it need their folder back. The ordinary shell reads them on macOS and Linux,
   // where its container starts from the whole disk. On Windows it starts from nothing and cannot, and a job gets no more than it.
-  const toolchainReadRoots = platform === "win32" ? [] : getUnattendedPathReadRoots(homes, process.env.PATH ?? "");
+  const toolchainReadRoots = platform === "win32" ? []
+    : getUnattendedPathReadRoots(homes, process.env.PATH ?? "").flatMap((bin) => [bin, ...nodePrograms(bin)]);
   const elsewhere = [...foldersAround(folder), ...homes, ...homes.map((home) => dirname(home)), ...registeredWorkspaceRoots().map(({ path }) => path), ...baseAllowedDirectories(), ...(MOUNTS[process.platform] ?? [])];
   return holdJobShellProfile(sessionId, {
     readRoots: [folder, ...toolchainReadRoots], writeRoots: [folder], toolchainReadRoots,
