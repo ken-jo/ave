@@ -53,7 +53,7 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
-import { contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
+import { compactRearmGrowth, contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
@@ -121,7 +121,6 @@ const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
 // A few recoverable tool failures do not justify an early progress notification.
 const PROGRESS_NUDGE_TOOL_ERROR_THRESHOLD = 3;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
-const ROUND_COMPACT_REARM_GROWTH_FACTOR = 0.25;
 // Images from earlier turns become a placeholder at the turn boundary; inside a turn they stay, so a long screenshot
 // turn compacts before it reaches the smallest documented per-request image limit (Claude: 100 images on models with
 // a 200k-token window, platform.claude.com/docs/en/build-with-claude/vision), at the same 0.8 fill as the token preflight.
@@ -522,10 +521,7 @@ export async function queryLoop(
       self.deps.settingsService.get("chat").progressNudgeRounds;
     // Re-arm only after sufficient growth following an ineffective in-turn compaction.
     let roundCompactArmedAbove = 0;
-    const roundCompactRearmGrowth = Math.max(
-      1_000,
-      Math.floor(runtimeContextBudget.preflight * ROUND_COMPACT_REARM_GROWTH_FACTOR),
-    );
+    const roundCompactRearmGrowth = compactRearmGrowth(runtimeContextBudget.preflight);
     // Accumulate raw continuation text and reasoning; append and notify once for the final merged answer.
     let continuationsRun = 0;
     let continuationCarryText = "";
@@ -1429,7 +1425,7 @@ export async function queryLoop(
       // Keep cache reads and writes separate for their distinct prices.
       if (stream.usage) recordProviderUsage(stream.usage, true);
 
-      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, toolCalls: pendingToolCalls, stopReason } = stream;
+      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: pendingToolCalls, stopReason } = stream;
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
@@ -1525,7 +1521,7 @@ export async function queryLoop(
         content: wasCapped
           ? `${storedText(mergedText)}\n\n[capped at ${MAX_TOOL_CALLS_PER_ROUND} of ${pendingToolCalls.length} tool_use blocks]`
           : storedText(mergedText),
-        ...(mergedThought && { thought: mergedThought }),
+        ...(mergedThought && { thought: mergedThought, ...(thoughtVendor ? { thoughtVendor } : {}) }),
         ...(preserveThinkingBlocks && roundThinkingBlocks.length > 0 && { thinkingBlocks: roundThinkingBlocks }),
         // Persist only executed calls; live UI may still report the full intended count.
         ...(persistedToolCalls.length > 0 && { toolCalls: persistedToolCalls }),

@@ -175,7 +175,6 @@ function createHarness(
       runtimeHome,
       workspaceDir,
       runtimeTempDir,
-      executablePath: `C:\\approved\\${provider}.exe`,
       resolveExecutable: async () => `C:\\approved\\${provider}.exe`,
       spawn,
       platform: "win32",

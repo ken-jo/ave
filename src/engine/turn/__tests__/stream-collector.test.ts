@@ -94,8 +94,8 @@ describe("declined provider round", () => {
   }
 
   it.each([
-    ["en", null, "The model declined to answer this request, so nothing from this response was kept. Rephrase the request or start a new conversation to try again."],
-    ["ko", "partial answer", "모델이 이 요청에 대한 답변을 거절해 이번 응답은 저장하지 않았습니다. 다시 시도하려면 요청을 바꿔 쓰거나 새 대화를 시작해 주세요."],
+    ["en", null, "The model declined to answer, or the provider's filter stopped the answer, so nothing from this response was kept. Rephrase the request or start a new conversation to try again."],
+    ["ko", "partial answer", "모델이 답변을 거절했거나 제공자의 필터가 답변을 중단해 이번 응답은 저장하지 않았습니다. 다시 시도하려면 요청을 바꿔 쓰거나 새 대화를 시작해 주세요."],
   ] as const)("reports the decline in %s without keeping output or retrying (partial: %s)", async (locale, partialText, userMessage) => {
     setLocale(locale);
     const fetchResponse = vi.fn<typeof fetch>(async () => new Response(declinedStream(partialText), {
@@ -202,10 +202,10 @@ describe("provider completion boundary", () => {
     ["en", "subscription-runtime-unauthenticated", "unknown", "The subscription runtime publisher could not be verified. Follow the official setup guide to verify or reinstall it, then check again."],
     ["ko", "subscription-runtime-unauthenticated", "unknown", "구독 실행 환경의 배포자를 확인할 수 없습니다. 공식 설치 안내에 따라 서명을 확인하거나 다시 설치한 뒤 다시 확인하세요."],
     ["ko", "subscription-model-not-supported", "model", "선택한 모델을 찾을 수 없습니다. 설정에서 모델을 확인해주세요."],
-    ["en", "subscription-runtime-native-required", "unknown", "This subscription runtime requires a native installation. Run claude install or use the official native installer, then remove the npm-installed copy and check again."],
+    ["en", "subscription-runtime-native-required", "unknown", "This subscription needs the provider's native program, not its npm package. For Claude Code, run claude install or use its official installer; for Kimi Code, use its official installer and choose the new file. Then remove the npm copy and check again."],
     ["en", "subscription-runtime-release-metadata-unavailable", "unknown", "The subscription runtime release could not be verified: on Linux, Ave checks Anthropic's signed release manifest from downloads.claude.ai, and that host could not be reached. Allow HTTPS access to downloads.claude.ai (directly or through the system proxy), then check again. Verification has no offline bypass."],
     ["ko", "subscription-runtime-release-metadata-unavailable", "unknown", "구독 실행 환경의 릴리스를 확인하지 못했습니다. Linux에서는 downloads.claude.ai에서 Anthropic이 서명한 릴리스 매니페스트를 받아 확인하는데, 이 호스트에 연결할 수 없었습니다. downloads.claude.ai로의 HTTPS 연결(직접 또는 시스템 프록시 경유)을 허용한 뒤 다시 확인하세요. 오프라인으로 확인을 건너뛰는 방법은 없습니다."],
-    ["ko", "subscription-runtime-native-required", "unknown", "이 구독 실행 환경은 네이티브 설치가 필요합니다. claude install 또는 공식 네이티브 설치 프로그램으로 설치한 다음 npm으로 설치한 복사본을 제거하고 다시 확인하세요."],
+    ["ko", "subscription-runtime-native-required", "unknown", "이 구독에는 npm 패키지가 아니라 제공사의 네이티브 프로그램이 필요합니다. Claude Code는 claude install 또는 공식 설치 프로그램으로 설치하고, Kimi Code는 공식 설치 프로그램으로 설치한 뒤 새 파일을 선택하세요. 그다음 npm으로 설치한 복사본을 제거하고 다시 확인하세요."],
     ["en", "subscription-runtime-incompatible", "unknown", "The installed CLI answered in a way this version of Ave does not accept, so Ave stopped. Trying again will not help. Update Ave and the CLI, or choose another provider in Settings."],
     ["en", "subscription-sign-in-rejected", "unknown", "The subscription service rejected the sign-in. Open Settings, sign in to the subscription again, and check that the account and plan are active."],
     ["en", "subscription-usage-limit", "unknown", "The usage limit of your subscription is reached, or its billing needs attention. Wait until the limit resets, check the account, or choose another provider in Settings."],

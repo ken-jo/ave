@@ -215,10 +215,8 @@ export class AcpSubscriptionRuntimeRegistry {
     const client = this.clients[provider];
     const previous = client.getConfiguredExecutable();
     const status = await client.setExecutable(pickerPath);
-    const canonicalPath = client.getConfiguredExecutable();
-    if (!canonicalPath) throw new Error("acp-subscription-missing-canonical-executable");
     try {
-      await this.configStore.setExecutable(provider, canonicalPath);
+      await this.configStore.setExecutable(provider, pickerPath);
     } catch (error) {
       if (previous) {
         await client.setExecutable(previous);
@@ -250,12 +248,12 @@ export class AcpSubscriptionRuntimeRegistry {
   ): Promise<AcpSubscriptionTextSession> {
     const mcpServers = validateAcpSubscriptionMcpServerConfigs(options.mcpServers);
     const directories = await this.prepareRuntime(provider);
-    const executablePath = this.clients[provider].getConfiguredExecutable();
-    if (!executablePath) throw new AcpSubscriptionRuntimeError("acp-runtime-not-configured");
+    const client = this.clients[provider];
+    if (!client.getConfiguredExecutable()) throw new AcpSubscriptionRuntimeError("acp-runtime-not-configured");
 
     const session = this.sessionClientFactory({
       provider,
-      executablePath,
+      resolveExecutable: () => client.checkedExecutable(),
       runtimeHome: directories.runtimeHome,
       workspaceDir: directories.workspaceDir,
       runtimeTempDir: directories.runtimeTempDir,
@@ -404,7 +402,7 @@ interface CodexTextRuntimePaths {
 }
 
 // The part of the user-CLI locator the service drives; a seam for tests.
-type CodexRuntimeLocator = Pick<CodexUserRuntimeLocator, "resolve" | "lastKnownVersion" | "dispose">;
+type CodexRuntimeLocator = Pick<CodexUserRuntimeLocator, "resolve" | "lastKnownVersion">;
 
 export interface SubscriptionRuntimeServiceCreateOptions {
   readonly namespace?: FeatureNamespaceHandle;
@@ -624,6 +622,10 @@ export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntim
       case "acp-runtime-unavailable":
       case "acp-runtime-invalid-executable":
         return "subscription-runtime-unavailable";
+      case "acp-runtime-version-unsupported":
+        return "subscription-runtime-version-unsupported";
+      case "acp-runtime-native-required":
+        return "subscription-runtime-native-required";
       case "acp-login-in-progress":
         return "subscription-login-in-progress";
       case "acp-login-failed":
@@ -1075,14 +1077,13 @@ export class SubscriptionRuntimeService {
   private readonly cachedCatalogs = new Map<SubscriptionRuntimeId, CachedRead<SubscriptionRuntimeCatalog>>();
   private readonly readGenerationByProvider = new Map<SubscriptionRuntimeId, number>();
   private readonly mutationsInFlight = new Map<SubscriptionRuntimeId, number>();
-  private claudeCodeTurnProof: Promise<TurnProof> | null = null;
+  private readonly turnProofs = new Map<SubscriptionRuntimeId, Promise<TurnProof>>();
   // Terminal per-instance guard for callers that retained a service reference during shutdown.
   private stopped = false;
   private stopPromise: Promise<void> | null = null;
 
   private constructor(
     private readonly codexClient: CodexAppServerClient,
-    private readonly codexRuntimeLocator: CodexRuntimeLocator,
     private readonly acpRegistry: AcpSubscriptionRuntimeRegistry,
     private readonly claudeCodeClient: ClaudeCodeSubscriptionClient,
     private readonly codexTextRuntimePaths: CodexTextRuntimePaths,
@@ -1169,7 +1170,6 @@ export class SubscriptionRuntimeService {
     });
     created = new SubscriptionRuntimeService(
       codexClient,
-      codexRuntimeLocator,
       registry,
       claudeCodeClient,
       Object.freeze({
@@ -1436,24 +1436,28 @@ export class SubscriptionRuntimeService {
     });
   }
 
-  // Claude turns that start together share one check: a second verify() would revoke the first turn's proof.
+  // Turns that start together share one check: a second verify() would revoke the first turn's proof.
   private proveForTurn(provider: SubscriptionRuntimeId): Promise<TurnProof> {
-    if (!isClaudeCodeSubscriptionProviderId(provider)) return this.checkAndProve(provider);
-    this.claudeCodeTurnProof ??= this.checkAndProve(provider).finally(() => { this.claudeCodeTurnProof = null; });
-    return this.claudeCodeTurnProof;
+    const running = this.turnProofs.get(provider);
+    if (running) return running;
+    const proof = this.checkAndProve(provider).finally(() => { this.turnProofs.delete(provider); });
+    this.turnProofs.set(provider, proof);
+    return proof;
   }
 
   private async checkAndProve(provider: SubscriptionRuntimeId): Promise<TurnProof> {
     let safetyEpoch = this.safetyEpoch(provider);
     let status = await this.getStatus(provider);
     if (status.connection !== "connected") notifyStatusChanged(provider);
-    this.assertSafetyEpochCurrent(provider, safetyEpoch);
     // A persisted selection survives app restart, while the in-memory safety proof intentionally does not. Re-prove only for an explicit model turn.
     if (!status.capabilities.chat && isSubscriptionRuntimeProvableOnUse(status)) {
       status = await this.verify(provider);
       this.assertRunning();
       safetyEpoch = this.safetyEpoch(provider);
       if (status.capabilities.chat || status.connection !== "connected") notifyStatusChanged(provider);
+    } else {
+      // Only an older proof has to have outlived the read; the read itself drops one when the program's file changed.
+      this.assertSafetyEpochCurrent(provider, safetyEpoch);
     }
     return { status, safetyEpoch };
   }
@@ -1610,7 +1614,6 @@ export class SubscriptionRuntimeService {
         this.acpRegistry.stopAll(),
         this.claudeCodeClient.stop(),
       ]);
-      await this.codexRuntimeLocator.dispose();
     })();
     return this.stopPromise;
   }
@@ -1685,7 +1688,7 @@ export class SubscriptionRuntimeService {
   ): void {
     if (isConnectedAndReady(status)) return;
     // Signed in but unproven contradicts no proof: a read like this must not cancel the one a turn is making.
-    if (!this.safelyVerified.has(provider) && isSubscriptionRuntimeProvableOnUse({ provider, runtime: status.runtime, connection: status.connection })) return;
+    if (!this.safelyVerified.has(provider) && isSubscriptionRuntimeProvableOnUse({ runtime: status.runtime, connection: status.connection })) return;
     // A cached projection carries the proof; only losing one makes it stale.
     if (this.safelyVerified.has(provider)) this.invalidateCachedReads(provider);
     this.revokeSafety(provider);

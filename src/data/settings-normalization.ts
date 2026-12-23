@@ -356,8 +356,7 @@ function normalizeCachedModelListEntries(
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
     const record = raw as Partial<LlmModelListEntry>;
     const id = normalizeCachedModelListString(record.id);
-    if (!id || !allowed.has(id) || seen.has(id)) continue;
-    seen.add(id);
+    if (!id || seen.has(id)) continue;
     const entry: LlmModelListEntry = { id };
     const name = normalizeCachedModelListString(record.name);
     const provider = normalizeCachedModelListString(record.provider);
@@ -367,6 +366,9 @@ function normalizeCachedModelListEntries(
     const maxOutputTokens = normalizeCachedModelListNumber(record.maxOutputTokens);
     const inputModalities = normalizeCachedModelListStringArray(record.inputModalities);
     const outputModalities = normalizeCachedModelListStringArray(record.outputModalities);
+    // Outside the chat list only a model of another stated kind is kept.
+    if (!allowed.has(id) && (!outputModalities || outputModalities.includes("text"))) continue;
+    seen.add(id);
     const supportedParameters = normalizeCachedModelListStringArray(record.supportedParameters);
     const reasoningEfforts = normalizeCachedModelListStringArray(record.reasoningEfforts);
     const pricing = normalizeCachedModelListPricing(record.pricing);
@@ -379,13 +381,15 @@ function normalizeCachedModelListEntries(
     if (maxOutputTokens !== undefined) entry.maxOutputTokens = maxOutputTokens;
     if (inputModalities) entry.inputModalities = inputModalities;
     if (outputModalities) entry.outputModalities = outputModalities;
+    const remoteHost = normalizeCachedModelListString(record.remoteHost);
+    if (remoteHost) entry.remoteHost = remoteHost;
     if (supportedParameters) entry.supportedParameters = supportedParameters;
     if (reasoningEfforts) entry.reasoningEfforts = reasoningEfforts;
     if (record.imageInput === true) entry.imageInput = true;
     if (pricing) entry.pricing = pricing;
     if (tags) entry.tags = tags;
     entries.push(entry);
-    if (entries.length >= models.length) break;
+    if (entries.length >= MAX_CACHED_LLM_MODEL_IDS) break;
   }
   return entries.length > 0 ? entries : undefined;
 }
@@ -1004,6 +1008,7 @@ export function normalizeSystem(input: unknown): SystemSettings {
   }
   const rawLaunchAtStartup = obj.launchAtStartup;
   acceptField(result, "launchAtStartup", rawLaunchAtStartup, isBooleanValue, "system", STORED_FIELD);
+  acceptField(result, "idleMemoryNoticeSeen", obj.idleMemoryNoticeSeen, isBooleanValue, "system", STORED_FIELD);
   const rawLaunchMinimized = obj.launchMinimized;
   acceptField(result, "launchMinimized", rawLaunchMinimized, isBooleanValue, "system", STORED_FIELD);
   acceptNormalizedField(
@@ -1099,6 +1104,8 @@ export function normalizeUpstreamProxy(input: unknown): UpstreamProxySettings {
   }
   if (typeof obj.bypass === "string" && obj.bypass.length <= 8192) result.bypass = obj.bypass;
   if (typeof obj.resolvesNames === "boolean") result.resolvesNames = obj.resolvesNames;
+  const before = Object.hasOwn(obj, "widenedFrom") ? obj.widenedFrom : obj.mode;
+  if (before === "off" || (before === "manual" && result.manualUrl !== "")) result.widenedFrom = before;
   return result;
 }
 

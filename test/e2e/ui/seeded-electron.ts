@@ -185,6 +185,11 @@ export function buildE2eBaseSettings(onboardingCompleted = true, locale: "ko" | 
   };
 }
 
+/** The one-time notice about idle memory work would otherwise be the first inbox entry of every fixture. */
+function withIdleMemoryNoticeSeen(settings: JsonObject): JsonObject {
+  return { ...settings, system: { idleMemoryNoticeSeen: true, ...(settings.system as JsonObject | undefined) } };
+}
+
 /** Secrets to seed into `ave-secrets.json` so the host reports a usable LLM key at boot (`ave:settings:has-api-key` → `getSecret("llm.apiKey.<provider>")`), which enables the chat composer. Before #1201 a fixture-key path resolved this implicitly; that path is gone, so e2e seeds an explicit key for every vendor (covers
  * whichever `llm.provider` a spec ends up with; default azure-foundry). Electron is launched unpackaged for these fixtures, so boot explicitly selects the development secret policy. The canonical document therefore uses the development-only plaintext encoding without weakening packaged behavior when OS encryption is unavailable. */
 export function buildE2eSecrets(liveOpenRouterKey?: string): {
@@ -331,7 +336,7 @@ export async function launchSeededElectron(opts: {
   try {
     writeFileSync(
       resolve(userDataDir, "ave-settings.json"),
-      `${JSON.stringify(opts.settings ?? buildLlmSettings(), null, 2)}\n`,
+      `${JSON.stringify(withIdleMemoryNoticeSeen(opts.settings ?? buildLlmSettings()), null, 2)}\n`,
       "utf-8",
     );
     if (opts.seedApiKey) {

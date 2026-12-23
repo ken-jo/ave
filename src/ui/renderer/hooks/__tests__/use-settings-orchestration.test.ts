@@ -880,8 +880,8 @@ describe("useSettingsOrchestration", () => {
     expect(payload.llm.vendors["openai-compatible"]).not.toHaveProperty("baseUrl");
   });
 
-  it("defaults idle long-term consolidation off and persists an explicit opt-in immediately", async () => {
-    const settings = makeSettings();
+  it("shows idle long-term consolidation as stored and persists an explicit opt-in immediately", async () => {
+    const settings = { ...makeSettings(), features: { idleMemoryConsolidation: false } };
     const updated: AppSettings = {
       ...settings,
       features: { idleMemoryConsolidation: true },

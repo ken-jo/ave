@@ -9,6 +9,7 @@ import {
   beforeAll,
   afterAll,
 } from "vitest";
+import { closeProxyDoor, configureProxyDoor, proxyDoorUrl } from "../../main/proxy-door.js";
 import { PassThrough } from "node:stream";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { EventEmitter } from "node:events";
@@ -1153,6 +1154,38 @@ describe("StdioTransport — regression", () => {
     const envValues = Object.values(spawnEnv).map(String);
     expect(envValues).not.toContain("secret-should-not-appear");
     await client.disconnect();
+  });
+
+  it.each([
+    ["the door", {}, (door: string) => ({ HTTPS_PROXY: door, HTTP_PROXY: door, NODE_USE_ENV_PROXY: "1" })],
+    ["the door with its own exceptions", { NO_PROXY: "internal.test" }, (door: string) => ({ HTTPS_PROXY: door, NO_PROXY: "internal.test" })],
+    ["the proxy in its own settings", { https_proxy: "http://own.test:1" }, () => ({ https_proxy: "http://own.test:1" })],
+  ])("stdio — while a proxy is entered, a server gets %s", async (_name, env, expected) => {
+    const fake = new FakeChildProcess();
+    fake.responses = {
+      "server/discover": () => RC_DISCOVER_RESULT,
+      initialize: (id) => ({ id, protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "proxied", version: "1.0" } }),
+      "tools/list": () => ({ tools: [] }),
+    };
+    spawnMock.mockReturnValueOnce(fake);
+    configureProxyDoor({ inUse: () => true, routes: async () => [] });
+    const door = await proxyDoorUrl() ?? "";
+    const client = new McpClient(
+      { id: "proxied", transport: "stdio", command: "uvx", auth: "none", env } as McpStdioServerConfig,
+      governanceWithPolicy(buildPolicy([stdioApproval("proxied", "uvx")])),
+      new ToolRegistry(),
+      stubbedGlobalNetworkFetch,
+    );
+    try {
+      await client.connect();
+      const spawnEnv = (spawnMock.mock.calls[0]?.[2] as { env?: Record<string, string> })?.env ?? {};
+      expect(spawnEnv).toMatchObject(expected(door));
+      if (!("HTTPS_PROXY" in expected(door))) expect(Object.values(spawnEnv)).not.toContain(door);
+    } finally {
+      await client.disconnect();
+      await closeProxyDoor();
+      configureProxyDoor({ inUse: () => false, routes: async () => [] });
+    }
   });
 
   it("SIGKILL fallback fires when the subprocess ignores SIGTERM", async () => {

@@ -29,6 +29,7 @@ const TAB_SOURCES: Record<SettingsTab, readonly string[]> = {
   startup: ["tabs/StartupTab.tsx"],
   shortcuts: ["tabs/ShortcutsTab.tsx"],
   permissions: ["tabs/PermissionsTab.tsx", "components/permissions/PermissionJudgeContent.tsx", "tabs/WorkBoardApprovalSettingsContent.tsx", "tabs/WorkBoardWorktreeSettingsContent.tsx"],
+  proxy: ["tabs/ProxyTab.tsx"],
   "remote-surfaces": [
     "tabs/RemoteSurfacesTab.tsx",
     "tabs/TailnetAccessContent.tsx",

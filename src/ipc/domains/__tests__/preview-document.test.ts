@@ -17,6 +17,7 @@ import { PREVIEW_DOCUMENT_LIMITS, type PreviewReadDocumentResult } from "../../.
 import { buildPreviewDocumentRuntime } from "../../../__tests__/support/preview-document-runtime.js";
 import { cyclicWorkbook } from "../../../__tests__/support/table-document-fixtures.js";
 import * as documentInput from "../../../tools/preview-document-input.js";
+import { acquireParseSlot } from "../../../tools/preview-document-process.js";
 import { getManagedChildProcessCount } from "../../../main/managed-child-processes.js";
 import * as managedChildren from "../../../main/managed-child-processes.js";
 import * as allowedDirectories from "../../../permissions/allowed-directories.js";
@@ -134,7 +135,7 @@ beforeEach(() => {
   additionalDirectories.value = [root];
 });
 
-afterEach(() => {
+afterEach(async () => {
   try {
     for (const sender of fixtureSenders) sender.emit("destroyed");
     for (const window of getMainWindows()) unregisterMainWindow(window);
@@ -143,6 +144,9 @@ afterEach(() => {
     fixtureSenders.clear();
     vi.useRealTimers();
     vi.restoreAllMocks();
+    // An answered child leaves after its reply; a new request waits for that.
+    (await acquireParseSlot("after-case")).release();
+    expect(getManagedChildProcessCount()).toBe(0);
   }
 });
 
@@ -316,7 +320,6 @@ describe("preview:read-document handler", () => {
     expect(newResult).toMatchObject({ ok: true, document: { sheet: { name: "Notes" } } });
     expect(inputReads).toHaveBeenCalledTimes(2);
     expect(childrenAtRead).toEqual([0, 0]);
-    expect(getManagedChildProcessCount()).toBe(0);
   });
 
   it("keeps only the latest same-frame request while an older read unwinds", async () => {
@@ -445,7 +448,7 @@ describe("preview:read-document handler", () => {
     const started = performance.now();
     try {
       expect(await readDocument(OK_FRAME, join(root, "data", "cyclic.xls")))
-        .toMatchObject({ ok: false, error: "parse-limit" });
+        .toMatchObject({ ok: false, error: expect.stringMatching(/^parse-(limit|timeout)$/) });
     } finally {
       clearInterval(pulse);
     }

@@ -1,3 +1,4 @@
+import type { TurnFailureCategory } from "../shared/turn-failure-categories.js";
 import type {
   ApprovalPurposeSuggestion,
   RiskLevel,
@@ -51,6 +52,8 @@ export type ChatStreamEvent = {
   name?: string;
   error?: string;
   systemNotice?: "context-error" | "stream-error";
+  /** Closed category of a failed turn; never error text. */
+  failureCategory?: TurnFailureCategory;
   result?: string;
   isError?: boolean;
   cancelled?: boolean;
@@ -241,6 +244,9 @@ export type ChatEntry =
       systemNotice?: "context-error" | "stream-error" | "operation-error";
       /** Renderer-local target for a refused operation; never persisted as model output. */
       noticePaneTabId?: string;
+      /** Live failures only; a restored notice has none. */
+      failureCategory?: TurnFailureCategory;
+      failedAt?: number;
       terminalError?: true;
       interrupted?: boolean;
       interruptedBy?: "host-exit";
@@ -769,6 +775,7 @@ export function setAssistantError(
   systemNotice?: AssistantEntry["systemNotice"],
   noticePaneTabId?: string,
   partialText = "",
+  failureCategory?: TurnFailureCategory,
 ): ChatEntry[] {
   // Stamp live host-error notices immediately so styling matches replay.
   const settled = finalizeStreamingReasoning(entries, fallbackThought);
@@ -790,6 +797,7 @@ export function setAssistantError(
     terminalError: true,
     ...(systemNotice !== undefined ? { systemNotice } : {}),
     ...(noticePaneTabId !== undefined ? { noticePaneTabId } : {}),
+    ...(failureCategory !== undefined ? { failureCategory, failedAt: Date.now() } : {}),
   };
 
   if (assistantIdx >= 0) {
@@ -1306,7 +1314,7 @@ export function applyAssistantStatus(entries: ChatEntry[], message: string, roun
 }
 
 type AssistantRoundSettlement =
-  | { type: "error"; message: string; systemNotice?: AssistantEntry["systemNotice"]; noticePaneTabId?: string }
+  | { type: "error"; message: string; systemNotice?: AssistantEntry["systemNotice"]; noticePaneTabId?: string; failureCategory?: TurnFailureCategory }
   | { type: "done"; route?: "command"; interrupted?: boolean };
 
 function visibleRoundText(rawText: string): string {
@@ -1333,7 +1341,7 @@ export function settleAssistantRound(
 ): ChatEntry[] {
   const text = visibleRoundText(rawText);
   if (outcome.type === "error") {
-    return setAssistantError(entries, outcome.message, thought, outcome.systemNotice, outcome.noticePaneTabId, text);
+    return setAssistantError(entries, outcome.message, thought, outcome.systemNotice, outcome.noticePaneTabId, text, outcome.failureCategory);
   }
   const next = dropPendingLlmStatusAssistant(entries);
   if (!rawText && !thought && !outcome.interrupted) return next;

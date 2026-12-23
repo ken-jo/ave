@@ -16,6 +16,7 @@ test('compaction applies a connected route immediately and retains unavailable s
     return model;
   });
   await picker.click();
+  await settings.getByTestId(`model-picker-tab:api:${selected.route?.vendor}`).click();
   await settings.getByRole('option').filter({ has: settings.locator('[data-model-id]', { hasText: selected.model }) }).first().click();
   await expect.poll(() => settings.evaluate(async () => {
     const api = (window as unknown as { aveApi: AveApi }).aveApi;

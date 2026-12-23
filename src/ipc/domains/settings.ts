@@ -74,6 +74,7 @@ import {
   type SubscriptionRuntimeStatus,
   type SubscriptionRuntimeStatusResult,
   type SubscriptionRuntimeStatusUpdatedEvent,
+  isSubscriptionRuntimeUsable,
 } from "../../shared/subscription-runtime.js";
 import {
   getSubscriptionRuntimeService,
@@ -463,7 +464,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       };
     }
   };
-  const connectionByProvider = new Map<SubscriptionRuntimeId, { connected: boolean }>();
+  const connectionByProvider = new Map<SubscriptionRuntimeId, { connected: boolean; usable: boolean }>();
   const mutationsByProvider = new Map<SubscriptionRuntimeId, number>();
   const statusRequestByProvider = new Map<SubscriptionRuntimeId, number>();
   const startStatusRequest = (provider: SubscriptionRuntimeId): number => {
@@ -481,14 +482,15 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     if (statusRequestByProvider.get(provider) !== request || mutationsByProvider.has(provider)) return false;
     const connected = result.ok && result.status.connection === "connected";
     const previous = connectionByProvider.get(provider);
-    if (previous?.connected === connected) return true;
-    const observation = { connected };
+    const usable = result.ok && isSubscriptionRuntimeUsable(result.status);
+    if (previous?.connected === connected && previous.usable === usable) return true;
+    const observation = { connected, usable };
     connectionByProvider.set(provider, observation);
     if (notify && previous) publishSubscriptionRuntimeStatusUpdated(provider);
     const route = settingsService.get("llm")?.activeChatRuntime;
     noteSubscriptionConnection(provider, connected);
     const servesChat = route?.kind === "subscription" && route.provider === provider;
-    if (!servesChat && (connected ? !choosingModel : previous)) {
+    if (!servesChat && (connected ? !choosingModel : previous?.connected)) {
       // With no usable chat model, a sign-in turns "connect a provider" into "choose a model".
       void resolveMainActiveChatModel(settingsService, undefined, deps.isSubscriptionConnected).then((active) =>
         active.kind === "none" ? broadcastSettingsSnapshot(deps, () => connectionByProvider.get(provider) === observation) : undefined,
@@ -499,7 +501,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     const transition = activeChatRuntimeTransitionRevision;
     void broadcastSettingsSnapshot({
       ...deps,
-      isSubscriptionConnected: async (candidate) => candidate === provider && connected,
+      isSubscriptionConnected: async (candidate) => candidate === provider && usable,
     }, () => transition === activeChatRuntimeTransitionRevision
       && !mutationsByProvider.has(provider)
       && connectionByProvider.get(provider) === observation).catch((err) => {
@@ -1170,7 +1172,8 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     }
     const selected = await pickNativeFiles({
       title: `Select ${subscriptionRuntimeDescriptor(providerValue).label} executable`,
-      properties: ["openFile", "dontAddToRecent"],
+      // The link itself, not its target: macOS would answer with the version it points to now.
+      properties: ["openFile", "dontAddToRecent", "noResolveAliases"],
       ...(process.platform === "win32"
         ? { filters: [{ name: "Executable", extensions: ["exe"] }] }
         : {}),

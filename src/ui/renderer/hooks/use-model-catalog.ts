@@ -62,11 +62,50 @@ function askForModelList(api: ReturnType<typeof getApi>, key: string, request: L
   return asked;
 }
 
-/** Every provider that is set up and its models, from what settings already hold; connection answers refine it as they arrive.
- * Mounted once per opening of the picker, which asks each provider without a saved list for one. */
-export function useChatModelCatalog(settings: AppSettings) {
+/** Tells a row that main saved a provider's list, so it can read again which models it may save. */
+export function useSavedModelListsChange(settings: AppSettings | null | undefined, onChange: () => void): void {
+  const revision = settings
+    ? JSON.stringify(Object.entries(settings.llm.modelListCache ?? {}).map(([key, { fetchedAt }]) => [key, fetchedAt]).sort())
+    : null;
+  const seen = useRef(revision);
+  const latest = useRef(onChange);
+  latest.current = onChange;
+  useEffect(() => {
+    const previous = seen.current;
+    seen.current = revision;
+    if (previous !== null && revision !== null && previous !== revision) latest.current();
+  }, [revision]);
+}
+
+/** Null when the change was saved, else the reason to show. */
+function useGuardedSave() {
   const { t } = useTranslation();
   const api = useMemo(() => getApi(), []);
+  const save = async (
+    patch: Parameters<typeof api.updateSettings>[0],
+    onSaved?: (saved: AppSettings) => void,
+  ): Promise<string | null> => {
+    const saved = await api.updateSettings(patch);
+    if (isIpcErrorResult(saved)) return formatIpcError(saved.error, undefined);
+    onSaved?.(saved);
+    return null;
+  };
+  const guarded = async (change: () => Promise<string | null>): Promise<string | null> => {
+    try {
+      return await change();
+    } catch {
+      return t("modelPicker.saveFailed");
+    }
+  };
+  return { api, save, guarded };
+}
+
+/** Every provider that is set up and its models, from what settings already hold; connection answers refine it as they arrive.
+ * Mounted once per opening of the picker, which asks each provider without a saved list for one.
+ * `otherKinds` adds the models the same providers list for other jobs than chat. */
+export function useModelCatalog(settings: AppSettings, { otherKinds = false }: { otherKinds?: boolean } = {}) {
+  const { t } = useTranslation();
+  const { api, save, guarded } = useGuardedSave();
   const subscription = useSubscriptionProviders(api);
   const { llm, activeChatModel } = settings;
   const installedPresets = settings.marketplace?.installedProviderPresets;
@@ -141,9 +180,9 @@ export function useChatModelCatalog(settings: AppSettings) {
   const runtime = llm.activeChatRuntime?.kind === "subscription" ? llm.activeChatRuntime : null;
   const remembered = useMemo(() => rememberedSubscriptionModels(pinned, runtime), [pinned, runtime]);
   const options = useMemo<UnifiedModelOption[]>(() => [
-    ...apiModelOptions(catalog, rows, { t }),
+    ...apiModelOptions(catalog, rows, { otherKinds, t }),
     ...subscriptionModelOptions(subscription.providers, { remembered, t }),
-  ], [catalog, remembered, rows, subscription.providers, t]);
+  ], [catalog, otherKinds, remembered, rows, subscription.providers, t]);
   const tabs = useMemo(
     () => modelProviderTabs(catalog, rows, subscription.providers, { remembered, t }),
     [catalog, remembered, rows, subscription.providers, t],
@@ -152,23 +191,23 @@ export function useChatModelCatalog(settings: AppSettings) {
     ? unifiedValue(activeChatModel.provider, activeChatModel.model ?? "")
     : activeChatModel.kind === "api" ? unifiedValue(apiProviderId(activeRowId), activeChatModel.model) : "";
 
-  /** Null when the change was saved, else the reason to show. */
-  const save = async (
-    patch: Parameters<typeof api.updateSettings>[0],
-    onSaved?: (saved: AppSettings) => void,
-  ): Promise<string | null> => {
-    const saved = await api.updateSettings(patch);
-    if (isIpcErrorResult(saved)) return formatIpcError(saved.error, undefined);
-    onSaved?.(saved);
-    return null;
+  const togglePin = async (option: UnifiedModelOption): Promise<string | null> => {
+    const next = [...toggledModelPins(pinned, option, options)];
+    setPendingPins({ saved: savedPins, next });
+    const refused = await guarded(() => save({ llm: { pinnedModels: next } }));
+    if (refused !== null) setPendingPins(null);
+    return refused;
   };
-  const guarded = async (change: () => Promise<string | null>): Promise<string | null> => {
-    try {
-      return await change();
-    } catch {
-      return t("modelPicker.saveFailed");
-    }
-  };
+
+  return { options, tabs, value, pinned, togglePin };
+}
+
+/** The composer's catalogue: a pick changes the model chat runs on. */
+export function useChatModelCatalog(settings: AppSettings) {
+  const { t } = useTranslation();
+  const { api, save, guarded } = useGuardedSave();
+  const catalog = useModelCatalog(settings);
+  const { llm } = settings;
 
   const pick = (picked: string) => guarded(async () => {
     const parsed = parseUnifiedValue(picked);
@@ -183,7 +222,7 @@ export function useChatModelCatalog(settings: AppSettings) {
     const vendor = pickedPreset ? "openai-compatible" : rowId;
     if (!isLLMVendor(vendor)) return null;
     // What main holds after the patch; this window may not have heard of a subscription applied just before it.
-    let leavesSubscription = runtime !== null;
+    let leavesSubscription = llm.activeChatRuntime?.kind === "subscription";
     const refused = await save({
       llm: {
         provider: vendor,
@@ -201,13 +240,5 @@ export function useChatModelCatalog(settings: AppSettings) {
     return switched.ok ? null : t(ERROR_MESSAGE_KEYS[switched.error]);
   });
 
-  const togglePin = async (option: UnifiedModelOption): Promise<string | null> => {
-    const next = [...toggledModelPins(pinned, option, options)];
-    setPendingPins({ saved: savedPins, next });
-    const refused = await guarded(() => save({ llm: { pinnedModels: next } }));
-    if (refused !== null) setPendingPins(null);
-    return refused;
-  };
-
-  return { options, tabs, value, pinned, pick, togglePin };
+  return { ...catalog, pick };
 }

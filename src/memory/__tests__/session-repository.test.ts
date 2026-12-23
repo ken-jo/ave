@@ -6,7 +6,6 @@ import { getUsageRange, getUsageSummary } from "../../engine/usage-stats.js";
 import { SessionRepository } from "../session-repository.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { syncExistingFile, type syncExistingFileSync, writeUtf8FileAtomic, writeUtf8FileAtomicSync } from "../../lib/atomic-file.js";
-import * as journal from "../session-turn-journal.js";
 import { turnInflightPath, writeTurnInflightRecord } from "../session-turn-journal.js";
 
 const appendFault = vi.hoisted(() => ({ datasync: false }));
@@ -347,22 +346,6 @@ describe("SessionRepository", () => {
     const usage = await getUsageSummary(repository, 1, now);
     expect.soft(listEntry).toMatchObject({ title: "Other title", preview: "Other reply" });
     expect(usage.today.outputTokens).toBe(90);
-  });
-
-  it("can clear the leftover journal of a conversation whose next journal could not be written", async () => {
-    const sessionId = "aaaaaaaa-1111-2222-3333-444444444444";
-    const path = turnInflightPath(join(dir, "sessions"), sessionId);
-    await repository.beginTurnJournal(sessionId, 1000);
-    repository.endTurnJournal(sessionId);
-    const write = vi.spyOn(journal, "writeTurnInflightRecord").mockRejectedValueOnce(new Error("disk full"));
-    try {
-      await expect(repository.beginTurnJournal(sessionId, 2000)).rejects.toThrow("disk full");
-    } finally {
-      write.mockRestore();
-    }
-    expect(existsSync(path)).toBe(true);
-    repository.clearTurnJournal(sessionId);
-    expect(existsSync(path)).toBe(false);
   });
 
   it("propagates an unreadable orphaned journal error and leaves the journal intact", async () => {

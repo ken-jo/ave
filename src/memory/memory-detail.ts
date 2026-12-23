@@ -7,6 +7,7 @@ import { UUID_PATTERN } from "../shared/uuid.js";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { MemoryDetailResult, MemoryOriginSummary, MemoryResolvedOrigin, MemorySummariesResult, MemoryUsageRead, MemoryUsageRow } from "../shared/memory-detail.js";
 import type { MemoryManager, MemoryOriginV1, NoteEntry, ProjectScopedMemoryOptions } from "./memory-manager.js";
+import { readIdleWork } from "./idle-work-log.js";
 import type { SessionRepository } from "./session-repository.js";
 import { MEMORY_USAGE_LOG_FILENAME, type MemoryUseStore } from "./memory-usage-log.js";
 
@@ -230,10 +231,12 @@ export async function readMemorySummaries(manager: MemoryManager, options: Proje
     });
     const heldOut = manager.listHeldOutMemoryNotes();
     const retired = manager.listRetiredMemories(options);
+    const idleWork = readIdleWork(manager, options);
     return {
       ok: true, notes, entries, scopeCounts, ...(usage.incomplete ? { incomplete: true } : {}), ...(usage.limited ? { limited: true } : {}),
       ...(heldOut.length > 0 ? { heldOut } : {}),
       ...(retired.length > 0 ? { retired } : {}),
+      ...(idleWork.length > 0 ? { idleWork } : {}),
     };
   } catch (error) {
     if (!isFilesystemError(error)) throw error;
