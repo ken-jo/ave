@@ -618,6 +618,18 @@ describe("an answer while it is written", () => {
     ]);
   });
 
+  const thinkingPart = (thinking: string) => partial({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking } });
+  const thinkingRecord = (thinking: string) => assistant([{ type: "thinking", thinking, signature: "opaque" }]);
+  it.each([
+    ["a new message", [thinkingPart("Hm"), messageStart, thinkingPart("Let"), thinkingRecord("Let me")], ["Hm", "Let", " me"]],
+    ["a complete record", [thinkingPart("one"), thinkingRecord("one"), thinkingPart("tw"), thinkingRecord("two")], ["one", "tw", "o"]],
+  ])("completes the thinking that follows %s", async (_name, records, shown) => {
+    const h = await turn(); await h.send(messageStart);
+    for (const record of records) await h.send(record);
+    await h.send(assistant()); await h.send(result()); h.child.close();
+    expect((await h.done).filter(({ type }) => type === "reasoning_delta")).toEqual(shown.map((text) => ({ type: "reasoning_delta", text })));
+  });
+
   it("takes the text of the result when no complete record came", async () => {
     const h = await turn(); await h.send(textPart("he")); await h.send(result()); h.child.close();
     expect(await h.done).toEqual([{ type: "text_delta", text: "he" }, { type: "text_delta", text: "llo" }, { type: "message_complete", stopReason: "end_turn" }]);
