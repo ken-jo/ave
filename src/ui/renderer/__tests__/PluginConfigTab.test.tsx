@@ -1176,6 +1176,76 @@ describe("PluginConfigTab — §9.2 Track B configSchema rendering", () => {
   });
 });
 
+describe("PluginConfigTab — option saves in a row", () => {
+  type Answer = "stored" | "refused";
+  /** A host that stores the whole option set it is sent, once the test answers the write. */
+  function host() {
+    const configSchema = { properties: { first: { type: "string" as const }, second: { type: "string" as const } } };
+    const store: { config: Record<string, unknown> } = { config: { first: "a", second: "b" } };
+    const answers: Array<(answer: Answer) => Promise<void>> = [];
+    const set = vi.fn((_id: string, _source: string, config: Record<string, unknown>) => new Promise((resolve) => {
+      answers.push(async (answer) => act(async () => {
+        if (answer === "stored") store.config = config;
+        resolve(answer === "stored" ? { ok: true, config } : { ok: false, error: "plugin-config-save-failed" });
+      }));
+    }));
+    Object.assign(window.ave, { pluginConfig: {
+      get: async (id: string) => ({ ok: true, sourceToken: "installed", schema: configSchema, config: id === "options" ? store.config : {} }), set,
+    } });
+    stubPluginCards(vi.fn(async () => [makePluginCard({ id: "options", name: "Options", configSchema }), makePluginCard({ id: "other", name: "Other", configSchema })]));
+    return { store, answers, set };
+  }
+  const input = (key: string) => document.getElementById(`pcfg:options:${key}`) as HTMLInputElement;
+  const saveButton = (key: string) => screen.getByTestId(`pcfg:options:${key}:save`);
+  async function openPage() {
+    const page = render(<PluginConfigTab initialPluginId="options" />);
+    await waitFor(() => { expect(input("first")).toBeEnabled(); expect(input("second")).toHaveValue("b"); });
+    return page;
+  }
+
+  it.each([["stored", { first: "a2", second: "b2" }], ["refused", { first: "a", second: "b2" }]] as const)(
+    "sends the second option with the answered state of the first (%s)", async (answer, stored) => {
+      const { store, answers } = host();
+      await openPage();
+      fireEvent.change(input("first"), { target: { value: "a2" } });
+      fireEvent.change(input("second"), { target: { value: "b2" } });
+      fireEvent.click(saveButton("first"));
+      fireEvent.click(saveButton("second"));
+      fireEvent.keyDown(input("second"), { key: "Enter" });
+      await answers[0](answer);
+      expect(input("second")).toHaveValue("b2");
+      if (answers.length === 1) fireEvent.click(saveButton("second"));
+      await answers[1]("stored");
+      expect(store.config).toEqual(stored);
+    });
+
+  it.each(["another extension", "another page"])("waits for the running save after coming back from %s", async (left) => {
+    const { store, answers, set } = host();
+    const page = await openPage();
+    fireEvent.change(input("first"), { target: { value: "a2" } });
+    fireEvent.click(saveButton("first"));
+    if (left === "another page") {
+      page.unmount();
+      await openPage();
+    } else {
+      fireEvent.click(screen.getByText("Other"));
+      await waitFor(() => expect(document.getElementById("pcfg:other:first")).toBeEnabled());
+      fireEvent.click(screen.getByText("Options"));
+      await waitFor(() => expect(input("first")).toBeEnabled());
+    }
+    fireEvent.change(input("second"), { target: { value: "b2" } });
+    expect(saveButton("second")).toBeDisabled();
+    fireEvent.keyDown(input("second"), { key: "Enter" });
+    expect(set).toHaveBeenCalledTimes(1);
+    await answers[0]("stored");
+    await waitFor(() => expect(saveButton("second")).toBeEnabled());
+    expect(input("first")).toHaveValue("a2");
+    fireEvent.click(saveButton("second"));
+    await answers[1]("stored");
+    expect(store.config).toEqual({ first: "a2", second: "b2" });
+  });
+});
+
 describe("PluginConfigTab — auth UI", () => {
   it("shows a runtime stopping card on a fresh mount without a local toggle", async () => {
     const setPluginEnabled = vi.fn();
