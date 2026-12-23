@@ -993,6 +993,8 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [LOCAL_MODELS.cancel]: "required",
   [LOCAL_MODELS.remove]: "required",
   [SETTINGS.safetyFilterSet]: "required",
+  [SETTINGS.agentSetupExport]: "required",
+  [SETTINGS.agentSetupImport]: "required",
   [SETTINGS.heldResultAnswer]: "required",
   [CHANNELS.chat.conversationModelSet]: "required",
   [PERMISSIONS.recentlyDeniedRerun]: "required",
