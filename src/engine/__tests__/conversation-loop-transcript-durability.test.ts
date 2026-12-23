@@ -224,7 +224,7 @@ describe("transcript durability", () => {
       const requests: StreamTurnParams[] = [];
       const provider = new ScriptedProvider([
         [{ type: "text_delta", text: "부분 응답" }, failure],
-        endTurnScript("이어서 답합니다"),
+        ...endTurnScript("이어서 답합니다"),
       ], (params) => requests.push(structuredClone({ messages: params.messages }) as StreamTurnParams));
       const loop = buildLoop(memoryManager, new ToolRegistry(), provider);
 
@@ -255,7 +255,7 @@ describe("transcript durability", () => {
           { type: "text_delta", text: "거절 전 텍스트" },
           { type: "error", error: "Provider declined the request", code: "provider-refusal", classification: "refusal" },
         ],
-        endTurnScript("답합니다"),
+        ...endTurnScript("답합니다"),
       ], (params) => requests.push(structuredClone({ messages: params.messages }) as StreamTurnParams));
       const loop = buildLoop(memoryManager, new ToolRegistry(), provider);
       const shown: string[] = [];
