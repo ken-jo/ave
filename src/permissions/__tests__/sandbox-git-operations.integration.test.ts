@@ -318,6 +318,18 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     }
   }, 60_000);
 
+  it("opens submodules with unusual names and keeps similar names closed", async () => {
+    repository(root);
+    const modules = join(root, ".git", "modules");
+    const names = ["lib+a.b", "a (b) [c]|d$", "say \"hi\"", "\u{D55C}\u{AE00}", "group/caf\u00e9", "n".repeat(200)];
+    const closed = ["lib+a", "lib+axb", "a (b) [c]", "group/caf", "group"];
+    for (const name of [...names, ...closed]) mkdirSync(join(modules, name), { recursive: true });
+    for (const name of names) writeFileSync(join(modules, name, "config"), "[core]\n");
+    const attempt = (path: string) => `if echo x 2>/dev/null > ${shellQuote(join(modules, path))}; then echo ${shellQuote(`wrote ${path}`)}; fi`;
+    const result = await execute([...names.flatMap(name => [`${name}/index`, `${name}/config`]), ...closed.map(name => `${name}/index`)].map(attempt).join("\n"));
+    expect(result.output.trim().split("\n")).toEqual(names.map(name => `wrote ${name}/index`));
+  });
+
   it("keeps configured hook folders and included files read-only", async () => {
     const library = join(root, "library");
     const project = join(root, "project");

@@ -61,6 +61,17 @@ describe("Seatbelt shell profile", () => {
     expect(profile).toBe(readFileSync(new URL("./fixtures/seatbelt-shell-baseline.txt", import.meta.url), "utf8"));
   });
 
+  it("names many open Git stores in a few regular expressions", () => {
+    const path = "/workspace/repo/.git/modules";
+    const openStores = Array.from({ length: 100 }, (_, index) => `${path}/lib.${index}`);
+    const profile = buildSeatbeltShellProfile({ ...fixture(), closedGitContainers: [{ path, openStores }, { path: `${path}/lib.0/modules`, openStores: [] }] });
+    const closed = profile.split("\n").find(line => line.includes(`(require-all (subpath "${path}")`));
+    expect(closed).toContain(`(require-not (regex #"^/workspace/repo/\\.git/modules/(lib\\.0|lib\\.1|`);
+    expect(closed).toContain(`(subpath "${path}/lib.0/modules")`);
+    expect(profile.match(/lib\\\.50\b/gu)).toHaveLength(2);
+    expect(profile.match(/\(regex #"\^\/workspace\/repo\/\\\.git\/modules\//gu)?.length).toBeLessThanOrEqual(6);
+  });
+
   it.each([true, false])("keeps a case-distinct carrier sibling read-only when present is %s", present => {
     const root = "/workspace/repo";
     const common = `${root}/.git`;

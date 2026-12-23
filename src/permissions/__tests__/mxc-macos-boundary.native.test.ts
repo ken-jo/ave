@@ -4,7 +4,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { connect, createServer, type Server } from "node:net";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { release, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,9 +46,6 @@ import { emptyStageEnvelope } from "../../work-board/workflow/__tests__/stage-fi
 import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
 
 const NATIVE = process.platform === "darwin" && process.arch === "arm64";
-// Darwin 25 is macOS 26. Its libsandbox compiles a carved profile deeply enough to overrun koffi's default 128 KiB
-// asynchronous stack; macOS 15 (Darwin 24) starts the same profiles on it (macos-15 CI runner, 2026-11-27).
-const DEFAULT_STACK_OVERRUNS = NATIVE && Number(release().split(".")[0]) >= 25;
 // One CLI start of the thirty-grant profile takes about 10 s on an M-series Mac and more than 12 s on the macos-15
 // runner, almost all of it libsandbox compiling the profile. The bound leaves room for the slower runner.
 const LAUNCHER_START_TIMEOUT_MS = 60_000;
@@ -806,7 +803,7 @@ print scalar <$peer>;
     return pid;
   }
 
-  async function compareLauncher(command: string, sealed: string, allowed: string[], options?: { probeDefaultStack: boolean }) {
+  async function compareLauncher(command: string, sealed: string, allowed: string[]) {
     const sdkRoot = resolve("node_modules", pins.sdk.packages["@microsoft/mxc-sdk"]);
     const pin = pins.targets["darwin-arm64"].launcher;
     const cli = join(sdkRoot, pin.member);
@@ -824,16 +821,6 @@ print scalar <$peer>;
     console.info("Launcher CLI start with %d explicit read grants: %s ms", allowed.length, (performance.now() - cliStarted).toFixed(0));
     expect(baseline.error).toBeUndefined();
     expect(baseline).toMatchObject({ status: 0, stdout: "new access", stderr: "" });
-
-    if (options?.probeDefaultStack) {
-      // The stress fixture exercises the default-stack limit with the same staged bytes as the configured launch.
-      const requestSha256 = createHash("sha256").update(readFileSync(requestPath)).digest("hex");
-      const unconfigured = await collectShell(startMxcShellSupervisor({ type: "shell-start", requestPath, requestSha256, cwdIdentity: cwdIdentityOf(project) },
-        LAUNCHER_START_TIMEOUT_MS, undefined, () => {}, "test:default-stack-shell", supervisor.defaultStackLocation));
-      expect(unconfigured).toMatchObject(DEFAULT_STACK_OVERRUNS
-        ? { code: null, rejected: true, stdout: "", cleanupUnverified: false, failure: { code: "start-refused" } }
-        : { code: baseline.status, stdout: baseline.stdout, stderr: baseline.stderr, cleanupUnverified: false });
-    }
 
     const supervised = await run(admitted);
     expect(supervised).toMatchObject({ code: baseline.status, stdout: baseline.stdout, stderr: baseline.stderr });
@@ -979,7 +966,7 @@ print scalar <$peer>;
     await compareLauncher(check, sealed, [offered]);
   });
 
-  it("matches the launcher with thirty deeply nested explicit read grants only with the configured call stack", async () => {
+  it("matches the launcher with thirty deeply nested explicit read grants on the configured call stack", async () => {
     startEgressRelayService({ ask: async () => false });
     const sealed = join(home, "seal");
     const allowed = Array.from({ length: 30 }, (_, index) => {
@@ -994,7 +981,7 @@ print scalar <$peer>;
       writeFileSync(offered, "new access");
       return offered;
     });
-    await compareLauncher(`cat ${quote(allowed.at(-1) ?? "")}`, sealed, allowed, { probeDefaultStack: true });
+    await compareLauncher(`cat ${quote(allowed.at(-1) ?? "")}`, sealed, allowed);
   }, 4 * LAUNCHER_START_TIMEOUT_MS);
 
   it("tunnels verified TLS from curl, git, node and python through its own live proxy only", async () => {

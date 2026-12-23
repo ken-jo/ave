@@ -420,14 +420,14 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
   forms.push(macWriteRootNameRules(effectiveWriteRoots, true), macWriteRootLinkedNameRules(effectiveWriteRoots, true), GIT_METADATA_RULES);
   // These names identify the directory entries traversed during discovery. Resolving them would pin their targets instead.
   const closedGitContainers = input.closedGitContainers ?? [];
-  const routingPins = [...(input.routingPins ?? []), ...closedGitContainers.flatMap(({ openStores }) => openStores),
-    ...(input.enclosingRepository?.movementPins ?? [])];
-  for (const path of routingPins) {
+  const openStores = closedGitContainers.flatMap(container => container.openStores);
+  const routingPins = [...(input.routingPins ?? []), ...(input.enclosingRepository?.movementPins ?? [])];
+  for (const path of [...routingPins, ...openStores]) {
     if (!posix.isAbsolute(path)) throw new SeatbeltDenyError("relative-row", "Container routing pin must be absolute");
   }
   const pins = new Set(routingPins);
   const carvedDenyPins = ungrantedDenies.filter(coveredByCarvedWrite);
-  for (const path of [...routingPins, ...strips.map(strip => strip.path), ...denied, ...carvedDenyPins, ...literalModel.rows.filter(row => row.access === "ro" && isPolicyFloorRow(row))
+  for (const path of [...routingPins, ...openStores, ...strips.map(strip => strip.path), ...denied, ...carvedDenyPins, ...literalModel.rows.filter(row => row.access === "ro" && isPolicyFloorRow(row))
     .map(row => canonicalPath(row.path, row.literal, lookups))]) {
     for (let parent = posix.dirname(path); parent !== "/"; parent = posix.dirname(parent)) pins.add(parent);
   }
@@ -451,8 +451,11 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
     addDeny(forms, operations, [...patterns.values()].filter(group => group.operations === operations)
       .flatMap(({ prefix, bodies, suffix }) => groupedRegexFilters(prefix, bodies, suffix)));
   }
-  addDeny(forms, FILE_WRITE_DENY, closedGitContainers.map(({ path, openStores }) => openStores.length === 0 ? subpath(path)
-    : `(require-all ${[subpath(path), ...openStores.map(store => `(require-not ${subpath(store)})`)].join(" ")})`));
+  // One regex for many stores: a filter for each of them makes the profile slow to compile.
+  const storeFilters = (container: ClosedGitContainer, suffix: string): string[] => groupedRegexFilters(
+    `^${escapeSeatbeltRegex(container.path)}/`, new Set(container.openStores.map(store => escapeSeatbeltRegex(posix.relative(container.path, store)))), suffix);
+  addDeny(forms, FILE_WRITE_DENY, closedGitContainers.map(container => container.openStores.length === 0 ? subpath(container.path)
+    : `(require-all ${[subpath(container.path), ...storeFilters(container, "(/|$)").map(filter => `(require-not ${filter})`)].join(" ")})`));
   const enclosing = input.enclosingRepository;
   if (enclosing !== undefined) {
     const spellings = (path: string) => [...new Set([path, canonicalPath(path, true, lookups)])];
@@ -474,7 +477,7 @@ function buildSeatbeltProfile(input: SeatbeltProfileInput, proxyPort: number | n
     addDeny(forms, FILE_WRITE_DENY, filters);
     for (const path of enclosing.movementPins.flatMap(spellings)) pins.add(path);
   }
-  addDeny(forms, MOVE_DENY, [...pins].map(literal));
+  addDeny(forms, MOVE_DENY, [...[...pins].map(literal), ...closedGitContainers.flatMap(container => storeFilters(container, "$"))]);
   const profile = `${forms.filter(Boolean).join("\n")}\n`;
   if (RESERVED_PROFILE_TEXT.some(reserved => profile.includes(reserved))) {
     throw new SeatbeltDenyError("profile-reserved-name", "Container profile uses a reserved name");
