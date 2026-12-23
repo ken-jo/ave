@@ -1030,7 +1030,8 @@ describe("preload sites follow the preload table", () => {
       "src/main/auth-window-service.ts",
       "src/main/browser/browser-native-surfaces.ts",
       "src/main/device-code-dialog.ts",
-      // The screen another computer serves.
+      // The strip that names another computer, and the screen that it serves.
+      "src/main/remote-environment-view.ts",
       "src/main/remote-environment-view.ts",
     ]);
   });

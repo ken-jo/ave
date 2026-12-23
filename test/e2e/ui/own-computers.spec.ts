@@ -253,15 +253,6 @@ async function openThere(laptop: SeededElectronContext, from: Page): Promise<{ r
   return { strip: await strip, there: await there };
 }
 
-const alive = (pid: number) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 test("one computer works in the other: conversation, card, terminal, a broken line, and the end of it", async () => {
   test.setTimeout(300_000);
   const testInfo = test.info();
@@ -346,7 +337,7 @@ test("one computer works in the other: conversation, card, terminal, a broken li
       await type(windows ? 'clear; "pid-$PID-"' : "PS1='% '; clear; echo pid-$$-");
       await expect(rows).toContainText(/pid-\d+-/u, { timeout: 30_000 });
       const shell = Number(/pid-(\d+)-/u.exec(await rows.textContent() ?? "")?.[1]);
-      expect(alive(shell)).toBe(true);
+      expect(() => process.kill(shell, 0)).not.toThrow();
       await expect(there.getByTestId("terminal-pane-host-chip")).toContainText("에이전트 접근 없음");
       await expect(there.getByTestId("pane-action-surface.chat")).toHaveCount(0);
       await shoot("terminal");
@@ -374,7 +365,7 @@ test("one computer works in the other: conversation, card, terminal, a broken li
         await pages.office.screenshot({ path: testInfo.outputPath(`office-in-use-${colorScheme}.png`) });
       }
       await pages.office.getByTestId("remote-use-cut").click();
-      await expect.poll(() => alive(shell)).toBe(false);
+      await expect(async () => { expect(() => process.kill(shell, 0)).toThrow(); }).toPass({ timeout: 10_000 });
       await expect.poll(() => model.dropped("A long one")).toBe(true);
       await expect(inUse).toHaveCount(0);
       await expect(list(pages.office)).toContainText("연결된 것이 없습니다");
