@@ -51,7 +51,7 @@ async function gotoModelTab(w: Page): Promise<void> {
 }
 
 const MEASURE = () => {
-  const node = document.querySelector('[data-slot="select-content"]') as HTMLElement;
+  const node = document.querySelector('[data-testid="llm-tab:model-popup"]') as HTMLElement;
   const trigger = document.querySelector(
     '[data-state="open"][data-slot="select-trigger"]',
   ) as HTMLElement;
@@ -59,9 +59,9 @@ const MEASURE = () => {
   const nb = node.getBoundingClientRect();
   const tb = trigger.getBoundingClientRect();
   const pb = pane?.getBoundingClientRect() ?? null;
-  const items = [...node.querySelectorAll('[data-slot="select-item"]')].map((el) => {
+  const items = [...node.querySelectorAll('[data-model-row]')].map((el) => {
     const it = el as HTMLElement;
-    const label = it.querySelector('span.truncate') as HTMLElement | null;
+    const label = it.querySelector('[data-model-id] > span > .flex-auto') as HTMLElement | null;
     return {
       text: (it.textContent ?? '').slice(0, 50),
       right: it.getBoundingClientRect().right,
@@ -107,9 +107,10 @@ async function openSubscriptionModelPopup(
   await expect(select).toBeVisible({ timeout: 10_000 });
   await select.scrollIntoViewIfNeeded();
   await select.click();
-  await expect(w.locator('[data-slot="select-content"]')).toBeVisible({ timeout: 10_000 });
+  await expect(w.locator('[data-testid="llm-tab:model-popup"]')).toBeVisible({ timeout: 10_000 });
+  await w.locator('[data-testid="llm-tab:model-popup"] [data-tab-id="claude-code"]').click();
   await expect(
-    w.locator('[data-slot="select-content"] [data-slot="select-item"]').first(),
+    w.locator('[data-testid="llm-tab:model-popup"] [data-model-row]').first(),
   ).toBeVisible();
   await w.waitForTimeout(300);
   return w;

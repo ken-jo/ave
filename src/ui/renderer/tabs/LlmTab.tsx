@@ -14,7 +14,6 @@ import {
   Select,
   SelectContent,
   SelectGroup,
-  SelectLabel,
   SelectItem,
   SelectTrigger,
   SelectValue,
@@ -22,7 +21,7 @@ import {
 import { Slider } from "../../../components/ui/slider.js";
 import { Switch } from "../../../components/ui/switch.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
-import { ChevronDown, ChevronUp, Pin, Plus, RefreshCw, Store } from "lucide-react";
+import { ChevronDown, ChevronUp, Plus, RefreshCw, Store } from "lucide-react";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -48,26 +47,16 @@ import {
   type LlmModelRetirementReason,
   isOpenAICompatiblePresetVendor,
   isSelfHostedTrustedNetworkVendor,
-  llmRouteModel,
   llmImageInputKey,
   llmRouteImageInput,
   type LLMVendorSettings,
-  LLM_VENDOR_DEFAULTS,
-  OPENAI_COMPATIBLE_VENDOR_PRESETS,
 } from "../../../shared/llm-vendor-defaults.js";
 import {
-  cachedModelListEntry,
-  chatRouteModelOptions,
   llmModelListCacheKey,
   STANDARD_CATALOGUE_ENDPOINT_VENDORS,
   usesEndpointModelCatalogue,
   type LlmModelListCache,
-  type LlmModelListCacheEntry,
-  type LlmModelListEntry,
 } from "../../../shared/llm-model-list.js";
-import {
-  isOpenRouterFreeModel,
-} from "../../../shared/openrouter-free-models.js";
 import {
   marketplaceProviderPresetIdFromSecretId,
   marketplaceProviderPresetSecretId,
@@ -87,7 +76,6 @@ import { memoryManagerModelSelection } from "../../../shared/memory-manager-mode
 import { sameSystemSubagentModel, systemSubagentModelKey } from "../../../shared/system-subagent-model.js";
 import type { PermissionJudgeSettings, PermissionJudgeSnapshot } from "../../../shared/permission-judge-settings.js";
 import {
-  SUBSCRIPTION_RUNTIME_API_COUNTERPART,
   SUBSCRIPTION_RUNTIME_ROW_PARTNER,
   openAiLoginTypeFor,
   isSubscriptionRuntimeId,
@@ -102,20 +90,49 @@ import {
   type ProviderSignInMethod,
   type SubscriptionProviderView,
 } from "./SubscriptionProvidersSection.js";
-import { TEST_IDS } from "../../../shared/test-ids.js";
-import { apiModelBillingRoute, modelBillingDisclosure, type ModelBillingRoute } from "../utils/model-billing.js";
+import { apiModelBillingRoute } from "../utils/model-billing.js";
+import {
+  type ModelListState,
+  type ProviderOption,
+  normalizeProviderSearch,
+  getVendorInfo,
+  providerOptionFromPreset,
+  providerOptionsForPresets,
+  credentialCandidateKeyFor,
+  modelOptionsFor,
+  modelRetirementOn,
+  modelRetiredOn,
+  unlistedSavedModel,
+  reasoningFallsToHost,
+  type UnifiedModelOption,
+  subscriptionCompanyLabel,
+  subscriptionModelsLabel,
+  apiRouteRowId,
+  API_PROVIDER_PREFIX,
+  apiProviderId,
+  unifiedValue,
+  parseUnifiedValue,
+  modelListStatesFromCache,
+  optionsFromModelListState,
+  hasUsableModelListOptions,
+  CHAT_BLOCKER_MESSAGE_KEYS,
+  type ApiModelCatalog,
+  apiModelListBaseUrl,
+  apiRowRequiresApiKey,
+  configuredApiRoutes,
+  apiRouteLabel,
+  apiRowChatBlocker,
+  apiModelOptions,
+  subscriptionModelOptions,
+  modelProviderTabs,
+  rememberedSubscriptionModels,
+  toggledModelPins,
+} from "../utils/model-options.js";
+import { ModelSelectItemContent } from "../components/ModelSelectItemContent.js";
+import { UnifiedModelSelect } from "../components/UnifiedModelSelect.js";
 import { formatTokensExact } from "../../../lib/cost-format.js";
 import { errorMessage } from "../../../shared/error-message.js";
-import { supportsVision } from "../../../engine/llm/vendor-capabilities.js";
-import {
-  resolveInputModalities,
-  resolveModelRetirement,
-  resolveReasoningSupport,
-  resolveToolCallSupport,
-  type ResolvedReasoningSupport,
-  type ResolvedToolCallSupport,
-} from "../../../shared/context-budget.js";
-import { planReasoning } from "../../../engine/llm/reasoning-plan.js";
+import { resolveReasoningSupport, resolveToolCallSupport } from "../../../shared/context-budget.js";
 
 const PROVIDER_GROUP_LABEL_KEYS = {
   subscription: "llmTab.modeSubscription",
@@ -171,10 +188,6 @@ export interface ProviderCredentialSave {
   };
 }
 
-
-
-
-
 /** Every field a model-list state carries besides the status itself. A `Record` of the whole union rather than a hand-kept array: adding a field to any variant leaves a required property missing here and
  * fails to compile, where a list would have gone on comparing the old fields and reported an updated state as unchanged; which is invisible, because an unchanged state is deliberately not re-rendered. */
 type ModelListStateField = ModelListState extends infer Variant
@@ -223,57 +236,11 @@ function forgetModelListLaunchRefresh(key: string): void {
 /** A stable empty list, so an absent drafts prop is not a new identity a render. */
 const NO_CREDENTIAL_DRAFTS: readonly ProviderCredentialDraft[] = [];
 
-/** Catalog-specific bounds for the provider/model popups. Anchoring and width now come from `SelectContent` itself. What is still local is the SIZE OF THIS LIST: a provider catalog is long ids plus a provider/context/price detail line, so `min-w-64` keeps a narrow trigger's popup readable and the
- * height is capped at whichever is smaller; a list a person can scan, or the room Radix reports. Why a row's API route cannot serve chat yet, by cause. Kept as a map so the key strings stay greppable from the catalogue, the way `ERROR_MESSAGE_KEYS` does for the subscription runtimes' failures. */
-const CHAT_BLOCKER_MESSAGE_KEYS = {
-  "needs-api-key": "llmTab.chatNeedsApiKey",
-  "needs-gcp-project": "llmTab.chatNeedsGcpProject",
-  "awaiting-catalogue": "llmTab.chatAwaitingCatalogue",
-  "catalogue-empty": "llmTab.chatCatalogueEmpty",
-  "catalogue-failed": "llmTab.chatCatalogueFailed",
-} as const;
-
-type ChatBlocker = keyof typeof CHAT_BLOCKER_MESSAGE_KEYS;
-
+/** Catalog-specific bounds for the provider/model popups. Anchoring and width come from `SelectContent`; what is local is the
+ * size of the list: `min-w-64` keeps a narrow trigger's popup readable, and the height is the smaller of a scannable list and
+ * the room Radix reports. */
 const SELECT_POPUP_LAYOUT =
   "min-w-64 max-h-[min(386px,var(--radix-select-content-available-height))]";
-
-type ModelListState =
-  | {
-      /** Not attempted, and here is why: this provider's endpoint is fixed and its /models call is credentialed, so with nothing stored
-       * the request could only come back 401. Reporting that as an error would paint a healthy card red for a state that is not a failure. */
-      status: "needs-credential";
-      options?: string[];
-      entries?: LlmModelListEntry[];
-      endpoint?: string;
-      fetchedAt?: string;
-      source?: "cache" | "network";
-    }
-  | {
-      status: "loading";
-      options?: string[];
-      entries?: LlmModelListEntry[];
-      endpoint?: string;
-      fetchedAt?: string;
-      source?: "cache" | "network";
-    }
-  | {
-      status: "ready";
-      options: string[];
-      entries?: LlmModelListEntry[];
-      endpoint: string;
-      fetchedAt: string;
-      source?: "cache" | "network";
-    }
-  | {
-      status: "error";
-      error: string;
-      options?: string[];
-      entries?: LlmModelListEntry[];
-      endpoint?: string;
-      fetchedAt?: string;
-      source?: "cache" | "network";
-    };
 
 interface ProviderSelectProps {
   value: string;
@@ -284,16 +251,6 @@ interface ProviderSelectProps {
   placeholder?: string;
   vendorOptions?: readonly ProviderOption[];
   disabledOptionIds?: readonly string[];
-}
-
-type ProviderOption = Omit<VendorOption, "id"> & {
-  id: string;
-  requiresApiKey?: boolean;
-  modelDiscoveryPolicy?: MarketplaceProviderModelDiscoveryPolicy;
-};
-
-function normalizeProviderSearch(value: string): string {
-  return value.trim().toLocaleLowerCase();
 }
 
 function ProviderSelect({
@@ -494,45 +451,9 @@ function ImmediateBadge() {
   );
 }
 
-function getVendorInfo(vendorId: string): VendorOption {
-  return getVendorOption(vendorId);
-}
-
-function providerOptionFromPreset(
-  preset: MarketplaceInstalledProviderPreset,
-): ProviderOption {
-  return {
-    id: marketplaceProviderPresetSecretId(preset.providerId),
-    label: preset.label,
-    placeholder: preset.apiKeyPlaceholder ?? "sk-...",
-    needsBaseUrl: true,
-    baseUrlPlaceholder: preset.baseUrl,
-    modelOptions: preset.modelOptions,
-    requiresApiKey: preset.requiresApiKey,
-    ...(preset.modelDiscoveryPolicy ? { modelDiscoveryPolicy: preset.modelDiscoveryPolicy } : {}),
-  };
-}
-
-function providerOptionsForPresets(
-  presets: readonly MarketplaceInstalledProviderPreset[],
-): ProviderOption[] {
-  return presets.map(providerOptionFromPreset);
-}
-
-/** Every provider that could own a row, including the API counterparts of the subscription runtimes; each counterpart's key is
- * its own API row, and that vendor need not be in the visible catalogue. */
-function credentialCandidateKeyFor(presets: readonly MarketplaceInstalledProviderPreset[]): string {
-  return [...new Set([
-    ...[...visibleVendorsFor(), ...providerOptionsForPresets(presets)].map((option) => option.id),
-    ...Object.values(SUBSCRIPTION_RUNTIME_API_COUNTERPART),
-  ])].filter(Boolean).sort().join("\n");
-}
-
 function credentialPresenceCacheKey(candidateKey: string): string {
   return `llm.credentialPresence\n${candidateKey}`;
 }
-
-
 
 /** Whether this provider has a model list worth asking its endpoint for. The two contract questions come FIRST, before any address is considered: may the host fetch this provider's list at all, and does this provider have an endpoint list at all. An address is not a catalogue; Azure AI Foundry's `baseUrl` names one deployment
  * while its models are the curated table here; so letting a configured endpoint short-circuit these made a card fetch a list it does not read, and paint itself red when the fetch failed. Only once both are answered does the address decide: a user-supplied endpoint is asked, and so are the vendors whose `/models` is fixed and known. */
@@ -560,51 +481,6 @@ function endpointIsUserSupplied(
   return !isOpenAICompatiblePresetVendor(vendorId);
 }
 
-function modelOptionsFor(
-  vendorId: string,
-  selectedModel: string,
-  syncedOptions?: readonly string[],
-  info: ProviderOption | VendorOption = getVendorInfo(vendorId),
-  modelDiscoveryPolicy?: MarketplaceProviderModelDiscoveryPolicy,
-  isRetired: (model: string) => boolean = () => false,
-): string[] {
-  // The one derivation the chat chooser and the permission reviewer's model catalog share (`chatRouteModelOptions`).
-  return chatRouteModelOptions({
-    vendorId,
-    selectedModel,
-    ...(syncedOptions ? { syncedOptions } : {}),
-    seed: info,
-    ...(modelDiscoveryPolicy ? { modelDiscoveryPolicy } : {}),
-    isRetired,
-  });
-}
-
-/** Which retirement tier a model is in on the route this cache key names, judged from the catalog and that route's last successful listing. */
-function modelRetirementOn(
-  cache: LlmModelListCache,
-  modelListKey: string | undefined,
-  vendorId: string,
-): (model: string) => LlmModelRetirementReason | undefined {
-  const [, baseUrl = ""] = modelListKey?.split("\n") ?? [];
-  const listing = modelListKey ? cache[modelListKey] : undefined;
-  return (model) => resolveModelRetirement({
-    vendor: vendorId,
-    model,
-    ...(baseUrl ? { baseUrl } : {}),
-    ...(listing ? { listing } : {}),
-  });
-}
-
-/** Whether a model is in either retirement tier; both are hidden from the pickers. */
-function modelRetiredOn(
-  cache: LlmModelListCache,
-  modelListKey: string | undefined,
-  vendorId: string,
-): (model: string) => boolean {
-  const tier = modelRetirementOn(cache, modelListKey, vendorId);
-  return (model) => tier(model) !== undefined;
-}
-
 /** What a picker whose saved model is hidden shows instead, by tier. */
 function retiredModelPlaceholder(
   t: (key: string, params?: Record<string, string | number>) => string,
@@ -614,222 +490,6 @@ function retiredModelPlaceholder(
   return reason === "unlisted"
     ? t("llmTab.modelRetiredPlaceholder", { model })
     : t("llmTab.modelDeprecatedPlaceholder", { model });
-}
-
-/** The saved model, when the endpoint's catalogue no longer lists it. `modelOptionsFor` keeps the saved id in the chooser so a configured provider never shows a blank selection; but that also lets a model the server has since dropped sit at the top of the
- * list looking exactly like one it still serves, while every request to it is rejected. This names that case so the chooser and the status line can say it. Only a catalogue that actually landed counts: with nothing synced yet there is nothing to disagree with. */
-export function unlistedSavedModel(
-  selectedModel: string,
-  catalogue: readonly string[] | undefined,
-): string | null {
-  const model = selectedModel.trim();
-  if (!model || !catalogue || catalogue.length === 0) return null;
-  return catalogue.includes(model) ? null : model;
-}
-
-function compactNumber(value: number): string {
-  if (value >= 1_000_000) return `${Math.round(value / 100_000) / 10}M`;
-  if (value >= 1_000) return `${Math.round(value / 100) / 10}k`;
-  return String(value);
-}
-
-function modelEntryMap(entries: readonly LlmModelListEntry[] | undefined): Map<string, LlmModelListEntry> {
-  const map = new Map<string, LlmModelListEntry>();
-  for (const entry of entries ?? []) {
-    if (!entry.id || map.has(entry.id)) continue;
-    map.set(entry.id, entry);
-  }
-  return map;
-}
-
-function modelEntryPricingLabel(entry: LlmModelListEntry | undefined): string | null {
-  const pricing = entry?.pricing;
-  if (!pricing) return null;
-  if (pricing.prompt === undefined && pricing.completion === undefined) return null;
-  return `in ${pricing.prompt ?? "?"} / out ${pricing.completion ?? "?"}`;
-}
-
-/** Keep provider and model on one line; put the free-route disclaimer in the title.
- * Determine missing reasoning levels from the engine plan independently of the selected budget. */
-function reasoningFallsToHost(params: {
-  vendor: LLMVendor;
-  model: string;
-  baseUrl?: string;
-  catalogModel?: string;
-  reasoning?: ResolvedReasoningSupport;
-}): boolean {
-  const plan = planReasoning({
-    vendor: params.vendor,
-    model: params.model,
-    enableThinking: true,
-    budgetTokens: 16_000,
-    ...(params.baseUrl ? { baseUrl: params.baseUrl } : {}),
-    ...(params.catalogModel !== undefined ? { catalogModel: params.catalogModel } : {}),
-    ...(params.reasoning !== undefined ? { reasoning: params.reasoning } : {}),
-    request: { hasTools: false },
-  });
-  return plan?.kind === "none" && plan.source === "host-fallback";
-}
-
-function ModelSelectItemContent({
-  option,
-  entry,
-  provider,
-  vision,
-  toolCall,
-  reasoning,
-  reasoningUnstatedVendor,
-  factsOverride,
-  tone,
-}: {
-  option: string;
-  entry?: LlmModelListEntry;
-  /** Whether images may be attached to a turn on THIS model, when the route serving it has answered.
-   * Undefined draws nothing: the badge is a positive claim, and a route that has not answered has not made one. */
-  vision?: boolean;
-  /** The same capability result the request uses to withhold tool definitions. */
-  toolCall?: ResolvedToolCallSupport;
-  /** The shared reasoning answer (`resolveReasoningSupport`) the engine plans with. */
-  reasoning?: ResolvedReasoningSupport;
-  /** Set when thinking here would send no effort (host fallback): the vendor whose `catalogModel` setting supplies the levels, named in the badge's help. */
-  reasoningUnstatedVendor?: string;
-  /** Leading column: who serves this model. The caller decides whether the catalogue entry may name it;
-   * see `UnifiedModelOption.vendorLabel`; and the fallback chain lists a vendor's own models without one. */
-  provider?: string;
-  /** Trailing facts for the same case. */
-  factsOverride?: string;
-  /** The facts carry a problem, not a number; a saved model the endpoint dropped. */
-  tone?: "destructive";
-}) {
-  const { t } = useTranslation();
-  const isFree = entry?.tags?.free === true || isOpenRouterFreeModel(option);
-  const isRouter = entry?.tags?.router === true;
-  const isLocal = entry?.tags?.local === true;
-  const isReasoning = reasoning?.supported === true;
-  const noTools = toolCall?.supported === false;
-  // Provider is the leading column now, so it is NOT repeated in the trailing facts; those are the numbers that differ between models.
-  const facts = factsOverride ? [factsOverride] : [
-    entry?.contextLength !== undefined
-      ? t("llmTab.modelContextTokens", { count: compactNumber(entry.contextLength) })
-      : undefined,
-    modelEntryPricingLabel(entry) ?? undefined,
-  ].filter((part): part is string => Boolean(part));
-  return (
-    <span
-      className="flex w-full min-w-0 flex-col gap-1"
-      data-model-id={option}
-      {...(isFree ? { title: t("llmTab.openRouterFreeDisclaimer") } : {})}
-    >
-      <span className="flex w-full min-w-0 items-center gap-2">
-        {provider && (
-          <span
-            className="max-w-[9rem] min-w-0 truncate text-muted-foreground"
-            data-testid={`llm-tab:model-provider:${option}`}
-          >
-            {provider}
-          </span>
-        )}
-        <span className="min-w-0 flex-1 truncate">{option}</span>
-        {reasoningUnstatedVendor !== undefined && (
-          <Badge
-            variant="outline"
-            className="h-4 shrink-0 px-1 text-tiny"
-            data-testid={`llm-tab:model-reasoning-unstated:${option}`}
-            role="note"
-            title={t("llmTab.modelReasoningUnstatedHelp", { vendor: reasoningUnstatedVendor })}
-            aria-label={t("llmTab.modelReasoningUnstatedHelp", { vendor: reasoningUnstatedVendor })}
-          >
-            {t("llmTab.modelReasoningUnstatedBadge")}
-          </Badge>
-        )}
-      </span>
-      {(isFree || isRouter || isLocal || vision === true || isReasoning || noTools || facts.length > 0) && (
-        <span className="flex min-w-0 flex-wrap items-center gap-1 [[data-slot=select-value]_&]:hidden">
-          {isFree && (
-            <Badge variant="secondary" className="h-4 shrink-0 px-1 text-tiny uppercase">
-              {t("llmTab.openRouterFreeBadge")}
-            </Badge>
-          )}
-          {isRouter && (
-            <Badge variant="outline" className="h-4 shrink-0 px-1 text-tiny uppercase">
-              {t("llmTab.modelRouterBadge")}
-            </Badge>
-          )}
-          {isLocal && (
-            <Badge variant="outline" className="h-4 shrink-0 px-1 text-tiny uppercase">
-              {t("llmTab.modelLocalBadge")}
-            </Badge>
-          )}
-          {vision === true && (
-            <Badge
-              variant="outline"
-              className="h-4 shrink-0 px-1 text-tiny uppercase"
-              data-testid={`llm-tab:model-vision:${option}`}
-            >
-              {t("llmTab.modelVisionBadge")}
-            </Badge>
-          )}
-          {isReasoning && (
-            <Badge
-              variant="outline"
-              className="h-4 shrink-0 px-1 text-tiny uppercase"
-              data-testid={`llm-tab:model-reasoning:${option}`}
-            >
-              {t("llmTab.modelReasoningBadge")}
-            </Badge>
-          )}
-          {noTools && (
-            <Badge
-              variant="outline"
-              className="h-4 shrink-0 px-1 text-tiny uppercase"
-              data-testid={`llm-tab:model-no-tools:${option}`}
-              role="note"
-              title={t("llmTab.modelNoToolsHelp")}
-              aria-label={t("llmTab.modelNoToolsHelp")}
-            >
-              {t("llmTab.modelNoToolsBadge")}
-            </Badge>
-          )}
-          {facts.length > 0 && (
-            <span
-              className={`min-w-0 truncate text-tiny ${tone === "destructive" ? "text-destructive" : "text-muted-foreground"}`}
-              data-testid={`llm-tab:model-facts:${option}`}
-            >
-              {facts.join(" · ")}
-            </span>
-          )}
-        </span>
-      )}
-    </span>
-  );
-}
-
-/** One choosable model, wherever it comes from. The API vendor's catalogue and every connected subscription's models are the same kind
- * of choice; "who answers, with what"; and the user makes exactly one of them. Keeping them in two lists made the screen say otherwise. */
-export interface UnifiedModelOption {
-  /** `providerId::modelId`. The Select's value, so a model id repeated by two providers still resolves to the right one. */
-  value: string;
-  providerId: string;
-  billingRoute?: ModelBillingRoute;
-  /** The name of the ROW this model is offered on; the card title. It is the chooser's group label. */
-  providerLabel: string;
-  /** Leading column: who serves THIS model. Usually the catalogue's own word, because an aggregator's catalogue is other companies' models and the sub-vendor is the only thing that tells them apart. It falls back to the row
-   * name for the rows whose catalogue cannot name itself; an OpenAI-compatible server reports everything it serves as owned by "openai"; so a self-hosted endpoint is named by what the user connected. See `unifiedOptions`. */
-  vendorLabel: string;
-  modelId: string;
-  entry?: LlmModelListEntry;
-  /** Whether images may be attached on this model, per the route that serves it; the same gate the composer and the send path use. */
-  vision?: boolean;
-  toolCall?: ResolvedToolCallSupport;
-  reasoning?: ResolvedReasoningSupport;
-  /** The vendor whose `catalogModel` would state the levels, when nobody does. */
-  reasoningUnstatedVendor?: string;
-  /** Subscription-side facts, where there is no catalogue entry to read them from. */
-  facts?: string;
-  /** The provider exposes no model choice; this row IS the provider. */
-  fixed?: boolean;
-  /** Saved, but no longer in the endpoint's catalogue; see `unlistedSavedModel`. */
-  unlisted?: boolean;
 }
 
 /** One provider row. A subscription row holds only sign-in ways (OpenAI: Codex CLI + ChatGPT plan); its company's API key is
@@ -850,66 +510,6 @@ interface ProviderConnection {
   /** A second subscription way into the same provider (OpenAI: ChatGPT plan usage beside the Codex CLI); see `SUBSCRIPTION_RUNTIME_ROW_PARTNER`. */
   planSubscription?: SubscriptionProviderView;
   connected: boolean;
-}
-
-/** One configured way in to an API vendor; see `configuredApiRoutes`. */
-interface ConfiguredApiRoute {
-  vendorId: string;
-  presetId?: string;
-  modelListKey: string;
-}
-
-/** The name Settings gives a subscription runtime: its company's, through the API counterpart ("OpenAI" for the
- * ChatGPT plan, "Anthropic Claude" for the Claude plan). The runtime's own name is never a provider a user picks. */
-function subscriptionCompanyLabel(view: SubscriptionProviderView): string {
-  const counterpart = SUBSCRIPTION_RUNTIME_API_COUNTERPART[
-    SUBSCRIPTION_RUNTIME_ROW_PARTNER[view.descriptor.id] ?? view.descriptor.id
-  ];
-  return counterpart ? getVendorInfo(counterpart).label : view.descriptor.planName;
-}
-
-/** The chooser's group name for a subscription's models: the company and the plan, so a subscription pick and
- * an API-key pick from the same company cannot be confused for one another ("OpenAI · ChatGPT subscription"). */
-function subscriptionModelsLabel(t: I18nContextValue["t"], view: SubscriptionProviderView): string {
-  // A partner runtime shares its company with the primary one, so its group names its own way in.
-  if (SUBSCRIPTION_RUNTIME_ROW_PARTNER[view.descriptor.id]) {
-    return t("subscriptionProvidersSection.chatgptPlanModels", {
-      company: subscriptionCompanyLabel(view),
-      plan: view.descriptor.planName,
-    });
-  }
-  return t("subscriptionProvidersSection.subscriptionModels", {
-    company: subscriptionCompanyLabel(view),
-    plan: view.descriptor.planName,
-  });
-}
-
-/** Whether a subscription model may be sent original images: the runtime's capability, then (for a runtime whose image
- * input follows the model) the same catalog predicate the composer and the send path use. */
-function subscriptionModelAcceptsImages(runtimeId: string, modelId: string): boolean {
-  if (!isSubscriptionRuntimeId(runtimeId)) return false;
-  const vendor = subscriptionRuntimeDescriptor(runtimeId).imageInputFollowsModelOf;
-  return vendor === undefined || supportsVision(vendor, modelId);
-}
-
-function apiRouteRowId(route: ConfiguredApiRoute): string {
-  return route.presetId ? marketplaceProviderPresetSecretId(route.presetId) : route.vendorId;
-}
-
-const API_PROVIDER_PREFIX = "api:";
-
-function apiProviderId(vendorId: string): string {
-  return `${API_PROVIDER_PREFIX}${vendorId}`;
-}
-
-function unifiedValue(providerId: string, modelId: string): string {
-  return `${providerId}::${modelId}`;
-}
-
-function parseUnifiedValue(value: string): { providerId: string; modelId: string } | null {
-  const at = value.indexOf("::");
-  if (at <= 0) return null;
-  return { providerId: value.slice(0, at), modelId: value.slice(at + 2) };
 }
 
 type JudgeModel = NonNullable<PermissionJudgeSettings["model"]>;
@@ -971,10 +571,12 @@ export function SystemSubagentModelSelect({ id, snapshot, value, unsetLabel, pla
     unlisted: true,
     facts: unavailableLabel,
   });
+  const tabs = [...new Map(options.map((option) => [option.providerId, { id: option.providerId, label: option.providerLabel }])).values()];
   const selectedDestination = systemModelDestination(value);
   return (
     <div className="space-y-1">
       <UnifiedModelSelect
+        tabs={tabs}
         disabled={disabled}
         descriptionId={descriptionId}
         triggerId={id}
@@ -983,7 +585,6 @@ export function SystemSubagentModelSelect({ id, snapshot, value, unsetLabel, pla
         value={unavailableSelection ? "unavailable::" : value ? encodeURIComponent(systemSubagentModelKey(value)) : UNSET_MODEL_VALUE}
         leadingOption={{ value: UNSET_MODEL_VALUE, label: unsetLabel }}
         placeholder={placeholder}
-        popupClassName={SELECT_POPUP_LAYOUT}
         onValueChange={(picked) => {
           if (picked === UNSET_MODEL_VALUE) return onChange(undefined);
           const model = offered.find((option) => encodeURIComponent(systemSubagentModelKey(option)) === picked);
@@ -993,362 +594,6 @@ export function SystemSubagentModelSelect({ id, snapshot, value, unsetLabel, pla
       {selectedDestination && <p data-testid={`${id}-destination`} className="break-all text-micro text-muted-foreground">{selectedDestination}</p>}
     </div>
   );
-}
-
-function upstreamModelProvider(
-  modelId: string,
-  providerId: string,
-  providerLabel: string,
-  otherLabel: string,
-): { id: string; label: string } {
-  const presetId = providerId.startsWith(API_PROVIDER_PREFIX)
-    ? providerId.slice(API_PROVIDER_PREFIX.length) : "";
-  if (!isOpenAICompatiblePresetVendor(presetId)
-    || !OPENAI_COMPATIBLE_VENDOR_PRESETS[presetId].upstreamPrefixedModelIds) {
-    return { id: "", label: providerLabel };
-  }
-  const slash = modelId.indexOf("/");
-  // OpenRouter's `~vendor/...-latest` aliases belong in the vendor's own group.
-  const id = slash > 0 ? modelId.slice(0, slash).replace(/^~/, "") : "";
-  const vendorId = id === "anthropic" ? "claude" : id === "google" ? "gemini" : id;
-  const readableId = id.replace(/[-_]+/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
-  return {
-    id,
-    label: isLLMVendor(vendorId) ? getVendorOption(vendorId).label : readableId || otherLabel,
-  };
-}
-
-/** Show currently offered pins first across providers, then group other models by provider; retain stored pins for disconnected catalogs.
- * Reviewer selection omits pin controls and offers unset to follow chat. */
-function UnifiedModelSelect({
-  options,
-  value,
-  onValueChange,
-  pinned = [],
-  onTogglePin,
-  placeholder,
-  popupClassName,
-  disabled = false,
-  triggerId = "model-select",
-  testId = TEST_IDS.llmModelSelect,
-  leadingOption,
-  descriptionId,
-  openRequested = false,
-}: {
-  options: readonly UnifiedModelOption[];
-  value: string;
-  onValueChange: (value: string) => void;
-  pinned?: readonly string[];
-  /** Absent: the chooser offers no pinning (pins belong to the chat picker). */
-  onTogglePin?: (modelId: string) => void;
-  placeholder: string;
-  popupClassName: string;
-  /** A chat-runtime switch is already in flight; a second pick would race it. */
-  disabled?: boolean;
-  triggerId?: string;
-  testId?: string;
-  /** A first row that is not a model, e.g. "follow the chat model". */
-  leadingOption?: { value: string; label: string };
-  descriptionId?: string;
-  /** Opens the list when it turns true; the user closes it as usual. */
-  openRequested?: boolean;
-}) {
-  const { t } = useTranslation();
-  const [query, setQuery] = useState("");
-  const [open, setOpen] = useState(false);
-  useEffect(() => {
-    if (openRequested && !disabled) setOpen(true);
-  }, [openRequested, disabled]);
-  const searchInputRef = useRef<HTMLInputElement>(null);
-  const searchFocusPreferredRef = useRef(true);
-  const pinnedSet = useMemo(() => new Set(pinned), [pinned]);
-  const indexedOptions = useMemo(() => options.map((option) => {
-    const modelId = parseUnifiedValue(option.value)?.modelId ?? option.modelId;
-    const upstream = upstreamModelProvider(modelId, option.providerId, option.providerLabel, t("llmTab.modelOtherGroup"));
-    return {
-      option,
-      upstream,
-      free: option.entry?.tags?.free === true || isOpenRouterFreeModel(modelId),
-      searchText: normalizeProviderSearch([
-        modelId, option.modelId, option.entry?.name, upstream.id, upstream.label,
-        option.providerLabel, option.vendorLabel,
-      ].join(" ")),
-    };
-  }), [options, t]);
-  const groupedOptions = useMemo(() => {
-    const providers = new Map<string, {
-      label: string;
-      upstreams: Map<string, { label: string; unprefixed: boolean; items: UnifiedModelOption[] }>;
-    }>();
-    const pins: UnifiedModelOption[] = [];
-    for (const { option, upstream } of indexedOptions) {
-      if (pinnedSet.has(option.modelId)) {
-        pins.push(option);
-        continue;
-      }
-      let provider = providers.get(option.providerId);
-      if (!provider) {
-        provider = { label: option.providerLabel, upstreams: new Map() };
-        providers.set(option.providerId, provider);
-      }
-      let group = provider.upstreams.get(upstream.label);
-      if (!group) {
-        group = { label: upstream.label, unprefixed: false, items: [] };
-        provider.upstreams.set(upstream.label, group);
-      }
-      group.unprefixed ||= upstream.id === "";
-      group.items.push(option);
-    }
-    return {
-      pins,
-      providers: [...providers].map(([id, provider]) => ({
-        id,
-        label: provider.label,
-        groups: [...provider.upstreams].map(([upstreamId, group]) => ({ id: upstreamId, ...group }))
-          .sort((a, b) => Number(a.unprefixed) - Number(b.unprefixed) || a.label.localeCompare(b.label)),
-      })),
-    };
-  }, [indexedOptions, pinnedSet]);
-  const normalizedQuery = normalizeProviderSearch(query);
-  const matches = useMemo(() => {
-    const terms = normalizedQuery.split(/\s+/).filter(Boolean);
-    return new Set(indexedOptions.filter(({ free, searchText }) => terms.every((term) =>
-      term === "free" || term === "무료" ? free : searchText.includes(term),
-    )).map(({ option }) => option.value));
-  }, [indexedOptions, normalizedQuery]);
-  const visibleGroups = useMemo(() => ({
-    pins: groupedOptions.pins.filter((option) => matches.has(option.value)),
-    providers: groupedOptions.providers.map((provider) => ({
-      ...provider,
-      groups: provider.groups.map((group) => ({
-        ...group,
-        items: group.items.filter((option) => matches.has(option.value)),
-      })).filter((group) => group.items.length > 0),
-    })).filter((provider) => provider.groups.length > 0),
-  }), [groupedOptions, matches]);
-
-  const content = (option: UnifiedModelOption, showBilling = true) => {
-    const billing = showBilling ? modelBillingDisclosure(option.billingRoute, t) : undefined;
-    return (
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <ModelSelectItemContent
-          option={option.modelId}
-          {...(option.entry ? { entry: option.entry } : {})}
-          /* The collapsed trigger renders this same content without its group header. */
-          provider={option.vendorLabel}
-          {...(option.vision === true ? { vision: true } : {})}
-          {...(option.toolCall ? { toolCall: option.toolCall } : {})}
-          {...(option.reasoning ? { reasoning: option.reasoning } : {})}
-          {...(option.reasoningUnstatedVendor ? { reasoningUnstatedVendor: option.reasoningUnstatedVendor } : {})}
-          {...(option.facts ? { factsOverride: option.facts } : {})}
-          {...(option.unlisted ? { tone: "destructive" as const } : {})}
-        />
-        {billing ? (
-          <span className="whitespace-normal break-words text-tiny leading-tight font-normal text-muted-foreground" data-model-billing={option.providerId}>
-            {billing}
-          </span>
-        ) : null}
-      </span>
-    );
-  };
-  const selectedOption = options.find((option) => option.value === value);
-
-  const togglePin = onTogglePin;
-  const row = (option: UnifiedModelOption) => {
-    const isPinned = pinnedSet.has(option.modelId);
-    return (
-      <SelectItem
-        key={option.value}
-        value={option.value}
-        className="hover:bg-accent hover:text-accent-foreground"
-        onPointerMove={(event) => {
-          if (document.activeElement === searchInputRef.current) event.preventDefault();
-        }}
-        leading={togglePin === undefined ? undefined : (
-          /* Outside ItemText so the pin stays in the row and never mirrors into the collapsed trigger. Radix commits a row on POINTERUP, so both pointer events stop here; pinning is not choosing. */
-          <span
-            role="button"
-            tabIndex={-1}
-            aria-label={isPinned ? t("llmTab.modelUnpin") : t("llmTab.modelPin")}
-            aria-pressed={isPinned}
-            data-testid={`llm-tab:model-pin:${option.value}`}
-            className={[
-              "inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded",
-              "hover:bg-accent",
-              isPinned ? "text-primary" : "text-muted-foreground/(--opacity-strong)",
-            ].join(" ")}
-            onPointerDown={(event) => { event.preventDefault(); event.stopPropagation(); }}
-            onPointerUp={(event) => { event.preventDefault(); event.stopPropagation(); }}
-            onClick={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              togglePin(option.modelId);
-            }}
-          >
-            <Pin className={`h-3 w-3 ${isPinned ? "fill-current" : ""}`} aria-hidden={true} />
-          </span>
-        )}
-      >
-        {content(option)}
-      </SelectItem>
-    );
-  };
-
-  return (
-    <div className="min-w-0 space-y-1">
-    <Select
-      value={value}
-      onValueChange={(nextValue) => {
-        onValueChange(nextValue);
-        setQuery("");
-      }}
-      open={open}
-      onOpenChange={(nextOpen) => {
-        setOpen(nextOpen);
-        searchFocusPreferredRef.current = true;
-        if (!nextOpen) setQuery("");
-      }}
-      disabled={disabled}
-    >
-      <SelectTrigger id={triggerId} className="w-full" data-testid={testId} aria-describedby={descriptionId}>
-        <SelectValue placeholder={placeholder}>
-          {selectedOption ? content(selectedOption, false) : undefined}
-        </SelectValue>
-      </SelectTrigger>
-      <SelectContent
-        className={popupClassName}
-        onFocusCapture={(event) => {
-          // Placement and changes to the selected row can request item focus. Keep search active until the user navigates or presses an item.
-          if (searchFocusPreferredRef.current && event.target !== searchInputRef.current) {
-            event.stopPropagation();
-            searchInputRef.current?.focus();
-          }
-        }}
-        onPointerDownCapture={(event) => {
-          const target = event.target as HTMLElement;
-          if (target.closest('[role="option"]') && !target.closest('[role="button"]')) {
-            searchFocusPreferredRef.current = false;
-          }
-        }}
-      >
-        <div className="sticky top-0 z-10 border-b border-border/(--opacity-medium) bg-popover p-2">
-          <Input
-            data-settings-transient="model-filter"
-            ref={searchInputRef}
-            value={query}
-            onFocus={() => { searchFocusPreferredRef.current = true; }}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "ArrowDown") {
-                const firstItem = event.currentTarget.closest('[role="listbox"]')
-                  ?.querySelector<HTMLElement>('[role="option"]:not([aria-disabled="true"])');
-                if (firstItem) {
-                  searchFocusPreferredRef.current = false;
-                  firstItem.focus();
-                }
-                event.preventDefault();
-              }
-              if (event.key !== "Escape") event.stopPropagation();
-            }}
-            onPointerDown={(event) => event.stopPropagation()}
-            onClick={(event) => event.stopPropagation()}
-            placeholder={t("llmTab.modelSearchPlaceholder")}
-            aria-label={t("llmTab.modelSearchAriaLabel")}
-            data-testid="llm-tab:model-search"
-            className="h-8 text-micro"
-          />
-        </div>
-        {leadingOption && (
-          <SelectItem value={leadingOption.value}>{leadingOption.label}</SelectItem>
-        )}
-        {visibleGroups.pins.length > 0 && (
-          <SelectGroup>
-            <SelectLabel className="text-tiny uppercase tracking-normal text-muted-foreground">
-              {t("llmTab.modelPinnedGroup")}
-            </SelectLabel>
-            {visibleGroups.pins.map(row)}
-          </SelectGroup>
-        )}
-        {visibleGroups.providers.map((provider) => (
-          <SelectGroup key={provider.id} data-model-provider={provider.id}>
-            <SelectLabel className="text-tiny uppercase tracking-normal text-muted-foreground">
-              {provider.label}
-            </SelectLabel>
-            {provider.groups.map((group) => group.label === provider.label ? (
-              group.items.map(row)
-            ) : (
-              <SelectGroup key={group.id}>
-                <SelectLabel className="text-tiny text-muted-foreground">
-                  {group.label}
-                </SelectLabel>
-                {group.items.map(row)}
-              </SelectGroup>
-            ))}
-          </SelectGroup>
-        ))}
-        {options.length === 0 && (
-          <div className="px-2 py-3 text-center text-micro text-muted-foreground" data-testid="llm-tab:model-none">
-            {t("llmTab.modelNoConnectedProvider")}
-          </div>
-        )}
-        <div
-          aria-live="polite"
-          role="status"
-          className={normalizedQuery ? "px-2 py-2 text-center text-micro text-muted-foreground" : "sr-only"}
-          data-testid="llm-tab:model-search-status"
-        >
-          {normalizedQuery && (matches.size === 0 ? (
-            <span data-testid="llm-tab:model-no-results">{t("llmTab.modelNoResults")}</span>
-          ) : t("llmTab.modelMatchCount", { count: matches.size }))}
-        </div>
-      </SelectContent>
-    </Select>
-    {selectedOption && modelBillingDisclosure(selectedOption.billingRoute, t) ? (
-      <p className="text-micro text-muted-foreground" data-testid="llm-tab:model-billing">
-        {modelBillingDisclosure(selectedOption.billingRoute, t)}
-      </p>
-    ) : null}
-    </div>
-  );
-}
-
-function modelListStateFromCacheEntry(entry: LlmModelListCacheEntry): ModelListState {
-  return {
-    status: "ready",
-    options: entry.models,
-    entries: entry.modelEntries,
-    endpoint: entry.endpoint,
-    fetchedAt: entry.fetchedAt,
-    source: "cache",
-  };
-}
-
-function modelListStatesFromCache(
-  cache?: LlmModelListCache,
-  marketplaceProviderPresets: readonly MarketplaceInstalledProviderPreset[] = [],
-): Record<string, ModelListState> {
-  if (!cache) return {};
-  const states: Record<string, ModelListState> = {};
-  for (const [key, entry] of Object.entries(cache)) {
-    if (!entry.models.length) continue;
-    if (entry.vendor === "openai-compatible" && entry.credentialScope) {
-      const preset = marketplaceProviderPresets.find((candidate) =>
-        candidate.providerId === entry.credentialScope
-      );
-      if (modelDiscoveryPolicyUsesSeededOptions(preset?.modelDiscoveryPolicy)) continue;
-    }
-    states[key] = modelListStateFromCacheEntry(entry);
-  }
-  return states;
-}
-
-function optionsFromModelListState(state: ModelListState | undefined): readonly string[] | undefined {
-  if (state?.status === "ready") return state.options ?? [];
-  return state?.options && state.options.length > 0 ? state.options : undefined;
-}
-
-function hasUsableModelListOptions(state: ModelListState | undefined): boolean {
-  return (optionsFromModelListState(state)?.length ?? 0) > 0;
 }
 
 /** What the last handshake did, in one phrase. The row's subline and the chooser's status line read it from here so the two can never disagree. It separates a failure that left a previously synced catalogue
@@ -1505,18 +750,11 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const [credentialSavedRowId, setCredentialSavedRowId] = useState<string | null>(null);
   /** The address this row's catalogue lives at, or "" when the row has none of its own. Whether that
    * address is ever ASKED is `shouldSyncModelList`'s question, not this one; one decision, in one place. */
-  const rowModelListBaseUrl = useCallback((
-    vendorId: string,
-    preset: MarketplaceInstalledProviderPreset | undefined,
-  ): string => {
-    if (preset) return preset.baseUrl.trim();
-    const saved = savedVendorBlocks[vendorId]?.baseUrl?.trim();
-    if (saved) return saved;
-    // A preset vendor ships the one address it serves from; the generic custom provider ships none until the user supplies one.
-    return isLLMVendor(vendorId)
-      ? LLM_VENDOR_DEFAULTS[vendorId].baseUrl?.trim() ?? ""
-      : "";
-  }, [savedVendorBlocks]);
+  const rowModelListBaseUrl = useCallback(
+    (vendorId: string, preset: MarketplaceInstalledProviderPreset | undefined): string =>
+      apiModelListBaseUrl(savedVendorBlocks, vendorId, preset),
+    [savedVendorBlocks],
+  );
 
   /** Bumped on every settings broadcast; `setApiKey`/`deleteApiKey` send one, so this is what re-asks the credential store. */
   const [settingsRevision, setSettingsRevision] = useState(mountView ? 1 : 0);
@@ -1712,14 +950,6 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       setCompactionSaving(false);
     }
   };
-  const handleTogglePin = useCallback((modelId: string) => {
-    const next = pinnedModels.includes(modelId)
-      ? pinnedModels.filter((id: string) => id !== modelId)
-      : [...pinnedModels, modelId];
-    setPinnedModels(next);
-    void persistence.persist(() => api.updateSettings({ llm: { pinnedModels: next } }), { rollback: () => setPinnedModels((current) => current === next ? pinnedModels : current) });
-  }, [api, pinnedModels, persistence.persist]);
-
   /** Key open credential forms by row identity to avoid rendering under a stale vendor; multiple rows may remain expanded. */
   const [openRowIds, setOpenRowIds] = useState<readonly string[]>([]);
   /** The sign-in method the user picked on a card that offers two (a provider with both a subscription and
@@ -1902,14 +1132,10 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     row.presetId ? marketplaceProviderPresetSecretId(row.presetId) : row.apiVendorId!, []);
 
   /** Whether this row's credential form has to ask for a key at all. */
-  const rowRequiresApiKey = useCallback((row: ProviderConnection): boolean => {
-    const preset = row.presetId ? installedPresetById.get(row.presetId) : undefined;
-    if (preset) return preset.requiresApiKey !== false;
-    const vendorId = row.apiVendorId ?? "";
-    return !(isLLMVendor(vendorId) && canUseLlmVendorWithoutApiKey(vendorId, {
-      baseUrl: savedVendorBlocks[vendorId]?.baseUrl ?? "",
-    }));
-  }, [installedPresetById, savedVendorBlocks]);
+  const rowRequiresApiKey = useCallback(
+    (row: ProviderConnection): boolean => apiRowRequiresApiKey({ vendors: savedVendorBlocks, presets: installedPresetById }, row),
+    [installedPresetById, savedVendorBlocks],
+  );
 
   /** Where a plain vendor's catalogue is filed. The write and the read have to agree, and they only do if they build the key the same way: a preset vendor ships its own address, so its
    * catalogue lands under `vendor\n<address>\n` and reading `vendor\n\n` finds nothing; the fallback dropdown then showed only the saved model, as if the endpoint had never answered. */
@@ -1950,54 +1176,16 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     };
   }, [credentialedProviderIds, installedPresetById, rowRequiresApiKey, savedVendorBlocks]);
 
-  const configuredApiRoutes = useMemo<readonly ConfiguredApiRoute[]>(() => {
-    const routes = new Map<string, ConfiguredApiRoute>();
-    const add = (route: ConfiguredApiRoute) => {
-      const rowId = apiRouteRowId(route);
-      if (!routes.has(rowId)) routes.set(rowId, route);
-    };
-    // The ACTIVE route goes first: its credential is known here directly, so it counts before any fetch lands, and its key is the current
-    // configuration rather than a stale cache entry. (It is the active route, not the one whose card happens to be open; opening a card moves nothing.)
-    if (apiPathConfigured) {
-      add({
-        vendorId: vendor,
-        ...(marketplaceProviderPresetId ? { presetId: marketplaceProviderPresetId } : {}),
-        modelListKey: activeModelListKey,
-      });
-    }
-    for (const [cacheKey, state] of Object.entries(modelLists)) {
-      // A handshake that only STARTED is not evidence of configuration. A bare `loading` key used to be enough to draw a "connected" row for a
-      // provider with nothing stored; only a catalogue that actually landed counts, and a later failure does not un-configure what already did.
-      if (state.status !== "ready" && !hasUsableModelListOptions(state)) continue;
-      const [cachedVendor, cachedBaseUrl, scope] = cacheKey.split("\n");
-      if (!cachedVendor) continue;
-      const preset = scope ? installedPresetById.get(scope) : undefined;
-      if (scope && !preset) continue;
-      // The key a persisted entry is filed under names the address it was fetched from. If that is not the address this row is configured for now, the entry
-      // describes a route that no longer exists; and binding the row to it would leave the row reading a key nothing writes, holding an old catalogue that can never refresh.
-      if ((cachedBaseUrl ?? "") !== rowModelListBaseUrl(cachedVendor, preset)) continue;
-      add({ vendorId: cachedVendor, ...(scope ? { presetId: scope } : {}), modelListKey: cacheKey });
-    }
-    // And a stored key is a configuration in its own right. This is the half that does not depend on the endpoint
-    // agreeing: a provider whose key has gone stale must keep its row, because that row is where the key is replaced or removed.
-    for (const providerId of credentialedProviderIds) {
-      const presetId = marketplaceProviderPresetIdFromSecretId(providerId);
-      const preset = presetId ? installedPresetById.get(presetId) : undefined;
-      if (presetId && !preset) continue;
-      const vendorId = presetId ? "openai-compatible" : providerId;
-      const rowAddress = preset?.baseUrl ?? rowModelListBaseUrl(vendorId, undefined);
-      add({
-        vendorId,
-        ...(presetId ? { presetId } : {}),
-        // Built from the row's CURRENT address, never resolved by searching what happens to be in the cache. That search matched on vendor and scope alone and took the first hit, so an entry written by
-        // an older build under a different address could bind the row to a key nothing writes any more; a catalogue that could never refresh. Entries that no row's address names are simply never read.
-        modelListKey: llmModelListCacheKey(vendorId, rowAddress, presetId ?? ""),
-      });
-    }
-    return [...routes.values()];
-  }, [
+  const configuredRoutes = useMemo(() => configuredApiRoutes(
+    { vendors: savedVendorBlocks, presets: installedPresetById, modelLists, credentialedIds: credentialedProviderIds },
+    apiPathConfigured ? {
+      vendorId: vendor,
+      ...(marketplaceProviderPresetId ? { presetId: marketplaceProviderPresetId } : {}),
+      modelListKey: activeModelListKey,
+    } : null,
+  ), [
     modelLists, apiPathConfigured, vendor, marketplaceProviderPresetId, activeModelListKey,
-    credentialedProviderIds, installedPresetById, rowModelListBaseUrl,
+    credentialedProviderIds, installedPresetById, savedVendorBlocks,
   ]);
 
   /** This row's draft, or undefined when the row is holding nothing. */
@@ -2071,10 +1259,6 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
 
   const connections = useMemo<ProviderConnection[]>(() => {
     const rows: ProviderConnection[] = [];
-    const routeLabel = (route: ConfiguredApiRoute): string => {
-      const preset = route.presetId ? installedPresetById.get(route.presetId) : undefined;
-      return preset ? providerOptionFromPreset(preset).label : getVendorInfo(route.vendorId).label;
-    };
     for (const view of subscription.providers) {
       // A partner runtime is drawn on its primary runtime's row, never as a second row for the same company.
       if (SUBSCRIPTION_RUNTIME_ROW_PARTNER[view.descriptor.id]) continue;
@@ -2092,10 +1276,10 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
           || planView?.status?.connection === "connected",
       });
     }
-    for (const route of configuredApiRoutes) {
+    for (const route of configuredRoutes) {
       rows.push({
         id: apiRouteRowId(route),
-        label: routeLabel(route),
+        label: apiRouteLabel(installedPresetById, route),
         apiVendorId: route.vendorId,
         ...(route.presetId ? { presetId: route.presetId } : {}),
         modelListKey: route.modelListKey,
@@ -2128,7 +1312,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     }
     return rows;
   }, [
-    subscription.providers, configuredApiRoutes, pinnedRowIds, providerSelectOptions,
+    subscription.providers, configuredRoutes, pinnedRowIds, providerSelectOptions,
     marketplaceProviderPresets, installedPresetById, rowModelListBaseUrl,
   ]);
 
@@ -2237,203 +1421,39 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     [vendor, marketplaceProviderPresetId],
   );
 
-  /** The model this row has stored; its own, never another row's. A preset is a provider reached through the openai-compatible vendor, so
-   * its model lives in that block's per-preset map rather than the block's single `model`, which belongs to the generic custom-provider row. */
-  const rowSavedModel = useCallback((row: ProviderConnection): string => {
-    const block = savedVendorBlocks[row.apiVendorId ?? ""];
-    if (!block) return "";
-    return llmRouteModel(
-      { model: block.model ?? "", ...(block.presetModels ? { presetModels: block.presetModels } : {}) },
-      row.presetId,
-    );
-  }, [savedVendorBlocks]);
+  const apiCatalog = useMemo<ApiModelCatalog>(() => ({
+    vendors: savedVendorBlocks,
+    presets: installedPresetById,
+    modelLists,
+    modelListCache: savedModelListCache,
+    credentialedIds: credentialedProviderIds,
+    activeRowId: activeApiRowId,
+    activeModel: activeModelValue,
+  }), [activeApiRowId, activeModelValue, credentialedProviderIds, installedPresetById, modelLists, savedModelListCache, savedVendorBlocks]);
+  const rowChatBlocker = useCallback((row: ProviderConnection) => apiRowChatBlocker(apiCatalog, row), [apiCatalog]);
 
-  /** What this row can be asked for right now. The one computation behind both the chooser's options and the card's status line, so the two can never disagree about whether a provider has anything to
-   * offer. The active row's selection is live state; every other row's is what it has stored, so a configured provider always shows its own saved model even when its endpoint has said nothing yet. */
-  const rowModelIds = useCallback((row: ProviderConnection): readonly string[] => {
-    const vendorId = row.apiVendorId ?? "";
-    if (!vendorId) return [];
-    const preset = row.presetId ? installedPresetById.get(row.presetId) : undefined;
-    const rowInfo = preset ? providerOptionFromPreset(preset) : getVendorInfo(vendorId);
-    const discoveryPolicy = preset?.modelDiscoveryPolicy;
-    const state = row.modelListKey ? modelLists[row.modelListKey] : undefined;
-    const synced = modelDiscoveryPolicyUsesSeededOptions(discoveryPolicy)
-      ? undefined
-      : optionsFromModelListState(state);
-    const selectedModel = rowCredentialId(row) === activeApiRowId
-      ? activeModelValue
-      : rowSavedModel(row);
-    return modelOptionsFor(
-      vendorId, selectedModel, synced, rowInfo, discoveryPolicy,
-      modelRetiredOn(savedModelListCache, row.modelListKey, vendorId),
-    );
-  }, [activeApiRowId, activeModelValue, installedPresetById, modelLists, rowSavedModel, savedModelListCache]);
+  /** Model selection also selects its provider. */
+  const unifiedOptions = useMemo<UnifiedModelOption[]>(() => [
+    ...apiModelOptions(apiCatalog, connections, { unlistedModel, t }),
+    ...subscriptionModelOptions(subscription.providers, { t }),
+  ], [apiCatalog, connections, subscription.providers, t, unlistedModel]);
+  const providerTabs = useMemo(() => modelProviderTabs(
+    apiCatalog,
+    // A row still being set up is a tab once chat can use it.
+    connections.filter((row) => row.apiConfigured || rowChatBlocker(row) === null),
+    subscription.providers,
+    {
+      remembered: rememberedSubscriptionModels(
+        pinnedModels, subscription.activeRuntime.kind === "subscription" ? subscription.activeRuntime : null),
+      t,
+    },
+  ), [apiCatalog, connections, pinnedModels, rowChatBlocker, subscription.activeRuntime, subscription.providers, t]);
 
-  /** Read readiness from the route's actual credential requirements and offered catalog; keyless project-authenticated routes must not require a saved API key. */
-  const rowChatBlocker = useCallback((row: ProviderConnection): ChatBlocker | null => {
-    // Only an API row can be blocked on a key, project or catalogue; a subscription row's readiness is its sign-in.
-    if (!row.apiVendorId) return null;
-    const vendorId = row.apiVendorId;
-    if (vendorId === "vertex-ai" && !savedVendorBlocks[vendorId]?.vertexProject?.trim()) {
-      return "needs-gcp-project";
-    }
-    if (
-      vendorId !== "vertex-ai"
-      && rowRequiresApiKey(row)
-      && !credentialedProviderIds.has(rowCredentialId(row))
-    ) {
-      return "needs-api-key";
-    }
-    if (rowModelIds(row).length > 0) return null;
-    // Nothing to choose, and the four ways to arrive there are four different sentences: a list that never came, one that
-    // failed, and one that came back empty are not the same news, and saying "has not sent its list" for the last two would be false.
-    const state = row.modelListKey ? modelLists[row.modelListKey] : undefined;
-    if (state?.status === "error") return "catalogue-failed";
-    if (state?.status === "ready") return "catalogue-empty";
-    return "awaiting-catalogue";
-  }, [credentialedProviderIds, modelLists, rowModelIds, rowRequiresApiKey, savedVendorBlocks]);
-
-  /** Model selection also selects its provider; include every row that rowChatBlocker and rowModelIds consider usable without adding another credential gate. */
-  const unifiedOptions = useMemo<UnifiedModelOption[]>(() => {
-    const options: UnifiedModelOption[] = [];
-    const pushed = new Set<string>();
-    for (const row of connections) {
-      if (!row.apiVendorId) continue;
-      // A connected subscription does not authenticate its separate API route.
-      if (row.apiVendorId !== "vertex-ai" && rowRequiresApiKey(row) && !credentialedProviderIds.has(rowCredentialId(row))) continue;
-      if (rowChatBlocker(row) !== null) continue;
-      const rowId = rowCredentialId(row);
-      const state = row.modelListKey ? modelLists[row.modelListKey] : undefined;
-      const isActiveRow = rowId === activeApiRowId;
-      const entries = modelEntryMap(state?.entries);
-      const [, reportedBaseUrl, credentialScope] = row.modelListKey?.split("\n") ?? [];
-      // Whether the catalogue may name its own models. An OpenAI-compatible server answers `/models` with `owned_by: "openai"` for everything it serves; its word for its own software, not for who made the
-      // model; and every marketplace preset is reached through that vendor. Those rows take the card title instead. A real vendor's catalogue keeps its sub-vendor, which is the whole point of an aggregator's list.
-      const catalogueNamesItsModels = row.apiVendorId !== "openai-compatible" && !row.presetId;
-      // The SAME predicate the composer and the send path use to decide whether an image may ride along. Reading the
-      // catalogue's own modality list instead would let a badge promise vision on a model the send path then refuses.
-      const visionVendor = isLLMVendor(row.apiVendorId) ? row.apiVendorId : null;
-      for (const modelId of rowModelIds(row)) {
-        // Keyed by the ROW, not the vendor: two marketplace presets are two providers reached through one vendor, and a pick has to say which.
-        const value = unifiedValue(apiProviderId(rowId), modelId);
-        if (pushed.has(value)) continue;
-        pushed.add(value);
-        const savedEntry = row.modelListKey ? cachedModelListEntry(savedModelListCache, {
-          vendor: row.apiVendorId, model: modelId,
-          baseUrl: reportedBaseUrl, credentialScope,
-        }) : undefined;
-        // An exact live report first; otherwise the report the engine and the badges below match under the same rule, so one row never mixes two.
-        const entry = entries.get(modelId) ?? savedEntry;
-        const rowCatalogModel = row.presetId ? undefined : savedVendorBlocks[row.apiVendorId]?.catalogModel;
-        const toolCall = resolveToolCallSupport({
-          vendor: row.apiVendorId,
-          model: modelId,
-          baseUrl: reportedBaseUrl || undefined,
-          reported: savedEntry?.supportedParameters,
-          catalogModel: rowCatalogModel,
-        });
-        // The same reasoning answer the engine plans the request with.
-        const reasoning = resolveReasoningSupport({
-          vendor: row.apiVendorId,
-          model: modelId,
-          ...(reportedBaseUrl ? { baseUrl: reportedBaseUrl } : {}),
-          ...(savedEntry ? { reported: savedEntry } : {}),
-          ...(rowCatalogModel !== undefined ? { catalogModel: rowCatalogModel } : {}),
-        });
-        const reasoningUnstated = visionVendor !== null && reasoningFallsToHost({
-          vendor: visionVendor,
-          model: modelId,
-          ...(reportedBaseUrl ? { baseUrl: reportedBaseUrl } : {}),
-          ...(rowCatalogModel !== undefined ? { catalogModel: rowCatalogModel } : {}),
-          ...(reasoning !== undefined ? { reasoning } : {}),
-        });
-        options.push({
-          value,
-          providerId: apiProviderId(rowId),
-          billingRoute: apiModelBillingRoute(row.apiVendorId, rowRequiresApiKey(row), credentialedProviderIds.has(rowCredentialId(row))),
-          providerLabel: row.label,
-          vendorLabel: catalogueNamesItsModels
-            ? entry?.provider ?? entry?.ownedBy ?? row.label
-            : row.label,
-          modelId,
-          ...(entry ? { entry } : {}),
-          ...(toolCall ? { toolCall } : {}),
-          ...(reasoning ? { reasoning } : {}),
-          ...(reasoningUnstated ? { reasoningUnstatedVendor: row.apiVendorId } : {}),
-          // This row's own endpoint report, else the catalog entry for its id.
-          ...(visionVendor && supportsVision(visionVendor, modelId, {
-            inputModalities: resolveInputModalities({
-              vendor: visionVendor, model: modelId,
-              baseUrl: reportedBaseUrl || undefined,
-              imageInput: llmRouteImageInput(savedVendorBlocks[row.apiVendorId] ?? {}, modelId, row.presetId),
-              reported: savedEntry?.inputModalities,
-              reportedImageInput: savedEntry?.imageInput,
-              catalogModel: row.presetId ? undefined : savedVendorBlocks[row.apiVendorId]?.catalogModel,
-            }),
-          }) ? { vision: true } : {}),
-          ...(isActiveRow && modelId === unlistedModel
-            ? { unlisted: true, facts: t("llmTab.modelUnlisted") }
-            : {}),
-        });
-      }
-    }
-    for (const view of subscription.providers) {
-      // Connected only. A signed-out provider has nothing to offer yet, and listing its models would invite a choice that cannot be honoured.
-      if (view.status?.connection !== "connected") continue;
-      const models = (view.status.models ?? []).filter((model) => model.id.trim());
-      // A runtime with no default model offers only what its list names; an empty list offers nothing to pick.
-      if (models.length === 0 && isSubscriptionRuntimeId(view.descriptor.id)
-        && subscriptionRuntimeDescriptor(view.descriptor.id).requiresModelSelection) {
-        continue;
-      }
-      if (models.length === 0) {
-        // No model choice at all; the row IS the provider. It still belongs in the list, because
-        // picking it is exactly as much of a choice as picking a model from a provider that has several.
-        options.push({
-          value: unifiedValue(view.descriptor.id, ""),
-          providerId: view.descriptor.id,
-          ...(isSubscriptionRuntimeId(view.descriptor.id) ? { billingRoute: { kind: "subscription" as const, provider: view.descriptor.id } } : {}),
-          providerLabel: subscriptionModelsLabel(t, view),
-          vendorLabel: subscriptionModelsLabel(t, view),
-          modelId: t("llmTab.providerDefaultModel"),
-          facts: t("llmTab.modelFixedByProvider"),
-          fixed: true,
-        });
-        continue;
-      }
-      if (isSubscriptionRuntimeId(view.descriptor.id)
-        && subscriptionRuntimeDescriptor(view.descriptor.id).offersCliDefaultModel) {
-        // Choosing no model is a real choice here: the user's CLI runs its own default. It is named as that, never as a model id.
-        options.push({
-          value: unifiedValue(view.descriptor.id, ""),
-          providerId: view.descriptor.id,
-          ...(isSubscriptionRuntimeId(view.descriptor.id) ? { billingRoute: { kind: "subscription" as const, provider: view.descriptor.id } } : {}),
-          providerLabel: subscriptionCompanyLabel(view),
-          vendorLabel: subscriptionCompanyLabel(view),
-          modelId: t("llmTab.cliDefaultModel"),
-        });
-      }
-      for (const model of models) {
-        options.push({
-          value: unifiedValue(view.descriptor.id, model.id),
-          providerId: view.descriptor.id,
-          ...(isSubscriptionRuntimeId(view.descriptor.id) ? { billingRoute: { kind: "subscription" as const, provider: view.descriptor.id } } : {}),
-          providerLabel: subscriptionModelsLabel(t, view),
-          vendorLabel: subscriptionModelsLabel(t, view),
-          modelId: model.label || model.id,
-          // A subscription runtime answers the image question itself, so the badge follows the host-verified
-          // projection; a runtime whose image input follows the model (plan usage) also needs a model that accepts them.
-          ...(view.status.capabilities?.images === true && subscriptionModelAcceptsImages(view.descriptor.id, model.id)
-            ? { vision: true }
-            : {}),
-        });
-      }
-    }
-    return options;
-  }, [
-    connections, rowRequiresApiKey, credentialedProviderIds, rowChatBlocker, rowModelIds, modelLists, activeApiRowId,
-    unlistedModel, subscription.providers, savedVendorBlocks, savedModelListCache, rowCredentialId, t,
-  ]);
+  const handleTogglePin = useCallback((option: UnifiedModelOption) => {
+    const next = [...toggledModelPins(pinnedModels, option, unifiedOptions)];
+    setPinnedModels(next);
+    void persistence.persist(() => api.updateSettings({ llm: { pinnedModels: next } }), { rollback: () => setPinnedModels((current) => current === next ? pinnedModels : current) });
+  }, [api, pinnedModels, persistence.persist, unifiedOptions]);
 
   const reasoningDepths = getReasoningDepths(outputTokenLimit, {
     vendor: narrowLlmVendor(vendor), model,
@@ -2527,6 +1547,13 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
     setAddedRowIds((current) => current.includes(rowId) ? current : [...current, rowId]);
     setRowToReveal(rowId);
   }, []);
+
+  const openProviderFromChooser = useCallback((tabId: string) => {
+    const row = connections.find((candidate) => candidate.apiVendorId
+      ? apiProviderId(rowCredentialId(candidate)) === tabId
+      : candidate.id === tabId || candidate.planSubscription?.descriptor.id === tabId);
+    if (row) revealRow(row.id);
+  }, [connections, revealRow, rowCredentialId]);
 
   /** Reveal a row picked from the add menu; see the menu's close handler. */
   const revealRowFromAddMenu = useCallback((rowId: string) => {
@@ -3379,12 +2406,13 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
                 control, because there was never a second choice to make. */}
             <div data-setting-id={`llm.vendors.${vendor}.model`} data-settings-section="llm-model-chooser"><UnifiedModelSelect
               options={unifiedOptions}
+              tabs={providerTabs}
               value={selectedUnifiedValue}
               onValueChange={handleUnifiedModelChange}
               pinned={pinnedModels}
               onTogglePin={handleTogglePin}
               placeholder={unifiedPlaceholder}
-              popupClassName={SELECT_POPUP_LAYOUT}
+              onOpenProvider={openProviderFromChooser}
               disabled={subscription.props.chatSelectionBusy ?? false}
               openRequested={modelChooserRequested}
             /></div>

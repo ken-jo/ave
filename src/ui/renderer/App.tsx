@@ -64,6 +64,7 @@ import { attachToComposer } from "./preview/composer-targets.js";
 import { FolderView } from "./components/folder-view/FolderView.js";
 import { stageTerminalCommand } from "./preview/live-terminal-registry.js";
 import { handleFolderViewAtRequests, handleSettingsSectionRequests, handleTerminalAtRequests } from "./utils/app-shell-requests.js";
+import { requestModelPicker } from "./utils/model-picker-request.js";
 import { useMainLayout } from "./hooks/use-main-layout.js";
 import { useUnownedPanelTabs } from "./preview/unowned-panel-tabs.js";
 import { getWebSurfaces } from "./preview/web-surfaces.js";
@@ -1141,7 +1142,10 @@ export function App() {
     [navigateToLocation],
   );
   // A view deep in the tree (a file action whose setting is missing) asks for a setting to be shown.
+  const welcomeFollowRef = useRef<((key: string) => void) | null>(null);
   useEffect(() => handleSettingsSectionRequests((request) => {
+    // Settings opened from the model list Welcome is waiting for keep it waiting.
+    welcomeFollowRef.current?.(settingsPresenceKey(newPaneTargetRef.current ?? chatGroupsRef.current.focusedId));
     navigateToSettingsPath({ tab: normalizeSettingsTab(request.tab), ...(request.section ? { section: request.section } : {}) });
   }), [navigateToSettingsPath]);
   // Refresh the list after a Suggestions card arrives so its row receives the attention count.
@@ -1898,9 +1902,15 @@ export function App() {
   // Welcome follows the Settings view in the pane the route goes to (the focused one, or a pane being created), not focus.
   const openWelcomeProviderSettings = useCallback(() => {
     const paneId = newPaneTargetRef.current ?? chatGroupsRef.current.focusedId;
+    welcomeFollowRef.current = null;
     openProviderSettings();
     return settingsPresenceKey(paneId);
   }, [openProviderSettings]);
+  const openWelcomeModelPicker = useCallback((follow: (key: string) => void) => {
+    welcomeFollowRef.current = follow;
+    setActiveView("home");
+    return requestModelPicker(chatGroupSessions.read(chatGroupsRef.current.focusedId)?.currentSessionId ?? "");
+  }, [chatGroupSessions, setActiveView]);
   const openGuideDestination = useCallback((destination: GuideDestination) => {
     switch (destination) {
       case "provider": openProviderSettings(); return;
@@ -3446,9 +3456,12 @@ export function App() {
               request={onboarding.welcomeRequest}
               workspaceReady={workspaceHydrated}
               providerReady={effectiveLlmReady}
+              modelMissing={activeChatModel?.kind === "none" && activeChatModel.reason === "no-model-selected"}
+              modelChosen={chatModelConfigured === true}
               onShown={onboarding.markWelcomeSeen}
               onGateEvaluated={onboarding.recordWelcomeGateEvaluation}
               onOpenProviderSettings={openWelcomeProviderSettings}
+              onOpenModelPicker={openWelcomeModelPicker}
               onReturnFromProviderSettings={handleInlineSettingsSaved}
               onSettle={onboarding.settleWelcome}
               onCloseForNow={onboarding.closeWelcomeForNow}
