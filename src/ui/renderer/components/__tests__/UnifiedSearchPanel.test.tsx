@@ -1,6 +1,6 @@
 import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { UnifiedSearchPanel, type UnifiedSearchPanelProps } from "../UnifiedSearchPanel.js";
 import { makeMockAveApi, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import type { AveApi } from "../../types.js";
@@ -181,8 +181,28 @@ describe("UnifiedSearchPanel", () => {
       vi.mocked(props.api.memorySearchSessions).mockResolvedValue({ unanswered });
       render(<UnifiedSearchPanel {...props} />);
       await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(text));
+      expect(screen.getByTestId("unified-search-results").contains(screen.getByRole("status"))).toBe(false);
       expect(screen.queryByText("검색 결과가 없습니다.")).toBeNull();
     });
+
+  it("offers to search again once it no longer does so by itself, and keeps the keyboard there", async () => {
+    vi.useFakeTimers();
+    try {
+      const props = defaultProps();
+      vi.mocked(props.api.memorySearchSessions).mockResolvedValue({ unanswered: "busy" });
+      render(<UnifiedSearchPanel {...props} />);
+      for (const pause of [200, 1_000, 2_000, 4_000, 8_000, 16_000]) await act(async () => { await vi.advanceTimersByTimeAsync(pause); });
+      expect(screen.getByRole("status").textContent).toBe("대화를 검색하지 못해 대화 결과가 빠져 있습니다.");
+      const retry = screen.getByRole("button", { name: "다시 시도" });
+      retry.focus();
+      fireEvent.click(retry);
+      const status = screen.getByRole("status");
+      expect(status.textContent).toBe("대화를 아직 검색하고 있습니다.");
+      expect(document.activeElement).toBe(status.parentElement);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("adds late conversations below everything else, keeping the focused result and its place", async () => {
     const props = defaultProps();

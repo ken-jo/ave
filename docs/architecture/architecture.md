@@ -4911,7 +4911,9 @@ in its directory.
   exit. The host can wait up to three seconds for a sent datagram within that
   measurement deadline. The background feature admission reads only the exit
   result, so it gets its answer when the container exits while that wait goes
-  on; its next check starts after the wait, and quit ends it. The plain exit
+  on; the next admission check starts after the wait, and quit ends it. A check
+  that needs the full result can run beside it, with a listener and nonce of its
+  own. The plain exit
   check uses the remaining startup
   budget if the invocation listener is unavailable. A measured launch's exit
   result determines shell availability.

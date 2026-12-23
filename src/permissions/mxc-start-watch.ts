@@ -17,7 +17,8 @@ export function endMxcStartWatches(): void {
 
 /**
  * Runs the whole check, but hands over its answer when the container has exited. The packet watch goes on and still
- * reports what it sees. The next check waits for it, so no second watch runs beside it.
+ * reports what it sees. The next check through here waits for it. A caller that needs the full result runs the check
+ * directly and can watch at the same time, with a listener and nonce of its own.
  */
 export async function answerBeforeWatchEnds(
   check: (early: MxcEarlyStartAnswer) => Promise<MxcStartSupport>,

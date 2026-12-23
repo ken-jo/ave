@@ -7346,6 +7346,7 @@ export const en = {
   "conversationSearch.found": "Conversations found: {count}",
   "conversationSearch.busy": "Conversations are being saved and can't be searched right now. Ave will search them again in a moment.",
   "conversationSearch.unavailable": "Conversations can't be searched right now. Ave keeps trying.",
+  "conversationSearch.stopped": "Conversations couldn't be searched, so results from them are missing.",
 
   // upstreamProxySettings
   "upstreamProxySettings.title": "Upstream proxy",

@@ -1,6 +1,6 @@
 import "../../../../../test/renderer/setup.js";
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemorySearchPanel } from "../MemorySearchPanel.js";
 import type { AveApi } from "../../types.js";
@@ -323,6 +323,21 @@ describe("MemorySearchPanel", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "메모리 검색" }), { target: { value: "검색" } });
     expect(await screen.findByText(/대화를 저장하는 중/)).toBeTruthy();
     expect(screen.queryByText("결과 없음")).toBeNull();
+  });
+
+  it("does not repeat a conversation search while the memories are shown", async () => {
+    const api = memorySearchPanelApi();
+    const search = vi.fn(async () => ({ unanswered: "busy" }));
+    Object.assign(api, { memorySearchSessions: search });
+    vi.useFakeTimers();
+    try {
+      render(<MemorySearchPanel api={api} onAskAveToFix={noFix} />);
+      fireEvent.change(screen.getByRole("textbox", { name: "메모리 검색" }), { target: { value: "검색" } });
+      for (const wait of [200, 60_000]) await act(async () => { await vi.advanceTimersByTimeAsync(wait); });
+      expect(search).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("opens a selected chat session from the memory session list", async () => {

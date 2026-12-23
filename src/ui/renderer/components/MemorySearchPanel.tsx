@@ -150,7 +150,8 @@ type PanelToast =
 
 export function MemorySearchPanel({ api, project, defaultProject, onStartConversation, onOpenSession, initialQuery, onAskAveToFix }: MemorySearchPanelProps) {
   const { t, locale } = useTranslation();
-  const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, sessionGap, sessionsLoading, loading, refresh } = useMemorySearch(api, project);
+  const [tab, setTab] = useState("notes");
+  const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, sessionGap, sessionsLoading, retrySessions, loading, refresh } = useMemorySearch(api, project, { sessionsVisible: tab === "sessions" });
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<PanelToast | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -422,7 +423,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             </ul>
           </section>
         ) : null}
-        <Tabs defaultValue="notes" className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TabsList className="w-full">
             <TabsTrigger value="notes" className="flex-1 gap-1.5">
               {t("memorySearchPanel.notesTab")}
@@ -525,7 +526,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             )}
             <ScrollArea className="h-full pr-2">
               <div className="flex flex-col gap-2 p-3">
-                <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={query.trim() ? sessionResults.length : undefined} />
+                <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={query.trim() ? sessionResults.length : undefined} onRetry={retrySessions} />
                 {sessionsLoading ? (
                   <p className="py-4 text-micro text-muted-foreground">{t("memorySearchPanel.searching")}</p>
                 ) : sessionGap ? null : sessionResults.length === 0 ? (

@@ -128,9 +128,10 @@ export function UnifiedSearchPanel({
     sessionResults,
     sessionGap,
     sessionsLoading,
+    retrySessions,
     loading: memoryLoading,
     reset: resetMemorySearch,
-  } = useMemorySearch(api, project);
+  } = useMemorySearch(api, project, { sessionsVisible: open, keepNotes: true });
 
   const trimmedQuery = query.trim();
 
@@ -423,12 +424,15 @@ export function UnifiedSearchPanel({
                 </SearchResultButton>
               ))}
             </SearchSection>
-            <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={trimmedQuery ? sessionResults.length : undefined} />
 
             {noResults && (
               <EmptyState align="center" className="px-3 py-8" title={trimmedQuery ? t("unifiedSearchPanel.noResults") : t("unifiedSearchPanel.noItems")} />
             )}
           </div>
+        )}
+        {/* Below the list and outside its scroll area: always in view, and it moves no result. */}
+        {open && (
+          <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={trimmedQuery ? sessionResults.length : undefined} onRetry={retrySessions} />
         )}
       </div>
     </div>

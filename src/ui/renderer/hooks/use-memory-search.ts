@@ -83,21 +83,27 @@ function memorySearchSessions(api: AveApi, query: string, project: ProjectIdenti
 
 const SEARCH_DEBOUNCE_MS = 200;
 const NO_SESSIONS: SessionResult[] = [];
-// Each attempt checks the index again in full, so the ones after a lasting refusal are far apart.
-const RETRY_DELAYS_MS: Record<Exclude<SessionSearchGap, "off">, readonly number[]> = {
-  busy: [1_000, 2_000, 3_000, 5_000],
-  unavailable: [2_000, 4_000, 8_000, 16_000, 30_000],
-};
+// Each repeat checks the index again in full. After the last one the user decides.
+const REPEAT_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 16_000];
+
+interface MemorySearchOptions {
+  /** Whether the conversations are on screen; an unanswered search is only repeated while they are. */
+  sessionsVisible?: boolean;
+  /** Leaves the notes of a running query as they were answered, so that nothing above another result moves. */
+  keepNotes?: boolean;
+}
 
 /** Memory search hook. Debounces query (200 ms), fires IPC calls, guards post-unmount setState with aliveRef pattern. */
-export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity) {
+export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity, { sessionsVisible = true, keepNotes = false }: MemorySearchOptions = {}) {
   const [query, setQuery] = useState("");
   const [summaries, setSummaries] = useState<MemorySummariesResult>();
   const [catalogRevision, setCatalogRevision] = useState(0);
   const [noteCatalog, setNoteCatalog] = useState<NoteResult[]>([]);
   const [sessionCatalog, setSessionCatalog] = useState<SessionResult[]>([]);
   const [noteResults, setNoteResults] = useState<NoteResult[]>([]);
-  const [found, setFound] = useState<{ key: string; sessions: SessionResult[]; gap: SessionSearchGap | undefined }>();
+  const [found, setFound] = useState<{ key: string; sessions: SessionResult[]; gap: SessionSearchGap | undefined; repeats: number }>();
+  const [requested, setRequested] = useState(0);
+  const refreshHeld = useRef(false);
   const [notesAnswered, setNotesAnswered] = useState<string>();
   const [loading, setLoading] = useState(false);
   const aliveRef = useRef(true);
@@ -157,8 +163,16 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity) {
   }, [refresh]);
 
   useEffect(() => api.onMemorySaveResult((event) => {
-    if (event.result.status === "saved") void refresh();
-  }), [api, refresh]);
+    if (event.result.status !== "saved") return;
+    if (keepNotes && query.trim() !== "") refreshHeld.current = true;
+    else void refresh();
+  }), [api, refresh, keepNotes, query]);
+
+  useEffect(() => {
+    if (query.trim() !== "" || !refreshHeld.current) return;
+    refreshHeld.current = false;
+    void refresh();
+  }, [query, refresh]);
 
   useEffect(() => {
     if (query.trim() === "") {
@@ -193,11 +207,9 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity) {
     return () => { cancelled = true; clearTimeout(timer); };
   }, [query, api, noteCatalog, project, searchKey]);
 
-  useEffect(() => {
-    if (query.trim() === "") return;
+  const searchSessions = useCallback((repeats: number, delay: number) => {
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout>;
-    const search = async (attempt: number): Promise<void> => {
+    const timer = setTimeout(async () => {
       let gap: SessionSearchGap | undefined;
       let sessions = NO_SESSIONS;
       try {
@@ -207,15 +219,25 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity) {
       } catch {
         gap = "unavailable";
       }
-      if (cancelled) return;
-      setFound({ key: searchKey, sessions, gap });
-      if (gap === undefined || gap === "off") return;
-      const delays = RETRY_DELAYS_MS[gap];
-      timer = setTimeout(() => void search(attempt + 1), delays[Math.min(attempt, delays.length - 1)]);
-    };
-    timer = setTimeout(() => void search(0), SEARCH_DEBOUNCE_MS);
+      if (!cancelled) setFound({ key: searchKey, sessions, gap, repeats });
+    }, delay);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [api, project, query, searchKey]);
+
+  useEffect(() => {
+    if (query.trim() !== "") return searchSessions(0, SEARCH_DEBOUNCE_MS);
+  }, [query, searchSessions, requested]);
+
+  useEffect(() => {
+    if (!sessionsVisible || found?.key !== searchKey || found.gap === undefined || found.gap === "off") return;
+    const delay = REPEAT_DELAYS_MS[found.repeats];
+    if (delay !== undefined) return searchSessions(found.repeats + 1, delay);
+  }, [found, searchKey, searchSessions, sessionsVisible]);
+
+  const retrySessions = useCallback(() => {
+    setFound(undefined);
+    setRequested((count) => count + 1);
+  }, []);
 
   const reset = useCallback(() => {
     setQuery("");
@@ -229,8 +251,10 @@ export function useMemorySearch(api: AveApi, currentProject?: ProjectIdentity) {
   return {
     query, setQuery, summaries, catalogRevision, noteCatalog, noteResults,
     sessionResults: searching ? current?.sessions ?? NO_SESSIONS : sessionCatalog,
-    /** Why conversations have no answer yet; the search repeats itself unless indexing is off. */
+    /** Why conversations have no answer yet. */
     sessionGap: searching ? current?.gap : undefined,
+    /** Present once the search no longer repeats itself. */
+    retrySessions: searching && current?.gap && current.gap !== "off" && current.repeats === REPEAT_DELAYS_MS.length ? retrySessions : undefined,
     sessionsLoading: searching ? !current : loading,
     loading, refresh, reset,
   };

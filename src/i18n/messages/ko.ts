@@ -7348,6 +7348,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "conversationSearch.found": "찾은 대화: {count}개",
   "conversationSearch.busy": "대화를 저장하는 중이라 지금은 검색할 수 없습니다. 잠시 후 자동으로 다시 검색합니다.",
   "conversationSearch.unavailable": "지금은 대화를 검색할 수 없습니다. 자동으로 다시 시도합니다.",
+  "conversationSearch.stopped": "대화를 검색하지 못해 대화 결과가 빠져 있습니다.",
 
   // upstreamProxySettings
   "upstreamProxySettings.title": "상위 프록시",
