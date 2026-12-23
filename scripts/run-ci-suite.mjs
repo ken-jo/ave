@@ -12,6 +12,7 @@ import { isCanonicalGitPath } from "./hooks/pre-push-markdown-policy.mjs";
 import {
   getRelatedCoverageFullReason,
   isCollectedVitestFile,
+  isPlaywrightSpec,
   isTestHelperModule,
   isTestOnlyDiff,
   isTestSupportFile,
@@ -198,12 +199,14 @@ export function selectCiTests({ changes, trackedTests, mustRunTests, readText, d
     }
   }
 
+  const mayLackImporters = (path) => testOnly || isPlaywrightSpec(path);
   let related = [];
   if (fast.relatedFiles.length > 0) {
     const coverage = discoverRelated(fast.relatedFiles);
     const reason = coverage === null ? "related test discovery failed"
-      // Unused helpers may have no importers; report records and returned paths must still validate.
-      : getRelatedCoverageFullReason(testOnly ? [] : fast.relatedFiles, coverage, testOnly ? fast.relatedFiles : []);
+      // Unused helpers and Playwright specs may have no importers; report records and returned paths must still validate.
+      : getRelatedCoverageFullReason(fast.relatedFiles.filter((path) => !mayLackImporters(path)), coverage,
+        fast.relatedFiles.filter(mayLackImporters));
     if (reason) {
       if (testOnly) throw new Error(`test-only selection cannot resolve importers: ${reason}`);
       if (!scoped) return full(reason);
@@ -213,6 +216,7 @@ export function selectCiTests({ changes, trackedTests, mustRunTests, readText, d
   }
 
   const changedPaths = changes.map(({ path }) => path);
+  const spec = changedPaths.some(isPlaywrightSpec);
   const textReaders = [];
   for (const test of trackedTests) {
     const text = readText(test);
@@ -223,7 +227,7 @@ export function selectCiTests({ changes, trackedTests, mustRunTests, readText, d
       fullReasons.push(reason);
       continue;
     }
-    const namesChange = testOnly || helper
+    const namesChange = testOnly || helper || spec
       ? testNamesChangedPath(test, changedPaths, readText)
       : changedPaths.some((changed) => namedRepositoryPaths(test, text).some((path) => namesChangedPath(path, changed)));
     if (namesChange) textReaders.push(test);

@@ -540,6 +540,26 @@ describe("test-only support tracing", () => {
     expect(supportPlan([modified(test), modified(path)]).mode).toBe("full");
   });
 
+  it("selects the readers and importers of a Playwright spec, and keeps the full suite for the modules beside it", () => {
+    const spec = "test/e2e/ui/panel.spec.ts";
+    const importer = "src/b/__tests__/importer.test.ts";
+    const plan = (changes: ReturnType<typeof modified>[], related: string[]) => selectCiTests({
+      changes, trackedTests: [test, importer, mustRun], mustRunTests: [mustRun], baseRef: "main",
+      readText: (path) => path === "src/a/__tests__/support/deep.ts" ? `readFileSync("${spec}");` : files[path] ?? "export {};",
+      discoverRelated: (paths) => paths.map((source) => ({ source, tests: source === spec ? related : [importer] })),
+    });
+    expect(plan([modified(spec)], [])).toMatchObject({ mode: "affected", traced: true, tests: [test, mustRun].sort() });
+    expect(plan([modified(spec)], [importer]).tests).toEqual([test, importer, mustRun].sort());
+    expect(plan([modified(spec), modified("test/e2e/ui/fixtures.ts")], []).mode).toBe("full");
+    expect(plan([modified(spec), { ...modified("test/e2e/ui/old.spec.ts"), status: "D", newMode: "000000" }], []).mode).toBe("full");
+  });
+
+  it("keeps the full suite for an unimported source module beside a Playwright spec", () => {
+    const plan = supportPlan([modified("test/e2e/ui/panel.spec.ts"), modified("src/a/route.ts")],
+      { ...files, "test/e2e/ui/panel.spec.ts": "export {};", "src/a/route.ts": "export {};" }, "main");
+    expect(plan).toMatchObject({ mode: "full", reason: "src/a/route.ts has no related test files" });
+  });
+
   it("retains importers of a renamed helper through surviving helper chains on an integration base", () => {
     const renamed = "src/a/__tests__/support/renamed.ts";
     const oldPath = "src/a/__tests__/support/deep.ts";
