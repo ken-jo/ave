@@ -111,3 +111,42 @@ describe("allowing one shell command for the conversation", () => {
     expect(add).not.toHaveBeenCalled();
   });
 });
+
+describe("saving a rule from a shell card", () => {
+  const card = (shellRule: Record<string, unknown>, rest: Record<string, unknown> = {}): Snapshot => ({
+    sessionId: "chat", verdictAtApproval: "low", args: { command: "sort -r" },
+    shellRule: {
+      dialect: "bash", exactRule: "Bash(sort -r)", denyRule: "Bash(sort -r)", projectCwd: directory,
+      sessionAllowed: true, persistentAllowed: true, denyAllowed: true, ...shellRule,
+    }, ...rest,
+  }) as unknown as Snapshot;
+  const gitBash = { exactRule: "GitBash(sort -r)", gitBashPrefixRule: "GitBashPrefix(sort -r)" };
+  const always = { action: "allow", scope: "always" };
+  const project = { action: "allow", scope: "project" };
+
+  it.each([
+    ["a deny the card did not offer", { denyAllowed: false }, {}, { action: "deny", scope: "always" }, { ...ALWAYS, decision: "deny" }, "one-shot-not-recordable"],
+    ["a permanent allow the card did not offer", { persistentAllowed: false }, {}, always, ALWAYS, "one-shot-not-recordable"],
+    ["a permanent allow of a project-only command", gitBash, {}, always, ALWAYS, "scope-not-offered"],
+    ["another rule for a project-only command", gitBash, {}, { ...project, pattern: "Bash(sort -r)" }, ALWAYS, "invalid-rule"],
+    ["a project-only command whose program is not verified", gitBash, {}, project, ALWAYS, "rule-does-not-match"],
+    ["a rule for a command the host does not know", {}, { args: {} }, always, ALWAYS, "rule-does-not-match"],
+    ["a project allow without a project", { projectCwd: undefined }, {}, project, ALWAYS, "scope-not-offered"],
+    ["a project allow whose folder was not captured", {}, {}, project, ALWAYS, "project-scope-changed"],
+  ])("refuses %s and saves nothing", async (_label, shellRule, rest, rule, answer, error) => {
+    expect(await saveApprovalCardRule(card(shellRule, rest), rule, answer, manager)).toMatchObject({ ok: false, error });
+    expect(await manager.listPersistedRules()).toEqual([]);
+  });
+
+  it.each([
+    ["a permanent allow", {}, always, ALWAYS, "one-shot-not-recordable"],
+    ["a card that showed another risk", { verdictAtApproval: "high" }, { action: "allow", scope: "session" }, SESSION, "verdict-mismatch"],
+    ["a card without a conversation", { sessionId: undefined }, { action: "allow", scope: "session" }, SESSION, "missing-session"],
+    ["a card whose command plan is no longer current", {}, { action: "allow", scope: "session" }, SESSION, "rule-save-failed"],
+  ])("does not let commands run without a sandbox for the conversation after %s", async (_label, rest, rule, answer, error) => {
+    const add = vi.spyOn(manager, "addFloorSessionGrant");
+    const floorSessionGrant = { code: "sandbox-unavailable", policyEpoch: manager.getPolicyEpoch(), plan: {} };
+    expect(await saveApprovalCardRule(card({}, { floorSessionGrant, ...rest }), rule, answer, manager)).toMatchObject({ ok: false, error });
+    expect(add).not.toHaveBeenCalled();
+  });
+});
