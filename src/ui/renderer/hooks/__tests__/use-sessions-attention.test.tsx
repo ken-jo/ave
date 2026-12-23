@@ -209,11 +209,11 @@ describe("useCurrentSession — what a tile holds on mount", () => {
     expect(api.chatNew).not.toHaveBeenCalled();
   });
 
-  it("a running answer that goes on and ends while the list is read is shown whole", async () => {
+  it.each([true, false])("a running answer that goes on and ends while the list is read is shown whole (message saved: %s)", async (saved) => {
     const live = { streamId: 4, frames: [
-      { type: "user_message", streamId: 4, text: "Go on", origin: "tailnet-surface" }, { type: "text_delta", streamId: 4, text: "One" },
+      { type: "user_message", streamId: 4, text: "Go on", origin: "user-keyboard", messageId: "m1" }, { type: "text_delta", streamId: 4, text: "One" },
     ] };
-    const { api, emitChatStream } = makeMockAveApi({ mainActiveState: resumeState, history: { sessionId: "running", messages: [], live } as never });
+    const { api, emitChatStream } = makeMockAveApi({ mainActiveState: resumeState, history: { sessionId: "running", messages: saved ? [{ role: "user", content: "Go on", messageId: "m1" }] : [], live } as never });
     let listRead = () => {};
     const onSessionsChanged = vi.fn(() => new Promise<void>((resolve) => { listRead = resolve; }));
     const { result } = renderHook(() => {
