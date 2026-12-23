@@ -477,17 +477,28 @@ class PerfStatsTracker {
   }
 }
 
-/** Plugin and wildcard config overrides survive resetLoadedState and runtime restarts. */
+/**
+ * Plugin and wildcard config overrides survive resetLoadedState and runtime restarts. What the host prepared for a start is kept apart
+ * from what the user saved, so that a save replaces only the user's part; the prepared value wins.
+ */
 class ConfigOverrideStore {
   private readonly overrides: Record<string, Record<string, unknown>>;
+  private readonly prepared = new Map<string, Record<string, unknown>>();
 
   constructor(initial: Record<string, Record<string, unknown>> = {}) {
     this.overrides = initial;
   }
 
-  /** Live config reference; callers must treat it as read-only. */
+  /** Overrides by plugin, each with its prepared values. */
   all(): Record<string, Record<string, unknown>> {
-    return this.overrides;
+    const all = { ...this.overrides };
+    for (const [pluginId, prepared] of this.prepared) all[pluginId] = { ...all[pluginId], ...prepared };
+    return all;
+  }
+
+  /** The user's part together with the values of a preparation that is not committed yet. */
+  withPrepared(pluginId: string, prepared: Record<string, unknown> | undefined): Record<string, Record<string, unknown>> {
+    return { ...this.all(), [pluginId]: { ...this.overrides[pluginId], ...prepared } };
   }
 
   set(pluginId: string, config: Record<string, unknown>): void {
@@ -499,16 +510,14 @@ class ConfigOverrideStore {
   }
 
   get(pluginId: string): Record<string, unknown> | undefined {
-    const current = this.overrides[pluginId];
+    const current = this.all()[pluginId];
     return current ? { ...current } : undefined;
   }
 
-  merge(pluginId: string, config: Record<string, unknown>): void {
-    if (Object.keys(config).length === 0) return;
-    this.overrides[pluginId] = {
-      ...(this.overrides[pluginId] ?? {}),
-      ...config,
-    };
+  /** Each preparation replaces what the one before it left. */
+  setPrepared(pluginId: string, config: Record<string, unknown> | undefined): void {
+    if (config && Object.keys(config).length > 0) this.prepared.set(pluginId, { ...config });
+    else this.prepared.delete(pluginId);
   }
 
   setWildcard(config: Record<string, unknown>): void {
@@ -536,6 +545,7 @@ class ConfigOverrideStore {
 
   delete(pluginId: string): void {
     delete this.overrides[pluginId];
+    this.prepared.delete(pluginId);
   }
 }
 
@@ -555,9 +565,9 @@ interface PreparationTrackerDeps {
   preparePluginStart?: (
     context: PluginStartPreparationContext,
   ) => PluginStartPreparationReturn;
-  applyConfigOverride: (
+  setPreparedConfig: (
     pluginId: string,
-    configOverride: Record<string, unknown>,
+    config: Record<string, unknown> | undefined,
   ) => void;
   instantiateAndStartSinglePlugin: (
     plan: ManifestLoadPlan,
@@ -678,8 +688,7 @@ class PreparationTracker {
     pluginId: string,
     result: PluginStartPreparationOutcome,
   ): void {
-    if (!result || typeof result !== "object" || !result.configOverride) return;
-    this.deps.applyConfigOverride(pluginId, result.configOverride);
+    this.deps.setPreparedConfig(pluginId, result?.configOverride);
   }
 
   private setStatus(pluginId: string, status: PluginPreparationProgressInput, generation: number): void {
@@ -1831,8 +1840,7 @@ abstract class PluginRuntimeState {
     this.preparePluginStart = options.preparePluginStart;
     this.preparation = new PreparationTracker({
       preparePluginStart: options.preparePluginStart,
-      applyConfigOverride: (pluginId, configOverride) =>
-        this.mergeConfigOverride(pluginId, configOverride),
+      setPreparedConfig: (pluginId, config) => this.configStore.setPrepared(pluginId, config),
       instantiateAndStartSinglePlugin: (plan, manifest, approvedPluginAccess, opts) =>
         this.instantiateAndStartSinglePlugin(plan, manifest, approvedPluginAccess, opts),
       markFailed: (pluginId, stub) => {
@@ -1844,7 +1852,6 @@ abstract class PluginRuntimeState {
     });
   }
 
-  /** Tests observe the live override map rather than a snapshot. */
   protected get configOverrides(): Record<string, Record<string, unknown>> {
     return this.configStore.all();
   }
@@ -1855,10 +1862,6 @@ abstract class PluginRuntimeState {
 
   getConfigOverride(pluginId: string): Record<string, unknown> | undefined {
     return this.configStore.get(this.resolveKnownPluginId(pluginId));
-  }
-
-  mergeConfigOverride(pluginId: string, config: Record<string, unknown>): void {
-    this.configStore.merge(this.resolveKnownPluginId(pluginId), config);
   }
 
   setWildcardConfigOverride(config: Record<string, unknown>): void {
@@ -5087,15 +5090,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     const appliedRevision = this.configRevision(manifest.id);
     const candidateConfigOverrides = local
       ? { [manifest.id]: this.configOverrides[principal] ?? {} }
-      : candidateConfigOverride
-      ? {
-          ...this.configOverrides,
-          [manifest.id]: {
-            ...(this.configOverrides[manifest.id] ?? {}),
-            ...candidateConfigOverride,
-          },
-        }
-      : this.configOverrides;
+      : this.configStore.withPrepared(manifest.id, candidateConfigOverride);
     const activationId = randomUUID();
     const artifactGenerationId = pluginArtifactGenerationId(manifestRaw, input.receiptRaw);
     const generationId = capture?.generationId ?? createHash("sha256")
@@ -5332,9 +5327,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
               commit();
             }),
           );
-          if (candidateConfigOverride) {
-            this.mergeConfigOverride(manifest.id, candidateConfigOverride);
-          }
+          if (!local) this.configStore.setPrepared(manifest.id, candidateConfigOverride);
 
           // Clear blocked retry state only after durable commit and pointer publication; failed commits leave it retryable.
           this.clearCapabilityBlockedRetry(
@@ -6812,7 +6805,8 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     let preparationResult: PluginStartPreparationOutcome = undefined;
     const requiresManagedPython = process.platform === "win32" && isMxcExtensionBackendSelected()
       && declaresHostManagedPythonRuntime(manifest);
-    if ((!opts.skipPreparation || requiresManagedPython) && this.preparePluginStart) {
+    const prepared = (!opts.skipPreparation || requiresManagedPython) && this.preparePluginStart !== undefined;
+    if (prepared && this.preparePluginStart) {
       const pluginRootForPreparation = dirname(restartPlan.manifestPath);
       let result: PluginStartPreparationReturn;
       let preparation = this.pendingRestartPreparations.get(pluginId);
@@ -6856,13 +6850,7 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     }
 
     if (!isCurrent()) return "failed";
-    if (
-      preparationResult
-      && typeof preparationResult === "object"
-      && preparationResult.configOverride
-    ) {
-      this.mergeConfigOverride(pluginId, preparationResult.configOverride);
-    }
+    if (prepared) this.configStore.setPrepared(pluginId, preparationResult?.configOverride);
     const activationId = randomUUID();
     const runtimeRoot = await this.materializeImmutableRuntimeRoot(
       pluginId,
