@@ -32,7 +32,7 @@ describe("proxy variables on the app session", () => {
     await applyEnvironmentProxy(() => ({ setProxy }), env);
     expect(setProxy).not.toHaveBeenCalled();
     expect(environmentSessionProxy(env)?.warnings).toEqual([
-      "HTTPS_PROXY carries a password, which only model calls can send; other requests keep the computer's proxy settings",
+      "HTTPS_PROXY carries a password, which only model calls can send; requests other than model calls keep the computer's proxy settings",
     ]);
   });
 
@@ -40,9 +40,15 @@ describe("proxy variables on the app session", () => {
     expect(environmentSessionProxy({ ALL_PROXY: "socks5://127.0.0.1:1080", all_proxy: "http://other.test:1" })).toBeUndefined();
   });
 
+  it("keeps the computer's settings when a variable names a SOCKS proxy", () => {
+    expect(environmentSessionProxy({ HTTP_PROXY: "http://plain.test:8080", HTTPS_PROXY: "socks5://127.0.0.1:1080" })).toEqual({
+      warnings: ["HTTPS_PROXY is a SOCKS proxy, which Ave does not support; requests other than model calls keep the computer's proxy settings"],
+    });
+  });
+
   it("points an unusable variable at a name that never resolves instead of going direct", () => {
-    const proxy = environmentSessionProxy({ HTTPS_PROXY: "socks5://127.0.0.1:1080" });
+    const proxy = environmentSessionProxy({ HTTPS_PROXY: "ftp://proxy.test:21" });
     expect(proxy?.config?.proxyRules).toBe("https=http://proxy.invalid:1");
-    expect(proxy?.warnings).toEqual(["HTTPS_PROXY is a SOCKS proxy, which Ave does not support; requests that need it fail"]);
+    expect(proxy?.warnings).toEqual(["HTTPS_PROXY is not a usable proxy URL; requests that need it fail"]);
   });
 });

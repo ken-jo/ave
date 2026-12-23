@@ -33,14 +33,16 @@ export function environmentSessionProxy(processEnv: NodeJS.ProcessEnv): Environm
   if (!environmentProxyConfigured(env)) return undefined;
   const bypass = environmentNoProxy(env);
   if (bypass === "*") return { config: { mode: "direct" }, warnings: [] };
-  // The session cannot sign in to a proxy, so these variables would only stop requests that work through the computer's settings.
-  const withPassword = (["http", "https"] as const).flatMap((scheme) => {
+  // The session cannot use these variables, and applying them would only stop requests that work through the computer's settings.
+  const unusable = (["http", "https"] as const).flatMap((scheme) => {
     const chosen = environmentProxyFor(env, scheme);
     const parsed = chosen && parseProxyUrl(chosen.value);
-    return chosen && parsed?.ok && parsed.auth ? [chosen.name] : [];
+    if (!chosen || !parsed) return [];
+    if (!parsed.ok) return parsed.reason === "socks" ? [`${chosen.name} is a SOCKS proxy, which Ave does not support`] : [];
+    return parsed.auth ? [`${chosen.name} carries a password, which only model calls can send`] : [];
   });
-  if (withPassword.length > 0) {
-    return { warnings: [`${withPassword.join(" and ")} carries a password, which only model calls can send; other requests keep the computer's proxy settings`] };
+  if (unusable.length > 0) {
+    return { warnings: unusable.map((reason) => `${reason}; requests other than model calls keep the computer's proxy settings`) };
   }
   const warnings: string[] = [];
   const rules = (["http", "https"] as const).flatMap((scheme) => {
@@ -48,7 +50,7 @@ export function environmentSessionProxy(processEnv: NodeJS.ProcessEnv): Environm
     if (!chosen) return [];
     const parsed = parseProxyUrl(chosen.value);
     if (!parsed.ok) {
-      warnings.push(`${chosen.name} is ${parsed.reason === "socks" ? "a SOCKS proxy, which Ave does not support" : "not a usable proxy URL"}; requests that need it fail`);
+      warnings.push(`${chosen.name} is not a usable proxy URL; requests that need it fail`);
       return [`${scheme}=${UNUSABLE_PROXY}`];
     }
     return [`${scheme}=${proxyOrigin(parsed)}`];

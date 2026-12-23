@@ -1818,9 +1818,9 @@ host-specific route, and a model call without this transport is refused.
 
 The proxy variables also apply to the app's default Chromium session, so model
 lists, web tools, plugin requests, MCP over HTTP, the ChatGPT plan and
-marketplace downloads take the same route. That session cannot send a password,
-so variables that carry one are not applied to it: it keeps the computer's
-settings.
+marketplace downloads take the same route. That session cannot send a password
+and Ave does not support SOCKS, so when a variable carries a password or names a
+SOCKS proxy the session keeps the computer's settings.
 Browser tabs, sign-in windows, MCP apps and the updater keep the computer's
 settings. The sandbox's upstream proxy setting stays separate: it governs what
 confined commands may reach.
