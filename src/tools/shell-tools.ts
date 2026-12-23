@@ -70,7 +70,7 @@ import { assertPreparedShellAvailable, holdPreparedWindowsNativeImages, prepareS
 import { POWER_SHELL_AST_PARSER, containedPowerShellAstParser, normalizePowerShellAstSummary, type PowerShellArgument, type PowerShellAstSummary } from "./powershell-ast.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { powerShellProviderPathReadings } from "../shared/shell-native-path.js";
-import { bindsPowerShellProviderPaths } from "../permissions/rules/powershell-command-policy.js";
+import { bindsPowerShellProviderPaths, canonicalPowerShellName, hasPowerShellCmdletShape } from "../permissions/rules/powershell-command-policy.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import {
   isDefinitePowerShellRecursion,
@@ -5866,6 +5866,7 @@ export function containedPreCardParseWanted(command: string, cwd: string): boole
 
 /** The reader leaves a wildcard or home path without a literal value; the path check names those itself. */
 const plainWildcardOrHomePath = (text: string) => /^[\w.~*?\\/-]+$/u.test(text) ? text : undefined;
+const surelyPowerShellCommand = (name: string) => name.toLowerCase() !== "foreach" && hasPowerShellCmdletShape(canonicalPowerShellName(name));
 const PLAIN_POWERSHELL_VARIABLE = /^\$(?:(\w+)|\{(\w+)\})$/u;
 
 /**
@@ -5902,9 +5903,10 @@ export function containedVariableOperandViolation(
     if (variable === undefined || variable === "true" || variable === "false") continue;
     const violation = violationOf([words]);
     if (violation?.unresolvedOperand !== true) continue;
-    // The tool names another refused part of the command before the operand.
-    const first = violationOf(readable);
-    return first?.kind === "dynamic-path" ? first : violation;
+    // The tool names another refused part before the operand. The reader also returns statement words such as foreach and
+    // throw as commands, so only a cmdlet or alias counts, and only for a reason other than an unresolved operand.
+    const first = violationOf(readable.filter((part) => surelyPowerShellCommand(part[0]?.literal ?? "")));
+    return first?.kind === "dynamic-path" && first.unresolvedOperand !== true ? first : violation;
   }
   return undefined;
 }

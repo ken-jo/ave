@@ -685,6 +685,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       "Get-Content $p", `gc -Path \${p} -Raw`, "Get-Content notes.txt -TotalCount $p", "Get-ChildItem | ForEach-Object { Get-Content $_ }",
       "$p = $env:X; Get-Content $p", "$p = 'notes.txt'; Get-Content $p -Raw", "$p = 'notes.txt'; & Get-Content $p", "$p = 'notes.txt'; Get-Content $p 2>&1", "$p = 'notes.txt'; Set-Content $p 'x'",
       "$env:A = 'fixture'; $p = 'notes.txt'; Get-Content $p", "$local:other = 'fixture'; $p = 'notes.txt'; Get-Content $p",
+      "foreach ($f in Get-ChildItem) { Get-Content $f }", "if (-not (Test-Path $p)) { throw 'Error: missing' }",
+      "Get-Content $p; return 'a*'", "switch -File a* { default { Get-Content $p } }", "Get-Content [ab].txt; Get-Content $p",
       "$unused = 'fixture'; $p = 'notes.txt'; Get-Content $p", "'extra statement'; $p = 'notes.txt'; Get-Content $p",
     ])("refuses %s before the card whether or not the parser answers", async (command) => {
       const { content, cards, executed } = await answerWithoutParser(command);
