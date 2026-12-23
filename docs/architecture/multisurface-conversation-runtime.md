@@ -467,7 +467,16 @@ come down one stream. Both pass a hidden window of the opened computer
   stops its turns and terminals; a turn begun there stops also after its conversation
   moved to this computer.
 
-Off unless a source run sets `AVE_REMOTE_ENVIRONMENT=1`.
+- **The laptop's window.** A strip that this Ave draws names the opened computer, above
+  a view that holds only the other computer's page: the page cannot cover or change the
+  strip, and it stays while the page loads, breaks or has ended. No agent tool reaches
+  the view: it has no preload and is no browser tab.
+- **What the screen leaves out.** Pages, folders, plans, memory, search and settings of
+  the opened computer, and the conversation beside a terminal. A call that is refused
+  reads as a sentence wherever the screen shows it.
+- **The opened computer says so.** The title band and the row of the connection name who
+  works here and what is open: a conversation, terminals, also after the view closed.
+  Both end the connection.
 
 ### Jobs from another of the owner's computers
 

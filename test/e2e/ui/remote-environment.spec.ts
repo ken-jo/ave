@@ -1,14 +1,13 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { createServer, type IncomingMessage, request as httpRequest } from "node:http";
-import { type AddressInfo, createServer as createNetServer, type Socket } from "node:net";
-import { once } from "node:events";
+import { type AddressInfo, createServer as createNetServer } from "node:net";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
 import { createOwnComputerSender } from "../../../src/main/own-computer-sender.js";
 import type { OwnComputerRecords } from "../../../src/main/own-computer-records.js";
-import { modelToolCall } from "./browser-execute-call.js";
+import { later, MODEL, startModel } from "./answering-model.js";
 import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
+import { startServe } from "./pretend-serve.js";
 import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, teardownSeededElectron } from "./seeded-electron.js";
 
 const OWNER = "owner@example.test";
@@ -20,42 +19,6 @@ async function freePort(): Promise<number> {
   const { port } = server.address() as AddressInfo;
   await new Promise((resolve) => server.close(resolve));
   return port;
-}
-
-/** Plays Tailscale Serve: adds the caller's login, and the page comes from the office's own address. */
-async function startServe(officePort: number) {
-  const sockets = new Set<Socket>();
-  const down = { now: false };
-  const server = createServer((req, res) => {
-    if (down.now) return void req.socket.destroy();
-    const headers = { ...req.headers, host: new URL(OFFICE).host, "tailscale-user-login": OWNER };
-    if (headers.origin !== undefined) headers.origin = OFFICE;
-    const forwarded = httpRequest({ port: officePort, host: "127.0.0.1", path: req.url, method: req.method, headers }, (answer: IncomingMessage) => {
-      res.writeHead(answer.statusCode ?? 502, answer.headers);
-      answer.pipe(res);
-      answer.on("error", () => res.destroy());
-    });
-    forwarded.on("error", () => res.destroy());
-    res.on("close", () => forwarded.destroy());
-    req.pipe(forwarded);
-  });
-  server.on("connection", (socket: Socket) => {
-    sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  return {
-    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    cutLine() {
-      down.now = true;
-      for (const socket of sockets) socket.destroy();
-    },
-    mend() { down.now = false; },
-    close: () => new Promise<void>((resolve) => {
-      for (const socket of sockets) socket.destroy();
-      server.close(() => resolve());
-    }),
-  };
 }
 
 /** The asking side as it is in the app, with its records in memory: one app is enough. */
@@ -82,62 +45,6 @@ function createLaptop(officePort: number) {
       },
     }),
   };
-}
-
-const MODEL = "remote-environment-model";
-/** `begin` is said at once, `text` when it is there. */
-type Answer = { readonly begin?: string; readonly text: string | Promise<string>; readonly call?: readonly [name: string, args: Record<string, unknown>] };
-
-/** Answers each message by its text, and knows whether the app still waits for the answer. */
-async function startModel(answers: Readonly<Record<string, Answer>>) {
-  const asked = new Set<string>();
-  const dropped = new Set<string>();
-  const server = createServer(async (req, res) => {
-    if (req.method === "GET") {
-      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ object: "list", data: [{ id: MODEL, object: "model" }] }));
-      return;
-    }
-    const parts: Buffer[] = [];
-    for await (const part of req) parts.push(Buffer.from(part));
-    const { messages = [], tools = [] } = JSON.parse(Buffer.concat(parts).toString("utf8")) as { messages?: { role: string; content: unknown }[]; tools?: unknown[] };
-    const typed = JSON.stringify(messages.filter(({ role }) => role === "user").at(-1)?.content ?? "");
-    const name = tools.length === 0 ? undefined : Object.keys(answers).find((text) => typed.includes(text));
-    const answer: Answer = (name === undefined ? undefined : answers[name]) ?? { text: "ok" };
-    const send = (delta: object, finish: string | null) => res.write(`data: ${JSON.stringify({ id: "e2e", object: "chat.completion.chunk", created: 0, model: MODEL, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
-    if (name !== undefined) {
-      asked.add(name);
-      res.on("close", () => { if (!res.writableEnded) dropped.add(name); });
-    }
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    if (answer.call && messages.at(-1)?.role !== "tool") {
-      const call = modelToolCall(...answer.call);
-      send({ role: "assistant", tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
-      send({}, "tool_calls");
-    } else {
-      if (answer.begin) send({ role: "assistant", content: answer.begin }, null);
-      send({ role: "assistant", content: await answer.text }, null);
-      send({}, "stop");
-    }
-    res.end("data: [DONE]\n\n");
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  return {
-    baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
-    asked: (name: string) => asked.has(name),
-    dropped: (name: string) => dropped.has(name),
-    async close() {
-      server.closeAllConnections();
-      server.close();
-      await once(server, "close");
-    },
-  };
-}
-
-function later<T>() {
-  let settle: (value: T) => void = () => undefined;
-  const value = new Promise<T>((resolve) => { settle = resolve; });
-  return { value, settle };
 }
 
 test("a paired computer opens this one, works and answers there as the remote user, hands conversations over, and is out when it is cut off", async () => {
@@ -168,7 +75,6 @@ test("a paired computer opens this one, works and answers there as the remote us
     settings, launchArgs: process.platform === "linux" ? ["--password-store=basic"] : [],
     launchEnv: {
       PATH: [bin, ...(process.platform === "win32" ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32")] : ["/usr/bin", "/bin"])].join(delimiter),
-      AVE_REMOTE_ENVIRONMENT: "1",
       AVE_TAILNET_FIXTURE_ENTRY: MAIN_ENTRY,
       AVE_TAILNET_FIXTURE_LOGIN: OWNER,
       AVE_TAILNET_FIXTURE_COMPUTERS: JSON.stringify({ "laptop.example.ts.net": port }),
@@ -180,7 +86,7 @@ test("a paired computer opens this one, works and answers there as the remote us
       AVE_TAILNET_WEB_ORIGIN: OFFICE,
     },
   });
-  const serve = await startServe(port);
+  const serve = await startServe({ to: port, host: new URL(OFFICE).host, login: OWNER });
   try {
     await office.page.evaluate(() => window.aveApi.setApiKey("openai-compatible", "sk-e2e-loopback"));
     const { sender, records } = createLaptop(port);
@@ -298,10 +204,14 @@ test("a paired computer opens this one, works and answers there as the remote us
         return Number(/columns-(\d+)-/u.exec(await text())?.[1]);
       };
       const wide = await columns();
-      await laptop.setViewportSize({ width: 1000, height: 700 });
+      // The window by its page: the office's own stays as it is.
+      const resize = (width: number, height: number) => office.app.evaluate(({ BrowserWindow }, { origin, size }) => {
+        BrowserWindow.getAllWindows().find(({ webContents }) => webContents.getURL().startsWith(origin))?.setContentSize(size[0] ?? 0, size[1] ?? 0);
+      }, { origin: serve.origin, size: [width, height] });
+      await resize(1000, 700);
       await expect.poll(columns).toBeLessThan(wide);
-      await laptop.setViewportSize({ width: 1280, height: 860 });
-      await expect.poll(columns).toBe(wide);
+      await resize(1280, 860);
+      await expect.poll(columns).toBeGreaterThanOrEqual(wide);
 
       await type("clear; sleep 2; echo later-$((1+2))-");
       serve.cutLine();

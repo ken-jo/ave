@@ -5,6 +5,8 @@ import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
 import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
+import { later, MODEL, startModel } from "./answering-model.js";
+import { startServe } from "./pretend-serve.js";
 import { startScriptedModel } from "./scripted-model.js";
 import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, type SeededElectronContext, teardownSeededElectron } from "./seeded-electron.js";
 
@@ -24,7 +26,7 @@ async function freePort(): Promise<number> {
 async function withTwoComputers(officeSettings: ReturnType<typeof buildE2eBaseSettings>, run: (sides: {
   readonly laptop: SeededElectronContext; readonly office: SeededElectronContext;
   readonly pages: { readonly laptop: Page; readonly office: Page };
-  readonly projects: readonly string[]; readonly shoot: (name: string) => Promise<void>;
+  readonly serve: Awaited<ReturnType<typeof startServe>>; readonly projects: readonly string[]; readonly shoot: (name: string) => Promise<void>;
 }) => Promise<void>): Promise<void> {
   const testInfo = test.info();
   const bin = testInfo.outputPath("cli");
@@ -35,11 +37,16 @@ async function withTwoComputers(officeSettings: ReturnType<typeof buildE2eBaseSe
   const projects = ["shop-api", "reports", "ml-train"].map((name) => testInfo.outputPath("projects", name));
   for (const project of projects) await mkdir(project, { recursive: true });
 
+  const serve = await startServe({ to: ports.office, host: hostOf("office"), login: OWNER, tls: true });
+
   const launch = (name: "laptop" | "office", others: Record<string, number | null>) => launchSeededElectron({
     mainEntry: fileURLToPath(new URL("./tailnet-phone-cli-fixture.mjs", import.meta.url)),
     historyRows: [{ role: "user", content: "Own computers", createdAt: Date.now() }],
     settings: name === "office" ? officeSettings : buildE2eBaseSettings(true, "ko"),
-    launchArgs: process.platform === "linux" ? ["--password-store=basic"] : [],
+    launchArgs: [
+      `--host-resolver-rules=MAP ${hostOf("office")} 127.0.0.1:${serve.port}`,
+      ...(process.platform === "linux" ? ["--password-store=basic"] : []),
+    ],
     launchEnv: {
       // The pretend CLI only: a real one on this machine must not be reachable.
       PATH: [bin, ...(process.platform === "win32" ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32")] : ["/usr/bin", "/bin"])].join(delimiter),
@@ -74,9 +81,10 @@ async function withTwoComputers(officeSettings: ReturnType<typeof buildE2eBaseSe
         }
       }
     };
-    await run({ laptop, office, pages, projects, shoot });
+    await run({ laptop, office, pages, serve, projects, shoot });
   } finally {
     for (const context of opened) await teardownSeededElectron(context);
+    await serve.close();
   }
 }
 
@@ -232,6 +240,148 @@ test("a message goes to the other computer, works in the permitted folder, and c
       await expect(job.last()).toContainText("연결이 끊겨 결과를 받을 수 없습니다");
     });
   } finally {
+    await model.close();
+  }
+});
+
+/** Its strip, which is this Ave's, and below it the page of the other computer. */
+async function openThere(laptop: SeededElectronContext, from: Page): Promise<{ readonly strip: Page; readonly there: Page }> {
+  const strip = laptop.app.waitForEvent("window", (page) => page.url().startsWith("data:text/html"));
+  const there = laptop.app.waitForEvent("window", (page) => !page.url().startsWith("data:text/html"));
+  await from.getByRole("button", { name: "office 열기" }).click();
+  await expect((await there).getByTestId("sidebar-new-chat")).toBeVisible({ timeout: 40_000 });
+  return { strip: await strip, there: await there };
+}
+
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+test("one computer works in the other: conversation, card, terminal, a broken line, and the end of it", async () => {
+  test.setTimeout(300_000);
+  const testInfo = test.info();
+  const outside = testInfo.outputPath("outside.txt");
+  const untilCut = later<string>();
+  const model = await startModel({
+    "Hello from the laptop": { text: "First answer from the office." },
+    "Write the file": { call: ["write_file", { path: outside, content: "written there\n" }], text: "The file is written." },
+    "A long one": { begin: "It begins well.", text: untilCut.value },
+  });
+  const settings = buildLlmSettings("openai-compatible", MODEL);
+  settings.appearance = buildE2eBaseSettings(true, "ko").appearance;
+  (settings.llm as { vendors: Record<string, { baseUrl?: string }> }).vendors["openai-compatible"].baseUrl = model.baseUrl;
+  try {
+    await withTwoComputers(settings, async ({ laptop, office, pages, serve }) => {
+      await office.page.evaluate(() => window.aveApi.setApiKey("openai-compatible", "sk-e2e-loopback"));
+      await pages.laptop.getByRole("tab", { name: "원격 연결" }).click();
+      await pages.laptop.getByTestId("own-computers-add").click();
+      await pages.laptop.getByTestId("own-computers-dialog").getByRole("button", { name: /^office/ }).click();
+      const request = pages.office.getByTestId("own-computer-request");
+      await expect(request).toContainText("허용하면 laptop에서 이 컴퓨터의 모든 대화를 보고, 승인하고, 터미널을 쓸 수 있습니다.");
+      await pages.office.screenshot({ path: testInfo.outputPath("consent.png") });
+      await request.getByRole("button", { name: "허용" }).click();
+      await expect(list(pages.laptop)).toContainText("office원격 연결 · 여기서 엶연결됨");
+      const inUse = pages.office.getByTestId("remote-use-indicator");
+      await expect(inUse).toHaveCount(0);
+
+      const { strip, there } = await openThere(laptop, pages.laptop);
+      const resize = (width: number) => laptop.app.evaluate(({ BrowserWindow }, size) => {
+        BrowserWindow.getAllWindows().find((window) => window.getTitle() === "office")?.setContentSize(size, 800);
+      }, width);
+      const shoot = async (name: string) => {
+        for (const width of [1280, 620]) {
+          await resize(width);
+          for (const colorScheme of ["light", "dark"] as const) {
+            for (const [part, page] of Object.entries({ strip, there })) {
+              await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+              await page.waitForTimeout(150);
+              await page.screenshot({ path: testInfo.outputPath(`${name}-${width}-${colorScheme}-${part}.png`) });
+            }
+          }
+        }
+        await resize(1280);
+      };
+      await expect(strip.getByText("office", { exact: true })).toBeVisible();
+      await expect(strip.getByText("여기서 한 일은 그 컴퓨터에서 일어납니다.")).toBeVisible();
+      expect(await laptop.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((window) => window.getTitle()))).toContain("office");
+      await expect(inUse).toHaveText("laptop에서 사용 중");
+      // A window that is itself seen from afar says nothing of who uses it.
+      await expect(there.getByTestId("remote-use-indicator")).toHaveCount(0);
+
+      const composer = there.locator('[data-composer-surface="main"] [data-testid="composer-textarea"]').first();
+      const say = async (text: string) => {
+        await composer.fill(text);
+        await composer.press("Enter");
+      };
+      await say("Hello from the laptop");
+      await expect(there.getByText("First answer from the office.")).toBeVisible();
+      await say("Write the file");
+      await there.getByRole("button", { name: "한 번만 허용" }).click();
+      await expect(there.getByText("The file is written.")).toBeVisible();
+      expect(await readFile(outside, "utf8")).toBe("written there\n");
+      // What stays at the office says so.
+      await there.getByTestId("iab-attach-button").click();
+      await expect(there.getByTestId("refused-from-afar")).toHaveText("연결한 컴퓨터 앞에서만 할 수 있습니다.");
+      await expect(there.getByTestId("refused-from-afar")).toHaveCount(0);
+      await there.getByTestId("notification-bell").click();
+      await expect(there.getByRole("dialog")).toBeVisible();
+      await expect(there.getByText(/앞에서만|못했습니다/u)).toHaveCount(0);
+      await there.keyboard.press("Escape");
+      await shoot("conversation");
+
+      const windows = process.platform === "win32";
+      const rows = there.locator(".xterm-rows").first();
+      const type = async (text: string) => {
+        await there.locator(".xterm-helper-textarea").first().focus();
+        await there.keyboard.type(`${text}\n`);
+      };
+      await there.getByTestId("sidebar-terminal").click();
+      await expect(there.locator(".xterm-helper-textarea").first()).toBeAttached({ timeout: 30_000 });
+      await type(windows ? 'clear; "pid-$PID-"' : "PS1='% '; clear; echo pid-$$-");
+      await expect(rows).toContainText(/pid-\d+-/u, { timeout: 30_000 });
+      const shell = Number(/pid-(\d+)-/u.exec(await rows.textContent() ?? "")?.[1]);
+      expect(alive(shell)).toBe(true);
+      await expect(there.getByTestId("terminal-pane-host-chip")).toContainText("에이전트 접근 없음");
+      await expect(there.getByTestId("pane-action-surface.chat")).toHaveCount(0);
+      await shoot("terminal");
+      await expect(list(pages.office)).toContainText("지금 사용 중 · 대화 열림 · 터미널 1개 열림");
+
+      serve.cutLine();
+      await expect(there.getByTestId("connection-broken")).toBeVisible();
+      await expect(strip.getByText("office", { exact: true })).toBeVisible();
+      await expect(inUse).toHaveText("laptop에서 연 작업 있음");
+      await shoot("broken");
+      serve.mend();
+      await expect(there.getByTestId("connection-broken")).toHaveCount(0);
+      await expect(inUse).toHaveText("laptop에서 사용 중");
+      await type("echo again-$((1+1))-".replace("$((1+1))", windows ? "$(1+1)" : "$((1+1))"));
+      await expect(rows).toContainText("again-2-");
+
+      await there.getByText("Hello from the laptop").first().click();
+      await say("A long one");
+      await expect(there.getByText("It begins well.")).toBeVisible();
+      await inUse.click();
+      await pages.office.waitForTimeout(300);
+      for (const colorScheme of ["light", "dark"] as const) {
+        await pages.office.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+        await pages.office.waitForTimeout(150);
+        await pages.office.screenshot({ path: testInfo.outputPath(`office-in-use-${colorScheme}.png`) });
+      }
+      await pages.office.getByTestId("remote-use-cut").click();
+      await expect.poll(() => alive(shell)).toBe(false);
+      await expect.poll(() => model.dropped("A long one")).toBe(true);
+      await expect(inUse).toHaveCount(0);
+      await expect(list(pages.office)).toContainText("연결된 것이 없습니다");
+      await shoot("ended");
+      await eventually(pages.laptop, () => list(pages.laptop).textContent()).toContain("상대 컴퓨터에서 연결이 끝났습니다");
+    });
+  } finally {
+    untilCut.settle("");
     await model.close();
   }
 });
