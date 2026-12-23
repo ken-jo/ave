@@ -8424,6 +8424,11 @@ export const en = {
   "errorReport.crashNotice": "Ave closed unexpectedly last time.",
   "errorReport.aboutTitle": "Report a problem",
   "errorReport.aboutDescription": "Write a public issue on GitHub. Ave fills in the version and system; you check the text and post it.",
+  "diagnosticsTab.telemetryExtensionsDesc": "Reports about extensions. Everything here stays off until you turn it on.",
+  "diagnosticsTab.telemetryExtensionsHelp": "Reports include the extension ID, version and a persistent random device ID and go to the marketplace service. No conversation content or API keys are included.",
+  "diagnosticsTab.telemetryExtensionsLevel.off": "Nothing is sent.",
+  "diagnosticsTab.telemetryExtensionsLevel.error": "Send a report when an extension fails, with the error category.",
+  "diagnosticsTab.telemetryExtensionsLevel.all": "Send extension errors, installs and removals.",
 } as const;
 
 /** Keys shared by the built-in catalogs. */

@@ -8426,4 +8426,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "errorReport.crashNotice": "지난번에 Ave가 예기치 않게 종료되었습니다.",
   "errorReport.aboutTitle": "문제 신고",
   "errorReport.aboutDescription": "GitHub에 공개 이슈를 작성합니다. 버전과 시스템 정보는 Ave가 채우고, 내용을 확인해 직접 올리면 됩니다.",
+  "diagnosticsTab.telemetryExtensionsDesc": "익스텐션에 대한 보고입니다. 직접 켜기 전에는 모두 꺼져 있습니다.",
+  "diagnosticsTab.telemetryExtensionsHelp": "익스텐션 ID, 버전, 기기별로 유지되는 임의 ID를 마켓플레이스 서비스로 보냅니다. 대화 내용과 API 키는 포함되지 않습니다.",
+  "diagnosticsTab.telemetryExtensionsLevel.off": "아무것도 보내지 않습니다.",
+  "diagnosticsTab.telemetryExtensionsLevel.error": "익스텐션이 실패하면 오류 분류를 보냅니다.",
+  "diagnosticsTab.telemetryExtensionsLevel.all": "익스텐션 오류, 설치, 제거를 보냅니다.",
 };
