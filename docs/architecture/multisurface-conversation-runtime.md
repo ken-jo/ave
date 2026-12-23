@@ -397,6 +397,31 @@ lost connection. It ends with the pairing and when sharing is switched off, whic
 also ends its session and running answers. Without something to answer the
 requests, or an address of this computer, `open` says `unavailable`.
 
+#### The screen of an opened computer
+
+`/environment/` is Ave's own screen: the built renderer and the unchanged preload,
+with a stand-in for the part of Electron the preload uses
+(`src/remote-environment-page.ts`). Its calls go up as POSTs, answers and events
+come down one stream. Both pass a hidden window of the opened computer
+(`src/main/remote-environment-window.ts`), so handlers see an ordinary window.
+
+- **Whom it acts for.** The window is registered with a remote user, and a message
+  in its conversations needs that user's authority, bound to the conversation.
+  Without it `handleChatSend` refuses. The authority ends with the pairing and asks
+  Tailscale for the account again before an effect. A claimed keystroke counts for
+  nothing (`captureKeyboardSurface`).
+- **What it may ask.** `src/shared/remote-environment-access.ts` lists the calls and
+  events; any other name is refused before it reaches the window. Settings start as
+  the defaults, and only the named ones are this computer's own.
+- **What it is not.** Never the primary window or the one in use, and not in
+  `getMainWindows()`. Its cards and questions are asked at the opened computer.
+- **Connection lost.** The window, its turns and up to 8 MiB of the stream stay; the
+  page goes on where it was, or loads again. Cut off, the window closes, which stops
+  its turns and terminals.
+
+Off unless a source run sets `AVE_REMOTE_ENVIRONMENT=1`, until conversations can
+move between computers and cards can be answered from there.
+
 ### Jobs from another of the owner's computers
 
 Being paired permits nothing. The owner permits a computer to hand over work on

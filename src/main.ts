@@ -300,7 +300,7 @@ async function main() {
     deleteConversations, isConversationHeldByTurn, setPluginEnabledState, uninstallPluginAndBroadcast,
     previewWorkspaceRootRemoval, removeWorkspaceRoot, startCore,
     maybeStartRemoteA2AReceiverServer, stopRemoteA2AReceiverServer, loadTailnetObserverConfig, createTailnetObserverConfigService,
-    createOwnComputers, createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
+    createOwnComputers, createRemoteEnvironments, createRemoteEnvironmentViews, createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
     stopTelegramBridgeServer, createTelegramConnectionStore, createNetworkOnlineSource, createTelegramConnectionService,
     reconcileTelegramActorKey, startTelegramConnectionActivation, telegramConversationDigest, telegramConversationDigestFor,
   } = await desktop.connections().catch((cause: unknown) => {
@@ -350,7 +350,12 @@ async function main() {
         getCurrentConversationId,
       });
       // Its own failure must not take the phone connection down.
-      ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.() })
+      ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(),
+        ...(readDevelopmentEnvVar("AVE_REMOTE_ENVIRONMENT") === "1" && {
+          answerEnvironment: createRemoteEnvironments({ appearance: () => services.settingsService.getAll().appearance }),
+          createViews: createRemoteEnvironmentViews,
+        }),
+      })
         .catch((err: unknown) => {
           log.error({ err }, "pairing own computers is unavailable");
           return undefined;

@@ -418,7 +418,7 @@ export function appendUserEntry(
 /** Append external inputs and reconcile local optimistic echoes in arrival order, binding the host's durable row id. */
 export function applyUserMessageFrame(
   entries: ChatEntry[],
-  frame: Pick<ChatStreamEvent, "text" | "origin" | "messageId" | "hostSubmitted" | "queueDelivery" | "replayState" | "replacesMessageId">,
+  frame: Pick<ChatStreamEvent, "text" | "origin" | "messageId" | "hostSubmitted" | "queueDelivery" | "replayState" | "replacesMessageId" | "sendRequestId">,
 ): ChatEntry[] {
   if (frame.replayState === "accepted") {
     if (!frame.replacesMessageId || !frame.messageId || frame.text === undefined) return entries;
@@ -448,8 +448,9 @@ export function applyUserMessageFrame(
       ...(delivery ? { queueDelivery: delivery } : {}),
     });
   }
-  // Host-submitted turns have no local echo; text origin alone cannot identify who initiated a turn.
-  if (frame.hostSubmitted === true || isExternalSurfaceInputOrigin(frame.origin)) {
+  // Host-submitted turns have no local echo; text origin alone cannot identify who initiated a turn. A remote user in a tile of
+  // their own has one: only a tile names its send.
+  if (frame.hostSubmitted === true || (isExternalSurfaceInputOrigin(frame.origin) && frame.sendRequestId === undefined)) {
     const text = typeof frame.text === "string" ? frame.text : "";
     if (text.length === 0) return entries;
     return [

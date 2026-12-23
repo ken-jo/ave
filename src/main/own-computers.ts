@@ -2,7 +2,7 @@
 import { createHostSecretStore } from "../lib/host-secret-store.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { RemoteEnvironmentIngress } from "../api/tailnet-remote-environment.js";
-import type { OwnComputerOpened, OwnComputersSnapshot } from "../shared/own-computers.js";
+import type { OwnComputersSnapshot } from "../shared/own-computers.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { createOwnComputerJobAgent } from "./own-computer-job-agent.js";
 import { createOwnComputerJobClient, type OwnComputerJobClient } from "./own-computer-job-client.js";
@@ -15,16 +15,11 @@ import { createOwnComputerReceiver, type OwnComputerReceiver } from "./own-compu
 import { openOwnComputerRecords } from "./own-computer-records.js";
 import { createOwnComputerSender, type OwnComputerSender } from "./own-computer-sender.js";
 import { createRemoteEnvironmentAdmission } from "./remote-environment-admission.js";
+import type { RemoteEnvironmentViews } from "./remote-environment-view.js";
 import { openWorkPermissions, type WorkPermissions } from "./work-permissions.js";
 import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runtime.js";
 
 const CHECK_AGAIN_MS = 15_000;
-
-interface RemoteEnvironmentViews {
-  open(pairingId: string): Promise<OwnComputerOpened>;
-  /** Closes the views of computers that are no longer paired. */
-  keep(pairingIds: readonly string[]): void;
-}
 
 export interface OwnComputers {
   readonly receiver: OwnComputerReceiver;
@@ -55,14 +50,15 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, an
   readonly createViews?: (sender: Pick<OwnComputerSender, "open">) => RemoteEnvironmentViews;
 }): Promise<OwnComputers> {
   const records = await openOwnComputerRecords();
+  const ownerActorId = () => {
+    const login = authorizer.currentOwnerLogin();
+    return login === null ? null : authorizer.actorIdFor(login);
+  };
   const receiver = createOwnComputerReceiver({
     records,
     computers: readOwnComputers,
     offersEnvironment: answerEnvironment !== undefined,
-    ownerActorId: () => {
-      const login = authorizer.currentOwnerLogin();
-      return login === null ? null : authorizer.actorIdFor(login);
-    },
+    ownerActorId,
   });
   const sender = createOwnComputerSender({ records, computers: readOwnComputers, secrets: await createHostSecretStore(encryption), send: sendToOwnComputer });
   authorizer.subscribe(receiver.prune);
@@ -88,7 +84,13 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, an
   way.receive(createOwnComputerJobAgent(jobs, way.address));
   work.refresh();
   jobs.refresh();
-  const admission = createRemoteEnvironmentAdmission({ receiver });
+  const admission = createRemoteEnvironmentAdmission({
+    receiver,
+    ownerNow: async () => {
+      await authorizer.probeOwnerIdentity();
+      return ownerActorId();
+    },
+  });
   records.subscribe(admission.refresh);
   const views = createViews?.(sender);
   records.subscribe(() => views?.keep(records.current().outgoing.map(({ id }) => id)));

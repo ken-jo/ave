@@ -17,7 +17,6 @@ const uiViews = new WeakMap<BaseWindow, WebContentsView>();
 
 /** Creates the app document above the independent pages it presents. */
 export function createMainWindowHost(options: BaseWindowConstructorOptions, preferences: Pick<WebPreferences, "zoomFactor">): MainWindow {
-  const window = new BaseWindow(options);
   const ui = new WebContentsView({ webPreferences: {
     zoomFactor: preferences.zoomFactor,
     contextIsolation: true,
@@ -41,6 +40,23 @@ export function createMainWindowHost(options: BaseWindowConstructorOptions, pref
       sendToWebContents(contents, CHANNELS.browserWorkspace.attachBlocked, { src: String(params.src ?? "").slice(0, BROWSER_WORKSPACE_LIMITS.urlLength) }, log);
     }
   });
+  return hostDocument(options, ui);
+}
+
+/** The same window for a computer that opened this one: its document only hands calls on. */
+export function createRemoteWindowHost(options: BaseWindowConstructorOptions): MainWindow {
+  return hostDocument(options, new WebContentsView({ webPreferences: {
+    contextIsolation: true,
+    nodeIntegration: false,
+    ...preloadPreferences("remoteEnvironmentRelay"),
+    backgroundThrottling: false,
+  } }));
+}
+
+function hostDocument(options: BaseWindowConstructorOptions, ui: WebContentsView): MainWindow {
+  const window = new BaseWindow(options);
+  const contents = ui.webContents;
+
   ui.setBackgroundColor("#00000000");
   installUiMembers(window, contents);
   uiViews.set(window, ui);

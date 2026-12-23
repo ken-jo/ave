@@ -109,7 +109,10 @@ function tailnet() {
         const target = await sender.access(id);
         return target && call(new URL(target.origin).hostname.split(".")[0] ?? "", request.path, request.body, { authorization: `Bearer ${target.key}`, "a2a-version": "1.0" }).catch(() => null);
       } });
-      const admission = createRemoteEnvironmentAdmission({ receiver, now });
+      const admission = createRemoteEnvironmentAdmission({
+        receiver, now,
+        ownerNow: async () => { const login = runtime.authorizer.currentOwnerLogin(); return login === null ? null : runtime.authorizer.actorIdFor(login); },
+      });
       records.subscribe(admission.refresh);
       const address: { origin: string | null } = { origin: originOf(name) };
       const answer: RemoteEnvironmentIngress["answer"] = async (_req, res, { path, session }) => {

@@ -1,0 +1,170 @@
+import { EventEmitter } from "node:events";
+import type { ServerResponse } from "node:http";
+import { PassThrough } from "node:stream";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import * as contract from "../../contract/app-contract.js";
+import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
+import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS, REMOTE_EVENTS } from "../../shared/remote-environment-access.js";
+import { decodeRemote, encodeRemote } from "../../shared/remote-environment-wire.js";
+import { createRemoteEnvironments } from "../remote-environments.js";
+
+const { CHANNELS, SETTINGS, PERMISSIONS } = contract;
+const main = vi.hoisted(() => ({ listeners: new Map<string, (event: object, ...args: unknown[]) => void>() }));
+vi.mock("electron", () => ({
+  ipcMain: { on: (channel: string, listener: never) => { main.listeners.set(channel, listener); }, handle: vi.fn() },
+}));
+vi.mock("../remote-environment-window.js", () => ({ openRemoteWindow: vi.fn() }));
+
+class FakeWindow extends EventEmitter {
+  gone = false;
+  readonly webContents = { send: vi.fn() };
+  isDestroyed() { return this.gone; }
+  destroy() {
+    this.gone = true;
+    this.emit("closed");
+  }
+}
+
+function setup() {
+  const windows: FakeWindow[] = [];
+  const answer = createRemoteEnvironments({
+    appearance: () => DEFAULT_SETTINGS.appearance,
+    openWindow: async () => {
+      const window = new FakeWindow();
+      windows.push(window);
+      return window as never;
+    },
+  });
+  const pairing = new AbortController();
+  const session = {
+    environment: { id: "laptop", name: "Laptop", ended: pairing.signal, remoteUser: {} as never },
+    pageToken: "token", replaced: new AbortController().signal,
+  };
+  const post = async (path: string, body = "") => {
+    const text = { value: "" };
+    const res = Object.assign(new PassThrough(), { status: 0, writeHead(status: number) { this.status = status; return this; } });
+    res.on("data", (part: Buffer) => { text.value += part.toString(); });
+    await answer({ method: "POST", headers: {} } as never, res as unknown as ServerResponse, { path, session, body: Buffer.from(body) });
+    return { res, text, lines: () => text.value.split("\n").filter(Boolean).map((line) => decodeRemote(line) as Record<string, unknown>) };
+  };
+  const call = (channel: string, ...args: unknown[]) => post("call", encodeRemote({ id: channel, channel, args }));
+  const sender = () => ({ sender: windows.at(-1)?.webContents });
+  const reply = (id: string, value: unknown) => main.listeners.get(CHANNELS.remoteEnvironment.result)?.(sender(), { id, value });
+  const event = (channel: string, ...args: unknown[]) => main.listeners.get(CHANNELS.remoteEnvironment.event)?.(sender(), channel, args);
+  const open = async () => {
+    const started = await post("start");
+    await vi.waitFor(() => expect(started.text.value).not.toBe(""));
+    const { at } = JSON.parse(started.text.value) as { at: number };
+    return { at, stream: await post("events", String(at)) };
+  };
+  return { windows, pairing, post, call, reply, event, open };
+}
+
+const allNames = () => {
+  const names = new Set<string>();
+  const collect = (value: unknown): void => {
+    if (typeof value === "string" && value.startsWith("ave:")) names.add(value);
+    else if (value && typeof value === "object") Object.values(value).forEach(collect);
+  };
+  Object.values(contract).forEach(collect);
+  return names;
+};
+const changedSettings = {
+  ...DEFAULT_SETTINGS, activeChatModel: { kind: "none", reason: "no-model-selected" }, chat: { ...DEFAULT_SETTINGS.chat, systemPrompt: "mine alone" },
+};
+
+describe("the screen of an opened computer", () => {
+  beforeEach(() => main.listeners.clear());
+
+  it("refuses every name that is not on the list, without asking a handler", async () => {
+    const { windows, call, open } = setup();
+    const { stream } = await open();
+    const refused = [...allNames()].filter((name) => !REMOTE_CALLS.has(name) && !REMOTE_EMPTY_ANSWERS.has(name));
+    expect(refused.length).toBeGreaterThan(350);
+    for (const name of refused) await call(name);
+    await vi.waitFor(() => expect(stream.lines()).toHaveLength(refused.length));
+    expect(stream.lines().every(({ error }) => error === "only-at-this-computer")).toBe(true);
+    expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it("allows no change of rules, card answer, terminal, pairing or settings by name", () => {
+    const groups = [CHANNELS.approval, CHANNELS.askUserQuestion, CHANNELS.terminal, CHANNELS.ownComputers, CHANNELS.tailnetSharing, CHANNELS.remoteEnvironment, CHANNELS.plugins];
+    const names = [...groups.flatMap((group) => Object.values(group)), PERMISSIONS.approvalRespond, PERMISSIONS.addRule, CHANNELS.settings.update, CHANNELS.chat.sessionDelete, CHANNELS.chat.guide];
+    expect(names.filter((name) => REMOTE_CALLS.has(name as string))).toEqual([]);
+  });
+
+  it("carries an allowed call through its window and answers on the stream, settings filtered", async () => {
+    const { windows, call, reply, open } = setup();
+    const { stream } = await open();
+    await call(CHANNELS.settings.get);
+    expect(windows[0]?.webContents.send).toHaveBeenCalledWith(CHANNELS.remoteEnvironment.call, { id: CHANNELS.settings.get, channel: CHANNELS.settings.get, args: [] });
+    reply(CHANNELS.settings.get, changedSettings);
+    await call(CHANNELS.app.info);
+    reply(CHANNELS.app.info, { version: "1", userDataPath: "/home/me" });
+    await vi.waitFor(() => expect(stream.lines()).toHaveLength(2));
+    expect(stream.text.value).not.toMatch(/mine alone|\/home\/me/);
+    reply("never-asked", "x");
+    expect(stream.lines()).toHaveLength(2);
+  });
+
+  it("passes on only the listed events, settings filtered there too", async () => {
+    const { event, open } = setup();
+    const { stream } = await open();
+    event(CHANNELS.terminal.data, "secret output");
+    event(CHANNELS.chat.stream, { text: "hello" });
+    event(SETTINGS.updated, changedSettings);
+    await vi.waitFor(() => expect(stream.lines()).toHaveLength(2));
+    expect(stream.lines()[0]).toMatchObject({ channel: CHANNELS.chat.stream, args: [{ text: "hello" }] });
+    expect(stream.text.value).not.toMatch(/mine alone|secret output/);
+    expect(REMOTE_EVENTS).not.toContain(CHANNELS.approval.request);
+  });
+
+  it("takes no settings change but a layout of its own", async () => {
+    const { windows, call, open } = setup();
+    const { stream } = await open();
+    await call(CHANNELS.settings.update, { system: { mainLayout: { version: 1 } } });
+    await call(CHANNELS.settings.update, { system: { closeBehavior: "quit" } });
+    await call(CHANNELS.settings.update, { llm: {}, system: { mainLayout: {} } });
+    await vi.waitFor(() => expect(stream.lines()).toHaveLength(3));
+    expect(stream.lines().every(({ error }) => error === "only-at-this-computer")).toBe(true);
+    expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it("goes on where a lost connection stopped, in the same window", async () => {
+    const { windows, event, open, post } = setup();
+    const { at, stream } = await open();
+    event(CHANNELS.chat.stream, 1);
+    await vi.waitFor(() => expect(stream.lines()).toHaveLength(1));
+    stream.res.destroy();
+    await vi.waitFor(() => expect(stream.res.closed).toBe(true));
+    event(CHANNELS.chat.stream, 2);
+    expect(windows[0]?.gone).toBe(false);
+    const again = await post("events", String(at + 1));
+    event(CHANNELS.chat.stream, 3);
+    await vi.waitFor(() => expect(again.lines().map(({ args }) => args)).toEqual([[2], [3]]));
+    expect(windows).toHaveLength(1);
+  });
+
+  it("makes a page load again that missed too much, or whose window is gone", async () => {
+    const { windows, event, open, post } = setup();
+    const { at, stream } = await open();
+    stream.res.destroy();
+    for (let part = 0; part < 10; part += 1) event(CHANNELS.chat.stream, "x".repeat(1024 * 1024));
+    expect((await post("events", String(at))).res.status).toBe(409);
+    expect((await post("events", "nothing")).res.status).toBe(409);
+    windows[0]?.destroy();
+    expect((await post("events", String(at + 10))).res.status).toBe(409);
+    await open();
+    expect(windows).toHaveLength(2);
+  });
+
+  it("closes the window and the stream when the pairing is cut", async () => {
+    const { windows, pairing, open } = setup();
+    const { stream } = await open();
+    pairing.abort();
+    const [window] = windows;
+    assert(window);
+    expect(window.gone).toBe(true);
+    expect(stream.res.destroyed).toBe(true);
+  });
+});

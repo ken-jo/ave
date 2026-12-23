@@ -1,0 +1,68 @@
+/** What the screen of an opened computer may ask of it. Closed: a name that is not here is refused, and an event that is not here is not sent. */
+import { CHANNELS, PERMISSIONS, SETTINGS, WORK_BOARD } from "../contract/app-contract.js";
+
+export const REMOTE_CALLS: ReadonlySet<string> = new Set([
+  // Conversations: find, open, read, start, write, stop.
+  CHANNELS.chat.sessions,
+  CHANNELS.chat.new,
+  CHANNELS.chat.sessionResume,
+  CHANNELS.chat.groupRelease,
+  CHANNELS.chat.getHistory,
+  CHANNELS.chat.sessionHistory,
+  CHANNELS.chat.send,
+  CHANNELS.chat.queueInput,
+  CHANNELS.chat.abort,
+  CHANNELS.chat.getTurnReview,
+  CHANNELS.chat.getWriteDiff,
+  CHANNELS.chat.listShellTasks,
+  CHANNELS.chat.listAllShellTasks,
+  CHANNELS.sessionTasks.list,
+  CHANNELS.sessionGoal.get,
+  // Projects.
+  CHANNELS.workspace.listRoots,
+  // What the frame around them shows.
+  PERMISSIONS.getMode,
+  PERMISSIONS.getConversationShellRoute,
+  PERMISSIONS.sandboxCapability,
+  CHANNELS.app.info,
+  CHANNELS.bootstrap.statusGet,
+  CHANNELS.surface.setActive,
+  CHANNELS.llm.getModelCatalog,
+  CHANNELS.settings.get,
+  CHANNELS.settings.hasApiKey,
+]);
+
+/** Asked for by the screen as it starts, and empty from afar: cards and questions are answered at the computer itself, the rest stays there. */
+export const REMOTE_EMPTY_ANSWERS: ReadonlyMap<string, unknown> = new Map<string, unknown>([
+  [PERMISSIONS.approvalPending, []],
+  [CHANNELS.askUserQuestion.pending, []],
+  [CHANNELS.plugins.uiList, []],
+  [CHANNELS.mcp.servers, []],
+  [CHANNELS.skills.list, { skills: [] }],
+  [CHANNELS.prompts.list, { prompts: [], templates: [] }],
+  [CHANNELS.prompts.listSummaries, { prompts: [] }],
+  [WORK_BOARD.setProjectScope, false],
+  // "Not shown by this computer": the screen then hides that part.
+  [CHANNELS.preview.observationAck, { ok: false, error: "unauthorized" }],
+  [CHANNELS.browserWorkspace.getState, {
+    ok: true,
+    value: {
+      revision: 0, bookmarks: [], history: [], sitePermissions: [], downloads: [], tabs: [], pages: [], storageStatus: "ready",
+      capabilities: { fullscreen: false },
+    },
+  }],
+]);
+
+export const REMOTE_EVENTS: readonly string[] = [
+  CHANNELS.chat.stream,
+  CHANNELS.chat.fallback,
+  CHANNELS.chat.queueUpdated,
+  CHANNELS.chat.sessionsChanged,
+  CHANNELS.chat.sessionsDeleted,
+  CHANNELS.sessionTasks.changed,
+  CHANNELS.sessionGoal.changed,
+  CHANNELS.agentSpawn.event,
+  CHANNELS.bootstrap.status,
+  CHANNELS.workspace.rootRemoved,
+  SETTINGS.updated,
+];

@@ -3799,6 +3799,7 @@ export const en = {
   "ownComputerJob.unfinished": "Stopped before it was finished.",
   "ownComputerJob.folderGone": "The folder is no longer released.",
   "ownComputerJob.failed": "The job could not be run.",
+  "remoteEnvironment.ended": "The connection has ended.",
   "ownComputerJob.cut": "Stopped because this work is no longer permitted.",
   "ownComputerJob.stoppedHere": "Stopped on that computer.",
   "ownComputerJob.stopped": "Stopped.",

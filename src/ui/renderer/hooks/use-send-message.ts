@@ -364,8 +364,8 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       }
       const pluginPromptId = mode === "plugin-prompt" ? opts?.pluginPromptId : undefined;
       // The send resolves when its turn ends; the turn's first frame says the host took it.
-      const sendRequestId = mode === "default" && opts?.onAccepted ? crypto.randomUUID() : undefined;
-      const stopAdmissionWatch = sendRequestId === undefined ? undefined : api.onChatStream((event) => {
+      const sendRequestId = mode === "default" ? crypto.randomUUID() : undefined;
+      const stopAdmissionWatch = sendRequestId === undefined || !opts?.onAccepted ? undefined : api.onChatStream((event) => {
         if (event.type === "user_message" && event.sendRequestId === sendRequestId) notifyAccepted();
       });
       try {

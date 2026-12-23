@@ -1,7 +1,8 @@
 /** Lets a paired computer of the person open this one as a work environment: its pairing key buys a ticket, the ticket one browser session. */
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { createLogger } from "../lib/logger.js";
 import { sha256Hex, timingSafeEqualHexDigest } from "../lib/hex-digest-equal.js";
+import { createTailnetControllerActor, type TailnetConversationCommandActor } from "./conversation-command-port.js";
 import type { OwnComputerReceiver } from "./own-computer-receiver.js";
 import type { TailnetShareActorId } from "./tailnet-pairing-share-store.js";
 
@@ -10,11 +11,13 @@ const log = createLogger("remote-environment");
 const TICKET_LIFETIME_MS = 60_000;
 
 /** One paired computer working here. It outlives a lost connection and ends with the pairing, or when this Ave closes. */
-interface RemoteEnvironment {
+export interface RemoteEnvironment {
   /** The pairing id. */
   readonly id: string;
   readonly name: string;
   readonly ended: AbortSignal;
+  /** Whom everything asked for in it acts for. */
+  readonly remoteUser: TailnetConversationCommandActor;
 }
 
 /** The browser session of an environment; a newer one replaces it. */
@@ -39,8 +42,10 @@ export interface RemoteEnvironmentAdmission {
 
 const newSecret = () => randomBytes(32).toString("base64url");
 
-export function createRemoteEnvironmentAdmission({ receiver, now = Date.now }: {
+export function createRemoteEnvironmentAdmission({ receiver, ownerNow, now = Date.now }: {
   readonly receiver: Pick<OwnComputerReceiver, "pairedName" | "use">;
+  /** Asks Tailscale again whose computer this is. */
+  readonly ownerNow: () => Promise<TailnetShareActorId | null>;
   readonly now?: () => number;
 }): RemoteEnvironmentAdmission {
   const tickets = new Map<string, { readonly digest: string; readonly expiresAt: number }>();
@@ -56,11 +61,16 @@ export function createRemoteEnvironmentAdmission({ receiver, now = Date.now }: {
     log.info({ computer: open.environment.name }, "remote environment ended");
     open.end.abort();
   };
-  const open = (id: string, name: string): RemoteEnvironment => {
+  const open = (id: string, name: string, actorId: TailnetShareActorId): RemoteEnvironment => {
     const existing = environments.get(id);
     if (existing) return existing.environment;
     const controller = new AbortController();
-    const environment = { id, name, ended: controller.signal };
+    const isCurrent = () => !controller.signal.aborted && receiver.pairedName(id) !== null;
+    const remoteUser = createTailnetControllerActor(actorId.slice("tailnet:".length), {
+      pairedShare: { pairingId: id, pairingEpoch: 1, shareId: randomUUID(), shareEpoch: 1, scope: randomUUID() },
+      pairedShareGuard: { isCurrent, refreshCurrent: async () => await ownerNow() === actorId && isCurrent() },
+    });
+    const environment = { id, name, ended: controller.signal, remoteUser };
     environments.set(id, { environment, end: controller });
     log.info({ computer: name }, "remote environment opened");
     return environment;
@@ -86,7 +96,7 @@ export function createRemoteEnvironmentAdmission({ receiver, now = Date.now }: {
       const earlier = sessions.get(id);
       sessions.set(id, {
         digest: sha256Hex(cookie), replace,
-        session: { environment: open(id, name), pageToken: newSecret(), replaced: replace.signal },
+        session: { environment: open(id, name, actorId), pageToken: newSecret(), replaced: replace.signal },
       });
       earlier?.replace.abort();
       return { cookie, name };

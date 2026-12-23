@@ -290,6 +290,12 @@ export const CHANNELS = {
     changed: "ave:tailnet-sharing:changed",
   },
   // Local-owner-only pairing of the owner's own computers. INTERNAL for the same reasons as tailnetSharing.
+  // Between main and the window without a picture that works for a computer which opened this one.
+  remoteEnvironment: {
+    call: "ave:remote-environment:call",
+    result: "ave:remote-environment:result",
+    event: "ave:remote-environment:event",
+  },
   ownComputers: {
     snapshot: "ave:own-computers:snapshot",
     ask: "ave:own-computers:ask",

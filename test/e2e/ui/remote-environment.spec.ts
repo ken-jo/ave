@@ -1,0 +1,270 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer, type IncomingMessage, request as httpRequest } from "node:http";
+import { type AddressInfo, createServer as createNetServer, type Socket } from "node:net";
+import { once } from "node:events";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, type Page, test } from "@playwright/test";
+import { createOwnComputerSender } from "../../../src/main/own-computer-sender.js";
+import type { OwnComputerRecords } from "../../../src/main/own-computer-records.js";
+import { modelToolCall } from "./browser-execute-call.js";
+import { openInlineSettings } from "./inline-settings.js";
+import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, teardownSeededElectron } from "./seeded-electron.js";
+
+const OWNER = "owner@example.test";
+const OFFICE = "https://office.example.ts.net";
+
+async function freePort(): Promise<number> {
+  const server = createNetServer();
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as AddressInfo;
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+/** Plays Tailscale Serve: adds the caller's login, and the page comes from the office's own address. */
+async function startServe(officePort: number) {
+  const sockets = new Set<Socket>();
+  const down = { now: false };
+  const server = createServer((req, res) => {
+    if (down.now) return void req.socket.destroy();
+    const headers = { ...req.headers, host: new URL(OFFICE).host, "tailscale-user-login": OWNER };
+    if (headers.origin !== undefined) headers.origin = OFFICE;
+    const forwarded = httpRequest({ port: officePort, host: "127.0.0.1", path: req.url, method: req.method, headers }, (answer: IncomingMessage) => {
+      res.writeHead(answer.statusCode ?? 502, answer.headers);
+      answer.pipe(res);
+      answer.on("error", () => res.destroy());
+    });
+    forwarded.on("error", () => res.destroy());
+    res.on("close", () => forwarded.destroy());
+    req.pipe(forwarded);
+  });
+  server.on("connection", (socket: Socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return {
+    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    cutLine() {
+      down.now = true;
+      for (const socket of sockets) socket.destroy();
+    },
+    mend() { down.now = false; },
+    close: () => new Promise<void>((resolve) => {
+      for (const socket of sockets) socket.destroy();
+      server.close(() => resolve());
+    }),
+  };
+}
+
+/** The asking side as it is in the app, with its records in memory: one app is enough. */
+function createLaptop(officePort: number) {
+  const saved = new Map<string, string>();
+  let current: ReturnType<OwnComputerRecords["current"]> = { incoming: [], outgoing: [] };
+  const records: OwnComputerRecords = {
+    current: () => current,
+    change: async (patch) => { current = { ...current, ...patch }; },
+    used: () => undefined, subscribe: () => () => undefined, changed: () => undefined,
+  };
+  const at = (name: string) => ({ nodeId: `n${name}CNTRL`, name, online: true, origin: `https://${name}.example.ts.net` });
+  return {
+    records,
+    sender: createOwnComputerSender({
+      records, computers: async () => ({ self: at("laptop"), others: [at("office")] }) as never,
+      secrets: { read: (key) => saved.get(key) ?? null, write: (key, value) => { saved.set(key, value); } },
+      send: async (_origin, path, body, key) => {
+        const response = await fetch(`http://127.0.0.1:${officePort}/tailnet/v4/peers/${path}`, {
+          method: "POST", body: JSON.stringify(body),
+          headers: { "content-type": "application/json", "tailscale-user-login": OWNER, ...(key === undefined ? {} : { authorization: `Bearer ${key}` }) },
+        });
+        return { status: response.status, body: await response.json() as Record<string, unknown> };
+      },
+    }),
+  };
+}
+
+const MODEL = "remote-environment-model";
+type Answer = { readonly text: string | Promise<string>; readonly write?: { readonly path: string; readonly content: string } };
+
+/** Answers each message by its text, and knows whether the app still waits for the answer. */
+async function startModel(answers: Readonly<Record<string, Answer>>) {
+  const asked = new Set<string>();
+  const dropped = new Set<string>();
+  const server = createServer(async (req, res) => {
+    if (req.method === "GET") {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ object: "list", data: [{ id: MODEL, object: "model" }] }));
+      return;
+    }
+    const parts: Buffer[] = [];
+    for await (const part of req) parts.push(Buffer.from(part));
+    const { messages = [], tools = [] } = JSON.parse(Buffer.concat(parts).toString("utf8")) as { messages?: { role: string; content: unknown }[]; tools?: unknown[] };
+    const typed = JSON.stringify(messages.filter(({ role }) => role === "user").at(-1)?.content ?? "");
+    const name = tools.length === 0 ? undefined : Object.keys(answers).find((text) => typed.includes(text));
+    const answer: Answer = (name === undefined ? undefined : answers[name]) ?? { text: "ok" };
+    const send = (delta: object, finish: string | null) => res.write(`data: ${JSON.stringify({ id: "e2e", object: "chat.completion.chunk", created: 0, model: MODEL, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+    if (name !== undefined) {
+      asked.add(name);
+      res.on("close", () => { if (!res.writableEnded) dropped.add(name); });
+    }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    if (answer.write && messages.at(-1)?.role !== "tool") {
+      const call = modelToolCall("write_file", answer.write);
+      send({ role: "assistant", tool_calls: [{ index: 0, id: "write-1", type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
+      send({}, "tool_calls");
+    } else {
+      send({ role: "assistant", content: await answer.text }, null);
+      send({}, "stop");
+    }
+    res.end("data: [DONE]\n\n");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    asked: (name: string) => asked.has(name),
+    dropped: (name: string) => dropped.has(name),
+    async close() {
+      server.closeAllConnections();
+      server.close();
+      await once(server, "close");
+    },
+  };
+}
+
+function later<T>() {
+  let settle: (value: T) => void = () => undefined;
+  const value = new Promise<T>((resolve) => { settle = resolve; });
+  return { value, settle };
+}
+
+test("a paired computer opens this one, works there as the remote user, and is out when it is cut off", async () => {
+  test.setTimeout(240_000);
+  const testInfo = test.info();
+  const outside = testInfo.outputPath("outside.txt");
+  const [duringBreak, untilCut] = [later<string>(), later<string>()];
+  const model = await startModel({
+    "Hello from the laptop": { text: "First answer from the office." },
+    "And one more": { text: duringBreak.value },
+    "Write the file": { write: { path: outside, content: "written there\n" }, text: "The file is written." },
+    "A long one": { text: untilCut.value },
+  });
+  const settings = buildLlmSettings("openai-compatible", MODEL);
+  settings.appearance = buildE2eBaseSettings(true, "ko").appearance;
+  (settings.llm as { vendors: Record<string, { baseUrl?: string }> }).vendors["openai-compatible"].baseUrl = model.baseUrl;
+
+  const bin = testInfo.outputPath("cli");
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, process.platform === "win32" ? "tailscale.exe" : "tailscale"), "", { mode: 0o700 });
+  const port = await freePort();
+  const office = await launchSeededElectron({
+    mainEntry: fileURLToPath(new URL("./tailnet-phone-cli-fixture.mjs", import.meta.url)),
+    sessionTitle: "Talk at the office", historyRows: [{ role: "user", content: "Only at the office", createdAt: Date.now() }],
+    settings, launchArgs: process.platform === "linux" ? ["--password-store=basic"] : [],
+    launchEnv: {
+      PATH: [bin, ...(process.platform === "win32" ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32")] : ["/usr/bin", "/bin"])].join(delimiter),
+      AVE_REMOTE_ENVIRONMENT: "1",
+      AVE_TAILNET_FIXTURE_ENTRY: MAIN_ENTRY,
+      AVE_TAILNET_FIXTURE_LOGIN: OWNER,
+      AVE_TAILNET_FIXTURE_COMPUTERS: JSON.stringify({ "laptop.example.ts.net": port }),
+      AVE_TAILNET_OBSERVER: "1",
+      AVE_TAILNET_OBSERVER_AUTHORIZATION: "tailnet-identity",
+      AVE_TAILNET_OBSERVER_PORT: String(port),
+      AVE_TAILNET_PAIRED_SHARING: "1",
+      AVE_TAILNET_WEB: "1",
+      AVE_TAILNET_WEB_ORIGIN: OFFICE,
+    },
+  });
+  const serve = await startServe(port);
+  try {
+    await office.page.evaluate(() => window.aveApi.setApiKey("openai-compatible", "sk-e2e-loopback"));
+    const { sender, records } = createLaptop(port);
+    const settingsPage = await openInlineSettings(office.app, office.page, "remote-surfaces");
+    const pairing = sender.start("nofficeCNTRL");
+    await settingsPage.getByTestId("own-computer-request").getByRole("button", { name: "허용" }).click();
+    await pairing;
+    const pairingId = records.current().outgoing[0]?.id ?? "";
+
+    const enter = async () => {
+      const opened = await sender.open(pairingId);
+      if (!opened.ok) throw new Error(opened.error);
+      const { pathname, search } = new URL(opened.url);
+      return `${serve.origin}${pathname}${search}`;
+    };
+    const windowsBefore = await office.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length);
+    const address = await enter();
+    const arriving = office.app.waitForEvent("window", { predicate: (page) => page.url().startsWith(serve.origin) || page.url() === "about:blank" });
+    // A view like the laptop's: a store of its own and nothing of this app in it.
+    await office.app.evaluate(async ({ BrowserWindow }, url) => {
+      const view = new BrowserWindow({ width: 1280, height: 860, show: false, focusable: false, webPreferences: { partition: "laptop", sandbox: true, backgroundThrottling: false } });
+      await view.loadURL(url);
+    }, address);
+    const laptop: Page = await arriving;
+    const uncaught: string[] = [];
+    laptop.on("pageerror", (error) => uncaught.push(error.message));
+    const composer = laptop.locator('[data-composer-surface="main"] [data-testid="composer-textarea"]').first();
+    await expect(composer).toBeVisible({ timeout: 30_000 });
+    expect(laptop.url()).toBe(`${serve.origin}/environment/?aveWindow=remote`);
+
+    const say = async (text: string) => {
+      await composer.fill(text);
+      await composer.press("Enter");
+    };
+    await say("Hello from the laptop");
+    await expect(laptop.getByText("First answer from the office.")).toBeVisible();
+    await expect(office.page.getByText("First answer from the office.")).toHaveCount(0);
+    // Typed once, shown once.
+    await expect(laptop.getByTestId("user-message-bubble")).toHaveCount(1);
+    await laptop.screenshot({ path: testInfo.outputPath("laptop.png") });
+
+    await test.step("the connection breaks while an answer is on its way", async () => {
+      await say("And one more");
+      await expect.poll(() => model.asked("And one more")).toBe(true);
+      serve.cutLine();
+      duringBreak.settle("Answered while nobody was connected.");
+      await laptop.waitForTimeout(1_500);
+      await expect(laptop.getByText("Answered while nobody was connected.")).toHaveCount(0);
+      serve.mend();
+      await expect(laptop.getByText("Answered while nobody was connected.")).toBeVisible();
+    });
+
+    await test.step("the page loads again and shows the same conversation", async () => {
+      await laptop.reload();
+      await expect(laptop.getByText("Answered while nobody was connected.")).toBeVisible({ timeout: 30_000 });
+    });
+
+    await test.step("a card is answered at the office only", async () => {
+      await say("Write the file");
+      const allow = office.page.getByRole("button", { name: "한 번만 허용" });
+      await expect(allow).toBeVisible({ timeout: 30_000 });
+      await expect(laptop.getByRole("button", { name: "한 번만 허용" })).toHaveCount(0);
+      await office.page.screenshot({ path: testInfo.outputPath("office-card.png") });
+      await allow.click();
+      await expect(laptop.getByText("The file is written.")).toBeVisible();
+      expect(await readFile(outside, "utf8")).toBe("written there\n");
+    });
+
+    await test.step("cut off during an answer", async () => {
+      await say("A long one");
+      await expect.poll(() => model.asked("A long one")).toBe(true);
+      const id = await office.page.evaluate(async () => {
+        const read = await window.aveApi.ownComputers.snapshot();
+        return read.ok ? read.snapshot.incoming[0]?.id ?? "" : "";
+      });
+      // The person's click; without a fresh one nothing is cut.
+      await office.page.mouse.click(5, 5);
+      expect(await office.page.evaluate((computer) => window.aveApi.ownComputers.cut(computer), id)).toEqual({ ok: true });
+      await expect(laptop.getByText("연결이 끝났습니다.")).toBeVisible();
+      await expect.poll(() => model.dropped("A long one")).toBe(true);
+      untilCut.settle("Too late.");
+      await expect.poll(() => office.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length)).toBe(windowsBefore + 1);
+      await expect(sender.open(pairingId)).resolves.toEqual({ ok: false, error: "not-paired" });
+      expect(await laptop.evaluate(() => fetch("/environment/start", { method: "POST" }).then(({ status }) => status))).toBe(401);
+    });
+    expect(uncaught).toEqual([]);
+  } finally {
+    await teardownSeededElectron(office);
+    await serve.close();
+    await model.close();
+  }
+});

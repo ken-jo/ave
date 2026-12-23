@@ -3801,6 +3801,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "ownComputerJob.unfinished": "끝내지 못하고 멈췄습니다.",
   "ownComputerJob.folderGone": "더 이상 허용된 폴더가 아닙니다.",
   "ownComputerJob.failed": "일을 실행하지 못했습니다.",
+  "remoteEnvironment.ended": "연결이 끝났습니다.",
   "ownComputerJob.cut": "더 이상 허용되지 않아 중단했습니다.",
   "ownComputerJob.stoppedHere": "그 컴퓨터에서 중단했습니다.",
   "ownComputerJob.stopped": "중단했습니다.",
