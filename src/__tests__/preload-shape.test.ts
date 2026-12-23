@@ -654,6 +654,7 @@ describe("preload contextBridge world shape lock", () => {
           "onAskUserQuestionTimeout": "function",
           "onBootstrapStatus": "function",
           "onChatFallback": "function",
+          "onChatGroupMoved": "function",
           "onChatQueueUpdated": "function",
           "onChatSessionsChanged": "function",
           "onChatSessionsDeleted": "function",

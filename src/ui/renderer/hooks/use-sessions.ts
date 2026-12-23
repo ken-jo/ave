@@ -379,7 +379,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       take = false,
     ): Promise<boolean> => runSessionChange(async () => {
       try {
-        let res = await api.chatSessionResume(sessionId, { take });
+        let res = await (take ? api.chatSessionResume(sessionId, { take }) : api.chatSessionResume(sessionId));
         // The tile that holds it is not in this window any more, as after the page of a paired computer loaded again.
         if (!res?.ok && res?.holderChatGroupId !== undefined) {
           if (focusSessionHolder?.(res.holderChatGroupId)) return true;

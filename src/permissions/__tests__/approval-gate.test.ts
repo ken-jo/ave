@@ -2135,9 +2135,12 @@ describe("a conversation shown on a paired computer", () => {
       updateApprovalSurface({ kind: "surface/focused", surface: null });
       attached.detach();
     });
-    const answer = (from: ReturnType<typeof testSurface>, card: ApprovalRequest) => gate.resolveWithFreshIdentity(
+    const answer = (from: ReturnType<typeof testSurface>, card: ApprovalRequest | undefined) => {
+      if (!card) throw new Error("No card was shown");
+      return gate.resolveWithFreshIdentity(
       card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac, ...(card.userOwnedSurface && { userOwnedSurfaceChoice: "allow" }) } as ApprovalDecision, { surface: from, frame: "main" },
-    );
+      );
+    };
     return { desk, laptop, gate, answer, office: testSurface(desk), away: attached.surface };
   }
   const answerer = (decision: ApprovalDecision, requestId: string) => admitApprovalAnswer(decision, { requestId, toolName: "agent_spawn", toolUseId: undefined })?.answerer;
@@ -2148,8 +2151,8 @@ describe("a conversation shown on a paired computer", () => {
     const waiting = gate.requestAndWait(makeRequest({ id: "from-afar", sessionId, userOwnedSurface: "browser" }));
     const [card] = sentApprovalCards<ApprovalRequest>(laptop);
     expect(sentApprovalCards(desk)).toEqual([]);
-    await expect(answer(office, card!)).resolves.toBeFalsy();
-    await answer(away, card!);
+    await expect(answer(office, card)).resolves.toBeFalsy();
+    await answer(away, card);
     expect(answerer(await waiting, "from-afar")).toBe("paired-computer");
   });
 
@@ -2159,8 +2162,8 @@ describe("a conversation shown on a paired computer", () => {
     const [card] = sentApprovalCards<ApprovalRequest>(desk);
     expect(sentApprovalCards(laptop)).toEqual([]);
     expect(gate.listPendingRendererRequests(away)).toEqual([]);
-    await expect(answer(away, card!)).resolves.toBeFalsy();
-    await answer(office, card!);
+    await expect(answer(away, card)).resolves.toBeFalsy();
+    await answer(office, card);
     await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
   });
 
@@ -2172,8 +2175,8 @@ describe("a conversation shown on a paired computer", () => {
     gate.refreshRecipients();
     expect(settled(laptop)).toBe(1);
     expect(sentApprovalCards<ApprovalRequest>(desk)).toEqual([card]);
-    await expect(answer(away, card!)).resolves.toBeFalsy();
-    await answer(office, card!);
+    await expect(answer(away, card)).resolves.toBeFalsy();
+    await answer(office, card);
     expect(answerer(await waiting, "moving")).toBe("desk");
     expect(settled(desk)).toBe(1);
   });

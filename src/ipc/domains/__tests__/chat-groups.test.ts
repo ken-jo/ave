@@ -1566,6 +1566,8 @@ describe("ave:chat:* across several main windows", () => {
       await call(CHANNELS.chat.queueInput, { kind: "add", mode: "queue", generation: snapshot.generation, text: "and then" }, MAIN_CHAT_GROUP_ID);
       await vi.waitFor(() => expect(remote.window.webContents.send.mock.calls.filter(([channel]) => channel === CHANNELS.chat.queueUpdated).at(-1)?.[1])
         .toMatchObject({ chatGroupId: MAIN_CHAT_GROUP_ID, snapshot: { rows: [{ text: "next" }, { text: "and then" }] } }));
+      await atDesk(CHANNELS.chat.sessionResume, sessionId, MAIN_CHAT_GROUP_ID, { take: true });
+      await expect(atDesk(CHANNELS.chat.queueInput, { kind: "snapshot" }, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ snapshot: { rows: [{ text: "next" }, { text: "and then" }] } });
     });
 
     it("ends the main conversation with its window, and the office tile goes on", async () => {

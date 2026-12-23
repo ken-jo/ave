@@ -935,7 +935,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       ? deps.conversationCommandPort ?? createConversationCommandPort(groupDeps, surfaceRuntime)
       : createConversationCommandPort(groupDeps, surfaceRuntime);
     const liveTurn = createLiveTurnFrames();
-    const address: CoreTurnLoop = record ? `group:${groupCount += 1}` : "main";
+    if (record) groupCount += 1;
+    const address: CoreTurnLoop = record ? `group:${groupCount}` : "main";
     detach.push(desktopTurnStream(address, surfaceRuntime.timeline, { includeAnswerSucceeded: true }, (channel, payload) => {
       if (record && !lifecycle?.isActive(record)) return;
       liveTurn.note(payload);
@@ -1322,11 +1323,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       admission.release();
     }
   });
-  const placeMainGroup = (place: TilePlace | undefined): void => {
+  const placeMainGroup = (place: TilePlace | undefined, document = place?.document): void => {
     mainGroup.place = place;
     if (lifecycle) lifecycle.main.place = place === HOME_PLACE ? "home" : place ? asGroupPlace(place) : null;
     // What waits in its queue goes where it goes.
-    if (mainGroup.inputQueue && place?.document) primaryInputDocument = place.document;
+    if (mainGroup.inputQueue && document) primaryInputDocument = document;
   };
   /** The page that showed the main conversation is gone, or its tile was closed there: the conversation ends as in any closed tile. */
   const endMainGroupAway = async () => {
@@ -1385,7 +1386,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (asking === mainGroup) {
       const left = await asking.turns.trackSessionMutation(async () => { await mainGroup.loop.newConversation("main"); return true; });
       if (!left) return false;
-      if (!isCurrent() || !isGroupActive(holder) || !holder.place || asking.surfaceRuntime.activity.isBusy()) return false;
+      if (!isCurrent() || !isGroupActive(holder) || !holder.place || asking.surfaceRuntime.activity.isBusy()) {
+        tellTile(place, { sessionId: mainGroup.loop.getSessionId() });
+        return false;
+      }
       placeMainGroup(undefined);
     } else {
       if (!asking.record || asking.surfaceRuntime.activity.isBusy() || asking.loop.hasActiveTurn()) return false;
@@ -1397,7 +1401,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (holder.record) {
       lifecycle?.move(holder.record, asGroupPlace(place));
       holder.place = place;
-    } else placeMainGroup(place.label === MAIN_CHAT_GROUP_ID ? HOME_PLACE : place);
+    } else placeMainGroup(place.label === MAIN_CHAT_GROUP_ID ? HOME_PLACE : place, place.document);
     const sessionId = holder.loop.getSessionId();
     tellTile(place, { sessionId });
     tellTile(from, { sessionId, movedTo: { computer: environmentOf(holder)?.name ?? null } });
