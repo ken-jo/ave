@@ -274,7 +274,7 @@ export interface SubscriptionRuntimeInstallGuidance {
 
 /** The commands for one system. `commandIndex` is the place in the full table, which `subscriptionRuntimeInstallCommand` reads. */
 export function installCommandsForPlatform(
-  guidance: SubscriptionRuntimeInstallGuidance,
+  guidance: Pick<SubscriptionRuntimeInstallGuidance, "commands">,
   platform: SubscriptionRuntimeInstallPlatform,
 ): readonly (SubscriptionRuntimeInstallCommand & { readonly commandIndex: number })[] {
   return guidance.commands
