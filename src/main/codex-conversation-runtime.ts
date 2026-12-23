@@ -251,6 +251,7 @@ type CodexConversationTurnStatus = "completed" | "interrupted" | "failed";
 
 interface PendingTurnCompletion {
   readonly status: CodexConversationTurnStatus;
+  readonly stopReason?: "max_tokens";
   readonly providerError?: SubscriptionTransportDiagnosticError["providerError"];
 }
 
@@ -269,6 +270,8 @@ export interface CodexConversationTurnResult {
   threadId: string;
   turnId: string;
   status: CodexConversationTurnStatus;
+  // The model reached its output limit; the text so far is the answer.
+  stopReason?: "max_tokens";
   // Present only for a completed turn with an exact App Server `last` snapshot.
   tokenUsage?: CodexConversationTokenUsage;
   providerError?: SubscriptionTransportDiagnosticError["providerError"];
@@ -279,6 +282,14 @@ export interface CodexConversationTextDelta {
   turnId: string;
   itemId: string;
   delta: string;
+}
+
+// The whole text of one finished answer message.
+export interface CodexConversationCompletedText {
+  threadId: string;
+  turnId: string;
+  itemId: string;
+  text: string;
 }
 
 export interface CodexConversationReasoningDelta extends CodexConversationTextDelta {
@@ -306,6 +317,9 @@ export interface CodexConversationServerRequest {
 
 export interface CodexConversationCallbacks {
   onTextDelta?: (event: CodexConversationTextDelta) => void;
+  onTextCompleted?: (event: CodexConversationCompletedText) => void;
+  // Codex sends the request again, so the message it was writing will not be finished.
+  onRequestRetried?: () => void;
   onReasoningDelta?: (event: CodexConversationReasoningDelta) => void;
   onTurnCompleted?: (result: CodexConversationTurnResult) => void;
   onServerRequest?: (request: CodexConversationServerRequest) => void;
@@ -331,6 +345,8 @@ interface ActiveTurn {
   readonly pendingTokenUsageByTurnId: Map<string, CodexConversationTokenUsage>;
   // Bounded terminal-notification buffer until turn/start proves its exact id.
   readonly pendingCompletionByTurnId: Map<string, PendingTurnCompletion>;
+  // Error of a request Codex does not repeat, for a completion that names none.
+  lastError: CodexJsonRecord | null;
   settled: boolean;
   interruptPromise: Promise<void> | null;
   // App-owned temporary localImage files, removed on every terminal path.
@@ -613,6 +629,18 @@ function projectTurnStatus(value: unknown): CodexConversationTurnStatus {
   return "failed";
 }
 
+// App Server has no field for an answer cut at the output limit: the turn fails with this fixed message of its own.
+const OUTPUT_LIMIT_ERROR = "Incomplete response returned, reason: max_output_tokens";
+
+function projectTurnCompletion(turn: CodexJsonRecord | null): PendingTurnCompletion {
+  const status = projectTurnStatus(turn?.status);
+  if (status !== "failed") return { status };
+  const error = isCodexJsonRecord(turn?.error) ? turn.error : null;
+  if (typeof error?.message === "string" && error.message.endsWith(OUTPUT_LIMIT_ERROR)) return { status: "completed", stopReason: "max_tokens" };
+  const providerError = projectSubscriptionTransportErrorDiagnostics(turn, "turn-completion");
+  return { status, ...(providerError ? { providerError } : {}) };
+}
+
 // Project only `tokenUsage.last`: App Server's `total` is thread-cumulative and must never become a per-turn audit or renderer value.
 function projectTurnTokenUsage(
   payload: CodexJsonRecord,
@@ -829,6 +857,7 @@ export class CodexConversationRuntime {
       latestTokenUsage: undefined,
       pendingTokenUsageByTurnId: new Map<string, CodexConversationTokenUsage>(),
       pendingCompletionByTurnId: new Map<string, PendingTurnCompletion>(),
+      lastError: null,
       settled: false,
       interruptPromise: null,
       attachmentPaths: [],
@@ -1108,7 +1137,7 @@ export class CodexConversationRuntime {
     const completion = active.pendingCompletionByTurnId.get(turnId);
     active.pendingCompletionByTurnId.clear();
     if (completion) {
-      this.resolveTurnCompletion(active, turnId, completion.status, completion.providerError);
+      this.resolveTurnCompletion(active, turnId, completion);
     }
   }
 
@@ -1402,6 +1431,15 @@ export class CodexConversationRuntime {
       this.rejectUnsafeNativeItemStart(payload);
       return;
     }
+    if (method === "item/completed") {
+      const event = this.projectCompletedText(payload);
+      if (event) this.invokeCallback(this.activeTurn?.callbacks.onTextCompleted, event);
+      return;
+    }
+    if (method === "error") {
+      this.recordErrorNotification(payload);
+      return;
+    }
     if (method === "item/agentMessage/delta") {
       const event = this.projectTextDelta(payload);
       if (event) this.invokeCallback(this.activeTurn?.callbacks.onTextDelta, event);
@@ -1484,6 +1522,27 @@ export class CodexConversationRuntime {
     return { threadId, turnId, itemId, delta };
   }
 
+  private projectCompletedText(payload: CodexJsonRecord): CodexConversationCompletedText | null {
+    const item = isCodexJsonRecord(payload.item) ? payload.item : null;
+    const itemId = boundedIdentifier(item?.id);
+    if (item?.type !== "agentMessage" || !itemId || typeof item.text !== "string") return null;
+    const active = this.namedActiveTurn(payload);
+    return active?.turnId ? { threadId: active.threadId, turnId: active.turnId, itemId, text: item.text } : null;
+  }
+
+  private recordErrorNotification(payload: CodexJsonRecord): void {
+    const active = this.namedActiveTurn(payload);
+    if (!active) return;
+    if (payload.willRetry === true) this.invokeCallback(active.callbacks.onRequestRetried, undefined);
+    else active.lastError = isCodexJsonRecord(payload.error) ? payload.error : null;
+  }
+
+  // App Server can replay finished items of earlier turns, so these records never set the id of the active turn.
+  private namedActiveTurn(payload: CodexJsonRecord): ActiveTurn | null {
+    const active = this.activeTurn;
+    return active?.turnId && active.threadId === payload.threadId && active.turnId === payload.turnId ? active : null;
+  }
+
   private projectReasoningDelta(payload: CodexJsonRecord): CodexConversationReasoningDelta | null {
     const event = this.projectTextDelta(payload);
     const summaryIndex = payload.summaryIndex;
@@ -1529,8 +1588,7 @@ export class CodexConversationRuntime {
     const turnId = boundedIdentifier(turn?.id);
     if (!active || active.settled || !threadId || !turnId || active.threadId !== threadId) return;
 
-    const status = projectTurnStatus(turn?.status);
-    const providerError = status === "failed" ? projectSubscriptionTransportErrorDiagnostics(turn, "turn-completion") : undefined;
+    const completion = projectTurnCompletion(turn?.error || !active.lastError ? turn : { ...turn, error: active.lastError });
     // A terminal notification cannot establish identity: resumed/forked threads may replay historic completions before this request's turn/start reply.
     if (active.authoritativeTurnId === null) {
       // The first terminal status wins, matching immediate post-response semantics and preventing a replayed duplicate from changing it.
@@ -1541,27 +1599,25 @@ export class CodexConversationRuntime {
         this.abortTransport(new CodexConversationRuntimeError("codex-operation-failed"));
         return;
       }
-      active.pendingCompletionByTurnId.set(turnId, { status, ...(providerError ? { providerError } : {}) });
+      active.pendingCompletionByTurnId.set(turnId, completion);
       return;
     }
     if (active.authoritativeTurnId !== turnId) return;
-    this.resolveTurnCompletion(active, turnId, status, providerError);
+    this.resolveTurnCompletion(active, turnId, completion);
   }
 
   private resolveTurnCompletion(
     active: ActiveTurn,
     turnId: string,
-    status: CodexConversationTurnStatus,
-    providerError: SubscriptionTransportDiagnosticError["providerError"] | undefined,
+    completion: PendingTurnCompletion,
   ): void {
     const result: CodexConversationTurnResult = {
       threadId: active.threadId,
       turnId,
-      status,
-      ...(status === "completed" && active.latestTokenUsage
+      ...completion,
+      ...(completion.status === "completed" && active.latestTokenUsage
         ? { tokenUsage: active.latestTokenUsage }
         : {}),
-      ...(providerError ? { providerError } : {}),
     };
     this.resolveActiveTurn(active, result);
   }

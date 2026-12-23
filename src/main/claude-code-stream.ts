@@ -1,5 +1,6 @@
 import { isRecord } from "../shared/is-record.js";
 import type { SubscriptionPlanUsageWindow } from "../shared/subscription-plan-usage.js";
+import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
 import { parseClaudeCodePlanUsage } from "./subscription-plan-usage-parsers.js";
 
 export const CLAUDE_CODE_MCP_SERVER_NAME = "ave-host-tools";
@@ -66,11 +67,6 @@ function isAcceptedPlugin(plugin: unknown): boolean {
     && !DISABLED_BUILT_IN_PLUGINS.has(plugin.name);
 }
 
-interface ClaudeCodeText {
-  readonly type: "text_delta" | "text_replaced";
-  readonly text: string;
-}
-
 // Validates each user-requested print stream. Tool announcements never authorize a host call. Ave supplies complete history on every round, so native
 // session ids are checked but never resumed.
 export class ClaudeCodeStream {
@@ -78,9 +74,7 @@ export class ClaudeCodeStream {
   private result = false;
   private announcedHostTool = false;
   private hostToolAccepted = false;
-  // The answer so far: what complete records confirmed, and what partial records showed of the block that is still being written.
-  private confirmedText = "";
-  private partialText = "";
+  private readonly answer = new SubscriptionAnswerText();
   stopReason: "end_turn" | "max_tokens" = "end_turn";
   private readonly allowedTools: ReadonlySet<string>;
 
@@ -95,7 +89,7 @@ export class ClaudeCodeStream {
     this.hostToolAccepted = true;
   }
 
-  accept(event: unknown): ClaudeCodeText | null {
+  accept(event: unknown): SubscriptionAnswerEvent | null {
     if (!isRecord(event) || typeof event.type !== "string") invalid("record");
     // Metadata carries no answer, tool or execution authority.
     if (event.type === "system" && event.subtype !== "init") {
@@ -133,12 +127,11 @@ export class ClaudeCodeStream {
       if (event.parent_tool_use_id !== undefined && event.parent_tool_use_id !== null) invalid("stream-agent");
       if (!isRecord(event.event)) invalid("stream-event");
       // A repeated or continued request starts over; the CLI dropped the block it had not finished.
-      if (event.event.type === "message_start") return this.confirm("");
+      if (event.event.type === "message_start") return this.answer.confirm("");
       if (event.event.type !== "content_block_delta" || !isRecord(event.event.delta) || event.event.delta.type !== "text_delta") return null;
       const { text } = event.event.delta;
       if (typeof text !== "string") invalid("stream-event");
-      this.partialText += text;
-      return text ? { type: "text_delta", text } : null;
+      return this.answer.append(text);
     }
     if (event.type === "assistant") {
       if (event.parent_tool_use_id !== undefined && event.parent_tool_use_id !== null) invalid("assistant-agent");
@@ -166,7 +159,7 @@ export class ClaudeCodeStream {
           invalid(`assistant-${token(part.type)}`);
         }
       }
-      return this.confirm(text);
+      return this.answer.confirm(text);
     }
     if (event.type === "result") {
       if (event.permission_denials !== undefined
@@ -176,7 +169,7 @@ export class ClaudeCodeStream {
       this.result = true;
       if (event.stop_reason === "max_tokens") this.stopReason = "max_tokens";
       // The result also carries the actual answer. Project it when no assistant text was reported, without duplicating preceding text.
-      return this.confirm(this.confirmedText ? "" : event.result);
+      return this.answer.confirm(this.answer.confirmed ? "" : event.result);
     }
     if (event.type === "user" && isRecord(event.message)
       && Array.isArray(event.message.content)) {
@@ -189,15 +182,6 @@ export class ClaudeCodeStream {
 
   assertComplete(): void {
     if (!this.result) throw new ClaudeCodeStreamError("unfinished", "no-result");
-  }
-
-  // A complete record decides the text of its blocks. Partial text that it does not begin with was written for an answer the CLI gave up.
-  private confirm(text: string): ClaudeCodeText | null {
-    const shown = this.partialText;
-    this.partialText = "";
-    this.confirmedText += text;
-    if (!text.startsWith(shown)) return { type: "text_replaced", text: this.confirmedText };
-    return text.length > shown.length ? { type: "text_delta", text: text.slice(shown.length) } : null;
   }
 
   private isAllowedTool(name: string): boolean {

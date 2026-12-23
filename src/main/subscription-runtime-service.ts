@@ -57,6 +57,7 @@ import {
   type CodexConversationRuntimeOptions,
   type CodexConversationTokenUsage,
 } from "./codex-conversation-runtime.js";
+import { SubscriptionAnswerText, type SubscriptionAnswerEvent } from "./subscription-answer-text.js";
 import { SubscriptionToolBridge } from "./subscription-tool-bridge.js";
 import { catalogChatModelIds } from "../shared/model-catalog/vendor-models.js";
 import {
@@ -876,6 +877,12 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
       return new Promise<never>(() => undefined);
     });
 
+    const answer = new SubscriptionAnswerText();
+    const finishedItems = new Set<string>();
+    let openItem: string | null = null;
+    const pushAnswer = (event: SubscriptionAnswerEvent | null) => {
+      if (event && !toolBoundary && !aborted) queue.push(event);
+    };
     const turn = this.runtime.startTurn(
       {
         text,
@@ -886,8 +893,19 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
       },
       {
         onTextDelta: (event) => {
-          if (!toolBoundary && !aborted) queue.push({ type: "text_delta", text: event.delta });
+          if (finishedItems.has(event.itemId)) return;
+          // Codex does not announce every retry. A new message means that the open one will not be finished.
+          if (event.itemId !== openItem) pushAnswer(answer.confirm(""));
+          openItem = event.itemId;
+          pushAnswer(answer.append(event.delta));
         },
+        onTextCompleted: (event) => {
+          if (finishedItems.has(event.itemId)) return;
+          finishedItems.add(event.itemId);
+          openItem = null;
+          pushAnswer(answer.confirm(event.text));
+        },
+        onRequestRetried: () => pushAnswer(answer.confirm("")),
         onReasoningDelta: (event) => {
           if (!toolBoundary && !aborted) queue.push({ type: "reasoning_delta", text: event.delta });
         },
@@ -925,7 +943,7 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
             : undefined;
           queue.push({
             type: "message_complete",
-            stopReason: "end_turn",
+            stopReason: result.stopReason ?? "end_turn",
             ...(subscriptionUsage ? { subscriptionUsage } : {}),
           });
           queue.finish();
