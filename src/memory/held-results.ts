@@ -1,5 +1,6 @@
-// What the safety filter held back, and the passages the person sees. Kept apart from the conversation and out of reach of the agent's
-// file tools and shell (src/permissions/sensitive-paths.ts): whatever reads a session's rows finds only the mark there.
+// What the safety filter held back, and the passages the person sees. Kept apart from the conversation: whatever reads a session's rows
+// finds only the mark there. The agent's shell cannot read the folder, its file tools only after the person allows it on a card
+// (src/permissions/sensitive-paths.ts).
 import { createHash } from "node:crypto";
 import { readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
