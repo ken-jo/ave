@@ -436,7 +436,7 @@ describe("GitMarketplaceTab package sheet", () => {
     const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:agent-plugin:hook-kit");
     fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
     const review = await within(sheet).findByTestId("git-marketplace:review");
-    expect(review).toHaveTextContent("운영체제 격리가 없습니다");
+    expect(review).toHaveTextContent("컨테이너 없이 사용자 권한으로 실행됩니다");
     expect(review).toHaveTextContent("${PLUGIN_ROOT}/server/hook.js");
     fireEvent.click(within(review).getByTestId("git-marketplace:hook-consent:0").querySelector('[role="checkbox"]')!);
     fireEvent.click(within(sheet).getByTestId("git-marketplace:confirm"));
@@ -449,11 +449,11 @@ describe("GitMarketplaceTab package sheet", () => {
       hooks: [{ event: "pre", command: ["./hook"], timeoutMs: 1200, digest: "a".repeat(64) }] };
     const fake = fakeMarketplace({ sources: [team], entries: [item] });
     fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(item, { components }) });
-    fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(item, { components, hookConfinement: "user-permissions" }) });
+    fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(item, { components, startConfinement: "ask" }) });
     const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:agent-plugin:hook-kit");
     fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
     const review = await within(sheet).findByTestId("git-marketplace:review");
-    expect(review).toHaveTextContent("훅은 사용자 권한으로 실행됩니다");
+    expect(review).toHaveTextContent("그 시작도 허용해야만 격리 없이 시작됩니다");
     expect(within(review).getByTestId("git-marketplace:hook-consent:0").querySelector('[role="checkbox"]')).toBeEnabled();
   });
 

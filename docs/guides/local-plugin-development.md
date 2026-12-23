@@ -30,6 +30,27 @@ process builds require an admitted holder on a supported platform and execute
 from the sealed generation. Windows process-kind builds are unavailable.
 See [linked capture and activation](../architecture/plugin-deployment-model.md#linked-build-capture).
 
+## How Hooks And Servers Start
+
+**Extension confinement** in Settings > Permissions decides how the programs of
+approved hooks and stdio MCP servers start. It is off by default and separate from the
+shell sandbox. The approval dialog says which row applies at that moment. The setting is
+read when Ave starts.
+
+| State | An approved hook or stdio server |
+|---|---|
+| Off | Starts on the host with your permissions, with no further question |
+| On, macOS or Linux, container ready | Runs in the container |
+| On, Windows, container ready | Runs in the container. A program that the container does not accept is refused. An installed Ave can ask to run it once without isolation while someone is at the desktop; a development build refuses it |
+| On, no container available | Starts without isolation only after a person allows that start. With nobody present it does not start |
+| Isolation check running or failed | Refused |
+
+When extension confinement is turned off, parts that were approved while it was on run
+without it after a restart. Ave does not ask again. A server with its own confinement
+setting keeps that setting.
+
+A hook or server with a web address starts no program. Ave only connects to the address.
+
 ## Packaged Profiles
 
 The linked loop works from a packaged profile. Older development install

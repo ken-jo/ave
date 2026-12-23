@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Ho
 import { Input } from "../../../../components/ui/input.js";
 import { Textarea } from "../../../../components/ui/textarea.js";
 import { useTranslation } from "../../../../i18n/react.js";
+import { ComponentStartNotice } from "./ComponentStartNotice.js";
 import { studioErrorText } from "./labels.js";
 import type { PluginStudioApi, LocalExecutionReview, StudioAvailableParts, StudioDraft, StudioDraftView, StudioLocalPreview, StudioDiagnostic, StudioConnectorCopyPreview } from "../../../../shared/plugin-studio.js";
 import type { ComponentConsent } from "../../../../shared/git-marketplace.js";
@@ -58,6 +59,9 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
           <h4 className="font-mono text-micro font-semibold">{file.path}</h4>
           <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-micro">{file.text ?? t("pluginStudio.binaryFile")}</pre>
         </section>)}
+        <ComponentStartNotice confinement={preview.startConfinement}
+          servers={Object.entries(preview.components.mcpServers).flatMap(([name, server]) => !local || local.pendingMcp.includes(name) ? [server] : [])}
+          hooks={preview.components.hooks.filter((_hook, index) => !local || local.pendingHooks.includes(index))} />
         {Object.entries(preview.components.mcpServers).filter(([name]) => !local || local.pendingMcp.includes(name)).map(([name, server]) => <label key={name} className="flex items-start gap-2 rounded-md border p-2">
           <Checkbox checked={Object.hasOwn(approved, name) && approved[name] === true} onCheckedChange={(checked) => setApproved((current) => ({ ...current, [name]: checked === true }))} />
           <span className="text-micro"><strong>{local ? t("gitMarketplace.review.mcpConsent", { name }) : name}</strong> · {server.transport === "stdio" ? `${server.command} ${(server.args ?? []).join(" ")}` : server.url}
@@ -66,7 +70,6 @@ export function LocalPluginPackageSheet({ api, preview, onClose, onInstalled }: 
         {(local ? local.pendingHooks.length : preview.components.hooks.length) > 0 && <section className="space-y-2 rounded-md border p-3">
           <h4 className="font-semibold">{t("gitMarketplace.review.hookConsentTitle")}</h4>
           <p className="text-micro text-muted-foreground">{t("gitMarketplace.review.hookConsentHelp")}</p>
-          <p className="text-micro text-muted-foreground">{t(`gitMarketplace.review.hookConfinement.${preview.hookConfinement}`)}</p>
           {preview.components.hooks.map((hook, index) => (!local || local.pendingHooks.includes(index)) && <label key={index} className="flex items-start gap-2" data-testid={`plugin-studio:hook-consent:${index}`}>
             <Checkbox checked={approvedHooks[index] === true}
               onCheckedChange={(checked) => setApprovedHooks((current) => ({ ...current, [index]: checked === true }))} />

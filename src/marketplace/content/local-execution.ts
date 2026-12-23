@@ -1,5 +1,4 @@
-import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
-import type { StudioLocalPreview } from "../../shared/plugin-studio.js";
+import { componentStartConfinement } from "../../sandbox/component-start-confinement.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationActivityCoordinator } from "../../engine/conversation-activity-coordinator.js";
 import type { ScriptHookManager } from "../../hooks/script-hook-manager.js";
@@ -30,10 +29,6 @@ export interface LocalExecutionCandidate extends Omit<InstalledAgentPluginRuntim
   path: string;
 }
 
-export function localHookConfinement(): StudioLocalPreview["hookConfinement"] {
-  return process.platform !== "win32" && isMxcExtensionBackendSelected() ? "sandboxed" : "user-permissions";
-}
-
 interface LocalActivation {
   candidate: LocalExecutionCandidate;
   generation: LocalGeneration;
@@ -42,7 +37,7 @@ interface LocalActivation {
   revoked: AbortController;
   retirements: Promise<void>[];
   approvedComponents: LocalApprovedComponent[];
-  review?: LocalExecutionReview;
+  review?: Omit<LocalExecutionReview, "startConfinement">;
   approvalInterrupted?: boolean;
 }
 
@@ -82,7 +77,7 @@ export class LocalExecution {
   }
 
   reviews(sourceId: string): LocalExecutionReview[] {
-    return [...this.active.values()].flatMap(({ candidate, review }) => candidate.source.sourceId === sourceId && review ? [review] : []);
+    return [...this.active.values()].flatMap(({ candidate, review }) => candidate.source.sourceId === sourceId && review ? [{ ...review, startConfinement: componentStartConfinement() }] : []);
   }
 
   approvedComponents(sourceId: string): LocalApprovedComponent[] {
@@ -282,7 +277,7 @@ export class LocalExecution {
     const pendingHooks = hooks.filter(({ index, approved }) => !approved && digests.hooks[index] !== null).map(({ index }) => index);
     active.review = pendingMcp.length || pendingHooks.length ? {
       previewId: randomUUID(), name: packageName, path: candidate.path, scope: candidate.source.scope,
-      components, pendingMcp, pendingHooks, hookConfinement: localHookConfinement(),
+      components, pendingMcp, pendingHooks,
     } : undefined;
   }
 
