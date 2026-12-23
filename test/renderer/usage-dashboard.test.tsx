@@ -94,14 +94,14 @@ function workspaceStatsApi(overrides: Record<string, unknown> = {}) {
 
 describe("UsageDashboard — background", () => {
   const at = new Date().toISOString();
-  const unpriced = { vendorProvider: "openai", vendorModel: "m", tokenUsage: { inputTokens: 0, outputTokens: 0 }, pricing: { source: "unknown" } };
+  const unpriced = { vendorProvider: "openai", vendorModel: "m", tokenUsage: { inputTokens: 0, outputTokens: 0 }, pricing: { source: "unknown" as const } };
 
   it("lists each kind, keeps subscription use on its own line and leaves the ranking to conversations", async () => {
     const summary = computeUsageSummary([
-      { timestamp: at, sessionId: "talk", input: "hello", usageByModel: [{ ...unpriced, tokenUsage: { inputTokens: 5, outputTokens: 5 }, pricing: { source: "user", rates: { inputPer1M: 1, outputPer1M: 1 } } }] },
-      { timestamp: at, sessionId: "", background: "memory", usageByModel: [{ ...unpriced, tokenUsage: { inputTokens: 1_000_000, outputTokens: 0 }, pricing: { source: "user", rates: { inputPer1M: 2, outputPer1M: 2 } } }] },
-      { timestamp: at, sessionId: "", background: "memory", subscriptionUsage: [{ provider: "claude-code", model: "claude-sonnet-4-6", source: "provider-reported", billable: false, inputTokens: 300, outputTokens: 40, totalTokens: 340 }] },
-      { timestamp: at, sessionId: "", background: "permission", usageByModel: [unpriced] },
+      { type: "turn", timestamp: at, sessionId: "talk", input: "hello", usageByModel: [{ ...unpriced, tokenUsage: { inputTokens: 5, outputTokens: 5 }, pricing: { source: "user", rates: { inputPer1M: 1, outputPer1M: 1 } } }] },
+      { type: "turn", timestamp: at, sessionId: "", background: "memory", usageByModel: [{ ...unpriced, tokenUsage: { inputTokens: 1_000_000, outputTokens: 0 }, pricing: { source: "user", rates: { inputPer1M: 2, outputPer1M: 2 } } }] },
+      { type: "turn", timestamp: at, sessionId: "", background: "memory", subscriptionUsage: [{ provider: "claude-code", model: "claude-sonnet-4-6", source: "provider-reported", billable: false, inputTokens: 300, outputTokens: 40, totalTokens: 340 }] },
+      { type: "turn", timestamp: at, sessionId: "", background: "permission", usageByModel: [unpriced] },
     ]);
     await renderDashboard(usageDashboardApi(summary));
     const card = await screen.findByTestId("background-usage");

@@ -95,7 +95,7 @@ interface SubscriptionUsageSummary {
 }
 
 /** One kind of background use, in the page's two separate accounts: priced calls and subscription tokens. */
-export interface BackgroundUsageTotals {
+interface BackgroundUsageTotals {
   kind: BackgroundUsageKind;
   usage: UsageTotals;
   subscription: SubscriptionUsageTotals;

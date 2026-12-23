@@ -1,5 +1,6 @@
 import type { LLMSettings } from "../data/settings-store.js";
 import { createLogger } from "../lib/logger.js";
+import { resolveSubscriptionImageTokenRoute } from "../shared/context-budget.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { SubscriptionUsageTelemetry } from "../shared/subscription-runtime.js";
 import type { LLMProvider, LLMVendor, StreamEvent, StreamTurnParams, TokenUsage } from "./llm/types.js";
@@ -73,10 +74,13 @@ export async function* streamBackgroundCall(
   } finally {
     if (answered || usage || (sent && params.abortSignal?.aborted)) {
       const kind = params.functionId ?? MODEL_CALL_FUNCTION_IDS.unclassified;
-      const subscription = provider.subscriptionRuntime && createSubscriptionUsageCollector().record(
-        provider.subscriptionRuntime,
+      const runtime = provider.subscriptionRuntime;
+      const subscription = runtime && createSubscriptionUsageCollector().record(
+        runtime,
         { text, thought, thinkingBlocks: [], toolCalls: [], ...(subscriptionUsage ? { subscriptionUsage } : {}) },
-        estimateRequestInputProjection({ ...params, toolSchemas: params.tools ?? [] }, provider).totalTokens,
+        estimateRequestInputProjection({
+          ...params, toolSchemas: params.tools ?? [], imageTokenRoute: resolveSubscriptionImageTokenRoute(runtime),
+        }, provider).totalTokens,
       );
       reportBackgroundCall({
         kind, ...served, ...(usage ? { usage } : {}), ...(subscription ? { subscription } : {}), ...(llm ? { llm } : {}),

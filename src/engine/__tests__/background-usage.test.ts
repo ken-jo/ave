@@ -11,8 +11,10 @@ import { MemoryManager } from "../../memory/memory-manager.js";
 import { MemoryReviewerService, type MemoryReviewTask } from "../../memory/memory-reviewer-service.js";
 import { judgeRequest, judgeSettings } from "../../permissions/judge/__tests__/judge-request-fixture.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { resolveSubscriptionImageTokenRoute } from "../../shared/context-budget.js";
 import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import { freshVendorBlocks } from "../../shared/llm-vendor-defaults.js";
+import { estimateMultimodalTokenOverhead } from "../../shared/multimodal-token-estimate.js";
 import { setBackgroundUsageRecorder } from "../background-usage.js";
 import { BackgroundUsageLog } from "../background-usage-log.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams, StructuredOutputRequest } from "../llm/types.js";
@@ -67,9 +69,8 @@ async function setup(mode: Mode = "api", provider = fakeProvider(mode, () => ans
   const manager = new MemoryManager({ aveDir: mkdtempSync(join(tmpdir(), "usage-main-")) });
   await manager.sessions.saveSession(SESSION, savedTurn(mode, "m1"));
   const vendors = freshVendorBlocks();
-  vendors.openai.model = MODEL;
   const llm = {
-    provider: "openai", vendors, pricingOverrides: [{ vendor: "openai", model: MODEL, ...RATES }],
+    provider: "openai", vendors: { ...vendors, openai: { ...vendors.openai, model: MODEL } }, pricingOverrides: [{ vendor: "openai", model: MODEL, ...RATES }],
     ...(mode === "subscription" ? { activeChatRuntime: { kind: "subscription", provider: "claude-code", model: PLAN_MODEL } } : {}),
   } as unknown as LLMSettings;
   const dir = join(mkdtempSync(join(tmpdir(), "usage-calls-")), "usage");
@@ -176,11 +177,28 @@ describe.each(["api", "subscription"] as const)("background calls on the usage p
   });
 });
 
+it("estimates the images of an unreported subscription call on the model's own tier", async () => {
+  const s = await setup("subscription", fakeProvider("subscription", async function* () {
+    yield { type: "text_delta", text: "summary" };
+    yield { type: "message_complete", stopReason: "end_turn" };
+  }));
+  const image = (width: number, height: number) => ({ type: "image" as const, image: "", mimeType: "image/png", width, height });
+  const estimated = async (part: ReturnType<typeof image>) => {
+    await generateTextOnCachedPrefix(s.provider, s.llm,
+      { model: PLAN_MODEL, systemPrompt: "s", messages: [{ role: "user", content: [part] }], functionId: MODEL_CALL_FUNCTION_IDS.compaction }, "p");
+    return (await s.recorded()).at(-1)?.subscription?.inputTokens ?? 0;
+  };
+  const [small, large] = [image(100, 100), image(2000, 1000)];
+  const route = resolveSubscriptionImageTokenRoute({ provider: "claude-code", model: PLAN_MODEL });
+  expect(await estimated(large) - await estimated(small))
+    .toBe(estimateMultimodalTokenOverhead([large], route) - estimateMultimodalTokenOverhead([small], route));
+});
+
 it("prices the reviewer and the judge from their own provider when the chat uses another", async () => {
   const s = await setup();
   const baseUrl = "https://review.example/v1";
   const model = { vendor: "openai-compatible" as const, model: "review-model",
-    route: { baseUrl, credentialScope: "review-key", marketplaceProviderPresetId: "review-route" } };
+    route: { vendor: "openai-compatible" as const, baseUrl, credentialScope: "review-key", marketplaceProviderPresetId: "review-route" } };
   const key = llmModelListCacheKey(model.vendor, baseUrl, "review-route");
   const llm = { ...s.llm, modelListCache: { [key]: { vendor: model.vendor, baseUrl, credentialScope: "review-route", endpoint: `${baseUrl}/models`,
     models: [model.model], modelEntries: [{ id: model.model, pricing: { prompt: "0.000001", completion: "0.000002" } }], fetchedAt: new Date().toISOString() } } };
@@ -217,7 +235,7 @@ it("counts a suggested replies call", async () => {
   const provider = { ...fakeProvider("api", () => answer("api")),
     generateStructured: async ({ onUsage }: StructuredOutputRequest) => { onUsage?.(USAGE); return { suggestions: [] }; } };
   const s = await setup("api", provider);
-  await generateSuggestedReplies({ provider, model: MODEL }, undefined, "hi", "a long answer", new AbortController().signal, () => true);
+  await generateSuggestedReplies({ provider, model: MODEL }, [], "hi", "a long answer", new AbortController().signal, () => true);
   expect(await s.shown()).toMatchObject({ today: BOTH, kinds: [["suggestedReplies", USAGE]] });
 });
 
@@ -226,7 +244,7 @@ it("records suggested replies cut off by the user as unknown cost", async () => 
   const provider = { ...fakeProvider("api", () => answer("api")),
     generateStructured: async () => { abort.abort(); throw new DOMException("stopped", "AbortError"); } };
   const s = await setup("api", provider);
-  await generateSuggestedReplies({ provider, model: MODEL }, undefined, "hi", "a long answer", abort.signal, () => true);
+  await generateSuggestedReplies({ provider, model: MODEL }, [], "hi", "a long answer", abort.signal, () => true);
   expect((await s.shown()).summary.background).toMatchObject([{ kind: "suggestedReplies", usage: { unknownCostTurns: 1 } }]);
 });
 
