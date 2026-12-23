@@ -66,12 +66,12 @@ vi.mock("../codex-executable-artifact.js", async (original) => {
   return { ...actual, openExecutableFile: async (path: string) => {
     if (typeof constants.O_NOFOLLOW === "number") return actual.openExecutableFile(path);
     const before = await fs.lstat(path, { bigint: true });
-    if (!before.isFile() || before.isSymbolicLink()) throw new actual.CodexExecutableArtifactError();
+    if (!before.isFile() || before.isSymbolicLink()) throw new Error();
     const handle = await fs.open(path, constants.O_RDONLY);
     const opened = await handle.stat({ bigint: true });
     if (opened.dev !== before.dev || opened.ino !== before.ino || opened.size !== before.size) {
       await handle.close();
-      throw new actual.CodexExecutableArtifactError("Executable changed while opening");
+      throw new Error("Executable changed while opening");
     }
     return handle;
   } };
@@ -273,8 +273,7 @@ describe.each([
     const options = call[1];
     expect(options).toMatchObject({ credentials: "omit" });
     await expect(options.authorizeTarget(new URL("https://download.documentfoundation.org/libreoffice/stable/26.8.1/x.dmg"))).rejects.toMatchObject({ code: "download-failed" });
-    expect(fixtures.verifyPlatform).toHaveBeenNthCalledWith(1, app.root, expect.anything(), "admission", undefined);
-    expect(fixtures.verifyPlatform).toHaveBeenNthCalledWith(2, app.root, expect.anything(), "readiness", undefined);
+    expect(fixtures.verifyPlatform.mock.calls).toEqual([[app.root, expect.anything(), "admission", undefined]]);
     const installation = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
     ok(installation);
     expect(installation).toMatchObject({ executable: app.executable, unopkg: app.unopkg, version: "26.8.3.1" });
@@ -356,7 +355,7 @@ describe.each([
     fixtures.system.mockResolvedValue("26.8.4.1\n");
     const updated = await installer.getVerifiedDocumentEngineInstallation(new AbortController().signal);
     expect(updated).toMatchObject({ executable: app.executable, version: "26.8.4.1" });
-    expect(fixtures.verifyPlatform).toHaveBeenCalledTimes(3);
+    expect(fixtures.verifyPlatform.mock.calls.map(([, , purpose]) => purpose)).toEqual(["admission", "admission"]);
   });
 
   it("refuses a spawn once Ave's extension bytes changed, and reports it", async () => {
@@ -395,48 +394,13 @@ it("refuses a macOS version file replaced after signature verification", async (
   expect(await readdir(join(home, "document-engine"))).toEqual([]);
 });
 
-it("rechecks the macOS bundle seal before publishing a committed installation", async () => {
-  const app = await installApp();
-  const sealed = join(app.root, "Contents", "sealed-resource");
-  await writeFile(sealed, "signed");
-  fixtures.verifyPlatform.mockImplementation(async () => {
-    if (await readFile(sealed, "utf8") !== "signed") throw new Error("Invalid bundle seal");
-  });
-  const namespace = join(home, "document-engine");
-  const receipt = join(namespace, "installation.json");
-  const { setAtomicWriteGuard } = await import("../../lib/atomic-file.js");
-  setAtomicWriteGuard(path => path === receipt ? {
-    committed() { writeFileSync(sealed, "changed"); },
-    failed() {},
-  } : undefined);
-  try {
-    const phases: string[] = [];
-    await expect.soft(installer.installDocumentEngine(state => phases.push(state.phase), new AbortController().signal))
-      .rejects.toMatchObject({ code: "signature-failed" });
-    expect.soft(phases).not.toContain("ready");
-    expect(await readdir(namespace)).toEqual([]);
-  } finally {
-    setAtomicWriteGuard(undefined);
-  }
-});
-
-it.each([true, false])("reports an engine integrity error on the first conversion after a seal failure (status read: %s)", async (readStatus) => {
-  const app = await installApp();
-  const sealed = join(app.root, "Contents", "sealed-resource");
-  await writeFile(sealed, "signed");
-  fixtures.verifyPlatform.mockImplementation(async () => {
-    if (await readFile(sealed, "utf8") !== "signed") throw new Error("Invalid bundle seal");
-  });
+it("reports an engine integrity error when the publisher check refuses a start", async () => {
+  await installApp();
   const signal = new AbortController().signal;
   await installer.installDocumentEngine(() => {}, signal);
   const admitted = await installer.getVerifiedDocumentEngineInstallation(signal);
   ok(admitted);
-  await writeFile(sealed, "changed");
-  // The sealed resource has its own identity, outside the recorded path anchors.
-  expect(() => admitted.assertCurrent()).not.toThrow();
-  if (readStatus) {
-    await expect(installer.getDocumentEngineInstallationState()).rejects.toMatchObject({ code: "signature-failed" });
-  }
+  fixtures.verifyPlatform.mockRejectedValue(new Error("Document engine signature is invalid"));
 
   const { createDocumentObservationEngine } = await import("../../observation/libreoffice-engine.js");
   const { spawnManaged } = await import("../managed-child-processes.js");
@@ -457,31 +421,47 @@ it.each([true, false])("reports an engine integrity error on the first conversio
   }
 });
 
-it("refuses macOS readiness when a sealed resource changes during the private slot ACL check", async () => {
+it("verifies the whole macOS app once for a status read and documents opened together, and again after a program was replaced", async () => {
   const app = await installApp();
-  const sealed = join(app.root, "Contents", "sealed-resource");
-  await writeFile(sealed, "signed");
-  fixtures.verifyPlatform.mockImplementation(async () => {
-    if (await readFile(sealed, "utf8") !== "signed") throw new Error("Invalid bundle seal");
-  });
   const signal = new AbortController().signal;
   await installer.installDocumentEngine(() => {}, signal);
-  const admitted = await installer.getVerifiedDocumentEngineInstallation(signal);
-  ok(admitted);
-  const slot = join(home, "document-engine", "slot-");
-  fixtures.privateLocation.mockImplementation(async ([entry]: [{ path: string }]) => {
-    if (entry.path.startsWith(slot)) {
-      await writeFile(sealed, "changed");
-      admitted.assertCurrent();
-    }
-  });
+  // The next run of Ave: the extension is installed, nothing is admitted yet.
+  vi.resetModules();
+  installer = await import("../document-engine-installation.js");
+  installer._setDocumentEngineAppCandidatesForTest([app]);
+  fixtures.verifyPlatform.mockClear();
+  const fullChecks = (): number => fixtures.verifyPlatform.mock.calls.filter(([, , purpose]) => purpose !== "launch").length;
+  const open = async (): Promise<void> => {
+    const installation = await installer.getVerifiedDocumentEngineInstallation(signal);
+    ok(installation);
+    await installation.verifyBeforeSpawn(signal);
+  };
+  // A status read starts the check, and the two documents opened meanwhile wait for that same one.
+  expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "verifying-installation" });
+  await Promise.all([open(), open()]);
+  await open();
+  expect(await installer.getDocumentEngineInstallationState()).toMatchObject({ phase: "ready" });
+  expect(fullChecks()).toBe(1);
+  expect(fixtures.verifyPlatform.mock.calls.filter(([, , purpose]) => purpose === "launch")).toHaveLength(3);
 
-  const publish = vi.fn();
-  await expect.soft(installer.readDocumentEngineInstallationState(publish)).rejects.toMatchObject({ code: "signature-failed" });
-  expect(publish).not.toHaveBeenCalled();
+  const replaceProgram = async (content: string): Promise<void> => {
+    await rm(app.executable);
+    await writeFile(app.executable, content);
+    await chmod(app.executable, 0o755);
+  };
+  await replaceProgram("engine, replaced");
+  fixtures.verifyPlatform.mockRejectedValueOnce(new Error("Document engine signature is invalid"));
+  await expect(open()).rejects.toMatchObject({ code: "signature-failed" });
+  // The refused program stays refused; only another change of the app asks again.
+  await expect(open()).rejects.toMatchObject({ code: "signature-failed" });
+  expect(fullChecks()).toBe(2);
+  await replaceProgram("engine, replaced once more");
+  await open();
+  await open();
+  expect(fullChecks()).toBe(3);
 });
 
-it("waits for one async private slot ACL check before verifying the macOS seal and publishing status", async () => {
+it("waits for one async private slot ACL check before publishing the macOS status", async () => {
   await installApp();
   const signal = new AbortController().signal;
   await installer.installDocumentEngine(() => {}, signal);
@@ -493,16 +473,13 @@ it("waits for one async private slot ACL check before verifying the macOS seal a
       steps.push("slot ACL checked");
     }
   });
-  fixtures.verifyPlatform.mockImplementationOnce(async () => {
-    steps.push("seal verified");
-  });
 
   const state = await installer.readDocumentEngineInstallationState(state => {
     steps.push("status published");
     return state;
   });
   expect(state.phase).toBe("ready");
-  expect(steps).toEqual(["slot ACL checked", "seal verified", "status published"]);
+  expect(steps).toEqual(["slot ACL checked", "status published"]);
 });
 
 it.each(["namespace mode", "route ACL"])("refuses macOS publication when the private %s changes after the receipt read", async (change) => {
@@ -518,7 +495,7 @@ it.each(["namespace mode", "route ACL"])("refuses macOS publication when the pri
       const close = handle.close.bind(handle);
       vi.spyOn(handle, "close").mockImplementationOnce(async () => {
         await close();
-        if (change === "namespace mode") fixtures.verifyPlatform.mockImplementationOnce(async () => { writableNamespace = namespace; });
+        if (change === "namespace mode") fixtures.privateLocation.mockImplementation(async () => { writableNamespace = namespace; });
         else fixtures.privateLocation.mockImplementation(async ([entry]: [{ path: string }]) => {
           if (entry.path.startsWith(join(namespace, "slot-"))) throw new Error("Private route access rules changed");
         });

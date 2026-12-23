@@ -615,9 +615,10 @@ describe("PlatformBridgeDeliveryAdapter", () => {
     const stream = new ClaudeCodeStream([]);
     stream.accept({ type: "system", subtype: "init", session_id: records[0]?.session_id, tools: [], mcp_servers: [] });
     for (const record of records) {
-      const output = stream.accept(record);
-      if (output?.type === "text_delta") publish({ kind: "assistant.text.delta", text: output.text });
-      if (output?.type === "text_replaced") publish({ kind: "assistant.text.replaced", ownerDetail: { text: output.text } });
+      for (const output of stream.accept(record)) {
+        if (output.type === "text_delta") publish({ kind: "assistant.text.delta", text: output.text });
+        if (output.type === "text_replaced") publish({ kind: "assistant.text.replaced", ownerDetail: { text: output.text } });
+      }
     }
     firstSend.resolve();
     await channel.waitForIdle();

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlink
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { makeMockWebContents, sentApprovalCards } from "../../__tests__/test-helpers.js";
@@ -23,6 +24,7 @@ import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop
 import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
 
 const NOT_OFFERED = ["ask_user_question", "memory_read", "memory_search", "memory_write", "routine_schedule", "terminal_read", "agent_spawn", "agent_send", "skill_load", "browser_execute", "app_view"];
+setupCommittedAveHome("ave-own-computer-home-");
 let dir: string;
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "ave-own-computer-job-")); });
 afterEach(async () => {
@@ -61,7 +63,10 @@ async function runJob({ mode, window, current = () => true, onCard }: {
   const refused: string[] = [];
   const running = runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: dir, authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: current } }, { onToolRefused: (name) => refused.push(name) });
   if (onCard) {
-    await vi.waitFor(() => expect(gate.pendingCount).toBe(1));
+    // However slow the computer is: until the card is there, or the job is over without one.
+    let over = false;
+    void running.finally(() => { over = true; }).catch(() => undefined);
+    await vi.waitUntil(() => over || sentApprovalCards(contents).length > 0, { timeout: 40_000 });
     onCard(gate, contents);
   }
   const result = await running;

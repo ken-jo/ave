@@ -25,12 +25,17 @@ export function isDeterministicProviderRequestRejection(raw: string): boolean {
   return DETERMINISTIC_REQUEST_REJECTION_RE.test(raw);
 }
 
-const CONFIGURED_PROXY_RE = /the configured proxy .*?(could not be reached|asks for a password|refused the connection|cannot be used)/;
+const CONFIGURED_PROXY_RE = /the configured proxy .*?(did not accept the user name or password|could not be reached|asks for a password|refused the connection|cannot be used)/;
 
 /** A proxy that needs a password or is of an unsupported kind answers every attempt alike. */
 export function isPermanentProxyFailure(raw: string): boolean {
   const cause = CONFIGURED_PROXY_RE.exec(raw.toLowerCase())?.[1];
-  return cause === "asks for a password" || cause === "cannot be used";
+  return cause === "did not accept the user name or password" || cause === "asks for a password" || cause === "cannot be used";
+}
+
+/** No connection to the server came about. Read before any status code: an address may hold the digits of one in its port. */
+export function isConnectionFailure(raw: string): boolean {
+  return /econnrefused|econnreset|enotfound|ehostunreach|cannot connect to api|fetch failed/i.test(raw) || classifyProviderError(raw).category === "network";
 }
 
 export function classifyProviderError(raw: string): ClassifiedError {
@@ -41,7 +46,9 @@ export function classifyProviderError(raw: string): ClassifiedError {
   if (proxy !== undefined) {
     return {
       category: "network",
-      userMessage: proxy === "asks for a password"
+      userMessage: lower.includes("did not accept the user name or password")
+        ? t("be_errorClassifier.proxyPasswordRejected")
+        : proxy === "asks for a password"
         ? t("be_errorClassifier.proxyPassword")
         : proxy === "cannot be used" ? t("be_errorClassifier.proxyUnusable") : t("be_errorClassifier.proxyUnreachable"),
       rawError: raw,

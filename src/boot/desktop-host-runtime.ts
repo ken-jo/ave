@@ -1,4 +1,5 @@
 import { gateSiteNotifications } from "../main/side-browser-webview.js";
+import { configureProxyDoor, dropProxyDoorConnections } from "../main/proxy-door.js";
 import { approvalPresentationDenial, installApprovalCardPresenters } from "../permissions/approval-presentation.js";
 import { desktopApprovalCardPresenters, pickNativeFiles } from "../main/desktop-approval-presentation.js";
 import { closeMainWindowDocuments } from "../main/main-window-host.js";
@@ -31,6 +32,7 @@ import { getBrowserWorkspaceService } from "../main/browser/browser-workspace-de
 import { desktopDeviceCode, desktopOAuthLogin } from "./desktop-device-code.js";
 import { desktopPluginWindows } from "./desktop-plugin-windows.js";
 import type { BootHost } from "./host-runtime.js";
+import type { DesktopProxy } from "./desktop-proxy.js";
 import { desktopResourcePath } from "../main/desktop-resource-path.js";
 import { queryWindowsDocumentsDirectory } from "../main/windows-path-kind-launcher.js";
 import { relaunchDesktopHost } from "./desktop-relaunch.js";
@@ -38,7 +40,7 @@ import { settingsFilePath } from "../data/settings-store.js";
 import { logStartStep } from "../main/start-step-log.js";
 import { protectRuntimeSettingsPath } from "../permissions/sensitive-paths.js";
 
-export function createDesktopBootHost(projectRoot: string): BootHost {
+export function createDesktopBootHost(projectRoot: string, proxy: DesktopProxy): BootHost {
   const openLogin: OpenOAuthLogin = desktopOAuthLogin((url, options) => {
     const parent = getPrimaryMainWindow();
     if (!parent || parent.isDestroyed()) throw new Error("OAuth login requires a main window");
@@ -61,7 +63,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
   const osNotifications = () => !isIsolatedCopyStart();
   const dock = desktopFloatingDock(() => new ElectronFloatingDockSurface(hostDockThemeSource));
   const resolveProxy = desktopProxy(url => session.defaultSession.resolveProxy(url));
-  const providers = createProviderTransport({ resolveProxy, configuredEndpointCa: () => tls.getCACertificates("system") });
+  const providers = createProviderTransport({ proxySetting: () => proxy.setting(), resolveProxy, configuredEndpointCa: () => tls.getCACertificates("system") });
   logStartStep("system language");
   const host: BootHost = {
     execPath: process.execPath,
@@ -71,9 +73,13 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
     systemLocale: app.getPreferredSystemLanguages()[0] ?? "en",
     isPackaged: app.isPackaged,
     encryption: desktopEncryption(desktopSecretEncryption),
-    ...createDesktopNetworkFetch(),
+    ...createDesktopNetworkFetch(proxy),
     providerFetch: providers.providerFetch,
     resolveProviderRoutes: providers.resolveProviderRoutes,
+    followProxySetting: (source) => {
+      configureProxyDoor({ inUse: () => source.get("upstreamProxy").mode === "manual", routes: providers.resolveProviderRoutes });
+      return proxy.follow(source, providers.invalidateRoutes, dropProxyDoorConnections);
+    },
     resolveProxy,
     exit: (code) => app.exit(code),
     relaunch: () => relaunchDesktopHost(app),

@@ -165,7 +165,7 @@ import { attachHostShellControlChannel, authorizeShellStart, hostShellGrantAutho
 import { spawnWithImageHold } from "./shell-image-hold.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../permissions/sandbox-write-jail.js";
 import { linkedWorktreeGitReads } from "../permissions/linked-worktree-gitdir.js";
-import { UnattendedShellIsolationError } from "../permissions/unattended-lane-registry.js";
+import { UnattendedShellIsolationError, unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
 import { resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   assertManagedChildProcessAdmissionOpen,
@@ -4687,8 +4687,9 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     }
     const commandReadPaths: string[] = [];
     const policyCwd = mxcCwdIdentity?.realpath ?? resolvedCwd;
+    // A shell held to its folder never gets the repository around it.
     const enclosingRepository = protectedReadPayload !== undefined ? protectedReadPayload.enclosingRepository
-      : hostShellPlan.substrate === "mxc" ? await discoverEnclosingRepository(ctx.cwd, policyCwd, ctx.abortSignal) : undefined;
+      : hostShellPlan.substrate === "mxc" && !unattendedShellProfileOf(boundarySessionOf(ctx)) ? await discoverEnclosingRepository(ctx.cwd, policyCwd, ctx.abortSignal) : undefined;
     const commandPathViolation = withWindowsRuntimePathFacts(() => findPowerShellAstPathViolation(
       protectedReadPayload?.resolvedAst ?? commandAst,
       policyCwd,

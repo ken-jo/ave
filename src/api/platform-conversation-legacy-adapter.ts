@@ -167,6 +167,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         ...(event.ownerDetail.systemNotice === undefined
           ? {}
           : { systemNotice: event.ownerDetail.systemNotice }),
+        ...(event.failure === undefined ? {} : { failureCategory: event.failure.category }),
       }));
     case "permission.mode.changed":
       return streamFrame(streamChannel, withStreamId({ type: "permission_mode_changed", mode: event.mode }));

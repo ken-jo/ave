@@ -178,14 +178,13 @@ test("a job runs in the released folder in the default mode, asks only there, an
         window.aveApi.ownComputers.readSentJob(computer, folderId, job), { computer: first.computer, folderId: folder, job: id });
       const idOf = (answer: typeof first) => answer.sent.ok ? answer.sent.job.id : "";
 
-      // This computer is set to allow everything, and still each write asks here: a job runs in the default mode.
+      // This computer is set to allow everything, and still a protected write asks here: a job runs in the default mode. What it can
+      // put back in its folder is written without a question.
       const card = pages.office.getByTestId("tool-approval-panel");
-      await expect(card).toContainText("june.md", { timeout: 30_000 });
+      await expect(card).toContainText(".git/config", { timeout: 30_000 });
       await expect(pages.laptop.getByTestId("tool-approval-panel")).toHaveCount(0);
       expect(await read(idOf(first))).toMatchObject({ job: { phase: "running", note: "그 컴퓨터에서 답을 기다립니다." } });
       await shoot("job");
-      await card.getByRole("button", { name: "한 번만 허용" }).click();
-      await expect(card).toContainText(".git/config", { timeout: 30_000 });
       expect(await readFile(join(reports, "june.md"), "utf8")).toBe("June: 12\n");
       await card.getByRole("button", { name: "거부", exact: true }).click();
       await expect.poll(() => read(idOf(first)), { timeout: 30_000 }).toMatchObject({

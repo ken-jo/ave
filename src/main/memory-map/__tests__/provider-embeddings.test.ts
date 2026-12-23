@@ -61,7 +61,11 @@ async function fixture(allowedDomains = ['127.0.0.1']) {
   const catalog = { authorizationScopeId: 'scope', excluded: 0, records: Array.from({ length: 2 }, (_, i) => ({ memoryId: `id-${i}`, contentRevision: `r-${i}`, title: `Title ${i}`, text: `Private memory ${i}`, sourceKind: 'user' as const })) };
   const progress: MemoryMapProgress[] = [];
   const host = new MemoryMapHost({ namespace, provider, validatedModelPath: async () => { throw new Error('Local model must not load'); }, onProgress: value => progress.push(value) });
-  return { modelEntries: llm.modelListCache.saved.modelEntries, models: llm.modelListCache.saved.models, baseUrl, addPreset: (preset: { providerId: string; requiresApiKey: boolean; baseUrl: string }) => { presets.push(preset); }, changeEndpoint: () => {
+  return { modelEntries: llm.modelListCache.saved.modelEntries, models: llm.modelListCache.saved.models, baseUrl, addPreset: (preset: { providerId: string; requiresApiKey: boolean; baseUrl: string }) => { presets.push(preset); },
+    addOllamaList: () => {
+      const endpoint = 'http://localhost:11434/v1';
+      Object.assign(llm.modelListCache, { ollama: { vendor: 'ollama', endpoint: `${endpoint}/models`, models: ['vectors'], modelEntries: [{ id: 'vectors', outputModalities: ['embedding'] }] } });
+    }, changeEndpoint: () => {
     const next = `${baseUrl}/alternate`;
     llm.vendors['openai-compatible'].baseUrl = next;
     llm.modelListCache.saved.baseUrl = next;
@@ -266,6 +270,12 @@ describe('provider memory embeddings', () => {
     expect((await f.provider.providers()).find(value => value.id === 'openai-compatible')).toMatchObject({
       route: { onThisDevice: true }, forwardedTo: { 'embed-a': 'models.example' },
     });
+  });
+  it('offers a server without a key once its list is there, with no address or chat model saved', async () => {
+    const f = await fixture(['127.0.0.1', 'localhost']);
+    expect((await f.provider.providers()).some(value => value.id === 'ollama')).toBe(false);
+    f.addOllamaList();
+    expect((await f.provider.providers()).find(value => value.id === 'ollama')).toMatchObject({ models: ['vectors'], route: { onThisDevice: true } });
   });
   it('does not let an installed preset point at this device', async () => {
     const f = await fixture();

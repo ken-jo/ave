@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +22,7 @@ vi.mock("../../permissions/permission-settings-store.js", () => ({ readPermissio
   return { permissions: { additionalDirectories: [state.root] } };
 } }));
 import { DocumentObservationRuntime } from "../document-observation.js";
+import * as documentInput from "../../tools/preview-document-input.js";
 
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 
@@ -254,6 +255,126 @@ describe("document observation desktop ownership", () => {
     expect(runtime.acknowledge(subframe, { action: "rendered", ...binding })).toEqual({ ok: false, error: "unauthorized" });
     expect(runtime.acknowledge(event, { action: "rendered", ...binding, sessionId: "other-session" })).toEqual({ ok: false, error: "unauthorized" });
     expect(runtime.acknowledge(event, { action: "rendered", ...binding, path: "/outside/other.csv" })).toEqual({ ok: false, error: "bad-request" });
+  });
+
+  it("frees the view and the engine session when the page closes it after its conversation changed", () => {
+    runtime.dispose();
+    const releaseSession = vi.fn();
+    runtime = new DocumentObservationRuntime(deps, { ...engine, releaseSession });
+    const binding = baseline();
+    state.holder = null;
+    expect(runtime.acknowledge(event, { action: "release", ...binding })).toEqual({ ok: false, error: "unauthorized" });
+    expect(releaseSession).toHaveBeenCalledExactlyOnceWith("session-one");
+    expect(sender.listenerCount("destroyed")).toBe(0);
+  });
+
+  it.each(["the wait before the read", "a busy parse"])("reads and parses nothing more when the permission is lost during %s", async (moment) => {
+    const allowedRoot = state.root;
+    const lose = (): void => { state.root = join(allowedRoot, "elsewhere"); };
+    runtime.dispose();
+    const parse = vi.fn(async (bytes: Buffer) => {
+      if (parse.mock.calls.length > 1) return table(bytes.toString("utf8"));
+      lose();
+      throw Object.assign(new Error("busy"), { code: "busy" });
+    });
+    runtime = new DocumentObservationRuntime(deps, { ...engine, parse });
+    baseline();
+    const read = vi.spyOn(documentInput, "readPreviewDocumentInput");
+    try {
+      await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, () =>
+        observeAgentDocumentMutation([{ path, content: "new" }], async () => {
+          writeFileSync(path, "new");
+          read.mockClear();
+          if (moment !== "a busy parse") setImmediate(lose);
+        })));
+      const inBusyParse = moment === "a busy parse" ? 1 : 0;
+      expect(read).toHaveBeenCalledTimes(inBusyParse);
+      expect(parse).toHaveBeenCalledTimes(inBusyParse);
+    } finally {
+      state.root = allowedRoot;
+      read.mockRestore();
+    }
+  });
+
+  it("opens no view for a conversation that the window no longer shows", () => {
+    state.holder = null;
+    expect(runtime.registerView(event, "session-one", path, Buffer.from("old"), table("old"))).toBeUndefined();
+    expect(sender.listenerCount("destroyed")).toBe(0);
+  });
+
+  it("frees a view whose file may no longer be read when another file opens", () => {
+    const allowedRoot = state.root;
+    baseline();
+    state.root = join(allowedRoot, "inner");
+    try {
+      mkdirSync(state.root);
+      const inner = join(state.root, "values.csv");
+      writeFileSync(inner, "old");
+      const binding = runtime.registerView(event, "session-one", inner, Buffer.from("old"), table("old"));
+      expect(binding).toBeDefined();
+      expect([...(runtime as unknown as { views: Map<string, unknown> }).views.keys()]).toEqual([binding?.targetId]);
+      expect(sender.listenerCount("destroyed")).toBe(1);
+    } finally { state.root = allowedRoot; }
+  });
+
+  it("sends nothing after its conversation changed, even when the daemon delivers without asking", () => {
+    const binding = baseline();
+    state.holder = null;
+    // Ending a target is the daemon's one delivery that does not ask the view first.
+    (runtime as unknown as { daemon: ObservationDaemon }).daemon.endTarget(binding.targetId);
+    expect(sender.send).not.toHaveBeenCalled();
+    expect(sender.listenerCount("destroyed")).toBe(0);
+  });
+
+  it("does not report a rendered view as ready once its conversation changed", async () => {
+    vi.useFakeTimers();
+    try {
+      baseline();
+      state.holder = null;
+      const ready = runtime.waitForRendered(identity, path, Date.now() + 100);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await ready).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("reads no further file before an agent write once the conversation changed during the first read", async () => {
+    baseline();
+    const second = join(state.root, "second.csv");
+    writeFileSync(second, "old");
+    expect(runtime.registerView(event, "session-one", second, Buffer.from("old"), table("old"))).toBeDefined();
+    const original = documentInput.readPreviewDocumentInput;
+    const read = vi.spyOn(documentInput, "readPreviewDocumentInput").mockImplementation((...args) => {
+      state.holder = null;
+      return original(...args);
+    });
+    try {
+      await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, () =>
+        observeAgentDocumentMutation([{ path, content: "new" }, { path: second, content: "new" }], async () => {})));
+      expect(read.mock.calls.map(([file]) => file)).toEqual([path]);
+    } finally { read.mockRestore(); }
+  });
+
+  it.each(["the agent's turn ends", "the agent writes another file"])("frees a view that lost its permission when %s", async (moment) => {
+    const allowedRoot = state.root;
+    runtime.dispose();
+    const releaseSession = vi.fn();
+    runtime = new DocumentObservationRuntime(deps, { ...engine, releaseSession });
+    baseline();
+    const expectFreed = (): void => {
+      expect(releaseSession).toHaveBeenCalledExactlyOnceWith("session-one");
+      expect(sender.listenerCount("destroyed")).toBe(0);
+    };
+    state.root = join(allowedRoot, "elsewhere");
+    try {
+      await runWithAgentObservationTurn(identity, async () => {
+        expect(releaseSession).not.toHaveBeenCalled();
+        if (moment !== "the agent writes another file") return;
+        // Checked while the turn still runs: its end would free the view as well.
+        await runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, () =>
+          observeAgentDocumentMutation([{ path: join(allowedRoot, "other.csv"), content: "new" }], async () => { expectFreed(); }));
+      });
+      expectFreed();
+    } finally { state.root = allowedRoot; }
   });
 
   it("re-evaluates the read policy once the reused verdict's microtask has run", async () => {

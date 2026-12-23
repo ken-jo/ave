@@ -1,3 +1,5 @@
+import { isReportableTurnFailure } from "../../../shared/error-report.js";
+import { ReportProblemButton } from "./ReportProblem.js";
 import { Loader } from "../../../components/ui/loader.js";
 import { Pin, RefreshCw, GitBranch, AlertTriangle, History } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -199,6 +201,9 @@ function AssistantCardImpl({
             {t("assistantCard.openPaneChat")}
           </Button>
         </div>
+      ) : null}
+      {isReportableTurnFailure(entry.failureCategory) ? (
+        <ReportProblemButton className="mt-2" problem={{ kind: "conversation", code: entry.failureCategory, at: entry.failedAt }} />
       ) : null}
     </div>
   );

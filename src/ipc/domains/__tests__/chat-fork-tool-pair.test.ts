@@ -96,6 +96,16 @@ describe("ave:chat:fork — tool-pair invariant", () => {
     expect(written.some((m) => m.role === "tool_result" && m.toolUseId === "tu-paired")).toBe(true);
   });
 
+  it("keeps the conversation's model route in the fork", async () => {
+    const deps = await setup([{ role: "user", content: "hi" }]);
+    const chatRoute = { kind: "subscription", provider: "codex", model: "plan-model" };
+    deps.memoryManager.sessions.loadSessionMetadata.mockReturnValue({ sessionKind: "main", chatRoute });
+    await invokeRegisteredHandler<Promise<unknown>>(handlers, CHANNEL, -1, "main");
+    const [forked, metadata] = deps.memoryManager.sessions.saveSessionMetadata.mock.calls[0];
+    expect(forked).not.toBe(ACTIVE_SESSION);
+    expect(metadata).toMatchObject({ chatRoute });
+  });
+
   it("drops a tool_result whose assistant toolCalls entry is not in the slice", async () => {
     const deps = await setup([
       { role: "user", content: "hi" },

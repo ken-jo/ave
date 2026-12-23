@@ -66,6 +66,8 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
   const [hiddenLeft, setHiddenLeft] = useState(0);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<Array<{ path: string; relativePath: string }> | null>(null);
+  const [searchLimited, setSearchLimited] = useState(false);
+  const [searchBox] = useState(() => crypto.randomUUID());
   // A restored view walks back to where it was, one listing at a time, like a search result.
   const [revealQueue, setRevealQueue] = useState<string[]>(() => {
     const target = initialLocation?.selection ?? initialLocation?.path;
@@ -341,13 +343,14 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
     if (!trimmed) { setMatches(null); return; }
     let cancelled = false;
     const timer = setTimeout(() => {
-      void window.ave.workspace.searchFiles(trimmed, { folder }).then((result) => {
+      void window.ave.workspace.searchFiles(trimmed, { folder, box: searchBox }).then((result) => {
         if (cancelled) return;
         setMatches(result.ok ? result.matches : []);
-      }, () => { if (!cancelled) setMatches([]); });
+        setSearchLimited(result.ok && result.listingCut);
+      }, () => { if (!cancelled) { setMatches([]); setSearchLimited(false); } });
     }, SEARCH_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [query, folder]);
+  }, [query, folder, searchBox]);
   // Report where the view is once it has settled; a restore in progress has not got there yet.
   const onLocationChangeRef = useRef(onLocationChange);
   onLocationChangeRef.current = onLocationChange;
@@ -442,7 +445,7 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
           {matches !== null ? (
             <div role="listbox" aria-label={t("folderView.searchResults")} data-testid="folder-search-results" onKeyDown={onSearchResultsKey}
               className="absolute right-0 top-8 z-20 max-h-72 w-72 overflow-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-e2">
-              {matches.length === 0 ? <EmptyState className="px-2 py-1.5" title={t("folderView.searchNone")} />
+              {matches.length === 0 ? searchLimited ? null : <EmptyState className="px-2 py-1.5" title={t("folderView.searchNone")} />
                 : matches.map((match) => (
                   <button key={match.path} type="button" role="option" aria-selected={false} tabIndex={-1} onClick={() => reveal(match.path)}
                     className="flex w-full min-w-0 items-center gap-2 rounded px-2 py-1 text-left text-micro outline-none hover:bg-muted focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring">
@@ -450,6 +453,9 @@ export function FolderView({ projectRoot, onOpenTerminal, onAttachText, onOpenSi
                     <span className="truncate" title={match.path}>{match.relativePath}</span>
                   </button>
                 ))}
+              {searchLimited ? (
+                <div role="status" className="px-2 py-1.5 text-dense text-muted-foreground" data-testid="folder-search-limit">{t("fileSearch.limitReached")}</div>
+              ) : null}
             </div>
           ) : null}
         </div>

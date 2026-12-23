@@ -2,7 +2,7 @@ import type { GuideMilestoneId, TourState } from "../../../shared/tour-contract.
 
 /** Where a Getting Started row takes the user. Each is a surface the app already has. */
 export type GuideDestination =
-  | "provider" | "chat" | "terminal" | "browser" | "work-board" | "memory" | "marketplace" | "document-engine";
+  | "provider" | "chat" | "terminal" | "browser" | "work-board" | "memory" | "marketplace" | "document-engine" | "agent-setup";
 
 interface GuideMilestone {
   id: GuideMilestoneId;
@@ -10,6 +10,8 @@ interface GuideMilestone {
   bodyKey: string;
   /** One or two direct links; the milestone completes from the real event, never from pressing these. */
   links: readonly { destination: GuideDestination; labelKey: string }[];
+  /** Offered in the list, but not counted: the guide is finished without it. */
+  extra?: true;
 }
 
 /** Every milestone the host stores, in the order the guide lists them. The record keeps this list exhaustive. */
@@ -40,6 +42,12 @@ const MILESTONES: Record<GuideMilestoneId, Omit<GuideMilestone, "id">> = {
       { destination: "memory", labelKey: "gettingStarted.openMemory" },
     ],
   },
+  "model-by-task": {
+    titleKey: "gettingStarted.modelByTaskTitle",
+    bodyKey: "gettingStarted.modelByTaskBody",
+    links: [{ destination: "agent-setup", labelKey: "agentSetup.openPage" }],
+    extra: true,
+  },
 };
 
 export const GUIDE_MILESTONES: readonly GuideMilestone[] = Object.entries(MILESTONES).map(([id, milestone]) => ({
@@ -58,8 +66,9 @@ export interface GuideProgress {
 }
 
 export function guideProgress(state: TourState): GuideProgress {
-  const completed = GUIDE_MILESTONES.filter((milestone) => isMilestoneComplete(state, milestone.id)).length;
-  return { completed, total: GUIDE_MILESTONES.length, allComplete: completed === GUIDE_MILESTONES.length };
+  const counted = GUIDE_MILESTONES.filter(({ extra }) => !extra);
+  const completed = counted.filter(({ id }) => isMilestoneComplete(state, id)).length;
+  return { completed, total: counted.length, allComplete: completed === counted.length };
 }
 
 /** The sidebar row shows while there is something left to do and the user has not hidden it. */
