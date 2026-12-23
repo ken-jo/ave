@@ -83,10 +83,12 @@ function providerName(tab: ModelProviderTab): string {
   return tab.kind ? `${tab.label} · ${tab.kind}` : tab.label;
 }
 
-function OptionSection({ label, providerId, children }: { label: string; providerId?: string; children: ReactNode }) {
+function OptionSection({ label, providerId, describedBy, children }: {
+  label: string; providerId?: string; describedBy?: string | undefined; children: ReactNode;
+}) {
   return (
     // biome-ignore lint/a11y/useSemanticElements: a listbox owns its options through role="group"; a fieldset is no child of a listbox.
-    <div role="group" aria-label={label} data-model-provider={providerId}>{children}</div>
+    <div role="group" aria-label={label} aria-describedby={describedBy} data-model-provider={providerId}>{children}</div>
   );
 }
 
@@ -100,7 +102,7 @@ export interface ModelPickerListProps {
   onTogglePin?: (option: UnifiedModelOption) => void;
   /** A first row that is not a model, e.g. "follow the chat model". */
   leadingOption?: { value: string; label: string };
-  /** Shows capabilities, prices and billing beside each name. */
+  /** Shows capabilities and prices beside each name, and each provider's billing once. */
   detailed?: boolean;
   /** The pick on its way; nothing else can be picked meanwhile. */
   pendingValue?: string | null;
@@ -273,7 +275,6 @@ export function ModelPickerList({
   const row = (option: UnifiedModelOption, heading?: string) => {
     const tab = tabs.find((candidate) => candidate.id === option.providerId);
     const where = tab ? providerName(tab) : option.providerLabel;
-    const billing = detailed ? modelBillingDisclosure(option.billingRoute, t) : undefined;
     const favorite = favoriteValues.has(option.value);
     // Who serves the model, unless the tab, the heading above it or the text beside it already says so.
     const namesServer = !showsFavorites && heading === undefined
@@ -290,7 +291,7 @@ export function ModelPickerList({
           {mark(option.value)}
           <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-3">
             {detailed ? (
-              <span className="flex min-w-0 flex-auto flex-col gap-0.5">
+              <span className="min-w-0 flex-auto">
                 <ModelSelectItemContent
                   option={option.modelId}
                   {...(option.entry ? { entry: option.entry } : {})}
@@ -302,11 +303,6 @@ export function ModelPickerList({
                   {...(option.facts ? { factsOverride: option.facts } : {})}
                   {...(option.unlisted ? { tone: "destructive" as const } : {})}
                 />
-                {billing ? (
-                  <span className="wrap-anywhere text-tiny leading-tight text-muted-foreground" data-model-billing={option.providerId}>
-                    {billing}
-                  </span>
-                ) : null}
               </span>
             ) : <span className="min-w-0 wrap-anywhere" data-model-id={option.modelId}>{option.modelId}</span>}
             {showsFavorites ? <span className="min-w-0 wrap-anywhere text-caption text-muted-foreground" data-model-where="">{where}</span> : null}
@@ -334,13 +330,45 @@ export function ModelPickerList({
   };
 
   const note = "px-3 py-4 text-center text-body-sm text-muted-foreground";
+  const providerSection = ({ tab, groups }: (typeof providerGroups)[number]) => {
+    // One credential serves the whole provider, so its first model answers for all of them.
+    const billing = detailed ? modelBillingDisclosure(groups[0]?.items[0]?.billingRoute, t) : undefined;
+    const billingId = `${baseId}-billing-${tab.id}`;
+    return (
+      <OptionSection key={tab.id} label={providerName(tab)} providerId={tab.id} describedBy={billing ? billingId : undefined}>
+        {searching ? (
+          <div className="flex flex-wrap gap-x-1.5 px-2 pt-2 pb-1 text-caption font-medium text-muted-foreground" aria-hidden="true" data-model-group="">
+            <span>{tab.label}</span>
+            {tab.kind ? <span className="font-normal">{tab.kind}</span> : null}
+          </div>
+        ) : null}
+        {billing ? (
+          <div id={billingId} aria-hidden="true" className="px-2 pb-1 text-caption wrap-anywhere text-muted-foreground" data-model-billing={tab.id}>{billing}</div>
+        ) : null}
+        {groups.map((group) => group.label === null ? group.items.map((option) => row(option)) : (
+          <OptionSection key={group.id} label={group.label}>
+            <div className="px-2 pt-2 pb-1 text-caption text-muted-foreground" aria-hidden="true" data-model-group="">{group.label}</div>
+            {group.items.map((option) => row(option, group.label ?? undefined))}
+          </OptionSection>
+        ))}
+      </OptionSection>
+    );
+  };
   const problemText = !searching && openTab?.problem
     ? openTab.problem === "not-connected"
       ? t("modelPicker.notConnected", { provider: providerName(openTab) })
       : t(CHAT_BLOCKER_MESSAGE_KEYS[openTab.problem])
     : undefined;
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="model-picker-list" onPointerDownCapture={settleTab} onKeyDownCapture={settleTab}>
+    <div
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+      data-testid="model-picker-list"
+      onPointerDownCapture={settleTab}
+      onKeyDownCapture={settleTab}
+      // Assistive technology clicks and types without a pointer or a key.
+      onClickCapture={settleTab}
+      onInputCapture={settleTab}
+    >
       <div className="shrink-0 border-b border-border/(--opacity-medium) p-2">
         <Input
           type="search"
@@ -355,7 +383,8 @@ export function ModelPickerList({
           data-testid="llm-tab:model-search"
         />
       </div>
-      <div className="grid h-[min(22.5rem,44vh)] min-h-32 shrink grid-cols-[minmax(6.5rem,29%)_minmax(0,1fr)]">
+      {/* The status line takes its room from the lists: a taller card would move the search field while the user types. */}
+      <div className="grid h-[min(22.5rem,44vh)] min-h-32 shrink grid-cols-[minmax(6.5rem,29%)_minmax(0,1fr)] grid-rows-[minmax(0,1fr)_auto]">
         {tabIds.length > 0 ? (
           <div
             ref={columnRef}
@@ -409,22 +438,7 @@ export function ModelPickerList({
                   <div {...optionProps(leadingOption.value)}>{mark(leadingOption.value)}<span className="min-w-0 wrap-anywhere">{leadingOption.label}</span></div>
                 </div>
               )}
-              {showsFavorites ? favorites.map((option) => row(option)) : providerGroups.map(({ tab, groups }) => (
-                <OptionSection key={tab.id} label={providerName(tab)} providerId={tab.id}>
-                  {searching ? (
-                    <div className="flex flex-wrap gap-x-1.5 px-2 pt-2 pb-1 text-caption font-medium text-muted-foreground" aria-hidden="true" data-model-group="">
-                      <span>{tab.label}</span>
-                      {tab.kind ? <span className="font-normal">{tab.kind}</span> : null}
-                    </div>
-                  ) : null}
-                  {groups.map((group) => group.label === null ? group.items.map((option) => row(option)) : (
-                    <OptionSection key={group.id} label={group.label}>
-                      <div className="px-2 pt-2 pb-1 text-caption text-muted-foreground" aria-hidden="true" data-model-group="">{group.label}</div>
-                      {group.items.map((option) => row(option, group.label ?? undefined))}
-                    </OptionSection>
-                  ))}
-                </OptionSection>
-              ))}
+              {showsFavorites ? favorites.map((option) => row(option)) : providerGroups.map(providerSection)}
             </div>
           ) : null}
           {showsFavorites && canFavorite && favorites.length === 0 ? (
@@ -445,17 +459,17 @@ export function ModelPickerList({
           ) : null}
           {!searching && openTab?.loading ? <p className={note} role="status">{t("modelPicker.loading")}</p> : null}
         </div>
-      </div>
-      <div
-        aria-live="polite"
-        role="status"
-        className={searching || favoritesFull ? "shrink-0 border-t border-border/(--opacity-medium) px-3 py-1.5 text-caption text-muted-foreground" : "sr-only"}
-        data-testid="llm-tab:model-search-status"
-      >
-        {favoritesFull ? t("modelPicker.favoritesFull", { count: MAX_PINNED_MODELS })
-          : searching ? (matches.length === 0
-            ? <span data-testid="llm-tab:model-no-results">{t("llmTab.modelNoResults")}</span>
-            : t("llmTab.modelMatchCount", { count: matches.length })) : null}
+        <div
+          aria-live="polite"
+          role="status"
+          className={searching || favoritesFull ? "col-span-2 border-t border-border/(--opacity-medium) px-3 py-1.5 text-caption text-muted-foreground" : "sr-only"}
+          data-testid="llm-tab:model-search-status"
+        >
+          {favoritesFull ? t("modelPicker.favoritesFull", { count: MAX_PINNED_MODELS })
+            : searching ? (matches.length === 0
+              ? <span data-testid="llm-tab:model-no-results">{t("llmTab.modelNoResults")}</span>
+              : t("llmTab.modelMatchCount", { count: matches.length })) : null}
+        </div>
       </div>
     </div>
   );

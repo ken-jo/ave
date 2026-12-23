@@ -63,15 +63,32 @@ describe("model picker tabs", () => {
     expect(tab("favorites")).toHaveAttribute("aria-selected", "true");
   });
 
-  it("follows late answers until the user acts, then keeps the open tab", async () => {
-    const user = userEvent.setup();
+  it.each([
+    ["a pointer", (star: HTMLElement) => userEvent.click(star)],
+    ["a click no pointer or key made", async (star: HTMLElement) => { act(() => star.click()); }],
+  ])("follows late answers until the user acts with %s, then keeps the open tab", async (_how, activate) => {
     const { update } = renderList({ options: [], tabs: TABS.slice(1), pinned: ["beta-1"] });
     update({ options: OPTIONS, pinned: ["beta-1"] });
     expect(tab("favorites")).toHaveAttribute("aria-selected", "true");
     update({ options: OPTIONS, pinned: [] });
-    await user.click(screen.getByTestId("model-picker-star:api:openai::beta-1"));
+    await activate(screen.getByTestId("model-picker-star:api:openai::beta-1"));
     update({ options: OPTIONS, pinned: ["beta-1"], tabs: TABS });
     expect(tab("api:openai")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("says who is billed once per provider, and leaves it out of the favorites", () => {
+    const billed = OPTIONS.map((each): UnifiedModelOption => ({
+      ...each, billingRoute: each === PLAN_MODEL ? { kind: "subscription", provider: "codex" } : { kind: "api-key" },
+    }));
+    renderList({ options: billed, detailed: true, pinned: ["alpha-1"] });
+    expect(screen.queryByText(t("modelBilling.apiKey"))).toBeNull();
+    fireEvent.click(tab("api:claude"));
+    expect(shown()).toHaveLength(2);
+    expect(screen.getAllByText(t("modelBilling.apiKey"))).toHaveLength(1);
+    expect(screen.getByRole("group", { name: "Claude · API key" })).toHaveAccessibleDescription(t("modelBilling.apiKey"));
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "alpha" } });
+    expect(shown()).toHaveLength(3);
+    expect(screen.getAllByText(t("modelBilling.apiKey"))).toHaveLength(2);
   });
 
   it("keeps an unconnected provider's tab and offers to connect it", () => {

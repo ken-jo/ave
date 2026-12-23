@@ -3961,8 +3961,8 @@ describe("subscription models in the unified chooser", () => {
     const cliDefault = t("llmTab.cliDefaultModel");
     expect(await chooserModelIds()).toEqual(expect.arrayContaining([cliDefault, "claude-sonnet-5-5"]));
     expect(chooserGroupText(cliDefault)).toMatch(/Claude/);
-    expect(chooserOption("gpt-5.4")).toHaveTextContent("설정한 본인의 API 키로 청구됩니다.");
-    expect(chooserOption(cliDefault)).toHaveTextContent("API 키가 아닌 본인의 Claude 구독으로 청구됩니다.");
+    expect(chooserOption("gpt-5.4").closest("[data-model-provider]")).toHaveAccessibleDescription("설정한 본인의 API 키로 청구됩니다.");
+    expect(chooserOption(cliDefault).closest("[data-model-provider]")).toHaveAccessibleDescription("API 키가 아닌 본인의 Claude 구독으로 청구됩니다.");
 
     pickChooserOption(cliDefault);
     // No model is sent: the CLI runs its own default.
