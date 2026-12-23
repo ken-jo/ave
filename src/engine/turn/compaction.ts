@@ -419,7 +419,7 @@ function summaryOutputLimit(
 
 function summarizerIdentity(self: ConversationLoop, chatIdentity: string): string {
   const { model } = compactionModelSelection(
-    self.deps.settingsService.get("llm"),
+    conversationLlmSettings(self),
     self.deps.settingsService.get("marketplace").installedProviderPresets,
   );
   return model ? JSON.stringify(model) : chatIdentity;

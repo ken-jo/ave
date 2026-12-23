@@ -441,9 +441,10 @@ describe("an easy model that cannot be reached", () => {
   });
 
   /** The easy model on its own address, asked by the real client. */
-  const realEasy = async (baseUrl: string) => {
+  const realEasy = async (baseUrl: string, change?: (llm: LLMSettings) => void) => {
     const context = host();
     const { llm, sections, easy } = context;
+    change?.(llm);
     const { createProvider: real } = await vi.importActual<typeof import("../llm/provider-factory.js")>("../llm/provider-factory.js");
     const fake = vi.mocked(createProvider).getMockImplementation();
     vi.mocked(createProvider).mockImplementation((config) => config.vendor === "lmstudio" ? real(config) : fake?.(config) ?? real(config));
@@ -493,10 +494,10 @@ describe("an easy model that cannot be reached", () => {
     });
     afterAll(() => { vendor.closeAllConnections(); vendor.close(); });
     beforeEach(() => { askedAt = []; replies = []; });
-    const run = async (reply: Reply, first: Reply[] = []) => {
+    const run = async (reply: Reply, first: Reply[] = [], change?: (llm: LLMSettings) => void) => {
       last = reply;
       replies = first;
-      const context = await realEasy(address);
+      const context = await realEasy(address, change);
       const onError = vi.fn();
       const { text } = await send(context.loop, "Do it.", { onError });
       return { ...context, text, onError };
@@ -510,6 +511,9 @@ describe("an easy model that cannot be reached", () => {
       [400, "The number of tokens to keep from the initial prompt is greater than the context length", "too-long"],
       [400, "This model's maximum context length is 4096 tokens", "too-long"],
       [400, "This model does not support image input", "attachment"],
+      // llama.cpp's server and Ollama, word for word.
+      [400, "request (9000 tokens) exceeds the available context size (4096 tokens), try increasing it", "too-long"],
+      [500, "this model is missing data required for image input", "attachment"],
     ])("%i %s: the hard model answers after one request", async (status, message, reason) => {
       const { loop, models, text, onError } = await run({ status, message });
       expect(text).toBe("Done.");
@@ -538,6 +542,25 @@ describe("an easy model that cannot be reached", () => {
       expect(onError).not.toHaveBeenCalled();
       expect(loop.modelPick?.raised?.reason).toBe("easy-busy");
     }, 20_000);
+
+    it.each([401, 400])("does not take the answer of the person's fallback chain for the easy model's: %i", async (status) => {
+      const busy = { status: 503, message: "Overloaded", headers: { "retry-after-ms": "1" } };
+      const { loop, text, models } = await run({ status, message: "No" }, Array.from({ length: 13 }, () => busy), (llm) => {
+        llm.fallbackChain = [{ provider: "lmstudio", model: "spare" }];
+      });
+      expect(text).toBe("Done.");
+      expect(models).toEqual([HARD]);
+      expect(loop.modelPick?.raised?.reason).toBe("easy-busy");
+    }, 20_000);
+
+    it.each([
+      "This API revision is not supported",
+      "Model output must follow tool_choice; tool 'x' not found in tools",
+    ])("does not read another refusal as a missing model or image: %s", async (message) => {
+      const { loop, onError } = await run({ status: 400, message });
+      expect(onError).toHaveBeenCalledOnce();
+      expect(loop.modelPick?.raised).toBeUndefined();
+    });
 
     it("keeps an ordinary refused request an error, and drops a tool the model refuses instead of leaving", async () => {
       const bad = await run({ status: 400, message: "temperature must be a number" });
