@@ -123,13 +123,14 @@ export function parseSummary(text: string): ParsedCompactSummary {
   };
 }
 
-/** Keeps the whole lines of a summary that was cut off, and says in each section the cut reached that it is not complete. */
-export function summaryFromCutOffText(text: string): ParsedCompactSummary {
+/** Keeps the whole lines of a summary that was cut off, and says in each section the cut reached that it is not complete.
+ * Null when no section has any, as after a model that spent the limit on thinking. */
+function summaryFromCutOffText(text: string): ParsedCompactSummary | null {
   const whole = text.slice(0, Math.max(0, text.lastIndexOf("\n")));
   const { sections } = parseSummary(whole);
   const last = (Object.keys(sections) as SummarySectionName[]).at(-1);
+  if (last === undefined) return null;
   const note = t("be_structuredCompact.sectionCutOff");
-  if (last === undefined) return { templateVersion: 1, sections, raw: `${whole}\n${note}`.trim() };
   sections[last] = `${sections[last]}\n${note}`;
   for (const header of SUMMARY_TEMPLATE_HEADERS_V1) sections[header] ??= note;
   return { templateVersion: 1, sections };
@@ -650,6 +651,8 @@ export async function compactWithBoundary(
         lastRawText = error.text;
         if (wasCutOff || attempt === parseRetries) {
           summary = summaryFromCutOffText(error.text);
+          // Nothing to keep: the history stays, rather than being replaced by a note.
+          if (!summary) throw error;
           break;
         }
         wasCutOff = true;

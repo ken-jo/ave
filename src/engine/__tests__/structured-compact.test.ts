@@ -10,7 +10,6 @@ import {
   freezeBoundary,
   compactWithBoundary,
   renderBoundaryAsPreamble,
-  summaryFromCutOffText,
   summaryInputKey,
   type CompactBoundary,
   type CompactRecapReviewer,
@@ -778,9 +777,14 @@ describe("compactWithBoundary — recap reviewer integration", () => {
       await expect(compact([new CutOffAnswerError(cut)], { requireStructuredSummary: true }).result).rejects.toThrow("cut off");
     });
 
-    it("keeps the text of one without sections", () => {
-      const parsed = summaryFromCutOffText("첫 줄\n둘째 줄 중");
-      expect(parsed.raw).toBe(`첫 줄\n${t("be_structuredCompact.sectionCutOff")}`);
+    it.each([
+      ["thinking used the whole limit", ""],
+      ["no section had begun", "첫 줄\n둘째 줄 중"],
+      ["the first heading was just written", "## Goal\n배포 전"],
+    ])("fails after a second cut that left no section, so the history stays: %s", async (_case, text) => {
+      const { review, result } = compact([new CutOffAnswerError(text), new CutOffAnswerError(text)]);
+      await expect(result).rejects.toBeInstanceOf(CutOffAnswerError);
+      expect(review).toHaveBeenCalledTimes(2);
     });
   });
 
