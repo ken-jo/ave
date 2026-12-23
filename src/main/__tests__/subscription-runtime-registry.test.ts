@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcpSubscriptionRuntimeConfigStore } from "../acp-subscription-runtime-config.js";
 import { AcpSubscriptionRuntimeClient } from "../acp-subscription-runtime-client.js";
 import type { CodexAppServerClient } from "../codex-app-server-client.js";
@@ -149,6 +149,10 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await cleanupTmpDir(root);
   vi.restoreAllMocks();
 });
+
+// The clients are built for Windows, also on a runner of another system.
+beforeEach(() => { vi.stubEnv("SystemRoot", "C:\\Windows"); });
+afterEach(() => { vi.unstubAllEnvs(); });
 
 describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
   it("prepares an isolated v6 Grok runtime, streams through one session, and stops it with the registry", async () => {
