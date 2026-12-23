@@ -458,6 +458,16 @@ export type AvePreloadApi = {
   getSettings: () => Promise<AppSettings>;
   getSettingsDefaults: () => Promise<AppSettings>;
   openSettingsFile: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  /** Whether and how a new conversation gets its model by task. */
+  orchestrator: () => Promise<import("../../shared/orchestrator.js").OrchestratorReadResult>;
+  orchestratorSet: (settings: import("../../shared/orchestrator.js").OrchestratorSettings) => Promise<import("../../shared/orchestrator.js").OrchestratorSetResult>;
+  /** The route a row of the model list has now, with the address its messages go to. */
+  chatRoute: (choice: import("../../shared/orchestrator.js").ConversationModelChoice) => Promise<import("../../shared/orchestrator.js").ChatRouteResult>;
+  decisionModels: () => Promise<import("../../shared/decision-model.js").DecisionModelsReadResult>;
+  /** Test the model with a fixed harmless question and save it when it answers. */
+  decisionModelAdd: (model: import("../../shared/decision-model.js").DecisionModelDraft) => Promise<import("../../shared/decision-model.js").DecisionModelAddResult>;
+  decisionModelCheck: (ref: import("../../shared/decision-model.js").DecisionModelRef) => Promise<import("../../shared/decision-model.js").DecisionModelCheckResult>;
+  decisionModelRemove: (ref: import("../../shared/decision-model.js").DecisionModelRef) => Promise<import("../../shared/decision-model.js").DecisionModelRemoveResult>;
   pickSettingsDirectory: () => Promise<{ ok: true; path: string | null } | { ok: false; error: string }>;
   updateSettings: (patch: DeepPartial<Omit<AppSettings, "llm"> & {
     llm: Omit<AppSettings["llm"], "modelListCache">;
@@ -598,6 +608,7 @@ export type AvePreloadApi = {
     >;
   };
   documentEngine: DocumentEngineApi;
+  localModels: import("../../shared/local-models.js").LocalModelsApi;
   /** Open an http(s) URL in the system browser. Main-side rejects any other scheme. */
   openExternalUrl: (url: string) => Promise<{
     ok: boolean;
@@ -671,6 +682,11 @@ export type AvePreloadApi = {
    * the primary group refuses it.
    */
   chatGroupRelease: () => Promise<{ ok: boolean; released?: boolean; error?: string }>;
+  /** The model of this group's conversation, why it was picked, and the person's own choice for it. */
+  chatConversationModel: () => Promise<import("../../shared/conversation-model.js").ConversationModelReadResult>;
+  chatConversationModelSet: (request: import("../../shared/conversation-model.js").ConversationModelRequest) => Promise<import("../../shared/conversation-model.js").ConversationModelSetResult>;
+  onChatConversationModelChanged: (h: () => void) => () => void;
+  /** `cause`: the orchestrator moved the conversation up; without one, the model could not be reached. */
   onChatFallback: (h: (payload: { from: string; to: string; streamId?: number }) => void) => () => void;
   /** Resolves to the refusal reply, never a history, when main refuses the sender. */
   chatGetHistory: () => Promise<LiveChatHistoryReply>;

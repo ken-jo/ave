@@ -7,7 +7,7 @@ import { resolveConversationTitle } from "../../shared/conversation-title.js";
 import type { RewindMode } from "../../shared/code-rewind.js";
 import type { SessionKind } from "../../shared/session-lookup.js";
 import { RewindDialog } from "./dialogs/RewindDialog.js";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../i18n/react.js";
 import { ChevronDown } from "lucide-react";
 import { Button } from "../../components/ui/button.js";
@@ -21,6 +21,8 @@ import type { SideChatOpenRequest } from "./components/SideChatView.js";
 import { getApi } from "./api-client.js";
 import { useChatContext } from "./context/ChatContext.js";
 import { useInputStatusRow } from "./hooks/use-input-status-row.js";
+import { ConversationModelContext } from "./hooks/use-conversation-model.js";
+import { ModelPickLines } from "./components/ModelPickLine.js";
 import { captureComposerKeyboardIntent, composerDropZoneProps, type ComposerHandle } from "./components/Composer.js";
 import { useSuggestedReplies } from "./hooks/use-suggested-replies.js";
 import { hasActiveSuggestedReplies } from "./utils/composer-placeholder.js";
@@ -222,6 +224,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     costEstimate, costBadgeClass, activeVendor,
     llmVendor, llmModel, llmRouteModalities,
   } = useChatContext();
+  const conversationModel = useContext(ConversationModelContext);
 
   const browserControl = useBrowserControlState();
   const visibleBrowserOwners = useMemo(() => browserTabOwners(currentSessionId, browserControl.tabs.map((tab) => tab.owner)), [currentSessionId, browserControl.tabs]);
@@ -495,8 +498,16 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   }, [userTextByMessageId, composerTextFlag, isInputLocked, setQuestion, memoryNoticeController, onOpenMemory, composerRef]);
   const renderAfterUserMessage = useCallback((messageId: string) => {
     const anchored = memoryNoticeList.filter((notice) => notice.anchorMessageId === messageId);
-    return anchored.length > 0 ? renderMemoryNotices(anchored, messageId) : null;
-  }, [memoryNoticeList, renderMemoryNotices]);
+    const { first, raised } = conversationModel?.view.pick ?? {};
+    const picked = first?.messageId === messageId || raised?.messageId === messageId;
+    if (anchored.length === 0 && !picked) return null;
+    return (
+      <>
+        {picked ? <ModelPickLines model={conversationModel} messageId={messageId} onOpenProviders={() => onOpenSettings("llm")} /> : null}
+        {anchored.length > 0 ? renderMemoryNotices(anchored, messageId) : null}
+      </>
+    );
+  }, [conversationModel, memoryNoticeList, onOpenSettings, renderMemoryNotices]);
   const trailingMemoryNotices = memoryNoticeList.filter(
     (notice) => notice.anchorMessageId === undefined || !userTextByMessageId.has(notice.anchorMessageId),
   );
@@ -889,7 +900,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     );
   }, [contextBudget, costBadgeClass, costEstimate, effectiveBudget, tpmLimit, usageAvailable, usedTokens]);
 
-  const inputStatusRow = useInputStatusRow(api, currentSessionId);
+  const inputStatusRow = useInputStatusRow(api, currentSessionId, conversationModel?.view);
   const onOpenModelSettings = useCallback(() => onOpenSettings("llm"), [onOpenSettings]);
   const onOpenInputPermissions = useCallback(() => onOpenSettings("permissions"), [onOpenSettings]);
 
