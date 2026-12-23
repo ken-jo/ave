@@ -198,7 +198,7 @@ function part(elements: Element[], offset: number, after: boolean): CopyText {
   return { text: slice, html: host.innerHTML };
 }
 
-const bound = new Map<HTMLElement, { state: TranscriptSelection; copy: () => CopyText }>();
+const bound = new Map<HTMLElement, { state: TranscriptSelection; copy: () => CopyText | undefined }>();
 
 /** Whether a transcript in view holds a selection that the browser no longer has, because rows of it left the page. */
 export function holdsSelection() {
@@ -215,8 +215,8 @@ function gapsOf(root: HTMLElement) {
 }
 
 /** The content of a selection that covers turns out of the page. Each transcript gives its own, and the text around them comes from
- * the page: it is read once with a mark in the place of each transcript. */
-function copyAround(selection: Selection): CopyText {
+ * the page: it is read once with a mark in the place of each transcript. Undefined if an end has no place in a transcript. */
+function copyAround(selection: Selection): CopyText | undefined {
   const parts = [...bound].flatMap(([root, { copy }], index) => {
     const [gap] = gapsOf(root);
     return gap ? [{ root, copy, gap, rows: root.querySelector<HTMLElement>("[data-window-rows]"), mark: `\uE000${index}\uE000` }] : [];
@@ -231,8 +231,9 @@ function copyAround(selection: Selection): CopyText {
     gap.textContent = "";
   }
   // Every second piece is the number of a mark.
-  return join(all.trim().split(/\s*\uE000(\d+)\uE000\s*/).map((text, i) =>
-    i % 2 ? parts.find(({ mark }) => mark === `\uE000${text}\uE000`)?.copy() : plain(text)));
+  const pieces = all.trim().split(/\s*\uE000(\d+)\uE000\s*/).map((text, i) =>
+    i % 2 ? parts.find(({ mark }) => mark === `\uE000${text}\uE000`)?.copy() : plain(text));
+  return pieces.includes(undefined) ? undefined : join(pieces);
 }
 
 export function bindTranscriptSelection(
@@ -321,12 +322,16 @@ export function bindTranscriptSelection(
     return marker ? rowsAfter(marker) : [];
   };
   // Of a selection that ends in a turn: that turn from the page, the ones between from their messages.
-  const covered = (): CopyText => {
+  const covered = (): CopyText | undefined => {
     const range = doc.getSelection()?.getRangeAt(0);
+    const reaches = (gap: Element | null) => !!gap && !!range?.isPointInRange(gap, 0);
     const runs = project(root, turns(), new Map());
     const place = (node: Node | undefined, offset = 0, after = false) => node && root.contains(node) ? point(runs, node, offset, after) : undefined;
     const from = place(range?.startContainer, range?.startOffset, true);
     const to = place(range?.endContainer, range?.endOffset);
+    // An end without a place has to be outside of all turns.
+    if (!from && !reaches(root.querySelector("[data-window-start]"))) return;
+    if (!to && !reaches(root.querySelector("[data-window-end]"))) return;
     if (!from && !to) return copy();
     return join([from && part(elementsOf(from.turn), from.offset, true), copy([from ? from.turn + 1 : 0, to?.turn]),
       to && part(elementsOf(to.turn), to.offset, false)]);
@@ -561,7 +566,9 @@ export function bindTranscriptSelection(
     if (!retained && (!selection || selection.isCollapsed || !selection.containsNode(root, true))) return;
     if (covers && selection && event.clipboardData) {
       event.preventDefault();
-      write(event.clipboardData, copyAround(selection));
+      const content = copyAround(selection);
+      if (content) write(event.clipboardData, content);
+      else fail();
       return;
     }
     const far = retained && clicked && clicked === anchor && focus && clicked.turn !== focus.turn
@@ -607,6 +614,7 @@ export function bindTranscriptSelection(
     // A link, an image or a draggable control brings its own data.
     if (!selection || !dataTransfer?.types.includes("text/html") || dataTransfer.types.includes("text/uri-list") || !gapsOf(root).length) return;
     const content = copyAround(selection);
+    if (!content) { event.preventDefault(); fail(); return; }
     dataTransfer.clearData();
     write(dataTransfer, content);
   }, options);

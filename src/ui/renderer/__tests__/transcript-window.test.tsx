@@ -1183,6 +1183,16 @@ describe("transcript window", () => {
       expect(selection.rangeCount).toBe(0);
     });
 
+    it("refuses a copy whose end in the conversation has no place in a turn", () => {
+      const { host, before, select, send } = selectable(300);
+      const box = host.querySelector("[data-window-rows]") as HTMLElement;
+      const list = box.parentElement as HTMLElement;
+      select(before, 0, list, [...list.childNodes].indexOf(box));
+      const setData = vi.fn();
+      expect(send("copy", { clipboardData: { setData } })).toBe(true);
+      expect(setData).not.toHaveBeenCalled();
+    });
+
     it("copies the turns at the ends and between without hidden text, and as the page shows mentions, pasted texts and lists", () => {
       const mention = formatFileMentionReference(1, { path: "a.ts", startLine: 1, endLine: 2, turnId: "t" });
       const paste = "----- Pasted text #1 (2 lines) -----\none\ntwo\n----- end Pasted text #1 -----";
