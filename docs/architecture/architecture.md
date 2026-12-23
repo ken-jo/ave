@@ -4905,7 +4905,12 @@ in its directory.
   deadline. The script uses up to three
   seconds per target and twelve seconds overall, with one second reserved for
   exit. The host can wait up to three seconds for a sent datagram within that
-  measurement deadline. The plain exit check uses the remaining startup
+  measurement deadline. The background feature admission reads only the exit
+  result, so it gets its answer when the container exits while that wait goes
+  on; the next admission check starts after the wait, and quit ends it. A check
+  that needs the full result can run beside it, with a listener and nonce of its
+  own. The plain exit
+  check uses the remaining startup
   budget if the invocation listener is unavailable. A measured launch's exit
   result determines shell availability.
   `rawIp: "blocked"` requires the control to pass, an IPv4 local `10013`

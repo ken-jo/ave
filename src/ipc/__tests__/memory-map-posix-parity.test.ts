@@ -213,3 +213,19 @@ it('refuses the Windows session search reply when its sender navigates during th
   await expect(pending).resolves.toEqual(UNAUTHORIZED_FRAME);
   expect(logs.events).toContainEqual({ event: 'ipc_sender_refused', channel: CHANNELS.memory.sessionsSearch });
 });
+
+it.each([
+  ['conversations change before the reply', { rows: true, refuse: true }, { unanswered: 'busy' }],
+  ['the index has no answer', { answer: { unanswered: 'unavailable' } }, { unanswered: 'unavailable' }],
+  ['the reply is still current', { rows: true }, [{ sessionId: 'fixture-session' }]],
+])('answers the Windows session search when %s', async (_name, { rows, refuse, answer }: { rows?: boolean; refuse?: boolean; answer?: unknown }, expected) => {
+  setProcessPlatform('win32');
+  const sessions: WindowsSessionRepository = Object.assign(Object.create(WindowsSessionRepository.prototype), {
+    searchSessionsWithCurrentPolicy: async (_query: string, _options: unknown, onAdmission: (assertLive: () => void) => void) => {
+      if (rows) onAdmission(() => { if (refuse) throw new Error('changed'); });
+      return rows ? [{ sessionId: 'fixture-session' }] : answer;
+    },
+  });
+  registerChatHandlers({ ...deps, memoryManager: Object.assign({}, deps.memoryManager, { sessions }) });
+  expect(await invokeNativeChatHandler(state.handles, CHANNELS.memory.sessionsSearch, 'search term')).toEqual(expected);
+});
