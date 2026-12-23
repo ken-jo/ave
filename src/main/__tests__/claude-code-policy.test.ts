@@ -103,7 +103,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "qualify": "81f861d5ef6826959f50114311c601673f1ffefe0e5e3d0b340f694bf0fcaffb"
   },
   "claude-code-conversation-runtime.ts": {
-    "streamTurn": "3b2edbb9460375fc83610461afbe411ad14954440f0593943b2adf3a1ed22475"
+    "streamTurn": "4ed4e1b8b2f20143d12e000122ea4b0c159334b64fae8cfea239b1a1b9358c0b"
   },
   "claude-code-executable.ts": {
     "pinClaudeCodeExecutable": "386e489ecfd9482b4dd79228860f8229f8e53c356a2ceb8b286794028f47a9a4"
