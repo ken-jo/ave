@@ -46,7 +46,7 @@ const entries: Readonly<Record<string, readonly string[]>> = {
   "src/permissions/workspace-authorized-roots.ts": ["sanitizeRuntimeAllowedDirectories(additional)"],
   "src/ipc/domains/workspace-file-search.ts": ["assertReadableFilePaths("],
   "src/ipc/domains/preview.ts": ["assertReadableFilePath(path, cwd, extraAllowed, audience)", "recordPreviewFileAccess(e, deps, resolved, sessionId)"],
-  "src/main/preview-file-access.ts": ["currentScopeCovers(path, scope())", "isCurrent(receipt, receipt.owner.deps, scope)"],
+  "src/main/preview-file-access.ts": ["currentScopeCovers(path)"],
   "src/permissions/reviewer/risk-classifier.ts": ["rule(input)", "extractDeclaredPathTargets(input).map("],
   "src/engine/turn/session.ts": ["previousSessionDirectories.filter(", "previousTurnDirectories.filter("],
   "src/permissions/workspace-root-lifecycle.ts": ["isPathAtOrBelow(removedRoot, directory)"],
