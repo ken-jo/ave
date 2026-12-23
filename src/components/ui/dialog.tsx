@@ -104,11 +104,14 @@ const DialogOverlay = React.forwardRef<
   // Radix gives the overlay an inline `pointer-events: auto`; an exiting overlay must not take the pointer (Motion: never
   // block input), and the inline style outranks the stylesheet, so the closed state is set here.
   const open = React.useContext(DialogOpenContext);
+  // The dim is the same everywhere because it is only a dim. A backdrop blur is painted over the sharp original, so on the
+  // translucent glass surfaces (rail, sidebar, title band) the text shows through its own blur, and a live page's native
+  // view below this document is not blurred at all.
   return (
     <DialogPrimitive.Overlay
       ref={ref}
       className={cn(
-        "ave-dialog-overlay fixed inset-0 z-50 bg-[hsl(var(--overlay)/0.72)] backdrop-blur-sm",
+        "ave-dialog-overlay fixed inset-0 z-50 bg-[hsl(var(--overlay)/0.72)]",
         className,
       )}
       style={open ? style : { ...style, pointerEvents: "none" }}
