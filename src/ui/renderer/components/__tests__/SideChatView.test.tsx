@@ -1320,6 +1320,26 @@ describe("SideChatView — the cards its own turn parks", () => {
     await waitFor(() => expect(overlay.querySelector('[role="option"]')).toBe(document.activeElement));
   });
 
+  it("does not carry a provider notice held behind its approval into a new chat", async () => {
+    const { api, acceptTurn, emit, emitFallback } = makeAskApi();
+    const surface = approvalSurfaceStub();
+    const { show } = renderSurface(api, surface);
+    await waitFor(() => expect(surface.claims.ownerOf("side-9")).toBe("side-chat:side-9"));
+    await startTurn();
+    await acceptTurn(1, "side-9");
+    surface.queue = [approvalRequest({ id: "req-side-new", sessionId: "side-9" }) as unknown as ApprovalRequest];
+    show(true);
+    emitFallback({ from: "primary/model-a", to: "standby/model-b", streamId: 1 });
+    emit({ type: "done", streamId: 1 });
+    expect(screen.getByTestId(TEST_IDS.approvalDock)).toBeInTheDocument();
+
+    await act(async () => { fireEvent.click(screen.getByTestId("side-chat-new")); });
+
+    expect(surface.claims.ownerOf("side-2")).toBe("side-chat:side-2");
+    expect(screen.queryByTestId(TEST_IDS.approvalDock)).toBeNull();
+    expect(screen.queryByTestId("status-toast-message")).toBeNull();
+  });
+
   it("withdraws its surface from the tile only when it unmounts", async () => {
     const { api } = makeAskApi();
     const { publishSideChatSurface, unmount } = renderSurface(api);
