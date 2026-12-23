@@ -7474,7 +7474,7 @@ export const en = {
   "usageDashboard.perModel": "Usage by model",
   "usageDashboard.background": "Background",
   "usageDashboard.backgroundNote": "Background calls made before this update are not included.",
-  "usageDashboard.backgroundSubscription": "{kind} (subscription)",
+  "usageDashboard.includedInPlan": "Included in plan",
   "usageDashboard.colKind": "Kind",
   "usageDashboard.backgroundKind.sideChat": "Side chats",
   "usageDashboard.backgroundKind.subagent": "Subagents",

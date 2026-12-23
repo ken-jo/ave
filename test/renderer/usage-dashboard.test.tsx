@@ -110,7 +110,7 @@ describe("UsageDashboard — background", () => {
     expect(rows).toHaveLength(3);
     expect(rows[0]).toContain(kind("memory"));
     expect(rows[0]).toContain("$2");
-    expect(rows[1]).toContain(t("usageDashboard.backgroundSubscription", { kind: kind("memory") }));
+    expect(rows[1]).toMatch(new RegExp(`^${kind("memory")}\\d.*구독 포함$`));
     expect(rows[1]).toContain("340");
     expect(rows[1]).not.toContain("$");
     expect(rows[2]).toContain(kind("permission"));

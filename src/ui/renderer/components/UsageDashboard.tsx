@@ -320,10 +320,10 @@ export function UsageDashboard({
                       )}
                       {plan.segments > 0 && (
                         <tr className="border-t">
-                          <td className="py-1">{t("usageDashboard.backgroundSubscription", { kind: label })}</td>
+                          <td className="py-1">{label}</td>
                           <td>{formatTokens(plan.totalTokens)}</td>
                           <td className="text-muted-foreground">{formatCacheBreakdown(plan)}</td>
-                          <td>{t("usageDashboard.subscriptionSegments", { count: String(plan.segments) })}</td>
+                          <td>{t("usageDashboard.includedInPlan")}</td>
                         </tr>
                       )}
                     </Fragment>

@@ -7476,7 +7476,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "usageDashboard.perModel": "모델별 사용량",
   "usageDashboard.background": "백그라운드",
   "usageDashboard.backgroundNote": "이 업데이트 이전의 백그라운드 호출은 포함되지 않습니다.",
-  "usageDashboard.backgroundSubscription": "{kind} (구독)",
+  "usageDashboard.includedInPlan": "구독 포함",
   "usageDashboard.colKind": "종류",
   "usageDashboard.backgroundKind.sideChat": "사이드 채팅",
   "usageDashboard.backgroundKind.subagent": "서브에이전트",
