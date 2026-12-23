@@ -129,15 +129,14 @@ without blocking status reads (`verifying-installation`):
   The seal is verified over the whole bundle, and both executables must resolve
   directly into the bundle's `Contents/MacOS`, so neither they nor the version
   in the app's `Info.plist` can come from outside the sealed bundle. Ave captures
-  that file and its route before verification. When publishing ready state, Ave
-  checks the private slot route and its access rules asynchronously, then verifies
-  the publisher identity and execution assessment before running the deep seal check.
-  Changes to execution assessment policy or platform trust state are re-evaluated
-  at admission and readiness publication.
-  After seal verification, Ave compares the captured identities synchronously
-  before delivering readiness.
-  The window between the private slot ACL check and seal verification at publication
-  is a known same-user race under the owner precedent “판정 시 해석 + 경쟁은 한계”.
+  that file and its route before verification, and compares the captured identities
+  synchronously after it. This full check takes seconds, so it runs once per run of
+  Ave, at admission (owner decision 21, 2026-12-24). Publishing ready state and
+  starting a document rely on it while the captured paths are unchanged. A change
+  inside the bundle that leaves those paths alone, or a change of the execution
+  assessment policy, is seen at the next admission. When publishing ready state,
+  Ave checks the private slot route and its access rules asynchronously and then
+  compares the captured identities again.
 - Linux requires root ownership and no group or world write permission on
   each component of the installation and executable paths. The resolved
   executables must remain in the installation's `program` directory. Ave
@@ -152,7 +151,7 @@ including each ancestor directory, symbolic link hop, and resolved target.
 Publication rechecks the private directory routes and their access rules,
 including extended ACLs on macOS. The extension identity comes from the descriptor used to hash
 its bytes before the version probe. An update or replacement triggers a fresh
-admission. A failed macOS seal check during publication or launch revokes the
+admission. A failed macOS publisher check at launch revokes the
 admission, including copies already handed to conversion sessions. A change
 found at launch also invalidates the admission. A failed admission stays failed
 until its inputs or the lifecycle change.
@@ -175,7 +174,7 @@ absent and removed by the next install or uninstall. Installation channels are
 private app-window main-frame operations and accept no caller-selected path,
 executable, download URL or script. A corrupt receipt is an error, not absence.
 Each launch rechecks the extension bytes against the pin and, on macOS, the
-publisher identity and deep bundle seal. The synchronous check just before spawn covers the recorded anchors (app root, executables,
+publisher identity. The synchronous check just before spawn covers the recorded anchors (app root, executables,
 slot and extension). Same-user in-place changes between that recheck and
 process creation are outside the guarantee on every platform.
 
