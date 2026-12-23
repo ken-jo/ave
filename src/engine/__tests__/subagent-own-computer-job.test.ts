@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
@@ -7,9 +7,13 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { makeMockWebContents, sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { approvalSurfaceRegistry, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
+import { openOwnComputerJobs } from "../../main/own-computer-jobs.js";
+import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
+import { A2ATaskState } from "../../shared/a2a.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { createDynamicTool } from "../../tools/base.js";
+import { ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import type { StreamEvent } from "../llm/types.js";
 import { SubAgentRunner } from "../subagent-runner.js";
@@ -22,6 +26,7 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "ave-own-computer-job-")); }
 afterEach(async () => {
   updateApprovalSurface({ kind: "surface/focused", surface: null });
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await cleanupTmpDir(dir);
 });
 
@@ -100,4 +105,46 @@ it("does not start without a current pairing", async () => {
   const { result, called } = await runJob({ mode: "strict", window: true, current: () => false });
   expect(result.ok).toBe(false);
   expect(called).not.toHaveBeenCalled();
+});
+
+it("writes in its folder with nobody there until it has read a file, never outside it, and can be undone", async () => {
+  vi.stubEnv("AVE_HOME", join(dir, "home"));
+  const [folder, other] = ["reports", "shop-api"].map((name) => join(realpathSync(dir), name)) as [string, string];
+  for (const path of [folder, other]) mkdirSync(path);
+  writeFileSync(join(folder, "old.md"), "before");
+  const peer = { id: "laptop", name: "laptop", folders: [{ id: "reports", name: "reports", path: folder }], isCurrent: () => true };
+  const registry = new ToolRegistry();
+  registry.register(new ReadFileTool());
+  registry.register(new WriteFileTool());
+  const manager = new PermissionManager(join(dir, "permissions.json"));
+  updateApprovalSurface({ kind: "surface/focused", surface: null });
+  const gate = new ApprovalGate((id) => approvalSurfaceRegistry.resolve(id));
+  const write = (path: string): StreamEvent[] => [{ type: "tool_call", id: path, name: "write_file", input: { path, content: "after" } }, { type: "message_complete", stopReason: "tool_use" }];
+  const read: StreamEvent[] = [{ type: "tool_call", id: "read", name: "read_file", input: { path: "old.md" } }, { type: "message_complete", stopReason: "tool_use" }];
+  // What a file says may not steer a later write without a person: the tree's other-principal floor.
+  const turns: StreamEvent[][] = [write("new.md"), write(join(other, "x.md")), read, write("old.md"), [{ type: "text_delta", text: "Done" }, { type: "message_complete", stopReason: "end_turn" }]];
+  let turn = 0;
+  patchLoopProvider({ vendor: "openai", async *streamTurn() { yield* turns[turn++] ?? []; } });
+  const runner = new SubAgentRunner({
+    // Every project of this computer is registered; only one was permitted.
+    parentDeps: makeSubagentLoopDeps(registry, { approvalGate: gate, permissionManager: manager, getAdditionalDirectories: () => [folder, other], authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }) }),
+    toolRegistry: registry,
+    subAgentMemoryManager: { ...makePromptMemorySource({}), sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
+  });
+  const jobs = await openOwnComputerJobs({
+    runner: () => runner, changed: () => undefined, namespace: openFeatureNamespace("jobs", join(dir, "jobs"), { role: "authority" }),
+    peer: (computerId) => computerId === "laptop" ? peer : undefined,
+  });
+  await jobs.start(peer, "reports", "message", "Sum up June");
+  await vi.waitFor(() => expect(jobs.list("laptop")[0]?.state).toBe(A2ATaskState.COMPLETED), 10_000);
+  gate.disposeAll();
+  const [job] = jobs.list("laptop");
+  assert(job);
+  expect(job).toMatchObject({ result: "Done", refused: ["write_file", "write_file"], undoable: 1 });
+  expect(existsSync(join(other, "x.md"))).toBe(false);
+  expect(readFileSync(join(folder, "old.md"), "utf8")).toBe("before");
+  expect(readFileSync(join(folder, "new.md"), "utf8")).toBe("after");
+  await expect(jobs.undo(job.id)).resolves.toEqual({ ok: true });
+  expect(existsSync(join(folder, "new.md"))).toBe(false);
+  expect(jobs.list("laptop")[0]?.undoable).toBeUndefined();
 });

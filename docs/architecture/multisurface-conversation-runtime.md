@@ -407,6 +407,13 @@ window, or without an answer in time, they are refused and listed in the result.
 Settings, schedules, stored memory, open terminals and handing on to further
 agents are not offered. Ending the permission or the pairing stops its jobs.
 
+A job's turn keeps a code checkpoint of its own, like a chat turn, and only the
+permitted folder counts as its project. Writes there that can be put back
+therefore follow the tree's ordinary row, and the person can undo them on this
+computer. Once the job has read a file, the tree's other-principal floor asks
+about every later write as it does in a chat turn, so without a person there it
+is refused.
+
 ## Telegram private-DM adapter
 
 Telegram is independently default OFF. The owner connects it from the desktop

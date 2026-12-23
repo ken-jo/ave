@@ -7,6 +7,7 @@ import { t } from "../i18n/runtime.js";
 import { isMissingPathError } from "../lib/atomic-file.js";
 import { createLogger } from "../lib/logger.js";
 import { A2ATaskState, isA2ATaskState, isA2ATerminalTaskState } from "../shared/a2a.js";
+import { getTurnChangeReview, restoreCodeCheckpoint, type CodeRestoreResult } from "../memory/code-checkpoints.js";
 import { maskSensitiveData } from "../shared/dlp.js";
 import { isRecord, isStringArray } from "../shared/is-record.js";
 import type { PairedPeer } from "./own-computer-way.js";
@@ -36,6 +37,10 @@ export interface OwnComputerJob {
   readonly refused: readonly string[];
   readonly result?: string;
   readonly childSessionId?: string;
+  /** The folder on this computer, to undo in. */
+  readonly root?: string;
+  /** Files it changed that can still be put back; gone once they were. */
+  readonly undoable?: number;
 }
 
 export type JobRunner = Pick<SubAgentRunner, "runOwnComputerJob" | "stopOwnComputerJob" | "listRunStatuses">;
@@ -45,6 +50,8 @@ export interface OwnComputerJobs {
   start(peer: PairedPeer, folderId: string, messageId: string, text: string): Promise<OwnComputerJob | "busy">;
   /** The jobs of one computer in one folder, newest first. */
   list(computerId: string, folderId?: string): readonly OwnComputerJob[];
+  /** Put the files back that a finished job changed. */
+  undo(id: string): Promise<CodeRestoreResult>;
   /** "ended": it was over already. */
   stop(id: string, reason: "here" | "there" | "cut"): Promise<"stopped" | "ended" | "unknown">;
   /** Stops what a computer handed over whose pairing is over, and starts what waits. */
@@ -55,8 +62,8 @@ const isOver = ({ state }: OwnComputerJob) => isA2ATerminalTaskState(state);
 
 function isJob(value: unknown): value is OwnComputerJob {
   return isRecord(value) && [value.id, value.messageId, value.computerId, value.folderId, value.title, value.text].every((entry) => typeof entry === "string")
-    && isA2ATaskState(value.state) && typeof value.updatedAt === "number" && isStringArray(value.refused)
-    && [value.note, value.result, value.childSessionId].every((entry) => entry === undefined || typeof entry === "string");
+    && isA2ATaskState(value.state) && typeof value.updatedAt === "number" && (value.undoable === undefined || typeof value.undoable === "number") && isStringArray(value.refused)
+    && [value.note, value.result, value.childSessionId, value.root].every((entry) => entry === undefined || typeof entry === "string");
 }
 
 /** Shortened so that its JSON form fits; the whole text stays in the job's conversation. */
@@ -108,6 +115,13 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
   /** Still permitted, and in this folder. */
   const folderOf = ({ computerId, folderId }: OwnComputerJob) => peer(computerId)?.folders.find(({ id }) => id === folderId);
 
+  const countUndoable = async (id: string, cwd: string) => {
+    const childSessionId = find(id)?.childSessionId;
+    if (childSessionId === undefined) return 0;
+    const read = await getTurnChangeReview(childSessionId, id, () => ({ cwd, extraAllowedDirectories: [] }));
+    return read.ok ? read.review.files.length : 0;
+  };
+
   const run = async (job: OwnComputerJob, from: PairedPeer, projectRoot: string, runOwnComputerJob: JobRunner["runOwnComputerJob"]) => {
     // On disk as started before it does anything: after a crash it must not run a second time.
     await update(job.id, { state: A2ATaskState.WORKING, text: "" });
@@ -129,13 +143,19 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
         if (refused.length < REFUSED_LIMIT) void update(job.id, { refused: [...refused, name] }, false);
       },
     });
-    if (find(job.id)?.state !== A2ATaskState.WORKING) return;
+    const undoable = await countUndoable(job.id, projectRoot);
+    if (find(job.id)?.state !== A2ATaskState.WORKING) {
+      // Stopped: what it had changed until then can be undone too.
+      if (undoable) await update(job.id, { root: projectRoot, undoable });
+      return;
+    }
     const complete = outcome.ok && outcome.suspension === undefined;
     const text = maskSensitiveData(outcome.summary).masked;
     await update(job.id, {
       state: complete ? A2ATaskState.COMPLETED : A2ATaskState.FAILED,
       note: complete ? undefined : outcome.ok ? t("ownComputerJob.unfinished") : fitResult(maskSensitiveData(outcome.error ?? "").masked, 1_024),
       ...(outcome.ok && text ? { result: fitResult(text) } : {}),
+      ...(undoable ? { root: projectRoot, undoable } : {}),
     });
     log.info({ job: job.id, computer: from.name, complete, refused: find(job.id)?.refused.length }, "own computer job ended");
   };
@@ -202,6 +222,13 @@ export async function openOwnComputerJobs({ runner, peer, changed, namespace = o
     list: (computerId, folderId) => jobs.filter((job) => job.computerId === computerId && (folderId === undefined || job.folderId === folderId)).map((job) =>
       job.state === A2ATaskState.WORKING && runner()?.listRunStatuses(job.id)[0]?.status === "waiting" ? { ...job, note: t("ownComputerJob.asking") } : job),
     stop,
+    async undo(id) {
+      const job = find(id);
+      if (!job?.undoable || !job.childSessionId || job.root === undefined) return { ok: false, error: "code-checkpoint-unavailable" };
+      const restored = await restoreCodeCheckpoint(job.childSessionId, id, { cwd: job.root, extraAllowedDirectories: [] });
+      if (restored.ok) await update(id, { undoable: undefined });
+      return restored;
+    },
     refresh() {
       for (const job of jobs) {
         if (!isOver(job) && !folderOf(job)) void stop(job.id, "cut").catch((err: unknown) => log.error({ err }, "own computer jobs were not saved"));

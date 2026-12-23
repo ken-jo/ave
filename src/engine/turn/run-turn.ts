@@ -748,9 +748,11 @@ async function runTurnInSpan(
         },
       ),
     ))));
-    if (self.sessionKind === "subagent") await markCodeCheckpointUnavailable();
+    // A child's edits belong to the turn that started it. A job from another own computer has none: it keeps its own, like a chat turn.
+    const editsForParent = self.sessionKind === "subagent" && options?.remoteControllerAuthority?.kind !== "own-computer";
+    if (editsForParent) await markCodeCheckpointUnavailable();
     const runQuery = () => runWithLocalOwner(() => skillMemory ? skillMemory.run(runQueryWithContext) : runQueryWithContext());
-    const { guidanceStepLimitReached, ...queryResult } = self.deps.disableSessionPersistence || self.sessionKind === "subagent"
+    const { guidanceStepLimitReached, ...queryResult } = self.deps.disableSessionPersistence || editsForParent
       ? await runQuery()
       : await withCodeCheckpoint({ sessionId: effectiveSessionId, messageId: turnUserMessage.meta.messageId }, runQuery);
     result = queryResult;

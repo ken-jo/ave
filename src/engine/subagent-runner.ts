@@ -2757,7 +2757,7 @@ export class SubAgentRunner {
 
   /** A job from another of the owner's computers, in a conversation of its own that belongs to no other one here. */
   async runOwnComputerJob(
-    /** `id` is a UUID: it stands where a child names the conversation that started it. */
+    /** `id` is a UUID: it stands where a child names the conversation that started it, and names the turn, so that its edits can be undone. */
     job: { readonly id: string; readonly title: string; readonly text: string; readonly projectRoot: string; readonly authority: OwnComputerAuthority },
     callbacks: SubAgentSpawnCallbacks,
   ): Promise<SubAgentSpawnResult> {
@@ -3086,6 +3086,8 @@ export class SubAgentRunner {
             return { projectRoot: stageRoot, projectName: name ?? projectBasename(stageRoot), isDefault: false };
           };
         }
+        // The other projects of this computer are not part of what was permitted.
+        if (input.ownComputer) childDeps.getAdditionalDirectories = () => [];
         const child = new ConversationLoop(childDeps);
         childForAbort = child;
         child.initializeConversation(
@@ -3436,7 +3438,7 @@ export class SubAgentRunner {
             : {}),
           // A host caller that quoted file data into the instructions starts the child at that origin; nothing else replaces the default.
           inputOrigin: executionPolicy?.inputOrigin ?? (input.ownComputer ? "own-computer" : input.hostInputTaint ?? "llm-tool-arg"),
-          ...(input.ownComputer ? { remoteControllerAuthority: bindRemoteControllerToSession(input.ownComputer, childSessionId) } : {}),
+          ...(input.ownComputer ? { remoteControllerAuthority: bindRemoteControllerToSession(input.ownComputer, childSessionId), userMessageId: input.originSessionId } : {}),
           // A clean end dispatches SubagentStop inside the run, where a deliberate block continues the child; the finally then skips it.
           subagentStop: {
             ...(input.spawnId !== undefined ? { agentId: input.spawnId } : {}),
