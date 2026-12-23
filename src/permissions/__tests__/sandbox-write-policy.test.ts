@@ -692,10 +692,15 @@ describe("mandatory sandbox control-file writes", () => {
     expect(withPlatform("darwin", () => compactSandboxWriteDenies([parent, { path: parent, literal: true }]))).toHaveLength(1);
   });
 
-  it("compares POSIX grants by their own spelling", () => {
+  it("holds a POSIX grant to its own folder tree", () => {
     const within = (path: string) => withPlatform("linux", () => isGrantPathWithin(join(root, "Work"), path));
-    expect([join(root, "Work"), join(root, "Work", "a"), join(root, "Work", "..a"), join(root, "Work-2"), join(root, "work"), root].map(within))
-      .toEqual([true, true, true, false, false, false]);
+    expect([join(root, "Work"), join(root, "Work", "a"), join(root, "Work", "..a"), join(root, "Work-2"), root].map(within))
+      .toEqual([true, true, true, false, false]);
+  });
+
+  // Node's own path comparison ignores letter case on Windows.
+  it.runIf(process.platform !== "win32")("tells POSIX grants apart by letter case", () => {
+    expect(isGrantPathWithin(join(root, "Work"), join(root, "work"))).toBe(false);
   });
 
   // The shared floor's own list, so a new entry cannot fall off the sandbox floor unnoticed; `.git/*` controls are covered by the Git tests below.
