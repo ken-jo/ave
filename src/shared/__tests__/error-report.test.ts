@@ -8,7 +8,7 @@ const BASE = "file:///Applications/Ave.app/Contents/Resources/app.asar/dist/src/
 const WORDS = { heading: "What happened?", facts: "Details" };
 const CONTEXT: ErrorReportContext = {
   version: "0.17.0", platform: "darwin", osVersion: "15.5", arch: "arm64",
-  lines: [{ time: Date.UTC(2026, 0, 2, 3, 4, 5), level: "error", module: "ave", message: "child process gone" }],
+  lines: [{ time: Date.UTC(2026, 0, 2, 3, 4, 5), level: "error", module: "ave", message: "child process gone", facts: ["type GPU", "exit 5"] }],
 };
 const PRIVATE = [
   "/Users/somebody/Secret Project/plan.md", "somebody", "C:\\Users\\somebody\\notes.txt", "sk-ant-api03-abcdefghijklmnop",
@@ -53,7 +53,7 @@ describe("problem report text", () => {
       "- Ave: 0.17.0", "- System: macOS 15.5 (arm64)", "- Problem: Part of the window could not be shown",
       "- Error: TypeError: Cannot read a property of undefined", "",
       "Stack:", "    ui/renderer/index.js:10:20", "",
-      "Log (UTC):", "    03:04:05 error ave: child process gone", "",
+      "Log (UTC):", "    03:04:05 error ave: child process gone (type GPU, exit 5)", "",
     ].join("\n"));
   });
 
@@ -87,9 +87,10 @@ describe("issue address", () => {
     expect(url.origin + url.pathname).toBe("https://github.com/ken-jo/ave/issues/new");
     expect(url.searchParams.get("template")).toBe("app-error-report.yml");
     expect(url.searchParams.get("report")).toBe("What? #1 & more");
+    expect(address.url).toContain("report=What%3F+%231+%26+more");
   });
 
-  it.each([["win32", 1_900], ["darwin", 6_000]] as const)("leaves the text out on %s when it is too long", (platform, length) => {
+  it.each([["win32", 2_000], ["darwin", 6_000]] as const)("leaves the text out on %s when it is too long", (platform, length) => {
     const address = issueAddress({ kind: "crash" }, "a".repeat(length), platform);
     expect(address.complete).toBe(false);
     expect(new URL(address.url).searchParams.has("report")).toBe(false);

@@ -14,7 +14,7 @@ export function CrashNotice() {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     let alive = true;
-    void getApi().getErrorReportContext("previous").then((result) => { if (alive && result.ok && result.context) setCrashed(true); }, () => undefined);
+    void getApi().getErrorReportContext("crash-notice").then((result) => { if (alive && result.ok && result.context) setCrashed(true); }, () => undefined);
     return () => { alive = false; };
   }, []);
   const notice = useMemo<NoticeInput | null>(() => crashed ? {

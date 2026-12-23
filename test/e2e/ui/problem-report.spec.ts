@@ -104,13 +104,13 @@ test("reports problems through a public form without sending anything itself", a
       const composer = page.getByTestId("composer-textarea").first();
       await composer.fill("please look at my salary letter");
       // Under test the app logs to the console only, so its record of this error is written here.
-      appendFileSync(logFile, `${JSON.stringify({ level: 40, time: Date.now(), pid: await app.evaluate(() => process.pid), hostname: "private-host", module: "ave", msg: `queryLoop: EARLY-EXIT(stream-error) \u2014 round=0 userMessage="${PRIVATE}"` })}\n`);
+      appendFileSync(logFile, `${JSON.stringify({ level: 40, time: Date.now(), pid: await app.evaluate(() => process.pid), hostname: "private-host", module: "ave", classification: "unknown", providerError: { statusCode: 400, messagePreview: PRIVATE }, msg: `queryLoop: EARLY-EXIT(stream-error) \u2014 round=0 userMessage="${PRIVATE}"` })}\n`);
       await composer.press("Enter");
       await expect(page.getByTestId("error-report-button")).toBeVisible({ timeout: 60_000 });
       await pictures(app, page, "stream-surface");
       const text = await openReport(page);
       expect(text).toContain("[provider]");
-      expect(text).toMatch(/warn ave: queryLoop: EARLY-EXIT\(stream-error\)\n/u);
+      expect(text).toMatch(/warn ave: queryLoop: EARLY-EXIT\(stream-error\) \(class unknown, status 400\)\n/u);
       expect(text).not.toMatch(HIDDEN);
       await pictures(app, page, "stream");
       expect(await opened()).toEqual([]);
@@ -165,6 +165,7 @@ test("reports problems through a public form without sending anything itself", a
       }, [CHANNELS.app.info, PRIVATE] as const);
       await page.reload();
       await page.getByTestId("main-toolbar").first().waitFor();
+      expect(await page.evaluate(() => window.aveApi.getErrorReportContext("crash-notice"))).toEqual({ ok: true, context: null });
       await openInlineSettings(app, page, "about").catch(() => undefined);
       await expect(page.locator('[data-settings-section="about-report"]')).toHaveCount(0);
       const text = await openReport(page);

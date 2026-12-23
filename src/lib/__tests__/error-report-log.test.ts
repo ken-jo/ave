@@ -37,6 +37,31 @@ describe("log lines of a problem report", () => {
     expect(JSON.stringify(lines)).not.toMatch(/somebody|secret|example|private/iu);
   });
 
+  it("adds the provider's status, class, phase and kind and a process's type, reason and exit code", () => {
+    write(
+      row(2, 1, 40, 'queryLoop: EARLY-EXIT(stream-error) \u2014 userMessage="secret"', "ave", {
+        classification: "network", providerError: { statusCode: 503, urlHost: "private.example", messagePreview: "secret", transport: { phase: "rpc-timeout", kind: "timeout" } },
+      }),
+      row(2, 2, 50, "child process gone", "ave", { type: "GPU", reason: "crashed", exitCode: 5, serviceName: "secret", name: "secret" }),
+      row(2, 3, 50, "main window renderer process gone", "ave", { details: { reason: "oom", exitCode: -536870904 } }),
+    );
+    const lines = reportLogLines(runs().current);
+    expect(lines.map((line) => line.facts)).toEqual([
+      ["class network", "status 503", "phase rpc-timeout", "kind timeout"], ["type GPU", "reason crashed", "exit 5"], ["reason oom", "exit -536870904"],
+    ]);
+    expect(JSON.stringify(lines)).not.toMatch(/secret|private/iu);
+  });
+
+  it("drops every value outside the closed lists", () => {
+    const text = "/Users/somebody/letter.md";
+    write(
+      row(2, 1, 40, "queryLoop: EARLY-EXIT(stream-error)", "ave", { classification: text, providerError: { statusCode: text, transport: { phase: text, kind: "constructor" } } }),
+      row(2, 2, 50, "child process gone", "ave", { type: text, reason: { text }, exitCode: 1.5 }),
+      row(2, 3, 50, "window failed to load", "ave", { type: "GPU", reason: "crashed" }),
+    );
+    expect(reportLogLines(runs().current).map((line) => line.facts)).toEqual([undefined, undefined, undefined]);
+  });
+
   it("leaves out lines older than a minute", () => {
     write(row(2, 0, 50, "child process gone"), row(2, 70, 50, "window failed to load"));
     expect(reportLogLines(runs().current, T + 71_000).map((line) => line.message)).toEqual(["window failed to load"]);
@@ -62,6 +87,12 @@ describe("the run before this one", () => {
     dump(6);
     expect(endedInCrash(runs().previous, join(root, "dumps"))).toBe(true);
     expect(reportLogLines(runs().previous).map((line) => line.message)).toEqual(["child process gone"]);
+  });
+
+  it("did not crash when the dump is older than its last record", () => {
+    write(start, row(1, 50, 30, "still running"), next);
+    dump(20);
+    expect(endedInCrash(runs().previous, join(root, "dumps"))).toBe(false);
   });
 
   it("did not crash after a normal end, or when the dump is older", () => {

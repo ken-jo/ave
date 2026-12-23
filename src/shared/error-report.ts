@@ -26,6 +26,8 @@ export interface ErrorReportLogLine {
   readonly level: "warn" | "error" | "fatal";
   readonly module: string;
   readonly message?: string;
+  /** Values from closed lists and numbers, such as `status 400`. */
+  readonly facts?: readonly string[];
 }
 
 export interface ErrorReportContext {
@@ -36,8 +38,8 @@ export interface ErrorReportContext {
   readonly lines: readonly ErrorReportLogLine[];
 }
 
-/** `previous` is the run before this one, and only when it ended in a crash. */
-export type ErrorReportScope = "current" | "previous";
+/** `previous` is the run before this one, and only when it ended in a crash. `crash-notice` is the same, but answered once per run of the app. */
+export type ErrorReportScope = "current" | "previous" | "crash-notice";
 export type ErrorReportContextResult =
   /** Null when the previous run was asked for and did not crash. */
   | { readonly ok: true; readonly context: ErrorReportContext | null }
@@ -161,15 +163,15 @@ export function composeErrorReport(problem: ReportedProblem, context: ErrorRepor
   const blocks = [`### ${words.heading}\n\n\n`, `### ${words.facts}\n\n${facts.map((fact) => `- ${fact}`).join("\n")}`];
   if (error.frames.length) blocks.push(`Stack:\n${error.frames.map((frame) => `    ${frame}`).join("\n")}`);
   if (problem.kind !== "general" && context?.lines.length) {
-    blocks.push(`Log (UTC):\n${context.lines.map((line) => `    ${clock(line.time)} ${line.level} ${line.module}${line.message ? `: ${line.message}` : ""}`).join("\n")}`);
+    blocks.push(`Log (UTC):\n${context.lines.map((line) => `    ${clock(line.time)} ${line.level} ${line.module}${line.message ? `: ${line.message}` : ""}${line.facts?.length ? ` (${line.facts.join(", ")})` : ""}`).join("\n")}`);
   }
   return `${blocks.join("\n\n")}\n`;
 }
 
 const NEW_ISSUE = "https://github.com/ken-jo/ave/issues/new";
 const ISSUE_FORM = "app-error-report.yml";
-/** The system call that opens an address on Windows takes 2,083 characters with the final zero; stay below it. */
-const WINDOWS_ADDRESS_MAX = 2_000;
+/** The system call that opens an address on Windows takes 2,083 characters with the final zero. */
+const WINDOWS_ADDRESS_MAX = 2_081;
 /** Someone who is not signed in is sent to the sign-in page with this address encoded once more. The site answers up to about 6,800 characters there. */
 const SIGN_IN_ADDRESS_MAX = 6_000;
 
@@ -179,9 +181,12 @@ export interface IssueAddress {
   readonly complete: boolean;
 }
 
+/** A space as one character instead of three. */
+const queryValue = (value: string) => encodeURIComponent(value).replaceAll("%20", "+");
+
 export function issueAddress(problem: ReportedProblem, text: string, platform: string): IssueAddress {
-  const start = `${NEW_ISSUE}?template=${ISSUE_FORM}&title=${encodeURIComponent(`[App report] ${KIND_TITLES[problem.kind]}`)}`;
-  const url = `${start}&report=${encodeURIComponent(text.replace(/\p{Surrogate}/gu, "\uFFFD"))}`;
+  const start = `${NEW_ISSUE}?template=${ISSUE_FORM}&title=${queryValue(`[App report] ${KIND_TITLES[problem.kind]}`)}`;
+  const url = `${start}&report=${queryValue(text.replace(/\p{Surrogate}/gu, "\uFFFD"))}`;
   const fits = encodeURIComponent(url).length <= SIGN_IN_ADDRESS_MAX && (platform !== "win32" || url.length <= WINDOWS_ADDRESS_MAX);
   return fits ? { url, complete: true } : { url: start, complete: false };
 }

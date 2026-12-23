@@ -985,7 +985,7 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     getPricingOverrides: vi.fn(async () => []),
     getAppInfo: vi.fn(async () => appInfo),
     getErrorReportContext: vi.fn(async (scope: import("../../src/shared/error-report.js").ErrorReportScope): Promise<import("../../src/shared/error-report.js").ErrorReportContextResult> =>
-      scope === "previous"
+      scope !== "current"
         ? { ok: true, context: null }
         : { ok: true, context: { version: "0.17.0", platform: "darwin", osVersion: "15.5", arch: "arm64", lines: [] } }),
     relaunchApp: vi.fn(async (): Promise<import("../../src/shared/app-relaunch.js").AppRelaunchResult> => ({ ok: true })),

@@ -70,10 +70,16 @@ export function registerAppHandlers(deps: IpcDeps): void {
       ...bootSettings,
     };
   });
+  // Every window asks when it opens; the first one shows the entry.
+  let crashNoticeAnswered = false;
   ipcMain.handle(CHANNELS.app.errorReportContext, async (e, raw: unknown): Promise<ErrorReportContextResult | typeof UNAUTHORIZED_FRAME> => {
     if (!admitHostRendererSender(e, CHANNELS.app.errorReportContext)) return UNAUTHORIZED_FRAME;
     const request = raw && typeof raw === "object" ? raw as { scope?: unknown; at?: unknown } : {};
-    const previous = request.scope === "previous";
+    const previous = request.scope === "previous" || request.scope === "crash-notice";
+    if (request.scope === "crash-notice") {
+      if (crashNoticeAnswered) return { ok: true, context: null };
+      crashNoticeAnswered = true;
+    }
     const { app } = await import("electron");
     const runs = readLogRuns(join(aveHome(), "logs"), process.pid);
     if (previous && !endedInCrash(runs.previous, resolve(app.getPath("userData"), "crash-dumps"))) return { ok: true, context: null };
