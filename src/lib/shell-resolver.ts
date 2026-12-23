@@ -1,9 +1,9 @@
 import { hostExecutable } from "../main/host-resources.js";
-import { execFileSync } from "node:child_process";
 import { statSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, win32 } from "node:path";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { findHostProgram } from "../shared/host-program-path.js";
+import { execProcessSync } from "../shared/sync-process.js";
 
 export class ShellMismatchError extends Error {
   readonly code = "SHELL_MISMATCH" as const;
@@ -93,8 +93,8 @@ export function getBashCapabilities(
   if (cached) return cached;
   const child = `${shellQuote(shellPathForHostPath(shell, shell.cmd))} -c ${shellQuote('printf "%s\\0" "$AVE_PROBE_RHS"')}`;
   const source = `AVE_PROBE_VALUE=parent; AVE_PROBE_VALUE=child AVE_PROBE_RHS=$AVE_PROBE_VALUE ${child}; printf '%s\\0' $'\\u0041\\U00000042\\uac00\\U0001f600'`;
-  const output = execFileSync(shell.cmd, shell.shellArgs(source), {
-    cwd, env: { ...environment }, stdio: "pipe", timeout: SHELL_PROBE_TIMEOUT_MS, maxBuffer: 4096,
+  const output = execProcessSync(shell.cmd, shell.shellArgs(source), {
+    cwd, env: { ...environment }, timeout: SHELL_PROBE_TIMEOUT_MS, maxBuffer: 4096,
   }).toString("utf8").split("\0");
   if (output.length !== 3 || output[2] !== "" || !["parent", "child"].includes(output[0]!)) {
     throw new ShellMismatchError("The selected Bash did not satisfy the execution-state probe contract.");
@@ -135,14 +135,11 @@ export function resolveShell(dialect: ShellDialect = "posix"): ResolvedShellComm
       if (process.platform === "win32") candidate.cmd = resolveWindowsShellCandidate(candidate.cmd);
       // Non-interactive shell tools must not load login profiles.
       if (dialect === "bash") candidate.shellArgs = (script: string) => ["-c", script];
-      const probe = execFileSync(candidate.cmd, candidate.shellArgs(probeCommand), {
+      const probe = execProcessSync(candidate.cmd, candidate.shellArgs(probeCommand), {
         ...(process.platform === "win32" ? { cwd: dirname(hostExecutable()) } : {}),
-        windowsHide: true,
-        stdio: "pipe",
-        encoding: "utf-8",
         timeout: SHELL_PROBE_TIMEOUT_MS,
         env: buildSafeChildEnv(),
-      });
+      }).toString("utf8");
       if (probe !== "__ave_shell_ok__") {
         throw new Error(`unexpected shell probe output: ${JSON.stringify(probe)}`);
       }
@@ -189,14 +186,11 @@ function detectWindowsShellFlavor(shell: ResolvedShellCommand): WindowsShellFlav
     return "msys";
   }
   try {
-    const output = execFileSync(shell.cmd, shell.shellArgs("uname -s"), {
+    const output = execProcessSync(shell.cmd, shell.shellArgs("uname -s"), {
       cwd: dirname(hostExecutable()),
-      windowsHide: true,
-      stdio: "pipe",
-      encoding: "utf-8",
       timeout: SHELL_PROBE_TIMEOUT_MS,
       env: buildSafeChildEnv(),
-    }).trim();
+    }).toString("utf8").trim();
     if (/^(MINGW|MSYS|CYGWIN)/i.test(output)) return "msys";
     if (/linux/i.test(output)) return "wsl";
   } catch {

@@ -31,6 +31,7 @@ export function createBootHostFixture(overrides: Partial<BootHost> = {}): BootHo
     singleHopNetworkFetch: directHostFetchTransport(fetchUnavailable),
     providerFetch: () => fetchUnavailable,
     resolveProviderRoutes: async () => [{ kind: "direct" }],
+    followProxySetting: async () => undefined,
     exit: () => { throw new Error("test-host-exit"); },
     relaunch: () => { throw new Error("relaunch-unsupported"); },
     close: async () => {},

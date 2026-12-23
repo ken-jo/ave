@@ -117,7 +117,7 @@ test.describe('ask_user_question overlay layout', () => {
           composerRadius: getComputedStyle(document.querySelector<HTMLElement>('[data-testid="composer-frame"]')!).borderRadius,
           composerLeft: f.left,
           composerRight: f.right,
-          gap: parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.5,
+          gap: parseFloat(getComputedStyle(document.documentElement).fontSize) * 0.75,
           scrollWidth: document.documentElement.scrollWidth,
           viewportWidth: document.documentElement.clientWidth,
         };

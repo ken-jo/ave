@@ -276,6 +276,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "archive-too-large": "formatIpcError.archiveTooLarge",
   "corrupt-document": "formatIpcError.corruptDocument",
   "parse-limit": "chatPreviewRail.tableErrorParseLimit",
+  "parse-timeout": "chatPreviewRail.tableErrorParseTimeout",
   "busy": "chatPreviewRail.tableErrorBusy",
   "encrypted": "formatIpcError.encryptedDocument",
   "unsupported-encoding": "formatIpcError.unsupportedEncoding",
@@ -376,6 +377,8 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "invalid-upstream-proxy-bypass": "formatIpcError.invalidUpstreamProxyBypass",
   "invalid-upstream-proxy-url": "formatIpcError.invalidUpstreamProxyUrl",
   "upstream-proxy-socks-unsupported": "formatIpcError.upstreamProxySocksUnsupported",
+  "invalid-proxy-credentials": "formatIpcError.invalidProxyCredentials",
+  "proxy-password-rejected": "formatIpcError.proxyPasswordRejected",
   "upstream-proxy-url-required": "formatIpcError.upstreamProxyUrlRequired",
   "upstream-proxy-settings-main-owned": "formatIpcError.upstreamProxySettingsMainOwned",
   // A terminal tab driven from a window other than the one that started its shell.

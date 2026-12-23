@@ -1,8 +1,10 @@
+import { closeProxyDoor, configureProxyDoor, dropProxyDoorConnections } from "../main/proxy-door.js";
 import https from "node:https";
 import { EnvHttpProxyAgent, setGlobalDispatcher, type Dispatcher } from "undici";
 import { createNodeSecretEncryption } from "../data/node-secret-encryption.js";
 import { sendWithDispatcherHandoff } from "../main/dispatcher-handoff.js";
 import { createProviderTransport } from "../main/provider-transport.js";
+import type { ProxySettingSource } from "./desktop-proxy.js";
 import type { HostFetchTransport } from "../main/host-fetch-guard.js";
 import type { HostResources } from "../main/host-resources.js";
 import { ensureCorporateCaInjected } from "../main/corp-ca-runtime.js";
@@ -37,9 +39,16 @@ export async function createNodeBootHost(options: NodeBootHostOptions): Promise<
   });
   // Share the configured proxy route; a failed proxy must not trigger a direct retry.
   setGlobalDispatcher(dispatcher);
-  const networkFetch: typeof fetch = (input, init) => fetch(input, init);
-  const singleHopNetworkFetch = createNodeHostFetchTransport(dispatcher);
-  const providers = createProviderTransport();
+  let proxySetting: ProxySettingSource | undefined;
+  const providers = createProviderTransport({ proxySetting: () => proxySetting });
+  const environmentFetch = createNodeHostFetchTransport(dispatcher);
+  const manualFetch = providers.providerFetch("vendor") as HostFetchTransport;
+  const manual = () => proxySetting?.get("upstreamProxy").mode === "manual";
+  const networkFetch: typeof fetch = (input, init) => manual() ? manualFetch(input, init) : fetch(input, init);
+  const singleHopNetworkFetch = ((input, init) =>
+    manual() ? manualFetch(input, { ...init, redirect: "manual" }) : environmentFetch(input, init)) as HostFetchTransport;
+  singleHopNetworkFetch.sendWithHandoff = (input, init, beforeSend) =>
+    (manual() ? manualFetch : environmentFetch).sendWithHandoff(input, init, beforeSend);
   const host: BootHost = {
     execPath: process.execPath,
     userDataPath: options.userDataPath,
@@ -51,9 +60,14 @@ export async function createNodeBootHost(options: NodeBootHostOptions): Promise<
     singleHopNetworkFetch,
     providerFetch: providers.providerFetch,
     resolveProviderRoutes: providers.resolveProviderRoutes,
+    followProxySetting: async (source) => {
+      proxySetting = source;
+      configureProxyDoor({ inUse: manual, routes: providers.resolveProviderRoutes });
+      source.onChanged("upstreamProxy", () => { providers.invalidateRoutes(); dropProxyDoorConnections(); });
+    },
     exit: (code) => process.exit(code),
     relaunch: () => { throw new Error("relaunch-unsupported"); },
-    close: async () => { await Promise.all([dispatcher.destroy(), providers.close()]); },
+    close: async () => { await Promise.all([dispatcher.destroy(), providers.close(), closeProxyDoor()]); },
   };
   const releaseSettingsPath = protectRuntimeSettingsPath(settingsFilePath(host.userDataPath), host.resourcePath);
   const close = host.close.bind(host);

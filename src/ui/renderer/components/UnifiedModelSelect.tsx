@@ -120,6 +120,7 @@ export function UnifiedModelSelect({
         <PopoverContent
           id={popupId}
           align="start"
+          collisionPadding={8}
           data-testid="llm-tab:model-popup"
           aria-label={t("modelPicker.models")}
           className="flex max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) min-w-[min(28rem,var(--radix-popover-content-available-width))] flex-col overflow-y-auto p-0"

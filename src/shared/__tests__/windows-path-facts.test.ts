@@ -12,6 +12,7 @@ import { localDriveAlias, isWindowsNetworkOrDevicePath } from "../windows-path-s
 import { TOOL_TIMEOUT_POLICY } from "../tool-timeout-policy.js";
 import { admitWindowsReparse, decodeWindowsPathFacts, isOwnerOnlyDacl, leadingWindowsDenies, mapWindowsGenericRights, pinWindowsPaths, readWindowsDacls, readWindowsFileDacls, windowsObjectKey, windowsOwnerRules, windowsPathKey, type WindowsDacl, type WindowsPathFacts } from "../windows-path-facts.js";
 
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, execFileSync: vi.fn(actual.execFileSync) };

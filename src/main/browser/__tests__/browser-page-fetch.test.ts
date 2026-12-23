@@ -438,6 +438,11 @@ describe("executeBrowserPageFetch", () => {
       expect(cookieCalls).toEqual([]);
     }
 
+    // The agent reads what works instead.
+    const { tab: proxiedTab } = fakeTab(`${origin}/`, { proxy: "PROXY proxy.internal:3128" });
+    await expect(executeBrowserPageFetch(proxiedTab, { url: `${origin}/api/me`, approvedOrigin: origin, timeoutMs: 10_000 }))
+      .rejects.toThrow(/does not go through a proxy.*browser\.navigate\(\).*browser\.readText\(\)/u);
+
     const { tab: rejectingTab, cookieCalls: rejectingCookieCalls } = fakeTab(`${origin}/`, {
       proxy: async () => {
         throw new Error("proxy resolver crashed");

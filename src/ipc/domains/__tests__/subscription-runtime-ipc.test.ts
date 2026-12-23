@@ -1302,7 +1302,7 @@ describe("common subscription runtime IPC", () => {
 
     await expect(invoke("ave:settings:subscription:choose-runtime", "kimi-code"))
       .resolves.toMatchObject({ ok: true, status: { provider: "kimi-code" } });
-    expect(dialog.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({ title: "Select Kimi Code executable" }));
+    expect(dialog.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({ title: "Select Kimi Code executable", properties: expect.arrayContaining(["noResolveAliases"]) }));
     expect(runtime.chooseExecutable).toHaveBeenCalledWith("kimi-code", "/opt/tools/kimi");
     await expect(invoke("ave:settings:subscription:forget-runtime", "kimi-code"))
       .resolves.toMatchObject({ ok: true, status: { provider: "kimi-code" } });

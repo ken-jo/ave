@@ -244,6 +244,7 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   // Host identity + runtime versions. Read-only, but the response carries
   // `userDataPath` and is returned unprojected.
   ["app", CHANNELS.app.info, []],
+  ["app", CHANNELS.app.errorReportContext, [{ scope: "current" }]],
   // Work board items drive agent runs.
   ["work-board", WORK_BOARD.list, [{}]],
   ["work-board", WORK_BOARD.run, [{}]],

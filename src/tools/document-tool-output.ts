@@ -19,7 +19,7 @@ function fits(output: string): boolean {
 }
 
 export function documentToolFailure(error: string, message = "Document request failed"): ToolExecutionResult {
-  const output = JSON.stringify({ ok: false, error, message, retryable: error === "busy" });
+  const output = JSON.stringify({ ok: false, error, message, retryable: error === "busy" || error === "parse-timeout" });
   return { output: fits(output) ? output : '{"ok":false,"error":"parse-limit","message":"Document result exceeds the context budget","retryable":false}', isError: true };
 }
 

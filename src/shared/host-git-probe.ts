@@ -1,6 +1,7 @@
-import { execFileSync, spawn, type ChildProcess, type ExecFileOptions, type SpawnOptions } from "node:child_process";
+import { spawn, type ChildProcess, type ExecFileOptions, type SpawnOptions } from "node:child_process";
 import { forceKillManagedChildProcess } from "../main/managed-child-processes.js";
 import { spawnHostGitIfWorkspaceFree } from "./host-git.js";
+import { execProcessSync } from "./sync-process.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 
 interface ProbeOutput {
@@ -15,15 +16,10 @@ const MAX_WORKSPACE_STDOUT_BYTES = 1024 * 1024;
 
 export function runGitProbeSync(path: string, args: string[], options: ProbeOptions): ProbeOutput {
   try {
-    const stdout = execFileSync(path, args, {
-      ...options,
-      encoding: "utf8",
-      windowsHide: true,
-      timeout: TOOL_TIMEOUT_POLICY.projectGitQueryMs,
-      maxBuffer: MAX_STDOUT_BYTES,
-      stdio: ["ignore", "pipe", "ignore"],
+    const stdout = execProcessSync(path, args, {
+      ...options, timeout: TOOL_TIMEOUT_POLICY.projectGitQueryMs, maxBuffer: MAX_STDOUT_BYTES, ignoreStderr: true,
     });
-    return { stdout, exitCode: 0 };
+    return { stdout: stdout.toString("utf8"), exitCode: 0 };
   } catch (error) {
     return { stdout: "", exitCode: (error as { status?: number }).status };
   }
