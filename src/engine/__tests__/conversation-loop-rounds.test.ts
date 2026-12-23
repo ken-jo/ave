@@ -945,12 +945,12 @@ describe("ConversationLoop queryLoop", () => {
     const results = loop.getHistory().getMessages().filter((m) => m.role === "tool_result") as Array<{
       toolUseId: string; content: string; isError?: boolean;
     }>;
-    const last = results.find((m) => m.toolUseId === "tu-last")!;
+    const last = results.find((m) => m.toolUseId === "tu-last");
     if (stopReason === "max_tokens") {
-      expect(last.isError).toBe(true);
-      expect(last.content).toBe(t("be_conversationLoop.toolCallInvalidArguments", { excerpt: "" }));
+      expect(last?.isError).toBe(true);
+      expect(last?.content).toBe(t("be_conversationLoop.toolCallInvalidArguments", { excerpt: "" }));
     } else {
-      expect(last.isError).not.toBe(true);
+      expect(last?.content).toContain("ok");
     }
   });
 
