@@ -9,6 +9,7 @@ import { LOCAL_MODEL_JOBS, type OfferedModel } from "../../../shared/local-model
 import type { EmbeddingNamespace } from "../../../shared/memory-map.js";
 import type { ModelKind } from "../../../shared/model-kind.js";
 import type { PermissionJudgeSettings } from "../../../shared/permission-judge-settings.js";
+import { PERMISSION_JUDGE_CACHE_KEY, useSettingsEditor } from "../context/SettingsEditorContext.js";
 import { useLocalModels } from "../hooks/use-local-models.js";
 import type { Orchestrator } from "../hooks/use-orchestrator.js";
 import type { AppSettings, AveApi } from "../types.js";
@@ -51,12 +52,15 @@ export function LocalModelsSection({ api, settings, orchestrator }: {
   const [model, setModel] = useState<OfferedModel | null>(null);
   const [leaving, setLeaving] = useState<string | null>(null);
   const [otherUses, setOtherUses] = useState<OtherUses>({ embedding: null, judge: null });
-  const readOtherUses = useCallback(async () => {
+  const cache = useSettingsEditor()?.cache;
+  /** The page takes the answer that other sections already asked for; a deletion asks again. */
+  const readOtherUses = useCallback(async (options?: { fresh: boolean }) => {
+    const readJudge = () => window.ave.permission.judgeGet();
     const [memory, judge] = await Promise.all([
-      api.memoryMap.settingsGet().catch(() => null), window.ave.permission.judgeGet().catch(() => null),
+      api.memoryMap.settingsGet().catch(() => null), (cache ? cache.load(PERMISSION_JUDGE_CACHE_KEY, readJudge, options) : readJudge()).catch(() => null),
     ]);
     setOtherUses({ embedding: memory?.ok ? memory.value.namespace : null, judge: judge?.ok ? judge.settings : null });
-  }, [api]);
+  }, [api, cache]);
   useEffect(() => { void readOtherUses(); }, [readOtherUses]);
   const running = status?.download?.state === "running" ? status.download : null;
   return (
@@ -69,7 +73,7 @@ export function LocalModelsSection({ api, settings, orchestrator }: {
               <div key={name} className="space-y-2 px-4 py-3" data-local-model={name}>
                 <SetupRow label={name} detail={`${t(KIND_LABEL_KEYS[kind])} · Ollama · ${formatBytes(bytes)}${uses.length > 0 ? ` · ${t("localModels.inUse")}` : ""}`} inline>
                   <Button type="button" size="sm" variant="outline" disabled={status.server !== "running"} aria-label={t("localModels.removeModel", { model: name })}
-                    onClick={() => { void readOtherUses().then(() => setLeaving(name)); }}>{t("common.delete")}</Button>
+                    onClick={() => { void readOtherUses({ fresh: true }).then(() => setLeaving(name)); }}>{t("common.delete")}</Button>
                 </SetupRow>
                 {leaving === name ? (
                   <div className="space-y-2" role="alert">
