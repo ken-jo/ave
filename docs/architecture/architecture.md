@@ -2054,11 +2054,13 @@ run on it; preference refresh, recap and skill lessons stay on chat.
   consolidation run in that order while the computer is idle, not on battery,
   and no chat, routine or sub-agent turn runs; the last two are on by default
   (`features.idlePreferenceRefresh`, `features.idleMemoryConsolidation`), and a
-  notice says so once. Each step stores the fingerprint of the sources it had
+  notice says so once, and these two wait until the person has used an Ave
+  window with that notice in the inbox. Each step stores the fingerprint of the sources it had
   answered in `memories/idle-work.json`, so unchanged sources are not sent
   again, also after a restart. The person's return, battery power, sleep or quit
   cancels the open request and changes nothing; a busy CPU alone does not. The
-  profile is replaced only by a complete answer. The same file keeps the last
+  profile is replaced only by a complete answer; an answer that ended at its
+  output limit is refused, and that profile is left alone until it changes. The same file keeps the last
   thirty changes for thirty days (profile, overview, retirement, end date); the
   memory panel lists them, and each can be undone unless what it wrote has
   changed since.

@@ -129,7 +129,7 @@ export class PreferenceRefreshService {
  * non-Latin text than `estimateTokens` does, about two per three Korean characters.
  */
 function fitsAnswer(profile: string): boolean {
-  const wide = profile.match(/[^\x00-\x7f]/g)?.length ?? 0;
+  const wide = profile.match(/\P{ASCII}/gu)?.length ?? 0;
   return wide * 0.75 + (profile.length - wide) * 0.3 <= MEMORY_REVIEWER_MAX_TOKENS.preference * 0.85;
 }
 
