@@ -38,7 +38,8 @@ const codingPreset: RolePreset = { id: "coding", name: "코딩", systemPromptAdd
 // ThinkingButton (now part of the unified bar) reads its depth from the renderer api on mount.
 const getSettings = vi.fn();
 const updateSettings = vi.fn();
-const hasApiKey = vi.fn(async () => false);
+const hasApiKey = vi.fn(async (_vendor?: string) => false);
+const listLlmModels = vi.fn<AveApi["listLlmModels"]>(async () => ({ ok: false, error: "model-list-fetch-failed" }));
 const onSettingsUpdated = vi.fn((_listener: (settings: ReturnType<typeof fakeAppSettings>) => void) => () => {});
 const subscriptionUseApiForChat = vi.fn<AveApi["subscriptionUseApiForChat"]>(async () => ({ ok: true }));
 const subscriptionUseForChat = vi.fn<AveApi["subscriptionUseForChat"]>();
@@ -89,6 +90,7 @@ vi.mock("../../api-client.js", () => ({
       return () => { subscriptionStatusChanged = null; };
     },
     hasApiKey,
+    listLlmModels,
   }),
 }));
 
@@ -874,6 +876,7 @@ describe("model card (status-row model cell)", () => {
     getSettings.mockReset();
     updateSettings.mockReset();
     hasApiKey.mockReset().mockResolvedValue(false);
+    listLlmModels.mockReset().mockResolvedValue({ ok: false, error: "model-list-fetch-failed" });
     subscriptionUseApiForChat.mockReset().mockResolvedValue({ ok: true });
     subscriptionUseForChat.mockReset().mockImplementation(async (provider) => ({ ok: true, status: signedIn(provider) }));
     // The one signed-in plan of this suite; the others are not installed.
@@ -1174,6 +1177,91 @@ describe("model card (status-row model cell)", () => {
       provider: "openai-compatible", marketplaceProviderPresetId: "",
       vendors: { "openai-compatible": { model: "qwen3.8-27b-nvfp4" } },
     } });
+  });
+
+  /** A keyless endpoint that is set up, with no model saved and no list ever fetched. */
+  const settingsWithoutList = () => {
+    const base = settingsWithPins();
+    return {
+      ...base,
+      activeChatModel: { ...base.activeChatModel, model: "" },
+      llm: {
+        ...base.llm,
+        vendors: { ...base.llm.vendors, "openai-compatible": { ...base.llm.vendors["openai-compatible"], model: "" } },
+        modelListCache: {},
+        pinnedModels: [],
+      },
+    };
+  };
+  const ENDPOINT_LIST = {
+    ok: true as const, vendor: "openai-compatible", endpoint: "http://llm.example.test/v1/models",
+    models: ["served-model"], fetchedAt: "2026-08-27T00:00:00.000Z",
+  };
+  const closePicker = async (view: ReturnType<typeof renderBar>) => {
+    fireEvent.keyDown(view.getByTestId("model-quick-picker"), { key: "Escape" });
+    await waitFor(() => expect(view.queryByTestId("model-quick-picker")).toBeNull());
+  };
+
+  it("asks an endpoint for the list nobody has fetched, once per opening, and shows how that went", async () => {
+    getSettings.mockResolvedValue(settingsWithoutList());
+    const reply = deferred<Awaited<ReturnType<AveApi["listLlmModels"]>>>();
+    listLlmModels.mockReturnValueOnce(reply.promise);
+    const view = renderBar();
+    await act(async () => {});
+    expect(listLlmModels).not.toHaveBeenCalled();
+    const card = await openPicker(view);
+    await waitFor(() => expect(listLlmModels).toHaveBeenCalledTimes(1));
+    expect(listLlmModels).toHaveBeenCalledWith(expect.objectContaining({ vendor: "openai-compatible", baseUrl: "http://llm.example.test/v1" }));
+    expect(card).toHaveTextContent(t("modelPicker.loading"));
+    expect(card).not.toHaveTextContent(t("llmTab.chatAwaitingCatalogue"));
+
+    await act(async () => { reply.resolve({ ok: false, error: "model-list-fetch-failed" }); });
+    expect(card).toHaveTextContent(t("llmTab.chatCatalogueFailed"));
+    expect(card).not.toHaveTextContent(t("modelPicker.loading"));
+    await act(async () => { onSettingsUpdated.mock.lastCall![0](settingsWithoutList() as never); });
+    expect(listLlmModels).toHaveBeenCalledTimes(1);
+
+    await closePicker(view);
+    listLlmModels.mockResolvedValueOnce(ENDPOINT_LIST);
+    await findOption(await openPicker(view), "api:openai-compatible::served-model");
+    expect(listLlmModels).toHaveBeenCalledTimes(2);
+  });
+
+  it("joins a list request that is still running when the picker is opened again", async () => {
+    getSettings.mockResolvedValue(settingsWithoutList());
+    const reply = deferred<Awaited<ReturnType<AveApi["listLlmModels"]>>>();
+    listLlmModels.mockReturnValue(reply.promise);
+    const view = renderBar();
+    await openPicker(view);
+    await closePicker(view);
+    const card = await openPicker(view);
+    expect(card).toHaveTextContent(t("modelPicker.loading"));
+    await act(async () => { reply.resolve(ENDPOINT_LIST); });
+    await findOption(card, "api:openai-compatible::served-model");
+    expect(listLlmModels).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks nothing for a listed provider, a missing key, a gateway chat is not on or a signed-out plan", async () => {
+    const base = settingsWithGateway();
+    const { "openai-compatible\nhttp://llm.example.test/v1\n": listed } = base.llm.modelListCache;
+    getSettings.mockResolvedValue({
+      ...base, llm: { ...base.llm, modelListCache: { "openai-compatible\nhttp://llm.example.test/v1\n": listed } },
+    });
+    hasApiKey.mockImplementation(async (vendor) => vendor === "marketplace-provider:example-gateway");
+    subscriptionRuntimeStatus.mockImplementation(async (provider) => ({ ok: true, status: { ...signedIn(provider), connection: "signed-out" } }));
+    const view = renderBar();
+    await openPicker(view);
+    await view.findByTestId(`model-picker-tab:${GATEWAY_ROW}`);
+    await act(async () => {});
+    expect(listLlmModels).not.toHaveBeenCalled();
+    view.unmount();
+
+    getSettings.mockResolvedValue({ ...settingsWithoutList(), llm: { ...settingsWithoutList().llm, provider: "openai" }, activeChatModel: { kind: "api", vendor: "openai", model: "" } });
+    hasApiKey.mockResolvedValue(false);
+    const keyless = renderBar();
+    await openPicker(keyless);
+    expect(await keyless.findByTestId("model-picker-connect")).toBeInTheDocument();
+    expect(listLlmModels).not.toHaveBeenCalled();
   });
 
   it("closes on the model already in use without saving it again", async () => {
