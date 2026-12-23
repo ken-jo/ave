@@ -1,0 +1,18 @@
+name: Report from the app
+description: Opened by "Report a problem" in Ave. The text comes from the app and you can edit it.
+labels:
+  - bug
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Remove anything you do not want others to read.
+        If the field below is empty, paste the text Ave copied for you.
+  - type: textarea
+    id: report
+    attributes:
+      label: Report
+      description: What happened, and the details Ave filled in.
+    validations:
+      required: true

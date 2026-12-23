@@ -7,6 +7,10 @@ import { getAveAppVersion } from "../../shared/app-version.js";
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
+import { endedInCrash, readLogRuns, reportLogLines } from "../../lib/error-report-log.js";
+import { aveHome } from "../../shared/ave-home.js";
+import type { ErrorReportContextResult } from "../../shared/error-report.js";
+import { join, resolve } from "node:path";
 import type { AppRelaunchError, AppRelaunchResult } from "../../shared/app-relaunch.js";
 import { hasMarketplaceInstallInFlight } from "../../marketplace/app/install-lifecycle.js";
 import { isAppUpdateInstallRequested } from "../../main/app-update-install-intent.js";
@@ -64,6 +68,25 @@ export function registerAppHandlers(deps: IpcDeps): void {
       arch: process.arch,
       userDataPath: app.getPath("userData"),
       ...bootSettings,
+    };
+  });
+  ipcMain.handle(CHANNELS.app.errorReportContext, async (e, raw: unknown): Promise<ErrorReportContextResult | typeof UNAUTHORIZED_FRAME> => {
+    if (!admitHostRendererSender(e, CHANNELS.app.errorReportContext)) return UNAUTHORIZED_FRAME;
+    const request = raw && typeof raw === "object" ? raw as { scope?: unknown; at?: unknown } : {};
+    const previous = request.scope === "previous";
+    const { app } = await import("electron");
+    const runs = readLogRuns(join(aveHome(), "logs"), process.pid);
+    if (previous && !endedInCrash(runs.previous, resolve(app.getPath("userData"), "crash-dumps"))) return { ok: true, context: null };
+    const at = typeof request.at === "number" && Number.isFinite(request.at) ? request.at : Date.now();
+    return {
+      ok: true,
+      context: {
+        version: getAveAppVersion(),
+        platform: process.platform,
+        osVersion: process.getSystemVersion(),
+        arch: process.arch,
+        lines: previous ? reportLogLines(runs.previous) : reportLogLines(runs.current, at),
+      },
     };
   });
 }

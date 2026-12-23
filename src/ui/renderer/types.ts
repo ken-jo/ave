@@ -1192,6 +1192,10 @@ export type AvePreloadApi = {
 
   getModelCatalog: () => Promise<ModelCatalogIpcResult>;
 
+  /** System facts and reduced log lines for a problem report the person posts themselves. */
+  getErrorReportContext: (scope: import("../../shared/error-report.js").ErrorReportScope, at?: number)
+    => Promise<import("../../shared/error-report.js").ErrorReportContextResult>;
+
   getAppInfo: () => Promise<{
     version: string;
     electronVersion: string;

@@ -8408,6 +8408,22 @@ export const en = {
   "permissionJudge.chainSetting": "Evaluator chain",
   "upstreamProxySettings.switchModeBeforeReset": "Switch to System or Off before resetting the required manual proxy URL.",
   "permissionsTab.chooseModeBeforeReviewerReset": "Choose a supported execution mode before resetting its reviewer.",
+  "errorReport.button": "Report a problem",
+  "errorReport.title": "Report a problem on GitHub",
+  "errorReport.publicNotice": "This issue is public. Ave sends nothing itself.",
+  "errorReport.textLabel": "Text of the issue",
+  "errorReport.whatHappened": "What happened?",
+  "errorReport.facts": "Details",
+  "errorReport.open": "Open GitHub",
+  "errorReport.copy": "Copy",
+  "errorReport.tooLong": "The text is too long to pass along. Ave copies it when you open GitHub, and you paste it into the form.",
+  "errorReport.outcome.copied": "Copied.",
+  "errorReport.outcome.pasting": "The text is copied. Paste it into the form on GitHub.",
+  "errorReport.outcome.copy-failed": "Could not copy the text. Select it and copy it yourself.",
+  "errorReport.outcome.open-failed": "Could not open the browser. Copy the text and open github.com/ken-jo/ave/issues.",
+  "errorReport.crashNotice": "Ave closed unexpectedly last time.",
+  "errorReport.aboutTitle": "Report a problem",
+  "errorReport.aboutDescription": "Write a public issue on GitHub. Ave fills in the version and system; you check the text and post it.",
 } as const;
 
 /** Keys shared by the built-in catalogs. */

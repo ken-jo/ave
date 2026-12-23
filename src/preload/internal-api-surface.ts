@@ -1,3 +1,4 @@
+import type { ErrorReportContextResult, ErrorReportScope } from "../shared/error-report.js";
 import { isReleaseScenarioId, isTourScenarioId, type AutoTipClaimResult, type AutoTipReleaseResult, type GuideMilestoneId, type TourApi, type TourStartResult, type TourStateResult } from "../shared/tour-contract.js";
 import type { SkillMemoryApi } from "../shared/skill-memory-types.js";
 import { consumeSkillMemoryOwnerInput } from "./skill-memory-input.js";
@@ -633,6 +634,9 @@ export function buildInternalApiSurface() {
 
   // Settings "일반" dashboard; host metadata. SoT for `version` is the Ave project package.json (resolved by the main
   // process via `app.getAppPath()`); stack fields come from `process.versions`. The renderer never hard-codes these values.
+  getErrorReportContext: async (scope: ErrorReportScope, at?: number) =>
+    ipcRenderer.invoke(CHANNELS.app.errorReportContext, { scope, at }) as Promise<ErrorReportContextResult>,
+
   getAppInfo: async () =>
     ipcRenderer.invoke(CHANNELS.app.info) as Promise<{
       version: string;

@@ -97,7 +97,7 @@ export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
   "plugin-config": ["plugin-config-installed", "plugin-config-performance"],
   marketplace: ["marketplace-inventory", "marketplace-maintenance"],
   "getting-started": ["getting-started-milestones", "getting-started-guides", "getting-started-approvals", "getting-started-visibility", "getting-started-release-notes", "getting-started-extras"],
-  about: ["about-system-info", "about-updates", "chat-documents"],
+  about: ["about-system-info", "about-updates", "about-report", "chat-documents"],
 };
 
 /** Strict membership: is this the id of a tab this build actually ships? Separate from `normalizeSettingsTab`, which answers "llm" for anything it cannot place. That answer is right
