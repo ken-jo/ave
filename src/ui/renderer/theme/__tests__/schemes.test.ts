@@ -92,6 +92,7 @@ const SELECTION_WASH_ALPHA = (() => {
   if (!(alpha > 0 && alpha <= 1)) throw new Error("styles.css must draw ::selection as selection-bg at a static design token's alpha");
   return alpha;
 })();
+const SELECTION_WASH_FLOOR = 1.4;
 /**
  * Neighbouring depth grounds must stay apart, or the steps collapse into one flat colour in some scheme. A measured
  * minimum for a visible step, not a WCAG figure.
@@ -363,10 +364,13 @@ describe("curated color schemes", () => {
         expect(contrastRatio(rgbHex(all[line]), rgbHex(all[ground])), `${line} apart from ${ground}`).toBeGreaterThanOrEqual(1.1);
       }
     });
-    it(`${scheme.id} keeps selected text readable on every ground and diff line`, () => {
+    it(`${scheme.id} keeps a selection visible, and its text readable, on every ground it is drawn on`, () => {
       const { tokens, surfaces } = resolveTheme(scheme);
       const all: Record<RoleName, string> = { ...tokens, ...surfaces };
       const hex = (role: RoleName) => rgbHex(all[role]);
+      for (const ground of ["background", "card", "message-user-bg", "code-bg"] as const) {
+        expect(contrastRatio(over(hex("selection-bg"), hex(ground), SELECTION_WASH_ALPHA), hex(ground)), `wash on ${ground}`).toBeGreaterThanOrEqual(SELECTION_WASH_FLOOR);
+      }
       for (const ground of (Object.keys(ROLE_CLASS) as RoleName[]).filter((name) => ROLE_CLASS[name] === "ground")) {
         const drawn = [[ground, hex(ground)], ...(["success", "destructive"] as const)
           .map((state) => [`${state} line on ${ground}`, over(hex(state), hex(ground), 0.15)])] as [string, string][];

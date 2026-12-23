@@ -396,8 +396,9 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
   const uiLine = readableColor(mix(dark ? 0.54 : 0.52), surfaces, 3, dark, `${scheme.id}/ui-line`);
   // Text is drawn straight on a surface or on an added or removed line's wash over it.
   const diffGrounds = ["success", "destructive"].flatMap((state) => surfaces.map((surface) => blend(status[state]!, surface, 0.15)));
+  const selectionBackground = palette[scheme.selection ?? "selectionBackground"];
   const selectionForeground = readableColor(foreground,
-    [...surfaces, ...diffGrounds].map((ground) => blend(palette.selectionBackground, ground, SELECTION_WASH_ALPHA)), 4.5, dark, `${scheme.id}/selection`);
+    [...surfaces, ...diffGrounds].map((ground) => blend(selectionBackground, ground, SELECTION_WASH_ALPHA)), 4.5, dark, `${scheme.id}/selection`);
   const readableOn = (color: string) => contrastRatio("#ffffff", color) >= contrastRatio("#111111", color) ? "#ffffff" : "#111111";
   // Status text shares these colours with icons, so require body-text contrast too.
   const glassHex = Object.fromEntries(Object.entries(status)
@@ -432,7 +433,7 @@ export function resolveTheme(scheme: ColorScheme): ResolvedTheme {
     border, input: border, ring: foreground, "ui-line": uiLine,
     "message-user-fg": foreground, overlay: "#000000",
     "focus-ring": foreground, "link-fg": foreground,
-    "selection-bg": palette.selectionBackground, "selection-fg": selectionForeground,
+    "selection-bg": selectionBackground, "selection-fg": selectionForeground,
     // The keycap's lip is its only edge, and it must stay a step apart from the keycap ground; it keeps the 18% step.
     "kbd-bg": mix(0.065), "kbd-border": mix(0.18), "code-fg": foreground,
     // A code block's edge is the base border, stepped only where its own ground sits too close to it.
