@@ -103,14 +103,16 @@ export function UserOwnedSurfaceApprovalCard({ request, conversationLabel, inter
       <form className="flex shrink-0 flex-col gap-2" data-testid="user-owned-surface-choice-form" onSubmit={(event) => { event.preventDefault(); answer(true); }}>
         <fieldset disabled={disabled} className="flex flex-col gap-1.5">
           <legend className="mb-1 text-micro font-medium">{t("toolApprovalDialog.surfaceTitle")}</legend>
-          <label className="flex items-start gap-2 text-body-sm">
-            <input type="radio" name={`surface-${request.id}`} value="allow" checked={selection === "allow"} onChange={() => setSelection("allow")} data-testid="user-owned-surface-allow" />
-            <span>{t("toolApprovalDialog.surfaceAllow")}<span className="sr-only">{t("toolApprovalDialog.surfaceAllowDescription")}</span></span>
-          </label>
-          <label className="flex items-start gap-2 text-body-sm">
-            <input type="radio" name={`surface-${request.id}`} value="auto" checked={selection === "auto"} onChange={() => setSelection("auto")} data-testid="user-owned-surface-auto" />
-            <span>{t("toolApprovalDialog.surfaceAuto")}<span className="sr-only">{t("toolApprovalDialog.surfaceAutoDescription")}</span></span>
-          </label>
+          {request.onceOnly ? null : <>
+            <label className="flex items-start gap-2 text-body-sm">
+              <input type="radio" name={`surface-${request.id}`} value="allow" checked={selection === "allow"} onChange={() => setSelection("allow")} data-testid="user-owned-surface-allow" />
+              <span>{t("toolApprovalDialog.surfaceAllow")}<span className="sr-only">{t("toolApprovalDialog.surfaceAllowDescription")}</span></span>
+            </label>
+            <label className="flex items-start gap-2 text-body-sm">
+              <input type="radio" name={`surface-${request.id}`} value="auto" checked={selection === "auto"} onChange={() => setSelection("auto")} data-testid="user-owned-surface-auto" />
+              <span>{t("toolApprovalDialog.surfaceAuto")}<span className="sr-only">{t("toolApprovalDialog.surfaceAutoDescription")}</span></span>
+            </label>
+          </>}
           <label className="flex items-start gap-2 text-body-sm">
             <input type="radio" name={`surface-${request.id}`} value="ask" checked={selection === "ask"} onChange={() => setSelection("ask")} data-testid="user-owned-surface-ask" />
             <span>{t("toolApprovalDialog.surfaceAsk")}<span className="sr-only">{t("toolApprovalDialog.surfaceAskDescription")}</span></span>

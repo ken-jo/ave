@@ -82,6 +82,7 @@ import {
   shellRuleSaveFor,
   shellDecisionModel,
   offeredRulesOnly,
+  onceOnly,
   type ApprovalCardChoice,
   type RememberingChoice,
 } from "./permissions/approval-decision.js";
@@ -670,7 +671,10 @@ export function ToolApprovalContent({
     return exactDecisionModel({ sessionOnly: rememberIsSessionOnly, hasSession, allowRefusalKey: exactAllowRefusal, denyRefusalKey: exactDenyRefusal, settingsEditing,
       ...(runStage === undefined ? {} : { stage: runStage }), ...(coversSite ? { sessionLabelKey: "toolApprovalDialog.siteAllow" } : {}) });
   }, [explicitAskRule, conversationAskOffered, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage, coversSite]);
-  const decisionModel = useMemo(() => request?.offeredRulesOnly ? offeredRulesOnly(fullDecisionModel) : fullDecisionModel, [request?.offeredRulesOnly, fullDecisionModel]);
+  const decisionModel = useMemo(() => {
+    const offered = request?.offeredRulesOnly ? offeredRulesOnly(fullDecisionModel) : fullDecisionModel;
+    return request?.onceOnly ? onceOnly(offered) : offered;
+  }, [request?.offeredRulesOnly, request?.onceOnly, fullDecisionModel]);
   const decision = useApprovalDecisionState(request?.id ?? null);
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot

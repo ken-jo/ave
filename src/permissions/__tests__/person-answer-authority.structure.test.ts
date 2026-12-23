@@ -430,7 +430,7 @@ describe("authority from a person's answer", () => {
     const sends = calls("send").filter(({ node }) => channels.includes(node.arguments[0]?.getText().replace(/["']/g, "") ?? ""));
     expect(sends.map(({ where }) => where)).toEqual(["main/desktop-approval-presentation.ts#presentApprovalCard"]);
     const presenters = calls("presentApprovalCard");
-    expect(presenters.filter(({ where }) => where.startsWith(gate))).toHaveLength(4);
+    expect(presenters.filter(({ where }) => where.startsWith(gate))).toHaveLength(2);
     expect(presenters.filter(({ where }) => !where.startsWith(gate)).map(({ where }) => where))
       .toEqual(["boot/desktop-loopback.ts#desktopCardPresenters"]);
 

@@ -108,6 +108,14 @@ export function offeredRulesOnly(model: ApprovalDecisionModel): ApprovalDecision
   return { ...model, options };
 }
 
+/** A command that runs without isolation, on a paired computer: refusals may last, an allow is for this once. */
+export function onceOnly(model: ApprovalDecisionModel): ApprovalDecisionModel {
+  const options = Object.fromEntries(Object.entries(model.options).map(([choice, option]) => [choice,
+    choice === "deny-always" ? option : refused("toolApprovalDialog.persistentUnavailableOneShot", option.labelKey),
+  ])) as ApprovalDecisionModel["options"];
+  return { ...model, options };
+}
+
 export function shellDecisionModel(rule: ShellRuleApproval, stage?: RunStage): ApprovalDecisionModel {
   // The host holds this card's command, dialect, cwd and route for the conversation; there is no rule to show or edit.
   const conversation = rule.conversationAllowed === true ? offered(null, null, label("allow-session")) : undefined;
