@@ -540,6 +540,7 @@ describe("preload contextBridge world shape lock", () => {
           "getAppInfo": "function",
           "getAppUpdateState": "function",
           "getBootstrapStatus": "function",
+          "getErrorReportContext": "function",
           "getModelCatalog": "function",
           "getPluginBackgroundEffects": "function",
           "getPluginBackgroundEffectsUpgrade": "function",

@@ -3712,6 +3712,7 @@ describe("SubAgentRunner activity ordering", () => {
       subAgentMemoryManager: memory,
     });
     const timeline: string[] = [];
+    const answers: string[][] = [];
     const activities: Array<{ toolCallCount: number; turnCount: number }> = [];
     let terminalResult: SubAgentSpawnResult | undefined;
     let terminalTaskState: string | undefined;
@@ -3745,6 +3746,8 @@ describe("SubAgentRunner activity ordering", () => {
         const meta = { groupId: "group", toolUseId: "tool", displayOrder: 0 };
         callbacks?.onLlmStatus?.({ phase: "retry", attempt: 2, maxAttempts: 5 });
         callbacks?.onReasoningDelta?.("thinking");
+        callbacks?.onTextReplaced?.("an");
+        callbacks?.onTextDelta?.("s");
         callbacks?.onToolStart?.("read_item", { path: "item" }, meta);
         callbacks?.onPermissionReview?.({
           status: "reviewing", toolName: "read_item", groupId: "group", toolUseId: "tool", displayOrder: 0,
@@ -3769,6 +3772,7 @@ describe("SubAgentRunner activity ordering", () => {
           const run = runner.listRunStatuses(input.originSessionId).find((item) => item.status === "running")!;
           expect(run.entries).toBe(update.entries);
           activities.push({ toolCallCount: run.toolCallCount, turnCount: run.turnCount });
+          answers.push(run.entries.flatMap((item) => (item.kind === "assistant" && item.phase !== "status" ? [item.text] : [])));
         },
         onError: (message: string) => { timeline.push(`error:${message}`); },
         onTerminal: (result: SubAgentSpawnResult) => {
@@ -3794,6 +3798,8 @@ describe("SubAgentRunner activity ordering", () => {
         { toolCallCount: 1, turnCount: 0 },
         { toolCallCount: 1, turnCount: 1 },
       ]);
+      // The text goes out with the next frame and the completed round replaces it.
+      expect(answers).toEqual([[], [], ["ans"], ["ans"], ["ans"], ["answer"]]);
       expect(timeline).toEqual([
         "linked",
         ...(entry === "spawn" ? ["metadata:TASK_STATE_SUBMITTED", "SubagentStart"] : ["metadata:TASK_STATE_WORKING", "ready"]),

@@ -9,8 +9,6 @@ export function hasActiveSuggestedReplies(suggestedReplies: SuggestedRepliesSnap
 export function computeComposerPlaceholder(opts: {
   hasApiKey: boolean | null | undefined;
   streaming: boolean;
-  /** An approval card covers the composer: new messages wait for its answer. */
-  awaitingApproval?: boolean;
   /** Absent on a surface that has no suggested-replies feed (the side chat). */
   suggestedReplies?: SuggestedRepliesSnapshot;
   subscriptionPending?: boolean;
@@ -22,7 +20,6 @@ export function computeComposerPlaceholder(opts: {
   if (opts.suggestedReplies && hasActiveSuggestedReplies(opts.suggestedReplies)) {
     return "";
   }
-  if (opts.awaitingApproval) return t("composerPlaceholder.approvalHeldHint");
   if (opts.streaming) return t("composerPlaceholder.responding");
   // The paste key comes from the shortcut registry and its platform formatter ("⌘V" on macOS, "Ctrl+V" elsewhere), the
   // same text the shortcut guide shows, substituted into one translatable sentence.

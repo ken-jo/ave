@@ -1268,7 +1268,7 @@ describe("SideChatView — the cards its own turn parks", () => {
     expect(reattached.getByTestId(TEST_IDS.approvalDock).getAttribute("data-approval-request-id")).toBe("parked-during-detach");
   });
 
-  it("leaves an extension-start consent for its session to the lane: no dock, no held queue", async () => {
+  it("leaves an extension-start consent for its session to the lane", async () => {
     const { api } = makeAskApi();
     const surface = approvalSurfaceStub();
     surface.queue = [approvalRequest({ id: "req-side-start", sessionId: "side-9", kind: "extension-start", toolName: "extension_start" }) as unknown as ApprovalRequest];
@@ -1276,7 +1276,6 @@ describe("SideChatView — the cards its own turn parks", () => {
     await waitFor(() => expect(surface.claims.ownerOf("side-9")).toBe("side-chat:side-9"));
     const view = within(screen.getByTestId("side-chat-view"));
     expect(view.queryByTestId(TEST_IDS.approvalDock)).toBeNull();
-    expect(view.queryByTestId("approval-waiting-band")).toBeNull();
   });
 
   it("stacks its approval over its question — the approval stays the topmost decision", async () => {
@@ -1291,6 +1290,54 @@ describe("SideChatView — the cards its own turn parks", () => {
     const overlay = view.getByTestId(TEST_IDS.questionOverlay);
     // Same z-index for both, so the later one in the document paints on top.
     expect(overlay.compareDocumentPosition(dock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("keeps its question and its notices behind its approval until the answer, then hands the question the focus", async () => {
+    const { api, ask, acceptTurn, emitFallback } = makeAskApi();
+    const surface = approvalSurfaceStub();
+    const { show } = renderSurface(api, surface);
+    await waitFor(() => expect(surface.claims.ownerOf("side-9")).toBe("side-chat:side-9"));
+    await startTurn();
+    await acceptTurn(1, "side-9");
+    surface.queue = [approvalRequest({ id: "req-side-over", sessionId: "side-9" }) as unknown as ApprovalRequest];
+    show(true);
+    ask(question("side-9"));
+    const view = within(screen.getByTestId("side-chat-view"));
+    const overlay = view.getByTestId(TEST_IDS.questionOverlay);
+    await waitFor(() => expect(overlay.getAttribute("aria-hidden")).toBe("true"));
+    expect(overlay.inert).toBe(true);
+    expect(overlay.style.visibility).toBe("hidden");
+    expect(view.getByTestId(TEST_IDS.approvalDock).contains(document.activeElement)).toBe(true);
+    emitFallback({ from: "primary/model-a", to: "standby/model-b", streamId: 1 });
+    expect(screen.queryByTestId("status-toast-message")).toBeNull();
+
+    surface.queue = [];
+    show(true);
+    expect(overlay.inert).toBe(false);
+    expect(overlay.hasAttribute("aria-hidden")).toBe(false);
+    expect(overlay.style.visibility).toBe("");
+    expect(screen.getByTestId("status-toast-message")).toHaveTextContent("standby/model-b");
+    await waitFor(() => expect(overlay.querySelector('[role="option"]')).toBe(document.activeElement));
+  });
+
+  it("does not carry a provider notice held behind its approval into a new chat", async () => {
+    const { api, acceptTurn, emit, emitFallback } = makeAskApi();
+    const surface = approvalSurfaceStub();
+    const { show } = renderSurface(api, surface);
+    await waitFor(() => expect(surface.claims.ownerOf("side-9")).toBe("side-chat:side-9"));
+    await startTurn();
+    await acceptTurn(1, "side-9");
+    surface.queue = [approvalRequest({ id: "req-side-new", sessionId: "side-9" }) as unknown as ApprovalRequest];
+    show(true);
+    emitFallback({ from: "primary/model-a", to: "standby/model-b", streamId: 1 });
+    emit({ type: "done", streamId: 1 });
+    expect(screen.getByTestId(TEST_IDS.approvalDock)).toBeInTheDocument();
+
+    await act(async () => { fireEvent.click(screen.getByTestId("side-chat-new")); });
+
+    expect(surface.claims.ownerOf("side-2")).toBe("side-chat:side-2");
+    expect(screen.queryByTestId(TEST_IDS.approvalDock)).toBeNull();
+    expect(screen.queryByTestId("status-toast-message")).toBeNull();
   });
 
   it("withdraws its surface from the tile only when it unmounts", async () => {

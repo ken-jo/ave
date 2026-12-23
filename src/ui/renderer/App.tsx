@@ -1,3 +1,4 @@
+import { ProxyWidenedNotice } from "./components/ProxyWidenedNotice.js";
 import { isSecondaryMainWindow } from "./utils/main-window-role.js";
 import { isChatNewResetUnavailable, isRefusedChatHistory, type LiveChatHistory } from "../../shared/chat-history-types.js";
 import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } from "./components/project-home/composer-offer.js";
@@ -8,6 +9,7 @@ import { discardDeletedSessionDrafts } from "./state/refused-conversation-drafts
 import { registerProjectAdded, registerProjectListRefresh } from "./utils/project-list-signal.js";
 import { useTranslation } from "../../i18n/react.js";
 import { MAIN_CHAT_GROUP_ID, MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
+import { CrashNotice } from "./components/CrashNotice.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { disposeLiveTerminal } from "./preview/live-terminal-registry.js";
 import { TooltipProvider } from "../../components/ui/tooltip.js";
@@ -2936,6 +2938,8 @@ export function App() {
             {...(idleMemoryNoticeUndelivered ? { onDelivered: handleIdleMemoryNoticeDelivered } : {})}
             onOpenSettings={openIdleMemorySettings} onOpenMemory={openMemoryView} />
           <ReleaseNotice scenarioId={onboarding.releaseNotice} onOpen={openReleaseNotes} onDismiss={markReleaseSeen} />
+          <ProxyWidenedNotice />
+          <CrashNotice />
           <GettingStartedContext.Provider value={gettingStarted}>
           <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest
             ? onboarding.autoTip : null}>

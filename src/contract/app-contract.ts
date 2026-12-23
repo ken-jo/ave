@@ -656,6 +656,7 @@ export const CHANNELS = {
   app: {
     info: "ave:app:info",
     relaunch: "ave:app:relaunch",
+    errorReportContext: "ave:app:error-report-context",
   },
   approval: {
     request: "ave:approval:request",

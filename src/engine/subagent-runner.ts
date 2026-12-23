@@ -696,9 +696,9 @@ const SUB_AGENT_TOOL_BLOCKLIST = new Set<string>([
 const MAX_RESUMES = 3;
 const CUMULATIVE_ROUNDS_BUDGET_MULTIPLIER = 4;
 const MAX_TRACKED_RUNS = 100;
-/** Minimum spacing between activity emissions driven by reasoning deltas. Every emission serializes the WHOLE child transcript over IPC, and reasoning deltas arrive at token rate; forwarding one per delta would send
+/** Minimum spacing between activity emissions driven by reasoning and text deltas. Every emission serializes the WHOLE child transcript over IPC, and reasoning deltas arrive at token rate; forwarding one per delta would send
  * the entire snapshot hundreds of times per round for text the user reads as a spinner. ~100ms is below the threshold at which streaming stops looking continuous while cutting the emission count by orders of magnitude. */
-const REASONING_STREAM_EMIT_INTERVAL_MS = 100;
+const STREAM_EMIT_INTERVAL_MS = 100;
 
 /** Rate-limit `emit` to one call per `intervalMs`, leading and trailing. Leading, so the panel reacts to the first delta at once rather than after a blank interval. Trailing, so the last delta before a pause is never the one dropped; a coalescer
  * without it leaves the visible thought truncated whenever the model stops mid-interval. `cancel()` drops a pending trailing call, which round boundaries use so their own unthrottled emission is the final word rather than racing a stale snapshot behind it. */
@@ -2831,16 +2831,24 @@ export class SubAgentRunner {
   private buildTurnCallbacks(args: {
     transcript: SubAgentTranscriptAccumulator;
     emitActivity: () => void;
-    reasoningStreamEmitter: ReturnType<typeof createCoalescedEmitter>;
+    streamEmitter: ReturnType<typeof createCoalescedEmitter>;
     onToolEnd: () => void;
     onAssistantRound: NonNullable<TurnCallbacks["onAssistantRound"]>;
     callbacks: SubAgentSpawnCallbacks | undefined;
   }): TurnCallbacks {
-    const { transcript, emitActivity, reasoningStreamEmitter } = args;
+    const { transcript, emitActivity, streamEmitter } = args;
     return {
       onReasoningDelta: (text) => {
         transcript.onReasoningDelta(text);
-        reasoningStreamEmitter.schedule();
+        streamEmitter.schedule();
+      },
+      onTextDelta: (text) => {
+        transcript.onTextDelta(text);
+        streamEmitter.schedule();
+      },
+      onTextReplaced: (text) => {
+        transcript.onTextReplaced(text);
+        streamEmitter.schedule();
       },
       onLlmStatus: (status) => {
         if (transcript.onLlmStatus(status)) emitActivity();
@@ -2861,12 +2869,13 @@ export class SubAgentRunner {
       onAssistantRound: (round) => {
         args.onAssistantRound(round);
         // The completed round supersedes any queued mid-stream snapshot.
-        reasoningStreamEmitter.cancel();
+        streamEmitter.cancel();
         transcript.onAssistantRound(
           round.thought,
           round.text,
           round.stopReason,
           round.hasToolCalls,
+          round.messageId,
         );
         emitActivity();
       },
@@ -3344,9 +3353,9 @@ export class SubAgentRunner {
         toolCallCount: totalToolCalls,
       });
     };
-    const reasoningStreamEmitter = createCoalescedEmitter(
+    const streamEmitter = createCoalescedEmitter(
       emitActivity,
-      REASONING_STREAM_EMIT_INTERVAL_MS,
+      STREAM_EMIT_INTERVAL_MS,
     );
     // Track whether the child loop completed cleanly. Starts false; flips true only after `runTurn` returns without throwing.
     // The catch leaves it false so the error text surfaced as `summary` is reported as a FAILED spawn, never a completed run.
@@ -3388,7 +3397,7 @@ export class SubAgentRunner {
         this.buildTurnCallbacks({
           transcript,
           emitActivity,
-          reasoningStreamEmitter,
+          streamEmitter,
           onToolEnd: () => { totalToolCalls += 1; },
           onAssistantRound: (round) => {
             assistantRounds += 1;
@@ -3452,7 +3461,7 @@ export class SubAgentRunner {
     } finally {
       // A run aborted mid-stream has deltas with no round boundary behind them, so a queued trailing emission could
       // still land after this run has gone terminal. Drop it here rather than let an activity frame trail the terminal one.
-      reasoningStreamEmitter.cancel();
+      streamEmitter.cancel();
       if (stageScope) {
         this.stageSubAgentScopes.delete(childSessionId);
         stageScope.stop.abort();
@@ -4274,9 +4283,9 @@ export class SubAgentRunner {
         toolCallCount: totalToolCalls,
       });
     };
-    const reasoningStreamEmitter = createCoalescedEmitter(
+    const streamEmitter = createCoalescedEmitter(
       emitActivity,
-      REASONING_STREAM_EMIT_INTERVAL_MS,
+      STREAM_EMIT_INTERVAL_MS,
     );
     let ok = false;
     let failureReason: string | undefined;
@@ -4290,7 +4299,7 @@ export class SubAgentRunner {
         this.buildTurnCallbacks({
           transcript,
           emitActivity,
-          reasoningStreamEmitter,
+          streamEmitter,
           onToolEnd: () => { totalToolCalls += 1; },
           onAssistantRound: (round) => {
             assistantRounds += 1;
@@ -4337,7 +4346,7 @@ export class SubAgentRunner {
       failureReason = message;
     } finally {
       // Same reason as the spawn path: an abort mid-stream leaves deltas with no round boundary to cancel their queued emission.
-      reasoningStreamEmitter.cancel();
+      streamEmitter.cancel();
       unregisterResumeChild();
     }
     if (transcript.finish()) emitActivity();

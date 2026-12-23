@@ -1,179 +1,177 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.ts";
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { SettingsEditorProvider, _unregisteredSettingsControlsForTest } from "../../context/SettingsEditorContext.js";
-import { SettingsSection } from "../PageShell.js";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
+import { ProxyTab } from "../../tabs/ProxyTab.js";
+import { ProxyWidenedNotice, PROXY_NOTICE_ID } from "../ProxyWidenedNotice.js";
 import { UpstreamProxySettings } from "../permissions/UpstreamProxySettings.js";
-import type { UpstreamProxyPatch, UpstreamProxyView } from "../../../../shared/upstream-proxy.js";
+import { NotificationHistoryContext } from "../../context/NotificationHistoryContext.js";
+import { createNotificationHistory } from "../../notification-history.js";
+import { handleSettingsSectionRequests } from "../../utils/app-shell-requests.js";
+import { DEFAULT_UPSTREAM_PROXY, type UpstreamProxyPatch, type UpstreamProxySettings as ProxySettings, type UpstreamProxyView } from "../../../../shared/upstream-proxy.js";
 
-function view(overrides: Partial<UpstreamProxyView> = {}): UpstreamProxyView {
+function view(settings: Partial<ProxySettings> = {}, overrides: Partial<UpstreamProxyView> = {}): UpstreamProxyView {
   return {
-    settings: { mode: "system", manualUrl: "", bypass: "", resolvesNames: false },
+    settings: { ...DEFAULT_UPSTREAM_PROXY, ...settings },
     hasCredentials: false,
-    diagnostic: {
-      url: "https://example.com/",
-      source: "system",
-      routes: [{ kind: "http", endpoint: "proxy.test:8080" }, { kind: "direct" }],
-      skipped: ["SOCKS5 s:1080 (a SOCKS proxy, which Ave cannot use as an upstream)"],
-    },
+    diagnostic: { url: "https://example.com/", source: "system", routes: [{ kind: "http", endpoint: "proxy.test:8080" }, { kind: "direct" }], skipped: [] },
     ...overrides,
   };
 }
+const MANUAL = { mode: "manual", manualUrl: "http://proxy.test:3128", bypass: ".lan" } as const;
+const field = (id: string) => screen.getByTestId<HTMLInputElement>(`proxy-${id}`);
+const type = (id: string, value: string) => fireEvent.change(field(id), { target: { value } });
 
-describe("UpstreamProxySettings", () => {
-  let previousLocale: ReturnType<typeof getLocale>;
-  beforeEach(() => { previousLocale = getLocale(); setLocale("en"); });
-  afterEach(() => { setLocale(previousLocale); });
+let previousLocale: ReturnType<typeof getLocale>;
+beforeEach(() => { previousLocale = getLocale(); setLocale("en"); });
+afterEach(() => { setLocale(previousLocale); });
 
-  it("shows the mode, the trusted opt-in and the effective upstream line", async () => {
-    render(<UpstreamProxySettings reader={async () => view()} writer={vi.fn()} />);
-    await waitFor(() => expect(screen.getByTestId("upstream-proxy-effective-routes").textContent).toBe("PROXY proxy.test:8080; DIRECT"));
-    expect(screen.getByTestId("upstream-proxy-mode-system").getAttribute("data-state")).toBe("checked");
-    expect(screen.getByTestId("upstream-proxy-effective").textContent).toContain("Effective upstream for https://example.com/");
-    expect(screen.getByTestId("upstream-proxy-effective-source").textContent).toBe("From this computer's proxy settings.");
-    expect(screen.getByTestId("upstream-proxy-effective").textContent).toContain("Passed over: SOCKS5 s:1080");
-    expect(screen.getByTestId("upstream-proxy-settings").textContent).toContain("Upstream proxy resolves names (local proxy)");
-    expect(screen.getByTestId("upstream-proxy-settings").textContent).toContain("cntlm or px");
-    expect(screen.queryByTestId("upstream-proxy-manual")).toBeNull();
+async function mountPage(initial: UpstreamProxyView, answer: (patch: UpstreamProxyPatch) => unknown = (patch) => ({ ok: true, view: { ...initial, settings: { ...initial.settings, mode: patch.mode ?? initial.settings.mode } } })) {
+  const writer = vi.fn(async (patch: UpstreamProxyPatch) => answer(patch));
+  const history = createNotificationHistory();
+  render(<NotificationHistoryContext.Provider value={history}><ProxyTab reader={async () => initial} writer={writer} /></NotificationHistoryContext.Provider>);
+  await waitFor(() => expect(screen.getByTestId("proxy-mode-system").hasAttribute("disabled")).toBe(false));
+  return { writer, history };
+}
+
+describe("the proxy page", () => {
+  it("shows the route in use while it follows the computer", async () => {
+    await mountPage(view());
+    expect(screen.getByTestId("proxy-route").textContent).toContain("Current route: PROXY proxy.test:8080; direct connection");
+    expect(screen.queryByTestId("proxy-manual")).toBeNull();
+    // What the setting does not cover is named on the page.
+    for (const exception of ["proxyTab.remoteAgents", "proxyTab.browserFetch"]) expect(screen.getByText(t(exception))).toBeTruthy();
   });
 
-  it("writes a mode change at once, and waits for a URL before switching to manual", async () => {
-    const writer = vi.fn(async (patch: UpstreamProxyPatch) => ({
-      ok: true,
-      view: view({
-        settings: { mode: patch.mode ?? "system", manualUrl: patch.manualUrl === undefined ? "" : "http://proxy.test:3128", bypass: patch.bypass ?? "", resolvesNames: false },
-        hasCredentials: patch.manualUrl?.includes("@") === true,
-        diagnostic: { url: "https://example.com/", source: patch.mode === "off" ? "off" : "manual", routes: [{ kind: "direct" }], skipped: [] },
-      }),
-    }));
-    render(<UpstreamProxySettings reader={async () => view()} writer={writer} />);
-    await screen.findByTestId("upstream-proxy-effective-routes");
-    fireEvent.click(screen.getByTestId("upstream-proxy-mode-off"));
-    await waitFor(() => expect(writer).toHaveBeenCalledWith({ mode: "off" }));
-    fireEvent.click(screen.getByTestId("upstream-proxy-mode-manual"));
-    expect(await screen.findByTestId("upstream-proxy-manual")).toBeTruthy();
-    expect(writer).toHaveBeenCalledTimes(1);
-    fireEvent.change(screen.getByTestId("upstream-proxy-url"), { target: { value: "http://me:pw@proxy.test:3128" } });
-    fireEvent.change(screen.getByTestId("upstream-proxy-bypass"), { target: { value: ".lan" } });
-    fireEvent.click(screen.getByTestId("upstream-proxy-save"));
-    await waitFor(() => expect(writer).toHaveBeenLastCalledWith({ mode: "manual", manualUrl: "http://me:pw@proxy.test:3128", bypass: ".lan" }));
-    // The stored URL comes back without credentials; only their presence is shown.
-    await waitFor(() => expect((screen.getByTestId("upstream-proxy-url") as HTMLInputElement).value).toBe("http://proxy.test:3128"));
-    expect(screen.getByTestId("upstream-proxy-credentials").textContent).toContain("A user name and password are stored");
-    expect(screen.getByTestId("upstream-proxy-notice").textContent).toBe("Saved. New connections use it now.");
-    fireEvent.click(screen.getByTestId("upstream-proxy-clear-credentials"));
+  it("waits for an address before it switches to manual, then saves everything in one step", async () => {
+    const { writer } = await mountPage(view());
+    fireEvent.click(screen.getByTestId("proxy-mode-manual"));
+    expect(writer).not.toHaveBeenCalled();
+    type("address", " http://proxy.test "); type("port", "3128"); type("username", "alice"); type("password", "s3cret"); type("exceptions", ".lan");
+    fireEvent.click(screen.getByTestId("proxy-save"));
+    await waitFor(() => expect(screen.getByTestId("proxy-message").textContent).toBe(t("proxyTab.saved")));
+    expect(writer).toHaveBeenCalledExactlyOnceWith({ mode: "manual", manualUrl: "http://proxy.test:3128", bypass: ".lan", username: "alice", password: "s3cret" });
+    // Nothing keeps the password once it is saved.
+    expect(document.body.innerHTML).not.toContain("s3cret");
+    expect(field("password").value).toBe("");
+  });
+
+  it("shows a stored password only as stored and leaves it out of a save", async () => {
+    const { writer } = await mountPage(view(MANUAL, { hasCredentials: true, username: "alice" }));
+    expect([field("address").value, field("port").value, field("username").value, field("password").value]).toEqual(["http://proxy.test", "3128", "alice", ""]);
+    expect(field("password").placeholder).toBe("Saved");
+    fireEvent.click(screen.getByTestId("proxy-save"));
+    await waitFor(() => expect(writer).toHaveBeenCalledWith({ mode: "manual", manualUrl: "http://proxy.test:3128", bypass: ".lan", username: "alice" }));
+    await waitFor(() => expect(screen.getByTestId("proxy-clear-password").hasAttribute("disabled")).toBe(false));
+    fireEvent.click(screen.getByTestId("proxy-clear-password"));
     await waitFor(() => expect(writer).toHaveBeenLastCalledWith({ clearCredentials: true }));
   });
 
-  it("toggles the resolves-names opt-in, and shows a refusal from main", async () => {
-    const writer = vi.fn(async () => ({ ok: false, error: "invalid-upstream-proxy-url", message: "x" }));
-    render(<UpstreamProxySettings reader={async () => view()} writer={writer} />);
-    await screen.findByTestId("upstream-proxy-effective-routes");
-    fireEvent.click(screen.getByTestId("upstream-proxy-resolves-names"));
-    await waitFor(() => expect(writer).toHaveBeenCalledWith({ resolvesNames: true }));
-    expect((await screen.findByTestId("upstream-proxy-error")).textContent)
-      .toBe("Could not change the upstream proxy: Enter the upstream proxy as http://host:port or https://host:port.");
+  it("keeps what was entered when the proxy refuses the password", async () => {
+    await mountPage(view(MANUAL), () => ({ ok: false, error: "proxy-password-rejected", message: "refused" }));
+    type("username", "alice"); type("password", "typo");
+    fireEvent.click(screen.getByTestId("proxy-save"));
+    await waitFor(() => expect(screen.getByTestId("proxy-error").textContent).toBe(t("formatIpcError.proxyPasswordRejected")));
+    expect(field("password").value).toBe("typo");
+    expect(screen.queryByTestId("proxy-message")).toBeNull();
   });
 
-  it("says when main removed credentials that belonged to the previous proxy", async () => {
-    const writer = vi.fn(async () => ({
-      ok: true,
-      credentialsRemoved: true,
-      view: view({ settings: { mode: "manual", manualUrl: "http://other.test:3128", bypass: "", resolvesNames: false }, hasCredentials: false }),
-    }));
-    render(<UpstreamProxySettings reader={async () => view({ settings: { mode: "manual", manualUrl: "http://proxy.test:3128", bypass: "", resolvesNames: false }, hasCredentials: true })} writer={writer} />);
-    await screen.findByTestId("upstream-proxy-manual");
-    fireEvent.change(screen.getByTestId("upstream-proxy-url"), { target: { value: "http://other.test:3128" } });
-    fireEvent.click(screen.getByTestId("upstream-proxy-save"));
-    expect((await screen.findByTestId("upstream-proxy-notice")).textContent)
-      .toBe("Saved. The stored user name and password belonged to the previous proxy and were removed; enter them in the URL again if this proxy needs them.");
-    expect(screen.queryByTestId("upstream-proxy-credentials")).toBeNull();
+  it.each([
+    ["ok", "proxyTab.checkOk"], ["blocked", "proxyTab.checkBlocked"], ["unreachable", "proxyTab.checkUnreachable"],
+    ["password-needed", "proxyTab.checkPasswordNeeded"], ["password-rejected", "proxyTab.checkPasswordRejected"],
+  ])("tells the outcome of a check: %s", async (check, key) => {
+    const { writer } = await mountPage(view(MANUAL), () => ({ ok: true, check, view: view(MANUAL) }));
+    fireEvent.click(screen.getByTestId("proxy-check"));
+    await waitFor(() => expect(screen.getByTestId("proxy-message").textContent).toBe(t(key)));
+    expect(writer).toHaveBeenCalledExactlyOnceWith({ manualUrl: "http://proxy.test:3128", bypass: ".lan", username: "", checkOnly: true });
   });
 
-  it("shows why connections would be refused", async () => {
-    render(<UpstreamProxySettings
-      reader={async () => view({ diagnostic: { url: "https://example.com/", source: "environment", envVar: "ALL_PROXY", routes: [], skipped: [], refusal: "the proxy in ALL_PROXY is a SOCKS proxy" } })}
-      writer={vi.fn()}
-    />);
-    expect((await screen.findByTestId("upstream-proxy-effective-refusal")).textContent)
-      .toBe("Connections would be refused: the proxy in ALL_PROXY is a SOCKS proxy");
-    expect(screen.getByTestId("upstream-proxy-effective-source").textContent).toBe("From the environment variable ALL_PROXY.");
+  it("keeps the form open when the proxy refuses the stored password on the switch to manual", async () => {
+    const stored = view({ ...MANUAL, mode: "system" }, { hasCredentials: true, username: "alice" });
+    const { writer } = await mountPage(stored, (patch) => (patch.password
+      ? { ok: true, view: { ...stored, settings: { ...stored.settings, mode: "manual" } } }
+      : { ok: false, error: "proxy-password-rejected" }));
+    fireEvent.click(screen.getByTestId("proxy-mode-manual"));
+    await waitFor(() => expect(screen.getByTestId("proxy-error").textContent).not.toBe(""));
+    expect(writer).toHaveBeenCalledExactlyOnceWith({ mode: "manual" });
+    expect(screen.getByTestId("proxy-mode-manual").getAttribute("aria-checked")).toBe("true");
+    type("password", "new");
+    fireEvent.click(screen.getByTestId("proxy-save"));
+    await waitFor(() => expect(writer).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "manual", password: "new" })));
+    await waitFor(() => expect(screen.getByTestId("proxy-message").textContent).toBe(t("proxyTab.saved")));
+  });
+
+  it("says that a refused password is held back until a check succeeds", async () => {
+    await mountPage(view(MANUAL, { hasCredentials: true, username: "alice", passwordHeldBack: true }), () => ({ ok: true, check: "ok", view: view(MANUAL, { hasCredentials: true, username: "alice" }) }));
+    expect(screen.getByTestId("proxy-held-back").textContent).toBe(t("proxyTab.heldBack"));
+    fireEvent.click(screen.getByTestId("proxy-check"));
+    await waitFor(() => expect(screen.getByTestId("proxy-message").textContent).toBe(t("proxyTab.checkOk")));
+    expect(screen.queryByTestId("proxy-held-back")).toBeNull();
+  });
+
+  it("does not claim a save when the answer has no view", async () => {
+    await mountPage(view(MANUAL), () => ({ ok: true }));
+    fireEvent.click(screen.getByTestId("proxy-save"));
+    await waitFor(() => expect(screen.getByTestId("proxy-error")).toBeTruthy());
+    expect(screen.queryByTestId("proxy-message")).toBeNull();
+  });
+
+  it("tells a person whose proxy or \"off\" covered only the sandbox, and marks it as seen", async () => {
+    const { writer } = await mountPage(view({ widenedFrom: "off" }));
+    await waitFor(() => expect(writer).toHaveBeenCalledExactlyOnceWith({ acknowledgeWidened: true }));
+    expect(screen.getByTestId("proxy-widened").textContent).toBe(`${t("proxyTab.widened")} ${t("proxyTab.widenedOff")}`);
   });
 });
 
-
-it("rejects a success response without the saved proxy view and never displays Saved", async () => {
-  const previousLocale = getLocale(); setLocale("en");
-  try {
-    const writer = vi.fn(async () => ({ ok: true }));
-    render(<UpstreamProxySettings reader={async () => view({ settings: { mode: "manual", manualUrl: "http://proxy.test:3128", bypass: "", resolvesNames: false } })} writer={writer} />);
-    await screen.findByTestId("upstream-proxy-manual");
-    fireEvent.change(screen.getByTestId("upstream-proxy-url"), { target: { value: "http://other.test:3128" } });
-    fireEvent.click(screen.getByTestId("upstream-proxy-save"));
-    expect(await screen.findByTestId("upstream-proxy-error")).toBeVisible();
-    expect(screen.queryByTestId("upstream-proxy-notice")).toBeNull();
-    expect(writer).toHaveBeenCalledExactlyOnceWith({ mode: "manual", manualUrl: "http://other.test:3128", bypass: "" });
-  } finally { setLocale(previousLocale); }
-});
-
-
-describe("proxy settings reset adapters", () => {
-  function mountEditor(initial: UpstreamProxyView, modifiedOnly = true) {
+describe("the inbox notice about the wider proxy", () => {
+  async function mountNotice(widenedFrom: ProxySettings["widenedFrom"]) {
     const { api } = makeMockAveApi();
-    let stored = initial;
-    const reader = async () => stored;
-    const writer = vi.fn(async (patch: UpstreamProxyPatch) => {
-      const { clearCredentials, ...settingsPatch } = patch;
-      stored = { ...stored, settings: { ...stored.settings, ...settingsPatch }, hasCredentials: clearCredentials ? false : stored.hasCredentials };
-      return { ok: true, view: stored };
-    });
-    const rendered = render(<SettingsEditorProvider api={api as never} modifiedOnly={modifiedOnly}><SettingsSection data-settings-section="permissions-os-sandbox" title="Sandbox"><UpstreamProxySettings reader={reader} writer={writer} /></SettingsSection></SettingsEditorProvider>);
-    return { ...rendered, api, writer };
+    const set = vi.fn(async (_patch: UpstreamProxyPatch) => ({ ok: true as const, view: view() }));
+    window.ave = { ...api, permission: { ...api.permission, upstreamProxyGet: async () => view({ widenedFrom }), upstreamProxySet: set } } as unknown as typeof window.ave;
+    const history = createNotificationHistory();
+    render(<NotificationHistoryContext.Provider value={history}><ProxyWidenedNotice /></NotificationHistoryContext.Provider>);
+    await act(async () => { await Promise.resolve(); });
+    return { set, history, notice: () => history.getSnapshot().find(({ id }) => id === PROXY_NOTICE_ID) };
   }
 
-  async function resetRow(container: HTMLElement, id: string) {
-    return waitFor(() => {
-      const found = container.querySelector<HTMLElement>(`[data-setting-registered="true"][data-setting-id="${id}"]`);
-      expect(found).not.toBeNull();
-      if (found === null) throw new Error(`Setting reset row is missing: ${id}`);
-      return found;
-    });
-  }
-
-  it("resets proxy mode and credential presence through their permission writer", async () => {
-    const previousLocale = getLocale(); setLocale("en");
-    try {
-      const { container, writer, api } = mountEditor(view({ settings: { mode: "manual", manualUrl: "http://proxy.test:3128", bypass: "", resolvesNames: false }, hasCredentials: true }));
-      const mode = await resetRow(container, "upstreamProxy.mode");
-      fireEvent.click(within(mode).getByRole("button", { name: t("settingsEditor.resetLabel", { label: t("upstreamProxySettings.modeAriaLabel") }) }));
-      await waitFor(() => expect(writer).toHaveBeenCalledExactlyOnceWith({ mode: "system" }));
-      const credentials = await resetRow(container, "upstreamProxy.manualCredentials");
-      fireEvent.click(within(credentials).getByRole("button", { name: t("settingsEditor.resetLabel", { label: t("upstreamProxySettings.credentialsStored") }) }));
-      await waitFor(() => expect(writer).toHaveBeenLastCalledWith({ clearCredentials: true }));
-      await waitFor(() => expect(container.querySelector('[data-setting-registered="true"][data-setting-id="upstreamProxy.manualCredentials"]')).toBeNull());
-      expect(api.updateSettings).not.toHaveBeenCalled();
-    } finally { setLocale(previousLocale); }
+  it("says nothing to anybody else", async () => {
+    expect((await mountNotice(null)).notice()).toBeUndefined();
   });
 
-  it("preserves a URL draft while resetting bypass and explains a required URL reset", async () => {
-    const previousLocale = getLocale(); setLocale("en");
-    try {
-      const { container, writer, api } = mountEditor(view({ settings: { mode: "manual", manualUrl: "http://proxy.test:3128", bypass: ".internal.test", resolvesNames: false } }), false);
-      await screen.findByTestId("upstream-proxy-url");
-      fireEvent.change(screen.getByTestId("upstream-proxy-url"), { target: { value: "http://synthetic:throwaway@other.test:3128" } });
-      const url = await resetRow(container, "upstreamProxy.manualUrl");
-      expect(url.querySelector('button')).toBeDisabled();
-      expect(url).toHaveTextContent("Switch to System or Off before resetting the required manual proxy URL.");
-      const bypass = await resetRow(container, "upstreamProxy.bypass");
-      fireEvent.click(within(bypass).getByRole("button", { name: t("settingsEditor.resetLabel", { label: t("upstreamProxySettings.bypassLabel") }) }));
-      await waitFor(() => expect(writer).toHaveBeenCalledExactlyOnceWith({ bypass: "" }));
-      expect(screen.getByTestId("upstream-proxy-url")).toHaveValue("http://synthetic:throwaway@other.test:3128");
-      expect(screen.getByTestId("upstream-proxy-bypass")).toHaveValue("");
-      expect(api.updateSettings).not.toHaveBeenCalled();
-      expect(_unregisteredSettingsControlsForTest(container)).toEqual([]);
-    } finally { setLocale(previousLocale); }
+  it.each([["manual", false], ["off", true]] as const)("for a stored %s, stays until it is cleared", async (from, namesOff) => {
+    const { set, history, notice } = await mountNotice(from);
+    expect(notice()?.message.includes(t("proxyTab.widenedOff"))).toBe(namesOff);
+    expect(set).not.toHaveBeenCalled();
+    act(() => history.clear(PROXY_NOTICE_ID));
+    expect(set).toHaveBeenCalledExactlyOnceWith({ acknowledgeWidened: true });
+    expect(notice()).toBeUndefined();
+  });
+
+  it("opens the page", async () => {
+    const opened = vi.fn();
+    const stop = handleSettingsSectionRequests(opened);
+    const { notice } = await mountNotice("manual");
+    act(() => { void notice()?.actions?.[0]?.run(); });
+    stop();
+    expect(opened).toHaveBeenCalledWith({ tab: "proxy", section: "proxy-connection" });
+  });
+});
+
+describe("the proxy in the sandbox section", () => {
+  it("toggles the resolves-names opt-in, shows a refusal from main, and leads to the page", async () => {
+    const writer = vi.fn(async (_patch: UpstreamProxyPatch): Promise<unknown> => ({ ok: false, error: "upstream-proxy-settings-main-owned", message: "no" }));
+    const opened = vi.fn();
+    const stop = handleSettingsSectionRequests(opened);
+    render(<UpstreamProxySettings reader={async () => view()} writer={writer} />);
+    const box = screen.getByTestId("upstream-proxy-resolves-names");
+    await waitFor(() => expect(box.hasAttribute("disabled")).toBe(false));
+    fireEvent.click(box);
+    await waitFor(() => expect(screen.getByTestId("upstream-proxy-error").textContent).toBe(t("formatIpcError.upstreamProxySettingsMainOwned")));
+    expect(writer).toHaveBeenCalledExactlyOnceWith({ resolvesNames: true });
+    fireEvent.click(screen.getByTestId("upstream-proxy-open-page"));
+    stop();
+    expect(opened).toHaveBeenCalledWith({ tab: "proxy", section: "proxy-connection" });
   });
 });
