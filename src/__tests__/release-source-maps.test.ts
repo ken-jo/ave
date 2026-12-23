@@ -18,10 +18,10 @@ describe("source maps of a release", () => {
     expect(mapFiles({ AVE_SOURCE_MAPS: "1" }).map((file) => relative(resolve("."), file).replaceAll("\\", "/"))).toEqual(["build-evidence/source-maps/[file].map"]);
   });
 
-  it("are kept as a build artifact that no publishing step downloads", () => {
+  it("are kept as a build artifact that no publishing step downloads and whose failure stops no release", () => {
     const workflow = readRepoFile(".github/workflows/build-installers.yml");
     expect(workflow).toContain('AVE_SOURCE_MAPS: "1"');
     expect(workflow.match(/source-maps$/gmu)).toHaveLength(2);
-    expect(workflow).toMatch(/name: ave-\S+ matrix\.target \S+-source-maps\n +path: build-evidence\/source-maps\n +if-no-files-found: error\n +retention-days: 90\n/u);
+    expect(workflow).toMatch(/continue-on-error: true\n +timeout-minutes: 5\n +uses: actions\/upload-artifact@\S+ # \S+\n +with:\n +name: ave-\S+ matrix\.target \S+-source-maps\n +path: build-evidence\/source-maps\n +if-no-files-found: error\n +retention-days: 90\n/u);
   });
 });

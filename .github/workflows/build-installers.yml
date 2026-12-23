@@ -361,9 +361,11 @@ jobs:
             test -s "release/$asset"
           done
       # Reads the positions in problem reports. Never a release asset: the publisher downloads the installers by name.
-      # 90 days is the longest a public repository can keep an artifact.
+      # 90 days is the longest a public repository can keep an artifact. A failed upload does not stop a release: the tag can rebuild them.
       - name: Keep the window's source maps
         if: github.event_name == 'push'
+        continue-on-error: true
+        timeout-minutes: 5
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ave-${{ matrix.target }}-source-maps
