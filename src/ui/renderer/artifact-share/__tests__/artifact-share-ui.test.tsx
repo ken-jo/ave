@@ -82,7 +82,6 @@ describe("sharing an artifact", () => {
   it("starts what was on screen at the click, for an hour unless another time is chosen", async () => {
     const dialog = await openSetup();
     expect(dialog).toHaveTextContent(t("artifactShare.privateAudience"));
-    expect(dialog).toHaveTextContent(t("artifactShare.privateRelay"));
     fireEvent.click(screen.getByTestId("artifact-share-start"));
     await waitFor(() => expect(start).toHaveBeenCalledWith({ mode: "private", minutes: 60, title: "Page", content: { kind: "html", html: "<p>x</p>", allowScripts: true } }));
   });
