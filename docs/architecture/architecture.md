@@ -1751,6 +1751,14 @@ longer than the cache that could use them. Otherwise, or when that request fails
 not a full 12-section summary, the summary request is the digest alone, as
 above. Both go through the shared reviewer queue, where a summary runs ahead of
 queued background memory work.
+  The summary's output limit is an eighth of the summarizing model's window,
+  from 1,200 to 4,000 tokens, and 1,200 when the window is unknown. A summary
+  that ended at its limit counts as a failed try. When the second one is cut
+  off too, its whole lines are kept, and every section the cut reached says
+  that it is missing or incomplete. When no section has a whole line, the
+  compaction fails and the history stays; automatic compaction then asks the
+  same model again only after the request grew by a quarter of the threshold,
+  or when the provider refuses the request.
 
 Images follow VS Code Copilot. A tool-produced image stays in history for the
 whole turn that produced it; there is no age- or round-based eviction inside a

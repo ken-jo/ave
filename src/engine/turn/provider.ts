@@ -331,12 +331,13 @@ export async function generateTextOnCachedPrefix(
   abortSignal?: AbortSignal,
   textTokenLimit?: number,
   onUsage?: (usage: TokenUsage | undefined) => void,
+  rejectCutOff?: boolean,
 ): Promise<string> {
   if (!providerMatchesActiveChatRuntime(provider, llm)) throw new Error("LLM provider not configured");
   return collectOneShotText(provider, {
     ...params,
     messages: [...params.messages, { role: "user", content: userText }],
-  }, llm, abortSignal, clampBackgroundOutputTokenLimit(textTokenLimit), onUsage);
+  }, llm, abortSignal, clampBackgroundOutputTokenLimit(textTokenLimit), onUsage, rejectCutOff);
 }
 
 async function collectOneShotText(

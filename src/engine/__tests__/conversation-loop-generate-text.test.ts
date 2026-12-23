@@ -7,6 +7,7 @@ import type { LLMProvider, StreamEvent, StreamTurnParams,
 import { ToolRegistry } from "../../tools/registry.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT } from "../llm/output-token-limit.js";
+import { generateTextForRoute, generateTextOnCachedPrefix } from "../turn/provider.js";
 import { estimateTokens } from "../../shared/token-estimate.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
@@ -191,6 +192,17 @@ describe("ConversationLoop.generateText", () => {
     await expect(buildLoop(new FakeProvider(events)).generateText("prompt", "system", undefined, { outputTokenLimit: 1_600 })).resolves.toContain("금요일");
     await expect(buildLoop(new OutputCapAbortProvider()).generateText("prompt", "system", undefined, { outputTokenLimit: 5, rejectCutOff: true }))
       .rejects.toMatchObject({ name: "CutOffAnswerError" });
+  });
+
+  it("carries the cut-off request through both compaction transports", async () => {
+    const events: StreamEvent[] = [{ type: "text_delta", text: "## Goal\n보고서" }, { type: "message_complete", stopReason: "max_tokens" }];
+    const provider = new FakeProvider(events);
+    const llm = fakeLlmSettings({ model: "gpt-5.4-mini" }) as unknown as Parameters<typeof generateTextForRoute>[1];
+    const cut = { name: "CutOffAnswerError", text: "## Goal\n보고서" };
+    await expect(generateTextOnCachedPrefix(provider, llm,
+      { systemPrompt: "system", messages: [], tools: [], model: "gpt-5.4-mini" }, "summarize", undefined, 4_000, undefined, true)).rejects.toMatchObject(cut);
+    await expect(generateTextForRoute(provider, llm, "summarize", "system", undefined,
+      { outputTokenLimit: 4_000, rejectCutOff: true })).rejects.toMatchObject(cut);
   });
 
   it("still throws when the caller-owned signal aborts a capped generation", async () => {
