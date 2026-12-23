@@ -33,10 +33,10 @@ export function setBackgroundUsageRecorder(next: ((call: BackgroundCall) => void
   recorder = next;
 }
 
-/** Accounting never changes the outcome of the call it describes. */
-export function reportBackgroundCall(call: BackgroundCall): void {
+/** Accounting never changes the outcome of the call it describes; pass a function when building the report can itself fail. */
+export function reportBackgroundCall(call: BackgroundCall | (() => BackgroundCall)): void {
   try {
-    recorder?.(call);
+    recorder?.(typeof call === "function" ? call() : call);
   } catch (error) {
     log.warn("background model call not recorded: %s", errorMessage(error));
   }
@@ -73,17 +73,17 @@ export async function* streamBackgroundCall(
     }
   } finally {
     if (answered || usage || (sent && params.abortSignal?.aborted)) {
-      const kind = params.functionId ?? MODEL_CALL_FUNCTION_IDS.unclassified;
-      const runtime = provider.subscriptionRuntime;
-      const subscription = runtime && createSubscriptionUsageCollector().record(
-        runtime,
-        { text, thought, thinkingBlocks: [], toolCalls: [], ...(subscriptionUsage ? { subscriptionUsage } : {}) },
-        estimateRequestInputProjection({
-          ...params, toolSchemas: params.tools ?? [], imageTokenRoute: resolveSubscriptionImageTokenRoute(runtime),
-        }, provider).totalTokens,
-      );
-      reportBackgroundCall({
-        kind, ...served, ...(usage ? { usage } : {}), ...(subscription ? { subscription } : {}), ...(llm ? { llm } : {}),
+      reportBackgroundCall(() => {
+        const kind = params.functionId ?? MODEL_CALL_FUNCTION_IDS.unclassified;
+        const runtime = provider.subscriptionRuntime;
+        const subscription = runtime && createSubscriptionUsageCollector().record(
+          runtime,
+          { text, thought, thinkingBlocks: [], toolCalls: [], ...(subscriptionUsage ? { subscriptionUsage } : {}) },
+          estimateRequestInputProjection({
+            ...params, toolSchemas: params.tools ?? [], imageTokenRoute: resolveSubscriptionImageTokenRoute(runtime),
+          }, provider).totalTokens,
+        );
+        return { kind, ...served, ...(usage ? { usage } : {}), ...(subscription ? { subscription } : {}), ...(llm ? { llm } : {}) };
       });
     }
   }

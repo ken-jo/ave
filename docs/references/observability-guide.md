@@ -87,14 +87,15 @@ IPC: `ave:usage:range`, `ave:usage:daily-summary`, `ave:usage:export-csv`,
 
 Model calls outside a turn (memory work and the memory map's provider
 embeddings, compaction, suggested replies, permission review, work reports,
-plugins, the usage summary) have no saved summary. `streamBackgroundCall` (`src/engine/background-usage.ts`) reports each
-one when it ends, and `BackgroundUsageLog` appends it to
-`usage/background.jsonl`: time, call class, model, token counts, and the price
-of that moment or the subscription count. A row never holds text, names, paths
-or ids, so deleting a conversation leaves it alone. The file is capped at 8 MiB
-by dropping its oldest rows. A call without reported usage, such as one that
-was cut off, is stored as unknown cost. A request refused before any output is
-not stored, and a failed write never changes the call.
+extensions, the usage summary) have no saved summary. `streamBackgroundCall`
+(`src/engine/background-usage.ts`) reports each one when it ends, and
+`BackgroundUsageLog` appends it to `usage/background.jsonl`: time, call class,
+model, token counts, and the price of that moment or the subscription count. A
+row never holds text, names, paths or ids, so deleting a conversation leaves it
+alone. The file is capped at 8 MiB by dropping its oldest rows. A call without
+reported usage, such as one that was cut off, is stored as unknown cost. A
+request refused before any output is not stored, and a failed write never
+changes the call.
 
 Tests: `src/engine/__tests__/usage-stats.test.ts`,
 `src/engine/__tests__/background-usage.test.ts`.

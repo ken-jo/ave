@@ -76,6 +76,35 @@ describe('provider memory embeddings', () => {
     await f.provider.embed(f.provider.namespace(), ['Private'], new AbortController().signal);
     expect(recorded).toMatchObject([{ kind: 'ave.memory-review', vendor: 'openai-compatible', model: 'embed-a', usage: { inputTokens: 1, outputTokens: 0 } }]);
   });
+  it('reports a request cancelled after sending without a count', async () => {
+    const f = await fixture(); f.consent(); const release = f.pauseResponse();
+    const recorded: BackgroundCall[] = [];
+    setBackgroundUsageRecorder(call => recorded.push(call));
+    onTestFinished(() => setBackgroundUsageRecorder(undefined));
+    const cancel = new AbortController();
+    const pending = f.provider.embed(f.provider.namespace(), ['Private'], cancel.signal).catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+      cancel.abort();
+      expect(await pending).toMatchObject({ code: 'request-stale' });
+    } finally { release(); }
+    expect(recorded).toMatchObject([{ kind: 'ave.memory-review', vendor: 'openai-compatible', model: 'embed-a' }]);
+    expect(recorded[0]?.usage).toBeUndefined();
+  });
+  it.each(['at the last check', 'while connecting'])('does not report a request cancelled %s, before it was sent', async when => {
+    const f = await fixture(); f.consent();
+    const recorded: BackgroundCall[] = [];
+    setBackgroundUsageRecorder(call => recorded.push(call));
+    onTestFinished(() => setBackgroundUsageRecorder(undefined));
+    const cancel = new AbortController();
+    const connect = vi.fn(async () => { cancel.abort(); throw new Error('Cancelled'); });
+    if (when === 'while connecting') Object.assign(f.chokepoint, { sendWithHandoff: connect });
+    else f.audit.mockImplementation(() => cancel.abort());
+    await expect(f.provider.embed(f.provider.namespace(), ['Private'], cancel.signal)).rejects.toMatchObject({ code: 'request-stale' });
+    expect(connect).toHaveBeenCalledTimes(when === 'while connecting' ? 1 : 0);
+    expect(f.requests).toEqual([]);
+    expect(recorded).toEqual([]);
+  });
   it('denies a consented provider absent from the host allow-list before sending credentials or text', async () => {
     const f = await fixture([]);
     f.consent();

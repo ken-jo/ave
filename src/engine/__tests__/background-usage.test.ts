@@ -194,6 +194,17 @@ it("estimates the images of an unreported subscription call on the model's own t
     .toBe(estimateMultimodalTokenOverhead([large], route) - estimateMultimodalTokenOverhead([small], route));
 });
 
+it("returns the answer of a subscription call whose size cannot be estimated", async () => {
+  const s = await setup("subscription");
+  const looped: Record<string, unknown> = {};
+  looped.self = looped;
+  await expect(generateTextOnCachedPrefix(s.provider, s.llm, {
+    model: PLAN_MODEL, systemPrompt: "s", messages: [], functionId: MODEL_CALL_FUNCTION_IDS.compaction,
+    tools: [{ name: "looped", description: "d", inputSchema: looped }] as never,
+  }, "p")).resolves.toBe("{}");
+  expect(await s.recorded()).toEqual([]);
+});
+
 it("prices the reviewer and the judge from their own provider when the chat uses another", async () => {
   const s = await setup();
   const baseUrl = "https://review.example/v1";
