@@ -8528,6 +8528,8 @@ export const en = {
   "localModels.refresh": "Get the list again",
   "localModels.source": "The {count} most downloaded on Hugging Face, sorted by what their publishers say they are for. Ave has not tested them. As of {time}.",
   "localModels.sourceGuard": "The {count} most downloaded on Hugging Face with the tag “safety” or “guardrail”. Publishers add the tag themselves, so not every one is a safety filter. Ave has not tested them. As of {time}.",
+  "localModels.unguarded": "Safeguards removed",
+  "localModels.unguardedDetail": "The maker of this model took out, on purpose, what it had learned to refuse.",
   "localModels.get": "Get",
   "localModels.getSize": "Get · {size}",
   "localModels.lookAt": "Get {model}",

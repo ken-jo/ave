@@ -17,7 +17,7 @@ vi.mock("../../api-client.js", () => ({ getApi }));
 
 const GIB = 1024 ** 3;
 const model = (repo: string, change: Partial<OfferedModel> = {}): OfferedModel =>
-  ({ repo, name: `hf.co/${repo}:latest`, licence: "apache-2.0", downloads: 1, gated: false, bytes: 2 * GIB, ...change });
+  ({ repo, name: `hf.co/${repo}:latest`, licence: "apache-2.0", downloads: 1, gated: false, safeguardsRemoved: false, bytes: 2 * GIB, ...change });
 const JUDGE = model("maker/judge");
 const optionOf = ({ name }: OfferedModel): UnifiedModelOption => ({
   value: `api:ollama::${name}`, providerId: "api:ollama", providerLabel: "Ollama", vendorLabel: "Ollama", modelId: name, kinds: ["decision"],
@@ -141,6 +141,25 @@ describe("models to download, in the model list", () => {
     expect(localModels.offers).not.toHaveBeenCalled();
   });
 
+  it("marks a model whose safeguards were removed, before and after the download, and no other", async () => {
+    const open = model("maker/judge-uncensored", { safeguardsRemoved: true });
+    host({ installed: [open.name] }, [JUDGE, model("maker/tagged", { safeguardsRemoved: true })]);
+    renderPicker([optionOf(open), optionOf(model("maker/other")), { ...optionOf(open), value: "api:openai::x", providerId: "api:openai" }]);
+    fireEvent.click(await screen.findByTestId("offered-models-load"));
+    const tagged = await screen.findByText("maker/tagged");
+    const marks = screen.getAllByTestId("safeguards-removed");
+    expect(marks).toHaveLength(2);
+    expect(marks[0]?.closest("[data-model-row]")).toHaveTextContent(open.name);
+    expect(tagged.closest("li")).toContainElement(marks[1] ?? null);
+    expect(marks[1]).toHaveAttribute("title", t("localModels.unguardedDetail"));
+    expect(marks[1]).toHaveTextContent(t("localModels.unguardedDetail"));
+    // It asks nothing more: the same button leads to the same facts, which say it in words.
+    fireEvent.click(screen.getByRole("button", { name: t("localModels.lookAt", { model: "maker/tagged" }) }));
+    const panel = await screen.findByTestId("local-model-panel");
+    expect(panel).toHaveTextContent(t("localModels.unguardedDetail"));
+    expect(within(panel).getByTestId("local-model-download")).toBeEnabled();
+  });
+
   it("stays out of the list for chat", () => {
     host();
     render(<ModelPickerList options={[optionOf(JUDGE)]} tabs={[{ id: "api:ollama", label: "Ollama" }]} value="" onPick={vi.fn()} job="chat" />);
@@ -169,6 +188,14 @@ describe("the downloaded models in the settings", () => {
     fireEvent.click(screen.getByRole("button", { name: t("localModels.removeNow") }));
     expect(await screen.findByText(t("localModels.none"))).toBeTruthy();
     expect(localModels.remove).toHaveBeenCalledWith(JUDGE.name);
+  });
+
+  it("mark one whose name says that its safeguards were removed", async () => {
+    const open = "hf.co/maker/judge-abliterated:latest";
+    const { api } = host({ owned: [JUDGE.name, open].map((name) => ({ name, job: "decision", bytes: GIB })) });
+    render(<LocalModelsSection api={api} settings={null} orchestrator={null} />);
+    const mark = await screen.findByTestId("safeguards-removed");
+    expect(mark.closest("[data-local-model]")).toHaveAttribute("data-local-model", open);
   });
 
   it("lists models for each job, chat among them", async () => {

@@ -104,6 +104,16 @@ describe("the models that can be downloaded", () => {
     ] });
   });
 
+  it("keeps a model without its safeguards in its place and says so", async () => {
+    hub["/api/models"] = [
+      { id: "maker/open", downloads: 9, tags: ["abliterated"] }, { id: "maker/judge-GGUF", downloads: 5, tags: [] }, { id: "maker/judge-Uncensored", downloads: 1, tags: [] },
+    ];
+    for (const repo of ["maker/open", "maker/judge-Uncensored"]) hub[`/v2/${repo}/manifests/latest`] = hub["/v2/maker/judge-GGUF/manifests/latest"];
+    expect(await make().offers("decision")).toMatchObject({ ok: true, models: [
+      { repo: "maker/open", safeguardsRemoved: true }, { repo: "maker/judge-GGUF", safeguardsRemoved: false }, { repo: "maker/judge-Uncensored", safeguardsRemoved: true },
+    ] });
+  });
+
   it("sends nothing but the query, and asks again only when told to", async () => {
     const models = make();
     await models.offers("decision");

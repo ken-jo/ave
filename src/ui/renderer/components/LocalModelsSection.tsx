@@ -5,7 +5,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import type { I18nContextValue } from "../../../i18n/react.js";
 import { formatBytes } from "../../../lib/turn-summary-format.js";
 import { getLlmVendorSettings, llmRouteModel } from "../../../shared/llm-vendor-defaults.js";
-import { LOCAL_MODEL_JOBS, type OfferedModel } from "../../../shared/local-models.js";
+import { LOCAL_MODEL_JOBS, saysSafeguardsRemoved, type OfferedModel } from "../../../shared/local-models.js";
 import type { EmbeddingNamespace } from "../../../shared/memory-map.js";
 import type { ModelKind } from "../../../shared/model-kind.js";
 import type { PermissionJudgeSettings } from "../../../shared/permission-judge-settings.js";
@@ -16,6 +16,7 @@ import type { AppSettings, AveApi } from "../types.js";
 import { LocalModelPanel, LocalServerNotice, OfferedModels } from "./LocalModelDownloads.js";
 import { KIND_LABEL_KEYS } from "./ModelPickerList.js";
 import { SettingsSection } from "./PageShell.js";
+import { SafeguardsRemoved } from "./SafeguardsRemoved.js";
 import { SETUP_ROWS_CLASS, SetupRow } from "./SetupRow.js";
 
 /** Uses that are not part of the settings this page already has. */
@@ -72,7 +73,12 @@ export function LocalModelsSection({ api, settings, orchestrator }: {
             const uses = settings ? usesOf(settings, orchestrator, otherUses, name, t) : [];
             return (
               <div key={name} className="space-y-2 px-4 py-3" data-local-model={name}>
-                <SetupRow label={name} detail={`${t(KIND_LABEL_KEYS[kind])} · Ollama · ${formatBytes(bytes)}${uses.length > 0 ? ` · ${t("localModels.inUse")}` : ""}`} inline>
+                <SetupRow label={name} detail={(
+                  <span className="flex flex-wrap items-center gap-x-2">
+                    {`${t(KIND_LABEL_KEYS[kind])} · Ollama · ${formatBytes(bytes)}${uses.length > 0 ? ` · ${t("localModels.inUse")}` : ""}`}
+                    {saysSafeguardsRemoved(name) ? <SafeguardsRemoved /> : null}
+                  </span>
+                )} inline>
                   <Button type="button" size="sm" variant="outline" disabled={status.server !== "running"} aria-label={t("localModels.removeModel", { model: name })}
                     onClick={() => { void readOtherUses({ fresh: true }).then(() => setLeaving(name)); }}>{t("common.delete")}</Button>
                 </SetupRow>

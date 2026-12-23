@@ -11,6 +11,7 @@ import {
   LOCAL_MODEL_JOBS, memoryVerdict, OFFERED_MODEL_LIMIT,
   type LocalModelDownload, type LocalModelError, type LocalModelStatus, type LocalModelStatusResult,
   type OfferedModel, type OfferedModelsResult, type OwnedLocalModel,
+  saysSafeguardsRemoved,
 } from "../../shared/local-models.js";
 import { isLoopbackUrlHostname } from "../../shared/loopback-url.js";
 import type { ModelKind } from "../../shared/model-kind.js";
@@ -287,7 +288,8 @@ export class LocalModels {
       const words = asList(tags).filter((tag) => typeof tag === "string");
       if (typeof id !== "string" || !REPO.test(id) || words.includes("testing")) return [];
       const licence = words.find((tag) => tag.startsWith("license:"))?.slice("license:".length).slice(0, LICENCE_MAX_LENGTH) || null;
-      return [{ repo: id, name: `hf.co/${id}:latest`, licence, downloads: asSize(downloads), gated: Boolean(gated) }];
+      return [{ repo: id, name: `hf.co/${id}:latest`, licence, downloads: asSize(downloads), gated: Boolean(gated),
+        safeguardsRemoved: saysSafeguardsRemoved(id, words) }];
     });
   }
 

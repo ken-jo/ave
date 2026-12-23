@@ -6,6 +6,20 @@ export const LOCAL_MODEL_JOBS = ["embedding", "decision", "guard", "chat"] as co
 /** A list of one job is this long: the most downloaded first, not everything there is. */
 export const OFFERED_MODEL_LIMIT = 10;
 
+/** What publishers call a model that no longer refuses. "Unaligned", "unfiltered", "jailbreak" and "refusal" are not here: they are
+ * also used for untrained models, for data and for models that detect such things. */
+const REMOVED_WORDS: ReadonlySet<string> = new Set([
+  "uncensored", "decensored", "abliterated", "abliteration", "obliterated", "derestricted", "heretic",
+]);
+
+/** Whether a model says that its safeguards were taken out on purpose. A model that says nothing may lack them too. */
+export function saysSafeguardsRemoved(name: string, tags: readonly string[] = []): boolean {
+  // The publisher's own name says nothing about one model, nor does the tag of the server's name.
+  const own = name.split("/").at(-1)?.split(":")[0] ?? "";
+  // A tag with a colon names something else, such as the model this one was made from.
+  return [own, ...tags.filter((tag) => !tag.includes(":"))].some((text) => text.toLowerCase().split(/[^a-z]+/u).some((word) => REMOVED_WORDS.has(word)));
+}
+
 export interface OfferedModel {
   /** `publisher/name` at the place it comes from. */
   repo: string;
@@ -15,6 +29,8 @@ export interface OfferedModel {
   downloads: number;
   /** The publisher lets each reader in first. */
   gated: boolean;
+  /** Its name or tags say so; false only means that they do not. */
+  safeguardsRemoved: boolean;
   /** All files the server gets for it. Null when it could not be read, and then it cannot be downloaded from here. */
   bytes: number | null;
 }

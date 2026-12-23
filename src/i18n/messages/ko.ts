@@ -8530,6 +8530,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "localModels.refresh": "목록 새로 가져오기",
   "localModels.source": "Hugging Face에서 많이 받은 순서로 최대 {count}개이며, 분류는 만든 곳이 붙인 태그를 따릅니다. Ave가 시험한 모델은 아닙니다. {time} 기준.",
   "localModels.sourceGuard": "Hugging Face에서 “safety”나 “guardrail” 태그가 붙은 모델을 많이 받은 순서로 최대 {count}개 보여줍니다. 태그는 만든 곳이 직접 붙이므로 모두 안전 필터인 것은 아닙니다. Ave가 시험한 모델도 아닙니다. {time} 기준.",
+  "localModels.unguarded": "안전장치 제거됨",
+  "localModels.unguardedDetail": "만든 이가 거절하도록 배운 부분을 일부러 없앤 모델입니다.",
   "localModels.get": "받기",
   "localModels.getSize": "받기 · {size}",
   "localModels.lookAt": "{model} 받기",

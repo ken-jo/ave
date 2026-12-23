@@ -13,7 +13,7 @@ import {
 } from "../../../shared/llm-vendor-defaults.js";
 import { isOpenRouterFreeModel } from "../../../shared/openrouter-free-models.js";
 import { MAX_PINNED_MODELS, MAX_STORED_PINNED_MODELS } from "../../../shared/pinned-models.js";
-import type { OfferedModel } from "../../../shared/local-models.js";
+import { saysSafeguardsRemoved, type OfferedModel } from "../../../shared/local-models.js";
 import type { ModelKind } from "../../../shared/model-kind.js";
 import { getApi } from "../api-client.js";
 import { getVendorOption } from "../constants.js";
@@ -31,6 +31,9 @@ import {
 import { useLocalModels } from "../hooks/use-local-models.js";
 import { LocalModelPanel, OfferedModels } from "./LocalModelDownloads.js";
 import { ModelSelectItemContent } from "./ModelSelectItemContent.js";
+import { SafeguardsRemoved } from "./SafeguardsRemoved.js";
+
+const LOCAL_PROVIDER_ID = `${API_PROVIDER_PREFIX}ollama`;
 
 function upstreamModelProvider(
   modelId: string,
@@ -400,6 +403,7 @@ export function ModelPickerList({
                 />
               </span>
             ) : <span className="min-w-0 wrap-anywhere" data-model-id={option.modelId}>{option.modelId}</span>}
+            {option.providerId === LOCAL_PROVIDER_ID && saysSafeguardsRemoved(option.modelId) ? <SafeguardsRemoved /> : null}
             {showsFavorites ? <span className="min-w-0 wrap-anywhere text-caption text-muted-foreground" data-model-where="">{where}</span> : null}
             {remark ? <span className="basis-full text-caption wrap-anywhere text-muted-foreground" data-model-remark="">{remark}</span> : null}
           </span>
