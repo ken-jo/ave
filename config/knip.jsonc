@@ -38,6 +38,7 @@
         "scripts/perf/transcript-index-scenarios.ts",
         "scripts/perf/transcript-scale/page-worker.ts",
         "scripts/perf/transcript-scale/view-worker.ts",
+        "scripts/perf/transcript-scale/window-worker.ts",
         "src/cli/ave-cli-main.ts",
         // The core protocol contract package. Its consumers (main's forwarders and the core entry) land in later
         // changes; until then the index is its declared public surface, and its exports are the contract.

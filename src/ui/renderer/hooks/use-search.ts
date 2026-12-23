@@ -4,8 +4,8 @@ import {
   DEFAULT_PROCESSING_DISPLAY_LEVEL,
   type ProcessingDisplayLevel,
 } from "../../../shared/processing-display-level.js";
-import { useTranscriptTurns, type TranscriptTurn } from "./use-transcript-turns.js";
-import { shouldShowAssistantEntry } from "../utils/processing-display-policy.js";
+import { useTranscriptTurns } from "./use-transcript-turns.js";
+import { searchBlockEnd, transcriptFinder } from "../state/transcript-find.js";
 import { matchesShortcut } from "./use-shortcuts.js";
 
 const EMPTY_ENTRIES: ChatEntry[] = [];
@@ -42,35 +42,36 @@ export function useSearch(
   }, []);
 
   const turns = useTranscriptTurns(query ? entries : EMPTY_ENTRIES, streaming);
-  const findMatches = useMemo(() => {
-    const q = caseSensitive ? query : query.toLowerCase();
-    const cache = new WeakMap<TranscriptTurn, number[]>();
-    return (turn: TranscriptTurn) => {
-      const cached = cache.get(turn);
-      if (cached) return cached;
-      const hits: number[] = [];
-      turn.entries.forEach((e, i) => {
-        if (e.kind !== "user" && e.kind !== "assistant" && e.kind !== "reasoning") return;
-        if (e.kind === "reasoning" && processingDisplayLevel === "tools") return;
-        // Active reasoning and the transient provider-status row intentionally render only through the WorkGroup header, which has
-        // no entry-index navigation target. Do not offer search results that cannot be focused.
-        if (
-          turn.active
-          && turn.classes.get(i) === "intermediate"
-          && (e.kind === "reasoning" || (e.kind === "assistant" && e.phase === "status"))
-        ) return;
-        if (
-          e.kind === "assistant"
-          && !shouldShowAssistantEntry(e, turn.classes.get(i), processingDisplayLevel)
-        ) return;
-        const t = caseSensitive ? e.text : e.text.toLowerCase();
-        if (t.includes(q)) hits.push(turn.start + i);
-      });
-      cache.set(turn, hits);
-      return hits;
-    };
-  }, [caseSensitive, processingDisplayLevel, query]);
-  const matches = useMemo(() => query ? turns.flatMap(findMatches) : [], [findMatches, query, turns]);
+  const windowed = window.ave?.env?.transcriptWindow === true;
+  const [extended, setExtended] = useState(false);
+  const find = useMemo(() => transcriptFinder(query, caseSensitive, processingDisplayLevel, extended),
+    [query, caseSensitive, processingDisplayLevel, extended]);
+  const [scan, setScan] = useState<{ find: typeof find; start: number; first: typeof turns[number] }>();
+  const first = turns[0];
+  const start = scan?.find === find && scan.first === first ? Math.min(turns.length, scan.start) : 0;
+  const end = useMemo(() => {
+    if (!query) return 0;
+    return windowed ? searchBlockEnd(turns, start, extended) : turns.length;
+  }, [query, windowed, turns, start, extended]);
+  useEffect(() => {
+    if (!query || end >= turns.length) return;
+    const frame = window.requestAnimationFrame(() => setScan({ find, first, start: end }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [find, first, end, turns.length, query]);
+  // The finder stores ranks by immutable turn. A changing tail can replace
+  // earlier hits too, so validate all published turn references on an edit.
+  const matches = useMemo(() => {
+    const ranks: number[] = [];
+    for (let i = 0; i < end; i++) {
+      for (const rank of find(turns[i])) ranks.push(rank);
+    }
+    return ranks;
+  }, [find, end, turns]);
+  const progress = query && end < turns.length ? Math.floor(100 * end / turns.length) : undefined;
+  const toggleExtended = useCallback(() => {
+    setExtended(value => !value);
+    setMatchIdx(0);
+  }, []);
 
   // O(1) membership check for per-entry highlight in the big render loop.
   const matchSet = useMemo(() => new Set(matches), [matches]);
@@ -123,6 +124,7 @@ export function useSearch(
     highlight,
     changeQuery,
     toggleCase,
+    extended, toggleExtended: windowed ? toggleExtended : undefined, progress,
     openOverlay,
     toggleOverlay,
     closeOverlay,

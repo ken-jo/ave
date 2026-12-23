@@ -97,6 +97,160 @@
             "type": "object"
           }
         },
+        "extension/changed": {
+          "description": "An installed extension, or what it runs, changed.",
+          "params": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "enabled",
+                    "type": "string"
+                  },
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "enabled": {
+                        "type": "boolean"
+                      },
+                      "pluginId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "pluginId",
+                      "enabled"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "uninstalled",
+                    "type": "string"
+                  },
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "error": {
+                        "type": "string"
+                      },
+                      "slug": {
+                        "type": "string"
+                      },
+                      "success": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "slug",
+                      "success"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "const": "runtime",
+                    "type": "string"
+                  },
+                  "payload": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "pluginId": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "pluginId"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "enum": [
+                      "content",
+                      "catalog"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "change"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "enum": [
+                      "syncProgress",
+                      "installProgress",
+                      "updates",
+                      "updateStatus"
+                    ],
+                    "type": "string"
+                  },
+                  "payload": {
+                    "$ref": "#/$defs/types/JsonValue"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "change": {
+                    "enum": [
+                      "bootInstalls",
+                      "bootstrap"
+                    ],
+                    "type": "string"
+                  },
+                  "payload": {
+                    "$ref": "#/$defs/types/JsonObject"
+                  }
+                },
+                "required": [
+                  "change",
+                  "payload"
+                ],
+                "type": "object"
+              }
+            ]
+          }
+        },
         "mcp/serverDisconnected": {
           "description": "An MCP server disconnected.",
           "params": {
@@ -636,6 +790,9 @@
               "deadlineMs": {
                 "type": "number"
               },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
               "parentWindowId": {
                 "type": "number"
               },
@@ -672,6 +829,9 @@
               "deadlineMs": {
                 "type": "number"
               },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              },
               "parentWindowId": {
                 "type": "number"
               },
@@ -697,6 +857,34 @@
             "required": [
               "paths"
             ],
+            "type": "object"
+          }
+        },
+        "dialog/pickSavePath": {
+          "description": "Asks where to save a file.",
+          "params": {
+            "additionalProperties": false,
+            "properties": {
+              "deadlineMs": {
+                "type": "number"
+              },
+              "options": {
+                "$ref": "#/$defs/types/JsonObject"
+              }
+            },
+            "required": [
+              "deadlineMs",
+              "options"
+            ],
+            "type": "object"
+          },
+          "result": {
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
             "type": "object"
           }
         },

@@ -34,7 +34,7 @@ describe("host theme publication", () => {
     expect(payload.tokens["--ave-bg"]).toBe("#123456");
   });
 
-  it("publishes the validated theme through the registered host IPC handler", () => {
+  it("publishes the validated theme through the registered host IPC handler", async () => {
     registerPluginsHandlers({
       pluginRuntime: { subscribePluginStateChange: vi.fn(() => () => undefined), getWildcardConfigOverride: () => undefined },
       pluginMarketplace: {}, settingsService: { get: () => ({}) },
@@ -46,7 +46,7 @@ describe("host theme publication", () => {
     const seen: unknown[] = [];
     const unsubscribe = onEvent("host.theme.changed", (value) => seen.push(value));
     try {
-      expect(handler!({ senderFrame: { url: "file:///app/index.html" } }, payload)).toEqual({ ok: true });
+      expect(await handler!({ senderFrame: { url: "file:///app/index.html" } }, payload)).toEqual({ ok: true });
     } finally { unsubscribe(); }
     expect(seen).toEqual([payload]);
     expect(getLastThemePayload()).toEqual(payload);

@@ -78,6 +78,9 @@ describe("core protocol framing", () => {
       expect(thrownCoreCode(() => encodeFrame(steer(text), "main"))).toBe("payload-too-large");
       expect(utf8ByteLength("aé\u{1f600}")).toBe(1 + 2 + 4);
       expect(utf8ByteLength("\ud800")).toBe(3);
+      for (const text of ["", "plain", "한글 and é", "\u07ff\u0800", "a\u{1f600}\u{1f600}b", "\udc00\ud800", "\ud800\ud800\udc00", "x\ud800", "\ud800y\udc00"]) {
+        expect(utf8ByteLength(text), JSON.stringify(text)).toBe(Buffer.byteLength(text, "utf8"));
+      }
     });
 
     it("refuses an oversize frame on the reader before parsing it", () => {

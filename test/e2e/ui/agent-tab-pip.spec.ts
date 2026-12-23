@@ -151,7 +151,14 @@ for (const [width, height] of [[1243, 800], [1243, 600], [360, 800], [360, 600]]
           expect(box.bottom).toBeLessThanOrEqual(reserved.y);
           expect(box.left).toBeGreaterThanOrEqual(body.x); expect(box.right).toBeLessThanOrEqual(body.x + body.width);
         }
-        expect(await page.getByTestId("agent-browser-pip-layer").evaluate((element) => element.scrollHeight <= element.clientHeight)).toBe(true);
+        // The layer clips what leaves it. Its hidden measuring element may: a short pane under an approval has room for no card.
+        expect(await page.getByTestId("agent-browser-pip-layer").evaluate((layer) => {
+          const box = layer.getBoundingClientRect();
+          return Array.from(layer.querySelectorAll(":scope > :not([data-pip-measure])")).filter((card) => {
+            const r = card.getBoundingClientRect();
+            return r.top < box.top || r.bottom > box.bottom || r.left < box.left || r.right > box.right;
+          }).length;
+        })).toBe(0);
         await page.mouse.move(0, 0);
         await expect(page.getByRole("tooltip")).toHaveCount(0);
       };

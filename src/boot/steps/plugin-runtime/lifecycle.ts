@@ -1,10 +1,9 @@
 import type { MainWindow } from "../../../main/main-window-host.js";
 /** Read runtime and loopback bindings through getters; both are assigned after callback construction. */
 
-import { CHANNELS } from "../../../contract/app-contract.js";
 import { t } from "../../../i18n/index.js";
 import { createLogger } from "../../../lib/logger.js";
-import { fanOutToAllWindows } from "../../../ipc/window-fanout.js";
+import { announceExtensionChange } from "../../../ipc/extension-changes.js";
 import { isMxcExtensionBackendSelected } from "../../../sandbox/wrap-bundled-command.js";
 import { ManagedPythonUnverifiedError } from "../../../permissions/mxc-extension-errors.js";
 import { declaresHostManagedPythonRuntime } from "./manifest.js";
@@ -121,7 +120,7 @@ export function createLifecycleCallbacks(
     onEnable: () => reconcileAlerts(),
     onRuntimeUpdated: (pluginId) => {
       // Renderer refresh is best-effort; closed windows must not fail runtime reload.
-      fanOutToAllWindows(deps.getAppWindows(), CHANNELS.plugins.runtimeUpdated, { pluginId }, { logger: log });
+      announceExtensionChange({ getAppWindows: deps.getAppWindows, getMainWindow: () => null }, { change: "runtime", payload: { pluginId } }, log);
     },
   };
 }

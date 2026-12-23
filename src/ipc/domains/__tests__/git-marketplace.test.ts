@@ -26,7 +26,7 @@ import { _resetAveHomeTrustForTest, evaluateAveHomeTrustAtBoot } from "../../../
 import { parseGitMarketplaceResult, type EnteredTargetWarningView } from "../../../shared/git-marketplace.js";
 import { scrubDiagnosticSecrets } from "../../../shared/dlp.js";
 import { breakDiagnosticScrubberOn, DIAGNOSTIC_KEPT, DIAGNOSTIC_SECRET_PROBES } from "../../../shared/__tests__/fixtures/diagnostic-secret-probes.js";
-import { invokeAppIpcHandlerFromFrame, invokeFileIpcHandler } from "./test-helpers.js";
+import { expectForeignFramesRefused, invokeAppIpcHandlerFromFrame, invokeFileIpcHandler } from "./test-helpers.js";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1967,5 +1967,76 @@ describe("folder dialogs (§18.9)", () => {
     } finally {
       await closeFolderServicesAndRemoveRoot(root, harness.service);
     }
+  });
+});
+
+describe("requests the core answers", () => {
+  const PLAN = { action: { action: "install" }, key: { sourceId: "ave", kind: "plugin", name: "notes" } };
+
+  it("refuses a page that is not the app's on every channel of the domain, before anything reaches the core", async () => {
+    const { create } = await setup();
+    const { registerGitRuntimeHandlers } = await import("../git-runtime.js");
+    registerGitRuntimeHandlers({} as never, async () => { throw new Error("must not read"); });
+    await expectForeignFramesRefused(handlers, 28);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("takes a folder only from main's own pick, never from the page", async () => {
+    const { service } = await setup();
+    await expect(invokeFileIpcHandler(handlers, channels.sourcesPreview, { pick: "pick-0", auth: "none" }, "/private/folder"))
+      .resolves.toMatchObject({ ok: false, code: "SOURCE_URL_REJECTED", detail: { reason: "folder-pick-unknown" } });
+    expect(service.previewSource).not.toHaveBeenCalled();
+  });
+
+  it("answers two installs that run at once each with its own result", async () => {
+    const slow = deferred<object>();
+    const executeInstall = vi.fn(async (planId: string): Promise<object> => planId === "slow" ? slow.promise : { ...PLAN, planId });
+    await setup({ executeInstall });
+    const first = invokeFileIpcHandler(handlers, channels.installExecute, "slow");
+    await expect(invokeFileIpcHandler(handlers, channels.installExecute, "fast")).resolves.toMatchObject({ ok: true, value: { planId: "fast" } });
+    slow.resolve({ ...PLAN, planId: "slow" });
+    await expect(first).resolves.toMatchObject({ ok: true, value: { planId: "slow" } });
+  });
+
+  it("keeps an install half-way's code, scrubs its message, and refuses the spent plan", async () => {
+    const executeInstall = vi.fn()
+      .mockRejectedValueOnce(new Error("clone of https://person:hunter2secret@git.example.com/x.git stopped"))
+      .mockRejectedValueOnce(new MarketplaceError("PLAN_EXPIRED", "the install plan is no longer valid; start again"));
+    await setup({ executeInstall });
+    const failed = await invokeFileIpcHandler(handlers, channels.installExecute, "p1");
+    expect(failed).toMatchObject({ ok: false, code: "unavailable" });
+    expect(JSON.stringify(failed)).not.toContain("hunter2secret");
+    await expect(invokeFileIpcHandler(handlers, channels.installExecute, "p1")).resolves.toMatchObject({ ok: false, code: "PLAN_EXPIRED" });
+  });
+
+  it("finishes the start-up pass when the window closes meanwhile, and keeps its result for the next one", async () => {
+    const send = vi.fn();
+    let closed = false;
+    const window = { isDestroyed: () => closed, webContents: { isDestroyed: () => closed, send } };
+    const { service, registration } = await setup({}, window);
+    await invokeFileIpcHandler(handlers, channels.bootInstallsDismiss);
+    const pass = service.applyBootInstalls.getMockImplementation();
+    service.applyBootInstalls.mockImplementationOnce(async () => {
+      closed = true;
+      send.mockClear();
+      return pass?.() as never;
+    });
+    await registration.startBackground();
+    expect(send).not.toHaveBeenCalled();
+    expect(latestBootstrapStatus()).toMatchObject({ phase: "complete" });
+    await expect(invokeFileIpcHandler(handlers, channels.bootInstallsNotice)).resolves
+      .toMatchObject({ ok: true, value: { forYou: [{ name: "meeting" }] } });
+    await invokeFileIpcHandler(handlers, channels.bootInstallsDismiss);
+    registration.settingsChanged();
+  });
+
+  // Last: a closed peer cannot be reused.
+  it("fails, and installs nothing, once the core is gone", async () => {
+    const executeInstall = vi.fn(async () => PLAN);
+    await setup({ executeInstall });
+    const { desktopCalls } = await import("../../../boot/desktop-loopback.js");
+    desktopCalls.close("main");
+    await expect(Promise.resolve(invokeFileIpcHandler(handlers, channels.installExecute, "p1"))).rejects.toThrow();
+    expect(executeInstall).not.toHaveBeenCalled();
   });
 });

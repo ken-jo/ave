@@ -386,10 +386,21 @@ export interface BrowserCodeCallParams extends CoreRequestParams {
 export interface DialogPickParams extends CoreRequestParams {
   readonly pluginId?: string;
   readonly parentWindowId?: number;
+  /** Title, filters and what may be picked. */
+  readonly options?: JsonObject;
 }
 
 export interface DialogPickResult {
   readonly paths: string[];
+}
+
+export interface DialogSaveParams extends CoreRequestParams {
+  readonly options: JsonObject;
+}
+
+export interface DialogSaveResult {
+  /** Absent when the person cancelled. */
+  readonly path?: string;
 }
 
 export interface DialogMessageParams extends CoreRequestParams {
@@ -522,6 +533,17 @@ export interface UiOpenExternalParams extends CoreRequestParams {
 export interface McpServerDisconnectedParams {
   readonly serverId: string;
 }
+
+/** What changed about the installed extensions, for the windows that list them. */
+export type ExtensionChangedParams =
+  | { readonly change: "enabled"; readonly payload: { readonly pluginId: string; readonly enabled: boolean } }
+  | { readonly change: "uninstalled"; readonly payload: { readonly slug: string; readonly success: boolean; readonly error?: string } }
+  | { readonly change: "runtime"; readonly payload: { readonly pluginId: string } }
+  /** Installed content or the catalog changed; windows read it again. */
+  | { readonly change: "content" | "catalog" }
+  | { readonly change: "syncProgress" | "installProgress" | "updates" | "updateStatus"; readonly payload: JsonValue }
+  /** What the start-up pass installed, and how it stands. Main keeps both for windows that open later. */
+  | { readonly change: "bootInstalls" | "bootstrap"; readonly payload: JsonObject };
 
 export interface TerminalTarget {
   readonly windowId: number;
