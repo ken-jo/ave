@@ -17,6 +17,7 @@ import { getLlmVendorSettings, type LLMVendor } from "../../shared/llm-vendor-de
 import type { OrchestratorSettings } from "../../shared/orchestrator.js";
 import type { SubscriptionChatRuntimeSelection } from "../../shared/subscription-runtime.js";
 import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
+import { type TurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { ConversationLoop } from "../conversation-loop.js";
@@ -639,6 +640,35 @@ describe("the orchestrator stays out", () => {
     await loop.runTurn("Do it.", undefined, undefined, { inputOrigin: "agent-message" });
     expect(models).toEqual([HARD]);
     expect(asked).toEqual([]);
+  });
+
+  it.each<[string, TurnExtensionPolicy]>([
+    ["a schedule connected to it", { allowExternalHooks: true, withholdSessionAuthority: true, autonomousHostCommands: true }],
+    ["a run whose policy alone says that nobody is there", { allowExternalHooks: true, headless: true }],
+  ])("of an open conversation while the turn is that of %s, and asks a service about the person's own messages only", async (_name, policy) => {
+    const { entry, sections, models, callTool, openLoop } = host();
+    sections.decisionModels = [{ ...entry, runsOnThisComputer: false, consentedAt: "2026-12-01T00:00:00.000Z" }];
+    const scheduled = (loop: ConversationLoop) => turnExtensionPolicyContext.run(policy, () => loop.runTurn("Collect the numbers.", undefined, undefined, {
+      inputOrigin: "agent-message", routineScope: { pluginIds: { mode: "deny-all" }, forcedPluginIds: [], directories: [] },
+    }));
+
+    const untouched = await openLoop();
+    await scheduled(untouched);
+    expect(models).toEqual([HARD]);
+    expect(untouched.modelPick).toBeUndefined();
+
+    const loop = await openLoop();
+    await send(loop, "Rename this file.");
+    says({ wrong: 0.1, harder: 0.95 });
+    // Failures that would move a person's own turn up.
+    for (const id of ["a", "b", "c"]) callTool(id);
+    await scheduled(loop);
+    expect(asked.map(({ state }) => (JSON.parse(state) as { message: string }).message)).toEqual(["Rename this file."]);
+    expect(loop.modelPick?.raised).toBeUndefined();
+
+    await send(loop, "Thanks.");
+    expect(asked).toHaveLength(2);
+    expect(loop.modelPick?.raised?.reason).toBe("harder-message");
   });
 
   it("once the person chose, also while the judge is still asked", async () => {
