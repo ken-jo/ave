@@ -10,7 +10,7 @@ import { createLogger } from "../../lib/logger.js";
 import { prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
 import { trustedWindowsPowerShellInstallation } from "../../shared/powershell-executable.js";
 import { adoptWindowsInstallationProof, offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
-import { provenWindowsInstallation, WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS, windowsInstallationProofState } from "../../permissions/rules/windows-installation-proof-client.js";
+import { endWindowsInstallationProof, provenWindowsInstallation, windowsInstallationProofState } from "../../permissions/rules/windows-installation-proof-client.js";
 import type { BootContext } from "../context.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
 import type { MxcRuntimeHost } from "../../permissions/mxc-runtime-root.js";
@@ -29,6 +29,7 @@ import type { MxcSupport } from "../../permissions/mxc-windows.js";
 import type { EgressProtocolCoverage, SandboxContainerShellSupport, SandboxStartFailureCause, SandboxWindowsSubstrateInfo } from "../../shared/sandbox-capability-info.js";
 import type { WindowsMxcShellEgressMeasurement } from "../../permissions/sandbox-capability.js";
 import { denyUnenforceableKind, setWindowsDenyUnenforceableAtBoot } from "../../permissions/admitted-obligation.js";
+import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { isContainerHolderRouteEnabled, isContainerShellRouteEnabled } from "../../shared/container-platform.js";
 import { checkSandboxSweepRoot } from "../../shared/ave-home-test-guard.js";
@@ -49,31 +50,44 @@ let runtimeRootFailure: "absent" | "unproved" | undefined;
 const PROOF_POLL_MS = 250;
 
 /**
- * Starts proving the trusted installation the contained PowerShell parser runs, in the proof worker and off the main
- * thread. It starts no container, parses and grants nothing. The returned adoption waits for that walk, compares its whole
- * snapshot with the tree again and hands the verdict to the synchronous cache; a mismatch, refusal, worker failure or
- * timeout adopts nothing and the command proves synchronously.
+ * How long the first container command waits for the check. The comparison takes 10-40 ms. The walk took 6 s at most and
+ * starts over 4 s before a command can ask, so past this limit the worker hangs and the command proves synchronously.
  */
-export function startContainedPowerShellCheck(): (() => Promise<void>) | undefined {
-  const installation = trustedWindowsPowerShellInstallation();
-  if (installation === undefined) return undefined;
-  const deadline = Date.now() + WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS;
+export const POWERSHELL_CHECK_WAIT_MS = 5_000;
+
+/**
+ * Starts proving the trusted installation the contained PowerShell parser runs, off the main thread in a worker of its
+ * own. It starts no container, parses and grants nothing. `adopt` waits for that walk, compares its whole snapshot with
+ * the tree again and hands the verdict to the synchronous cache; a mismatch, refusal, worker failure or the wait limit
+ * adopts nothing and the command proves synchronously. The worker ends with `adopt`, or with `end` when no container
+ * command can follow.
+ */
+export function startContainedPowerShellCheck(): { readonly adopt: () => Promise<void>; readonly end: () => void } | undefined {
+  const trusted = trustedWindowsPowerShellInstallation();
+  if (trusted === undefined) return undefined;
+  const installation = { ...trusted, ownWorker: true } as const;
   const walk = provenWindowsInstallation([installation]).catch(() => null);
-  return async () => {
+  const end = (): void => { void walk.then(() => endWindowsInstallationProof(installation)); };
+  const compare = async () => {
+    await walk;
+    while (windowsInstallationProofState(installation)?.state === "pending") {
+      await new Promise(resolve => setTimeout(resolve, PROOF_POLL_MS).unref());
+    }
+    return windowsInstallationProofState(installation)?.state === "ready" ? await provenWindowsInstallation([installation]) : null;
+  };
+  const adopt = async (): Promise<void> => {
     const started = performance.now();
     try {
-      await walk;
-      while (windowsInstallationProofState(installation)?.state === "pending" && Date.now() <= deadline) {
-        await new Promise(resolve => setTimeout(resolve, PROOF_POLL_MS).unref());
-      }
-      // Asked once: after a mismatch the client starts a new walk, which this command does not wait for.
-      const proven = windowsInstallationProofState(installation)?.state === "ready" ? await provenWindowsInstallation([installation]) : null;
+      const proven = await raceWithTimeout(compare(), POWERSHELL_CHECK_WAIT_MS, () => new Error("PowerShell installation check did not answer in time"));
       const adopted = proven !== null && adoptWindowsInstallationProof(installation.executable, installation.roots, proven.identity);
       log.debug({ elapsedMs: Math.round(performance.now() - started), proven: adopted }, "PowerShell installation check adopted for the first container command");
     } catch (error) {
       log.debug({ reason: errorMessage(error) }, "PowerShell installation check failed");
+    } finally {
+      end();
     }
   };
+  return { adopt, end };
 }
 
 export async function recoverBackgroundShellTranscripts(
@@ -243,7 +257,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       // One start probe per boot: its result settles whatever route this boot holds when it arrives, so an equivalent
       // republish meanwhile keeps the settlement, and a route another boot (or a reset) replaced discards it.
       let shellStartProbe: Promise<void> | undefined;
-      let adoptPowerShellCheck: (() => Promise<void>) | undefined;
+      let powerShellCheck: ReturnType<typeof startContainedPowerShellCheck>;
       let windowsRoute: { readonly started: "proxy-only" | "none"; readonly failed: boolean } | undefined;
       let lastPublished: ReturnType<typeof getWindowsSandboxSubstrate> = null;
       let isWindowsRelayCurrent: (() => boolean) | undefined;
@@ -317,9 +331,9 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           settled.extensions,
           settled.shellEgressIdentity,
         );
-        if (settled.shells === "mxc") {
-          adoptPowerShellCheck ??= startContainedPowerShellCheck();
-          if (adoptPowerShellCheck !== undefined) offerWindowsInstallationAdoption(adoptPowerShellCheck);
+        if (settled.shells === "mxc" && powerShellCheck !== undefined) {
+          offerWindowsInstallationAdoption(powerShellCheck.adopt);
+          powerShellCheck = undefined;
         }
       };
       const recordWindows = (started: "proxy-only" | "none", failed: boolean): void => {
@@ -337,8 +351,9 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         // The probe settles the shell route and this boot's extension check; skip it when neither takes a container.
         if (probing && (windowsInputs.shellRequested || extensionPending)) {
           // Beside the probe, so the walk is usually done before shells settle in containers.
-          if (windowsInputs.shellRequested && shellStartProbe === undefined) adoptPowerShellCheck = startContainedPowerShellCheck();
-          shellStartProbe ??= settleWindowsMxcStartProbe(windowsInputs.launcherIdentity).then(settleWindowsStart);
+          if (windowsInputs.shellRequested && shellStartProbe === undefined) powerShellCheck = startContainedPowerShellCheck();
+          shellStartProbe ??= settleWindowsMxcStartProbe(windowsInputs.launcherIdentity).then(settleWindowsStart)
+            .finally(() => powerShellCheck?.end());
         }
         if (extensionPending && shellStartProbe !== undefined) extensionCheck ??= shellStartProbe;
       };

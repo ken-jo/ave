@@ -479,6 +479,16 @@ describe("verified native installations", () => {
     expect(nativeFacts.read).not.toHaveBeenCalled();
   });
 
+  it("leaves the full proof to the command when the offered adoption gives nothing", async () => {
+    windowsFixture();
+    const { adoptOfferedWindowsInstallation, offerWindowsInstallationAdoption, resolveVerifiedExecutable } = await import("../verified-executable.js");
+    offerWindowsInstallationAdoption(async () => {});
+    await adoptOfferedWindowsInstallation();
+    expect(nativeFacts.read).not.toHaveBeenCalled();
+    expect(resolveVerifiedExecutable([{ executable: WINDOWS_EXECUTABLE }], "win32")).not.toBeNull();
+    expect(nativeFacts.read).toHaveBeenCalled();
+  });
+
   it("keeps a synchronous refusal over a later worker verdict", async () => {
     windowsFixture();
     const normal = nativeFacts.read.getMockImplementation();

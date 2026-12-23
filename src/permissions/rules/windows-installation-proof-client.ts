@@ -10,12 +10,14 @@ import { windowsVerifiedExecutable, type VerifiedExecutable } from "../../shared
 /** Built next to main.js by scripts/build-main-esbuild.mjs and listed in MAIN_BUNDLE_ROOT_FILES. */
 export const WINDOWS_INSTALLATION_PROOF_WORKER_FILE = "windows-installation-proof-worker.js";
 /** A Git for Windows tree walk takes tens of seconds on a typical disk; a stuck walk is replaced after this. */
-export const WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS = 300_000;
+const WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS = 300_000;
 
 export interface WindowsInstallation {
   readonly executable: string;
   /** Protected directory trees that cover the image; host-owned constants. */
   readonly roots: readonly string[];
+  /** Walked and compared in a worker of its own, where no other walk is ahead, until {@link endWindowsInstallationProof}. */
+  readonly ownWorker?: true;
 }
 
 /** A proven image plus the token of the proof it came from: a new proof always has a new token. */
@@ -30,7 +32,7 @@ export interface ProvenWindowsInstallation extends VerifiedExecutable {
   readonly revalidate: () => Promise<boolean>;
 }
 
-export type WindowsInstallationProofRefusal = "worker-unavailable" | "worker-entry-missing" | "worker-failed" | "malformed-reply" | "timeout";
+export type WindowsInstallationProofRefusal = "worker-unavailable" | "worker-entry-missing" | "worker-failed" | "malformed-reply" | "timeout" | "ended";
 
 type ProofEntry =
   | { readonly fingerprint: string; readonly state: "pending"; readonly id: number }
@@ -45,10 +47,15 @@ interface PendingProof {
 
 const proofs = new Map<string, ProofEntry>();
 const pending = new Map<number, PendingProof>();
-let resident: Worker | undefined;
+/** By installation key for a worker of its own; the shared worker has the empty key. */
+const workers = new Map<string, Worker>();
 let nextRequestId = 0;
 let lastRefusal: WindowsInstallationProofRefusal | undefined;
 let missingEntry: string | undefined;
+
+function installationKey(installation: WindowsInstallation): string {
+  return JSON.stringify([installation.executable, installation.roots]);
+}
 
 /**
  * Quick rejection for transport and use-time identity checks. Only the worker's full snapshot can validate the verdict.
@@ -94,7 +101,7 @@ function refuse(id: number, reason: WindowsInstallationProofRefusal): void {
 }
 
 function retire(worker: Worker, reason: WindowsInstallationProofRefusal): void {
-  if (resident === worker) resident = undefined;
+  for (const [owner, current] of workers) if (current === worker) workers.delete(owner);
   for (const [id, request] of [...pending]) if (request.worker === worker) refuse(id, reason);
   void worker.terminate();
 }
@@ -103,8 +110,9 @@ function workerEntry(): string {
   return join(mainDir, WINDOWS_INSTALLATION_PROOF_WORKER_FILE);
 }
 
-function residentWorker(): Worker {
-  if (resident !== undefined) return resident;
+function proofWorker(owner: string): Worker {
+  const current = workers.get(owner);
+  if (current !== undefined) return current;
   const entry = workerEntry();
   const worker = new Worker(entry, { workerData: { hostResources: getHostResources() } });
   worker.unref();
@@ -130,13 +138,13 @@ function residentWorker(): Worker {
     } else retire(worker, "worker-failed");
   });
   worker.on("exit", () => retire(worker, "worker-failed"));
-  resident = worker;
+  workers.set(owner, worker);
   return worker;
 }
 
 function requestProof(installation: WindowsInstallation, validationOf?: number): { id: number; reply: Promise<{ identity: string | null; elapsedMs: number } | null> } {
   const id = nextRequestId++;
-  const candidateId = permissionLogDigestId(JSON.stringify([installation.executable, installation.roots]));
+  const candidateId = permissionLogDigestId(installationKey(installation));
   logPermissionEvent("windows_installation_proof", { phase: "start", proofRequestId: id, candidateId, validationOf });
   if (missingEntry !== undefined && missingEntry === workerEntry()) {
     lastRefusal = "worker-entry-missing";
@@ -145,7 +153,7 @@ function requestProof(installation: WindowsInstallation, validationOf?: number):
   }
   let worker: Worker;
   try {
-    worker = residentWorker();
+    worker = proofWorker(installation.ownWorker ? installationKey(installation) : "");
   } catch {
     lastRefusal = "worker-unavailable";
     logPermissionEvent("windows_installation_proof", { phase: "failure", proofRequestId: id, reasonCode: lastRefusal }, "warn");
@@ -209,7 +217,7 @@ export async function provenWindowsInstallation(candidates: readonly WindowsInst
   for (const candidate of candidates) {
     const fingerprint = await installationFingerprint(candidate);
     if (fingerprint === undefined) continue;
-    const key = JSON.stringify([candidate.executable, candidate.roots]);
+    const key = installationKey(candidate);
     const entry = proofs.get(key);
     if (entry?.fingerprint !== fingerprint) {
       startProof(key, candidate, fingerprint);
@@ -230,7 +238,7 @@ export async function provenWindowsInstallation(candidates: readonly WindowsInst
         return false;
       };
       if (!await revalidate()) {
-        if (!proofs.has(key)) startProof(key, candidate, fingerprint);
+        if (!candidate.ownWorker && !proofs.has(key)) startProof(key, candidate, fingerprint);
         continue;
       }
       return Object.freeze({
@@ -244,7 +252,7 @@ export async function provenWindowsInstallation(candidates: readonly WindowsInst
 
 /** The settled state of one candidate's proof, for diagnostics and tests. */
 export function windowsInstallationProofState(candidate: WindowsInstallation): { state: ProofEntry["state"]; elapsedMs?: number } | undefined {
-  const entry = proofs.get(JSON.stringify([candidate.executable, candidate.roots]));
+  const entry = proofs.get(installationKey(candidate));
   return entry === undefined ? undefined : { state: entry.state, ...(entry.state === "pending" ? {} : { elapsedMs: entry.elapsedMs }) };
 }
 
@@ -252,8 +260,16 @@ export function lastWindowsInstallationProofRefusal(): WindowsInstallationProofR
   return lastRefusal;
 }
 
-/** Stops the worker and forgets every proof; the next request proves again. */
+/** Forgets the proof of an installation with a worker of its own and stops that worker, also in the middle of a walk. */
+export function endWindowsInstallationProof(installation: WindowsInstallation & { readonly ownWorker: true }): void {
+  const key = installationKey(installation);
+  proofs.delete(key);
+  const worker = workers.get(key);
+  if (worker !== undefined) retire(worker, "ended");
+}
+
+/** Stops the workers and forgets every proof; the next request proves again. */
 export function disposeWindowsInstallationProofs(): void {
   proofs.clear();
-  if (resident !== undefined) retire(resident, "worker-failed");
+  for (const worker of [...workers.values()]) retire(worker, "worker-failed");
 }

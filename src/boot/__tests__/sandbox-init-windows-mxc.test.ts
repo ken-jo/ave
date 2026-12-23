@@ -42,6 +42,7 @@ const h = vi.hoisted(() => ({
   resolvePowerShell: vi.fn(() => null),
   provenPowerShell: vi.fn(),
   proofState: vi.fn(),
+  endProof: vi.fn(),
   adoptProof: vi.fn(() => true),
   assertHolderRuntime: vi.fn(),
   assertLauncherPin: vi.fn(),
@@ -107,6 +108,7 @@ vi.mock("../../permissions/rules/windows-installation-proof-client.js", async (o
   ...await original<typeof import("../../permissions/rules/windows-installation-proof-client.js")>(),
   provenWindowsInstallation: h.provenPowerShell,
   windowsInstallationProofState: h.proofState,
+  endWindowsInstallationProof: h.endProof,
 }));
 vi.mock("../../shared/verified-executable.js", async (original) => ({
   ...await original<typeof import("../../shared/verified-executable.js")>(),
@@ -142,9 +144,8 @@ vi.mock("../../permissions/os-sandbox.js", async () => {
 
 vi.mock("../../main/windows-process-token.js", () => ({ windowsTokenInformation: () => h.token }));
 import { stdioRoute } from "../../mcp/stdio-route.js";
-import { initSandboxGate, startContainedPowerShellCheck } from "../steps/sandbox-init.js";
+import { initSandboxGate, POWERSHELL_CHECK_WAIT_MS, startContainedPowerShellCheck } from "../steps/sandbox-init.js";
 import { adoptOfferedWindowsInstallation, offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
-import { WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS } from "../../permissions/rules/windows-installation-proof-client.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import { HOST_CONTAINER_ABSENCE_PROBE } from "../../__tests__/support/mxc-probe-report.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
@@ -230,6 +231,7 @@ beforeEach(() => {
   h.startProbe.mockReset();
   h.provenPowerShell.mockReset().mockResolvedValue(null);
   h.proofState.mockReset().mockReturnValue(undefined);
+  h.endProof.mockReset();
   h.adoptProof.mockReset().mockReturnValue(true);
   h.startProbe.mockResolvedValue({ state: "available", windowsBuild: "10.0.26300.9711" });
   h.assertHolderRuntime.mockReset().mockImplementation(() => { throw new MxcCapabilityUnavailableError("Holder assets unavailable"); });
@@ -1037,6 +1039,8 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(h.startProbe).toHaveBeenCalledOnce();
   });
 
+  // The walk and the comparison are both asked of the worker no other installation uses.
+  const OWN_WORKER_POWERSHELL = { ...POWERSHELL, ownWorker: true };
   const ADOPTION_LOG = "PowerShell installation check adopted for the first container command";
 
   it("starts the installation proof beside the container probe and adopts it only when a container command asks", async () => {
@@ -1045,7 +1049,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     h.startProbe.mockReturnValue(new Promise(resolve => { settle = resolve; }));
     h.proofState.mockReturnValue({ state: "pending" });
     await initSandboxGate(harness.context(true, false));
-    await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalledExactlyOnceWith([POWERSHELL]));
+    await vi.waitFor(() => expect(h.provenPowerShell).toHaveBeenCalledExactlyOnceWith([OWN_WORKER_POWERSHELL]));
     // The walk is done before shells settle, so nothing but the design keeps settling from adopting it.
     h.proofState.mockReturnValue({ state: "ready", elapsedMs: 7 });
     h.provenPowerShell.mockResolvedValue({ identity: "system-volume:powershell" });
@@ -1055,10 +1059,14 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     // Settling shells looks at nothing again and hands nothing over.
     expect(h.provenPowerShell).toHaveBeenCalledOnce();
     expect(h.adoptProof).not.toHaveBeenCalled();
+    // Its snapshot is still needed, so the worker stays until the adoption.
+    expect(h.endProof).not.toHaveBeenCalled();
     await Promise.all([adoptOfferedWindowsInstallation(), adoptOfferedWindowsInstallation()]);
     // The two commands share the one look made after they asked; a later command makes none.
     await adoptOfferedWindowsInstallation();
     expect(h.provenPowerShell).toHaveBeenCalledTimes(2);
+    expect(h.provenPowerShell).toHaveBeenLastCalledWith([OWN_WORKER_POWERSHELL]);
+    await vi.waitFor(() => expect(h.endProof).toHaveBeenCalledExactlyOnceWith(OWN_WORKER_POWERSHELL));
     expect(h.adoptProof).toHaveBeenCalledExactlyOnceWith(POWERSHELL.executable, POWERSHELL.roots, "system-volume:powershell");
     expect(h.logger.debug).toHaveBeenCalledWith({ elapsedMs: expect.any(Number), proven: true }, ADOPTION_LOG);
     expect(h.resolvePowerShell).not.toHaveBeenCalled();
@@ -1066,7 +1074,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
 
   it("keeps timers running while a command waits for the pending proof", async () => {
     h.proofState.mockReturnValue({ state: "pending" });
-    const adopting = startContainedPowerShellCheck()?.();
+    const adopting = startContainedPowerShellCheck()?.adopt();
     await new Promise(resolve => setTimeout(resolve, 20));
     expect(h.adoptProof).not.toHaveBeenCalled();
     h.proofState.mockReturnValue({ state: "ready", elapsedMs: 7 });
@@ -1082,34 +1090,39 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     { label: "a tree that changed since the walk", state: { state: "ready", elapsedMs: 7 }, looks: 2 },
   ])("adopts nothing after $label and ends the wait", async ({ state, looks }) => {
     h.proofState.mockReturnValue(state);
-    // After a mismatch the client starts a new walk; the command must not wait for that one.
-    h.provenPowerShell.mockImplementation(async () => {
-      if (h.provenPowerShell.mock.calls.length > 1) h.proofState.mockReturnValue({ state: "pending" });
-      return null;
-    });
-    await startContainedPowerShellCheck()?.();
+    await startContainedPowerShellCheck()?.adopt();
     expect(h.logger.debug).toHaveBeenCalledWith({ elapsedMs: expect.any(Number), proven: false }, ADOPTION_LOG);
     expect(h.provenPowerShell).toHaveBeenCalledTimes(looks);
     expect(h.adoptProof).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.endProof).toHaveBeenCalledExactlyOnceWith(OWN_WORKER_POWERSHELL));
   });
 
   it("adopts nothing and settles when the look itself fails", async () => {
     h.proofState.mockReturnValue({ state: "ready", elapsedMs: 7 });
     h.provenPowerShell.mockRejectedValue(new Error("proof client failed"));
-    await expect(startContainedPowerShellCheck()?.()).resolves.toBeUndefined();
+    await expect(startContainedPowerShellCheck()?.adopt()).resolves.toBeUndefined();
     expect(h.adoptProof).not.toHaveBeenCalled();
   });
 
-  it("stops waiting for a proof still pending past the proof timeout", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "Date", "performance"] });
+  it.each([
+    ["walk", () => { h.proofState.mockReturnValue({ state: "pending" }); }],
+    ["comparison", () => {
+      h.proofState.mockReturnValue({ state: "ready", elapsedMs: 7 });
+      h.provenPowerShell.mockResolvedValueOnce(null).mockReturnValue(new Promise(() => {}));
+    }],
+  ])("a %s that does not answer holds the command for the wait limit only, and adopts nothing", async (_label, hang) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
     try {
-      h.proofState.mockReturnValue({ state: "pending" });
-      const adopting = startContainedPowerShellCheck()?.();
-      await vi.advanceTimersByTimeAsync(WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS + 1_000);
-      expect(h.logger.debug).toHaveBeenCalledWith({ elapsedMs: expect.any(Number), proven: false }, ADOPTION_LOG);
+      hang();
+      let settled = false;
+      const adopting = startContainedPowerShellCheck()?.adopt().then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(POWERSHELL_CHECK_WAIT_MS - 1);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).toBe(true);
       await adopting;
-      expect(h.provenPowerShell).toHaveBeenCalledOnce();
       expect(h.adoptProof).not.toHaveBeenCalled();
+      expect(h.endProof).toHaveBeenCalledExactlyOnceWith(OWN_WORKER_POWERSHELL);
     } finally {
       vi.useRealTimers();
     }
@@ -1126,6 +1139,7 @@ describe("initSandboxGate — Windows MXC substrate", () => {
     expect(earlier).toHaveBeenCalledOnce();
     expect(h.provenPowerShell).toHaveBeenCalledOnce();
     expect(h.adoptProof).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.endProof).toHaveBeenCalledExactlyOnceWith(OWN_WORKER_POWERSHELL));
     expect(h.resolvePowerShell).not.toHaveBeenCalled();
   });
 
