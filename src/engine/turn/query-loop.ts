@@ -2228,7 +2228,11 @@ export async function queryLoop(
         });
       }
 
-      refusedToolCalls += toolResults.filter(result => result.hostRefused).length;
+      for (const [index, result] of toolResults.entries()) {
+        if (!result.hostRefused) continue;
+        refusedToolCalls += 1;
+        callbacks?.onToolRefused?.(toolUsesForExecutor[index]?.name ?? "");
+      }
       toolErrorsRun += toolResults.filter((tr) => tr.is_error === true).length;
 
       // Synthetic terminal results have no invocation callback; completed calls are already stored.

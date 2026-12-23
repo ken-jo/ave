@@ -137,6 +137,8 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "tailnet-observer-input-invalid": "formatIpcError.invalidInput",
   "tailnet-observer-unavailable": "formatIpcError.tailnetObserverUnavailable",
   "tailnet-observer-write-failed": "formatIpcError.tailnetObserverWriteFailed",
+  "own-computers-unavailable": "ownComputers.needsTailscale",
+  "own-computers-rejected": "ownComputers.changeFailed",
   "telegram-connection-disabled": "formatIpcError.telegramConnectionDisabled",
   "telegram-connection-unavailable": "formatIpcError.telegramConnectionUnavailable",
   "telegram-connection-input-invalid": "formatIpcError.invalidInput",

@@ -1,7 +1,7 @@
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
-import { isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, isRemoteUserOrigin, isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { isStagedTurnSource, parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
@@ -32,7 +32,7 @@ export function initialToolTrustOrigin(inputOrigin: ChatInputOrigin, turnInput: 
     return "agent-message";
   }
   // Preserve staged-origin provenance through tools; it never becomes keyboard-authored input.
-  if (inputOrigin === "surface-user" || inputOrigin === "tailnet-surface" || inputOrigin === "platform-bridge") {
+  if (inputOrigin === "surface-user" || isRemoteUserOrigin(inputOrigin)) {
     return inputOrigin;
   }
   // Resolve registered origins centrally so newly added kinds cannot default to untainted arguments.
@@ -82,14 +82,15 @@ export function otherPrincipalOf(origin: ToolTrustOrigin, approvalReasonPrefix?:
 }
 
 /**
- * Rule "Work after reading" (docs/architecture/permission-decision-tree.md): the one place that says a turn the user sent has no
+ * Rule "Work after reading" (docs/architecture/permission-decision-tree.md): the one place that says a turn the user sent, here or as a job from
+ * their own computer, has no
  * other principal in it than the content its own built-in file reads returned. Pasted text and attachments make the turn start
  * tainted. Web, extension and other-agent content are taint reasons.
  */
 export function onlyFileReadsAddedContent(turn: {
   inputOrigin: ChatInputOrigin;
   keyboardVerified: boolean;
-  /** A run under owner-away or routine authority, or a sub-agent's turn. */
+  /** A run under owner-away or routine authority, or the turn of a sub-agent that is not itself such a job. */
   delegated: boolean;
   remoteControllerAuthority: RemoteControllerAuthority | undefined;
   startTrustOrigin: ToolTrustOrigin;
@@ -102,7 +103,9 @@ export function onlyFileReadsAddedContent(turn: {
 }): boolean {
   // A queued message is the user's own and carries no fresh keyboard proof.
   const queued = turn.inputOrigin === "queue-auto";
-  return (turn.keyboardVerified || queued) && !turn.delegated && turn.remoteControllerAuthority === undefined
+  // The user wrote the job on another of their computers; any other remote controller keeps the floor.
+  const job = isOwnComputerJob(turn.remoteControllerAuthority);
+  return (turn.keyboardVerified || queued || job) && !turn.delegated && (turn.remoteControllerAuthority === undefined || job)
     && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
     && turn.trustOrigin === "file-content" && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin)
     && [...turn.taintReasons].every((reason) => queued && reason === "non-keyboard-origin") && !turn.tookOtherContent;

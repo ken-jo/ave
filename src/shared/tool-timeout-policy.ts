@@ -47,6 +47,7 @@ export const TOOL_TIMEOUT_POLICY = {
   // A fresh local identity probe bounds synchronous remote authority checks.
   tailnetIdentityProbeMs: 5_000,
   tailnetPortHintMs: 2_000,
+  tailnetOwnComputerRequestMs: 15_000,
   // The path-kind helper answers drive and Documents queries from the OS in milliseconds; this bound only ends a stalled start.
   windowsPathKindQueryMs: 15_000,
   // Confirming a missing admin policy file is a few lstat calls; a healthy boot spends about 50 ms on the whole approval-gate step, helper

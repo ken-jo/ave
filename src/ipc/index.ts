@@ -36,6 +36,7 @@ import type { MainWindow } from "../main/main-window-host.js";
  *   ui            ave:ui:*
  *   terminal      ave:terminal:*
  *   remote-a2a    ave:a2a-remote:*
+ *   own-computers       ave:own-computers:*
  *   tailnet-sharing     ave:tailnet-sharing:*
  *   telegram-connection ave:telegram-connection:*
  *   dev           ave:dev:*  (registered only when `getIsPackaged()` is false)
@@ -75,6 +76,7 @@ import { registerBrowserHandlers } from "./domains/browser.js";
 import { registerDevHandlers } from "./domains/dev.js";
 import { registerRemoteA2AHandlers } from "./domains/remote-a2a.js";
 import { registerTailnetObserverHandlers } from "./domains/tailnet-observer.js";
+import { registerOwnComputersHandlers } from "./domains/own-computers.js";
 import { registerTailnetSharingHandlers } from "./domains/tailnet-sharing.js";
 import { registerTelegramConnectionHandlers } from "./domains/telegram-connection.js";
 import { registerCliCommandHandlers } from "./domains/cli-command.js";
@@ -83,6 +85,7 @@ import type { AppServices } from "../boot/types.js";
 
 import type { ConversationSurfaceRuntime } from "../engine/conversation-surface-runtime.js";
 import type { ConversationCommandPort } from "../main/conversation-command-port.js";
+import type { OwnComputers } from "../main/own-computers.js";
 import type { TailnetSharingOwnerService } from "../main/tailnet-sharing-owner-service.js";
 import type { TelegramConnectionService } from "../main/telegram-connection-service.js";
 import type { TailnetObserverConfigService } from "../main/tailnet-observer-config-service.js";
@@ -112,6 +115,7 @@ export function registerIpcHandlers(
   tailnetSharingOwnerService?: TailnetSharingOwnerService,
   telegramConnectionService?: TelegramConnectionService,
   tailnetObserverConfigService?: TailnetObserverConfigService,
+  ownComputers?: OwnComputers,
 ): IpcRegistration {
   const deps: IpcDeps = {
     ...services,
@@ -122,6 +126,7 @@ export function registerIpcHandlers(
     ...(tailnetSharingOwnerService ? { tailnetSharingOwnerService } : {}),
     ...(telegramConnectionService ? { telegramConnectionService } : {}),
     ...(tailnetObserverConfigService ? { tailnetObserverConfigService } : {}),
+    ...(ownComputers ? { ownComputers } : {}),
   };
 
   // Resolve the session at each DLP hit: chat new/resume/fork can change the
@@ -166,6 +171,7 @@ export function registerIpcHandlers(
   registerBrowserHandlers(deps);
   registerRemoteA2AHandlers(deps);
   registerTailnetSharingHandlers(deps);
+  registerOwnComputersHandlers(deps);
   registerTailnetObserverHandlers(deps);
   registerTelegramConnectionHandlers(deps);
   registerCliCommandHandlers();

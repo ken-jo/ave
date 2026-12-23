@@ -163,6 +163,7 @@ function sameRemoteController(a: RemoteControllerAuthority | undefined, b: Remot
   if (a.kind === "tailnet-controller" && b.kind === "tailnet-controller") {
     return a.pairedShareGuard === b.pairedShareGuard && canonicalStringify(a.pairedShare ?? null) === canonicalStringify(b.pairedShare ?? null);
   }
+  if (a.kind === "own-computer" && b.kind === "own-computer") return a.isCurrent === b.isCurrent;
   return a.kind === "platform-bridge" && b.kind === "platform-bridge"
     && a.bridgeGuard === b.bridgeGuard && canonicalStringify(a.bridgeBinding) === canonicalStringify(b.bridgeBinding);
 }

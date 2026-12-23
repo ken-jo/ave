@@ -94,6 +94,8 @@ import { PermissionManager, requiredTier, type PermissionCheckResult } from "../
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
   isRemoteControllerBoundToSession,
+  isRemoteUserOrigin,
+  isOwnComputerJob,
   remoteControllerOriginOf,
 } from "../shared/chat-origin.js";
 import {
@@ -827,7 +829,8 @@ async function runToolInvocationAttempt(
     // because the question is "did a wired PermissionManager ask for reads to
     // be re-fenced": with none wired there is no policy asking for it, which is
     // also the setting's shipped value.
-    const blockReadsOutsideWorkingDirectories =
+    const jobFolderOnly = isOwnComputerJob(permissionContext?.remoteControllerAuthority);
+    const blockReadsOutsideWorkingDirectories = jobFolderOnly ||
       services.permissionManager?.getBlockReadsOutsideWorkingDirectories() === true;
     meta.source = source;
     meta.category = invocationCategory;
@@ -962,7 +965,7 @@ async function runToolInvocationAttempt(
     // connection. Recheck before any pre-hook, path prompt, or approval can
     // retain authority after the owner has removed that specific share.
     // Direct ToolExecutor.execute calls bypass runTurn normalization; a transport-origin label never authenticates its caller.
-    if (!isRemoteControllerBoundToSession(permissionContext.remoteControllerAuthority, sessionId) || ((permissionContext.trustOrigin === "tailnet-surface" || permissionContext.trustOrigin === "platform-bridge") && permissionContext.remoteControllerAuthority === undefined)) {
+    if (!isRemoteControllerBoundToSession(permissionContext.remoteControllerAuthority, sessionId) || (isRemoteUserOrigin(permissionContext.trustOrigin) && permissionContext.remoteControllerAuthority === undefined)) {
       const reason = "remote-controller-revoked";
       const msg = t("be_executor.permBlockDeny", {
         name: toolUse.name,
@@ -993,6 +996,7 @@ async function runToolInvocationAttempt(
               ?? permissionContext?.additionalDirectories
               ?? [],
             executionCwd,
+            jobFolderOnly,
           ),
         })
       : toolUse.input;
@@ -1858,6 +1862,7 @@ async function runToolInvocationAttempt(
           userOwnedBrowser: userOwnedBrowserScopeOf(tool, approvalMemory),
           agentBrowser: agentBrowserScopeOf(tool, approvalMemory),
           ...(terminalScope !== undefined ? { hostTerminalTurn: terminalScope, trustOrigin: invocationPermissionContext.trustOrigin } : {}),
+          outsideDirectory: true,
           ...(invocationCategory === "read" && blockReadsOutsideWorkingDirectories ? { admissionDenial: { code: "read-boundary", reason: "This read is outside the configured allowed directories." } } : {}),
           ...(invocationCategory === "shell" ? { ...(shellSubject ? { ruleSubject: shellSubject } : {}), hostShellExecutionPlan: hostShellExecutionPlan ?? hostTerminalFloorPlan,
             shellEscalated: true,
@@ -2413,8 +2418,8 @@ async function runToolInvocationAttempt(
     const prepareApprovedDirectories = (additions: readonly string[]): (() => void) => {
       const fresh = invocationPermissionContext.getAdditionalDirectories?.() ?? baseAdditionalDirectories;
       const roots = [...fresh, ...invocationDirectoryGrants, ...additions];
-      const allowed = buildAllowedScope(roots, executionCwd);
-      const runtime = buildRuntimeAllowedDirectories(roots, executionCwd);
+      const allowed = buildAllowedScope(roots, executionCwd, jobFolderOnly);
+      const runtime = buildRuntimeAllowedDirectories(roots, executionCwd, jobFolderOnly);
       const shell = hostShellExecutionPermitBinding ? canonicalizeHostShellAllowedDirectories(runtime) : undefined;
       return () => {
         for (const path of additions) invocationDirectoryGrants.add(path);
@@ -2440,10 +2445,11 @@ async function runToolInvocationAttempt(
       const fresh: readonly string[] =
         invocationPermissionContext.getAdditionalDirectories?.()
         ?? baseAdditionalDirectories;
-      invocationAllowedScope = buildAllowedScope([...fresh, ...invocationDirectoryGrants], executionCwd);
+      invocationAllowedScope = buildAllowedScope([...fresh, ...invocationDirectoryGrants], executionCwd, jobFolderOnly);
       invocationRuntimeAllowedDirectories = buildRuntimeAllowedDirectories(
         [...fresh, ...invocationDirectoryGrants],
         executionCwd,
+        jobFolderOnly,
       );
     };
 
@@ -2589,7 +2595,7 @@ async function runToolInvocationAttempt(
             const commands = isPowerShellStartupPinned() && !isWindowsContainerShell(hostShellExecutionPlan) ? extractShellCommands(finalInput) : [];
             if (commands.length > 0) {
               const enclosing = hostShellExecutionPlan?.substrate === "mxc" && hostShellExecutionPlan.platform === "darwin"
-                && blockReadsOutsideWorkingDirectories
+                && blockReadsOutsideWorkingDirectories && !jobFolderOnly
                 ? await discoverEnclosingRepository(executionCwd, resolvedCwd, abortSignal) : undefined;
               shellPathViolation = await findPowerShellCommandPathViolation(commands, resolvedCwd, executionCwd,
                 invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, enclosing?.root);
@@ -2654,7 +2660,7 @@ async function runToolInvocationAttempt(
           const facts = hostTerminalCommand !== undefined ? withHostCdFaults(undefined, "host-unasked")
             : hostShellAnalysisFacts(preparedShellInvocation, hostShellExecutionPlan);
           const enclosing = hostShellToolName === "bash" && hostShellExecutionPlan?.substrate === "mxc"
-            && hostShellExecutionPlan.platform === "darwin" && blockReadsOutsideWorkingDirectories
+            && hostShellExecutionPlan.platform === "darwin" && blockReadsOutsideWorkingDirectories && !jobFolderOnly
             ? await discoverEnclosingRepository(executionCwd,
               resolveHostShellWorkingDirectory(executionCwd, typeof pathPolicyInput.cwd === "string" ? pathPolicyInput.cwd : undefined),
               abortSignal) : undefined;
@@ -3118,6 +3124,7 @@ async function runToolInvocationAttempt(
           allowedDirectories: invocationAllowedScope.directories,
           effect: pathEffect,
           blockReadsOutsideWorkingDirectories,
+          folderOnly: jobFolderOnly,
         });
         return { scopeTargets, pathScope };
       });
@@ -3211,7 +3218,9 @@ async function runToolInvocationAttempt(
 
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
       toolName: tool.name, source, category: invocationCategory, trustOrigin: invocationPermissionContext.trustOrigin,
-      approvalReasonPrefix, overlayTriggerOrigin, remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined,
+      approvalReasonPrefix, overlayTriggerOrigin,
+      // A job from the user's own computer reads on in its folder; every other remote controller keeps the floor.
+      remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
       floorCode: invocationPermissionContext.floor?.code,
       targetsClear: () => {
         const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];

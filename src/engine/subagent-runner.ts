@@ -1,3 +1,4 @@
+import { bindRemoteControllerToSession, type OwnComputerAuthority } from "../shared/chat-origin.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../lib/permission-log.js";
 /** Spawn isolated child history with scoped tools, a host-assigned round budget, labeled approval prompts, and streamed status.
  * Only an opted-in workflow stage can expose agent_spawn inside a child loop. */
@@ -29,7 +30,7 @@ import { createReadToolResultChunkTool } from "../tools/tool-result-chunk.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "../permissions/stage-workspace-binding.js";
 import { isUnattendedReadTool } from "../tools/base.js";
 import type { Tool } from "../tools/base.js";
-import type { ToolRegistry } from "../tools/registry.js";
+import { TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../tools/registry.js";
 import { type MemoryManager } from "../memory/memory-manager.js";
 import { errorMessage } from "../shared/error-message.js";
 import { isValidSessionId } from "../shared/session-id.js";
@@ -134,6 +135,7 @@ import type {
 import { sha256Hex } from "../lib/hex-digest-equal.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext, withholdSessionAuthorityForLifetime } from "../shared/turn-extension-policy.js";
 import { admittedUnattendedStage, endUnattendedStage, inheritUnattendedStage, registeredUnattendedStageOf } from "../permissions/unattended-lane-registry.js";
+import { holdJobShellToFolder } from "../permissions/own-computer-job-shell.js";
 import { createToolEffectResolver, unattendedEnvelopeTool } from "../permissions/tool-effect-evidence.js";
 import type { StageEnvelope } from "../shared/workflow-template-types.js";
 const log = createLogger("ave");
@@ -238,6 +240,8 @@ export interface SubAgentSpawnInput {
   stageOutputTool?: Tool;
   /** Host-only run-failure report tool bound to this stage. Offered only to an unattended stage whose linked envelope lists it. */
   stageFailureTool?: Tool;
+  /** Host-only: a job the owner wrote on another of their computers. The run acts as that remote user, not as an agent's child. */
+  ownComputer?: OwnComputerAuthority;
   /** Host-only lifetime and policy binding for descendants of an opted-in stage. */
   stageSubAgents?: { stageName: string; runKey: string; max: number };
 }
@@ -320,6 +324,7 @@ export interface SubAgentSpawnCallbacks {
    * assistant round). Carries the full `ChatEntry[]` snapshot so the consumer swaps the whole child transcript. */
   onActivity?: (update: SubAgentActivityUpdate) => void;
   onError?: (message: string) => void;
+  onToolRefused?: (toolName: string) => void;
   /** Finalize synchronously publishes result and terminal notification at most once.
    * Interrupt requests may mark cancellation earlier but must not publish an outcome before the child unwinds. */
   onTerminal?: (result: SubAgentSpawnResult) => void;
@@ -690,6 +695,13 @@ const SUB_AGENT_TOOL_BLOCKLIST = new Set<string>([
   "memory_write",
   // Changing the parent's memory is not a child's job (a sub-agent turn is never keyboard-attributed); reads stay available.
   "memory_delete",
+]);
+/** What a job from another computer may use: tools whose reads the host can hold to its folder, and the web. Everything else, extensions
+ * and MCP servers included, reads by its own rules, or belongs to this computer's settings, memory, conversations and screen. */
+const OWN_COMPUTER_JOB_TOOLS = new Set<string>([
+  "read_file", "read_document", "view_image", "list_files", "glob_files", "grep_files",
+  "write_file", "edit_file", "multi_edit", "apply_patch", "copy_path", "move_file", "delete_file", "extract_archive",
+  "bash", "powershell", "bash_output", "bash_kill", "web_search", "web_fetch", "session_tasks", TOOL_SEARCH_TOOL_NAME,
 ]);
 
 /** Refuse before running a turn when resume count or cumulative rounds reach their ceiling; repeated resumes must not bypass the per-turn budget. */
@@ -2541,6 +2553,7 @@ export class SubAgentRunner {
     stageFailureTool?: Tool;
     stageSpawnEnabled?: boolean;
     parentStage?: { registry: ToolRegistry; activePluginIds: ReadonlySet<string> };
+    ownComputer?: boolean;
   }): {
     childDeps: ConversationLoopDeps;
     grantedScope: PersistedSubAgentToolScope;
@@ -2570,7 +2583,7 @@ export class SubAgentRunner {
             !SUB_AGENT_TOOL_BLOCKLIST.has(name) && name !== "agent_send");
     const scopedRegistry = registry.createScopedView(baseToolNames.filter(name => {
       const tool = registry.findByName(name);
-      if (!tool || !allowedByLane(tool)) return false;
+      if (!tool || !allowedByLane(tool) || (args.ownComputer && !(tool.source === "builtin" && OWN_COMPUTER_JOB_TOOLS.has(name)))) return false;
       return args.parentStage === undefined || tool.source !== "plugin"
         || (tool.pluginId !== undefined && args.parentStage.activePluginIds.has(tool.pluginId));
     }));
@@ -2637,6 +2650,8 @@ export class SubAgentRunner {
     const childSystemPromptBuilder = this.deps.parentDeps.systemPromptBuilder.createIsolated({
       memoryManager: this.deps.subAgentMemoryManager,
       toolRegistry: scopedRegistry,
+      // Skills, extensions and MCP servers are not offered to such a job, so it does not hear of them either.
+      ...(args.ownComputer ? { getAvailableSkills: undefined, getPluginCards: undefined, mcpServerGuidanceProvider: undefined } : {}),
     });
 
     const childDeps: ConversationLoopDeps = {
@@ -2743,6 +2758,33 @@ export class SubAgentRunner {
     });
     stage.pending.add(run);
     return await run;
+  }
+
+  /** A job from another of the owner's computers, in a conversation of its own that belongs to no other one here. */
+  async runOwnComputerJob(
+    /** `id` is a UUID: it stands where a child names the conversation that started it, and names the turn, so that its edits can be undone. */
+    job: { readonly id: string; readonly title: string; readonly text: string; readonly projectRoot: string; readonly authority: OwnComputerAuthority },
+    callbacks: SubAgentSpawnCallbacks,
+  ): Promise<SubAgentSpawnResult> {
+    let release: (() => void) | undefined;
+    try {
+      return await this.runSpawn({
+        title: job.title, instructions: job.text, toolScope: { kind: "parent-all" }, originSessionId: job.id,
+        projectRoot: job.projectRoot, background: true, ownComputer: job.authority,
+      }, {
+        ...callbacks,
+        onLinked: (link) => {
+          release = holdJobShellToFolder(link.childSessionId, job.projectRoot);
+          callbacks.onLinked?.(link);
+        },
+      });
+    } finally {
+      release?.();
+    }
+  }
+
+  stopOwnComputerJob(jobId: string, childSessionId: string): void {
+    this.interruptRun(childSessionId, jobId);
   }
 
   /** Host-only A2A ingress. The remote-controlled request is intentionally limited to message text; profile,
@@ -2865,6 +2907,7 @@ export class SubAgentRunner {
         );
         emitActivity();
       },
+      onToolRefused: (name) => args.callbacks?.onToolRefused?.(name),
       onError: (message) => {
         args.callbacks?.onError?.(maskSubAgentText(message));
       },
@@ -3023,7 +3066,8 @@ export class SubAgentRunner {
           toolScope: linkedLane && !linkedLane.readOnly && !linkedLane.isolation.proven ? DENY_ALL_TOOL_SCOPE : input.toolScope,
           title: input.title,
           profileModel: input.profileModel,
-          includeAgentSend: true,
+          includeAgentSend: input.ownComputer === undefined,
+          ownComputer: input.ownComputer !== undefined,
           unattendedStage: input.unattendedStage !== undefined,
           unattendedEnvelope: linkedLane && (linkedLane.readOnly || linkedLane.isolation.proven) ? linkedLane.envelope : undefined,
           unattendedReadOnly: linkedLane?.readOnly,
@@ -3058,6 +3102,8 @@ export class SubAgentRunner {
             return { projectRoot: stageRoot, projectName: name ?? projectBasename(stageRoot), isDefault: false };
           };
         }
+        // The other projects of this computer are not part of what was permitted.
+        if (input.ownComputer) childDeps.getAdditionalDirectories = () => [];
         const child = new ConversationLoop(childDeps);
         childForAbort = child;
         child.initializeConversation(
@@ -3070,7 +3116,7 @@ export class SubAgentRunner {
             : childDeps.getDefaultProject?.(),
         );
         if (
-          executionPolicy
+          (executionPolicy || input.ownComputer)
           && !projectRootEquals(child.getSessionProjectRoot(), input.projectRoot)
         ) {
           throw new Error(
@@ -3080,7 +3126,9 @@ export class SubAgentRunner {
         // Bind persistence and tracing to the addressable child id before work.
         child.replaceSessionIdentity(childSessionId);
         // Inherit the parent route. A workflow route names the run project and resolves its window when a card is asked.
-        updateApprovalSurface({ kind: "inherit", sessionId: childSessionId, parentSessionId: input.originSessionId });
+        updateApprovalSurface(input.ownComputer
+          ? { kind: "attach-focused", sessionId: childSessionId }
+          : { kind: "inherit", sessionId: childSessionId, parentSessionId: input.originSessionId });
         child.sessionKind = "subagent";
         child.rebindTracer();
         return { ok: true as const, modeResult, cappedRounds, grantedScope, child };
@@ -3405,7 +3453,8 @@ export class SubAgentRunner {
             ? { approvalReasonPrefix: executionPolicy.approvalReasonPrefix }
             : {}),
           // A host caller that quoted file data into the instructions starts the child at that origin; nothing else replaces the default.
-          inputOrigin: executionPolicy?.inputOrigin ?? input.hostInputTaint ?? "llm-tool-arg",
+          inputOrigin: executionPolicy?.inputOrigin ?? (input.ownComputer ? "own-computer" : input.hostInputTaint ?? "llm-tool-arg"),
+          ...(input.ownComputer ? { remoteControllerAuthority: bindRemoteControllerToSession(input.ownComputer, childSessionId), userMessageId: input.originSessionId } : {}),
           // A clean end dispatches SubagentStop inside the run, where a deliberate block continues the child; the finally then skips it.
           subagentStop: {
             ...(input.spawnId !== undefined ? { agentId: input.spawnId } : {}),

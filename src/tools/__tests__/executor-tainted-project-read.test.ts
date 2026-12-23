@@ -207,19 +207,16 @@ describe("tainted project read", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
-  // Main has no such controller kind yet. The job gets the rule here, the most a later change can give it.
   it("a job from the user's own computer that read a file in its folder gets nothing outside it", async () => {
     await symlink(root, join(project, "escape"), "junction");
-    const authority = { kind: "own-computer", actorId: "own-computer:test", bridgeBinding: {}, bridgeGuard: { isCurrent: () => true } };
-    const job = { permissionContext: { ...OWN_READS, remoteControllerAuthority: bindRemoteControllerToSession(authority as never, sessionId) } };
+    const authority = { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true } as const;
+    const job = { permissionContext: { ...OWN_READS, remoteControllerAuthority: bindRemoteControllerToSession(authority, sessionId) } };
     expect((await run("read_file", { path: join(project, "README.md") }, job))[0].is_error).toBeFalsy();
     for (const path of [join(root, "outside.txt"), join(project, "escape", "outside.txt")]) {
       for (const [name, input] of [["read_file", { path }], ["write_file", { path, content: "x" }], ["grep_files", { pattern: "outside", path }]] as const) {
         requestAndWait.mockClear();
-        requestAndWait.mockImplementationOnce(answeringRequestAndWait<{ id: string }>(() => ({ choice: "deny-once" as const })));
         const [result] = await run(name, input, job);
-        expect(requestAndWait, `${name} ${path}`).toHaveBeenCalledOnce();
-        expect(requestAndWait).toHaveBeenCalledWith(expect.objectContaining(ONE_TIME));
+        expect(requestAndWait, `${name} ${path}`).not.toHaveBeenCalled();
         expect(result).toMatchObject({ is_error: true });
       }
     }
@@ -257,6 +254,20 @@ describe("tainted project read", () => {
       await symlink(root, join(project, "escape"), "junction");
       expect(decide(command(root))).toMatchObject(FLOOR);
       expect(decide("mkdir -p build", { ruleSubject: { kind: "shell", dialect: "bash", command: "mkdir -p build", cwd: root } })).toMatchObject(FLOOR);
+    });
+
+    it("takes the decision it had before the read for a job from the user's own computer with nobody there", () => {
+      const authority = { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true } as const;
+      const job = { headless: true, invocationCwd: project, remoteControllerAuthority: bindRemoteControllerToSession(authority, sessionId) };
+      const before = { ...job, trustOrigin: "llm-tool-arg", onlyFileReads: undefined, floor: undefined } as const;
+      for (const command of ["cat README.md", "mkdir -p build", "npm test"]) {
+        const { decision, reasonCode } = decide(command, before);
+        expect(decide(command, job), command).toMatchObject({ decision, reasonCode });
+      }
+      expect(decide("cat README.md", job)).toMatchObject({ decision: "allow" });
+      expect(decide("cat ../outside.txt", job)).toMatchObject({ decision: "deny" });
+      const phone = bindRemoteControllerToSession({ kind: "platform-bridge", actorId: "phone", bridgeBinding: {}, bridgeGuard: { isCurrent: () => true } } as never, sessionId);
+      expect(decide("cat README.md", { ...job, remoteControllerAuthority: phone })).toMatchObject({ decision: "deny" });
     });
 
     it("counts an extra project folder as the working folder", async () => {
