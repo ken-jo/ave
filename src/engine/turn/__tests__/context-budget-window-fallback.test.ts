@@ -15,6 +15,9 @@ vi.mock("../../../lib/logger.js", () => ({
   createLogger: () => logged,
 }));
 
+// A background list read checks the address of the endpoint first.
+vi.mock("node:dns", () => ({ promises: { lookup: async () => [{ address: "93.184.216.34", family: 4 }] } }));
+
 const requests = vi.hoisted(() => ({ bodies: [] as Record<string, unknown>[] }));
 
 vi.mock("../../llm/provider-factory.js", async (importOriginal) => {
@@ -42,6 +45,8 @@ import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js"
 import { FALLBACK_CONTEXT_WINDOW } from "../../../shared/model-host-policy.js";
 import { getPreflightThreshold } from "../../../shared/context-budget.js";
 import { llmModelListCacheKey } from "../../../shared/llm-model-list.js";
+import { resetModelListProbeStateForTesting } from "../../llm/model-list.js";
+import anthropicModelsList from "../../llm/__tests__/fixtures/anthropic-models-list.json" with { type: "json" };
 import { noRetirementEvidence } from "../../llm/model-wire-gate.js";
 
 function loopOnModel(model: string, contextWindow?: number): ConversationLoop {
@@ -96,6 +101,54 @@ describe("context budget — unknown context window", () => {
 
     expect(budget.contextWindowSource).toBe("fallback");
     expect(logged.warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("context budget — a saved Anthropic list without effort levels", () => {
+  const key = llmModelListCacheKey("claude");
+  const models = ["claude-opus-99", "claude-opus-5-5"];
+  /** The user's list was saved a minute ago by a version that kept only the window. */
+  function upgraded(model: string, capabilities: unknown) {
+    resetModelListProbeStateForTesting();
+    const llm = fakeLlmSettings({ provider: "claude", model }) as Record<string, unknown>;
+    const cache: Record<string, unknown> = { [key]: {
+      vendor: "claude", models, endpoint: "https://api.anthropic.com/v1/models", fetchedAt: new Date(Date.now() - 60_000).toISOString(),
+      modelEntries: models.map((id) => ({ id, contextLength: 1_000_000 })),
+    } };
+    llm.modelListCache = cache;
+    const networkFetch = vi.fn(async () => new Response(JSON.stringify({
+      has_more: false, data: models.map((id) => ({ ...anthropicModelsList.data[0], id, max_input_tokens: 1_000_000, capabilities })),
+    }), { headers: { "content-type": "application/json" } }));
+    const loop = { provider: null, deps: { networkFetch, settingsService: {
+      get: (name: string) => (name === "llm" ? llm : {}),
+      getSecret: () => "fixture-key",
+      patch: async (partial: { llm: { modelListCache: Record<string, unknown> } }) => { Object.assign(cache, partial.llm.modelListCache); },
+    } } } as unknown as ConversationLoop;
+    return { loop, networkFetch, budget: () => contextBudgetForCurrentRuntime(loop) };
+  }
+
+  it("reads the list again in the background, once, and uses the levels it states", async () => {
+    const { networkFetch, budget } = upgraded("claude-opus-99", anthropicModelsList.data[0]?.capabilities);
+    expect(budget().reasoning).toBeUndefined();
+    await vi.waitFor(() => expect(budget().reasoning).toMatchObject({ source: "endpoint-report", efforts: ["low", "medium", "high", "xhigh", "max"] }));
+    expect(budget().inputModalities).toMatchObject({ input: ["text", "image"] });
+    expect(networkFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks only once when the provider states nothing", async () => {
+    const { networkFetch, budget } = upgraded("claude-opus-99", null);
+    budget();
+    await vi.waitFor(() => expect(networkFetch).toHaveBeenCalledTimes(1));
+    for (let turn = 0; turn < 3; turn++) { budget(); await new Promise((resolve) => setTimeout(resolve, 5)); }
+    expect(networkFetch).toHaveBeenCalledTimes(1);
+    expect(budget().reasoning).toBeUndefined();
+  });
+
+  it("does not ask for a model the catalog knows", async () => {
+    const { networkFetch, budget } = upgraded("claude-opus-5-5", null);
+    budget();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    expect(networkFetch).not.toHaveBeenCalled();
   });
 });
 
