@@ -25,6 +25,7 @@ import { PaneFrame } from "../PaneFrame.js";
 import { emptyToolActivity } from "../../../../../test/renderer/helpers.js";
 import type { ToolActivityState } from "../ToolActivity.js";
 import { useWorkspaceTabs } from "../../preview/workspace-tabs.js";
+import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 import type { SubAgentSpawn } from "../../subagents/types.js";
 import type {
   NativeContextMenuAction,
@@ -2588,6 +2589,38 @@ describe("ChatSidePanel", () => {
       expect(detail.textContent).toContain("hydrated original transcript");
       expect(detail.textContent).toContain("live resume tail");
     });
+  });
+
+  it("subagent tab: shows a finished round once when the stored transcript already holds it", async () => {
+    const apiMock = api();
+    apiMock.chatGetSubAgentTranscript = vi.fn<NonNullable<AveApi["chatGetSubAgentTranscript"]>>(async () => ({
+      ok: true,
+      childSessionId: "child-1",
+      messages: [
+        { index: 0, role: "assistant", content: "An earlier run." },
+        { index: 1, role: "assistant", content: "I look first.", thought: "a short plan", meta: { messageId: "stored-1", createdAt: 1 },
+          toolCalls: [{ id: "tool-1", name: "read_item", input: { path: "item" } }] },
+        { index: 2, role: "tool_result", toolUseId: "tool-1", toolName: "read_item", content: "value" },
+        { index: 3, role: "assistant", content: "The stored answer.", meta: { messageId: "stored-2", createdAt: 2 } },
+      ],
+    }));
+    const live: ChatEntry[] = [
+      { kind: "reasoning", text: "a short plan", streaming: false, createdAt: 5, lastDeltaAt: 6, durationMs: 1 },
+      { kind: "assistant", text: "I look first.", streaming: false, phase: "work", createdAt: 7 },
+      { kind: "tool_group", groupId: "group", groupIds: ["group"], status: "done", tools: [
+        { toolUseId: "tool-1", name: "read_item", displayOrder: 0, status: "done", input: { path: "item" }, result: "value", durationMs: 1 },
+      ] },
+      { kind: "assistant", text: "The stored answer.", streaming: false, phase: "final", createdAt: 8 },
+      { kind: "assistant", text: "still writing", streaming: true },
+    ];
+    renderPanel(<HarnessPanel api={apiMock} sessionId="parent-session-1" targets={[]} files={[]} initialSelectedId={null} subAgentSpawns={[{
+      spawnId: "live", toolUseId: "spawn-tool", title: "Research", status: "running", childSessionId: "child-1", entries: live, toolCallCount: 1,
+    }]} />);
+    fireEvent.click(screen.getByTestId(chatSidePanelLauncherTestId("subagent")));
+    const detail = await screen.findByTestId("chat-side-panel-subagent-detail");
+    await waitFor(() => expect(detail).toHaveTextContent("An earlier run."));
+    const text = detail.textContent ?? "";
+    expect(["I look first.", "The stored answer.", "still writing"].map((part) => text.split(part).length - 1)).toEqual([1, 1, 1]);
   });
 
   it.each(["success", "not-found", "reject"] as const)("subagent tab: keeps the selected child's transcript when an earlier %s response arrives late", async (responseMode) => {

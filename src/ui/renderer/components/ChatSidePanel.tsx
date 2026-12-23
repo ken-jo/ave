@@ -198,17 +198,25 @@ function subAgentTranscriptEntries(spawn: SubAgentSpawn, sourceEntries: ChatEntr
   return [{ kind: "user", text: prompt }, ...bodyEntries];
 }
 
-function transcriptEntryFingerprint(entry: ChatEntry): string {
-  return JSON.stringify(entry, (key, value) =>
-    key === "createdAt" || key === "streaming" ? undefined : value,
-  );
+/** What a stored row and its live copy share. Only the stored row knows its message id, and only the live one its timing. */
+function transcriptEntryIdentity(entry: ChatEntry): string {
+  switch (entry.kind) {
+    case "user":
+    case "assistant":
+    case "reasoning":
+      return JSON.stringify([entry.kind, entry.text]);
+    case "tool_group":
+      return JSON.stringify([entry.kind, ...entry.tools.map((tool) => tool.toolUseId)]);
+    default:
+      return JSON.stringify(entry, (key, value) => (key === "createdAt" || key === "streaming" ? undefined : value));
+  }
 }
 
 function mergeHydratedTranscriptWithLiveTail(hydratedEntries: ChatEntry[], liveEntries: ChatEntry[]): ChatEntry[] {
   if (hydratedEntries.length === 0) return liveEntries;
   if (liveEntries.length === 0) return hydratedEntries;
-  const seen = new Set(hydratedEntries.map(transcriptEntryFingerprint));
-  const tail = liveEntries.filter((entry) => !seen.has(transcriptEntryFingerprint(entry)));
+  const seen = new Set(hydratedEntries.map(transcriptEntryIdentity));
+  const tail = liveEntries.filter((entry) => !seen.has(transcriptEntryIdentity(entry)));
   return tail.length > 0 ? [...hydratedEntries, ...tail] : hydratedEntries;
 }
 
