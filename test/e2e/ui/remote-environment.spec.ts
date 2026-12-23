@@ -431,3 +431,35 @@ test("a paired computer opens this one, works and answers there as the remote us
     await model.close();
   }
 });
+
+test("an answer in the second tile goes on while the window loads again", async () => {
+  test.setTimeout(120_000);
+  const rest = later<string>();
+  const model = await startModel({ "Tell me more": { begin: "It begins beside.", text: rest.value } });
+  const settings = buildLlmSettings("openai-compatible", MODEL);
+  (settings.llm as { vendors: Record<string, { baseUrl?: string }> }).vendors["openai-compatible"].baseUrl = model.baseUrl;
+  const office = await launchSeededElectron({ sessionTitle: "First", historyRows: [{ role: "user", content: "In the first tile", createdAt: Date.now() }], settings });
+  try {
+    const { page } = office;
+    await page.evaluate(() => window.aveApi.setApiKey("openai-compatible", "sk-e2e-loopback"));
+    await page.getByTestId("pane-split").first().click();
+    await page.getByTestId("pane-split-row").click();
+    const beside = page.locator('[data-composer-surface="main"] [data-testid="composer-textarea"]').last();
+    await expect(page.locator('[data-composer-surface="main"] [data-testid="composer-textarea"]')).toHaveCount(2);
+    await beside.fill("Tell me more");
+    await beside.press("Enter");
+    await expect(page.getByText("It begins beside.")).toBeVisible();
+    // The layout is saved a moment after it changes.
+    await page.waitForTimeout(1_500);
+    await page.reload();
+    await expect(page.getByText("It begins beside.")).toBeVisible({ timeout: 30_000 });
+    expect(model.dropped("Tell me more")).toBe(false);
+    await page.screenshot({ path: test.info().outputPath("second-tile.png") });
+    rest.settle(" And it ends.");
+    await expect(page.getByText("It begins beside. And it ends.")).toBeVisible();
+    await expect(page.getByTestId("user-message-bubble").filter({ hasText: "Tell me more" })).toHaveCount(1);
+  } finally {
+    await teardownSeededElectron(office);
+    await model.close();
+  }
+});

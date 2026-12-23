@@ -933,7 +933,7 @@ describe("ave:chat:* with chat groups", () => {
     for (const id of ["group-3", "group-4", "group-5"]) await invoke(CHANNELS.chat.getHistory, id);
     await expect(invoke(CHANNELS.chat.new, undefined, "group-2")).resolves.toEqual({ ok: false, error: "chat-group-limit-reached" });
     await expect(invoke(CHANNELS.chat.groupRelease, "group-2")).resolves.toEqual({ ok: true, released: false });
-    await expect(invoke(CHANNELS.chat.getHistory, "group-2")).resolves.toEqual({ ok: false, error: "chat-group-closed" });
+    await expect(invoke(CHANNELS.chat.getHistory, "group-2") as Promise<unknown>).resolves.toEqual({ ok: false, error: "chat-group-closed" });
     await invoke(CHANNELS.chat.groupRelease, "group-5");
     for (const handler of events["did-navigate"] ?? []) handler();
     await expect(invoke(CHANNELS.chat.new, undefined, "group-2")).resolves.toEqual({ ok: true });
@@ -1054,7 +1054,7 @@ describe("ave:chat:* with chat groups", () => {
     const first = invoke(CHANNELS.chat.groupRelease, "group-2");
     const second = invoke(CHANNELS.chat.groupRelease, "group-2");
     expect(lifecycle.held().find(({ tileId }) => tileId === "group-2")?.state).toBe("retiring");
-    await expect(invoke(CHANNELS.chat.getHistory, "group-2")).resolves.toEqual({ ok: false, error: "chat-group-closed" });
+    await expect(invoke(CHANNELS.chat.getHistory, "group-2") as Promise<unknown>).resolves.toEqual({ ok: false, error: "chat-group-closed" });
     const waiting = invoke(CHANNELS.chat.getHistory, "group-5");
     expect(groups.has("group-5")).toBe(false);
     expect(group.cleanupSession).not.toHaveBeenCalled();
@@ -1100,7 +1100,7 @@ describe("ave:chat:* with chat groups", () => {
     expect(fresh).not.toMatchObject({ sessionId: (old as { sessionId: string }).sessionId });
     cleanup.resolve();
     await releasing;
-    await expect(invoke(CHANNELS.chat.getHistory, "group-2")).resolves.toEqual(fresh);
+    await expect(invoke(CHANNELS.chat.getHistory, "group-2") as Promise<unknown>).resolves.toEqual(fresh);
   });
 
   it.each(["new", "getHistory"] as const)("prevents a %s waiter from allocating for a replaced document with the same native frame", async (channel) => {
@@ -1314,7 +1314,7 @@ describe("ave:chat:* with chat groups", () => {
       "group-2",
     ) as Promise<unknown>;
     await resumeEntered;
-    for (const handler of events["did-navigate"] ?? []) handler();
+    for (const handler of events["destroyed"] ?? []) handler();
     await Promise.resolve();
     expect(onLoopCleaned).not.toHaveBeenCalledWith("group-2");
     expect(group.cleanupSession).not.toHaveBeenCalled();
@@ -1325,40 +1325,25 @@ describe("ave:chat:* with chat groups", () => {
     expect(group.cleanupSession).toHaveBeenCalledTimes(1);
   });
 
-  it("lets every group go when the renderer navigates — a reload numbers its tiles from the start", async () => {
+  it("leaves the conversations of a page alone that loads again, and ends those it does not show any more", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
     const { window, events } = fakeRenderer();
     const { invoke, groups, createGroupLoop, onLoopCleaned } = await registerWithGroups(window);
     await invoke(CHANNELS.chat.listCustomCommands, "group-2");
     const navigationListeners = events["did-navigate"].length;
     await invoke(CHANNELS.chat.listCustomCommands, "group-3");
-    const before = groups.get("group-2")!;
+    const running = groups.get("group-2")!;
+    running.hasActiveTurn = () => true;
     expect(events["did-navigate"]).toHaveLength(navigationListeners);
     // Cancelled main-frame, in-page, and subframe navigation retain the owning document.
     expect(events["did-start-navigation"]).toBeUndefined();
-    expect(onLoopCleaned).not.toHaveBeenCalled();
     for (const handler of events["did-navigate"] ?? []) handler();
-    await vi.waitFor(() => {
-      expect(onLoopCleaned.mock.calls.map((call) => call[0]).sort()).toEqual(["group-2", "group-3"]);
-    });
-    await invoke(CHANNELS.chat.listCustomCommands, "group-2");
-    expect(createGroupLoop).toHaveBeenCalledTimes(3);
-    expect(groups.get("group-2")).not.toBe(before);
-    await invoke(CHANNELS.chat.listCustomCommands, "group-4");
-    for (const handler of events["render-process-gone"] ?? []) handler();
-    await vi.waitFor(() => expect(onLoopCleaned).toHaveBeenLastCalledWith("group-4"));
-    expect(onLoopCleaned).toHaveBeenLastCalledWith("group-4");
-    // Only a committed main-frame error page replaces the document; aborted or subframe loads retain the tiles.
-    await invoke(CHANNELS.chat.listCustomCommands, "group-5");
-    expect(events["did-fail-load"]).toBeUndefined();
-    expect(events["did-fail-provisional-load"]).toHaveLength(1);
-    const releasesBefore = onLoopCleaned.mock.calls.length;
-    events["did-fail-provisional-load"]![0]!({}, -3, "ERR_ABORTED", "file:///index.html", true);
-    events["did-fail-provisional-load"]![0]!({}, -6, "ERR_FILE_NOT_FOUND", "file:///frame.html", false);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(groups.get("group-5")!.abortCurrentTurn).not.toHaveBeenCalled();
-    expect(onLoopCleaned).toHaveBeenCalledTimes(releasesBefore);
-    events["did-fail-provisional-load"]![0]!({}, -6, "ERR_FILE_NOT_FOUND", "file:///index.html", true);
-    await vi.waitFor(() => expect(onLoopCleaned).toHaveBeenLastCalledWith("group-5"));
+    await expect(invoke(CHANNELS.chat.getHistory, "group-2") as Promise<unknown>).resolves.toMatchObject({ sessionId: running.sessionId });
+    expect(createGroupLoop).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(onLoopCleaned.mock.calls.map(([label]) => label)).toEqual(["group-3"]);
+    expect(running.abortCurrentTurn).not.toHaveBeenCalled();
   });
 
   it("refuses a non-primary group when the process cannot release one", async () => {

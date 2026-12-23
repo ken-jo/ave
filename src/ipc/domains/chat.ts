@@ -142,6 +142,8 @@ const log = createLogger("chat");
 const MAX_MEMORY_PROJECT_ROOT_CHARS = 2_048;
 const MAX_MEMORY_PROJECT_NAME_CHARS = 120;
 const PROJECT_NOT_ALLOWED = { ok: false, error: "project-not-allowed" } as const;
+/** How long a conversation waits for its tile after its window began to load again. */
+const TILE_RETURNS_MS = 30_000;
 
 // Imports accept the export envelope and always create a new session, never overwrite an existing one.
 const MAX_IMPORTED_MESSAGES = 100_000;
@@ -794,6 +796,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     turns: GroupTurns;
     inputQueue?: ConversationInputBinding;
     resetting?: boolean;
+    /** Its page loads again and has not asked for it yet. */
+    unasked?: boolean;
     /** What its tile on a paired computer was last told. */
     waitsHere?: boolean;
   }
@@ -1022,13 +1026,22 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       if (!previous) return;
       const next = new AbortController();
       rendererDocuments.set(contents, next);
-      // The first tile's conversation goes on while its page loads again, also when it is not the main one.
-      const first = lifecycle?.lookup(previous.signal, MAIN_CHAT_GROUP_ID);
-      const group = first && lifecycle?.isActive(first) ? runtimeOf(first) : undefined;
-      if (first && group && first.label === MAIN_CHAT_GROUP_ID && !contents.isDestroyed()) {
-        const place = { tileId: first.tileId, label: first.label, document: next.signal };
-        lifecycle?.move(first, place);
-        group.place = { ...place, sender: contents };
+      // A page that loads again has the tiles it had, and asks for them: their conversations go on meanwhile.
+      if (reason !== "window closed") {
+        for (const record of lifecycle?.active() ?? []) {
+          const group = record.document === previous.signal ? runtimeOf(record) : undefined;
+          if (!group) continue;
+          const place = { tileId: record.tileId, label: record.label, document: next.signal };
+          lifecycle?.move(record, place);
+          group.place = { ...place, sender: contents };
+          group.unasked = true;
+          // Waiting messages end with the page that holds them, as in the first tile.
+          group.inputQueue?.retire();
+          group.inputQueue = undefined;
+          setTimeout(() => {
+            if (group.unasked && record.document === next.signal) void lifecycle?.retire(record, "tile not shown again").catch(logRetirementError);
+          }, TILE_RETURNS_MS).unref();
+        }
       }
       previous.abort();
       if (primaryInputDocument === previous.signal) {
@@ -1077,6 +1090,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const existing = groupInTile({ document, id, label });
     if (existing) {
       if (!isGroupActive(existing)) throw new ChatGroupAddressError("chat-group-closed");
+      existing.unasked = false;
       registerGroupApprovalOwner(existing);
       return existing;
     }

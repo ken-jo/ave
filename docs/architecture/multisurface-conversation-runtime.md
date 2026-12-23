@@ -458,6 +458,9 @@ come down one stream. Both pass a hidden window of the opened computer
   other computer off does not remove it; moved there, it is the remote user's. A
   message that was still on its way there when this computer took the conversation is
   refused and goes back into the input box there.
+- **A window that loads again.** Its conversations keep their tiles and their running
+  answers; the page asks for its tiles by the same ids. One that it does not show any
+  more ends after 30 seconds. Waiting messages end with the page.
 - **Connection lost.** The window, its turns and up to 8 MiB of the stream stay; the
   page goes on where it was, or loads again. After ten minutes without a page the
   window closes if no conversation and no running shell is left in it. Cut off, it closes at once, which
