@@ -61,7 +61,10 @@ describe("Vitest tiers for written planCiSuite plans", () => {
     expect(written.reason).toMatch(/^pull request into main; 1 changed module\(s\) reach 1 test file\(s\); /u);
     expect(written.tests).toContain(importer);
     expect(written.tracedEvent).toBe("pull_request");
-    expect(tiers()).toEqual({ native: true, reason: `native: the plan selects ${importer}` });
+    // The native tier also holds a suite that reads all of src for container call sites, so any module there selects the tier.
+    expect(written.tests).toContain("src/permissions/__tests__/container-route-unswitched.test.ts");
+    expect(tiers()).toMatchObject({ native: true });
+    expect(tiers({ ...written, tests: [importer] })).toEqual({ native: true, reason: `native: the plan selects ${importer}` });
   }, 120_000);
 
   it("selects the native tier for an integration plan that carries a fallback warning", () => {
