@@ -80,10 +80,18 @@ describe("the proxy page", () => {
     ["ok", "proxyTab.checkOk"], ["blocked", "proxyTab.checkBlocked"], ["unreachable", "proxyTab.checkUnreachable"],
     ["password-needed", "proxyTab.checkPasswordNeeded"], ["password-rejected", "proxyTab.checkPasswordRejected"],
   ])("tells the outcome of a check: %s", async (check, key) => {
-    const { writer } = await mountPage(view(MANUAL), () => ({ ok: true, check }));
+    const { writer } = await mountPage(view(MANUAL), () => ({ ok: true, check, view: view(MANUAL) }));
     fireEvent.click(screen.getByTestId("proxy-check"));
     await waitFor(() => expect(screen.getByTestId("proxy-message").textContent).toBe(t(key)));
     expect(writer).toHaveBeenCalledExactlyOnceWith({ manualUrl: "http://proxy.test:3128", bypass: ".lan", username: "", checkOnly: true });
+  });
+
+  it("says that a refused password is held back until a check succeeds", async () => {
+    await mountPage(view(MANUAL, { hasCredentials: true, username: "alice", passwordHeldBack: true }), () => ({ ok: true, check: "ok", view: view(MANUAL, { hasCredentials: true, username: "alice" }) }));
+    expect(screen.getByTestId("proxy-held-back").textContent).toBe(t("proxyTab.heldBack"));
+    fireEvent.click(screen.getByTestId("proxy-check"));
+    await waitFor(() => expect(screen.getByTestId("proxy-message").textContent).toBe(t("proxyTab.checkOk")));
+    expect(screen.queryByTestId("proxy-held-back")).toBeNull();
   });
 
   it("does not claim a save when the answer has no view", async () => {

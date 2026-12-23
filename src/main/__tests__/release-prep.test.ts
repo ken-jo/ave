@@ -39,14 +39,14 @@ function fakeWindow() {
 }
 
 function fakeUpdater() {
-  const listeners: Record<string, Array<(p: unknown) => void>> = {};
+  const listeners: Record<string, Array<(...p: unknown[]) => void>> = {};
   const u = {
     checks: 0,
     downloads: 0,
     installs: 0,
     autoDownload: undefined as boolean | undefined,
     autoInstallOnAppQuit: true,
-    on(event: string, cb: (p: unknown) => void) {
+    on(event: string, cb: (...p: unknown[]) => void) {
       (listeners[event] ??= []).push(cb);
     },
     async checkForUpdates() {
@@ -58,8 +58,8 @@ function fakeUpdater() {
     quitAndInstall() {
       u.installs += 1;
     },
-    emit(e: string, p: unknown) {
-      (listeners[e] ?? []).forEach((cb) => cb(p));
+    emit(e: string, ...p: unknown[]) {
+      (listeners[e] ?? []).forEach((cb) => cb(...p));
     }
   };
   return u as unknown as UpdaterLike & {
@@ -696,6 +696,17 @@ describe("auto-updater", () => {
     await service.triggerCheck();
     updater.emit("update-available", { version });
     expect(service._testOnly.getState()).toEqual(state);
+  });
+
+  it("answers a proxy question, so a check cannot wait for ever", async () => {
+    const updater = fakeUpdater();
+    const service = createTestAutoUpdater(fakeWindow().win, updater);
+    onTestFinished(service.stop);
+    await service.triggerCheck();
+    const answer = vi.fn();
+    const { emit } = updater as unknown as { emit: (event: string, auth: unknown, respond: () => void) => void };
+    emit("login", {}, answer);
+    expect(answer).toHaveBeenCalledExactlyOnceWith();
   });
 
   it("signs its own session in to the proxy before a check and before a download, and asks nothing when that fails", async () => {

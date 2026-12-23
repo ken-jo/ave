@@ -1800,7 +1800,7 @@ function upstreamSettingsFake(initial: Partial<import("../../../shared/upstream-
         if (key !== "upstreamProxy") throw new Error(`unexpected settings write: ${key}`);
         upstreamProxy = structuredClone(value);
       }),
-      getSecret: vi.fn((key: string) => secrets.get(key) ?? null),
+      getSecret: vi.fn(async (key: string) => secrets.get(key) ?? null),
       hasStoredSecret: vi.fn((key: string) => secrets.has(key)),
       setSecret: vi.fn(async (key: string, value: string) => { secrets.set(key, value); }),
       deleteSecret: vi.fn(async (key: string) => { secrets.delete(key); }),
@@ -1811,7 +1811,10 @@ function upstreamSettingsFake(initial: Partial<import("../../../shared/upstream-
 describe("upstream proxy in Settings", () => {
   let windowSender: { mainFrame: { url: string } } | undefined;
 
-  beforeEach(() => { checkProxyMock.mockClear(); });
+  beforeEach(async () => {
+    checkProxyMock.mockClear();
+    (await import("../../../permissions/upstream-proxy.js")).clearRejectedProxyCredentials();
+  });
 
   async function setupUpstream(initial: Parameters<typeof upstreamSettingsFake>[0] = {}) {
     const ctx = await setup();
@@ -1957,7 +1960,9 @@ describe("upstream proxy in Settings", () => {
     const blank = { ...FIELDS, password: undefined };
     await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...blank, bypass: ".lan", intent: USER_INTENT });
     expect(JSON.parse(stored() ?? "{}")).toMatchObject({ username: "alice", password: "s3cret" });
-    expect(checkProxyMock).not.toHaveBeenCalled();
+    // The stored password is tested, not taken for good.
+    expect(checkProxyMock).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({ password: "s3cret" }), expect.anything());
+    checkProxyMock.mockClear();
     // A new address never gets the earlier proxy's password.
     expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...blank, manualUrl: "http://other.test:3128", intent: USER_INTENT }))
       .toMatchObject({ ok: true, credentialsRemoved: true, view: { hasCredentials: false } });
@@ -1976,13 +1981,39 @@ describe("upstream proxy in Settings", () => {
     checkProxyMock.mockClear();
     checkProxyMock.mockResolvedValueOnce("password-rejected");
     expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...FIELDS, password: undefined, checkOnly: true, intent: USER_INTENT }))
-      .toEqual({ ok: true, check: "password-rejected" });
+      .toMatchObject({ ok: true, check: "password-rejected", view: { hasCredentials: true, passwordHeldBack: true } });
     expect(checkProxyMock).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ password: "s3cret" }), "api.openai.com:443");
     // The stored password never goes to an address that is only being tried out.
     await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...FIELDS, password: undefined, manualUrl: "http://other.test:3128", checkOnly: true, intent: USER_INTENT });
     expect(checkProxyMock).toHaveBeenLastCalledWith(expect.objectContaining({ host: "other.test" }), undefined, "api.openai.com:443");
     expect(service.set).not.toHaveBeenCalled();
     expect(service.setSecret).toHaveBeenCalledOnce();
+  });
+
+  it("shows a held-back password, and only the stored password can lift that", async () => {
+    await setupUpstream();
+    const save = (patch: object) => fromAppWindow(PERMISSIONS.upstreamProxySet, { ...FIELDS, ...patch, intent: USER_INTENT });
+    await save({});
+    const { basicAuthorization, markProxyCredentialsRejected } = await import("../../../permissions/upstream-proxy.js");
+    markProxyCredentialsRejected("proxy.test", 3128, basicAuthorization(FIELDS));
+    const held = async () => (await invoke(PERMISSIONS.upstreamProxyGet) as { passwordHeldBack?: true }).passwordHeldBack === true;
+    expect(await held()).toBe(true);
+    // Another password that works says nothing about the stored one.
+    expect(await save({ password: "other", checkOnly: true })).toMatchObject({ ok: true, check: "ok" });
+    expect(await held()).toBe(true);
+    // Neither does a save that could not ask the proxy.
+    checkProxyMock.mockResolvedValueOnce("unreachable");
+    expect(await save({ password: undefined })).toMatchObject({ ok: true, check: "unreachable", view: { passwordHeldBack: true } });
+    expect(await save({ password: undefined })).toMatchObject({ ok: true, check: "ok" });
+    expect(await held()).toBe(false);
+  });
+
+  it("works when the stored password cannot be read", async () => {
+    const { service } = await setupUpstream({ mode: "manual", manualUrl: "http://proxy.test:3128" });
+    service.getSecret.mockImplementation((async () => { throw new Error("the keychain refused"); }) as never);
+    expect(await invoke(PERMISSIONS.upstreamProxyGet)).toMatchObject({ hasCredentials: false, settings: { mode: "manual" } });
+    expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { bypass: ".lan", intent: USER_INTENT })).toMatchObject({ ok: true });
+    expect(service.deleteSecret).not.toHaveBeenCalled();
   });
 
   it("remembers that the wider use of the proxy was seen", async () => {

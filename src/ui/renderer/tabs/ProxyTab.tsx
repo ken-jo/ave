@@ -76,8 +76,9 @@ export function ProxyTab(access: ProxySettingAccess): ReactElement {
     if (pending === null) return;
     // Shown for this visit; the inbox entry is done.
     setWidenedFrom(pending);
-    history?.clear(PROXY_NOTICE_ID);
-    acknowledgeWidened();
+    // Clearing the inbox entry marks it as seen.
+    if (history?.getSnapshot().some(({ id }) => id === PROXY_NOTICE_ID)) history.clear(PROXY_NOTICE_ID);
+    else acknowledgeWidened();
   }, [pending, history, acknowledgeWidened]);
 
   const change = (part: Partial<Draft>) => { setMessage(null); setEdited((current) => ({ ...current, ...part })); };
@@ -183,6 +184,9 @@ export function ProxyTab(access: ProxySettingAccess): ReactElement {
             </div>
           </form>
         ) : null}
+        {mode === "manual" && view?.passwordHeldBack && error === null && message === null ? (
+          <p role="alert" className="rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense text-destructive" data-testid="proxy-held-back">{t("proxyTab.heldBack")}</p>
+        ) : null}
         {error !== null ? <p role="alert" className="rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense text-destructive" data-testid="proxy-error">{error}</p> : null}
         {message !== null ? (
           <p role="status" data-testid="proxy-message" className={cn("rounded-md bg-muted/(--opacity-light) px-3 py-2 text-dense",
@@ -196,6 +200,7 @@ export function ProxyTab(access: ProxySettingAccess): ReactElement {
         ) : null}
         <div className="space-y-1 text-dense text-muted-foreground">
           {mode === "manual" ? <p>{t("proxyTab.supported")}</p> : null}
+          <p>{t("proxyTab.changeCuts")}</p>
           <p>{t("proxyTab.nameLookup")}</p>
           <p>{t("proxyTab.remoteAgents")}</p>
         </div>

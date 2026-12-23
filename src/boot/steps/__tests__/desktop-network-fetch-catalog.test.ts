@@ -41,7 +41,7 @@ afterEach(() => {
 
 it("omits session authentication and cookies at the native request boundary", async () => {
   await refreshModelCatalogCache({
-    fetchImpl: createDesktopNetworkFetch({ attach: () => undefined, credentials: async () => undefined, version: 0 }).singleHopNetworkFetch,
+    fetchImpl: createDesktopNetworkFetch({ attach: () => undefined, credentials: async () => undefined, version: 0, rejectRemembered: async () => undefined }).singleHopNetworkFetch,
     dir, reference: activeModelCatalog(),
   });
   expect(state.calls).toHaveLength(1);
@@ -55,7 +55,7 @@ it("omits session authentication and cookies at the native request boundary", as
 it("does not retry a certificate failure over cleartext or another transport", async () => {
   state.error = new Error("ERR_CERT_AUTHORITY_INVALID");
   const result = await refreshModelCatalogCache({
-    fetchImpl: createDesktopNetworkFetch({ attach: () => undefined, credentials: async () => undefined, version: 0 }).singleHopNetworkFetch,
+    fetchImpl: createDesktopNetworkFetch({ attach: () => undefined, credentials: async () => undefined, version: 0, rejectRemembered: async () => undefined }).singleHopNetworkFetch,
     dir, reference: activeModelCatalog(),
   });
   expect(result).toMatchObject({ status: "failed", reason: expect.stringContaining("ERR_CERT_AUTHORITY_INVALID") });

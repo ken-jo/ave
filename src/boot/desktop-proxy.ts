@@ -3,10 +3,9 @@ import type { AuthInfo, ProxyConfig, Session } from "electron";
 import { createLogger } from "../lib/logger.js";
 import { canonicalRelayHost } from "../permissions/egress-relay/destination.js";
 import {
-  basicAuthorization, markProxyCredentialsRejected, parseProxyUrl, parseStoredProxyCredentials, proxyCredentialsRejected, proxyOrigin,
+  basicAuthorization, markProxyCredentialsRejected, onProxyCredentialsRejected, parseProxyUrl, proxyCredentialsRejected, proxyOrigin, readProxyCredentials,
   type UpstreamProxySettingsSource,
 } from "../permissions/upstream-proxy.js";
-import { UPSTREAM_PROXY_CREDENTIALS_SECRET } from "../shared/upstream-proxy.js";
 import { errorMessage } from "../shared/error-message.js";
 import { chromiumBypassRules } from "./desktop-environment-proxy.js";
 import { proxyPasswordError } from "../main/provider-transport.js";
@@ -25,7 +24,7 @@ export class DesktopProxy {
   private config: ProxyConfig | undefined;
   private applied: string | undefined;
   private applying: Promise<void> = Promise.resolve();
-  /** Counts the applied settings; a sign-in belongs to one of them. */
+  /** Counts the times the sessions forgot their sign-ins; a sign-in belongs to one of them. */
   version = 0;
 
   /** `environmentConfig`: what the default session uses while the setting follows the computer. */
@@ -35,7 +34,7 @@ export class DesktopProxy {
     return this.source;
   }
 
-  /** Called for every session Electron creates, before anything can use it. */
+  /** Called for every session as Electron creates it. Electron applies the proxy a moment later: when 16 or more sessions were made at once, some first requests were still tried without it. */
   addSession(session: ProxySession): void {
     this.sessions.add(session);
     if (this.config) void session.setProxy(this.config).catch((error: unknown) => log.error("a session did not take the proxy setting: %s", errorMessage(error)));
@@ -44,6 +43,13 @@ export class DesktopProxy {
   /** Applies the stored setting now and again on every change. Resolves once every session uses it. */
   async follow(source: ProxySettingSource, onChange: () => void): Promise<void> {
     this.source = source;
+    // Chromium would go on sending the refused password from every session that signed in with it.
+    onProxyCredentialsRejected(() => {
+      this.version += 1;
+      for (const session of new Set([this.defaultSession(), ...this.sessions])) {
+        void session.clearAuthCache().catch((error: unknown) => log.error("a session kept the refused proxy password: %s", errorMessage(error)));
+      }
+    });
     source.onChanged("upstreamProxy", () => {
       onChange();
       void this.applyNext().catch((error: unknown) => log.error("the proxy setting could not be applied: %s", errorMessage(error)));
@@ -62,12 +68,14 @@ export class DesktopProxy {
     const wanted = JSON.stringify([setting?.mode, setting?.manualUrl, setting?.bypass, await this.credentials()]);
     // Other parts of the setting must not cut open connections.
     if (wanted === this.applied) return;
-    this.applied = wanted;
     const previous = this.config;
     this.version += 1;
     this.config = this.manualConfig();
     // Following the computer from the start is what the sessions already do.
-    if (!previous && !this.config) return;
+    if (!previous && !this.config) {
+      this.applied = wanted;
+      return;
+    }
     const { config } = this;
     const fallback = this.defaultSession();
     await Promise.all([...new Set([fallback, ...this.sessions])].map(async (session) => {
@@ -75,6 +83,7 @@ export class DesktopProxy {
       // A kept connection or a remembered sign-in would still use the earlier proxy.
       await Promise.all([session.closeAllConnections(), session.clearAuthCache()]);
     }));
+    this.applied = wanted;
   }
 
   private manualProxy() {
@@ -106,7 +115,7 @@ export class DesktopProxy {
   async credentials(): Promise<{ username: string; password: string } | undefined> {
     const manual = this.manualProxy();
     if (!manual?.parsed) return undefined;
-    const stored = parseStoredProxyCredentials(await this.source?.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET) ?? null);
+    const stored = this.source ? await readProxyCredentials(this.source) : null;
     return stored?.origin === proxyOrigin(manual.parsed) ? stored : undefined;
   }
 
@@ -129,12 +138,22 @@ export class DesktopProxy {
     return true;
   }
 
+  /** The password a session remembered was refused; answers with the readable error. */
+  async rejectRemembered(): Promise<Error | undefined> {
+    const proxy = this.manualProxy()?.parsed;
+    const credentials = await this.credentials();
+    if (!proxy || !credentials) return undefined;
+    markProxyCredentialsRejected(proxy.host, proxy.port, basicAuthorization(credentials));
+    return proxyPasswordError(proxyOrigin(proxy), true);
+  }
+
   /** Lets one request sign in; `refused` gets a readable error when the proxy does not let it through. */
-  attach(request: LoginRequest, refused: (error: Error) => void): void {
+  attach(request: LoginRequest, refused: (error: Error) => void, onAsked?: () => void): void {
     let asked = 0;
     request.on("login", (auth, respond) => {
       asked += 1;
-      if (!this.answer(auth, asked > 1, respond, refused)) respond();
+      if (this.answer(auth, asked > 1, respond, refused)) onAsked?.();
+      else respond();
     });
   }
 }

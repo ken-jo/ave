@@ -265,7 +265,7 @@ export async function upstreamRoutesFor(
   const host = canonicalRelayHost(destination.host);
   const { port, scheme } = destination;
   if (host === undefined || host !== destination.host || !isValidRelayHost(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
-    return answer("off", [], { reason: "the destination is not a canonical host and port" });
+    return answer("none", [], { reason: "the destination is not a canonical host and port" });
   }
   // Local destinations stay on this host independently of the bypass syntax.
   const localDestination = host === "localhost" || isLoopbackAddress(host);
@@ -335,11 +335,22 @@ export function basicAuthorization(auth: { username: string; password: string })
 
 // Only for a 407 to a request that carried `authorization`; a 407 to one without it is the proxy's normal first question.
 export function markProxyCredentialsRejected(host: string, port: number, authorization: string): void {
-  rejected = credentialKey(host, port, authorization);
+  const key = credentialKey(host, port, authorization);
+  if (rejected === key) return;
+  rejected = key;
+  onRejected?.();
 }
 
-export function clearRejectedProxyCredentials(): void {
-  rejected = undefined;
+let onRejected: (() => void) | undefined;
+
+/** `listener`: other places may still hold the refused password and must forget it. */
+export function onProxyCredentialsRejected(listener: () => void): void {
+  onRejected = listener;
+}
+
+/** With `accepted`, only when it is the refused password that turned out to work. */
+export function clearRejectedProxyCredentials(accepted?: { host: string; port: number; auth: { username: string; password: string } }): void {
+  if (!accepted || proxyCredentialsRejected(accepted.host, accepted.port, accepted.auth)) rejected = undefined;
 }
 
 export function proxyCredentialsRejected(host: string, port: number, auth: { username: string; password: string }): boolean {
@@ -402,7 +413,7 @@ export function createUpstreamProxyRouter(input: UpstreamProxyRouterDeps): Upstr
       const result = await lookupOnce(destination);
       if (generation === started) return withoutRejected(result);
     }
-    return answer("off", [], { reason: "the upstream proxy configuration changed too often", transient: true });
+    return answer("none", [], { reason: "the upstream proxy configuration changed too often", transient: true });
   };
   const router: EgressRelayRouter = Object.assign(
     async (destination: Parameters<EgressRelayRouter>[0]) => {
@@ -461,7 +472,7 @@ export function upstreamProxyDeps(
 ): UpstreamProxyRouterDeps {
   return {
     settings: () => settings.get("upstreamProxy"),
-    manualCredentials: async () => parseStoredProxyCredentials(await settings.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET)),
+    manualCredentials: () => readProxyCredentials(settings),
     env: () => process.env,
     ...(resolveProxy ? { resolveProxy } : {}),
     ...(onSkipped ? { onSkipped } : {}),
@@ -469,6 +480,11 @@ export function upstreamProxyDeps(
 }
 
 // Parse the stored manual credentials (`{ username, password, origin }` JSON), or null. An entry without its origin is treated as absent: it is never sent anywhere.
+/** A password the computer cannot decrypt, after a keychain reset for example, counts as none: the proxy still applies. The store logs the cause. */
+export async function readProxyCredentials(settings: Pick<UpstreamProxySettingsSource, "getSecret">): Promise<StoredProxyCredentials | null> {
+  return parseStoredProxyCredentials(await settings.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET).catch(() => null));
+}
+
 export function parseStoredProxyCredentials(stored: string | null): StoredProxyCredentials | null {
   if (stored === null) return null;
   try {

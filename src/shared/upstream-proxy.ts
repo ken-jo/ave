@@ -39,7 +39,8 @@ export interface UpstreamProxyRouteView {
 }
 
 export type UpstreamProxySource =
-  | "off"
+  // No route was looked up; the refusal says why.
+  | "none"
   | "manual"
   | "manual-bypass"
   | "environment"
@@ -63,6 +64,8 @@ export interface UpstreamProxyView {
   hasCredentials: boolean;
   /** The stored user name, never the password. */
   username?: string;
+  /** The proxy refused the stored password, so nothing sends it until it is replaced or a check succeeds. */
+  passwordHeldBack?: true;
   diagnostic: UpstreamProxyDiagnostic;
 }
 

@@ -10,7 +10,7 @@ const fakeSession = () => ({
 });
 const FIXED = { mode: "fixed_servers", proxyRules: "http://127.0.0.1:3128" };
 const question = { isProxy: true, host: "127.0.0.1", port: 3128 };
-afterEach(clearRejectedProxyCredentials);
+afterEach(() => { clearRejectedProxyCredentials(); });
 
 async function fixture(environment?: Electron.ProxyConfig) {
   const main = fakeSession();
@@ -62,6 +62,37 @@ describe("the proxy setting on Electron sessions", () => {
     setting.changed();
     await vi.waitFor(() => expect(main.closeAllConnections).toHaveBeenCalledTimes(2));
     expect(main.setProxy).toHaveBeenCalledTimes(2);
+  });
+
+  it("sets the proxy when the stored password cannot be read", async () => {
+    const main = fakeSession();
+    const proxy = new DesktopProxy(() => main, () => undefined);
+    const setting = proxySettingFake(3128);
+    await proxy.follow({ ...setting, getSecret: async () => { throw new Error("the keychain refused"); } }, () => undefined);
+    expect(main.setProxy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(FIXED));
+    expect(await ask(proxy)).toEqual({ sent: [], error: expect.stringContaining("asks for a password that Ave does not have") });
+  });
+
+  it("applies a setting again when a session did not take it", async () => {
+    const { main, setting } = await fixture();
+    main.setProxy.mockRejectedValueOnce(new Error("not now"));
+    setting.state.setting.bypass = ".lan";
+    setting.changed();
+    await vi.waitFor(() => expect(main.setProxy).toHaveBeenCalledTimes(2));
+    setting.changed();
+    await vi.waitFor(() => expect(main.setProxy).toHaveBeenCalledTimes(3));
+  });
+
+  it("makes every session forget a password the proxy refused", async () => {
+    const { main, early, proxy } = await fixture();
+    main.clearAuthCache.mockClear();
+    early.clearAuthCache.mockClear();
+    const { version } = proxy;
+    expect((await proxy.rejectRemembered())?.message).toContain("did not accept the user name or password");
+    for (const session of [main, early]) expect(session.clearAuthCache).toHaveBeenCalledOnce();
+    // Who signed in before must sign in again, also when the same password works later.
+    expect(proxy.version).toBe(version + 1);
+    expect((await ask(proxy)).sent).toEqual([]);
   });
 
   it("touches no session while the setting follows the computer", async () => {

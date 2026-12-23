@@ -71,7 +71,7 @@ export function useProxySetting({ reader, writer }: ProxySettingAccess) {
       const result = await (writer ?? ((p: UpstreamProxyPatch) => permissionApi().upstreamProxySet(p)))(patch);
       const failed = failureOf(result);
       const written = result as ProxyWriteResult;
-      if (failed !== undefined || (patch.checkOnly ? written.check === undefined : !isView(written.view))) {
+      if (failed !== undefined || ((patch.checkOnly && written.check === undefined) || !isView(written.view))) {
         setError(failed ?? translate("upstreamProxySettings.saveFailed", { message: translate("formatIpcError.unknownError") }));
         return undefined;
       }
@@ -107,8 +107,7 @@ export function routeText(route: UpstreamProxyRouteView, translate: Translate): 
 
 export function sourceText(diagnostic: UpstreamProxyDiagnostic, translate: Translate): string {
   switch (diagnostic.source) {
-    // An address no proxy lookup exists for.
-    case "off": return "";
+    case "none": return "";
     case "manual": return translate("upstreamProxySettings.sourceManual");
     case "manual-bypass": return translate("upstreamProxySettings.sourceManualBypass");
     case "environment":

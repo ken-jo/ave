@@ -1467,7 +1467,6 @@ export type AvePermissionApi = {
   upstreamProxySet: (patch: UpstreamProxyPatch) => Promise<
     /** `credentialsRemoved`: the stored credentials belonged to the previous proxy and were removed. */
     | { ok: true; view: UpstreamProxyView; credentialsRemoved?: true; check?: ProxyCheckResult }
-    | { ok: true; view?: undefined; check: ProxyCheckResult }
     | { ok: false; error: string; message: string }
     | IpcErrorResult
   >;

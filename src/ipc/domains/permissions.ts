@@ -493,15 +493,17 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   // Upstream proxy (owner decision 2026-10-20). Main-owned setting: these two handlers are its only reader
   // and writer for the renderer, and neither ever returns a credential value (only whether one is stored).
   const upstreamProxyView = async (): Promise<UpstreamProxyView> => {
-    const { describeUpstreamProxy, upstreamProxyDeps, parseStoredProxyCredentials } = await import("../../permissions/upstream-proxy.js");
+    const { describeUpstreamProxy, parseProxyUrl, proxyCredentialsRejected, readProxyCredentials, upstreamProxyDeps } = await import("../../permissions/upstream-proxy.js");
     const routerDeps = upstreamProxyDeps(deps.settingsService, desktopProxy((url) => session.defaultSession.resolveProxy(url)));
     const settings = deps.settingsService.get("upstreamProxy");
-    const stored = parseStoredProxyCredentials(await deps.settingsService.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET));
+    const address = parseProxyUrl(settings.manualUrl);
+    const stored = await readProxyCredentials(deps.settingsService);
     return {
       settings,
       // Only credentials that would be sent count: bound to the manual proxy as it is now.
       hasCredentials: stored !== null && stored.origin === settings.manualUrl,
       ...(stored?.origin === settings.manualUrl ? { username: stored.username } : {}),
+      ...(address.ok && stored?.origin === settings.manualUrl && proxyCredentialsRejected(address.host, address.port, stored) ? { passwordHeldBack: true as const } : {}),
       diagnostic: await describeUpstreamProxy(routerDeps, UPSTREAM_PROXY_DIAGNOSTIC_URL),
     };
   };
@@ -533,7 +535,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
 
   // This setter redirects all of Ave's traffic, so it also requires the main frame of one of Ave's own windows (the approvalRespond rule).
   handleChange(PERMISSIONS.upstreamProxySet, async (body) => {
-    const { clearRejectedProxyCredentials, parseProxyUrl, proxyOrigin, parseStoredProxyCredentials } = await import("../../permissions/upstream-proxy.js");
+    const { basicAuthorization, clearRejectedProxyCredentials, markProxyCredentialsRejected, parseProxyUrl, proxyOrigin, readProxyCredentials } = await import("../../permissions/upstream-proxy.js");
     const { normalizeUpstreamProxy } = await import("../../data/settings-normalization.js");
     const next = deps.settingsService.get("upstreamProxy");
     if (body.mode !== undefined) {
@@ -575,20 +577,22 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (next.mode === "manual" && next.manualUrl === "") {
       return { ok: false, error: "upstream-proxy-url-required", message: "upstream proxy: manual mode needs a proxy URL" };
     }
-    const entered = enteredCredentials(body, parseStoredProxyCredentials(await deps.settingsService.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET)), next.manualUrl);
+    const entered = enteredCredentials(body, await readProxyCredentials(deps.settingsService), next.manualUrl);
     if (entered === "invalid") {
       return { ok: false, error: "invalid-proxy-credentials", message: "upstream proxy: a password needs a user name; both are text of at most 1024 characters" };
     }
     credentials ??= entered ?? undefined;
     const proxyAddress = parseProxyUrl(next.manualUrl);
     let check: ProxyCheckResult | undefined;
-    // A password is tested before it is stored, so a mistyped one is sent once and not by every request.
-    if (proxyAddress.ok && (body.checkOnly === true || (next.mode === "manual" && credentials !== undefined))) {
+    const stored = await readProxyCredentials(deps.settingsService);
+    const auth = credentials ?? (entered === null || body.clearCredentials === true || stored?.origin !== next.manualUrl ? undefined : stored);
+    // A save tests the password it would use, a stored one too: a mistyped one is sent once and not by every request.
+    const saves = next.mode === "manual" && (body.mode !== undefined || body.manualUrl !== undefined);
+    if (proxyAddress.ok && (body.checkOnly === true || (saves && auth !== undefined))) {
       const { checkProxy, proxyCheckTarget } = await import("../../main/proxy-check.js");
-      const stored = parseStoredProxyCredentials(await deps.settingsService.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET));
-      const auth = credentials ?? (entered === null || body.clearCredentials === true || stored?.origin !== next.manualUrl ? undefined : stored);
       check = await checkProxy(proxyAddress, auth, proxyCheckTarget(deps.settingsService.get("llm")));
-      if (check === "ok") clearRejectedProxyCredentials();
+      if (auth && check === "ok") clearRejectedProxyCredentials({ ...proxyAddress, auth });
+      if (auth && auth === stored && check === "password-rejected") markProxyCredentialsRejected(proxyAddress.host, proxyAddress.port, basicAuthorization(auth));
       if (body.checkOnly !== true && check === "password-rejected") {
         return { ok: false, error: "proxy-password-rejected", message: "upstream proxy: the proxy did not accept the user name or password" };
       }
@@ -596,7 +600,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (body.checkOnly === true) {
       return check === undefined
         ? { ok: false, error: "upstream-proxy-url-required", message: "upstream proxy: a check needs a proxy URL" }
-        : { ok: true as const, check };
+        : { ok: true as const, check, view: await upstreamProxyView() };
     }
     if (body.acknowledgeWidened === true) next.widenedFrom = null;
     // Stored credentials are bound to the manual proxy's origin: entered with a URL, they are saved for that URL's origin; a URL
@@ -609,18 +613,17 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       await deps.settingsService.deleteSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET);
       credentialsChange = "cleared";
     } else {
-      const storedSecret = await deps.settingsService.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET);
-      const stored = parseStoredProxyCredentials(storedSecret);
+      const storedSecret = await deps.settingsService.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET).catch(() => null);
       if (storedSecret !== null && (stored === null || stored.origin !== next.manualUrl)) {
         await deps.settingsService.deleteSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET);
         credentialsChange = "removed";
       }
     }
     // `set` notifies the boot router, which drops its cached routes.
-    const stored = normalizeUpstreamProxy(next);
-    if (credentials !== undefined) clearRejectedProxyCredentials();
-    await deps.settingsService.set("upstreamProxy", stored);
-    logPermissionEvent("upstream_proxy_changed", { mode: permissionLogId(stored.mode) });
+    const saved = normalizeUpstreamProxy(next);
+    if (proxyAddress.ok && credentials !== undefined) clearRejectedProxyCredentials({ ...proxyAddress, auth: credentials });
+    await deps.settingsService.set("upstreamProxy", saved);
+    logPermissionEvent("upstream_proxy_changed", { mode: permissionLogId(saved.mode) });
     return {
       ok: true as const,
       view: await upstreamProxyView(),

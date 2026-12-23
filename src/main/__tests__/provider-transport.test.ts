@@ -227,7 +227,7 @@ describe("provider transport", () => {
 });
 
 describe("the proxy setting in the provider transport", () => {
-  afterEach(clearRejectedProxyCredentials);
+  afterEach(() => { clearRejectedProxyCredentials(); });
 
   async function fixture(password?: string) {
     const target = await recordingTarget();

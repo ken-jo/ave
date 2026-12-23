@@ -5,8 +5,8 @@ import { Agent, Dispatcher, ProxyAgent, fetch as undiciFetch } from "undici";
 import type { ProviderEndpoint, ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import { canonicalRelayHost } from "../permissions/egress-relay/destination.js";
 import type { EgressRelayRoute } from "../permissions/egress-relay/relay.js";
-import { basicAuthorization, createUpstreamProxyRouter, markProxyCredentialsRejected, parseStoredProxyCredentials, proxyOrigin, withoutAllProxy, type UpstreamProxyRouter, type UpstreamProxySettingsSource } from "../permissions/upstream-proxy.js";
-import { DEFAULT_UPSTREAM_PROXY, UPSTREAM_PROXY_CREDENTIALS_SECRET } from "../shared/upstream-proxy.js";
+import { basicAuthorization, createUpstreamProxyRouter, markProxyCredentialsRejected, proxyOrigin, readProxyCredentials, withoutAllProxy, type UpstreamProxyRouter, type UpstreamProxySettingsSource } from "../permissions/upstream-proxy.js";
+import { DEFAULT_UPSTREAM_PROXY } from "../shared/upstream-proxy.js";
 import { sendWithDispatcherHandoff } from "./dispatcher-handoff.js";
 import type { HostFetchTransport } from "./host-fetch-guard.js";
 
@@ -164,7 +164,10 @@ export function createProviderTransport(options: ProviderTransportOptions = {}):
   const upstream = createUpstreamProxyRouter({
     // Before the settings are read, the computer's proxy applies.
     settings: () => options.proxySetting?.()?.get("upstreamProxy") ?? DEFAULT_UPSTREAM_PROXY,
-    manualCredentials: async () => parseStoredProxyCredentials(await options.proxySetting?.()?.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET) ?? null),
+    manualCredentials: async () => {
+      const setting = options.proxySetting?.();
+      return setting ? readProxyCredentials(setting) : null;
+    },
     env: () => withoutAllProxy((options.env ?? (() => process.env))()),
     ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
   });

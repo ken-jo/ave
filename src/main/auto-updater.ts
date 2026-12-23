@@ -60,6 +60,7 @@ export interface UpdaterLike {
   on(event: "download-progress", cb: (p: { percent: number; transferred: number; total: number }) => void): void;
   on(event: "update-downloaded", cb: (info: { version: string }) => void): void;
   on(event: "error", cb: (err: Error) => void): void;
+  on(event: "login", cb: (auth: unknown, answer: () => void) => void): void;
   // The updater's own session.
   netSession?: Session;
   checkForUpdates(): Promise<unknown>;
@@ -241,6 +242,8 @@ export function createAutoUpdater(deps: AutoUpdaterDeps): {
       && (isUpdateSupported?.(info) ?? true);
     // 사용자 명시 클릭 전엔 다운로드 금지 — electron-updater의 default (autoDownload=true) 를 끄지 않으면 checkForUpdates 가 새 버전을 감지한 즉시 ~100MB 를 백그라운드로 받아버린다.
     u.autoDownload = false;
+    // The updater waits for this answer. Its session has signed in by now, so a question means that no password helps.
+    u.on("login", (_auth, answer) => answer());
     u.on("update-available", (info) => {
       latestFeed = info;
       if (!feedMatchesClientArch(info.files, platform, arch)) {
