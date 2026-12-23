@@ -56,8 +56,7 @@ afterEach(async () => {
   try {
     for (const controller of inFlight.keys()) controller.abort();
     await within(Promise.all(inFlight.values()), "leftover document parses to settle");
-    expect(getManagedChildProcessCount()).toBe(0);
-    (await acquireParseSlot("released-after-case")).release();
+    await expectChildGone();
   } finally {
     runtime.mainDir = bundleDir;
     writeFileSync(entry, original);
@@ -79,6 +78,16 @@ afterAll(async () => {
 
 function childProgram(body: string): void {
   writeFileSync(entry, `process.stdout.write(${JSON.stringify(DOCUMENT_PARSE_READY)});\nfor await (const chunk of process.stdin) { /* Drain admitted bytes. */ }\n${body}`);
+}
+
+function answerProgram(document: unknown): string {
+  return `process.stdout.write(${JSON.stringify(`${JSON.stringify({ ok: true, document })}\n`)});`;
+}
+
+/** An answered child leaves after its document was delivered; a new request waits for that. */
+async function expectChildGone(): Promise<void> {
+  (await acquireParseSlot("after-answer")).release();
+  expect(getManagedChildProcessCount()).toBe(0);
 }
 
 async function runProbe(program: string): Promise<Record<string, number>> {
@@ -132,12 +141,12 @@ describe("isolated table parsing", () => {
       timeout: PREVIEW_DOCUMENT_LIMITS.startupTimeoutMs,
     });
     expect(child.status).toBe(0);
-    expect(child.stdout).toBe(JSON.stringify({ ok: false, error: "read-failed" }));
+    expect(child.stdout).toBe(`${JSON.stringify({ ok: false, error: "read-failed" })}\n`);
   });
 
   it("does not accept a default preview response for a window request", async () => {
     const expected = await parseTableDocumentIsolated(Buffer.from("a,b"), "csv", 0);
-    childProgram(`process.stdout.write(${JSON.stringify(JSON.stringify({ ok: true, document: expected }))})`);
+    childProgram(answerProgram(expected));
     const slot = await acquireParseSlot("mismatched-window");
     try {
       await expect(slot.parse(Buffer.from("a,b"), "csv", 0,
@@ -152,13 +161,13 @@ describe("isolated table parsing", () => {
       expect(document).toMatchObject({ format, totalPages: 2, page: { index: 0 } });
       expect(document.page.paragraphs.join(" ")).toContain(format === "pdf" ? "First PDF page" : "First & safe");
     } finally { slot.release(); }
-    expect(getManagedChildProcessCount()).toBe(0);
+    await expectChildGone();
   });
   it("returns only the bounded display model from a real split child bundle", async () => {
     const document = await parseTableDocumentIsolated(Buffer.from("a,b\n1,2"), "csv", 0);
     expect(document.sheet.rows).toEqual([["a", "b"], ["1", "2"]]);
     expect(Object.keys(document)).toEqual(["format", "needsRecalculation", "sheetNames", "totalSheets", "sheetsTruncated", "sheet"]);
-    expect(getManagedChildProcessCount()).toBe(0);
+    await expectChildGone();
   });
 
   it("kills cyclic sibling pointers and releases the parse slot", async () => {
@@ -188,7 +197,7 @@ describe("isolated table parsing", () => {
     let pulses = 0;
     const timer = setInterval(() => { pulses += 1; }, 20);
     try {
-      await expect(parseTableDocumentIsolated(cyclicWorkbook(), "xls", 0)).rejects.toMatchObject({ code: "parse-limit" });
+      await expect(parseTableDocumentIsolated(cyclicWorkbook(), "xls", 0)).rejects.toMatchObject({ code: expect.stringMatching(/^parse-(limit|timeout)$/) });
       expect(pulses).toBeGreaterThan(10);
       expect(readyAt).toBeDefined();
       expect(exitAt).toBeDefined();
@@ -216,7 +225,7 @@ describe("isolated table parsing", () => {
   it("reports a different sender's occupied slot as busy", async () => {
     const pending = parseTableDocumentIsolated(cyclicWorkbook(), "xls", 0);
     const refused = await parseTableDocumentIsolated(Buffer.from("a"), "csv", 0).catch((error: unknown) => error);
-    await expect(pending).rejects.toMatchObject({ code: "parse-limit" });
+    await expect(pending).rejects.toMatchObject({ code: expect.stringMatching(/^parse-(limit|timeout)$/) });
     expect(refused).toMatchObject({ code: "busy" });
   });
 
@@ -251,7 +260,7 @@ describe("isolated table parsing", () => {
     const started = performance.now();
     try {
       await expect(within(parseTableDocumentIsolated(Buffer.from("a"), "csv", 0), "the parse deadline kill"))
-        .rejects.toMatchObject({ code: "parse-limit" });
+        .rejects.toMatchObject({ code: "parse-timeout" });
       expect(stopped).toHaveBeenCalled();
       expect(performance.now() - started).toBeGreaterThanOrEqual(PREVIEW_DOCUMENT_LIMITS.parseTimeoutMs);
       expect(getManagedChildProcessCount()).toBe(0);
@@ -301,8 +310,58 @@ describe("isolated table parsing", () => {
     "process.stdout.write(JSON.stringify({ok:false,error:'corrupt-document',extra:1}))",
     "process.stdout.write(JSON.stringify({ok:true,document:{format:'csv',sheet:{rows:[['x']]}}}))",
   ])("refuses malformed child output: %s", async (body) => {
-    childProgram(body);
+    childProgram(`${body};process.stdout.write('\\n')`);
     await expect(parseTableDocumentIsolated(Buffer.from("a"), "csv", 0)).rejects.toMatchObject({ code: "read-failed" });
+  });
+
+  it("refuses an answer that never ends with its line break", async () => {
+    const expected = await parseTableDocumentIsolated(Buffer.from("a"), "csv", 0);
+    childProgram(`process.stdout.write(${JSON.stringify(JSON.stringify({ ok: true, document: expected }))})`);
+    await expect(parseTableDocumentIsolated(Buffer.from("a"), "csv", 0)).rejects.toMatchObject({ code: "read-failed" });
+  });
+
+  it.each([
+    ["hangs", "setInterval(() => {}, 1000);"],
+    ["loops", "setImmediate(() => { for (;;) {} });"],
+    ["writes more bytes", "process.stdout.write('late bytes'); setInterval(() => process.stdout.write('more\\n'), 1);"],
+  ])("delivers a complete answer at once when the child then %s, and holds the slot until it is gone", async (_name, after) => {
+    const expected = await parseTableDocumentIsolated(Buffer.from("a,b"), "csv", 0);
+    await expectChildGone();
+    childProgram(`${answerProgram(expected)}\n${after}`);
+    const realKill = managedChildren.forceKillManagedChildProcess;
+    const reasons: string[] = [];
+    let kill!: () => void;
+    const latch = new Promise<void>((resolve) => { kill = resolve; });
+    // Holding the kill back proves delivery does not wait for it.
+    const stopped = vi.spyOn(managedChildren, "forceKillManagedChildProcess").mockImplementation((child, reason) => {
+      reasons.push(reason);
+      return latch.then(() => realKill(child, reason));
+    });
+    try {
+      expect(await within(parseTableDocumentIsolated(Buffer.from("a,b"), "csv", 0), "the delivered answer")).toEqual(expected);
+      expect(reasons).toEqual(["document-preview-answered"]);
+      expect(getManagedChildProcessCount()).toBe(1);
+      writeFileSync(entry, original);
+      let admitted = false;
+      const next = acquireParseSlot("next-reader").then((slot) => {
+        admitted = true;
+        expect(getManagedChildProcessCount()).toBe(0);
+        return slot;
+      });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(admitted).toBe(false);
+      kill();
+      const slot = await within(next, "the slot after the answered child left");
+      try {
+        expect((await slot.parse(Buffer.from("next"), "csv", 0)).sheet.rows).toEqual([["next"]]);
+        // The same request may read again; its second child starts only after the first left.
+        expect((await slot.parse(Buffer.from("again"), "csv", 0)).sheet.rows).toEqual([["again"]]);
+      } finally { slot.release(); }
+    } finally {
+      kill();
+      stopped.mockRestore();
+    }
+    await expectChildGone();
   });
 
   it("terminates a child that exceeds its response budget", async () => {
@@ -376,7 +435,7 @@ describe("isolated table parsing", () => {
     const document = await parseTableDocumentIsolated(Buffer.from("a,b"), "csv", 0);
     expect(document.sheet.rows).toEqual([["a", "b"]]);
     expect(performance.now() - started).toBeGreaterThan(PREVIEW_DOCUMENT_LIMITS.parseTimeoutMs);
-    expect(getManagedChildProcessCount()).toBe(0);
+    await expectChildGone();
   });
 
   it("kills a child that never becomes ready with a startup error", async () => {
@@ -397,7 +456,7 @@ describe("isolated table parsing", () => {
         await new Promise(resolve => setImmediate(resolve));
       }
       for await (const chunk of process.stdin) {}
-      process.stdout.write(${JSON.stringify(JSON.stringify({ ok: true, document: expected }))});
+      ${answerProgram(expected)}
     `);
     expect(await parseTableDocumentIsolated(Buffer.from("a"), "csv", 0)).toEqual(expected);
   });
