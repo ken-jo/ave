@@ -261,7 +261,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         return { started: started.promise, release: () => { resume.resolve(); hold.mockRestore(); } };
       };
       for (const [command, budgetMs] of [
-        ["Get-Content $p", TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs],
+        ["Get-Content $p.Name", TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs],
         ["$p = 'notes.txt'; Get-Content $p", TOOL_TIMEOUT_POLICY.windowsPowerShellVariableReadPreCardParseMs],
       ] as const) {
         const baselineApproval = cardGate("deny-once");

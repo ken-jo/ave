@@ -3,7 +3,7 @@ import { proveLocalShellExecutable, sameShellExecutable } from "../permissions/r
 import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, windowsNativeInvocationFor, type WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import { discoverEnclosingRepository, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
-import { inspectPowerShellPermissionPaths, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable } from "../permissions/rules/powershell-exfiltration.js";
+import { inspectPowerShellPermissionPaths, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, readPowerShellTextCommands } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
@@ -5862,6 +5862,47 @@ function powerShellTextMayHoldExpression(command: string): boolean {
 /** A contained command is parsed before its card only when its text may hold an expression operand the text check cannot prove. */
 export function containedPreCardParseWanted(command: string, cwd: string): boolean {
   return powerShellTextMayHoldExpression(command) && inspectPowerShellPermissionPaths(command, cwd, {}).unproven;
+}
+
+const PLAIN_POWERSHELL_VARIABLE = /^\$(?:(\w+)|\{(\w+)\})$/u;
+
+/**
+ * The refusal the tool gives a variable path operand after consent, when the text alone proves it, so it does not depend
+ * on how soon the parser answers. Undefined for a read the parser may still admit and for text that is not read exactly.
+ */
+export function containedVariableOperandViolation(
+  command: string, cwd: string, sandboxRoot: string, extraAllowedDirectories: readonly string[], blockReadsOutsideWorkingDirectories: boolean,
+): ShellPathPolicyViolation | undefined {
+  const read = readPowerShellTextCommands(command);
+  if (read === undefined) return undefined;
+  const variableOf = (text: string) => { const match = PLAIN_POWERSHELL_VARIABLE.exec(text); return (match?.[1] ?? match?.[2])?.toLowerCase(); };
+  const { commands, assigned } = read;
+  if (assigned !== undefined && assigned.length > 0) {
+    const operands = new Set(commands.flatMap((words) => words.slice(1).flatMap(({ text }) => variableOf(text) ?? [])));
+    const reads = commands.filter((words) => words[0]?.literal !== undefined);
+    if (reads.every(([head, first, ...rest]) => POWERSHELL_PATH_READS.has(head?.literal?.toLowerCase() ?? "")
+      && (rest.length === 0 || (rest.length === 1 && /^-(?:literal)?path$/iu.test(first?.text ?? ""))))
+      && assigned.every((name) => operands.has(name))
+      && [...operands].every((name) => assigned.includes(name))) return undefined;
+  }
+  for (const words of commands) {
+    const name = words[0]?.literal;
+    if (name === undefined || !gatedPowerShellCommandNames(name).some((leaf) => FILESYSTEM_COMMANDS.has(leaf))) continue;
+    // An array operand and text after the stop-parsing token bind differently.
+    if (words.some(({ text }) => text === "," || text === "--%")) continue;
+    const operand = words.slice(1).find(({ text, literal }) => literal === undefined && !/^-[a-z]\w*$/iu.test(text));
+    const variable = operand && variableOf(operand.text);
+    if (variable === undefined || variable === "true" || variable === "false") continue;
+    const ast: PowerShellAstSummary = { errors: [], redirections: [], unsupported: [], commands: [{
+      name, text: words.map(({ text }) => text).join(" "), arguments: words.map(({ text, literal }): PowerShellArgument =>
+        /^-[a-z]\w*$/iu.test(text) ? { kind: "parameter", text, name: text.slice(1) }
+          : literal === undefined ? { kind: "dynamic", text } : { kind: "literal", text, value: literal }),
+    }] };
+    const violation = withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
+      ast, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, command));
+    if (violation?.unresolvedOperand === true) return violation;
+  }
+  return undefined;
 }
 
 /** The pre-card parse when it was made for exactly this text, cwd and plan; consumed either way. */
