@@ -941,6 +941,15 @@ type PluginRuntimeRetirementView = Pick<
   "manifest" | "instance" | "lifecycleHookScope" | "hostEffects" | "disposers" | "deactivateHostApi" | "drainHostApiOperations"
 >;
 
+/** The switch-on is kept: the runtime carries it out once the plugin's previous process has ended. */
+class PluginEnableDeferredError extends Error {
+  readonly code = "plugin-enable-deferred";
+
+  constructor(pluginId: string, options: ErrorOptions) {
+    super(`plugin '${pluginId}' is switched on once its previous process has ended`, options);
+  }
+}
+
 /** Shutdown rejects callers promptly but retains each work lease until the underlying call settles. */
 class PluginRuntimeShutdownError extends Error {
   readonly code = "plugin-runtime-shutdown";
@@ -1705,6 +1714,8 @@ abstract class PluginRuntimeState {
   protected readonly pendingDisabledRetirements = new Set<string>();
   protected readonly stoppingPluginIds = new Set<string>();
   protected readonly disabledStopSettlements = new Map<string, Promise<void>>();
+  /** Switched-off plugins whose process has not ended yet; `enable` keeps a later switch-on until it has. */
+  private readonly awaitedDisabledStops = new Map<string, { enable: boolean }>();
   protected nextPluginLifecycleGeneration = 0;
   protected readonly pluginUiRevisions = new Map<string, number>();
   protected nextPluginUiRevision = 0;
@@ -2634,6 +2645,7 @@ abstract class PluginRuntimeState {
     this.pendingDisabledRetirements.clear();
     this.stoppingPluginIds.clear();
     this.disabledStopSettlements.clear();
+    this.awaitedDisabledStops.clear();
     this.capabilityBlockedPluginIds.clear();
     this.preparation.clear();
     this.pendingRestarts.clear();
@@ -7923,8 +7935,10 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
           "plugin enabled-state change",
         );
         await generationLifecycle.runInLifecycleQueue(canonicalPluginId, async () => {
-          const refuseEnable = pendingEnable || (enabled && this.pendingDisabledRetirements.has(canonicalPluginId));
-          if (refuseEnable && this.isPluginLifecycleQuarantined(canonicalPluginId)) {
+          const awaited = retirementOnly ? undefined : this.awaitedDisabledStops.get(canonicalPluginId);
+          if (awaited) awaited.enable = false;
+          if (enabled && this.pendingDisabledRetirements.has(canonicalPluginId)
+            && this.isPluginLifecycleQuarantined(canonicalPluginId)) {
             this.assertPluginDisableShutdownConfirmed(canonicalPluginId);
           }
           if (this.pendingDisabledRetirements.has(canonicalPluginId)) {
@@ -7936,6 +7950,11 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
               const { retirement } = await generationLifecycle.deactivateWithCommit(canonicalPluginId, async () => undefined);
               await retirement;
             } catch (error) {
+              if (enabled && awaited && this.awaitedDisabledStops.get(canonicalPluginId) === awaited
+                && !this.isShuttingDown() && !this.isPluginLifecycleQuarantined(canonicalPluginId)) {
+                awaited.enable = true;
+                throw new PluginEnableDeferredError(canonicalPluginId, { cause: error });
+              }
               if (enabled) this.assertPluginDisableShutdownConfirmed(canonicalPluginId);
               throw error;
             } finally {
@@ -7945,9 +7964,6 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
             this.pendingDisabledRetirements.delete(canonicalPluginId);
             this.disabledStopSettlements.delete(canonicalPluginId);
             this.notifyPluginStateChange(canonicalPluginId);
-          }
-          if (refuseEnable) {
-            throw new Error(`previous plugin shutdown is now confirmed for ${canonicalPluginId}; enable again`);
           }
           if (retirementOnly || !this.inactivePluginIds.has(canonicalPluginId) === enabled) return;
           let persisted = false;
@@ -8180,8 +8196,15 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
       const stop = this.disabledStopSettlements.get(canonicalPluginId);
       this.disabledStopSettlements.delete(canonicalPluginId);
       if (!stop || !this.pendingDisabledRetirements.has(canonicalPluginId)) return;
-      void stop.then(() => this.changePluginEnabled(canonicalPluginId, false, true)).catch(error => {
-        log.error(`disabled plugin retirement remains incomplete for ${canonicalPluginId}: %s`, errorMessage(error));
+      const awaited = { enable: false };
+      this.awaitedDisabledStops.set(canonicalPluginId, awaited);
+      void stop.then(() => this.changePluginEnabled(canonicalPluginId, false, true)).finally(() => {
+        if (this.awaitedDisabledStops.get(canonicalPluginId) === awaited) this.awaitedDisabledStops.delete(canonicalPluginId);
+      }).then(() => {
+        if (!awaited.enable || this.isShuttingDown()) return;
+        return this.setPluginEnabled(canonicalPluginId, true);
+      }).catch(error => {
+        log.error(`the plugin change that waited for the previous process of ${canonicalPluginId} failed: %s`, errorMessage(error));
       });
     });
     return transition;

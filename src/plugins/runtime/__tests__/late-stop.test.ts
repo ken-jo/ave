@@ -83,9 +83,8 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     { plugins: { enabled: boolean }[] }).plugins[0]?.enabled;
   const card = (runtime: Awaited<ReturnType<typeof start>>["runtime"]) => runtime.listPluginCards().find(({ id }) => id === ID);
 
-  /** Restart, really end the old process, and hold back only the confirmation of its end past the stop limit. */
-  async function startWithLateStop() {
-    const { runtime, lifecycle } = await start();
+  /** Really end the running process when it is stopped, and hold back only the confirmation of its end. */
+  function holdStop(runtime: Awaited<ReturnType<typeof start>>["runtime"]) {
     const instance = runtime.getRuntimeGenerationProjection(ID)?.instance;
     if (!instance?.stop) throw new Error("Plugin stop fixture is missing");
     const originalStop = instance.stop.bind(instance);
@@ -100,6 +99,13 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
       await originalStop();
       await gate;
     });
+    return { inStop, confirm, refuse };
+  }
+
+  /** Restart, with the old process past the stop limit. */
+  async function startWithLateStop() {
+    const { runtime, lifecycle } = await start();
+    const { inStop, confirm, refuse } = holdStop(runtime);
     // The lease defers the retirement, so the save returns before the predecessor stops.
     const lease = await lifecycle.acquire(ID);
     await expect(lifecycle.runWithLease(lease, () => runtime.restartPlugin(ID))).resolves.toBe("started");
@@ -274,6 +280,26 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     expect((runtime as unknown as State).quarantinedPluginLifecycles.has(ID)).toBe(true);
     expect(updated).not.toHaveBeenCalled();
   });
+
+  it("keeps a switch-on made while the switched-off process is still ending, and carries it out at the end", async () => {
+    const { runtime } = await start();
+    const { inStop, confirm } = holdStop(runtime);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const off = expect(runtime.setPluginEnabled(ID, false)).rejects.toThrow("generation retirement failed");
+    await inStop;
+    await vi.advanceTimersByTimeAsync(RETIREMENT_WINDOW_MS);
+    await off;
+    const on = expect(runtime.setPluginEnabled(ID, true)).rejects.toMatchObject({ code: "plugin-enable-deferred" });
+    await vi.advanceTimersByTimeAsync(RETIREMENT_WINDOW_MS);
+    await on;
+    vi.useRealTimers();
+    expect(card(runtime)?.active).toBe(false);
+    expect(await storedEnabled()).toBe(false);
+    confirm();
+    await vi.waitFor(() => expect(card(runtime)).toMatchObject({ loadStatus: "loaded", active: true }), { timeout: 10_000 });
+    await expect(runtime.call("late_stop_pid")).resolves.toEqual(expect.any(Number));
+    expect(await storedEnabled()).toBe(true);
+  }, 20_000);
 
   it("stays off when switched off before the old process ends, and can be switched on afterwards", async () => {
     const { runtime, confirm } = await startWithLateStop();

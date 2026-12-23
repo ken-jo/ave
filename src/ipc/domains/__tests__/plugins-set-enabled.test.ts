@@ -8,6 +8,7 @@ import { deferred } from "../../../__tests__/support/deferred.js";
 import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtime.js";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { invokeAppIpcHandlerFromFrame, makeAppIpcInvoker } from "./test-helpers.js";
+import { t } from "../../../i18n/index.js";
 import type { ApprovalGate } from "../../../permissions/approval-gate.js";
 import { EffectBoundaryDeniedError, gateMutatingEffect, runWithEffectGateContext } from "../../../permissions/effect-enforcement.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
@@ -779,12 +780,20 @@ describe("ave:plugins:set-enabled", () => {
     }
   });
 
+  it("says that a switch-on waits for the previous process", async () => {
+    const { setPluginEnabled } = await setup();
+    setPluginEnabled.mockRejectedValueOnce(Object.assign(new Error("waits"), { code: "plugin-enable-deferred" }));
+    await expect(invoke("ave:plugins:set-enabled", "com.example.meeting", true)).resolves.toEqual({
+      ok: false, error: "enable-deferred", message: t("mainDialog.pluginEnableDeferred"),
+    });
+  });
+
   it("broadcasts confirmed cleanup while preserving the refused enable result", async () => {
     const { deps, setPluginEnabled, appWindows, notifyStateChange } = await setup();
     deps.pluginRuntime.isPluginEnabled.mockReturnValue(false);
     setPluginEnabled.mockImplementationOnce(async () => {
       notifyStateChange("com.example.meeting", false);
-      throw new Error("previous plugin shutdown is now confirmed for com.example.meeting; enable again");
+      throw new Error("plugin re-enable receipt verification failed: com.example.meeting");
     });
     const result = await invoke("ave:plugins:set-enabled", "com.example.meeting", true);
     expect(result).toMatchObject({ ok: false, error: "toggle-failed" });

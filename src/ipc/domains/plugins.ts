@@ -333,6 +333,10 @@ export async function setPluginEnabledState(deps: IpcDeps, pluginId: unknown, en
     if (message.startsWith("Plugin not found")) {
       return pluginConfigError("no-such-plugin", `unknown plugin: ${pluginId}`);
     }
+    if ((err as { code?: unknown }).code === "plugin-enable-deferred") {
+      log.info(`plugin enabled-state change waits (${pluginId}): %s`, message);
+      return pluginConfigError("enable-deferred", t("mainDialog.pluginEnableDeferred"));
+    }
     log.error(`plugin enabled-state change failed (${pluginId}): %s`, message);
     return pluginConfigError("toggle-failed", "plugin enabled state could not be changed");
   }

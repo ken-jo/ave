@@ -834,11 +834,13 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
         expect(timeouts).toHaveBeenCalledTimes(6);
         const enableError = enableOutcome?.error;
         expect(enableError).toBeInstanceOf(Error);
-        expect((enableError as Error).message).toBe(
-          "plugin shutdown is unconfirmed for se-plugin; retry the enabled-state change",
-        );
-        expect(lifecycleQueue).toHaveBeenCalledTimes(1);
-        expect(retirement).toHaveBeenCalledTimes(1);
+        expect(enableError).toMatchObject({ code: "plugin-enable-deferred" });
+        // A later switch-off takes the kept switch-on back.
+        const off = expect(runtime.setPluginEnabled("se-plugin", false)).rejects.toThrow("generation retirement failed");
+        await vi.advanceTimersByTimeAsync(STOP_RETRY_WINDOW_MS);
+        await off;
+        expect(lifecycleQueue).toHaveBeenCalledTimes(2);
+        expect(retirement).toHaveBeenCalledTimes(2);
         lifecycleQueue.mockRestore();
         retirement.mockRestore();
         await withPluginInstallLock("se-plugin", async () => undefined);
@@ -929,19 +931,10 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
       expect(Reflect.get(runtime, "disabledStopSettlements").size).toBe(0);
       effectsBlocked = false;
       retirementPasses?.mockClear();
-      await expect(runtime.setPluginEnabled("se-plugin", true)).rejects.toThrow(
-        "previous plugin shutdown is now confirmed for se-plugin; enable again",
-      );
+      await runtime.setPluginEnabled("se-plugin", true);
       expect(retirementPasses).toHaveBeenCalledTimes(1);
       expect(dispose).toHaveBeenCalledTimes(disposalAttempts + 1);
-      expect(runtime.isPluginEnabled("se-plugin")).toBe(false);
-      expect(lifecycle.getActive("se-plugin")).toBeUndefined();
-      expect(JSON.parse(await readFile(registryPath, "utf8")).plugins[0].enabled).toBe(false);
-      expect(runtime.listPluginCards().find(card => card.id === "se-plugin")?.loadStatus).toBe("disabled");
-      expect(Reflect.get(runtime, "pendingDisabledRetirements").size).toBe(0);
-      expect(Reflect.get(runtime, "disabledStopSettlements").size).toBe(0);
-      expect(stateChanged).toHaveBeenCalledExactlyOnceWith("se-plugin", false);
-      await runtime.setPluginEnabled("se-plugin", true);
+      expect(stateChanged.mock.calls).toEqual([["se-plugin", false], ["se-plugin", true]]);
       await expect(runtime.call("se_ping")).resolves.toBe("pong");
       expect(Reflect.get(runtime, "pendingDisabledRetirements").size).toBe(0);
       expect(Reflect.get(runtime, "disabledStopSettlements").size).toBe(0);
@@ -974,23 +967,9 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
     }
     if (enable) {
       await enable;
-      expect(queuedEnableError).toBeInstanceOf(Error);
-      expect((queuedEnableError as Error).message).toBe(
-        "previous plugin shutdown is now confirmed for se-plugin; enable again",
-      );
-      expect(runtime.isPluginEnabled("se-plugin")).toBe(false);
-      expect(lifecycle.getActive("se-plugin")).toBeUndefined();
-      await vi.waitFor(() => {
-        const card = runtime.listPluginCards().find(card => card.id === "se-plugin");
-        expect(card?.loadStatus).toBe("disabled");
-        expect(card?.stopping).toBeUndefined();
-      }, { timeout: 20000 });
-      let confirmedEnable: Promise<void> | undefined;
-      await withPluginInstallLock("se-plugin", async () => {
-        confirmedEnable = runtime.setPluginEnabled("se-plugin", true);
-      });
-      await confirmedEnable;
+      expect(queuedEnableError).toBeUndefined();
       expect(runtime.isPluginEnabled("se-plugin")).toBe(true);
+      expect(runtime.listPluginCards().find(card => card.id === "se-plugin")?.loadStatus).toBe("loaded");
     } else {
       await vi.waitFor(() => {
         const card = runtime.listPluginCards().find(card => card.id === "se-plugin");
