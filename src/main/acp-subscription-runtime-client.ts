@@ -543,7 +543,7 @@ export class AcpSubscriptionRuntimeClient {
     });
   }
 
-  // Explicit verification is the only path that executes the selected binary.
+  // Verification runs the program: from Settings, or for the first turn after a start.
   async verify(): Promise<AcpSubscriptionStatus> {
     return this.withOperationLock(async () => {
       if (this.pendingLogin) throw new AcpSubscriptionRuntimeError("acp-login-in-progress");

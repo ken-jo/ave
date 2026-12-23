@@ -1116,7 +1116,7 @@ export class SubscriptionRuntimeService {
   private readonly cachedCatalogs = new Map<SubscriptionRuntimeId, CachedRead<SubscriptionRuntimeCatalog>>();
   private readonly readGenerationByProvider = new Map<SubscriptionRuntimeId, number>();
   private readonly mutationsInFlight = new Map<SubscriptionRuntimeId, number>();
-  private claudeCodeTurnProof: Promise<TurnProof> | null = null;
+  private readonly turnProofs = new Map<SubscriptionRuntimeId, Promise<TurnProof>>();
   // Terminal per-instance guard for callers that retained a service reference during shutdown.
   private stopped = false;
   private stopPromise: Promise<void> | null = null;
@@ -1475,11 +1475,13 @@ export class SubscriptionRuntimeService {
     });
   }
 
-  // Claude turns that start together share one check: a second verify() would revoke the first turn's proof.
+  // Turns that start together share one check: a second verify() would revoke the first turn's proof.
   private proveForTurn(provider: SubscriptionRuntimeId): Promise<TurnProof> {
-    if (!isClaudeCodeSubscriptionProviderId(provider)) return this.checkAndProve(provider);
-    this.claudeCodeTurnProof ??= this.checkAndProve(provider).finally(() => { this.claudeCodeTurnProof = null; });
-    return this.claudeCodeTurnProof;
+    const running = this.turnProofs.get(provider);
+    if (running) return running;
+    const proof = this.checkAndProve(provider).finally(() => { this.turnProofs.delete(provider); });
+    this.turnProofs.set(provider, proof);
+    return proof;
   }
 
   private async checkAndProve(provider: SubscriptionRuntimeId): Promise<TurnProof> {
@@ -1723,7 +1725,7 @@ export class SubscriptionRuntimeService {
   ): void {
     if (isConnectedAndReady(status)) return;
     // Signed in but unproven contradicts no proof: a read like this must not cancel the one a turn is making.
-    if (!this.safelyVerified.has(provider) && isSubscriptionRuntimeProvableOnUse({ provider, runtime: status.runtime, connection: status.connection })) return;
+    if (!this.safelyVerified.has(provider) && isSubscriptionRuntimeProvableOnUse({ runtime: status.runtime, connection: status.connection })) return;
     // A cached projection carries the proof; only losing one makes it stale.
     if (this.safelyVerified.has(provider)) this.invalidateCachedReads(provider);
     this.revokeSafety(provider);
