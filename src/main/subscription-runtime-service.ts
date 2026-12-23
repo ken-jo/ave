@@ -346,7 +346,6 @@ export class AcpSubscriptionRuntimeRegistry {
 }
 
 const MAX_QUEUED_EVENTS = 256;
-const HOST_TOOL_ACCEPTED = "Ave accepted the host tool request and will provide its result in the next model round.";
 
 export type SubscriptionOpenAuthorizationUrl = OpenOAuthLogin;
 
@@ -1040,7 +1039,8 @@ class BridgedAcpSubscriptionTextSession implements SubscriptionTextSession {
         queue.finish();
         void this.cancelActiveTurn().catch(() => undefined);
       });
-      return HOST_TOOL_ACCEPTED;
+      // An answer could let the agent start another model request before the cancel arrives. The cancel ends the open call.
+      return new Promise<never>(() => undefined);
     });
 
     void (async () => {

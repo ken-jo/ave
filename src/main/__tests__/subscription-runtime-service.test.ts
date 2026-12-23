@@ -869,6 +869,7 @@ describe("SubscriptionRuntimeService", () => {
   });
 
   it("turns an ACP MCP bridge call into the normal Ave tool boundary", async () => {
+    const steps: string[] = [];
     let mcpServers: readonly {
       readonly env: Readonly<Record<string, string>>;
     }[] | undefined;
@@ -881,9 +882,10 @@ describe("SubscriptionRuntimeService", () => {
           AVE_SUBSCRIPTION_TOOL_BRIDGE_URL: descriptor.env.AVE_SUBSCRIPTION_TOOL_BRIDGE_URL,
           AVE_SUBSCRIPTION_TOOL_BRIDGE_TOKEN: descriptor.env.AVE_SUBSCRIPTION_TOOL_BRIDGE_TOKEN,
         }));
-        await client.callTool(HOST_TOOL.name, { path: "README.md" });
+        const { content } = await client.callTool(HOST_TOOL.name, { path: "README.md" });
+        steps.push(JSON.stringify(content));
       },
-      cancelActiveTurn: vi.fn(async () => undefined),
+      cancelActiveTurn: vi.fn(async () => { steps.push("cancelled"); }),
       stop: vi.fn(async () => undefined),
     };
     const registry = {
@@ -916,8 +918,11 @@ describe("SubscriptionRuntimeService", () => {
         },
         { type: "message_complete", stopReason: "tool_use" },
       ]);
+      // An answer could let the agent start another model request. The stop of the bridge releases the call.
+      expect(steps).toEqual(["cancelled"]);
       await textSession.stop();
       expect(session.stop).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(steps).toEqual(["cancelled", expect.stringContaining("unavailable")]));
     } finally {
       await service.stop();
     }
