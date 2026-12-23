@@ -40,7 +40,9 @@ test.beforeAll(async () => {
         { name: "llama3.3:latest", capabilities: ["completion", "tools"] },
         { name: "nomic-embed-text:latest", capabilities: ["embedding"] },
         { name: "my-merge:latest" },
-      ] } : undefined;
+      ] }
+      : request.url === "/embedders/v1/models" ? { data: [{ id: "only-vectors" }] }
+      : request.url === "/embedders/api/v1/models" ? { models: [{ key: "only-vectors", type: "embedding" }] } : undefined;
     response.writeHead(body ? 200 : 404, { "content-type": "application/json" });
     response.end(JSON.stringify(body ?? {}));
   });
@@ -55,20 +57,22 @@ for (const { mode, language, width } of [
 ] as const) {
   test(`every model row opens the shared list for its job (${mode}, ${language}, ${width})`, async ({ app, mainWindow }, testInfo) => {
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
-    await mainWindow.evaluate(async ({ mode, language, baseUrl }) => {
+    await mainWindow.evaluate(async ({ mode, language, baseUrl, embeddersUrl }) => {
       const api = (window as unknown as { aveApi: AveApi }).aveApi;
       const saved = await api.updateSettings({
         appearance: { mode, language },
         llm: {
-          vendors: { ollama: { baseUrl, model: "llama3.3:latest" } },
+          vendors: { ollama: { baseUrl, model: "llama3.3:latest" }, lmstudio: { baseUrl: embeddersUrl, model: "only-vectors" } },
           fallbackChain: [{ provider: "ollama", model: "llama3.3:latest" }],
         },
       } as never);
       if ("ok" in saved && saved.ok === false) throw new Error(saved.error);
       for (const provider of ["claude", "openai", "openrouter"]) await api.setApiKey(provider, "sk-e2e-not-a-real-key");
-      const listed = await api.listLlmModels({ vendor: "ollama", baseUrl });
-      if (!listed.ok) throw new Error(listed.error);
-    }, { mode, language, baseUrl });
+      for (const local of [{ vendor: "ollama", baseUrl }, { vendor: "lmstudio", baseUrl: embeddersUrl }] as const) {
+        const listed = await api.listLlmModels(local);
+        if (!listed.ok) throw new Error(listed.error);
+      }
+    }, { mode, language, baseUrl, embeddersUrl: baseUrl.replace("/v1", "/embedders/v1") });
 
     const page = await openInlineSettings(app, mainWindow, "llm");
     await setWindowSize(app, width, 860);
@@ -137,6 +141,30 @@ for (const { mode, language, width } of [
     await expect(popup).toHaveCount(0);
     await expect(memory).toBeFocused();
     await expect.poll(async () => (await settings()).llm.memoryManagerModelSelection?.model).toBe("llama3.3:latest");
+
+    // Nothing here can chat. By keyboard alone: show the rest and hide it again, then connect a provider, whose menu opens on this page and stays.
+    await open(compaction);
+    await popup.getByTestId("model-picker-tab:api:lmstudio").focus();
+    await page.keyboard.press("Enter");
+    await expect(popup.getByTestId("model-picker-nothing-fits")).toBeVisible();
+    const tabTo = async (target: Locator) => {
+      for (let step = 0; step < 12 && !await target.evaluate((node) => node === document.activeElement); step++) await page.keyboard.press("Tab");
+      await expect(target).toBeFocused();
+    };
+    const showAll = popup.getByTestId("model-picker-show-all");
+    await tabTo(showAll);
+    await page.keyboard.press("Space");
+    await expect(option("only-vectors")).toBeVisible();
+    await page.keyboard.press("Space");
+    await tabTo(popup.getByTestId("model-picker-connect-provider"));
+    await page.keyboard.press("Enter");
+    await closed();
+    const menu = page.getByRole("menu");
+    await expect(menu).toBeVisible();
+    await expect.poll(() => menu.evaluate((node) => node.contains(document.activeElement))).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath(`connect-menu-${mode}-${width}.png`) });
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
 
     await page.getByTestId("fallback-chain-toggle").click();
     const fallback = page.getByTestId("fallback-chain-model-0");

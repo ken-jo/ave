@@ -928,7 +928,7 @@ export async function listLlmModelsFromSettings(
       if (cursor === null || rows.length >= MAX_MODEL_IDS) break;
     }
     const listedEntries = parseStandardModelListEntries({ data: rows });
-    // The Gemini list names its embedding models beside the chat ones; they are not chat choices.
+    // This list names its embedding models beside the chat ones; they are not chat choices.
     const chatEntries = listingVendor === "gemini"
       ? listedEntries.filter((entry) => !entry.outputModalities?.includes("embedding")) : listedEntries;
     if (chatEntries.length === 0) throw new ModelListError("invalid-model-list-response", "model list response did not contain model ids");
