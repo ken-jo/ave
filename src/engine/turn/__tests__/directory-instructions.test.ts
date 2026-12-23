@@ -50,6 +50,7 @@ function attach(attached: Map<string, number>, overrides: Partial<Parameters<typ
     toolResultContent: "tool output",
     stubbedOnWire: false,
     attached,
+    folderOnly: false,
     toolResultTokenCap: MIN_TOOL_RESULT_TOKENS,
     ...overrides,
   });

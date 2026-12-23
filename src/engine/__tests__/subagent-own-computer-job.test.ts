@@ -11,6 +11,8 @@ import { openOwnComputerJobs } from "../../main/own-computer-jobs.js";
 import { openFeatureNamespace } from "../../main/storage/feature-namespace.js";
 import { A2ATaskState } from "../../shared/a2a.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { discoverProjectAgentsMd } from "../../memory/project-agents-md.js";
+import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { CopyPathTool, GlobFilesTool, GrepFilesTool, ListFilesTool, ReadDocumentTool, ReadFileTool, ViewImageTool, WriteFileTool } from "../../tools/file-tools.js";
@@ -228,4 +230,46 @@ it("does not tell a job of this computer's skills, extensions and MCP servers", 
   });
   await runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: dir, authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true } }, {});
   expect(Object.entries(createIsolated.mock.calls[0]?.[0] ?? {}).filter(([, value]) => value === undefined).map(([key]) => key)).toEqual(["getAvailableSkills", "getPluginCards", "mcpServerGuidanceProvider"]);
+});
+
+it("takes the instructions of its folder only, though a repository lies around it", async () => {
+  const folder = join(dir, "repo", "reports");
+  mkdirSync(join(folder, "june"), { recursive: true });
+  mkdirSync(join(dir, "repo", ".git"));
+  writeFileSync(join(dir, "repo", "AGENTS.md"), "OUTSIDE rules");
+  writeFileSync(join(dir, "repo", "salaries.md"), "OUTSIDE salaries");
+  symlinkSync(join(dir, "repo", "salaries.md"), join(folder, "link.md"));
+  // What an earlier job can write without a question.
+  writeFileSync(join(folder, "AGENTS.md"), "INSIDE rules\n@../salaries.md\n@link.md\n@own.md\n");
+  writeFileSync(join(folder, "own.md"), "INSIDE import");
+  writeFileSync(join(folder, "june", "AGENTS.md"), "INSIDE june\n@../../salaries.md\n@../link.md\n@../deeper.md\n");
+  writeFileSync(join(folder, "deeper.md"), "INSIDE deeper");
+  writeFileSync(join(folder, "june", "sum.txt"), "12");
+
+  const sent: string[] = [];
+  patchLoopProvider({ vendor: "openai", async *streamTurn(params) {
+    sent.push(JSON.stringify([params.systemPrompt, params.messages]));
+    if (sent.length === 1) {
+      yield { type: "tool_call", id: "read", name: "read_file", input: { path: "june/sum.txt" } };
+      yield { type: "message_complete", stopReason: "tool_use" };
+    } else {
+      yield { type: "text_delta", text: "Done" };
+      yield { type: "message_complete", stopReason: "end_turn" };
+    }
+  } });
+  const registry = new ToolRegistry();
+  registry.register(new ReadFileTool());
+  const memory = makePromptMemorySource({ getProjectAgentsMd: (root, folderOnly) => discoverProjectAgentsMd(root, { folderOnly }) });
+  const runner = new SubAgentRunner({
+    parentDeps: makeSubagentLoopDeps(registry, {
+      systemPromptBuilder: new SystemPromptBuilder({ memoryManager: memory, toolRegistry: registry }), permissionManager: new PermissionManager(join(dir, "permissions.json")),
+      authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }),
+    }),
+    toolRegistry: registry,
+    subAgentMemoryManager: { ...memory, sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined, saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] }, load: () => undefined } as never,
+  });
+  await runner.runOwnComputerJob({ id: crypto.randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: realpathSync(folder), authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true } }, {});
+  expect(sent).toHaveLength(2);
+  for (const text of ["INSIDE rules", "INSIDE import", "INSIDE june", "INSIDE deeper"]) expect(sent[1]).toContain(text);
+  expect(sent.join()).not.toContain("OUTSIDE");
 });
