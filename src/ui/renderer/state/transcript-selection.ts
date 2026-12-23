@@ -70,7 +70,9 @@ export function selectedText(
   const text: string[] = [];
   for (let i = from.turn; i <= to.turn; i++) {
     const row = rows.get(i);
-    if (!row || row.changed || !sameRevision(row.revision, turns[i])) return;
+    // Of an answer still being written, the selected text is what was there when it was selected.
+    const written = row?.revision.active && row.revision.messageKey === turns[i]?.messageKey;
+    if (!row || (!written && (row.changed || !sameRevision(row.revision, turns[i])))) return;
     const start = i === from.turn ? from.offset : 0;
     const end = i === to.turn ? to.offset : row.text.length;
     if (start < 0 || end > row.text.length || start > end) return;

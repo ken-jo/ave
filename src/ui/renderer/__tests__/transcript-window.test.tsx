@@ -473,6 +473,16 @@ describe("transcript window", () => {
     }
   });
 
+  it("copies what was selected of an answer that has grown since, and nothing of a finished one that changed", () => {
+    const part = { kind: "assistant", text: "First words", streaming: true } as const;
+    const before = makeTurn(0, [{ kind: "user", text: "Q" }, part], true);
+    const grown = makeTurn(0, [{ kind: "user", text: "Q" }, { ...part, text: "First words and more" }], true);
+    const copy = (revision: TranscriptTurn, now: TranscriptTurn) =>
+      selectedText([now], new Map([[0, { revision, text: "First words", changed: true }]]), { turn: 0, offset: 0 }, { turn: 0, offset: 5 });
+    expect(copy(before, grown)).toBe("First");
+    expect(copy({ ...before, active: false }, { ...grown, active: false })).toBeUndefined();
+  });
+
   it("uses complete scalar and line boundaries in both views", () => {
     const value = `${"x".repeat(BLOCK_UNITS - 1)}😀\r\n한글`;
     const end = blockEnd(value, 0);
