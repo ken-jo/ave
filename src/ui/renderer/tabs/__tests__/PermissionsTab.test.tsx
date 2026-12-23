@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { installMockAveApi, mockJudgeGet } from "../../../../../test/renderer/mock-ave-api.js";
+import { installMockAveApi, MOCK_DEFAULT_SETTINGS, mockJudgeGet } from "../../../../../test/renderer/mock-ave-api.js";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -144,7 +144,7 @@ function installApi(
   };
   (globalThis as unknown as { window: typeof window }).window.ave = ave as never;
   const api = installMockAveApi({
-    settings: { features: { osToolSandbox: false } },
+    settings: { features: { osToolSandbox: false }, llm: MOCK_DEFAULT_SETTINGS.llm },
     envForcedSettings,
   });
   Object.assign(ave.permission, { updateSecuritySettings: api.updateSettings });
