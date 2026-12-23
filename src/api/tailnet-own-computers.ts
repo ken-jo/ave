@@ -68,7 +68,7 @@ export async function routeOwnComputer(
   const action = path.slice(OWN_COMPUTER_PATH.length);
   switch (action) {
     case "request": return answer(await receiver.request(body, actorId));
-    case "confirm": return answer(receiver.confirm(body.id, body.nonce, actorId));
+    case "confirm": return answer(receiver.reveal(body.id, body.nonce, actorId));
     case "status": return answer(receiver.status(body.id, actorId));
     case "withdraw": receiver.withdraw(body.id, actorId); return accept({});
   }
