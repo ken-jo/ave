@@ -54,12 +54,12 @@ describe("Windows grant targets", () => {
       .toEqual(["D:\\store\\cache\\a", "C:\\work\\plain", "C:\\work\\sub\\real\\b"]);
   });
 
-  it("checks each link target before it is opened", () => {
-    const pin = serve({ "C:\\work\\out": link("D:\\blocked"), "C:\\work\\dotted": link("sub \\real") });
-    const refuse = (path: string) => { if (path.startsWith("D:\\blocked") || path.includes("sub \\")) throw new Error(`refused ${path}`); };
-    expect(() => resolveGrants(["C:\\work\\out"], true, refuse)).toThrow("refused D:\\blocked");
-    expect(() => resolveGrants(["C:\\work\\dotted"], true, refuse)).toThrow("refused C:\\work\\sub \\real");
-    expect(pin.mock.calls.map(([paths]) => paths)).toEqual([["C:\\work\\out"], ["C:\\work\\dotted"]]);
+  it("checks a link target as it is written, before `..` can hide a part of it", () => {
+    const pin = serve({ "C:\\work\\out": link("D:\\dotted.\\..\\store"), "C:\\work\\near": link("spaced \\..\\real") });
+    const refuse = (path: string) => { if (/[. ]\\/.test(path.replaceAll("\\..", ""))) throw new Error(`refused ${path}`); };
+    expect(() => resolveGrants(["C:\\work\\out"], true, refuse)).toThrow("refused D:\\dotted.\\..\\store");
+    expect(() => resolveGrants(["C:\\work\\near"], true, refuse)).toThrow("refused C:\\work\\spaced \\..\\real");
+    expect(pin.mock.calls.map(([paths]) => paths)).toEqual([["C:\\work\\out"], ["C:\\work\\near"]]);
   });
 
   it("refuses a link that leads to a path not proven local", () => {
