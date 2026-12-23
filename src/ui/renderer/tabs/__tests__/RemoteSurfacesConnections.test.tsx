@@ -175,7 +175,7 @@ describe("the list", () => {
         { id: "o2", name: "attic", state: "offline", origin: "https://attic.example.ts.net" },
         { id: "o3", name: "cellar", state: "ended", origin: null },
       ],
-      workers: [{ computerId: "o1", name: "office", folders: [{ id: "f1", name: "shop-api" }], state: "connected" }],
+      workers: [{ computerId: "o1", name: "office", folders: [{ id: "f1", name: "shop-api" }], state: "connected" }, { computerId: "o2", name: "attic", folders: [{ id: "f2", name: "notes" }], state: "offline" }],
       incoming: [STUDIO],
       work: [{ computerId: "i1", folders: ["reports"] }],
     });
@@ -190,9 +190,13 @@ describe("the list", () => {
     expect(screen.queryByRole("button", { name: "cellar 열기" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "cellar 지우기" }));
     await waitFor(() => expect(own.cut).toHaveBeenLastCalledWith("o3"));
+    fireEvent.click(screen.getByRole("button", { name: "attic 원격 연결 끊기" }));
+    expect(await answerDialog("끊기")).toContain("거기서 하던 일은 그 컴퓨터에서도 끊을 때까지 계속됩니다");
     fireEvent.click(screen.getByRole("button", { name: "office A2A 연결 끊기" }));
-    await answerDialog("끊기");
+    expect(await answerDialog("끊기")).not.toContain("닿지 않아");
     await waitFor(() => expect(own.leaveWork).toHaveBeenCalledWith("o1"));
+    fireEvent.click(screen.getByRole("button", { name: "attic A2A 연결 끊기" }));
+    expect(await answerDialog("끊기")).toContain("지금은 attic에 닿지 않아, 거기서 하던 일은 다시 닿을 때까지 계속됩니다");
     fireEvent.click(screen.getByRole("button", { name: "studio A2A 연결 끊기" }));
     await answerDialog("끊기");
     await waitFor(() => expect(own.endWork).toHaveBeenCalledWith("i1"));

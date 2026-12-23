@@ -17,9 +17,11 @@ import * as shellPermit from "../../permissions/host-shell-execution-permit.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
 import * as gitDiscovery from "../../permissions/mxc-git-discovery.js";
 import * as mxc from "../../permissions/mxc-windows.js";
+import { holdJobShellToFolder } from "../../permissions/own-computer-job-shell.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
-  setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+  getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+import { endUnattendedStage, registerUnattendedStage } from "../../permissions/unattended-lane-registry.js";
 import { prepareVerifiedWorkspaceGitProbe } from "../../shared/host-git-executable.js";
 import * as policyHome from "../../shared/policy-home.js";
 import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
@@ -30,6 +32,7 @@ import * as shellLaunch from "../mxc-shell-launch.js";
 import { PowerShellTool } from "../shell-tools.js";
 
 const LAUNCHER = "fixture-wxc-exec.exe";
+const SESSION = "enclosing-variable-read";
 // An elevated runner owns its files as an administrator, and no installation is trusted there. The cases are about an
 // ordinary user's run, so the native facts are reported as in one; the checks that read them stay real.
 const ordinary = vi.hoisted(() => ({ base: null as string | null }));
@@ -147,7 +150,7 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     await cleanupTmpDir(base);
   });
 
-  async function run(command: string) {
+  async function run(command: string, start: "asked" | "allowed" = "asked") {
     const cards = approval.cards().length;
     const requests: Parameters<typeof mxc.openMxcRequestTransport>[0][] = [];
     const transport = vi.spyOn(mxc, "openMxcRequestTransport").mockImplementation(async (request) => {
@@ -162,9 +165,14 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     const registry = new ToolRegistry();
     registry.register(new PowerShellTool());
     try {
+      if (start === "allowed") {
+        const result = await new PowerShellTool().execute({ command }, { cwd: project, extraAllowedDirectories: [], metadata: { sessionId: SESSION },
+          blockReadsOutsideWorkingDirectories: false, hostShellExecutionPlan: getHostShellExecutionPlan() });
+        return { content: result.output, isError: result.isError === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length, cards: 0 };
+      }
       const [result] = await new ToolExecutor(registry, undefined, permissions, undefined, approval.gate).executeAll(
         [{ id: "read", name: "powershell", input: { command } }],
-        { sessionId: "enclosing-variable-read", executionCwd: project,
+        { sessionId: SESSION, executionCwd: project,
           permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories: [] } } as never);
       return { content: String(result?.content), isError: result?.is_error === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length,
         cards: approval.cards().length - cards };
@@ -184,6 +192,52 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     }
     expect(literal.filesystem?.readonlyPaths).toContain(root);
     expect(granted(variable)).toEqual([project, join(root, "docs", "a.md")]);
+  });
+
+  describe.each([
+    ["a job from another computer", () => holdJobShellToFolder(SESSION, project)],
+    ["a stage of scheduled work", () => {
+      registerUnattendedStage(SESSION, {
+        runKey: "run", stageId: "stage", workspaceRoot: project,
+        envelope: {
+          tools: ["powershell"], readRoots: [], writePaths: [], commands: [], network: [], mcpReadOnlyTools: [],
+          mcpGenerationTools: [], pluginGenerationTools: [], outputs: [], budget: { rounds: 1, minutes: 1, costUsd: 0 },
+        },
+        isolation: { proven: true, profile: { readRoots: [project], writeRoots: [project], readDenyRoots: [join(base, "home")] } },
+      });
+      return () => endUnattendedStage(SESSION);
+    }],
+  ] as const)("in %s", (_kind, hold) => {
+    it("grants the folder and nothing of the repository around it", async () => {
+      expect(granted(await run("Get-Content notes.txt", "allowed"))).toEqual(expect.arrayContaining([root, join(root, ".git")]));
+      const release = hold();
+      try {
+        const own = await run("Get-Content notes.txt", "allowed");
+        expect(own).toMatchObject({ isError: false, launches: 1, content: expect.stringContaining("payload output") });
+        expect(granted(own)).toEqual([project]);
+        for (const path of ["..\\docs\\a.md", "..\\.git\\config"]) {
+          const beside = await run(`Get-Content ${path}`, "allowed");
+          expect(granted(beside).filter(open => open !== project), path).toEqual([]);
+        }
+      } finally { release(); }
+    });
+  });
+
+  it.each([
+    ["a literal read in the folder", "Get-Content notes.txt"],
+    ["a variable read beside it", "$p='..\\docs\\a.md'; Get-Content $p"],
+  ])("does not start a shell that is held to its folder after the repository was found for it: %s", async (_label, command) => {
+    let release: (() => void) | undefined;
+    const discover = discovery.discoverEnclosingRepository;
+    vi.spyOn(discovery, "discoverEnclosingRepository").mockImplementation(async (...args) => {
+      const repository = await discover(...args);
+      release ??= holdJobShellToFolder(SESSION, project);
+      return repository;
+    });
+    try {
+      expect(await run(command)).toMatchObject({ ...refused, content: expect.stringContaining("A shell held to its folder cannot take the repository around it") });
+    } finally { release?.(); }
+    expect(release).toBeDefined();
   });
 
   it("reads a linked worktree without its store", async () => {

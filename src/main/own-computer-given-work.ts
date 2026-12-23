@@ -102,14 +102,22 @@ export async function openGivenWork({ client, computers, keepConversation, chang
     return answer;
   };
 
+  /** Until the other computer has heard it, what runs there goes on. */
+  const tellLeft = async (computerId: string) => {
+    if (await client.leave(computerId)) setWorker(computerId, null);
+  };
+
   let timer: NodeJS.Timeout | undefined;
   let disposed = false;
   const follow = () => {
     if (timer || disposed) return;
     const open = jobs.filter((job) => !isGivenJobOver(job));
-    if (open.length === 0) return;
+    if (open.length === 0 && !workers.some(({ leaving }) => leaving)) return;
     timer = setTimeout(async () => {
-      await Promise.all(open.map(({ id }) => find(id)).filter((job) => job !== undefined).map(ask)).catch((err: unknown) => log.warn({ err }, "given work could not be asked for"));
+      await Promise.all([
+        ...open.map(({ id }) => find(id)).filter((job) => job !== undefined).map(ask),
+        ...workers.filter(({ leaving }) => leaving).map(({ computerId }) => tellLeft(computerId)),
+      ]).catch((err: unknown) => log.warn({ err }, "given work could not be asked for"));
       timer = undefined;
       follow();
     }, open.some(({ reached }) => reached) ? ASK_AGAIN_MS : UNREACHED_ASK_AGAIN_MS);
@@ -123,7 +131,7 @@ export async function openGivenWork({ client, computers, keepConversation, chang
     async check() {
       await Promise.all(computers().map(async ({ id: computerId, name }) => {
         if (workers.find((entry) => entry.computerId === computerId)?.leaving) {
-          if (await client.leave(computerId)) setWorker(computerId, null);
+          await tellLeft(computerId);
           return;
         }
         const answer = await client.folders(computerId);
@@ -185,7 +193,8 @@ export async function openGivenWork({ client, computers, keepConversation, chang
       jobs = jobs.map((job) => job.computerId === computerId && !isGivenJobOver(job) ? { ...job, failure: "not-permitted" } : job);
       await save();
       log.info({ computer: worker.name }, "work connection ended from here");
-      if (await client.leave(computerId)) setWorker(computerId, null);
+      await tellLeft(computerId);
+      follow();
       return true;
     },
 

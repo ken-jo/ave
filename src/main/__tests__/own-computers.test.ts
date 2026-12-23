@@ -859,10 +859,10 @@ describe("work handed to a paired computer", () => {
     expect(given.workers()).toEqual([]);
     expect(office.work.current()).toHaveLength(1);
     link.state = "up";
-    await given.check();
-    expect(office.work.current()).toEqual([]);
+    // Told by itself, without anyone looking at the page.
+    await vi.waitFor(() => expect(office.work.current()).toEqual([]), 25_000);
     expect(office.records.current().incoming).toHaveLength(1);
-  });
+  }, 40_000);
 });
 
 describe("the list of own computers", () => {

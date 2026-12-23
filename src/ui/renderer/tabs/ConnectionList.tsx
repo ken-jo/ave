@@ -84,6 +84,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
                   t("ownComputers.cutEffect"),
                   workers.some(({ computerId }) => computerId === id) && t("connections.cutEndsWork"),
                   state === "offline" && t("ownComputers.cutStaysThere", { name }),
+                  state === "offline" && workers.some(({ computerId }) => computerId === id) && t("connections.cutLeavesWork"),
                 ], () => own.cut(id))}
               </>
             )}
@@ -111,7 +112,9 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
         })}
         {workers.map(({ computerId, name, folders, state }) => (
           <Row key={`worker:${computerId}`} name={name} kind={t("connections.kindGives")} detail={line(t(STATE_KEYS[state]), folders.map((folder) => folder.name).join(", "))} live={state === "connected"}>
-            {cut(name, t("connections.work"), t("connections.cutWorkerQuestion", { name }), [t("connections.cutWorker"), t("connections.cutKeepsRemote")], () => own.leaveWork(computerId))}
+            {cut(name, t("connections.work"), t("connections.cutWorkerQuestion", { name }), [
+              t("connections.cutWorker"), state !== "connected" && t("connections.cutReachesLater", { name }), t("connections.cutKeepsRemote"),
+            ], () => own.leaveWork(computerId))}
           </Row>
         ))}
         {work.map(({ computerId, folders }) => {

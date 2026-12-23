@@ -18,16 +18,20 @@ const REFUSAL_KEYS: Record<WorkRefusal["error"], string> = {
   "own-computers-rejected": "givenWork.refused",
 };
 
-export function WorkerChoice({ choice: { workers, worker, folderId, choose }, onlyText, refusal }: {
+export function WorkerChoice({ choice: { workers, worker, folder, gone, choose }, onlyText, refusal }: {
   choice: WorkChoice;
   /** False while the draft holds something that cannot be handed over. */
   onlyText: boolean;
   refusal: WorkRefusal | null;
 }) {
   const { t } = useTranslation();
-  if (workers.length === 0 && !refusal) return null;
+  if (workers.length === 0 && !worker && !refusal) return null;
+  const computers = worker && gone === "not-permitted" ? [...workers, worker] : workers;
+  const folders = worker && folder && gone === "folder-gone" ? [...worker.folders, folder] : worker?.folders ?? [];
+  const isProblem = refusal !== null || gone !== null;
   const hint = refusal ? t(REFUSAL_KEYS[refusal.error], { name: refusal.computer })
     : !worker ? null
+    : gone ? t(REFUSAL_KEYS[gone], { name: worker.name })
     : worker.state !== "connected" ? t("givenWork.unreachable", { name: worker.name })
     : t(onlyText ? "givenWork.textOnly" : "givenWork.textOnlyBlocked");
   return (
@@ -35,17 +39,17 @@ export function WorkerChoice({ choice: { workers, worker, folderId, choose }, on
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <NativeSelect size="sm" aria-label={t("givenWork.who")} value={worker?.computerId ?? ""} onChange={(event) => choose(event.target.value || null)} className="max-w-full">
           <NativeSelectOption value="">{t("givenWork.thisComputer")}</NativeSelectOption>
-          {workers.map(({ computerId, name, state }) => (
+          {computers.map(({ computerId, name, state }) => (
             <NativeSelectOption key={computerId} value={computerId}>{state === "connected" ? name : `${name} · ${t("ownComputers.stateOffline")}`}</NativeSelectOption>
           ))}
         </NativeSelect>
         {worker ? (
-          <NativeSelect size="sm" aria-label={t("givenWork.folder")} value={folderId} onChange={(event) => choose(worker.computerId, event.target.value)} className="max-w-full">
-            {worker.folders.map(({ id, name }) => <NativeSelectOption key={id} value={id}>{name}</NativeSelectOption>)}
+          <NativeSelect size="sm" aria-label={t("givenWork.folder")} value={folder?.id} disabled={gone === "not-permitted"} onChange={(event) => choose(worker.computerId, event.target.value)} className="max-w-full">
+            {folders.map(({ id, name }) => <NativeSelectOption key={id} value={id}>{name}</NativeSelectOption>)}
           </NativeSelect>
         ) : null}
       </div>
-      {hint ? <p role={refusal ? "alert" : "status"} className={`text-micro ${refusal ? "text-destructive" : "text-muted-foreground"}`}>{hint}</p> : null}
+      {hint ? <p role={isProblem ? "alert" : "status"} className={`text-micro ${isProblem ? "text-destructive" : "text-muted-foreground"}`}>{hint}</p> : null}
     </div>
   );
 }
@@ -111,7 +115,7 @@ export function GivenJobCard({ given, api, onUseResult }: {
           {failed ? <p role="alert" className="text-destructive">{t("ownComputers.changeFailed")}</p> : null}
           <div className="flex flex-wrap gap-2">
             {isOpen ? <Button type="button" size="sm" variant="outline" disabled={!reached || job === null} onClick={() => { void change(() => api.stopGivenJob(id)); }}>{t("connections.stop")}</Button> : null}
-            {result ? <Button type="button" size="sm" disabled={used} onClick={() => setUsed(onUseResult(result))}>{t(used ? "givenWork.used" : "givenWork.use")}</Button> : null}
+            {result ? <Button type="button" size="sm" disabled={used} onClick={() => setUsed(onUseResult(`${t("givenWork.resultFrom", { name })}\n\n${result}`))}>{t(used ? "givenWork.used" : "givenWork.use")}</Button> : null}
             {!isOpen || !reached ? <Button type="button" size="sm" variant="outline" onClick={() => { void change(() => api.closeGivenJob(id)); }}>{t("givenWork.close")}</Button> : null}
           </div>
         </div>
