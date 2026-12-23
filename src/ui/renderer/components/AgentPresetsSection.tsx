@@ -246,7 +246,8 @@ function PlanDialog({ title, description, rows: listed, busy, openerRef, onApply
               </ul>
             </section>
           ))}
-          <p role="status" className="text-body-sm">{listed === null ? t("agentPresets.waiting") : changes.length + needed.length === 0 ? t("agentPresets.nothing") : ""}</p>
+          {changes.length + needed.length === 0
+            ? <p role="status" className="text-body-sm">{t(listed === null ? "agentPresets.waiting" : "agentPresets.nothing")}</p> : null}
         </div>
         {refusal === null ? null : <p role="alert" className="text-body-sm text-destructive">{refusal}</p>}
         <DialogFooter>
