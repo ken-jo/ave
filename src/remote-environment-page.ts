@@ -2,6 +2,7 @@
  * and carries what goes through it to the opened computer. Loads before the renderer. */
 import { CHANNELS } from "./contract/app-contract.js";
 import { MAIN_WINDOW_ROLE_QUERY_KEY, REMOTE_MAIN_WINDOW_ROLE } from "./shared/main-window-role.js";
+import { parseTerminalDataEvent } from "./shared/terminal-session.js";
 import { createRemoteCallLine } from "./shared/remote-call-line.js";
 import {
   decodeRemote, REMOTE_PAGE_START_META, REMOTE_PAGE_TOKEN_HEADER, type RemotePageStart, type RemoteStreamLine,
@@ -13,6 +14,11 @@ type PreloadFile = (module: { exports: unknown }, exports: unknown, require: (id
 const RETRY_MS = 1_000;
 /** The opened computer writes at least every 15 seconds. */
 const SILENT_MS = 40_000;
+const CONFIRM_CHARS = 64 * 1024;
+const CONFIRM_MS = 1_000;
+/** Keeps the confirmations of a flood well below the requests that the opened computer takes in a minute. */
+const CONFIRM_PAUSE_MS = 40;
+const TOO_MANY = 429;
 
 const start = decodeRemote(document.querySelector(`meta[name="${REMOTE_PAGE_START_META}"]`)?.getAttribute("content") ?? "null") as RemotePageStart;
 const address = new URL(location.href);
@@ -30,6 +36,46 @@ const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolv
 const post = (path: string, body = "", signal?: AbortSignal) => fetch(`./${path}`, {
   method: "POST", signal: signal ?? null, headers: { "content-type": "application/json", [REMOTE_PAGE_TOKEN_HEADER]: start.pageToken }, body,
 });
+/** Whether the line down is there. Without it nobody sees what a key does, so none is taken for a shell. */
+let connected = false;
+const broken = document.createElement("div");
+broken.setAttribute("role", "status");
+broken.dataset.testid = "connection-broken";
+broken.textContent = start.brokenText;
+Object.assign(broken.style, {
+  position: "fixed", top: "8px", left: "50%", transform: "translateX(-50%)", zIndex: "2147483647", padding: "6px 14px", borderRadius: "8px",
+  font: "13px system-ui", color: "#fff", background: "#8a3b00", pointerEvents: "none",
+});
+function setConnected(value: boolean): void {
+  connected = value;
+  if (value) broken.remove();
+  else document.body.append(broken);
+}
+
+/** Terminal output that arrived and that the opened computer does not know to be here; it sends no more than a little ahead. */
+let unconfirmed = 0;
+let confirming = false;
+let enough = () => {};
+async function confirmOutput(): Promise<void> {
+  confirming = true;
+  while (unconfirmed > 0) {
+    if (unconfirmed < CONFIRM_CHARS) await Promise.race([pause(CONFIRM_MS), new Promise<void>((resolve) => { enough = resolve; })]);
+    // Drawing comes first, so that a flood does not pile up here instead.
+    await new Promise<void>((resolve) => { requestIdleCallback(() => resolve(), { timeout: CONFIRM_MS }); });
+    unconfirmed = 0;
+    const answer = await post("seen", String(at), line.signal).catch(() => null);
+    await pause(answer?.ok ? CONFIRM_PAUSE_MS : RETRY_MS);
+    // Lost on a line that stands: without it the rest would not come. A new line tells it by itself.
+    if (!answer?.ok && connected) unconfirmed += 1;
+  }
+  confirming = false;
+}
+function took(chars: number): void {
+  unconfirmed += chars;
+  if (unconfirmed >= CONFIRM_CHARS) enough();
+  if (!confirming) void confirmOutput();
+}
+
 /** Opens the window there that this page works through; nothing can be asked before. */
 const begun = (async () => {
   for (;;) {
@@ -50,6 +96,8 @@ function receive(line: RemoteStreamLine): void {
   at = line.at;
   if ("channel" in line) {
     for (const listener of [...listeners.get(line.channel) ?? []]) listener({}, ...line.args);
+    const output = line.channel === CHANNELS.terminal.data ? parseTerminalDataEvent(line.args[0]) : null;
+    if (output) took(output.chunk.length);
     return;
   }
   const call = waiting.get(line.id);
@@ -72,6 +120,7 @@ async function follow(): Promise<void> {
       // Its window there is gone, or too much was missed.
       if (response.status === 409) return location.reload();
       if (!response.ok || !response.body) throw new Error("no-stream");
+      setConnected(true);
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let rest = "";
       for (;;) {
@@ -88,6 +137,7 @@ async function follow(): Promise<void> {
     } finally {
       clearTimeout(timer);
     }
+    setConnected(false);
     line.abort();
     line = new AbortController();
     await pause(RETRY_MS);
@@ -99,7 +149,9 @@ let line = new AbortController();
 const ask = createRemoteCallLine({
   post: async (body) => {
     await begun;
-    return (await post("call", `${page}\n${body}`, line.signal)).status;
+    const { status } = await post("call", `${page}\n${body}`, line.signal);
+    if (status === TOO_MANY) throw new Error("later");
+    return status;
   },
   again: () => pause(RETRY_MS),
   refused(ids) {
@@ -112,6 +164,9 @@ const ask = createRemoteCallLine({
 });
 
 function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
+  // Its output is kept at the opened computer as long as the shell runs.
+  if (channel === CHANNELS.terminal.keep) return Promise.resolve({ ok: true });
+  if (channel === CHANNELS.terminal.input && !connected) return Promise.resolve({ ok: false, error: "not-connected" });
   calls += 1;
   const id = `${pagePrefix}-${calls}`;
   return new Promise((resolve, reject) => {

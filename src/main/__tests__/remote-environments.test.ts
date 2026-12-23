@@ -14,6 +14,8 @@ const main = vi.hoisted(() => ({ listeners: new Map<string, (event: object, ...a
 vi.mock("electron", () => ({
   ipcMain: { on: (channel: string, listener: never) => { main.listeners.set(channel, listener); }, handle: vi.fn() },
 }));
+const shells = vi.hoisted(() => ({ running: false, hold: vi.fn() }));
+vi.mock("../terminal/pty-manager.js", () => ({ hasRunningTerminal: () => shells.running, holdTerminalOutput: shells.hold }));
 vi.mock("../remote-environment-window.js", () => ({ openRemoteWindow: vi.fn() }));
 
 class FakeWindow extends EventEmitter {
@@ -97,8 +99,8 @@ describe("the screen of an opened computer", () => {
     expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
   });
 
-  it("allows no change of rules or mode, terminal, pairing, extension or settings by name", () => {
-    const groups = [CHANNELS.approval, CHANNELS.terminal, CHANNELS.ownComputers, CHANNELS.tailnetSharing, CHANNELS.remoteEnvironment, CHANNELS.plugins];
+  it("allows no change of rules or mode, pairing, extension or settings by name", () => {
+    const groups = [CHANNELS.approval, CHANNELS.ownComputers, CHANNELS.tailnetSharing, CHANNELS.remoteEnvironment, CHANNELS.plugins];
     const names = [...groups.flatMap((group) => Object.values(group)), PERMISSIONS.approvalSentenceSelect, PERMISSIONS.userApprovalRevoke, PERMISSIONS.setMode, PERMISSIONS.addRule, CHANNELS.settings.update, CHANNELS.chat.sessionDelete, CHANNELS.chat.guide];
     expect(names.filter((name) => REMOTE_CALLS.has(name as string))).toEqual([]);
   });
@@ -122,7 +124,7 @@ describe("the screen of an opened computer", () => {
   it("passes on only the listed events, settings filtered there too", async () => {
     const { event, open } = setup();
     const { stream } = await open();
-    event(CHANNELS.terminal.data, "secret output");
+    event(CHANNELS.ownComputers.changed, "secret output");
     event(CHANNELS.chat.stream, { text: "hello" });
     event(SETTINGS.updated, changedSettings);
     await vi.waitFor(() => expect(stream.lines()).toHaveLength(2));
@@ -138,6 +140,10 @@ describe("the screen of an opened computer", () => {
     await call(CHANNELS.settings.update, { llm: {}, system: { mainLayout: {} } });
     await vi.waitFor(() => expect(stream.lines()).toHaveLength(3));
     expect(stream.lines().every(({ error }) => error === "only-at-this-computer")).toBe(true);
+    // Its own arrangement is the page's, and is not saved here.
+    await call(CHANNELS.settings.update, { system: { activeView: "home" } });
+    await vi.waitFor(() => expect(stream.lines()).toHaveLength(4));
+    expect(stream.lines()[3]).toMatchObject({ value: { ok: true } });
     expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
   });
 
@@ -172,6 +178,48 @@ describe("the screen of an opened computer", () => {
     const late = await post("call", ["another-page", 1, encodeRemote({ id: "a", channel: CHANNELS.chat.abort, args: [] })].join("\n"));
     expect(late.res.status).toBe(409);
     expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it("shows a running terminal to a page that loads again, once", async () => {
+    const { call, reply, event, open, post } = setup();
+    const shell = { tabId: "terminal:one", lane: "manual", terminalSessionId: "a".repeat(32) };
+    const print = (chunk: string) => event(CHANNELS.terminal.data, { ...shell, chunk });
+    const spawn = async (answer: object) => {
+      await call(CHANNELS.terminal.spawn, { tabId: shell.tabId, lane: "manual", purpose: "workspace" });
+      reply(CHANNELS.terminal.spawn, { ok: true, tabId: shell.tabId, session: shell, blockMarkerToken: "m", ...answer });
+    };
+    const first = await open();
+    await spawn({ replayed: false });
+    print("$ ");
+    await vi.waitFor(() => expect(first.stream.lines()).toHaveLength(2));
+    const [, output] = first.stream.lines();
+    expect(output).toMatchObject({ channel: CHANNELS.terminal.data, args: [{ ...shell, chunk: "$ " }] });
+    expect((await post("seen", String(output?.at))).res.status).toBe(204);
+    // What was confirmed is not kept: a page cannot go back to before it, and one that has it goes on.
+    expect((await post("events", String(Number(output?.at) - 1))).res.status).toBe(409);
+    expect((await post("events", String(output?.at))).res.status).toBe(200);
+
+    const again = await open();
+    print("make\n");
+    await spawn({ replayed: true, scrollback: "$ make\n" });
+    print("done");
+    await vi.waitFor(() => expect(again.stream.lines()).toHaveLength(2));
+    expect(again.stream.lines()[0]).toMatchObject({ value: { scrollback: "$ make\n" } });
+    expect(again.stream.lines()[1]).toMatchObject({ args: [{ chunk: "done" }] });
+  });
+
+  it("keeps the window of a closed view while a shell runs in it", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { shells.running = false; vi.useRealTimers(); });
+    shells.running = true;
+    const { windows, open } = setup();
+    const { stream } = await open();
+    stream.res.destroy();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(windows[0]?.gone).toBe(false);
+    shells.running = false;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(windows[0]?.gone).toBe(true);
   });
 
   it("ends the window of a closed view once no conversation is left in it", async () => {

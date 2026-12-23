@@ -17,7 +17,7 @@ class ViewWindow extends EventEmitter {
   readonly show = vi.fn();
   readonly loadURL = vi.fn((url: string) => loads(url));
   private gone = false;
-  constructor() {
+  constructor(readonly options: { webPreferences: Record<string, unknown> }) {
     super();
     electron.windows.push(this);
   }
@@ -51,6 +51,13 @@ describe("the window that shows an opened computer", () => {
     expect(kept("https://office.example.ts.net/environment/")).toBe(true);
     expect(["https://office.example.ts.net/tailnet/v4/", "https://elsewhere.example.test/environment/", "file:///etc/hosts", "no address"].map(kept))
       .toEqual([false, false, false, false]);
+  });
+
+  // Whoever could type into it would run commands on the other computer without a card.
+  it("has no preload and hosts nothing that this app could act through", async () => {
+    await views().open("p1");
+    const { session: _own, ...preferences } = (shown()[0] as ViewWindow).options.webPreferences;
+    expect(preferences).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false });
   });
 
   it("keeps its store in memory and opens the same window again", async () => {

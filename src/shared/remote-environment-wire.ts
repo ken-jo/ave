@@ -60,6 +60,8 @@ export interface RemotePageStart {
   readonly initialAppearance: unknown;
   /** Shown once the pairing was cut or another view of the computer took over. */
   readonly endedText: string;
+  /** Shown while the line is down. */
+  readonly brokenText: string;
 }
 export const REMOTE_PAGE_START_META = "ave-remote-environment";
 export const REMOTE_PAGE_TOKEN_HEADER = "x-ave-page";

@@ -429,6 +429,20 @@ come down one stream. Both pass a hidden window of the opened computer
   such a card says so, also for input that an MCP server asks for during its turn
   (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
   changes of rules, extensions, pairing and isolation are not among the calls.
+- **Terminals.** The window owns the shells opened in it: the opened computer's own
+  windows neither show nor reach them, and its own are not shown there. What the person
+  types goes over the numbered calls, so it arrives in order and once; while the line is
+  known to be down nothing is taken. Output has its own pace
+  (`src/main/remote-terminal-output.ts`): at most 256 KiB is ahead of what the page
+  confirmed, pieces of several shells take turns, and a shell that prints faster is held
+  like at a slow terminal. Without a page a shell runs on and the last 1 MiB is kept.
+  A page that loads again asks for its terminals and gets what they show.
+- **Only a person uses the view.** On the opening computer it is a window of its own
+  (`src/main/remote-environment-view.ts`) without a preload, with its own store, that
+  only a click in the connection page opens. It is no browser tab, so the browser tools
+  cannot name it: they act on guests in `browser-tab-registry.ts`, and that takes only a
+  `<webview>` of a window of this app. Keep it out of there: whoever can type into
+  the view runs commands on the other computer without a card.
 - **One screen at a time.** Opening a conversation there that is open here moves it: the
   tile's loop, running turn, waiting messages and cards change their place
   (`moveToTile` in `src/ipc/domains/chat.ts`), and the old window's card is taken down.
@@ -445,7 +459,7 @@ come down one stream. Both pass a hidden window of the opened computer
   refused and goes back into the input box there.
 - **Connection lost.** The window, its turns and up to 8 MiB of the stream stay; the
   page goes on where it was, or loads again. After ten minutes without a page the
-  window closes if no conversation is left in it. Cut off, it closes at once, which
+  window closes if no conversation and no running shell is left in it. Cut off, it closes at once, which
   stops its turns and terminals; a turn begun there stops also after its conversation
   moved to this computer.
 

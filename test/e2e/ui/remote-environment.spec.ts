@@ -244,6 +244,85 @@ test("a paired computer opens this one, works and answers there as the remote us
     });
 
     const once = (page: Page) => page.getByRole("button", { name: "한 번만 허용" });
+    let shellPid = 0;
+    await test.step("a person types into a terminal of the office", async () => {
+      const rows = laptop.locator(".xterm-rows").first();
+      const text = async () => await rows.textContent() ?? "";
+      const type = async (line: string) => {
+        await laptop.locator(".xterm-helper-textarea").first().focus();
+        await laptop.keyboard.type(`${line}\n`);
+      };
+      await laptop.getByRole("button", { name: "새 터미널" }).first().click();
+      await expect(laptop.locator(".xterm-helper-textarea").first()).toBeAttached({ timeout: 30_000 });
+      await type("PS1='% '; clear; KEPT=7; echo pid-$$-");
+      await expect(rows).toContainText(/pid-\d+-/u, { timeout: 30_000 });
+      shellPid = Number(/pid-(\d+)-/u.exec(await text())?.[1]);
+      expect(() => process.kill(shellPid, 0)).not.toThrow();
+      // No card, and nothing of it at the office.
+      await expect(once(laptop)).toHaveCount(0);
+      await expect(office.page.locator(".xterm")).toHaveCount(0);
+      await laptop.screenshot({ path: testInfo.outputPath("laptop-terminal.png") });
+
+      // 100 MB, with other calls answered meanwhile.
+      // What is still in use, without what only waits to be collected.
+      const memory = () => office.app.evaluate(() => {
+        process.getBuiltinModule("v8").setFlagsFromString("--expose-gc");
+        (process.getBuiltinModule("vm").runInNewContext("gc") as () => void)();
+        const { heapUsed, external } = process.memoryUsage();
+        return (heapUsed + external) / 2 ** 20;
+      });
+      const before = await memory();
+      const began = Date.now();
+      await type("yes 0123456789012345678901234567890123456789 | head -c 100000000; echo flood-$((1+1))-");
+      let slowest = 0;
+      let most = before;
+      const over = async () => (await text()).includes("flood-2-");
+      while (!await over()) {
+        expect(Date.now() - began).toBeLessThan(120_000);
+        slowest = Math.max(slowest, await laptop.evaluate(async () => {
+          const asked = performance.now();
+          await window.aveApi.getAppInfo();
+          return performance.now() - asked;
+        }));
+        most = Math.max(most, await memory());
+        await laptop.waitForTimeout(200);
+      }
+      const measured = `100 MB in ${Date.now() - began} ms; slowest other call ${Math.round(slowest)} ms; office main process ${Math.round(before)} to ${Math.round(most)} MB`;
+      console.log(measured);
+      expect(slowest, measured).toBeLessThan(2_000);
+      expect(most - before, measured).toBeLessThan(30);
+
+      const columns = async () => {
+        await type("clear; echo columns-$(tput cols)-");
+        await expect(rows).toContainText(/columns-\d+-/u);
+        return Number(/columns-(\d+)-/u.exec(await text())?.[1]);
+      };
+      const wide = await columns();
+      await laptop.setViewportSize({ width: 1000, height: 700 });
+      await expect.poll(columns).toBeLessThan(wide);
+      await laptop.setViewportSize({ width: 1280, height: 860 });
+      await expect.poll(columns).toBe(wide);
+
+      await type("clear; sleep 2; echo later-$((1+2))-");
+      serve.cutLine();
+      await expect(laptop.getByTestId("connection-broken")).toBeVisible();
+      await laptop.keyboard.type("echo typed-blind\n");
+      await laptop.waitForTimeout(3_000);
+      await expect(rows).not.toContainText("later-3-");
+      await laptop.screenshot({ path: testInfo.outputPath("laptop-broken.png") });
+      serve.mend();
+      await expect(rows).toContainText("later-3-");
+      await expect(laptop.getByTestId("connection-broken")).toHaveCount(0);
+      await expect(rows).not.toContainText("typed-blind");
+
+      await laptop.reload();
+      await expect(rows).toContainText("later-3-", { timeout: 30_000 });
+      expect((await text()).split("later-3-")).toHaveLength(2);
+      await type("echo same-$KEPT-");
+      await expect(rows).toContainText("same-7-");
+      await laptop.screenshot({ path: testInfo.outputPath("laptop-terminal-again.png") });
+      await laptop.getByText("Hello from the laptop").first().click();
+    });
     await test.step("a card is answered on the screen that shows the conversation", async () => {
       await say("Write the file");
       await expect(once(laptop)).toBeVisible({ timeout: 30_000 });
@@ -339,6 +418,7 @@ test("a paired computer opens this one, works and answers there as the remote us
       expect(await office.page.evaluate((computer) => window.aveApi.ownComputers.cut(computer), id)).toEqual({ ok: true });
       await expect(laptop.getByText("연결이 끝났습니다.")).toBeVisible();
       await expect.poll(() => model.dropped("A long one")).toBe(true);
+      await expect.poll(() => { try { return process.kill(shellPid, 0); } catch { return false; } }).toBe(false);
       untilCut.settle("Too late.");
       await expect.poll(() => office.app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().length)).toBe(windowsBefore + 1);
       await expect(sender.open(pairingId)).resolves.toEqual({ ok: false, error: "not-paired" });

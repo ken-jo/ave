@@ -571,7 +571,8 @@ describe("terminal review text is display-only", () => {
   it("has one producer, one channel and only drawing consumers", () => {
     expect(files.size).toBeGreaterThan(500);
     expect(users(files, /terminalFileEvidence\.snapshot\(/)).toEqual(["ipc/domains/terminal.ts"]);
-    expect(users(files, /\bfileReviews\b/)).toEqual(["contract/app-contract.ts", "ipc/domains/terminal.ts", "preload/terminal-api-surface.ts"]);
+    expect(users(files, /\bfileReviews\b/)).toEqual(["contract/app-contract.ts", "ipc/domains/terminal.ts", "preload/terminal-api-surface.ts",
+      "shared/remote-environment-access.ts"]);
     expect(users(files, /\blistFileReviews\b/)).toEqual(["preload/terminal-api-surface.ts", "shared/terminal-session.ts",
       "ui/renderer/components/TerminalChangeAnnotations.tsx", "ui/renderer/preview/terminal-file-review.ts"]);
     expect(users(files, /from "[./]*(?:shared|preview)\/terminal-file-review\.js"/)).toEqual(["main/terminal/changed-file-evidence.ts",

@@ -24,6 +24,16 @@ export const REMOTE_CALLS: ReadonlySet<string> = new Set([
   PERMISSIONS.userApprovalRecord,
   CHANNELS.askUserQuestion.pending,
   CHANNELS.askUserQuestion.respond,
+  // The terminals opened there: their owner is that window, and the text typed into them is its person's.
+  CHANNELS.terminal.spawn,
+  CHANNELS.terminal.input,
+  CHANNELS.terminal.resize,
+  CHANNELS.terminal.kill,
+  CHANNELS.terminal.preview,
+  CHANNELS.terminal.blocks,
+  CHANNELS.terminal.block,
+  CHANNELS.terminal.control,
+  CHANNELS.terminal.fileReviews,
   // Projects.
   CHANNELS.workspace.listRoots,
   // What the frame around them shows.
@@ -67,6 +77,9 @@ export const REMOTE_EVENTS: readonly string[] = [
   CHANNELS.approval.settled,
   CHANNELS.askUserQuestion.request,
   CHANNELS.askUserQuestion.timeout,
+  CHANNELS.terminal.data,
+  CHANNELS.terminal.exit,
+  CHANNELS.terminal.controlChanged,
   CHANNELS.chat.sessionsChanged,
   CHANNELS.chat.sessionsDeleted,
   CHANNELS.sessionTasks.changed,

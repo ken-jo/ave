@@ -9,6 +9,7 @@ import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
 import { isRecord } from "../shared/is-record.js";
 import { type MainLayoutSnapshot, parseMainLayout } from "../shared/main-layout.js";
+import { parseTerminalDataEvent, parseTerminalExitEvent } from "../shared/terminal-session.js";
 import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS, REMOTE_EVENTS } from "../shared/remote-environment-access.js";
 import { decodeRemote, encodeRemote, type RemoteCall, type RemoteStreamLine } from "../shared/remote-environment-wire.js";
 import type { AppearanceSettings } from "../shared/appearance-settings.js";
@@ -18,6 +19,8 @@ import { sendScreenDocument, sendScreenFile } from "./remote-environment-files.j
 import { settingsForRemoteScreen } from "./remote-environment-settings.js";
 import { hasConversations } from "./app-state.js";
 import { openRemoteWindow } from "./remote-environment-window.js";
+import { RemoteTerminalOutput } from "./remote-terminal-output.js";
+import { hasRunningTerminal, holdTerminalOutput } from "./terminal/pty-manager.js";
 
 const log = createLogger("remote-environment");
 
@@ -25,6 +28,12 @@ const log = createLogger("remote-environment");
 const MAX_KEPT_BYTES = 8 * 1024 * 1024;
 const ALIVE_EVERY_MS = 15_000;
 const MAX_KEPT_MESSAGES = 200;
+/** What a page arranges for itself; nothing of it is saved at this computer. */
+const OF_THE_PAGE: ReadonlySet<string> = new Set([
+  "activeView", "sidebarState", "sidebarWidth", "sidePanelWidth", "sidePanelFileTreeWidth", "sidePanelSplitPreviewPercent",
+  "sidePanelSplitSubagentPercent", "projectSelection", "lastViewByProject", "recentProjectRoots", "expandedProjectRoots", "homeSeenAtByProject",
+  "homeSeenAtAll",
+]);
 /** How long the window of a closed view waits before it looks whether it is still needed. */
 const UNSEEN_MS = 10 * 60_000;
 type CallAnswer = { readonly value: unknown } | { readonly error: string };
@@ -44,22 +53,29 @@ class OpenScreen {
   /** Messages by the id their sender gave them, with the answer once there is one. A repeated one is not sent again. */
   readonly messages = new Map<string, { asked: string[]; answer?: CallAnswer }>();
 
+  readonly terminals: RemoteTerminalOutput;
   private unseen: ReturnType<typeof setTimeout> | undefined;
 
   constructor(readonly window: MainWindow, readonly environment: RemoteEnvironment) {
+    const windowId = window.id;
+    this.terminals = new RemoteTerminalOutput({
+      send: (event) => this.push({ channel: "chunk" in event ? CHANNELS.terminal.data : CHANNELS.terminal.exit, args: [event] }),
+      hold: (tabId, held) => holdTerminalOutput(tabId, windowId, held),
+    });
     window.on("closed", () => {
+      this.terminals.clear();
       this.endStream();
       clearTimeout(this.unseen);
     });
     this.waitForPage();
   }
 
-  /** Without a page this window stays only for the conversations in it; the page that comes back later opens another. */
+  /** Without a page this window stays only for the conversations and running shells in it; the page that comes back later opens another. */
   private waitForPage(): void {
     clearTimeout(this.unseen);
     this.unseen = setTimeout(() => {
       if (this.window.isDestroyed()) return;
-      if (hasConversations(this.window.webContents)) this.waitForPage();
+      if (hasConversations(this.window.webContents) || hasRunningTerminal(this.window.id)) this.waitForPage();
       else this.window.destroy();
     }, UNSEEN_MS);
     this.unseen.unref();
@@ -72,20 +88,29 @@ class OpenScreen {
     this.kept = [];
     this.unanswered.clear();
     this.keptBytes = 0;
+    this.terminals.clear();
     this.endStream();
     return { at: this.at, page: this.page };
   }
 
-  push(entry: WithoutPlace<RemoteStreamLine>): void {
+  /** Gives the place of the line. */
+  push(entry: WithoutPlace<RemoteStreamLine>): number {
     this.at += 1;
     const line = `${encodeRemote({ at: this.at, ...entry })}\n`;
     this.kept.push({ at: this.at, line });
     this.keptBytes += line.length;
     while (this.keptBytes > MAX_KEPT_BYTES && this.kept.length > 1) this.keptBytes -= this.kept.shift()?.line.length ?? 0;
-    if (!this.stream) return;
-    this.stream.write(line);
+    this.stream?.write(line);
     // A page that cannot follow comes back for the rest.
-    if (this.stream.writableLength > MAX_KEPT_BYTES) this.endStream();
+    if (this.stream && this.stream.writableLength > MAX_KEPT_BYTES) this.endStream();
+    return this.at;
+  }
+
+  /** The page has everything up to `at`: none of it is asked for again. */
+  acknowledge(at: number): void {
+    if (!Number.isSafeInteger(at) || at > this.at) return;
+    while (this.kept[0] && this.kept[0].at <= at) this.keptBytes -= this.kept.shift()?.line.length ?? 0;
+    this.terminals.acknowledge(at);
   }
 
   /** False when lines after `from` are gone. */
@@ -98,11 +123,16 @@ class OpenScreen {
     res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store, no-transform", "x-content-type-options": "nosniff" });
     res.write("\n");
     for (const { at, line } of this.kept) if (at > from) res.write(line);
-    const alive = setInterval(() => res.write("\n"), ALIVE_EVERY_MS);
+    this.terminals.connect(from);
+    const alive = setInterval(() => {
+      if (this.terminals.stuck()) this.endStream();
+      else res.write("\n");
+    }, ALIVE_EVERY_MS);
     res.once("close", () => {
       clearInterval(alive);
       if (this.stream && this.stream !== res) return;
       this.stream = null;
+      this.terminals.disconnect();
       if (!this.window.isDestroyed()) this.waitForPage();
     });
     return true;
@@ -167,10 +197,18 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
     if (channel === undefined) return;
     screen.unanswered.delete(answer.id);
     screen.push({ id: answer.id, ...("error" in given ? given : { value: forPage(screen, channel, given.value) }) });
+    if (channel === CHANNELS.terminal.spawn && isRecord(answer.value) && answer.value.ok === true && typeof answer.value.tabId === "string") {
+      screen.terminals.opened(answer.value.tabId, answer.value.replayed === true && answer.value.scrollback !== undefined);
+    }
   });
   ipcMain.on(CHANNELS.remoteEnvironment.event, ({ sender }, channel: string, args: readonly unknown[]) => {
     const screen = byContents.get(sender);
-    if (screen && REMOTE_EVENTS.includes(channel)) screen.push({ channel, args: args.map((arg) => forPage(screen, channel, arg)) });
+    if (!screen) return;
+    const output = channel === CHANNELS.terminal.data ? parseTerminalDataEvent(args[0]) : null;
+    const exit = channel === CHANNELS.terminal.exit ? parseTerminalExitEvent(args[0]) : null;
+    if (output) screen.terminals.data(output);
+    else if (exit) screen.terminals.exit(exit);
+    else if (REMOTE_EVENTS.includes(channel)) screen.push({ channel, args: args.map((arg) => forPage(screen, channel, arg)) });
   });
 
   const openScreen = async (environment: RemoteEnvironment): Promise<OpenScreen> => {
@@ -200,7 +238,9 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
   const keepLayout = (environment: RemoteEnvironment, args: readonly unknown[]): boolean => {
     const [patch] = args;
     const system = isRecord(patch) && Object.keys(patch).length === 1 && isRecord(patch.system) ? patch.system : null;
-    if (!system || Object.keys(system).length !== 1) return false;
+    if (!system) return false;
+    if (Object.keys(system).every((name) => OF_THE_PAGE.has(name))) return true;
+    if (Object.keys(system).length !== 1) return false;
     const layout = parseMainLayout(system.mainLayout);
     if (layout.ok) layouts.set(environment, layout.layout);
     return layout.ok;
@@ -237,6 +277,12 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
         screen.messages.delete(oldest);
       }
     }
+    const [asked] = args;
+    if (isRecord(asked) && typeof asked.tabId === "string") {
+      // Without a replay the page still has this terminal, and its output goes on.
+      if (channel === CHANNELS.terminal.spawn && asked.replay !== false) screen.terminals.opening(asked.tabId);
+      if (channel === CHANNELS.terminal.kill) screen.terminals.close(asked.tabId);
+    }
     screen.unanswered.set(id, channel);
     screen.window.webContents.send(CHANNELS.remoteEnvironment.call, { id, channel, args } satisfies RemoteCall);
   };
@@ -249,7 +295,7 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
     if (req.method === "GET") {
       if (path === "") {
         return sendScreenDocument(res, {
-          pageToken: session.pageToken, platform: process.platform, endedText: t("remoteEnvironment.ended"),
+          pageToken: session.pageToken, platform: process.platform, endedText: t("remoteEnvironment.ended"), brokenText: t("remoteEnvironment.broken"),
           initialAppearance: { ok: true, appearance: appearance(), glass: "unsupported" },
         });
       }
@@ -263,6 +309,10 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
     if (path === "events") {
       if (!screen.connect(res, Number(body.toString("utf8")))) answer(409);
       return;
+    }
+    if (path === "seen") {
+      screen.acknowledge(Number(body.toString("utf8")));
+      return answer(204);
     }
     if (path !== "call") return answer(404);
     const asked = readCalls(body);

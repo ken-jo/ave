@@ -3910,6 +3910,7 @@ export const en = {
   "chatGroup.openElsewhere": "Open on {computer}.",
   "chatGroup.openAtOpenedComputer": "Open on the connected computer.",
   "chatGroup.bringHere": "Bring it here",
+  "remoteEnvironment.broken": "Connection lost. Reconnecting.",
   "remoteEnvironment.ended": "The connection has ended.",
   "ownComputerJob.cut": "Stopped because this work is no longer permitted.",
   "ownComputerJob.stoppedHere": "Stopped on that computer.",

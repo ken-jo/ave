@@ -3912,6 +3912,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "chatGroup.openElsewhere": "{computer}에서 열려 있습니다.",
   "chatGroup.openAtOpenedComputer": "연결한 컴퓨터에서 열려 있습니다.",
   "chatGroup.bringHere": "여기로 가져오기",
+  "remoteEnvironment.broken": "연결이 끊겼습니다. 다시 연결하는 중입니다.",
   "remoteEnvironment.ended": "연결이 끝났습니다.",
   "ownComputerJob.cut": "더 이상 허용되지 않아 중단했습니다.",
   "ownComputerJob.stoppedHere": "그 컴퓨터에서 중단했습니다.",

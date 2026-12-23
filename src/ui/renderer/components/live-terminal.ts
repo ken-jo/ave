@@ -505,7 +505,8 @@ export class LiveTerminal {
       if (this.state.inputNotice !== notice) this.setState({ inputNotice: notice });
     };
     void this.api.input(ref, data).then(
-      (result) => settle(result.ok ? null : result.error === "invalid-params" ? "too-large" : "not-delivered"),
+      // Without a connection the page itself says so.
+      (result) => settle(result.ok || result.error === "not-connected" ? null : result.error === "invalid-params" ? "too-large" : "not-delivered"),
       () => settle("not-delivered"),
     );
   }
@@ -761,7 +762,8 @@ export class LiveTerminal {
       // own screen, drawn here and nowhere else.
       if (restored || !result.ok || result.replayed) this.initialCommand = undefined;
       if (result.ok) this.drawHistory(result.scrollback ?? "", () => { this.keepable = true; this.prefillCommand(); });
-      for (const notice of notices) this.term.write(diagnostic(notice));
+      // A shell that went on while its page was away is no new one.
+      if (!result.ok || !result.replayed) for (const notice of notices) this.term.write(diagnostic(notice));
       if (!result.ok) {
         this.dropPending();
         this.term.write(diagnostic(this.t(result.reason === "too-many-terminals" ? "ptyTerminal.capacity" : result.reason === "still-closing" ? "ptyTerminal.stillClosing"
