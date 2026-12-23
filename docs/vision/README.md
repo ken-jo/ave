@@ -67,7 +67,7 @@ Checked against the code; source files and tests win if this page drifts.
 - **Agents and remote.** Sub-agents, agent-to-agent (A2A) remote access, a
   headless host, and remote approval from a messaging app (`src/main/`).
 - **Local context.** Projects, memory, local indexing through the Local Indexer
-  plugin, routines, and an audit log, all under `~/.ave/`.
+  plugin, and routines, all under `~/.ave/`.
 
 ## Related
 

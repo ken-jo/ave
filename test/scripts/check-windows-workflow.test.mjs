@@ -281,7 +281,7 @@ it("classifies NSIS extraction identity mismatch distinctly from ACL refusal and
   assert.ok(observer.includes('"-ExpectedInstallingUserSid", expectedInstallingUserSid'));
   assert.match(
     observer,
-    /EXTRACTION_ROUTE_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction route token mismatch: \$\{directory\}: \$\{error\.message\}`[\s\S]*EXTRACTION_IDENTITY_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction installing-user identity mismatch: \$\{directory\}: \$\{error\.message\}`[\s\S]*EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused: \$\{directory\}: \$\{error\.message\}`[\s\S]*capture incomplete[\s\S]*was not observed/u,
+    /EXTRACTION_ROUTE_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction route token mismatch: \$\{directory\}: \$\{error\.message\}`[\s\S]*EXTRACTION_IDENTITY_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction installing-user identity mismatch: \$\{directory\}: \$\{error\.message\}`[\s\S]*EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused: \$\{directory\}: \$\{error\.message\}`[\s\S]*capture incomplete[\s\S]*assertHelperExtraction\(label, observedHelpers\.has\(directory\)\)/u,
   );
   const routeLiteral = smoke.match(/const EXTRACTION_ROUTE_MISMATCH = (\/.*\/u);/)?.[1];
   const identityLiteral = smoke.match(/const EXTRACTION_IDENTITY_MISMATCH = (\/.*\/u);/)?.[1];

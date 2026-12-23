@@ -4,7 +4,7 @@ import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileS
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cardGate } from "../../__tests__/support/forced-shell-card.js";
 import { registerMxcShellLaunchAdmissionFixture } from "../../__tests__/support/mxc-shell-launch-admission.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -15,11 +15,14 @@ import * as hostListener from "../../permissions/egress-host-listener.js";
 import * as invocationProxy from "../../permissions/egress-invocation-listener.js";
 import * as shellPermit from "../../permissions/host-shell-execution-permit.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
+import * as gitDiscovery from "../../permissions/mxc-git-discovery.js";
 import * as mxc from "../../permissions/mxc-windows.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+import { prepareVerifiedWorkspaceGitProbe } from "../../shared/host-git-executable.js";
 import * as policyHome from "../../shared/policy-home.js";
+import { resolveTrustedPowerShellExecutable } from "../../shared/powershell-executable.js";
 import { ToolExecutor } from "../executor.js";
 import type { PowerShellAstSummary } from "../powershell-ast.js";
 import { ToolRegistry } from "../registry.js";
@@ -27,6 +30,15 @@ import * as shellLaunch from "../mxc-shell-launch.js";
 import { PowerShellTool } from "../shell-tools.js";
 
 const LAUNCHER = "fixture-wxc-exec.exe";
+// An elevated runner owns its files as an administrator, and no installation is trusted there. The cases are about an
+// ordinary user's run, so the native facts are reported as in one; the checks that read them stay real.
+const ordinary = vi.hoisted(() => ({ base: null as string | null }));
+vi.mock("../../shared/windows-path-facts.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../shared/windows-path-facts.js")>();
+  const own = (path: string | null | undefined) => ordinary.base !== null && !!path && path.toLowerCase().includes(ordinary.base.toLowerCase());
+  return { ...actual, readWindowsDacls: (...args: Parameters<typeof actual.readWindowsDacls>) => actual.readWindowsDacls(...args).map(row =>
+    ({ ...row, elevated: false, dacl: row.dacl && row.dacl.owner === "S-1-5-32-544" && own(row.canonical) ? { ...row.dacl, owner: row.currentUserSid } : row.dacl })) };
+});
 const child = vi.hoisted(() => ({ outputs: [] as string[] }));
 // The launcher child is replaced; every other process, including the path helper and Git, stays real.
 vi.mock("node:child_process", async importOriginal => {
@@ -70,9 +82,17 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
   const git = (...args: string[]) => execFileSync("git", args, { cwd: base, stdio: "ignore", windowsHide: true,
     env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" } });
 
+  // Each installation is proved once per process and that takes long, so no case pays for it.
+  beforeAll(async () => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    expect(await prepareVerifiedWorkspaceGitProbe(tmpdir())).toBeDefined();
+  });
+  beforeAll(() => { expect(resolveTrustedPowerShellExecutable()).not.toBeNull(); });
+
   beforeEach(() => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     base = realpathSync.native(mkdtempSync(join(tmpdir(), "enclosing-variable-")));
+    ordinary.base = base;
     root = join(base, "repo");
     project = join(root, "app");
     const home = join(base, "home");
@@ -93,6 +113,8 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
     setShellSandboxRequestedAtBoot(true);
     vi.spyOn(mxc, "getHostWxcExecIdentity").mockReturnValue("fixture-launcher");
+    // The launcher is replaced, so the runner's own Windows update level says nothing about these reads.
+    vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
     vi.spyOn(shellPermit, "holdHostShellSpawnDirectory").mockResolvedValue({ assertHeld: () => {},
       command: (executable, args) => ({ executable, args: [...args] }), launcherArgs: ["--hold"], stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], bind: () => undefined, dispose: () => {} });
     vi.spyOn(hostListener, "openHostEgressListener").mockImplementation(async (_token, admission) => {
@@ -121,6 +143,7 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     child.outputs.length = 0;
+    ordinary.base = null;
     await cleanupTmpDir(base);
   });
 

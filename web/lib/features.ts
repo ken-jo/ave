@@ -180,7 +180,7 @@ const ko: Pages = {
       { q: "연결한 터미널에서 명령을 맡기면 매번 확인하나요?", a: koSharedChoice },
       { q: "터미널을 메인 영역으로 옮기면 셸이 다시 시작되나요?", a: "아니요. ‘메인 영역으로 이동’이나 끌어 놓기로 옮겨도 셸과 출력이 그대로 이어집니다. 터미널은 한 번에 한 곳에만 보이고, 메인 영역의 패널을 닫으면 셸도 끝납니다." },
       { q: "명령을 실행하는 동안 직접 조작하려면요?", a: "입력하거나 제어권을 가져오면 에이전트의 조작이 멈춥니다. 입력 줄을 정리한 뒤 제어권을 돌려주세요." },
-      { q: "PowerShell 7이 없으면요?", a: "Windows PowerShell 터미널을 열 수 있습니다. PowerShell 출력에는 UTF-8을 사용합니다. 에이전트는 pwsh 터미널에 직접 입력할 수 없습니다." },
+      { q: "PowerShell 7이 없으면요?", a: "Windows PowerShell 터미널을 열 수 있습니다. PowerShell 출력에는 UTF-8을 사용합니다. 에이전트는 두 버전 모두 PowerShell 터미널에 직접 입력할 수 없습니다." },
       { q: "이전에 허용한 터미널 네트워크 규칙은요?", a: "기존 규칙을 확인하거나 철회할 수 있습니다." },
       { q: "외부 에이전트를 연결할 수 있나요?", a: "Windows와 macOS에서는 설정에서 ave 명령을 설치하세요. ave guide와 ave skills로 사용법을 확인하고 ave mcp로 연결하세요. 위험한 변경은 앱에서 승인합니다." },
     ],
@@ -206,7 +206,7 @@ const ko: Pages = {
       items: [
         { tag: "API 키", title: "제공자 키로", points: ["기본 제공자를 키로 연결", "다른 제공자는 마켓플레이스에서 추가"] },
         { tag: "직접 띄운 서버", title: "OpenAI 호환 엔드포인트", points: ["로컬이나 사내 서버를 주소로 연결", "모델 목록은 엔드포인트에서 동기화", "이미지 입력 지원 여부를 직접 지정 가능"] },
-        { tag: "구독", title: "ChatGPT와 Claude 요금제", points: ["ChatGPT: 브라우저 로그인이나 기기 코드로, 내가 설치한 codex CLI를 격리해 실행", "Claude: Ave가 자동으로 찾은 공식 claude CLI를 앱 전용 설정 폴더로 실행", "구독 자격 증명은 API 키로 바뀌지 않음"] },
+        { tag: "구독", title: "ChatGPT와 Claude 요금제", points: ["ChatGPT 구독: 브라우저 로그인이나 기기 코드로, 내가 설치한 codex CLI를 격리해 실행", "ChatGPT 플랜: CLI 없이 브라우저에서 로그인", "Claude: Ave가 자동으로 찾은 공식 claude CLI를 앱 전용 설정 폴더로 실행", "구독 자격 증명은 API 키로 바뀌지 않음"] },
       ],
     },
     first: {
@@ -259,7 +259,7 @@ const ko: Pages = {
       tags: { gateway: "게이트웨이", noKey: "키 없이 연결", pkg: (v) => `패키지 ${v}`, notListed: "공식 카탈로그에 없음" },
     },
     faqs: [
-      { q: "Claude 구독으로 연결하면 무엇이 달라지나요?", a: "Ave가 자동으로 찾은 공식 claude CLI를 앱 전용 설정 폴더로 실행하고, OAuth 토큰을 읽거나 API 키를 재사용하지 않습니다. CLI 자체 도구는 꺼지고 Ave의 도구만 MCP 브리지로 제공됩니다. 이 경로는 모델 선택과 이미지 첨부가 없습니다." },
+      { q: "Claude 구독으로 연결하면 무엇이 달라지나요?", a: "Ave가 자동으로 찾은 공식 claude CLI를 앱 전용 설정 폴더로 실행하고, OAuth 토큰을 읽거나 API 키를 재사용하지 않습니다. CLI 자체 도구는 꺼지고 Ave의 도구만 MCP 브리지로 제공됩니다. 모델을 직접 고르거나 CLI 기본값을 쓸 수 있습니다. 이 경로에서는 이미지를 첨부할 수 없습니다." },
       { q: "직접 띄운 모델 서버도 쓸 수 있나요?", a: "OpenAI 호환 엔드포인트라면 주소로 연결합니다. 모델 목록은 서버에서 받아 오고, 이미지 입력 지원 여부는 직접 정할 수 있습니다." },
       { q: "모델 정보는 어디서 가져오나요?", a: "공개 모델 카탈로그는 하루에 한 번까지 갱신됩니다. 요청에 계정, 키, 대화는 포함되지 않습니다. 설정 → 모델 → 모델 카탈로그에서 갱신을 끌 수 있습니다." },
       { q: "목록에 없는 제공자는요?", a: "마켓플레이스의 제공자 패키지로 추가합니다. 설정의 모델 탭에 ‘마켓플레이스에서 제공자 더 보기’ 버튼이 있습니다." },
@@ -297,15 +297,15 @@ const ko: Pages = {
       body: "",
       cards: [
         {
-          title: "테마 설정",
-          body: "테마 설정에서 설치한 테마를 선택하세요.",
-          pic: { k: "settings-theme", alt: "테마 설정의 색 테마 목록에 Moonstone, Gallery와 마켓플레이스에서 설치한 Tokyo Night 테마가 있는 화면. 어두운 버전은 Tokyo Night을 켠 상태" },
-          w: 3,
-        },
-        {
           title: "제공자도 패키지로",
           body: "내장 목록에 없는 모델 공급자는 마켓플레이스에서 패키지로 추가하세요.",
           pic: { k: "settings-model", alt: "모델 설정 화면 오른쪽 위의 ‘마켓플레이스에서 제공자 더 보기’ 버튼" },
+          w: 3,
+        },
+        {
+          title: "설치한 제공자 연결",
+          body: "설정 → 모델의 ‘제공자 추가’ 메뉴에서 설치한 제공자를 골라 연결하세요.",
+          pic: { k: "settings-providers", alt: "모델 설정의 ‘제공자 추가’ 메뉴에 OpenAI, Moonshot, xAI, Claude Code, Anthropic Claude, Google Gemini, OpenRouter가 나열된 화면" },
           w: 3,
         },
       ],
@@ -323,7 +323,7 @@ const ko: Pages = {
       title: "공식 카탈로그에 있는 것",
       body: "아래는 카탈로그를 기록한 시점의 예시입니다. 설치할 수 있는 최신 버전은 앱에서 확인하세요.",
       meta: (total, commit) => `패키지 ${total}개 · 카탈로그 커밋 ${commit}`,
-      kinds: { plugin: "플러그인", "agent-plugin": "에이전트 플러그인", mcp: "MCP 서버", skill: "스킬", agent: "에이전트", theme: "테마", language: "언어", provider: "모델 제공자" },
+      kinds: { plugin: "플러그인", "agent-plugin": "에이전트 플러그인", mcp: "MCP 서버", skill: "스킬", agent: "에이전트", language: "언어", provider: "모델 제공자" },
       more: (n) => `외 ${n}개`,
       points: [
         ["커밋에 고정.", "카탈로그의 버전마다 설치할 git 커밋이 적혀 있고, 설치는 그 커밋에 묶입니다."],
@@ -550,7 +550,7 @@ const en: Pages = {
       { q: "Will Ave ask before each command in my bound terminal?", a: enSharedChoice },
       { q: "Does moving a terminal to the main area restart the shell?", a: "No. Move to main area, or dragging the tab, keeps the shell and its output. A terminal shows in one place at a time, and closing its main-area pane ends the shell." },
       { q: "How do I take control?", a: "Type or select Take over to stop agent control. Clear or run the line before selecting Hand back." },
-      { q: "What if PowerShell 7 is missing?", a: "You can open Windows PowerShell. PowerShell output uses UTF-8. Agents cannot type into a pwsh terminal." },
+      { q: "What if PowerShell 7 is missing?", a: "You can open Windows PowerShell. PowerShell output uses UTF-8. Agents cannot type into a terminal running either version of PowerShell." },
       { q: "What happens to earlier terminal network grants?", a: "You can still inspect or revoke them." },
       { q: "Can I connect an external agent?", a: "Install the ave command from Settings on Windows or macOS. Use ave guide and ave skills for help, connect with ave mcp and approve risky changes in the app." },
     ],
@@ -576,7 +576,7 @@ const en: Pages = {
       items: [
         { tag: "API key", title: "With a provider key", points: ["Connect a built-in provider with a key", "Add other providers from Marketplace"] },
         { tag: "Your own server", title: "An OpenAI-compatible endpoint", points: ["A local or company server, by address", "The model list syncs from the endpoint", "Declare image input support yourself if needed"] },
-        { tag: "Subscription", title: "ChatGPT and Claude plans", points: ["ChatGPT: sign in in the browser or with a device code, through the codex CLI you installed, run in isolation", "Claude: the official claude CLI Ave discovers automatically, with an app-owned config folder", "Subscription credentials never become API keys"] },
+        { tag: "Subscription", title: "ChatGPT and Claude plans", points: ["ChatGPT subscription: sign in in the browser or with a device code, through the codex CLI you installed, run in isolation", "ChatGPT plan: sign in through the browser, without a CLI", "Claude: the official claude CLI Ave discovers automatically, with an app-owned config folder", "Subscription credentials never become API keys"] },
       ],
     },
     first: {
@@ -629,7 +629,7 @@ const en: Pages = {
       tags: { gateway: "Gateway", noKey: "No key needed", pkg: (v) => `package ${v}`, notListed: "not in the official catalog" },
     },
     faqs: [
-      { q: "What changes when I connect a Claude subscription?", a: "Ave launches the official claude CLI Ave discovers automatically with an app-owned config folder, and never reads OAuth tokens or reuses API keys. The CLI’s own tools are off; only Ave’s tools are offered, through its MCP bridge. This route has no model choice and no image attachments." },
+      { q: "What changes when I connect a Claude subscription?", a: "Ave launches the official claude CLI Ave discovers automatically with an app-owned config folder, and never reads OAuth tokens or reuses API keys. The CLI’s own tools are off; only Ave’s tools are offered, through its MCP bridge. Choose a model or keep the CLI default. This route does not accept image attachments." },
       { q: "Can I use a model server I run myself?", a: "If it is an OpenAI-compatible endpoint, connect it by address. The model list comes from the server, and you can declare whether it accepts images." },
       { q: "Where does model information come from?", a: "Ave refreshes the public model catalog at most once a day. The request carries no account, key or conversation. Turn refresh off in Settings → Model → Model catalog." },
       { q: "What about a provider that isn’t listed?", a: "Add it as a provider package from a marketplace. The Model tab has a More providers in Marketplace button." },
@@ -667,15 +667,15 @@ const en: Pages = {
       body: "",
       cards: [
         {
-          title: "Theme settings",
-          body: "Select installed themes in Theme settings.",
-          pic: { k: "settings-theme", alt: "The color theme list in Theme settings with Moonstone, Gallery and the Tokyo Night theme installed from the marketplace; the dark version shows Tokyo Night turned on" },
-          w: 3,
-        },
-        {
           title: "Providers are packages too",
           body: "A model provider that isn’t built in is added as a marketplace package.",
           pic: { k: "settings-model", alt: "The Model settings with a More providers in Marketplace button at the top right" },
+          w: 3,
+        },
+        {
+          title: "Connect an installed provider",
+          body: "Choose the provider you installed from the Add provider menu in Settings → Model.",
+          pic: { k: "settings-providers", alt: "The Add provider menu in the Model settings listing OpenAI, Moonshot, xAI, Claude Code, Anthropic Claude, Google Gemini and OpenRouter" },
           w: 3,
         },
       ],
@@ -693,7 +693,7 @@ const en: Pages = {
       title: "What the official catalog holds",
       body: "These examples come from a catalog snapshot. Check the app for versions available to install.",
       meta: (total, commit) => `${total} packages · catalog commit ${commit}`,
-      kinds: { plugin: "Plugins", "agent-plugin": "Agent plugins", mcp: "MCP servers", skill: "Skills", agent: "Agents", theme: "Themes", language: "Languages", provider: "Model providers" },
+      kinds: { plugin: "Plugins", "agent-plugin": "Agent plugins", mcp: "MCP servers", skill: "Skills", agent: "Agents", language: "Languages", provider: "Model providers" },
       more: (n) => `and ${n} more`,
       points: [
         ["Pinned to commits.", "Every catalog version names the git commit it installs from, and the install is bound to that commit."],

@@ -49,8 +49,8 @@ export function getDownloads(locale: Locale): DownloadTarget[] {
     {
       os: "mac",
       osLabel: "macOS",
-      title: "Apple Silicon",
-      format: "DMG, arm64",
+      title: en ? "macOS 15 or later" : "macOS 15 이상",
+      format: "DMG, Apple Silicon",
       href: latest("mac-arm64.dmg"),
       setupNote: en
         ? "This build is unsigned. Open the DMG, drag Ave into Applications, then run these commands in Terminal."
