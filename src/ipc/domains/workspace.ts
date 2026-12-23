@@ -1153,7 +1153,6 @@ export function registerWorkspaceHandlers(
       const options = searchOptions(rawOptions);
       if (options === null) return { ok: false, error: "invalid-query" };
       const { folder: rawFolder, box } = options;
-      const requester = box === undefined ? {} : { box: `${e.sender.id}:${box}` };
       if (process.platform !== "win32") {
         let scope: { cwd: string; extraAllowed: string[] };
         let roots: WorkspaceRoot[];
@@ -1178,7 +1177,7 @@ export function registerWorkspaceHandlers(
           roots: roots.map((root) => root.path),
           cwd: scope.cwd,
           extraAllowed: scope.extraAllowed,
-          ...requester,
+          box,
           ...(folder ? { folder } : {}),
         });
         return { ok: true, ...result };
@@ -1211,7 +1210,7 @@ export function registerWorkspaceHandlers(
         nativeRoots,
         cwd: scope.cwd,
         extraAllowed: scope.extraAllowed,
-        ...requester,
+        box,
         ...(folder ? { folder } : {}),
       }, withDrive);
       return { ok: true, ...result };

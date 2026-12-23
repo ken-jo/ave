@@ -22,7 +22,7 @@ export interface WorkspaceFileSearchResult {
   listingCut: boolean;
 }
 
-export interface WorkspaceFileMatch {
+interface WorkspaceFileMatch {
   path: string;
   relativePath: string;
   root: string;

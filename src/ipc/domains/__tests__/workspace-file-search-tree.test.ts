@@ -187,10 +187,10 @@ describe("a newer search from the same box", () => {
       reached();
       return held;
     };
-    const older = search("deep", root, "1:a");
+    const older = search("deep", root, "a");
     await started;
-    const newer = search("deep-a", root, "1:a");
-    const elsewhere = search("deep-a", root, "1:b");
+    const newer = search("deep-a", root, "a");
+    const elsewhere = search("deep-a", root, "b");
     release();
     expect(await older).toEqual({ matches: [], truncated: false, listingCut: false });
     expect(names(await newer)).toEqual(["one/two/deep-a.ts"]);

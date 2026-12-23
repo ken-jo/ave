@@ -19,7 +19,7 @@ import { clearWorkspaceFileSearchCache, searchWorkspaceFiles } from "../workspac
 describe("searchWorkspaceFiles in-flight listing", () => {
   it("refreshes concurrent Windows listings and coalesces other listings", async () => {
     clearWorkspaceFileSearchCache();
-    const args = (query: string) => ({ query, roots: ["/ws"], cwd: "/ws", extraAllowed: [], box: "1:a" });
+    const args = (query: string) => ({ query, roots: ["/ws"], cwd: "/ws", extraAllowed: [], box: "a" });
     const results = await Promise.all([
       searchWorkspaceFiles(args("a")),
       searchWorkspaceFiles(args("ap")),
