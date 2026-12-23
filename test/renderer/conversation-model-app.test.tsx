@@ -10,7 +10,7 @@ const EASY = "claude-sonnet-4-5";
 
 async function openWindow(own: boolean) {
   const settings = { ...fakeAppSettings(), activeChatModel: { kind: "none" as const, reason: "no-connected-provider" as const } };
-  const app = await renderApp({ getSettings: async () => settings, hasApiKey: async () => false } as Parameters<typeof renderApp>[0]);
+  const app = await renderApp({ getSettings: async () => settings, hasApiKey: false });
   const { api, container } = app;
   const sessionId = (await api.chatGetHistory()).sessionId as string;
   const show = async (pick: ConversationModelView["pick"]) => {
