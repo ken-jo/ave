@@ -27,6 +27,6 @@ export function holdJobShellToFolder(sessionId: string, folder: string): () => v
   return holdJobShellProfile(sessionId, {
     readRoots: [folder, ...toolchainReadRoots], writeRoots: [folder], toolchainReadRoots,
     // A project inside the permitted folder is part of it.
-    readDenyRoots: elsewhere.filter((root) => !isGrantPathWithin(root, folder)),
+    readDenyRoots: elsewhere.filter((root) => !isGrantPathWithin(folder, root)),
   });
 }

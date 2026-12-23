@@ -793,11 +793,15 @@ print scalar <$peer>;
     }
   }, LAUNCHER_START_TIMEOUT_MS);
 
-  it("holds the shell of a job from another computer to its folder, whatever program reads", async () => {
+  it.each(["beside", "inside"])("holds the shell of a job from another computer to its folder %s the home folder, whatever program reads", async (place) => {
+    if (place === "inside") {
+      project = join(home, "repo", "reports");
+      mkdirSync(project, { recursive: true });
+    }
     startEgressRelayService({ ask: async () => false });
     const other = join(root, "other");
     mkdirSync(other);
-    for (const folder of [other, home, root]) writeFileSync(join(folder, "secret.txt"), "OUTSIDE");
+    for (const folder of [other, home, root, dirname(project)]) writeFileSync(join(folder, "secret.txt"), "OUTSIDE");
     writeFileSync(join(project, "own.txt"), "INSIDE");
     symlinkSync(join(other, "secret.txt"), join(project, "link.txt"));
     const command = [
@@ -815,8 +819,10 @@ print scalar <$peer>;
     expect((await launch("own-conversation")).stdout).toContain("OUTSIDE");
     const release = holdJobShellToFolder("job", project);
     try {
-      // The listing of the parent names nothing.
-      expect(await launch("job")).toMatchObject({ code: 0, rejected: false, stdout: "..:\nINSIDE42written\n" });
+      const held = await launch("job");
+      expect(held).toMatchObject({ code: 0, rejected: false });
+      // A listing outside gives at most the heading `ls` itself writes, and no name.
+      expect(held.stdout.split("\n").filter((line) => line && !line.endsWith(":"))).toEqual(["INSIDE42written"]);
     } finally {
       release();
     }
