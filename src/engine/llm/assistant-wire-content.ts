@@ -8,7 +8,7 @@ export function selectAssistantWireThinkingBlocks(
 ): ThinkingBlock[] {
   if (vendor !== undefined && vendor !== "claude") return [];
   return (blocks ?? []).filter(
-    (block) => typeof block.signature === "string" && block.signature.length > 0,
+    (block) => Boolean(block.signature) || Boolean(block.redactedData),
   );
 }
 

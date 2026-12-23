@@ -48,7 +48,6 @@ import {
 } from "../../../shared/llm-vendor-defaults.js";
 import { createLogger } from "../../../lib/logger.js";
 import { normalizeLocalUserContentParts } from "../../../main/subscription-attachment-input.js";
-import { extractSignatureSafely } from "./signature-shim.js";
 import {
   OPENROUTER_MARKED_MODELS,
   cachedSystemPrompt,
@@ -1051,14 +1050,10 @@ export class VercelUnifiedProvider implements LLMProvider {
 //   - tool_result → { role: "tool", content: [{ type: "tool-result", ... }] }
 //
 // P3 — Claude thinkingBlocks round-trip:
-//   - assistant.thinkingBlocks[] → prepended as { type: "reasoning", text,
-//     providerOptions: { anthropic: { signature } } } parts when vendor="claude".
-//     Outbound reasoning parts carry `providerOptions.anthropic.signature`;
-//     inbound stream events arrive via `providerMetadata.anthropic.signature`.
-//     Order matters: reasoning parts must precede text and tool-call parts so
-//     Anthropic's signature-verified thinking chain is echoed verbatim.
-//   - Blocks with missing/empty signatures are skipped (log-and-skip via
-//     extractSignatureSafely below) — Anthropic rejects tampered echoes.
+//   - assistant.thinkingBlocks[] → { type: "reasoning" } parts carrying
+//     `providerOptions.anthropic.signature` (or `redactedData`) when
+//     vendor="claude", each where the response had it: the provider checks a
+//     block against everything before it, its own message included.
 //   - [HIGH PRIVACY] thinkingBlocks MUST NOT be serialised when outgoing vendor
 //     is NOT "claude". Pass `vendor` to genericToModelMessages() to enforce this.
 // -----------------------------------------------------------------------
@@ -1069,7 +1064,7 @@ type AssistantPart =
   | {
       type: "reasoning";
       text: string;
-      providerOptions?: { anthropic?: { signature: string } };
+      providerOptions: { anthropic: Pick<ThinkingBlock, "signature" | "redactedData"> };
     }
   | {
       type: "tool-call";
@@ -1248,9 +1243,14 @@ export function genericToModelMessages(
     if (msg.role === "assistant") {
       const parts: AssistantPart[] = [];
 
-      // Reasoning FIRST — Anthropic requires thinking blocks to precede text
-      // and tool_use in the content array, with signatures verbatim from the
-      // prior turn.
+      // Text and tool calls emitted so far; each thinking block goes back after exactly what the response held before it.
+      const calls = msg.toolCalls ?? [];
+      let textSent = 0;
+      let callsSent = 0;
+      const pushTextUpTo = (end: number): void => {
+        if (end > textSent) parts.push({ type: "text", text: msg.content.slice(textSent, end) });
+        textSent = Math.max(textSent, end);
+      };
       // [HIGH PRIVACY] thinkingBlocks are Claude-specific signed thoughts.
       // They MUST NOT be forwarded to non-Claude vendors (Gemini/OpenAI do not
       // understand them and the signed content must not leave the Claude path).
@@ -1258,20 +1258,8 @@ export function genericToModelMessages(
       if (vendor === "claude" && replayableThinking.length !== (msg.thinkingBlocks?.length ?? 0)) {
         messageMapperLog.warn("thinkingBlock missing signature — skipping");
       }
-      for (const tb of replayableThinking) {
-        parts.push({
-          type: "reasoning",
-          text: tb.thinking,
-          providerOptions: { anthropic: { signature: tb.signature } },
-        });
-      }
-
-      if (msg.content) {
-        parts.push({ type: "text", text: msg.content });
-      }
-
-      if (msg.toolCalls) {
-        for (const tc of msg.toolCalls) {
+      const pushCallsUpTo = (end: number): void => {
+        for (const tc of calls.slice(callsSent, end)) {
           const call = projectToolCallForWire(tc);
           // A non-object `input` must never reach the wire. Providers whose
           // chat template iterates the argument object reject the ENTIRE
@@ -1293,7 +1281,19 @@ export function genericToModelMessages(
             input: wireInput,
           });
         }
+        callsSent = Math.max(callsSent, end);
+      };
+      for (const tb of replayableThinking) {
+        pushTextUpTo(tb.textBefore ?? 0);
+        pushCallsUpTo(tb.callsBefore ?? 0);
+        parts.push({
+          type: "reasoning",
+          text: tb.thinking,
+          providerOptions: { anthropic: tb.redactedData ? { redactedData: tb.redactedData } : { signature: tb.signature } },
+        });
       }
+      pushTextUpTo(msg.content.length);
+      pushCallsUpTo(calls.length);
 
       // Omit the message entirely when there is neither visible text nor any
       // tool calls — SDK providers reject empty assistant turns with 400.
@@ -1368,23 +1368,26 @@ function usesNativeToolResultImageWire(vendor: LLMVendor): boolean {
 //   - 'error'           → { type: 'error', error }
 //
 // P3 — Claude signature capture:
-//   Anthropic extended-thinking emits reasoning-start/delta/end per block.
-//   The signature arrives on reasoning-end's providerMetadata.anthropic.signature
-//   (upstream vercel/ai#11688, landed in v6; we pin ai@~6.0.168).
+//   Extended thinking streams reasoning-start/delta/end per block. @ai-sdk/anthropic
+//   puts the signature on an empty reasoning-delta just before the end, and a
+//   redacted block's payload on its reasoning-start.
 //
-//   CRITICAL (per design doc §5.2 P3): signatures MUST be consumed from
-//   fullStream events, NEVER from onFinish() callbacks or result.response.messages
-//   aggregation — those paths have been observed to drop signatures
-//   (upstream vercel/ai#12433).
+//   Read them from fullStream events, NEVER from onFinish() callbacks or
+//   result.response.messages aggregation — those paths have been observed to
+//   drop signatures (upstream vercel/ai#12433).
 //
-//   Per-block accumulation: key = reasoning block id; attach signature on
-//   reasoning-end; emit thinkingBlocks[] on final `message_complete`. Blocks
-//   whose signature is missing/empty are dropped by extractSignatureSafely
-//   (log-and-skip — Anthropic rejects tampered thinking-block echoes).
+//   Finished blocks go out on the final `message_complete`, all or none: the
+//   provider rejects a run of blocks with one missing, so a response with an
+//   unsigned block replays no thinking. A stopped stream has no
+//   `message_complete`, so it replays none either.
 // -----------------------------------------------------------------------
 const streamMapperLog = createLogger("stream-mapper");
 
 type AnyStreamPart = Record<string, unknown> & { type: string };
+
+function anthropicMetadata(part: AnyStreamPart): { signature?: unknown; redactedData?: unknown } | undefined {
+  return (part.providerMetadata as { anthropic?: { signature?: unknown; redactedData?: unknown } } | undefined)?.anthropic;
+}
 
 type StreamUsageRaw = {
   inputTokens?: number;
@@ -1406,10 +1409,16 @@ export async function* fullStreamToStreamEvent(
   stream: AsyncIterable<AnyStreamPart>,
   vendor: VercelVendor,
 ): AsyncIterable<StreamEvent> {
-  // Per-reasoning-block accumulator. Key = block id. Value = accumulated text.
-  const reasoningBuffers = new Map<string, string>();
-  // Completed thinking blocks (signature verified) across the whole turn.
+  // Open reasoning blocks by id.
+  const openReasoning = new Map<string, ThinkingBlock>();
+  // Finished thinking blocks of the response, in order.
   const thinkingBlocks: ThinkingBlock[] = [];
+  let unsignedThinking = false;
+  // The provider rejects a text block of only whitespace, which is what such text before a thinking block would become.
+  let blankTextBeforeThinking = false;
+  let textSinceThinking = "";
+  let textChars = 0;
+  let toolCallCount = 0;
   // One-hour cache writes the steps reported; only a step's provider metadata carries the Messages API usage split.
   let cacheWrite1hTokens: number | undefined;
 
@@ -1417,18 +1426,28 @@ export async function* fullStreamToStreamEvent(
     switch (part.type) {
       case "text-delta": {
         const text = (part as { text?: string }).text ?? "";
+        textChars += text.length;
+        textSinceThinking += text;
         if (text) yield { type: "text_delta", text };
         break;
       }
       case "reasoning-start": {
         const id = (part as { id?: string }).id ?? "";
-        if (id && reasoningBuffers.has(id)) {
+        if (id && openReasoning.has(id)) {
           // eslint-disable-next-line no-console
           streamMapperLog.warn(
             `duplicate reasoning-start id ${id} — deltas will merge`,
           );
         } else if (id) {
-          reasoningBuffers.set(id, "");
+          if (textSinceThinking.length > 0 && textSinceThinking.trim().length === 0) blankTextBeforeThinking = true;
+          textSinceThinking = "";
+          const redactedData = anthropicMetadata(part)?.redactedData;
+          openReasoning.set(id, {
+            thinking: "",
+            ...(typeof redactedData === "string" ? { redactedData } : {}),
+            ...(textChars > 0 ? { textBefore: textChars } : {}),
+            ...(toolCallCount > 0 ? { callsBefore: toolCallCount } : {}),
+          });
         }
         break;
       }
@@ -1436,35 +1455,27 @@ export async function* fullStreamToStreamEvent(
         const text = (part as { text?: string }).text ?? "";
         const id = (part as { id?: string }).id ?? "";
         if (text) yield { type: "reasoning_delta", text };
-        if (id) {
-          reasoningBuffers.set(id, (reasoningBuffers.get(id) ?? "") + text);
+        const block = openReasoning.get(id);
+        if (block) {
+          block.thinking += text;
+          const signature = anthropicMetadata(part)?.signature;
+          if (typeof signature === "string") block.signature = signature;
         }
         break;
       }
       case "reasoning-end": {
         const id = (part as { id?: string }).id ?? "";
-        if (!reasoningBuffers.has(id)) {
+        const block = openReasoning.get(id);
+        if (!block) {
           // eslint-disable-next-line no-console
           streamMapperLog.warn(
             `reasoning-end for unknown id ${id}`,
           );
           break;
         }
-        const thinking = reasoningBuffers.get(id) ?? "";
-        reasoningBuffers.delete(id);
-        // A signed thinking block is an Anthropic construct: only that wire
-        // attaches a signature, and only that wire requires the verbatim echo
-        // (genericToModelMessages already drops thinkingBlocks for every other
-        // vendor). Asking the shim about a part that never carried a signature
-        // made it warn on every reasoning block of every other model, which
-        // buried the one case the shim exists to surface.
-        if (vendor === "claude") {
-          const signature = extractSignatureSafely(part);
-          if (signature !== null) {
-            thinkingBlocks.push({ thinking, signature });
-          }
-          // Missing-signature case: log-and-skip (already logged inside shim).
-        }
+        openReasoning.delete(id);
+        if (block.signature || block.redactedData) thinkingBlocks.push(block);
+        else unsignedThinking = true;
         break;
       }
       case "tool-call": {
@@ -1479,6 +1490,7 @@ export async function* fullStreamToStreamEvent(
             `tool-call ${p.toolName} arguments were not usable (${normalized.invalidInput.reason}, ${normalized.invalidInput.rawChars} chars) — answering with an error`,
           );
         }
+        toolCallCount += 1;
         yield {
           type: "tool_call",
           id: p.toolCallId,
@@ -1557,10 +1569,15 @@ export async function* fullStreamToStreamEvent(
           ));
           return;
         }
+        // Only Claude signs its thinking; every other model's blocks are unsigned and shown, never replayed.
+        const replayable = vendor === "claude" && !unsignedThinking && !blankTextBeforeThinking && thinkingBlocks.length > 0;
+        if (vendor === "claude" && unsignedThinking) {
+          streamMapperLog.warn("reasoning block missing signature — this response's thinking is not replayed");
+        }
         yield {
           type: "message_complete",
           stopReason,
-          ...(thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
+          ...(replayable ? { thinkingBlocks } : {}),
           usage,
         };
         break;

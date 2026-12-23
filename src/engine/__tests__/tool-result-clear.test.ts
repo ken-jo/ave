@@ -9,6 +9,7 @@ import {
   estimateMessagesTokens,
   TOOL_RESULT_CLEAR_KEEP_TURNS,
   TOOL_RESULT_CLEAR_MIN_TOKENS,
+  applyRequestImageBound,
 } from "../auto-compact.js";
 import { promptCacheLifetimeMs } from "../llm/vercel/prompt-cache.js";
 import { genericToModelMessages } from "../llm/vercel/adapter.js";
@@ -336,5 +337,22 @@ describe("markToolResultStubbed: thinking and read_file pointers per reason", ()
     history.appendToolResult({ role: "tool_result", toolUseId: "toolu_new", toolName: "read_file", content: BIG });
     // y (sent), then x (sent, but a pointer names it), then the unseen result.
     expect(history.stubLargestToolResultsUntil(() => false, { prefixCheckedThinking: true })).toEqual(["toolu_y", "toolu_x", "toolu_new"]);
+  });
+});
+
+describe("the request image bound and signed thinking", () => {
+  it.each([[true, ["before", "open"]], [false, ["before"]]])("stops sending blocks after the first withheld image (open round kept: %s)", (keepOpenToolRound, kept) => {
+    const history = new ConversationHistory();
+    const round = (id: string, image: boolean): void => {
+      history.append({ role: "assistant", content: "", toolCalls: [{ id, name: "shot", input: {} }], thinkingBlocks: [{ thinking: id, signature: `sig-${id}` }] });
+      history.append({ role: "tool_result", toolUseId: id, toolName: "shot", content: "page", ...(image ? { image: { data: "aGVsbG8=", mimeType: "image/png" } } : {}) });
+    };
+    history.append({ role: "user", content: "look" });
+    round("before", true);
+    round("between", true);
+    round("open", true);
+    expect(applyRequestImageBound(history, 1, { keepOpenToolRound })).toBe(1);
+    expect(history.getMessages().flatMap((row) =>
+      row.role === "assistant" && row.meta?.replayedThinkingWithheld !== true ? [row.toolCalls?.[0]?.id] : [])).toEqual(kept);
   });
 });
