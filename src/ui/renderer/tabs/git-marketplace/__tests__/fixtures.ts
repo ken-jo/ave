@@ -136,7 +136,7 @@ export function installPlan(item: CatalogEntryView, overrides: Partial<InstallPl
     runsCode: item.runsCode,
     authority: { capabilities: [], networkHosts: ["api.example.com"], secrets: [], pluginAccess: [], dependencies: [], filesystem: [] },
     components: null,
-    hookConfinement: "user-permissions",
+    startConfinement: "off",
     rungs: [],
     notInstalled: [],
     mcp: null,

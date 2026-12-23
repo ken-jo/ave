@@ -73,7 +73,7 @@ const PROTECTED_NAMES: readonly ReadFixture[] = [
 describe.runIf(process.platform === "win32")("native scoped read protection", () => {
   registerMxcShellLaunchAdmissionFixture();
 
-  it.for(["runner cache", "isolated local app data"] as const)("applies the contained read decision through the conversation batch with %s", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async (layout, { skip }) => {
+  it.for(["runner cache", "isolated local app data", "an ordinary repository"] as const)("applies the contained read decision through the conversation batch with %s", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async (layout, { skip }) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const capability = await requireMxcCapability(skip);
     const explicitScratch = inject("explicitTestTmpRoot");
@@ -104,8 +104,15 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
     const marker = randomUUID();
     const { gate, cards } = cardGate("allow-once");
     const localAppData = join(directory, "mxc-cache");
+    const isolated = layout !== "runner cache";
+    const initRepository = (path: string): string[] => {
+      execFileSync("git", ["init", "-q", "--", path], {
+        cwd: directory, stdio: "ignore", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" },
+      });
+      return ["alternates", "http-alternates"].map(name => join(path, ".git", "objects", "info", name));
+    };
     try {
-      if (layout === "isolated local app data") {
+      if (isolated) {
         // The test runtime selector takes mxc-cache beneath the sandbox base.
         mkdirSync(join(localAppData, "Temp"), { recursive: true });
         mkdirSync(syntheticAveHome);
@@ -116,8 +123,9 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       mkdirSync(project, { recursive: true });
       writeFileSync(join(project, "notes.txt"), marker);
       writeFileSync(protectedPath, randomUUID());
+      const absentNames = layout === "an ordinary repository" ? initRepository(project) : [];
       const runtimeRoot = establishMxcRuntimeRoot();
-      if (layout === "isolated local app data") {
+      if (isolated) {
         expect(mxc.isWindowsPathAtOrUnder(runtimeRoot, localAppData)).toBe(true);
         expect(runtimeRoot.toLowerCase().split("\\")).not.toContain(".ave");
       }
@@ -134,7 +142,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       const tool = new PowerShellTool();
       const execute = vi.spyOn(tool, "execute");
       registry.register(tool);
-      const run = async (command: string, approval = { gate, cards }) => {
+      const run = async (command: string, approval = { gate, cards }, additionalDirectories: readonly string[] = []) => {
         const executor = new ToolExecutor(registry, undefined, permissions, undefined, approval.gate);
         const previousCards = approval.cards().length;
         execute.mockClear();
@@ -142,7 +150,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         const batch = await executor.executeConversationBatch(
           [{ id: randomUUID(), name: tool.name, input: { command } }],
           { sessionId: randomUUID(), executionCwd: project, interceptedMetaToolHandler: async () => null,
-            permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive" } },
+            permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories } },
         );
         if (batch.outcome !== "completed") throw new Error(`Unexpected batch outcome: ${batch.outcome}`);
         expect(batch.results).toHaveLength(1);
@@ -173,6 +181,25 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
           message: "Incomplete protected read coverage: Protected read deny covers a required launch path",
         }) });
         expect(variable).toMatchObject({ cards: 0, executed: 0, payloads: [],
+          result: { is_error: true, content: expect.stringContaining("Use a literal") } });
+        return;
+      }
+      if (layout === "an ordinary repository") {
+        const second = join(parent, "second");
+        absentNames.push(...initRepository(second));
+        const beside = await run("$p = 'notes.txt'; Get-Content $p", undefined, [second]);
+        for (const [read, stores] of [[variable, [project]], [beside, [project, second]]] as const) {
+          expect.soft(read).toMatchObject({ executed: 1, sandboxed: true, result: { content: expect.stringContaining(marker) } });
+          expect.soft(read.payloads).toHaveLength(1);
+          const denied = read.payloads[0]?.filesystem.deniedPaths.map(path => path.toLowerCase()) ?? [];
+          for (const store of stores) expect.soft(denied).toContain(join(store, ".git").toLowerCase());
+        }
+        const control = await run("$p = '.git/HEAD'; Get-Content $p");
+        expect.soft(control.result?.content).not.toContain("refs/heads");
+        expect.soft(absentNames.filter(existsSync)).toEqual([]);
+        const linked = join(project, "linked.txt");
+        linkSync(protectedPath, linked);
+        expect.soft(await run("$p = 'notes.txt'; Get-Content $p")).toMatchObject({ cards: 0, executed: 0, payloads: [],
           result: { is_error: true, content: expect.stringContaining("Use a literal") } });
         return;
       }
@@ -467,7 +494,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       commandLine.mockRestore();
       transport.mockRestore();
       policy.mockRestore();
-      if (layout === "isolated local app data") vi.unstubAllEnvs();
+      if (isolated) vi.unstubAllEnvs();
       rmSync(directory, { recursive: true, force: true });
     }
   });

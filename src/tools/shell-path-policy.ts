@@ -51,6 +51,8 @@ export interface ShellPathPolicyViolation {
   fromVariable?: true;
   /** The command was never judged: its parser could not run. */
   parserFailed?: true;
+  /** The path lies outside the allowed folders and the command certainly writes it. Never decides admission. */
+  outsideWrite?: true;
 }
 
 // Exempt only public child standard streams; arbitrary descriptor paths can expose other files.

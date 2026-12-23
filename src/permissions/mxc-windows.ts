@@ -32,6 +32,7 @@ import {
 import { errorMessage } from "../shared/error-message.js";
 import { getHostResources } from "../main/host-resources.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
+import type { MxcEarlyStartAnswer } from "./mxc-start-watch.js";
 import { compileGlobMatcher, globToRegExp } from "../lib/glob-matcher.js";
 import { isPlainWindowsPathComponent } from "../shared/windows-path-spelling.js";
 import { createSensitivePathMatcher, protectedControlEntryFor } from "./sensitive-paths.js";
@@ -245,7 +246,7 @@ type MxcRawIpProbeEvidence = Readonly<Record<MxcRawIpTarget, MxcRawIpTargetResul
 };
 type MxcStartDiagnostic = "STATUS_DLL_INIT_FAILED" | "nonzero-exit" | "launch-rejected" | "startup-deadline"
   | "unsupported-arch" | "runtime-root-unproved" | "base-container-start-failed";
-type MxcStartSupport = Extract<MxcSupport, { state: "unavailable" }>
+export type MxcStartSupport = Extract<MxcSupport, { state: "unavailable" }>
   | (Extract<MxcSupport, { state: "available" }> & { readonly rawIpProbe?: MxcRawIpProbeVerdict });
 type MxcLanProbeTarget = { readonly address: string; readonly port: number };
 type MxcHostIpv6Route = "absent" | "present" | "unknown";
@@ -664,7 +665,7 @@ async function closeMxcStartupListener(release: () => Promise<void>): Promise<bo
 
 // The slow half of detectMxcSupport (a cold container start; up to a minute): run after detectMxcPrerequisites passed, off the boot path.
 export async function probeMxcPowerShellStart(
-  deps: DetectMxcSupportDeps, openListener?: typeof openInvocationProxyListener,
+  deps: DetectMxcSupportDeps, openListener?: typeof openInvocationProxyListener, early?: MxcEarlyStartAnswer,
 ): Promise<MxcStartSupport> {
   const isWindows = deps.platform === "win32";
   const unavailable = (reason: MxcUnavailableReason, detail: string): MxcStartSupport => ({
@@ -700,6 +701,10 @@ export async function probeMxcPowerShellStart(
 
   const measure = isWindows && openListener !== undefined;
   const available = { state: "available", windowsBuild: deps.windowsBuild } as const;
+  const supportFrom = ({ code, stdout, stderr }: MxcRunResult): MxcStartSupport => {
+    const start = classifyMxcStartProbe(code, stdout, stderr);
+    return start.ok ? available : unavailable(start.reason, start.detail);
+  };
   let rawIpProbe: MxcRawIpProbeVerdict = { rawIp: "unknown", reason: "listener-unavailable", reachableTargets: [], udpArrival: "unmeasured" };
   let result: Awaited<ReturnType<typeof launch>> | undefined;
   try {
@@ -782,7 +787,9 @@ export async function probeMxcPowerShellStart(
             if (helper !== undefined && after !== undefined) log.warn(mxcProbeHelperWarning(helper, after, "after-spawn"));
             const helperHeld = helper !== undefined && after === undefined;
             const evidence = parsed === undefined || helperHeld ? parsed : { ...parsed, capabilitySids: null };
-            const udpArrival = await udp?.observe(evidence?.udp ?? "unmeasured", MXC_RAW_IP_TARGET_TIMEOUT_MS) ?? "unmeasured";
+            if (started !== undefined) early?.onAnswer(supportFrom(started));
+            const watch = udp?.observe(evidence?.udp ?? "unmeasured", MXC_RAW_IP_TARGET_TIMEOUT_MS);
+            const udpArrival = await (watch && early ? raceWithAbort(watch, early.signal).catch(() => undefined) : watch) ?? "unmeasured";
             rawIpProbe = classifyMxcRawIpProbe(evidence, controlRefused, udpArrival, {
               hostIpv6Route: hostNetwork?.hostIpv6Route ?? "unknown",
               launchMode: result?.request.runtimeConfig.networkProxy === listener.url ? "proxy" : undefined,
@@ -811,9 +818,8 @@ export async function probeMxcPowerShellStart(
       const isSessionFailure = (code !== null && (code >>> 0) === 0xc0000142) || /STATUS_DLL_INIT_FAILED|0xC0000142/i.test(`${stdout}\n${stderr}`);
       return unavailable(isSessionFailure ? "unverified-session" : "powershell-start-failed", detail);
     }
-    const start = classifyMxcStartProbe(started.code, started.stdout, started.stderr);
-    if (!start.ok) return unavailable(start.reason, start.detail);
-    if (!measure) return available;
+    const support = supportFrom(started);
+    if (support.state !== "available" || !measure) return support;
     log.info({ launcherSha256: pinnedWxcExecSha256(deps.arch), schema: request.version,
       network: request.network, windowsBuild: deps.windowsBuild }, "MXC raw IP startup measurement");
     if (rawIpProbe.udpArrival !== "arrived" && rawIpProbe.reachableTargets.length > 0) log.warn("raw-ip-reachable");
@@ -1098,6 +1104,7 @@ export interface MxcPolicyRows {
   // The write floor.
   readonly writeFloor: readonly string[];
   readonly requiredWriteDenies: readonly string[];
+  readonly ownWorktreeConfigs: readonly string[];
   // The protected read floor (`secrets` rows). A grant at or beneath one is dropped.
   readonly protectedFloor: readonly string[];
   // Host-minted pierces. A grant at or beneath one is not dropped by the floor.
@@ -1131,6 +1138,7 @@ export function mxcPolicyRows(model: PolicyModel): MxcPolicyRows {
     readDenies: paths((row) => isPolicyFloorRow(row) && row.access === "denied" && row.reason !== "secrets" && row.reason !== "user-deny"),
     writeFloor: paths((row) => isPolicyFloorRow(row) && row.access === "ro"),
     requiredWriteDenies: paths((row) => row.reason === "required-write-deny"),
+    ownWorktreeConfigs: paths((row) => isPolicyFloorRow(row) && row.ownWorktreeConfig === true),
     protectedFloor: paths((row) => row.reason === "secrets"),
     floorPierces: paths((row) => row.reason === "floor-pierce"),
     userDenies: paths((row) => row.reason === "user-deny"),
@@ -1139,7 +1147,7 @@ export function mxcPolicyRows(model: PolicyModel): MxcPolicyRows {
 
 // The same ranking over row spellings and caller-supplied lookups, with no admission. No launch uses it; its tests pin the ranking
 // and the pattern walk on simulated layouts.
-// Drop grants piercing protected floors except explicit history read exceptions; write denies downgrade grants to read-only. Missing write-deny targets stay denied, except the absent alternates names held read-only and watched (absentAlternatesName). Preserve nested read denies, omit redundant denied ancestors, and drop nonexistent grants.
+// Drop grants piercing protected floors except explicit history read exceptions; write denies downgrade grants to read-only. Missing write-deny targets stay denied, except the absent names held read-only and watched (absentHeldName). Preserve nested read denies, omit redundant denied ancestors, and drop nonexistent grants.
 export function rankMxcRowsBySpelling(
   model: PolicyModel,
   exists: (path: string) => boolean,
@@ -1151,6 +1159,7 @@ export function rankMxcRowsBySpelling(
   const protectedFloor = windowsPaths(rows.protectedFloor);
   const denyWrite = windowsPaths(rows.writeFloor);
   const requiredWriteDenies = new Set(rows.requiredWriteDenies.map(foldPath));
+  const ownWorktreeConfigs = new Set(rows.ownWorktreeConfigs.map(foldPath));
   const pierces = rows.floorPierces;
   const userDenies = windowsPaths(rows.userDenies);
   // A relative row is unanchored, as a pattern is: it applies wherever the shell reads, so it is expanded rather than dropped.
@@ -1191,7 +1200,7 @@ export function rankMxcRowsBySpelling(
   const heldAbsent: string[] = [];
   for (const deny of dedupe(denyWrite)) {
     if (!readwrite.some((grant) => strictlyUnder(deny, grant))) continue;
-    const absentHeld = !exists(deny) && absentAlternatesName(deny, exists(winPath.dirname(deny)));
+    const absentHeld = !exists(deny) && absentHeldName(deny, exists(winPath.dirname(deny)), ownWorktreeConfigs.has(foldPath(deny)));
     if ((exists(deny) || absentHeld) && !readDenied(deny)) {
       readonlyOut.push(deny);
       if (absentHeld) heldAbsent.push(deny);
@@ -1305,10 +1314,12 @@ function obligationRowsOf(model: PolicyModel): {
   readonly rows: readonly ObligationRow[]; readonly patterns: readonly string[]; readonly userPatterns: readonly string[];
   readonly required: ReadonlySet<string>;
   readonly otherWriteDenies: ReadonlySet<string>;
+  readonly ownWorktreeConfigs: ReadonlySet<string>;
 } {
   const rows: ObligationRow[] = [];
   const required = new Set<string>();
   const otherWriteDenies = new Set<string>();
+  const ownWorktreeConfigs = new Set<string>();
   const patterns = new Set<string>();
   const userPatterns = new Set<string>();
   let sessionRoot: string | undefined;
@@ -1319,6 +1330,7 @@ function obligationRowsOf(model: PolicyModel): {
         rows.push({ spelling, polarity: { effect: "deny", access: "write" }, source: "per-command" });
         if (row.reason === "required-write-deny") required.add(spelling.path);
         else otherWriteDenies.add(foldPath(spelling.path));
+        if (row.ownWorktreeConfig === true) ownWorktreeConfigs.add(foldPath(spelling.path));
       }
       else if (isMxcReadPattern(row.path)) {
         patterns.add(stripExtendedPathPrefix(spelling.path));
@@ -1335,7 +1347,7 @@ function obligationRowsOf(model: PolicyModel): {
       rows.push({ spelling, polarity: { effect: "allow", access: row.access === "rw" ? "write" : "read" }, source: row.reason === "user-grant" ? "settings" : "per-command" });
     }
   }
-  return { rows, patterns: [...patterns], userPatterns: [...userPatterns], required, otherWriteDenies };
+  return { rows, patterns: [...patterns], userPatterns: [...userPatterns], required, otherWriteDenies, ownWorktreeConfigs };
 }
 
 interface CanonicalPatternDeny extends SpelledPatternDeny {
@@ -1589,7 +1601,7 @@ export function rankMxcFilesystem(
   const gitDiscovery = discoveryOrScan !== undefined && "project" in discoveryOrScan ? discoveryOrScan : undefined;
   const scan = discoveryOrScan !== undefined && "deadline" in discoveryOrScan ? discoveryOrScan : protectedReadScan;
   return withLocalityDecision(() => {
-    const { patterns, userPatterns, required, otherWriteDenies, rows } = obligationRowsOf(model);
+    const { patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs, rows } = obligationRowsOf(model);
     const measured = gitDiscovery === undefined ? undefined : measureMxcGitMarkers(gitDiscovery);
     const markers = measured?.markers ?? [];
     const discoveryRows = markers.map(({ path }): ObligationRow => ({
@@ -1608,7 +1620,7 @@ export function rankMxcFilesystem(
         || marker.vacant !== (entry.kind === "missing")) throw gitDiscoveryParentRefused(marker.path);
     }
     if (scan === undefined) {
-      return rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, retainPaths, gitDiscovery);
+      return rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs, retainPaths, gitDiscovery);
     }
     try {
       scan.signal?.throwIfAborted();
@@ -1621,7 +1633,7 @@ export function rankMxcFilesystem(
         if (++visited > MXC_PATTERN_WALK_LIMIT) throw new Error("Protected read walk exceeds the entry ceiling");
         assertWithinDeadline();
       };
-      const ranked = rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies,
+      const ranked = rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs,
         retainPaths, gitDiscovery, spend, scan.gitLayouts, scan.requiredPaths, scan.ordinaryReadRoot);
       assertWithinDeadline();
       return ranked;
@@ -1643,6 +1655,7 @@ function admitMxcObligationRows(rows: readonly ObligationRow[]): ObligationSet {
 function rankAdmittedMxcFilesystem(
   set: ObligationSet, requestedPatterns: readonly string[], userPatterns: readonly string[], required: ReadonlySet<string>,
   otherWriteDenies: ReadonlySet<string>,
+  ownWorktreeConfigs: ReadonlySet<string>,
   retainPaths?: (paths: readonly MxcRankedPath[]) => void,
   gitDiscovery?: MxcGitDiscoveryScope,
   spend?: () => void,
@@ -1752,13 +1765,16 @@ function rankAdmittedMxcFilesystem(
   const denied = [...activeReadDenies];
   const heldAbsent = heldMarkers.filter(entry => entry.kind === "missing" && writes.some(grant => inside(grant, entry)));
   const markerKeys = new Set(heldMarkers.map(entry => windowsPathKey(entry.target)));
+  // By object: another row may spell the same name through a link.
+  const ownConfigs = new Set(writeDenies.filter(entry => ownWorktreeConfigs.has(foldPath(entry.origin.row))).map(entry => windowsPathKey(entry.target)));
   for (const deny of writeDenies) {
     if (markerKeys.has(windowsPathKey(deny.target))) continue;
     if (!writes.some(grant => inside(grant, deny))) continue;
     const denyDepth = Math.max(-1, ...activeReadDenies.filter(read => within(read, deny)).map(read => read.chain.length));
     const grantDepth = Math.max(-1, ...allows.filter(grant => within(grant, deny)).map(grant => grant.chain.length));
     if (deny.kind === "missing" && denyDepth < grantDepth
-      && absentAlternatesName(deny.target, foldPath(winPath.dirname(deny.target)) === foldPath(deny.anchorTarget))) {
+      && absentHeldName(deny.target, foldPath(winPath.dirname(deny.target)) === foldPath(deny.anchorTarget),
+        ownConfigs.has(windowsPathKey(deny.target)))) {
       reads.push(deny);
       heldAbsent.push(deny);
     }
@@ -1768,9 +1784,10 @@ function rankAdmittedMxcFilesystem(
   for (const deny of readDenies) {
     if (!denied.includes(deny) && reads.some(grant => inside(grant, deny))) denied.push(deny);
   }
-  // Discovery rows held for vacancy block creation. Pattern reach includes them, but the object walk does not.
+  // Discovery rows held for vacancy block creation. Pattern reach includes them, but the object walk does not. The same goes for the
+  // absent names held above: there is no content to scan, and a name that appears is found through its folder, stays under the deny on `.git`, or meets its watch.
   const protectedReads = spend === undefined ? undefined : scanProtectedReadRows(
-    [...writes, ...reads].filter(entry => entry.origin.source !== "git-discovery" || entry.kind !== "missing"),
+    [...writes, ...reads].filter(entry => (entry.origin.source !== "git-discovery" || entry.kind !== "missing") && !heldAbsent.includes(entry)),
     denied, spend, gitLayouts, ordinaryReadRoot,
   );
   const coveredVacantMarkers = new Set<AdmittedObligation>();
@@ -1889,9 +1906,15 @@ function rankAdmittedMxcFilesystem(
 // row answers reads with not-found and blocks creating the name by Set-Content, rename, copy and hard link, and the folder
 // stays writable. The row is also watched: that is the fail-closed backstop if the runtime changes, so a created name ends the
 // run in a quarantine violation.
-function absentAlternatesName(target: string, parentExists: boolean): boolean {
+// Git also stops on an unreadable config.worktree when extensions.worktreeConfig is on. That file can name programs git runs,
+// so it is held this way only on a runtime proven to block creating it; elsewhere it stays denied.
+// Only the launch's own: git run in its checkouts does not read another worktree's file, and each watched row costs an identity
+// read per command and ends the run when its folder is removed meanwhile.
+function absentHeldName(target: string, parentExists: boolean, ownWorktreeConfig: boolean): boolean {
+  if (!parentExists) return false;
+  if (ownWorktreeConfig && /^config\.worktree$/iu.test(winPath.basename(target))) return hostSupportsVacantGitRows();
   const parent = winPath.dirname(target);
-  return parentExists && /^(?:http-)?alternates$/iu.test(winPath.basename(target))
+  return /^(?:http-)?alternates$/iu.test(winPath.basename(target))
     && /^info$/iu.test(winPath.basename(parent)) && /^objects$/iu.test(winPath.basename(winPath.dirname(parent)));
 }
 
@@ -2135,7 +2158,7 @@ export async function resolveHostWxcExecPath(expectedIdentity?: string): Promise
 
 // Run one detection step against this host's shipped binary, in a fresh probe directory.
 async function withHostMxcDeps<T extends MxcSupport>(
-  step: (deps: DetectMxcSupportDeps) => Promise<T>,
+  step: (deps: DetectMxcSupportDeps, assertLaunch: () => void) => Promise<T>,
   expectedLauncherIdentity: string | undefined,
   assertRoot?: () => void,
   probeHelper?: MxcStartProbeHelper,
@@ -2179,7 +2202,7 @@ async function withHostMxcDeps<T extends MxcSupport>(
             resolve({ code, stdout: String(stdout), stderr: String(stderr) });
           });
         }),
-    });
+    }, assertLaunch);
   } finally {
     if (probeDirectory !== os.tmpdir()) await rm(probeDirectory, { recursive: true, force: true });
   }
@@ -2206,7 +2229,7 @@ export async function resolveHostMxcStartProbeHelper(): Promise<MxcStartProbeHel
 }
 
 // probeMxcPowerShellStart against this host's shipped binary (after boot).
-export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: string): Promise<MxcStartSupport> {
+export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: string, early?: MxcEarlyStartAnswer): Promise<MxcStartSupport> {
   // The probe starts a container too: a runtime root that was not proved private refuses it, under its own reason.
   const { MxcRuntimeRootError, requireMxcContainerStartRoot } = await import("./mxc-runtime-root.js");
   try {
@@ -2216,7 +2239,14 @@ export async function probeHostMxcPowerShellStart(expectedLauncherIdentity?: str
     const openListener = process.platform === "win32"
       ? (await import("./egress-invocation-listener.js")).openInvocationProxyListener : undefined;
     const probeHelper = process.platform === "win32" ? await resolveHostMxcStartProbeHelper() : undefined;
-    return await withHostMxcDeps(deps => probeMxcPowerShellStart(deps, openListener), launcherIdentity, () => {
+    return await withHostMxcDeps((deps, assertLaunch) => probeMxcPowerShellStart(deps, openListener, early && {
+      signal: early.signal,
+      onAnswer: (support) => {
+        // The same last check the full answer passes. A refusal here is left to that one to report.
+        try { assertLaunch(); } catch { return; }
+        early.onAnswer(support);
+      },
+    }), launcherIdentity, () => {
       if (requireMxcContainerStartRoot() !== root) throw new MxcRuntimeRootError("Container runtime root changed before the start probe");
     }, probeHelper);
   } catch (error) {

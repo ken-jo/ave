@@ -700,8 +700,8 @@ state. The
 [native host guide](../guides/native-server.md) owns launcher, profile, key-file,
 and Linux artifact instructions.
 
-`createWindowlessHost` owns one service graph, `ConversationSurfaceRuntime`, and
-`ConversationCommandPort`. Attached clients share the active main conversation,
+Over one service graph, `startCore` owns the `ConversationSurfaceRuntime` and
+`ConversationCommandPort` of every host. Attached clients share the active main conversation,
 command arbitration, and ordered event source. Each transport retains its actor,
 authorization, and projection boundary; attaching clients does not create
 independent concurrent conversation loops. Configured Tailnet surfaces,
@@ -3766,29 +3766,25 @@ rule scope while editing. A forced one-shot request never offers remembered allo
 
 The [builtin shell sandbox policy](permission-policy-design.md#os-shell-sandbox-policy)
 defines writes within project and temporary roots, mandatory control-file
-write denies for repository configuration, hooks and pointers, bounded nested
-repository discovery, broad reads subject to existing protections, domain approval
+write denies for repository configuration, hooks and pointers, protection of
+each write root's own repository without walking the project, broad reads subject to existing protections, domain approval
 through the local egress proxy, and denied Unix sockets. Inactive shell
 confinement remains visible in the chat header and Settings through a
 persistent reason-bearing status. Workspace terminals, plugin network and
 worker control channels retain their own contracts.
 
-Write-policy preparation can remove a broad root's grant when bounded
-repository discovery cannot complete. Independently scanned narrower roots,
-including the working directory and private temporary directory, keep their
-own grants; removing an ambient temporary-root grant does not deny those
-children. The linked policy owns discovery and serialized-policy limits.
-The command result reports why access was narrowed,
-which roots lost their grants and which roots remain writable.
+Write-policy preparation removes a root's grant when its route is not proven
+local or, on Linux, when a writable link could replace a protected path. A `.git`
+that cannot be read refuses the command. Narrower roots keep their own grants. The linked policy owns the
+serialized-policy limits. The command result names each withheld root.
 
 Existing repository metadata permits index/ref updates, commits, branches and
 stashes. macOS blocks new `.git` entries and requires the existing approved
 host route. Linux deny-mounts existing Git controls only, preserving missing
-routing records as absent, and re-scans nested controls before each command.
-After confirmed exit it atomically quarantines newly appeared controls,
-new or replaced marker entries, new submodule/private-worktree stores,
-newly materialized pre-resolved stores and reserved bare-layout entries within
-discovery coverage and the final effective write grants. Inaccessible control
+routing records as absent, and reads the write root's own controls before each
+command. After confirmed exit it atomically quarantines newly appeared controls,
+new or replaced marker entries, newly materialized pre-resolved stores and
+reserved bare-layout entries within the final effective write grants. Inaccessible control
 subtrees are excluded; a whole-entry move that would include protected state
 fails visibly instead. New routing or directory links cannot authorize cleanup
 targets. The entries remain recoverable, and existing result and terminal
@@ -4909,7 +4905,12 @@ in its directory.
   deadline. The script uses up to three
   seconds per target and twelve seconds overall, with one second reserved for
   exit. The host can wait up to three seconds for a sent datagram within that
-  measurement deadline. The plain exit check uses the remaining startup
+  measurement deadline. The background feature admission reads only the exit
+  result, so it gets its answer when the container exits while that wait goes
+  on; the next admission check starts after the wait, and quit ends it. A check
+  that needs the full result can run beside it, with a listener and nonce of its
+  own. The plain exit
+  check uses the remaining startup
   budget if the invocation listener is unavailable. A measured launch's exit
   result determines shell availability.
   `rawIp: "blocked"` requires the control to pass, an IPv4 local `10013`

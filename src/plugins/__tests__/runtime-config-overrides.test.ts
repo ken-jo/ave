@@ -8,6 +8,7 @@ import {
   type TestPluginRuntimeFixture,
   stopTestPluginRuntimes,
 } from "./test-helpers.js";
+import { startPreparedRuntime } from "./prepared-runtime.js";
 
 describe("PluginRuntime config overrides", () => {
   let fixture: TestPluginRuntimeFixture;
@@ -69,6 +70,35 @@ describe("PluginRuntime config overrides", () => {
     await runtime.restartAll();
 
     await expect(runtime.call("config_echo")).resolves.toBe("after");
+  });
+
+  it("keeps what the host prepared when the user's options are saved, until the next preparation or the removal", async () => {
+    let prepared: Record<string, unknown> | undefined = { preparedTool: "/prepared/tool" };
+    const { runtime, config, stop } = await startPreparedRuntime("prepared-plugin", () => ({ configOverride: prepared }));
+    try {
+      await expect(config()).resolves.toEqual({ preparedTool: "/prepared/tool" });
+      // As right after a start, the prepared value wins over a saved one of the same name.
+      runtime.setConfigOverride("prepared-plugin", { limit: 3, preparedTool: "/saved/tool" });
+      await expect(runtime.restartPlugin("prepared-plugin", { skipPreparation: true })).resolves.toBe("started");
+      await expect(config()).resolves.toEqual({ limit: 3, preparedTool: "/prepared/tool" });
+
+      runtime.setConfigOverride("prepared-plugin", {});
+      prepared = { otherTool: "/prepared/other" };
+      await expect(runtime.restartPlugin("prepared-plugin")).resolves.toBe("started");
+      await expect(config()).resolves.toEqual({ otherTool: "/prepared/other" });
+
+      prepared = undefined;
+      await runtime.removePlugin("prepared-plugin");
+      expect(runtime.getConfigOverride("prepared-plugin")).toBeUndefined();
+      await runtime.addPlugin("prepared-plugin");
+      await expect(config()).resolves.toEqual({});
+      // Without a prepared value, the saved options are all there is.
+      runtime.setConfigOverride("prepared-plugin", { limit: 4 });
+      await expect(runtime.restartPlugin("prepared-plugin", { skipPreparation: true })).resolves.toBe("started");
+      await expect(config()).resolves.toEqual({ limit: 4 });
+    } finally {
+      await stop();
+    }
   });
 
   it("clears plugin-specific config overrides on removePlugin", async () => {

@@ -5,10 +5,10 @@ import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLocale, loadLocaleMessages, setLocale } from "../../i18n/index.js";
 import * as atomicFile from "../../lib/atomic-file.js";
-import { prepareSandboxBareRepositoryCleanup } from "../sandbox-bare-repository-cleanup.js";
+import { prepareSandboxBareRepositoryCleanup as prepareCleanup } from "../sandbox-bare-repository-cleanup.js";
 import { createSandboxQuarantine, sandboxQuarantineRoot } from "../sandbox-quarantine.js";
-import { buildMandatorySandboxWritePolicy, isGrantPathWithin, restrictSandboxGitControlSnapshot, snapshotSandboxGitControls } from "../sandbox-write-policy.js";
-import * as sandboxWritePolicy from "../sandbox-write-policy.js";
+import { isGrantPathWithin, restrictSandboxGitControlSnapshot } from "../sandbox-write-policy.js";
+import { linuxSnapshot } from "./support/linux-git-snapshot.js";
 
 const { warnings } = vi.hoisted(() => ({ warnings: vi.fn() }));
 vi.mock("../../lib/logger.js", () => ({ createLogger: () => ({ warn: warnings }) }));
@@ -16,6 +16,8 @@ vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
   return { ...actual, openSync: vi.fn(actual.openSync), lstatSync: vi.fn(actual.lstatSync), closeSync: vi.fn(actual.closeSync) };
 });
+
+const prepareSandboxBareRepositoryCleanup = (roots: string[], id: string, initial = linuxSnapshot(roots)) => prepareCleanup(roots, id, initial);
 
 describe("sandbox protected Git quarantine", () => {
   let base: string;
@@ -126,44 +128,24 @@ describe("sandbox protected Git quarantine", () => {
     expect(warnings).toHaveBeenCalledWith(expect.stringContaining("EXDEV"));
   });
 
-  it("skips a new repository a concurrent writer removed before the sweep reached it", async () => {
+  it("skips an entry whose folder a concurrent writer removed before the sweep reached it", async () => {
+    const foreign = join(root, "a", "foreign");
+    mkdirSync(foreign, { recursive: true });
+    writeFileSync(join(root, ".git"), `gitdir: ${foreign}\n`);
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "concurrent-removal");
-    const foreign = join(root, "foreign", ".git");
-    mkdirSync(join(foreign, "hooks"), { recursive: true });
-    writeFileSync(join(foreign, "HEAD"), "ref: refs/heads/main\n");
-    writeFileSync(join(foreign, "commondir"), ".\n");
     writeFileSync(join(root, "HEAD"), "moved");
+    writeFileSync(join(foreign, "config.worktree"), "new control");
     const replace = atomicFile.replaceStagedFile;
     vi.spyOn(atomicFile, "replaceStagedFile").mockImplementation((from, to) => {
-      if (basename(from) !== "HEAD") rmSync(dirname(foreign), { recursive: true, force: true });
+      if (basename(from) !== "HEAD") rmSync(foreign, { recursive: true, force: true });
       replace(from, to);
     });
     const notice = cleanup();
-    expect(existsSync(dirname(foreign))).toBe(false);
+    expect(existsSync(foreign)).toBe(false);
     expect(existsSync(join(root, "HEAD"))).toBe(false);
     expect(notice).toContain(JSON.stringify(join(root, "HEAD")));
     expect(notice).not.toContain("foreign");
     expect(warnings).toHaveBeenCalledWith(expect.stringContaining("disappeared before quarantine"));
-  });
-
-  it("skips a new repository whose metadata directory vanished right after the post-invocation scan", async () => {
-    const cleanup = await prepareSandboxBareRepositoryCleanup([root], "concurrent-parent-removal");
-    const foreign = join(root, "foreign", ".git");
-    mkdirSync(join(foreign, "hooks"), { recursive: true });
-    writeFileSync(join(foreign, "HEAD"), "ref: refs/heads/main\n");
-    writeFileSync(join(foreign, "commondir"), ".\n");
-    writeFileSync(join(root, "HEAD"), "moved");
-    const scan = sandboxWritePolicy.rescanSandboxGitControls;
-    const after = vi.spyOn(sandboxWritePolicy, "rescanSandboxGitControls").mockImplementation(previous => {
-      const snapshot = scan(previous);
-      rmSync(dirname(foreign), { recursive: true, force: true });
-      return snapshot;
-    });
-    const notice = cleanup();
-    expect(after).toHaveBeenCalled();
-    expect(existsSync(join(root, "HEAD"))).toBe(false);
-    expect(notice).toContain(JSON.stringify(join(root, "HEAD")));
-    expect(notice).not.toContain("foreign");
   });
 
   it("still fails when a rename reports ENOENT for an entry that remains", async () => {
@@ -246,10 +228,10 @@ describe("sandbox protected Git quarantine", () => {
     writeFileSync(join(root, "HEAD"), "original HEAD");
     writeFileSync(join(root, "config"), "original config");
     const previous = `${root}-previous`;
-    const realpath = fs.realpathSync.native;
+    const { lstatSync: lstat } = await vi.importActual<typeof import("node:fs")>("node:fs");
     let replaced = false;
-    vi.spyOn(fs.realpathSync, "native").mockImplementation(((path) => {
-      const result = realpath(path);
+    vi.mocked(fs.lstatSync).mockImplementation(((path, options) => {
+      const result = lstat(path, options);
       if (String(path) === root && !replaced) {
         replaced = true;
         renameSync(root, previous);
@@ -258,7 +240,7 @@ describe("sandbox protected Git quarantine", () => {
         writeFileSync(join(root, "config"), "unrelated config");
       }
       return result;
-    }) as typeof fs.realpathSync.native);
+    }) as typeof fs.lstatSync);
     expect(cleanup).toThrow(/identity changed/);
     expect(readFileSync(join(root, "HEAD"), "utf8")).toBe("unrelated HEAD");
     expect(readFileSync(join(root, "config"), "utf8")).toBe("unrelated config");
@@ -323,7 +305,6 @@ describe("sandbox protected Git quarantine", () => {
     writeFileSync(join(root, "HEAD"), "unrelated");
     expect(cleanup).toThrow("write root identity changed");
     expect(readFileSync(join(root, "HEAD"), "utf8")).toBe("unrelated");
-    expect(warnings).toHaveBeenCalledWith(expect.stringContaining("replaced root"));
   });
 
   it("leaves ordinary names inside an existing repository alone", async () => {
@@ -355,15 +336,17 @@ describe("sandbox protected Git quarantine", () => {
     expect(quarantinedEntries()).toHaveLength(1);
   });
 
-  it.each([0, 1, 3])("quarantines a newly created hooks-only marker at depth %s without requiring HEAD", async depth => {
-    const cleanup = await prepareSandboxBareRepositoryCleanup([root], `new-marker-${depth}`);
-    const parent = join(root, ...Array.from({ length: depth }, (_, index) => `nested-${index}`));
-    const marker = join(parent, ".git");
+  it("quarantines a newly created hooks-only marker of the write root and leaves nested repositories", async () => {
+    const cleanup = await prepareSandboxBareRepositoryCleanup([root], "new-marker");
+    const marker = join(root, ".git");
+    const nested = join(root, "nested", ".git", "hooks");
     mkdirSync(join(marker, "hooks"), { recursive: true });
+    mkdirSync(nested, { recursive: true });
     writeFileSync(join(marker, "hooks", "pre-commit"), "preserved hook");
     const notice = cleanup();
     expect(notice).toContain(JSON.stringify(marker));
     expect(existsSync(marker)).toBe(false);
+    expect(existsSync(nested)).toBe(true);
     const [moved] = quarantinedEntries();
     expect(readFileSync(join(moved!, "hooks", "pre-commit"), "utf8")).toBe("preserved hook");
   });
@@ -455,22 +438,6 @@ describe("sandbox protected Git quarantine", () => {
     expect(readFileSync(join(store, "HEAD"), "utf8")).toBe("external HEAD");
   });
 
-  it("sweeps common metadata already resolved from a module store", async () => {
-    const marker = join(root, ".git");
-    const module = join(marker, "modules", "inner");
-    const common = join(root, "shared-module");
-    mkdirSync(module, { recursive: true });
-    mkdirSync(common);
-    writeFileSync(join(marker, "HEAD"), "root HEAD");
-    writeFileSync(join(module, "HEAD"), "module HEAD");
-    writeFileSync(join(module, "commondir"), `${common}\n`);
-    const cleanup = await prepareSandboxBareRepositoryCleanup([root], "module-common");
-    writeFileSync(join(common, "config.worktree"), "new module control");
-    expect(cleanup()).toContain(JSON.stringify(join(common, "config.worktree")));
-    expect(existsSync(join(common, "config.worktree"))).toBe(false);
-    expect(readFileSync(join(module, "HEAD"), "utf8")).toBe("module HEAD");
-  });
-
   it.each(["modules", "worktrees"] as const)("quarantines an entirely new %s metadata store", async container => {
     const marker = join(root, ".git");
     mkdirSync(marker);
@@ -481,9 +448,9 @@ describe("sandbox protected Git quarantine", () => {
     mkdirSync(join(store, "refs"));
     writeFileSync(join(store, "HEAD"), "new store HEAD");
     writeFileSync(join(store, "config"), "new store configuration");
-    expect(cleanup()).toContain(JSON.stringify(store));
+    expect(cleanup()).toContain(JSON.stringify(join(marker, container)));
     expect(existsSync(store)).toBe(false);
-    const [moved] = quarantinedEntries();
+    const moved = quarantinedEntries().map(path => join(path, "new"))[0];
     expect(readFileSync(join(moved!, "HEAD"), "utf8")).toBe("new store HEAD");
     expect(readFileSync(join(moved!, "config"), "utf8")).toBe("new store configuration");
     expect(lstatSync(join(moved!, "objects")).isDirectory()).toBe(true);
@@ -496,16 +463,7 @@ describe("sandbox protected Git quarantine", () => {
       mkdirSync(marker);
       writeFileSync(join(marker, "HEAD"), "ref: refs/heads/main\n");
     }
-    const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-    const initial = (() => {
-      try {
-        Object.defineProperty(process, "platform", { ...descriptor, value: "linux" });
-        return buildMandatorySandboxWritePolicy([root]).gitControlSnapshot;
-      } finally {
-        Object.defineProperty(process, "platform", descriptor);
-      }
-    })();
-    expect(initial).toBeDefined();
+    const initial = linuxSnapshot([root]);
     const path = kind === "metadata" ? join(marker, "config.worktree") : join(root, "config");
     writeFileSync(path, "appeared after policy");
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "actual-policy-baseline", initial);
@@ -520,16 +478,8 @@ describe("sandbox protected Git quarantine", () => {
       mkdirSync(join(directory, ".git"), { recursive: true });
       writeFileSync(join(directory, ".git", "HEAD"), "ref: refs/heads/main\n");
     }
-    const descriptor = Object.getOwnPropertyDescriptor(process, "platform")!;
-    const initial = (() => {
-      try {
-        Object.defineProperty(process, "platform", { ...descriptor, value: "linux" });
-        return buildMandatorySandboxWritePolicy([retained, withheld]).gitControlSnapshot;
-      } finally {
-        Object.defineProperty(process, "platform", descriptor);
-      }
-    })();
-    expect(initial?.roots.size).toBe(2);
+    const initial = linuxSnapshot([retained, withheld]);
+    expect(initial.roots.size).toBe(2);
     const cleanup = await prepareSandboxBareRepositoryCleanup([retained], "effective-roots", initial);
     const retainedControl = join(retained, ".git", "config.worktree");
     const withheldControl = join(withheld, ".git", "config.worktree");
@@ -542,50 +492,13 @@ describe("sandbox protected Git quarantine", () => {
     expect(readFileSync(withheldControl, "utf8")).toBe("withheld root external control");
   });
 
-  it("does not use a new ordinary directory link to expand post-command repository coverage", async () => {
-    const deep = join(root, "a", "b", "c", "d");
-    mkdirSync(join(deep, ".git"), { recursive: true });
-    writeFileSync(join(deep, ".git", "HEAD"), "deep repository HEAD");
-    writeFileSync(join(deep, ".git", "config"), "deep original config");
-    mkdirSync(join(root, ".git"));
-    writeFileSync(join(root, ".git", "HEAD"), "root HEAD");
-    const initial = snapshotSandboxGitControls([root]);
-    const cleanup = await prepareSandboxBareRepositoryCleanup([root], "new-directory-alias", initial);
-    const alias = join(root, "alias");
-    symlinkSync(deep, alias, "dir");
-    const control = join(root, ".git", "config.worktree");
-    writeFileSync(control, "new root control");
-    const after = snapshotSandboxGitControls([root], initial);
-    expect(after.directories.get(alias)?.kind).toBe("link");
-    expect(after.markers.has(join(deep, ".git"))).toBe(false);
-    const notice = cleanup();
-    expect(notice).toContain(JSON.stringify(control));
-    expect(notice).not.toContain(JSON.stringify(join(deep, ".git")));
-    expect(lstatSync(alias).isSymbolicLink()).toBe(true);
-    expect(readFileSync(join(deep, ".git", "config"), "utf8")).toBe("deep original config");
-    expect(existsSync(control)).toBe(false);
-  });
-
-  it("uses an unchanged initial directory link only through its physical target", async () => {
-    const deep = join(root, "a", "b", "c", "d");
-    mkdirSync(deep, { recursive: true });
-    const alias = join(root, "alias");
-    symlinkSync(deep, alias, "dir");
-    const cleanup = await prepareSandboxBareRepositoryCleanup([root], "initial-directory-alias");
-    mkdirSync(join(deep, ".git", "hooks"), { recursive: true });
-    writeFileSync(join(deep, ".git", "hooks", "pre-commit"), "new hook");
-    expect(cleanup()).toContain(JSON.stringify(join(deep, ".git")));
-    expect(existsSync(join(deep, ".git"))).toBe(false);
-    expect(lstatSync(alias).isSymbolicLink()).toBe(true);
-  });
-
   it("preserves an excluded nested store while sweeping accessible controls in the same write root", async () => {
     const blocked = join(root, "private-store");
     for (const directory of [root, blocked]) {
       mkdirSync(join(directory, ".git"), { recursive: true });
       writeFileSync(join(directory, ".git", "HEAD"), "ref: refs/heads/main\n");
     }
-    const initial = restrictSandboxGitControlSnapshot(snapshotSandboxGitControls([root]), [root], path =>
+    const initial = restrictSandboxGitControlSnapshot(linuxSnapshot([root, blocked]), [root, blocked], path =>
       isGrantPathWithin(blocked, path));
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "excluded-nested-store", initial);
     const accessibleControl = join(root, ".git", "config.worktree");
@@ -602,7 +515,7 @@ describe("sandbox protected Git quarantine", () => {
   it("fails instead of moving a new metadata directory containing an excluded descendant", async () => {
     const marker = join(root, ".git");
     const protectedPath = join(marker, "private-data");
-    const initial = restrictSandboxGitControlSnapshot(snapshotSandboxGitControls([root]), [root], (path, includesChildren) =>
+    const initial = restrictSandboxGitControlSnapshot(linuxSnapshot([root]), [root], (path, includesChildren) =>
       isGrantPathWithin(protectedPath, path) || (includesChildren === true && isGrantPathWithin(path, protectedPath)));
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], "excluded-descendant", initial);
     mkdirSync(marker);
@@ -612,40 +525,6 @@ describe("sandbox protected Git quarantine", () => {
     expect(readFileSync(protectedPath, "utf8")).toBe("external protected data");
     expect(readFileSync(join(marker, "config"), "utf8")).toBe("new config");
     expect(quarantinedEntries()).toEqual([]);
-  });
-
-  it.each(["retargeted", "removed"] as const)("keeps a frozen directory target when its intermediate route is %s", async mode => {
-    const known = join(root, "known", "a", "b", "c");
-    const foreign = join(root, "foreign", "a", "b", "c");
-    for (const directory of [known, foreign]) {
-      mkdirSync(join(directory, ".git"), { recursive: true });
-      writeFileSync(join(directory, ".git", "HEAD"), "ref: refs/heads/main\n");
-      writeFileSync(join(directory, ".git", "config"), "pre-existing configuration");
-    }
-    mkdirSync(join(root, ".cache"));
-    const router = join(root, ".cache", "router");
-    const alias = join(root, "alias");
-    symlinkSync(known, router, "dir");
-    symlinkSync(join(".cache", "router"), alias, "dir");
-    const initial = snapshotSandboxGitControls([root]);
-    expect(initial.directoryTargets.get(alias)).toBe(known);
-    const cleanup = await prepareSandboxBareRepositoryCleanup([root], `frozen-${mode}`, initial);
-    if (mode === "retargeted") {
-      rmSync(router);
-      symlinkSync(foreign, router, "dir");
-    } else rmSync(alias);
-    const control = join(known, ".git", "config.worktree");
-    writeFileSync(control, "new known-target control");
-    const current = snapshotSandboxGitControls([root], initial);
-    expect(current.directoryTargets.get(alias)).toBe(known);
-    expect(current.replacedMarkers.has(alias)).toBe(true);
-    expect(current.markers.has(join(foreign, ".git"))).toBe(false);
-    const notice = cleanup();
-    expect(notice).toContain(JSON.stringify(control));
-    expect(notice).not.toContain(foreign);
-    expect(existsSync(control)).toBe(false);
-    expect(readFileSync(join(foreign, ".git", "config"), "utf8")).toBe("pre-existing configuration");
-    expect(readFileSync(join(known, ".git", "HEAD"), "utf8")).toBe("ref: refs/heads/main\n");
   });
 
   it.each(["gitdir", "commondir"] as const)("quarantines the first missing %s routing ancestor without following a new link", async kind => {
@@ -662,8 +541,8 @@ describe("sandbox protected Git quarantine", () => {
       writeFileSync(join(root, ".git", "HEAD"), "ref: refs/heads/main\n");
       writeFileSync(join(root, ".git", "commondir"), `${target}\n`);
     }
-    const initial = snapshotSandboxGitControls([root]);
-    expect(initial.storeMissingAncestors.get(target)).toBe(missing);
+    const initial = linuxSnapshot([root]);
+    expect(initial.absent).toContain(missing);
     const cleanup = await prepareSandboxBareRepositoryCleanup([root], `missing-${kind}`, initial);
     symlinkSync(actualParent, missing, "dir");
     expect(cleanup()).toContain(JSON.stringify(missing));
@@ -672,50 +551,5 @@ describe("sandbox protected Git quarantine", () => {
     expect(readlinkSync(moved!)).toBe(actualParent);
     expect(readFileSync(join(actualParent, "metadata", "config"), "utf8")).toBe("pre-existing target configuration");
     expect(existsSync(missing)).toBe(false);
-  });
-
-  it("leaves an unchanged ordinary external directory alias outside cleanup coverage", async () => {
-    const outside = join(base, "outside");
-    mkdirSync(outside);
-    writeFileSync(join(outside, "config"), "external configuration");
-    const alias = join(root, "alias");
-    symlinkSync(outside, alias, "dir");
-    const initial = snapshotSandboxGitControls([root]);
-    expect(initial.directoryTargets.get(alias)).toBe(outside);
-    expect(initial.directories.has(outside)).toBe(false);
-    const cleanup = await prepareSandboxBareRepositoryCleanup([root], "external-alias", initial);
-    const current = snapshotSandboxGitControls([root], initial);
-    expect(current.replacedMarkers.has(alias)).toBe(false);
-    expect(cleanup()).toBeUndefined();
-    expect(readFileSync(join(outside, "config"), "utf8")).toBe("external configuration");
-  });
-
-  it("flags an external alias chain retarget without adding its new internal repository to cleanup", async () => {
-    const outside = join(base, "outside");
-    const deep = join(root, "deep", "a", "b", "c");
-    mkdirSync(outside);
-    mkdirSync(join(deep, ".git"), { recursive: true });
-    writeFileSync(join(deep, ".git", "HEAD"), "pre-existing deep HEAD");
-    writeFileSync(join(deep, ".git", "config"), "pre-existing deep configuration");
-    mkdirSync(join(root, ".git"));
-    writeFileSync(join(root, ".git", "HEAD"), "root HEAD");
-    mkdirSync(join(root, ".cache"));
-    const router = join(root, ".cache", "router");
-    const alias = join(root, "alias");
-    symlinkSync(outside, router, "dir");
-    symlinkSync(join(".cache", "router"), alias, "dir");
-    const initial = snapshotSandboxGitControls([root]);
-    const cleanup = await prepareSandboxBareRepositoryCleanup([root], "external-alias-retarget", initial);
-    rmSync(router);
-    symlinkSync(deep, router, "dir");
-    const control = join(root, ".git", "config.worktree");
-    writeFileSync(control, "new root control");
-    const current = snapshotSandboxGitControls([root], initial);
-    expect(current.replacedMarkers.has(alias)).toBe(true);
-    expect(current.directoryTargets.get(alias)).toBe(outside);
-    expect(current.markers.has(join(deep, ".git"))).toBe(false);
-    expect(cleanup()).toContain(JSON.stringify(control));
-    expect(readFileSync(join(deep, ".git", "config"), "utf8")).toBe("pre-existing deep configuration");
-    expect(lstatSync(alias).isSymbolicLink()).toBe(true);
   });
 });

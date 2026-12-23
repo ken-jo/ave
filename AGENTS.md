@@ -259,8 +259,8 @@ Use the smallest check that can disprove the current change while iterating:
   deletes, renames, and mixed changes get the relevant checks.
 - Register documents read by native code, non-Node subprocesses, or `openAsBlob`
   in `scripts/hooks/documentation-references.json`; the read guard cannot see
-  those accesses. `scripts/run-ci-suite.mjs` owns CI selection; nightly and
-  manual runs keep the full-suite backstop.
+  those accesses. `scripts/run-ci-suite.mjs` owns CI selection for pull
+  requests; pushes to main, tags, nightly and manual runs use the full suite.
 - Types or isolated logic: affected unit test file(s) and the narrowest useful
   typecheck. Do not run overlapping broad suites after every small edit.
 - Cross-module or shared contract: targeted tests for each changed boundary,
@@ -307,10 +307,11 @@ follows `scripts/run-ci-suite.mjs`: a test-only diff (collected tests and
 fixture assets only) runs its affected tests and the must-run set, never the
 full suite. Category merges use the same strict affected selection as other
 main-base PRs. A helper, setup, config, script or workflow change off integration
-bases, and untrusted selections run it whole. Mandatory domain suites are
+bases, and untrusted selections run it whole; an added or changed `scripts/perf/`
+file runs the suites that name that directory. Mandatory domain suites are
 change-triggered; child-process/bundle and tracked-tree invariants plus smoke
-contracts remain unconditional. Proven renderer-only patches omit native
-platform jobs; selected native jobs must succeed in the existing aggregate. Do not manually duplicate
+contracts remain unconditional. Proven renderer-only PRs omit native
+platform jobs unless a selected suite needs one; selected native jobs must succeed in the existing aggregate. Do not manually duplicate
 the full trio around a push. After failure, rerun only failed or invalidated
 checks. No release gate runs the UI suite. The default suite
 (`bun run test:ui-e2e`) runs locally, with a required background subset in CI;

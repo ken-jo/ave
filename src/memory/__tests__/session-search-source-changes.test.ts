@@ -1,0 +1,301 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { existsSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import { deferred } from "../../__tests__/support/deferred.js";
+import { useTempDirs } from "../../__tests__/test-helpers.js";
+import { SessionSearchIndex, type SessionSearchIndexPolicy } from "../session-search-index.js";
+import { WindowsSessionRepository } from "../session-repository-win32.js";
+import { liveTurnJournals } from "../session-repository.js";
+import * as journal from "../session-turn-journal.js";
+
+const ID = "aaaaaaaa-1111-4222-8333-444444444444";
+const OTHER = "bbbbbbbb-1111-4222-8333-444444444444";
+const PROJECT = "C:/example/workspace";
+const ROW = { role: "user", content: "needle in the indexed text", meta: { messageId: "row-1" } };
+const NEXT = { role: "assistant", content: "written meanwhile", meta: { messageId: "row-2" } };
+const PARTIAL = { messageId: "row-2", content: "half an answer", updatedAt: 1001 };
+const SNAPSHOT = { id: "one", triggeredAt: "2026-01-01T00:00:00.000Z", trigger: "auto-compact", ctxUsageAtTrigger: 0.9, summary: null, messageCountAtTrigger: 1, compactNum: 1 } as const;
+const BUSY = { unanswered: "busy" };
+
+type Policy = () => SessionSearchIndexPolicy;
+interface Change {
+  readonly name: string;
+  readonly prepare?: (repository: WindowsSessionRepository) => Promise<unknown>;
+  readonly apply: (repository: WindowsSessionRepository) => unknown;
+  /** Matches of the same search once the change has settled. */
+  readonly after: number;
+}
+
+const CHANGES: readonly Change[] = [
+  { name: "the conversation is deleted", apply: r => r.deleteSession(ID), after: 0 },
+  { name: "the conversation leaves the project", apply: r => r.saveSessionMetadata(ID, {}), after: 0 },
+  { name: "the conversation moves to another project", apply: r => r.saveSessionMetadata(ID, { projectRoot: "C:/example/other" }), after: 0 },
+  { name: "the project is removed", apply: r => r.detachSessionsFromProject(PROJECT), after: 0 },
+  { name: "the transcript is replaced", apply: r => r.saveSession(ID, [NEXT]), after: 0 },
+  { name: "another conversation is saved", apply: r => r.saveSession(OTHER, [NEXT]), after: 1 },
+  { name: "a message is appended", apply: r => r.appendSessionProgress(ID, [ROW, NEXT]), after: 1 },
+  { name: "messages are rewritten", apply: r => r.appendSessionProgress(ID, [NEXT]), after: 0 },
+  { name: "the time stamp is renewed", apply: r => r.touchSessionTranscript(ID, { bump: true }), after: 1 },
+  { name: "a compaction snapshot is written", apply: r => r.saveCheckpointSnapshot(ID, 1, [ROW]), after: 1 },
+  {
+    name: "a rewind drops a snapshot",
+    prepare: r => r.saveSessionMetadata(ID, { projectRoot: PROJECT, checkpoints: [SNAPSHOT] }),
+    apply: r => r.pruneCheckpointsDiscardedByRewind(ID, [{ role: "user", content: "", meta: { compactBoundary: true, compactNum: 1 } }]),
+    after: 1,
+  },
+  {
+    name: "a turn takes over an interrupted one",
+    prepare: async r => {
+      await r.beginTurnJournal(ID, 1000);
+      await r.writeTurnPartial(ID, 1000, PARTIAL);
+      r.endTurnJournal(ID);
+    },
+    apply: r => r.beginTurnJournal(ID, 2000),
+    after: 1,
+  },
+  {
+    name: "a turn ends with an unsaved answer",
+    prepare: async r => {
+      await r.beginTurnJournal(ID, 1000);
+      await r.writeTurnPartial(ID, 1000, PARTIAL);
+    },
+    apply: r => r.endTurnJournal(ID),
+    after: 1,
+  },
+  {
+    name: "an interrupted answer is discarded",
+    prepare: async r => {
+      await r.beginTurnJournal(ID, 1000);
+      await r.writeTurnPartial(ID, 1000, PARTIAL);
+      r.endTurnJournal(ID);
+    },
+    apply: r => r.clearTurnJournal(ID),
+    after: 1,
+  },
+];
+
+describe("conversation search while conversations change", () => {
+  const makeDir = useTempDirs("ave-search-changes-");
+  const open: WindowsSessionRepository[] = [];
+  let policy: SessionSearchIndexPolicy = "enabled-with-recovery";
+  const live: Policy = () => policy;
+
+  afterEach(async () => {
+    for (const repository of open.splice(0)) {
+      await repository.searchIndexIdle();
+      for (const id of [ID, OTHER]) repository.endTurnJournal(id);
+      repository.closeSearchIndex();
+    }
+    policy = "enabled-with-recovery";
+    vi.restoreAllMocks();
+  });
+
+  async function indexed(refresh: () => Promise<Policy> = async () => live, prepare?: Change["prepare"]) {
+    const aveDir = makeDir();
+    const checks = { refresh: async () => live };
+    const repository = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: () => checks.refresh() });
+    open.push(repository);
+    await repository.saveSession(ID, [ROW]);
+    await repository.saveSessionMetadata(ID, { projectRoot: PROJECT });
+    await prepare?.(repository);
+    await repository.searchIndexIdle();
+    expect(await repository.searchSessionsWithCurrentPolicy("needle", { projectRoot: PROJECT })).toHaveLength(1);
+    checks.refresh = refresh;
+    return { repository, aveDir, marker: join(aveDir, "sessions", ".search-repair.json") };
+  }
+
+  it.each(CHANGES)("does not answer from before the change when $name during the check", async ({ prepare, apply, after }) => {
+    const held = deferred<Policy>();
+    const refresh = vi.fn(async () => live).mockReturnValueOnce(held.promise);
+    const { repository } = await indexed(refresh, prepare);
+    const search = repository.searchSessionsWithCurrentPolicy("needle", { projectRoot: PROJECT });
+    await apply(repository);
+    held.resolve(live);
+    expect(await search).toEqual(BUSY);
+    await repository.searchIndexIdle();
+    expect(await repository.searchSessionsWithCurrentPolicy("needle", { projectRoot: PROJECT })).toHaveLength(after);
+  });
+
+  it.each(CHANGES)("withdraws a finished answer when $name before it is shown", async ({ prepare, apply }) => {
+    const { repository } = await indexed(undefined, prepare);
+    let assertLive: (() => void) | undefined;
+    expect(await repository.searchSessionsWithCurrentPolicy("needle", { projectRoot: PROJECT }, assert => { assertLive = assert; })).toHaveLength(1);
+    expect(assertLive).not.toThrow();
+    await apply(repository);
+    expect(assertLive).toThrow("Session search authorization changed");
+  });
+
+  it.each([["turned off", "paused", { unanswered: "off" }], ["no longer usable", "inactive", { unanswered: "unavailable" }]] as const)(
+    "says so, and withdraws a finished answer, when the index is %s", async (_name, next, answer) => {
+      const { repository } = await indexed();
+      let assertLive: (() => void) | undefined;
+      await repository.searchSessionsWithCurrentPolicy("needle", {}, assert => { assertLive = assert; });
+      policy = next;
+      expect(assertLive).toThrow("Session search authorization changed");
+      expect(await repository.searchSessionsWithCurrentPolicy("needle")).toEqual(answer);
+    });
+
+  it("does not read while a message is still being written", async () => {
+    const { repository } = await indexed();
+    const writing = deferred<void>();
+    const append = journal.appendJsonlRecords;
+    const started = deferred<void>();
+    vi.spyOn(journal, "appendJsonlRecords").mockImplementationOnce(async (...args) => {
+      started.resolve();
+      await writing.promise;
+      return append(...args);
+    });
+    const progress = repository.appendSessionProgress(ID, [ROW, NEXT]);
+    await started.promise;
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toEqual(BUSY);
+    writing.resolve();
+    await progress;
+    expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(1);
+  });
+
+  it("answers from a rebuilt index after the index file was replaced", async () => {
+    const { repository, aveDir } = await indexed();
+    await repository.saveSession(OTHER, [{ role: "user", content: "needle elsewhere" }]);
+    await repository.searchIndexIdle();
+    unlinkSync(join(aveDir, "search", "index.db"));
+    repository.touchSessionTranscript(ID, { bump: true });
+    expect(await repository.searchSessionsWithCurrentPolicy("needle")).toHaveLength(2);
+  });
+
+  it("answers while a running answer saves its partial text during every check", async () => {
+    let check = 0;
+    const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
+    const { repository, marker } = await indexed(async () => {
+      check += 1;
+      await repository.writeTurnPartial(ID, 1000, { ...PARTIAL, content: `half an answer ${check}` });
+      return live;
+    }, async r => { await r.beginTurnJournal(ID, 1000); await r.writeTurnPartial(ID, 1000, PARTIAL); });
+    rebuild.mockClear();
+    let assertLive: (() => void) | undefined;
+    expect(await repository.searchSessionsWithCurrentPolicy("needle", {}, assert => { assertLive = assert; })).toHaveLength(1);
+    await repository.writeTurnPartial(ID, 1000, PARTIAL);
+    expect(assertLive).not.toThrow();
+    expect(await repository.searchSessionsWithCurrentPolicy("half an answer")).toEqual([]);
+    expect(rebuild).not.toHaveBeenCalled();
+    // The text of the running answer is still owed to the index if the process ends here.
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it("counts a partial save as a change when its turn is over", async () => {
+    const { repository } = await indexed();
+    let assertLive: (() => void) | undefined;
+    await repository.searchSessionsWithCurrentPolicy("needle", {}, assert => { assertLive = assert; });
+    await repository.writeTurnPartial(ID, 1000, PARTIAL);
+    expect(assertLive).toThrow("Session search authorization changed");
+    expect(await repository.searchSessionsWithCurrentPolicy("half an answer")).toHaveLength(1);
+  });
+
+  it("counts a partial save as a change when its turn ends before the write does", async () => {
+    const { repository, marker } = await indexed(undefined, r => r.beginTurnJournal(ID, 1000));
+    const landing = deferred<void>();
+    const write = journal.writeTurnInflightRecord;
+    vi.spyOn(journal, "writeTurnInflightRecord").mockImplementationOnce(async (...args) => {
+      await landing.promise;
+      await write(...args);
+    });
+    const partial = repository.writeTurnPartial(ID, 1000, PARTIAL);
+    repository.endTurnJournal(ID);
+    expect(await repository.searchSessionsWithCurrentPolicy("half an answer")).toEqual([]);
+    expect(existsSync(marker)).toBe(true);
+    landing.resolve();
+    await partial;
+    expect(await repository.searchSessionsWithCurrentPolicy("half an answer")).toHaveLength(1);
+  });
+
+  it("still repairs an index left behind by an earlier process when a partial save comes first", async () => {
+    const { repository: earlier, aveDir } = await indexed();
+    const held = deferred<Policy>();
+    const crashed = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: () => held.promise });
+    await crashed.appendSessionProgress(ID, [ROW, NEXT]);
+    earlier.closeSearchIndex();
+    const restarted = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: async () => live });
+    open.push(restarted);
+    await restarted.beginTurnJournal(ID, 1000);
+    await restarted.writeTurnPartial(ID, 1000, PARTIAL);
+    expect(await restarted.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(1);
+  });
+
+  describe("without rebuilding the whole index", () => {
+    const streaming = async (r: WindowsSessionRepository) => {
+      await r.beginTurnJournal(ID, 1000);
+      await r.writeTurnPartial(ID, 1000, PARTIAL);
+    };
+
+    async function watched(prepare?: Change["prepare"]) {
+      const refresh = vi.fn(async () => live);
+      const { repository, marker } = await indexed(refresh, prepare);
+      const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
+      refresh.mockClear();
+      return { repository, marker, refresh, rebuild };
+    }
+
+    it("indexes another conversation that is saved while an answer streams", async () => {
+      const { repository, marker, rebuild } = await watched(streaming);
+      for (const word of ["first", "second", "third"]) {
+        await repository.saveSession(OTHER, [{ role: "user", content: `${word} version` }]);
+        await repository.searchIndexIdle();
+        await repository.writeTurnPartial(ID, 1000, { ...PARTIAL, content: word });
+        expect(await repository.searchSessionsWithCurrentPolicy(`${word} version`)).toHaveLength(1);
+      }
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(existsSync(marker)).toBe(true);
+    });
+
+    it("finds the rows of each tool round, and starts no check of its own for them", async () => {
+      const { repository, refresh, rebuild } = await watched(streaming);
+      const rows: unknown[] = [ROW];
+      for (const [round, word] of ["first", "second", "third"].entries()) {
+        rows.push({ role: "assistant", content: `${word} result`, meta: { messageId: `round-${round}` } });
+        await repository.appendSessionProgress(ID, [...rows]);
+        expect(refresh).toHaveBeenCalledTimes(round);
+        expect(await repository.searchSessionsWithCurrentPolicy(`${word} result`)).toHaveLength(1);
+      }
+      expect(rebuild).not.toHaveBeenCalled();
+    });
+
+    it("finds a round whose first check was void", async () => {
+      const held = deferred<Policy>();
+      const { repository, refresh, rebuild } = await watched();
+      refresh.mockReturnValueOnce(held.promise);
+      const search = repository.searchSessionsWithCurrentPolicy("needle");
+      await repository.appendSessionProgress(ID, [ROW, NEXT]);
+      held.resolve(live);
+      expect(await search).toEqual(BUSY);
+      expect(await repository.searchSessionsWithCurrentPolicy("written meanwhile")).toHaveLength(1);
+      expect(rebuild).not.toHaveBeenCalled();
+    });
+
+    it("finds the answer of a turn that ended unsaved, and drops it when it is discarded", async () => {
+      const { repository, marker, rebuild } = await watched(streaming);
+      repository.endTurnJournal(ID);
+      expect(await repository.searchSessionsWithCurrentPolicy("half an answer")).toHaveLength(1);
+      repository.clearTurnJournal(ID);
+      expect(await repository.searchSessionsWithCurrentPolicy("half an answer")).toEqual([]);
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(existsSync(marker)).toBe(false);
+    });
+  });
+
+  it("repairs the whole index after a crash while an answer streamed", async () => {
+    const { repository: crashed, aveDir } = await indexed(undefined, async r => {
+      await r.beginTurnJournal(ID, 1000);
+      await r.writeTurnPartial(ID, 1000, PARTIAL);
+    });
+    await crashed.appendSessionProgress(ID, [ROW, { role: "user", content: "last question", meta: { messageId: "row-3" } }]);
+    // Turns are registered for the whole process, so this one has to be dropped by hand to stand for a crash.
+    liveTurnJournals.clear();
+    const restarted = new WindowsSessionRepository({ aveDir, refreshSearchIndexPolicy: async () => live });
+    open.push(restarted);
+    const rebuild = vi.spyOn(SessionSearchIndex.prototype, "writeRebuiltSessions");
+    await restarted.saveSession(OTHER, [NEXT]);
+    await restarted.searchIndexIdle();
+    expect(rebuild).toHaveBeenCalledTimes(1);
+    expect(await restarted.searchSessionsWithCurrentPolicy("last question")).toHaveLength(1);
+    expect(await restarted.searchSessionsWithCurrentPolicy("half an answer")).toHaveLength(1);
+  });
+});

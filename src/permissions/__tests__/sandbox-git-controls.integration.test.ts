@@ -8,7 +8,6 @@ import { shellQuote } from "../../lib/shell-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { isOsSandboxActive, resetOsSandbox } from "../os-sandbox.js";
-import { SANDBOX_GIT_SCAN_DEPTH } from "../sandbox-write-policy.js";
 
 const gitEnv = { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
 const METADATA_PATH_SUFFIXES = [
@@ -52,7 +51,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     linuxQuarantinePath: string;
     quarantinedSymlinkTarget?: string;
     linuxTargetWriteAllowed?: true;
-  }): Promise<void> {
+  }): Promise<string> {
     const original = existsSync(target) ? readFileSync(target) : undefined;
     const ordinary = join(writeRoots[0]!, `allowed-${writes++}.txt`);
     const linuxQuarantine = process.platform === "linux" ? expectation : undefined;
@@ -84,6 +83,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     if (original === undefined) expect(existsSync(target)).toBe(false);
     else if (process.platform === "linux" && expectation?.linuxTargetWriteAllowed) expect(readFileSync(target, "utf8")).toBe(value);
     else expect(readFileSync(target)).toEqual(original);
+    return output;
   }
 
   beforeEach(async () => {
@@ -112,13 +112,13 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     const config = join(project, ".git", "modules", "child", "config");
     const attack = proveConfigAttack(join(project, "child"), config);
     await blockedWrite(config, attack, [project]);
-    // Newly discovered module directories receive controls on the next wrap.
+    // An unrecognised folder is read-only.
     mkdirSync(join(project, ".git", "modules", "future"));
     writeFileSync(join(project, ".git", "modules", "future", "HEAD"), "ref: refs/heads/main\n");
-    await blockedWrite(join(project, ".git", "modules", "future", "config"), attack, [project], undefined, undefined,
-      { linuxQuarantinePath: join(project, ".git", "modules", "future", "config") });
-    await blockedWrite(join(project, ".git", "modules", "future", "hooks", "pre-commit"), "payload", [project], undefined, undefined,
-      { linuxQuarantinePath: join(project, ".git", "modules", "future", "hooks") });
+    const future = join(project, ".git", "modules", "future");
+    expect(await blockedWrite(join(future, "config"), attack, [project])).not.toContain("moved to quarantine");
+    expect(await blockedWrite(join(future, "hooks", "pre-commit"), "payload", [project])).not.toContain("moved to quarantine");
+    expect(existsSync(join(future, "hooks"))).toBe(false);
     git(join(project, "child"), "status", "--porcelain");
     expect(existsSync(trace)).toBe(false);
   });
@@ -181,8 +181,7 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     await blockedWrite(commonPointer, `${source}\n`, [checkout, common, gitDir]);
     mkdirSync(join(common, "modules", "future"), { recursive: true });
     writeFileSync(join(common, "modules", "future", "HEAD"), "ref: refs/heads/main\n");
-    await blockedWrite(join(common, "modules", "future", "config"), attack, [checkout, common, gitDir], undefined, undefined,
-      { linuxQuarantinePath: join(common, "modules", "future", "config") });
+    expect(await blockedWrite(join(common, "modules", "future", "config"), attack, [checkout, common, gitDir])).not.toContain("moved to quarantine");
     git(checkout, "status", "--porcelain");
     expect(existsSync(trace)).toBe(false);
   });
@@ -273,9 +272,9 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     expect(existsSync(trace)).toBe(false);
   });
 
-  it("protects nested repositories at the inclusive discovery depth and allows ordinary writes", async () => {
+  it.runIf(process.platform === "darwin")("protects nested repositories by pattern and allows ordinary writes", async () => {
     const project = join(root, "project");
-    const nested = join(project, ...Array.from({ length: SANDBOX_GIT_SCAN_DEPTH }, (_, i) => `level-${i}`));
+    const nested = join(project, "level-0", "level-1", "level-2");
     repository(nested);
     const config = join(nested, ".git", "config");
     const attack = proveConfigAttack(nested, config);
@@ -283,10 +282,8 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository control write
     await blockedWrite(join(nested, ".git", "hooks", "pre-commit"), "payload", [project]);
     git(nested, "status", "--porcelain");
     expect(existsSync(trace)).toBe(false);
-    if (process.platform === "darwin") {
-      const future = join(nested, "below", "future", ".GIT", "config");
-      await blockedWrite(future, attack, [project], () => mkdirSync(join(nested, "below", "future"), { recursive: true }));
-    }
+    const future = join(nested, "below", "future", ".GIT", "config");
+    await blockedWrite(future, attack, [project], () => mkdirSync(join(nested, "below", "future"), { recursive: true }));
   });
 
   it("protects an absent root marker without leaving mount placeholders", async () => {

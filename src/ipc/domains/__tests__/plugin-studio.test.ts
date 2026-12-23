@@ -279,7 +279,7 @@ describe("plugin Studio IPC", () => {
     setPluginWorkerConfinementRequestedAtBoot(true);
     setAveHomePrivacyAtBoot({ enforcement: "none", home: root, category: "read-back-failed", reason: "fixture" });
     expect(await previewReviewedFolder(studio))
-      .toMatchObject({ ok: true, value: { name: "team-kit", hookConfinement: expect.stringMatching(/user-permissions|sandboxed/u) } });
+      .toMatchObject({ ok: true, value: { name: "team-kit", startConfinement: expect.stringMatching(/^(?:ask|refused)$/u) } });
   });
 
   it("registers every declared channel and refuses a plugin shell", async () => {
@@ -410,10 +410,10 @@ describe("plugin Studio IPC", () => {
     expect(adapted.errors).toEqual([]);
     await studio.reviewDraft("team-kit", adapted.treeDigest);
     const first = await previewReviewedFolder(studio) as { ok: true; value: { previewId: string;
-      components: { hooks: Array<{ digest: string }> }; hookConfinement: string } };
+      components: { hooks: Array<{ digest: string }> }; startConfinement: string } };
     expect(first.ok).toBe(true);
     expect(first.value.components.hooks).toHaveLength(1);
-    expect(first.value.hookConfinement).toMatch(/sandboxed|user-permissions/);
+    expect(first.value.startConfinement).toBe("off");
     expect(await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), first.value.previewId,
       [{ kind: "hook", index: 0, digest: "0".repeat(64) }])).toMatchObject({ ok: false, code: "invalid-request" });
     const second = await previewReviewedFolder(studio) as typeof first;

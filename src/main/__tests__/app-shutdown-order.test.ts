@@ -426,6 +426,8 @@ describe("OS sandbox release at quit", () => {
     expect(calls.indexOf("stopPluginRuntime")).toBeLessThan(calls.indexOf("releaseOsSandbox"));
     expect(calls.indexOf("releaseOsSandbox")).toBeLessThan(calls.indexOf("closeHost"));
     expect(calls.at(-1)).toBe("closeFileLogSink");
+    expect(logInfo).toHaveBeenCalledWith("shutdown cleanup completed");
+    expect(logInfo).toHaveBeenCalledBefore(closeFileLogSink);
   });
 
   it("writes background dispositions after the transcript writers and native stop settle", async () => {
@@ -1126,6 +1128,22 @@ describe("shutdown hooks", () => {
     expect(release).toHaveBeenCalledTimes(1);
     expect(standbys.hasBrowserCodeStandby("session-1")).toBe(false);
     expect(standbys.browserCodeStandbyRunMayArm(run)).toBe(false);
+  });
+
+  it("ends the packet watch of a container start check at quit", async () => {
+    vi.resetModules();
+    const { runShutdownHooks } = await configuredShutdown();
+    const { answerBeforeWatchEnds } = await import("../../permissions/mxc-start-watch.js");
+    let signal: AbortSignal | undefined;
+    await answerBeforeWatchEnds(async (early) => {
+      signal = early.signal;
+      return { state: "available", windowsBuild: null };
+    });
+    expect(signal?.aborted).toBe(false);
+
+    runShutdownHooks();
+
+    expect(signal?.aborted).toBe(true);
   });
 
   it("contains a throwing hook so the ones after it still run", async () => {

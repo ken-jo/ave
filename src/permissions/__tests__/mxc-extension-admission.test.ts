@@ -54,7 +54,8 @@ vi.mock("../sandbox-write-policy.js", async original => {
   const actual = await original<typeof import("../sandbox-write-policy.js")>();
   return { ...actual, buildMandatorySandboxWritePolicy: vi.fn((roots: Parameters<typeof actual.buildMandatorySandboxWritePolicy>[0]) => ({
     allowWrite: roots.map(entry => typeof entry === "string" ? entry : entry.path),
-    denyWrite: ["C:\\holder\\data\\.envrc"], narrowedWriteRoots: [],
+    denyWrite: ["C:\\holder\\data\\.envrc"], windowsOwnWorktreeConfigs: [], narrowedWriteRoots: [],
+    closedGitContainers: [{ path: "C:\\holder\\data\\.git\\modules", openStores: ["C:\\holder\\data\\.git\\modules\\sub"] }],
   })) };
 });
 
@@ -95,8 +96,8 @@ describe("holder filesystem admission", () => {
     setProcessPlatform("win32");
     const admitted = admitMxcExtensionFilesystem({ allowRead: [RUNTIME_READ_ROOT], allowWrite: ["C:\\holder\\data"],
       denyRead: ["C:\\holder\\data\\private"], denyWrite: ["C:\\holder\\data\\readonly"] }, HOLDER_OWNERSHIP);
-    expect(mxcPolicyRows(admitted.model).readGrants).toEqual([RUNTIME_READ_ROOT]);
-    expect(mxcPolicyRows(admitted.model).writeGrants).toEqual(["C:\\holder\\data"]);
+    expect(mxcPolicyRows(admitted.model).readGrants).toEqual([RUNTIME_READ_ROOT, "C:\\holder\\data\\.git\\modules"]);
+    expect(mxcPolicyRows(admitted.model).writeGrants).toEqual(["C:\\holder\\data", "C:\\holder\\data\\.git\\modules\\sub"]);
     expect(mxcPolicyRows(admitted.model).readDenies).toContain("C:\\holder\\data\\private");
     expect(mxcPolicyRows(admitted.model).writeFloor).toEqual(expect.arrayContaining(["C:\\holder\\data\\readonly", "C:\\holder\\data\\.envrc"]));
     expect(buildMandatorySandboxWritePolicy).toHaveBeenCalledOnce();

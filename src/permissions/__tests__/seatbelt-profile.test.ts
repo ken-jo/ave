@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -59,6 +59,17 @@ describe("Seatbelt shell profile", () => {
   it("preserves the baseline profile bytes without the overlay", () => {
     const profile = buildSeatbeltShellProfile(fixture());
     expect(profile).toBe(readFileSync(new URL("./fixtures/seatbelt-shell-baseline.txt", import.meta.url), "utf8"));
+  });
+
+  it("names many open Git stores in a few regular expressions", () => {
+    const path = "/workspace/repo/.git/modules";
+    const openStores = Array.from({ length: 100 }, (_, index) => `${path}/lib.${index}`);
+    const profile = buildSeatbeltShellProfile({ ...fixture(), closedGitContainers: [{ path, openStores }, { path: `${path}/lib.0/modules`, openStores: [] }] });
+    const closed = profile.split("\n").find(line => line.includes(`(require-all (subpath "${path}")`));
+    expect(closed).toContain(`(require-not (regex #"^/workspace/repo/\\.git/modules/(lib\\.0|lib\\.1|`);
+    expect(closed).toContain(`(subpath "${path}/lib.0/modules")`);
+    expect(profile.match(/lib\\\.50\b/gu)).toHaveLength(2);
+    expect(profile.match(/\(regex #"\^\/workspace\/repo\/\\\.git\/modules\//gu)?.length).toBeLessThanOrEqual(6);
   });
 
   it.each([true, false])("keeps a case-distinct carrier sibling read-only when present is %s", present => {
@@ -225,6 +236,9 @@ exit 0;
       (deny file-read* file-read-metadata file-write* file-write-create file-write-unlink network-bind network-outbound (subpath "/workspace/secret") (require-all (subpath "/vault") (require-not (subpath "/vault/open")) (require-not (literal "/vault"))) (subpath "/private/etc/hosts"))
       (deny file-write* file-write-create file-write-unlink (regex #"^/workspace/(\\.[aA][gG][eE][nN][tT][sS]|\\.[aA][vV][eE]/[cC][oO][mM][mM][aA][nN][dD][sS]|\\.[aA][vV][eE]/[hH][oO][oO][kK][sS])(/|$)"))
       (deny file-write-create file-write-unlink (regex #"^/workspace/(\\.[aA][vV][eE])$"))
+      (deny file-write-create file-write-unlink (regex #"/\\.[gG][iI][tT](/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/[^/]+)*(/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])|/[oO][bB][jJ][eE][cC][tT][sS](/[iI][nN][fF][oO])?)?$"))
+      (deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"/\\.[gG][iI][tT](/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/[^/]+)*/[mM][oO][dD][uU][lL][eE][sS]/[^/]+/.+$") (require-not (regex #"/\\.[gG][iI][tT](/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/[^/]+)*/[mM][oO][dD][uU][lL][eE][sS]/[^/]+/(.+/)?((refs|logs|objects|reftable|rr-cache|lfs)/|(rebase-merge|rebase-apply|sequencer|fsmonitor--daemon|NOTES_MERGE_WORKTREE)(/|$))"))))
+      (deny file-write-create file-write-unlink (require-all (regex #"/\\.[gG][iI][tT](/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/[^/]+)*/[mM][oO][dD][uU][lL][eE][sS]/[^/]+/(.+/)?[oO][bB][jJ][eE][cC][tT][sS](/[iI][nN][fF][oO])?$") (require-not (regex #"/\\.[gG][iI][tT](/([mM][oO][dD][uU][lL][eE][sS]|[wW][oO][rR][kK][tT][rR][eE][eE][sS])/[^/]+)*/[mM][oO][dD][uU][lL][eE][sS]/[^/]+/(.+/)?(refs|logs)/"))))
       (deny file-write-create file-write-unlink (regex #"/\\.[gG][iI][tT]$"))
       (deny file-write* (with errno EROFS) (require-all (regex #"/\\.[gG][iI][tT]$") (vnode-type REGULAR-FILE)))
       (deny file-write* file-write-create file-write-unlink (regex #"/srt-sock-[^/]*(/|$)"))
@@ -522,7 +536,8 @@ it.runIf(process.platform === "darwin").each([1, 4])("keeps ordinary writes besi
       commandLine: "true", env: {}, timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000", routingPins: mandatory.routingPins });
     expect(grants.readwrite).toContain(grant);
     expect(grants.readonly).not.toContain(cwd);
-    expect(grants.readonly).toContain(marker);
+    // The pattern for regular .git files holds the pointer at any depth.
+    expect(request.seatbelt.profileOverride).toContain("(vnode-type REGULAR-FILE)");
     if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
       const native = spawnSync("/usr/bin/sandbox-exec", ["-p", request.seatbelt.profileOverride, "/bin/sh", "-c",
         'printf ordinary > "$1" || exit 11; if (printf injected >> "$2"); then exit 12; fi',
@@ -581,6 +596,38 @@ it.runIf(process.platform === "darwin")("preserves ordinary writes beside a read
       expect(native.status, native.stderr).toBe(0);
     }
   } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+});
+
+it.runIf(process.platform === "darwin" && process.geteuid?.() !== 0)("runs beside another user's closed folder in a carved write root", () => {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), "profile-closed-child-")));
+  const closed = join(work, "closed");
+  try {
+    const state = join(work, "state");
+    const own = join(state, "own");
+    mkdirSync(own, { recursive: true });
+    mkdirSync(closed);
+    chmodSync(closed, 0);
+    // The grant inside the denied folder splits the outer one, so each other child becomes a write root of its own.
+    const model = buildPolicyModel({ userGrants: [], extensionManifests: [],
+      launchGrants: [work, own].map(path => policyGrantRow(path, "rw", "launch-grant", true)), floors: [policyFloorRow(state, "denied", "read-boundary", true)] });
+    const build = () => buildSeatbeltShellRequest({ model, lookups: posixPolicyLookups(work, true), cwd: work, commandLine: "true",
+      env: {}, timeoutMs: 5000, proxyUrl: "http://127.0.0.1:9000" });
+    expect(build).toThrow(expect.objectContaining({ roots: [closed], reason: "filesystem-access" }));
+    vi.spyOn(process, "geteuid").mockReturnValue((process.geteuid?.() ?? 0) + 1);
+    const { request, grants } = build();
+    expect(grants.readwrite).toContain(closed);
+    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+      // The fixture's folder is really this user's, so the probe can open it: the name rules still hold.
+      const native = spawnSync("/usr/bin/sandbox-exec", ["-p", request.seatbelt.profileOverride, "/bin/sh", "-c",
+        'echo ordinary > "$1/file" || exit 11; chmod 700 "$2" && echo ordinary > "$2/file" || exit 12; if mkdir "$2/.agents"; then exit 13; fi',
+        "probe", work, closed], { encoding: "utf8", timeout: 15_000, env: { PATH: "/usr/bin:/bin" } });
+      expect(native.status, native.stderr).toBe(0);
+    }
+  } finally {
+    vi.restoreAllMocks();
+    chmodSync(closed, 0o700);
     rmSync(work, { recursive: true, force: true });
   }
 });
