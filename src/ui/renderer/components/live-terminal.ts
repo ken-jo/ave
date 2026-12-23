@@ -20,7 +20,7 @@ import { keptTerminalOutput } from "./terminal-serialize.js";
 import { TerminalResizeDebouncer } from "./terminal-resize-debouncer.js";
 import { XtermBlockAnchors, viewBlockId } from "./terminal-block-anchors.js";
 import { setTerminalAttended, setTerminalExited, setTerminalReplaying } from "../preview/terminal-attention.js";
-import { takeTerminalCommand } from "../preview/live-terminal-registry.js";
+import { takeTerminalCommand, type StagedCommand } from "../preview/live-terminal-registry.js";
 import { noteAgentUsedSurface } from "../preview/active-surface.js";
 import { takeRestoredTerminal } from "../preview/main-layout-restore.js";
 import {
@@ -37,6 +37,9 @@ function onPageHide(listener: () => void): () => void {
 
 /** Delay before re-listing blocks after an Enter, so the shell has echoed. */
 const ENTER_RELIST_DELAY_MS = 150;
+/** How long a command staged to run waits for the shell to announce its prompt. Some shells and profiles never do (an old interpreter that ignores the
+ * hooks, a profile that starts another shell); after this it goes in as type-ahead. */
+export const STAGED_RUN_PROMPT_WAIT_MS = 5000;
 /** A private-use control string number for the marks around output drawn as history. */
 const HISTORY_MARK_OSC = 7373;
 
@@ -119,8 +122,10 @@ export class LiveTerminal {
   private exited = false;
   /** Set just before a data event the user caused (see onTerminalUserInput), and taken by that event. */
   private userInput = false;
-  private initialCommand: string | undefined;
-  private initialPromptReady = false;
+  private initialCommand: StagedCommand | undefined;
+  /** How much of the shell's current prompt is announced: `started` when it begins, `ended` once it is all drawn. A theme that sets its prompt
+   * anew each time drops the end mark, so the start must be enough. */
+  private initialPrompt: "none" | "started" | "ended" = "none";
   /** Above zero while the parser is inside output drawn as history. */
   private historyDepth = 0;
   /** Names this terminal's history marks; output cannot forge a mark it has never seen. */
@@ -131,6 +136,7 @@ export class LiveTerminal {
   /** Typed-ahead input outgrew what is kept; said until the user's next input is delivered. */
   private heldTooMuch = false;
   private enterTimer: ReturnType<typeof setTimeout> | null = null;
+  private stagedRunTimer: ReturnType<typeof setTimeout> | null = null;
   private host: HTMLElement | null = null;
   private view: LiveTerminalView | null = null;
   private observer: ResizeObserver | null = null;
@@ -186,12 +192,13 @@ export class LiveTerminal {
         if (blockId !== null) this.anchors.noteCommandStart(blockId);
       }
       if (marker === "A" || marker === "C" || marker === "D") {
-        this.initialPromptReady = false;
+        this.initialPrompt = "none";
         this.bumpBlocks();
       }
-      if (data === "B" && this.initialCommand !== undefined) {
-        this.initialPromptReady = true;
-        queueMicrotask(() => this.prefillCommand());
+      if (this.initialCommand !== undefined && (marker === "A" || data === "B")) {
+        this.initialPrompt = marker === "A" ? "started" : "ended";
+        // After the output already here, so the paste mode the prompt asks for is known.
+        this.term.write("", () => this.prefillCommand());
       }
       return false;
     });
@@ -501,12 +508,19 @@ export class LiveTerminal {
     );
   }
 
-  /** Paste only into the first live prompt; the input is never submitted. */
+  /** Paste only into the first live prompt. Enter follows only for a command staged to run. */
   private prefillCommand(): void {
-    if (this.disposed || !this.liveRef || this.state.ended !== null || this.historyDepth !== 0 || !this.initialPromptReady || this.initialCommand === undefined) return;
-    // Drop trailing submission characters before paste normalizes line feeds to carriage returns.
-    const command = this.initialCommand.replace(/\n+$/u, "");
+    if (this.disposed || !this.liveRef || this.state.ended !== null || this.historyDepth !== 0 || this.initialPrompt === "none" || this.initialCommand === undefined) return;
+    const staged = this.initialCommand;
+    // Several lines need bracketed paste, which a prompt that has only started may still turn on.
+    if (this.initialPrompt === "started" && staged.command.trimEnd().includes("\n") && !this.term.modes.bracketedPasteMode) return;
     this.initialCommand = undefined;
+    this.typeStaged(staged);
+  }
+
+  private typeStaged(staged: StagedCommand): void {
+    // Drop trailing submission characters before paste normalizes line feeds to carriage returns.
+    const command = staged.command.replace(/\n+$/u, "");
     if (command === "") return;
     // Control characters are keystrokes outside a paste and can also close the paste wrapper.
     // Without bracketed paste, embedded line breaks would be submitted as Enter.
@@ -519,6 +533,7 @@ export class LiveTerminal {
       return;
     }
     this.term.paste(command);
+    if (staged.submit) this.term.input("\r");
   }
 
   pasteClipboard(): void {
@@ -551,6 +566,7 @@ export class LiveTerminal {
     this.cancelPaintedFit();
     this.observer?.disconnect();
     this.observer = null;
+    if (this.stagedRunTimer !== null) clearTimeout(this.stagedRunTimer);
     if (this.enterTimer !== null) clearTimeout(this.enterTimer);
     this.hideLinkTip();
     for (const dispose of this.disposers) dispose();
@@ -823,10 +839,11 @@ export class LiveTerminal {
     this.exited = false;
     setTerminalExited(this.tabId, false);
     this.blockMarkerToken = result.blockMarkerToken;
-    const prefillUnavailable = this.initialCommand !== undefined && result.session.integrationUnavailableReason !== undefined;
-    if (prefillUnavailable) this.initialCommand = undefined;
+    // This shell never announces its prompt. A command staged to run goes in as type-ahead; a draft for review has no safe moment.
+    const unprompted = result.session.integrationUnavailableReason !== undefined ? this.initialCommand : undefined;
+    if (unprompted) this.initialCommand = undefined;
     this.setState({ session: result.session, ended: null,
-      inputNotice: this.heldTooMuch ? "too-large" : prefillUnavailable ? "not-delivered" : null });
+      inputNotice: this.heldTooMuch ? "too-large" : unprompted && !unprompted.submit ? "not-delivered" : null });
     this.heldTooMuch = false;
     // The shell's size is this terminal's: a size the view took while the shell was starting was not sent, and a shell that was already running has
     // the size of its last view.
@@ -843,6 +860,15 @@ export class LiveTerminal {
       this.typedAhead = "";
       this.typedAheadBytes = 0;
       this.send(result.session, held);
+    }
+    if (unprompted?.submit && !this.exited) this.typeStaged(unprompted);
+    else if (this.initialCommand?.submit) {
+      this.stagedRunTimer = setTimeout(() => {
+        const staged = this.initialCommand;
+        if (this.disposed || this.state.ended !== null || staged === undefined) return;
+        this.initialCommand = undefined;
+        this.typeStaged(staged);
+      }, STAGED_RUN_PROMPT_WAIT_MS);
     }
     const current = await this.api.control(result.session, "get");
     if (!this.disposed && current.ok && this.liveRef && sameTerminalSession(this.liveRef, result.session)) this.setState({ control: current.control });

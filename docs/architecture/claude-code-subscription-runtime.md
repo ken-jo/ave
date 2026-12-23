@@ -143,7 +143,12 @@ with subscription metadata. Missing or contradictory metadata remains unavailabl
 Discovery, browser login, cancellation, logout, and verification use the
 existing subscription service and UI contracts. Settings lists Anthropic once:
 its card asks for "Claude subscription" or "API key" first, and shows the
-official install methods with "Check again" while no usable CLI is found. Native
+official install methods for the current operating system with "Check again"
+while no usable CLI is found. Each fixed command can be copied, or run in a new
+host terminal tab by the user's own press: the renderer names the command by
+runtime and table index, stages its text for that tab's first prompt and submits
+it through the terminal's normal input. A shell that does not announce its prompt
+gets it as type-ahead. No other text can be submitted this way. Native
 image attachments are not supported by this transport.
 
 Model settings use `catalogChatModelIds("claude")`, the active catalog shared

@@ -1,11 +1,12 @@
 import "../../../../../test/renderer/setup.js";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLocale, setLocale } from "../../../../i18n/runtime.js";
 import { loadLocaleMessages } from "../../../../i18n/messages/index.js";
 import { CLAUDE_CODE_CLI_MINIMUM_VERSION } from "../../../../shared/claude-code-subscription.js";
 import {
   subscriptionRuntimeDescriptor,
+  subscriptionRuntimeInstallCommand,
   type SubscriptionRuntimeCapabilities,
   type SubscriptionRuntimeId,
 } from "../../../../shared/subscription-runtime.js";
@@ -15,6 +16,11 @@ import {
   type SubscriptionProviderStatus,
   type SubscriptionProviderView,
 } from "../SubscriptionProvidersSection.js";
+import type { TerminalPlatform } from "../../components/terminal-keys.js";
+import { handleTerminalAtRequests } from "../../utils/app-shell-requests.js";
+
+const host = vi.hoisted(() => ({ platform: "darwin" as TerminalPlatform }));
+vi.mock("../../components/terminal-keys.js", () => ({ terminalPlatform: () => host.platform }));
 
 function renderProviders(
   providers: readonly SubscriptionProviderView[],
@@ -325,6 +331,99 @@ describe("SubscriptionAuthControls", () => {
     expect(configureRuntime).not.toHaveBeenCalled();
   });
 
+  describe("install commands", () => {
+    const missing = { runtime: "not-configured", connection: "signed-out" } as const;
+    const rows = (runtimeId: SubscriptionRuntimeId) =>
+      [...screen.getByTestId(`subscription-provider:${runtimeId}:install-guidance`).querySelectorAll("dl > div")]
+        .map((row) => [row.querySelector("dt")?.textContent, row.querySelector("code")?.textContent]);
+
+    afterEach(() => { host.platform = "darwin"; });
+
+    it.each([
+      ["darwin", "claude-code", [["Install script", "curl -fsSL https://claude.ai/install.sh | bash"], ["Homebrew", "brew install --cask claude-code"]]],
+      ["win32", "claude-code", [["PowerShell", "irm https://claude.ai/install.ps1 | iex"], ["WinGet", "winget install Anthropic.ClaudeCode"]]],
+      ["linux", "claude-code", [["Install script", "curl -fsSL https://claude.ai/install.sh | bash"]]],
+      ["darwin", "codex", [["Install script", "curl -fsSL https://chatgpt.com/codex/install.sh | sh"], ["npm", "npm install -g @openai/codex"], ["Homebrew", "brew install --cask codex"]]],
+      ["win32", "codex", [["PowerShell", "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\""], ["npm", "npm install -g @openai/codex"]]],
+      ["linux", "codex", [["Install script", "curl -fsSL https://chatgpt.com/codex/install.sh | sh"], ["npm", "npm install -g @openai/codex"]]],
+    ] as const)("shows only the commands for %s (%s)", (platform, runtimeId, expected) => {
+      host.platform = platform;
+      renderProviders([viewFor(runtimeId, missing)], {});
+      expect(rows(runtimeId)).toEqual(expected);
+    });
+
+    it("copies the exact command and confirms on that button only", async () => {
+      const writeText = vi.fn(async () => undefined);
+      vi.stubGlobal("navigator", Object.create(navigator, { clipboard: { value: { writeText } } }));
+      try {
+        renderProviders([viewFor("claude-code", missing)], {});
+        fireEvent.click(screen.getByRole("button", { name: "Copy command: brew install --cask claude-code" }));
+        expect(writeText).toHaveBeenCalledExactlyOnceWith("brew install --cask claude-code");
+        expect(await screen.findByRole("button", { name: "Copied command: brew install --cask claude-code" })).toHaveTextContent("Copied");
+        expect(screen.getByRole("button", { name: "Copy command: curl -fsSL https://claude.ai/install.sh | bash" })).toBeInTheDocument();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    /** jsdom marks every dispatched event untrusted, so the user's own press is handed to the button's handler. */
+    function press(button: HTMLElement): void {
+      const key = Object.keys(button).find((name) => name.startsWith("__reactProps$"));
+      const props = (button as unknown as Record<string, { onClick(event: unknown): void }>)[key ?? ""];
+      if (!props) throw new Error("the button has no React props");
+      act(() => props.onClick({ nativeEvent: { isTrusted: true } }));
+    }
+
+    it.each(["darwin", "win32", "linux"] as const)("asks for a terminal running exactly the command shown (%s)", (platform) => {
+      host.platform = platform;
+      const requested = vi.fn();
+      const unregister = handleTerminalAtRequests(requested);
+      try {
+        for (const runtimeId of ["codex", "claude-code"] as const) {
+          const { unmount } = renderProviders([viewFor(runtimeId, missing)], {});
+          for (const [, command] of rows(runtimeId)) {
+            requested.mockClear();
+            press(screen.getByRole("button", { name: `Run in terminal: ${command}` }));
+            const request = requested.mock.calls[0]?.[0];
+            // A place in the shared table, never the text itself.
+            expect(request).toEqual({ installCommand: { runtimeId, commandIndex: expect.any(Number) } });
+            expect(subscriptionRuntimeInstallCommand(runtimeId, request.installCommand.commandIndex)).toBe(command);
+          }
+          unmount();
+        }
+      } finally {
+        unregister();
+      }
+    });
+
+    it("ignores a synthetic click, and says when no terminal could be opened", () => {
+      const requested = vi.fn();
+      const unregister = handleTerminalAtRequests(requested);
+      renderProviders([viewFor("claude-code", missing)], {});
+      const run = screen.getByRole("button", { name: "Run in terminal: brew install --cask claude-code" });
+      fireEvent.click(run);
+      unregister();
+      expect(requested).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).toBeNull();
+      press(run);
+      expect(screen.getByRole("alert")).toHaveTextContent("A terminal could not be opened here.");
+    });
+
+    it("refuses a command that is not in the table", () => {
+      expect(() => subscriptionRuntimeInstallCommand("claude-code", 99)).toThrow("no install command");
+      expect(() => subscriptionRuntimeInstallCommand("kimi-code", 0)).toThrow("no install command");
+    });
+
+    it("names the buttons in Korean", async () => {
+      await loadLocaleMessages("ko");
+      setLocale("ko");
+      renderProviders([viewFor("claude-code", missing)], {});
+      expect(screen.getByRole("button", { name: "명령 복사: brew install --cask claude-code" })).toHaveTextContent("복사");
+      expect(screen.getByRole("button", { name: "터미널에서 실행: brew install --cask claude-code" })).toHaveTextContent("터미널에서 실행");
+      expect(rows("claude-code")[0]?.[0]).toBe("설치 스크립트");
+    });
+  });
+
   it("names the required Codex CLI version in the install guidance", () => {
     const codex = subscriptionRuntimeDescriptor("codex");
     renderProviders([viewFor("codex", { runtime: "not-configured", connection: "signed-out" })], { refreshStatus: vi.fn() });
@@ -389,7 +488,12 @@ describe("SubscriptionAuthControls", () => {
     expect(guidance).not.toHaveTextContent("npm install");
     expect(screen.queryByTestId("subscription-provider:claude-code:login-browser")).toBeNull();
     expect(beginLogin).not.toHaveBeenCalled();
-    expect(within(guidance).getAllByRole("button")).toEqual([screen.getByTestId("subscription-provider:claude-code:check-again")]);
+    const migration = within(screen.getByTestId("subscription-provider:claude-code:migration-commands"));
+    expect([...migration.getAllByTestId(/:run-command:/)].map((button) => button.getAttribute("aria-label")?.split(": ")[1]))
+      .toEqual(["claude install", "npm uninstall -g @anthropic-ai/claude-code"]);
+    // Beyond the commands' own buttons there is nothing but the recheck.
+    expect(within(guidance).getAllByRole("button").filter((button) => !/:(copy|run)-command:/.test(button.dataset.testid ?? "")))
+      .toEqual([screen.getByTestId("subscription-provider:claude-code:check-again")]);
     expect(refreshStatus).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("subscription-provider:claude-code:check-again"));
     expect(refreshStatus).toHaveBeenCalledWith("claude-code");
@@ -410,7 +514,9 @@ describe("SubscriptionAuthControls", () => {
     expect(screen.queryByTestId("subscription-provider:claude-code:login-browser")).toBeNull();
     expect(screen.queryByTestId("subscription-provider:claude-code:cli-unavailable")).toBeNull();
     expect(beginLogin).not.toHaveBeenCalled();
-    expect(within(guidance).getAllByRole("button")).toEqual([screen.getByTestId("subscription-provider:claude-code:check-again")]);
+    expect(guidance).not.toHaveTextContent("claude install");
+    expect(within(guidance).getAllByRole("button").filter((button) => !/:(copy|run)-command:/.test(button.dataset.testid ?? "")))
+      .toEqual([screen.getByTestId("subscription-provider:claude-code:check-again")]);
     expect(refreshStatus).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("subscription-provider:claude-code:check-again"));
     expect(refreshStatus).toHaveBeenCalledWith("claude-code");

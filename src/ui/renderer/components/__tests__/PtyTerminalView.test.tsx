@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { terminalSessionFixture } from "../../../../__tests__/support/terminal-session-fixtures.js";
 import { TERMINAL_INPUT_MAX_BYTES, type TerminalControlAction, type TerminalControlEvent, type TerminalControlResult, type TerminalSessionInfo, type TerminalSessionRef, type TerminalSpawnRequest, type TerminalDataEvent, type TerminalExitEvent } from "../../../../shared/terminal-session.js";
 import { PtyTerminalView } from "../PtyTerminalView.js";
+import { STAGED_RUN_PROMPT_WAIT_MS } from "../live-terminal.js";
 import { SidePanelTerminal } from "../SidePanelTerminal.js";
 import { forgetTerminalFileReview, requestTerminalFileReview } from "../../preview/terminal-file-review.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
@@ -171,6 +172,7 @@ vi.mock("@xterm/xterm", () => ({
       this.userInputListener?.();
       this.dataHandler?.(this.modes.bracketedPasteMode ? `\x1b[200~${payload}\x1b[201~` : payload);
     }
+    input(data: string) { this.userInputListener?.(); this.dataHandler?.(data); }
   },
 }));
 /** What the fit addon measures the host to hold; undefined while the host is not laid out. */
@@ -291,6 +293,104 @@ it.each([
   else expect(terminal.input).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ tabId, lane: "manual" }), payload,
   );
+});
+
+it.each([
+  { shell: "with bracketed paste", bracketed: true, pasted: "\x1b[200~printf hello\x1b[201~" },
+  { shell: "without bracketed paste", bracketed: false, pasted: "printf hello" },
+])("submits a command staged to run once, at the first prompt, in a shell $shell", async ({ bracketed, pasted }) => {
+  const { api } = makeMockAveApi();
+  const terminal = terminalApi(true);
+  const tabId = "terminal:111";
+  stageTerminalCommand(tabId, "printf hello", { submit: true });
+  render(<PtyTerminalView api={{ ...api, terminal } as never} location="pane:main" tabId={tabId} tabLabel="Terminal" />);
+  await waitFor(() => expect(terminal.control).toHaveBeenCalled());
+  const xterm = fakeTerm();
+  xterm.modes.bracketedPasteMode = bracketed;
+  expect(terminal.input).not.toHaveBeenCalled();
+  await act(async () => { osc133(xterm, "B"); });
+  await act(async () => { osc133(xterm, "A"); osc133(xterm, "B"); });
+  const session = expect.objectContaining({ tabId, lane: "manual" });
+  expect(terminal.input.mock.calls).toEqual([[session, pasted], [session, "\r"]]);
+});
+
+it.each([
+  { purpose: "runs a command staged to run", submit: true, sent: ["printf hello", "\r"] },
+  { purpose: "withholds a draft and says so", submit: false, sent: [] },
+])("$purpose in a shell without prompt integration", async ({ submit, sent }) => {
+  const { api } = makeMockAveApi();
+  const terminal = terminalApi();
+  terminal.spawn.mockImplementation((async (payload: TerminalSpawnRequest) => ({ ok: true, tabId: payload.tabId, replayed: false, blockMarkerToken: "view-token",
+    session: { ...terminalSessionFixture(payload.tabId, payload.lane), shellIntegration: false, integrationUnavailableReason: "unsupported-shell" } })) as never);
+  const tabId = "terminal:112";
+  stageTerminalCommand(tabId, "printf hello", { submit });
+  render(<PtyTerminalView api={{ ...api, terminal } as never} location="pane:main" tabId={tabId} tabLabel="Terminal" />);
+  await waitFor(() => expect(terminal.control).toHaveBeenCalled());
+  expect(screen.queryByText(t("ptyTerminal.inputNotDelivered")) !== null).toBe(!submit);
+  const session = expect.objectContaining({ tabId, lane: "manual" });
+  expect(terminal.input.mock.calls).toEqual(sent.map((data) => [session, data]));
+});
+
+it.each([true, false])("delivers a staged command when the shell's theme drops the prompt-end mark (submit=%s)", async (submit) => {
+  const { api } = makeMockAveApi();
+  const terminal = terminalApi(true);
+  const tabId = "terminal:114";
+  stageTerminalCommand(tabId, "printf hello", { submit });
+  render(<PtyTerminalView api={{ ...api, terminal } as never} location="pane:main" tabId={tabId} tabLabel="Terminal" />);
+  await waitFor(() => expect(terminal.control).toHaveBeenCalled());
+  await act(async () => { osc133(fakeTerm(), "D"); });
+  expect(terminal.input).not.toHaveBeenCalled();
+  await act(async () => { osc133(fakeTerm(), "A"); });
+  await act(async () => { osc133(fakeTerm(), "A"); });
+  const session = expect.objectContaining({ tabId, lane: "manual" });
+  expect(terminal.input.mock.calls).toEqual([[session, "printf hello"], ...(submit ? [[session, "\r"]] : [])]);
+});
+
+it.each([true, false])("runs a staged command when the shell never announces a prompt, while a draft keeps waiting (submit=%s)", async (submit) => {
+  const { api } = makeMockAveApi();
+  const terminal = terminalApi(true);
+  const tabId = "terminal:116";
+  stageTerminalCommand(tabId, "printf hello", { submit });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<PtyTerminalView api={{ ...api, terminal } as never} location="pane:main" tabId={tabId} tabLabel="Terminal" />);
+    await waitFor(() => expect(terminal.control).toHaveBeenCalled());
+    expect(terminal.input).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(STAGED_RUN_PROMPT_WAIT_MS); });
+    expect(terminal.input).toHaveBeenCalledTimes(submit ? 2 : 0);
+    await act(async () => { osc133(fakeTerm(), "A"); osc133(fakeTerm(), "B"); });
+    const session = expect.objectContaining({ tabId, lane: "manual" });
+    // The draft waits for the late prompt; the command already ran and does not run again.
+    expect(terminal.input.mock.calls).toEqual([[session, "printf hello"], ...(submit ? [[session, "\r"]] : [])]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("keeps a several-line draft for the end of the prompt while bracketed paste is still off", async () => {
+  const { api } = makeMockAveApi();
+  const terminal = terminalApi(true);
+  const tabId = "terminal:115";
+  stageTerminalCommand(tabId, "printf hello\nprintf world");
+  render(<PtyTerminalView api={{ ...api, terminal } as never} location="pane:main" tabId={tabId} tabLabel="Terminal" />);
+  await waitFor(() => expect(terminal.control).toHaveBeenCalled());
+  await act(async () => { osc133(fakeTerm(), "A"); });
+  expect(terminal.input).not.toHaveBeenCalled();
+  fakeTerm().modes.bracketedPasteMode = true;
+  await act(async () => { osc133(fakeTerm(), "B"); });
+  expect(terminal.input).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tabId }), "\x1b[200~printf hello\rprintf world\x1b[201~");
+});
+
+it("does not mix a staged command with what the user typed while the shell was starting", async () => {
+  const { api } = makeMockAveApi();
+  const terminal = terminalApi(true);
+  const tabId = "terminal:113";
+  stageTerminalCommand(tabId, "printf hello", { submit: true });
+  render(<PtyTerminalView api={{ ...api, terminal } as never} location="pane:main" tabId={tabId} tabLabel="Terminal" />);
+  await waitFor(() => expect(terminal.control).toHaveBeenCalled());
+  typeInto(fakeTerm(), "ls");
+  await act(async () => { osc133(fakeTerm(), "B"); });
+  expect(terminal.input.mock.calls).toEqual([[expect.objectContaining({ tabId }), "ls"]]);
 });
 
 describe("PtyTerminalView theme", () => {
