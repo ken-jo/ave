@@ -1715,7 +1715,7 @@ abstract class PluginRuntimeState {
   protected readonly stoppingPluginIds = new Set<string>();
   protected readonly disabledStopSettlements = new Map<string, Promise<void>>();
   /** Switched-off plugins whose process has not ended yet; `enable` keeps a later switch-on until it has. */
-  private readonly awaitedDisabledStops = new Map<string, { enable: boolean }>();
+  protected readonly awaitedDisabledStops = new Map<string, { enable: boolean }>();
   protected nextPluginLifecycleGeneration = 0;
   protected readonly pluginUiRevisions = new Map<string, number>();
   protected nextPluginUiRevision = 0;
@@ -1801,6 +1801,11 @@ abstract class PluginRuntimeState {
   protected manifestValidatorPromise: Promise<ValidateFunction> | null = null;
 
   abstract addPlugin(pluginId: string): Promise<"started" | "preparing">;
+
+  abstract restartPlugin(
+    pluginId: string,
+    opts?: RestartPluginOptions,
+  ): Promise<RestartPluginResult>;
 
   protected abstract instantiateAndStartSinglePlugin(
     plan: ManifestLoadPlan,
@@ -3700,11 +3705,6 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     plugin: LoadedPlugin,
     reason: string,
   ): Promise<void>;
-
-  abstract restartPlugin(
-    pluginId: string,
-    opts?: RestartPluginOptions,
-  ): Promise<RestartPluginResult>;
 
   abstract addPlugin(pluginId: string): Promise<"started" | "preparing">;
 

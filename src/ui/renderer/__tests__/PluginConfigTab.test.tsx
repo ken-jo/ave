@@ -1228,7 +1228,8 @@ describe("PluginConfigTab — option saves in a row", () => {
     await answers[0]("stored, not restarted");
     expect(await screen.findByText(t("pluginConfigTab.savedNotRestarted"))).toBeInTheDocument();
     expect(screen.queryByText(t("pluginConfigTab.errorSave"))).toBeNull();
-    expect(input("first")).toHaveValue(store.config.first);
+    expect(store.config.first).toBe("a2");
+    expect(input("first")).toHaveValue("a2");
   });
 
   it.each(["another extension", "another page"])("waits for the running save after coming back from %s", async (left) => {
