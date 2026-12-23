@@ -1,3 +1,4 @@
+import { DUE_SOON_KIND_KEY } from "../../../shared/alerts-types.js";
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { projectChatModel } from "../../../shared/chat-model-projection.js";
@@ -132,6 +133,13 @@ export interface UseSettingsResult {
   retiredLlmProvider: LlmRouteRetirement | null;
   /** The current, undismissed catalog deprecation for the saved API model. */
   deprecatedLlmModel: ModelDeprecation | null;
+  /** The person has not yet opened or cleared the notice about idle memory upkeep, and it is on. */
+  idleMemoryNoticeVisible: boolean;
+  /** The due-date reminder is on, so the same notice names it. */
+  dueSoonReminderOn: boolean;
+  /** The person has not used Ave yet while that notice was in the inbox. */
+  idleMemoryNoticeUndelivered: boolean;
+  markIdleMemoryNotice: (state: "delivered" | "seen") => Promise<void>;
   dismissDeprecatedLlmModel: () => Promise<void>;
   /** Single source of truth for selected subscription chat and attachment UX. */
   subscriptionRuntimePolicy: SubscriptionRuntimeUiPolicy;
@@ -174,6 +182,9 @@ export function useSettings(api: AveApi): UseSettingsResult {
   );
   const [llmReadyWithoutApiKey, setLlmReadyWithoutApiKey] = useState(false);
   const [retiredLlmProvider, setRetiredLlmProvider] = useState<LlmRouteRetirement | null>(null);
+  const [idleMemoryNoticeVisible, setIdleMemoryNoticeVisible] = useState(false);
+  const [dueSoonReminderOn, setDueSoonReminderOn] = useState(false);
+  const [idleMemoryNoticeUndelivered, setIdleMemoryNoticeUndelivered] = useState(false);
   const [deprecatedLlmModel, setDeprecatedLlmModel] = useState<ModelDeprecation | null>(null);
   const [activeSubscriptionRuntime, setActiveSubscriptionRuntime] =
     useState<SubscriptionChatRuntimeSelection | null>(null);
@@ -235,6 +246,10 @@ export function useSettings(api: AveApi): UseSettingsResult {
       const nextNotice = deprecation && !settings.llm.dismissedModelDeprecations?.some((entry) => modelDeprecationKey(entry) === key)
         ? deprecation : null;
       setDeprecatedLlmModel((current) => current && nextNotice && modelDeprecationKey(current) === key ? current : nextNotice);
+      setDueSoonReminderOn(settings.alerts?.kinds[DUE_SOON_KIND_KEY]?.enabled === true);
+      setIdleMemoryNoticeUndelivered(settings.system?.idleMemoryNoticeSeen === undefined);
+      setIdleMemoryNoticeVisible(settings.system?.idleMemoryNoticeSeen !== true
+        && (settings.features?.idlePreferenceRefresh === true || settings.features?.idleMemoryConsolidation === true));
       const nextSubscriptionRuntime = activeSubscriptionRuntimeFromSettings(settings);
       activeSubscriptionRuntimeRef.current = nextSubscriptionRuntime;
       setActiveSubscriptionRuntime((current) =>
@@ -262,6 +277,12 @@ export function useSettings(api: AveApi): UseSettingsResult {
     if (isIpcErrorResult(result)) throw new Error(result.error);
     await refresh();
   }, [api, deprecatedLlmModel, refresh]);
+
+  const markIdleMemoryNotice = useCallback(async (state: "delivered" | "seen") => {
+    const result = await api.updateSettings({ system: { idleMemoryNoticeSeen: state === "seen" } });
+    if (isIpcErrorResult(result)) throw new Error(result.error);
+    await refresh();
+  }, [api, refresh]);
 
   // Subscribe before the initial read so a cross-window update cannot be missed between getSettings() and listener
   // registration. The revision guard prevents a slow initial read from overwriting a newer broadcast snapshot.
@@ -335,6 +356,10 @@ export function useSettings(api: AveApi): UseSettingsResult {
     llmReadyWithoutApiKey,
     retiredLlmProvider,
     deprecatedLlmModel,
+    idleMemoryNoticeVisible,
+    idleMemoryNoticeUndelivered,
+    dueSoonReminderOn,
+    markIdleMemoryNotice,
     dismissDeprecatedLlmModel,
     subscriptionRuntimePolicy,
     activeSubscriptionRuntime: subscriptionRuntimePolicy.activeSubscriptionRuntime,

@@ -87,6 +87,25 @@ const SESSION_ID = "0b6f3f43-3c5e-4f5f-9a51-2b0b6c1e9d10";
 const TURN_MESSAGE_ID = "7d1c2a4e-9f0b-4c3d-8e6f-5a4b3c2d1e0f";
 
 describe("MemoryCaptureService", () => {
+  it("cancels the open review when the pass is ended and reviews the same text on the next one", async () => {
+    const { manager, saveMemory } = makeMemoryManager();
+    const { memoryReviewer, review } = makeMemoryReviewer();
+    review.mockImplementationOnce((_task, _prompt, options) => new Promise((_resolve, reject) => {
+      options?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+    }));
+    const service = createCaptureService(manager, memoryReviewer);
+    enqueueTrustedAutomatic(service);
+    const idle = new AbortController();
+    const pass = service.runOnIdle(idle.signal);
+    await vi.waitFor(() => expect(review).toHaveBeenCalledOnce());
+    idle.abort();
+    await pass;
+    expect(saveMemory).not.toHaveBeenCalled();
+    await service.runOnIdle();
+    expect(review).toHaveBeenCalledTimes(2);
+    expect(saveMemory).toHaveBeenCalledOnce();
+  });
+
   it("host-validates a trusted automatic capture before saving it as active", async () => {
     const { manager, saveMemory } = makeMemoryManager();
     const { memoryReviewer, review } = makeMemoryReviewer();

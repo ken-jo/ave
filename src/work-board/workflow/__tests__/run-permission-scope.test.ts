@@ -209,7 +209,6 @@ it("rolls back a partially initialized run scope and preserves another run's ses
 
 it("refuses to bind a stage when only unowned workspace folders can be found", async () => {
   const stage = autoStageOf("a");
-  const openedBy = createStageWorkspaceProvider();
   // A fresh provider has to locate the run from disk.
   const prepare = vi.fn(createStageWorkspaceProvider().prepare);
   const bind = vi.fn(bindStageWorkspace);
@@ -218,7 +217,8 @@ it("refuses to bind a stage when only unowned workspace folders can be found", a
     workspace: {
       open: async (run, projectRoot) => {
         if (projectRoot === undefined) throw new Error("Expected a project root");
-        const opened = await openedBy.open(run, projectRoot);
+        // The project is a plain folder, whatever the folders above the temp root hold.
+        const opened = await createStageWorkspaceProvider({ plainCeiling: projectRoot }).open(run, projectRoot);
         if (!opened.ok) throw new Error(`Workspace open refused: ${opened.code}`);
         const canonical = realpathSync.native(projectRoot);
         const project = process.platform === "win32" ? canonical.toLowerCase() : canonical;

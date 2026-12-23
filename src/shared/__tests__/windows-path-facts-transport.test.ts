@@ -1610,7 +1610,7 @@ describe("Windows desktop facts lease", () => {
   });
 
   async function setupHomeWrite() {
-    const { facts, home } = await setup(false);
+    const { facts, home, read, pin } = await setup(false);
     const { bindAveHomeAuthority } = await import("../ave-home-authority.js");
     vi.stubGlobal("__AVE_WINDOWS_PATH_KIND_SHA256__", "verified-image");
     const child = new BootChild();
@@ -1630,7 +1630,7 @@ describe("Windows desktop facts lease", () => {
       home._resetAveHomePrivacyForTest();
       await facts.stopWindowsRuntimePathFacts(new AbortController().signal);
     };
-    return { home, child, allowed, root, seal, bindAveHomeAuthority, close };
+    return { home, child, allowed, root, seal, bindAveHomeAuthority, close, read, pin };
   }
 
   it("shares one helper across home effects and reads the root again before each write", async () => {
@@ -1689,6 +1689,64 @@ describe("Windows desktop facts lease", () => {
     } finally {
       await close();
     }
+  });
+
+  it("asks every configuration path question again through one helper, with the one-shot answers and refusals", async () => {
+    const { child, root, close, read, pin } = await setupHomeWrite();
+    const outcome = (ask: () => unknown): unknown => {
+      try { return ask(); } catch (error) { return error instanceof Error ? { message: error.message, code: (error as NodeJS.ErrnoException).code } : error; }
+    };
+    const rows = [DIRECTORY, { ...DIRECTORY, fileId: "replaced" }, MISSING, DIRECTORY];
+    try {
+      for (const row of rows) {
+        const payload = JSON.stringify([row]);
+        setReply(child, payload);
+        execute.mockReturnValueOnce(Buffer.from(payload));
+        expect(outcome(read)).toEqual(outcome(pin));
+      }
+      setReply(child, "", 4);
+      execute.mockImplementationOnce(() => { throw Object.assign(new Error("exit"), { status: 4 }); });
+      expect(outcome(read)).toEqual(outcome(pin));
+      setReply(child, "[{}]");
+      execute.mockReturnValueOnce(Buffer.from("[{}]"));
+      expect(outcome(read)).toEqual(outcome(pin));
+      // Only the comparison reads outside the home scope used a helper of their own.
+      expect(execute).toHaveBeenCalledTimes(rows.length + 2);
+      expect(startProcess).toHaveBeenCalledOnce();
+      expect(child.write.mock.calls.map(([frame]) => Buffer.from(frame).subarray(8).toString("utf16le").split("\0")))
+        .toEqual(Array(rows.length + 2).fill(["--pin", root]));
+    } finally {
+      await close();
+    }
+  });
+
+  it.each(["framing", "helper exit", "timeout", "pipe error"])("answers a configuration path question with a one-shot helper after %s", async fault => {
+    const { child, root, close, read } = await setupHomeWrite();
+    try {
+      setReply(child, JSON.stringify([DIRECTORY]));
+      expect(read()[0]?.exists).toBe(true);
+      child.respond = () => {
+        if (fault === "framing") child.chunks.push(Buffer.from("wrong\r\n"));
+        if (fault === "helper exit") child.killed = true;
+        if (fault === "timeout") throw Object.assign(new Error("Fixture timeout"), { code: "ETIMEDOUT" });
+        if (fault === "pipe error") throw new Error("Fixture pipe failure");
+      };
+      expect(execute).not.toHaveBeenCalled();
+      expect(read()[0]?.exists).toBe(false);
+      expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--pin", root], expect.anything());
+      expect(child.killed).toBe(true);
+    } finally {
+      await close();
+    }
+  });
+
+  it("answers a configuration path question with a one-shot helper once the app is closing", async () => {
+    const { root, close, read } = await setupHomeWrite();
+    await close();
+    startProcess.mockClear();
+    expect(read()[0]?.exists).toBe(false);
+    expect(execute).toHaveBeenCalledExactlyOnceWith(helper, ["--pin", root], expect.anything());
+    expect(startProcess).not.toHaveBeenCalled();
   });
 
   it.each(["healthy", "unverified"])("uses the remaining home write budget for a %s one-shot reply after a stall", async outcome => {

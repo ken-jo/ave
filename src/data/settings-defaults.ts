@@ -161,10 +161,10 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   retiredPluginConfigs: {},
   features: {
-    // Profile changes affect every future prompt, so background refresh is explicit opt-in.
-    idlePreferenceRefresh: false,
-    // Derived long-term overviews send eligible active notes to the configured model only on opt-in.
-    idleMemoryConsolidation: false,
+    // Idle memory upkeep sends saved memories to the configured models and changes what later prompts hold, so a notice says so
+    // (`system.idleMemoryNoticeSeen`), the memory screen lists every change, and each can be undone.
+    idlePreferenceRefresh: true,
+    idleMemoryConsolidation: true,
     // Semantic memory recall runs the local embedding model in its confined child; optional, so off until the user turns it on.
     memoryRetrievalEmbeddings: false,
     automaticSkillMemory: true,

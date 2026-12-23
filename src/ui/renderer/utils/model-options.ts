@@ -10,17 +10,22 @@ import {
   type LLMVendorSettings,
   type LlmModelRetirementReason,
 } from "../../../shared/llm-vendor-defaults.js";
+import { customProviderWire } from "../../../shared/custom-provider.js";
 import {
+  STANDARD_CATALOGUE_ENDPOINT_VENDORS,
   cachedModelListEntry,
   chatRouteModelOptions,
   llmModelListCacheKey,
+  usesEndpointModelCatalogue,
   type LlmModelListCache,
   type LlmModelListCacheEntry,
   type LlmModelListEntry,
+  type LlmModelListRequest,
 } from "../../../shared/llm-model-list.js";
 import {
   marketplaceProviderPresetIdFromSecretId,
   marketplaceProviderPresetSecretId,
+  modelDiscoveryPolicyAllowsFetch,
   modelDiscoveryPolicyUsesSeededOptions,
   type MarketplaceInstalledProviderPreset,
   type MarketplaceProviderModelDiscoveryPolicy,
@@ -414,6 +419,40 @@ export function apiRowRequiresApiKey(
   return !(isLLMVendor(vendorId) && canUseLlmVendorWithoutApiKey(vendorId, { baseUrl: vendors[vendorId]?.baseUrl ?? "" }));
 }
 
+/** Whether this provider has a model list worth asking its endpoint for. The two contract questions come FIRST, before any address is considered: may the host fetch this provider's list at all, and does this provider have an endpoint list at all. An address is not a catalogue; Azure AI Foundry's `baseUrl` names one deployment
+ * while its models are the curated table here; so letting a configured endpoint short-circuit these made a card fetch a list it does not read, and paint itself red when the fetch failed. Only once both are answered does the address decide: a user-supplied endpoint is asked, and so are the vendors whose `/models` is fixed and known. */
+export function shouldSyncModelList(
+  vendorId: string,
+  baseUrl?: string,
+  modelDiscoveryPolicy?: MarketplaceProviderModelDiscoveryPolicy,
+): boolean {
+  if (!vendorId) return false;
+  if (!modelDiscoveryPolicyAllowsFetch(modelDiscoveryPolicy)) return false;
+  if (STANDARD_CATALOGUE_ENDPOINT_VENDORS.has(vendorId)) return true;
+  if (!usesEndpointModelCatalogue(vendorId)) return false;
+  return Boolean(baseUrl?.trim());
+}
+
+/** The request that fetches this row's list, or null when it has none to fetch or its key is missing. Read out of
+ * `modelListKey`, so the answer lands where the row is looking. */
+export function apiRowModelListRequest(
+  { vendors, presets, credentialedIds }: Pick<ApiModelCatalog, "vendors" | "presets" | "credentialedIds">,
+  row: ApiModelRow,
+): LlmModelListRequest | null {
+  const [vendor, baseUrl, credentialScope] = row.modelListKey?.split("\n") ?? [];
+  if (!row.apiVendorId || !vendor) return null;
+  const modelDiscoveryPolicy = credentialScope ? presets.get(credentialScope)?.modelDiscoveryPolicy : undefined;
+  if (!shouldSyncModelList(vendor, baseUrl, modelDiscoveryPolicy)) return null;
+  if (apiRowRequiresApiKey({ vendors, presets }, row) && !credentialedIds?.has(apiRowCredentialId(row))) return null;
+  return {
+    vendor,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(vendor === "openai-compatible" && !credentialScope ? { wire: customProviderWire(vendors[vendor]?.wire) } : {}),
+    ...(credentialScope ? { credentialScope } : {}),
+    ...(modelDiscoveryPolicy ? { modelDiscoveryPolicy } : {}),
+  };
+}
+
 /** Every way in to an API vendor that is set up: the active route, each catalogue that landed, and each stored key. */
 export function configuredApiRoutes(
   { vendors, presets, modelLists, credentialedIds }: Pick<ApiModelCatalog, "vendors" | "presets" | "modelLists" | "credentialedIds">,
@@ -752,12 +791,16 @@ export function modelProviderTabs(
   }
   for (const row of rows) {
     if (!row.apiVendorId) continue;
+    const state = row.modelListKey ? catalog.modelLists[row.modelListKey] : undefined;
+    const loading = state?.status === "loading" && !hasUsableModelListOptions(state);
     const blocker = apiRowChatBlocker(catalog, row);
+    const problem = loading && blocker === "awaiting-catalogue" ? null : blocker;
     tabs.push({
       id: apiProviderId(apiRowCredentialId(row)),
       label: row.label,
       ...(row.apiVendorId !== "vertex-ai" && apiRowRequiresApiKey(catalog, row) ? { kind: t("modelPicker.kindApiKey") } : {}),
-      ...(blocker ? { problem: blocker === "needs-api-key" ? "not-connected" as const : blocker } : {}),
+      ...(problem ? { problem: problem === "needs-api-key" ? "not-connected" as const : problem } : {}),
+      ...(loading ? { loading: true } : {}),
     });
   }
   return tabs

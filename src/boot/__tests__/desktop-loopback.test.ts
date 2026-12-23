@@ -23,7 +23,7 @@ it("samples idle seconds and forwards battery and thermal events to independent 
   native.emit("resume");
   native.onBatteryPower = true;
   native.emit("on-battery");
-  native.emit("thermal-state-change", "critical");
+  native.emit("thermal-state-change", { state: "critical" });
   expect(await power.getSystemIdleTime()).toBe(31);
   expect(events).toEqual(["resume", true, "critical"]);
   expect(first).not.toHaveBeenCalled();

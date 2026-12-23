@@ -1,7 +1,6 @@
 import { useAppSettingsControls } from "../context/SettingsEditorContext.js";
 import { useCallback, useEffect, useState } from "react";
 import { PrivacyTab } from "./PrivacyTab.js";
-import { Badge } from "../../../components/ui/badge.js";
 import { Switch } from "../../../components/ui/switch.js";
 import { Input } from "../../../components/ui/input.js";
 import { Label } from "../../../components/ui/label.js";
@@ -233,11 +232,6 @@ export function ChatTab({
         data-settings-section="chat-experimental"
         title={t("chatTab.experimentalTitle")}
         description={t("chatTab.experimentalDescription")}
-        badge={
-          <Badge variant="outline" className="text-tiny uppercase">
-            {t("chatTab.experimentalBadge")}
-          </Badge>
-        }
       >
         <div className="flex items-center gap-3 rounded-md border px-3 py-3" data-setting-row="features.automaticSkillMemory">
           <Switch

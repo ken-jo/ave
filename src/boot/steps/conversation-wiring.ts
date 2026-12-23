@@ -255,6 +255,7 @@ export async function wireConversation(
         return (prompt, options) => generateTextForRoute(route.provider, route.llmSettings, prompt, options.systemPrompt,
           options.signal, {
             functionId: MODEL_CALL_FUNCTION_IDS.memoryReview,
+            ...(options.rejectCutOff ? { rejectCutOff: true } : {}),
             ...(options.maxTokens === undefined ? {} : { outputTokenLimit: options.maxTokens }),
           });
       },
@@ -456,15 +457,17 @@ export async function wireConversation(
   );
   log.info("boot: plugin callLlm ready (rate-limited)");
 
+  // Memories go to a model unattended only after the person used Ave with the notice about it in the inbox.
+  const wasToldAboutIdleMemory = () => settingsService.get("system")?.idleMemoryNoticeSeen !== undefined;
   const preferenceRefreshService = new PreferenceRefreshService({
     memoryManager,
     memoryReviewer,
-    isIdleRefreshEnabled: () => settingsService.get("features")?.idlePreferenceRefresh ?? false,
+    isIdleRefreshEnabled: () => settingsService.get("features")?.idlePreferenceRefresh === true && wasToldAboutIdleMemory(),
   });
   const memoryConsolidationService = new MemoryConsolidationService({
     memoryManager,
     memoryReviewer,
-    isIdleConsolidationEnabled: () => settingsService.get("features")?.idleMemoryConsolidation ?? false,
+    isIdleConsolidationEnabled: () => settingsService.get("features")?.idleMemoryConsolidation === true && wasToldAboutIdleMemory(),
   });
   // Automatic forgetting (owner decision 2026-12-21): on by default, soft (retired area), pinned memories untouched.
   const memoryLifecycleService = new MemoryLifecycleService({
@@ -481,6 +484,9 @@ export async function wireConversation(
     memoryConsolidationService,
     memoryLifecycleService,
     getCurrentProject: () => sessionMemoryProject(conversationLoop),
+    isWorkRunning: () => subAgentRunnerRef.fn?.hasRunningChild() === true
+      || [conversationLoop, ...heldGroupLoops(), sideChatConversationLoop, ...(ctx.paneChatLoops?.all() ?? []), ...routineEngine.liveLoops()]
+        .some((loop) => loop.hasActiveTurn()),
   });
   memoryMaintenanceCoordinator.start();
 

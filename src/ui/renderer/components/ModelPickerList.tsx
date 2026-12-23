@@ -532,17 +532,18 @@ export function ModelPickerList({
             <p className={note} data-testid="model-picker-nothing-fits">{t(showsFavorites ? "modelPicker.noFittingFavorite" : "modelPicker.noFittingModel")}</p>
           ) : null}
           {connect && ((nothingFits && !showsFavorites) || tabs.length === 0) ? <div className="flex justify-center pb-4">{connect}</div> : null}
-          {problemText ? (
-            <div className="flex flex-col items-center gap-2 px-3 py-4 text-center text-body-sm text-muted-foreground" data-testid="model-picker-problem">
-              <p>{problemText}</p>
-              {onOpenProvider && openTab ? (
-                <Button type="button" variant="outline" size="sm" onClick={() => onOpenProvider(openTab.id)} data-testid="model-picker-connect">
-                  {t(openTab.problem === "not-connected" ? "modelPicker.connect" : "modelPicker.openProvider")}
-                </Button>
-              ) : null}
+          {/* Always mounted, so a screen reader hears the text change from loading to a failure. */}
+          <div role="status">
+            {problemText ? <p className={note} data-testid="model-picker-problem">{problemText}</p> : null}
+            {!searching && openTab?.loading ? <p className={note}>{t("modelPicker.loading")}</p> : null}
+          </div>
+          {problemText && onOpenProvider && openTab ? (
+            <div className="-mt-2 flex justify-center px-3 pb-4">
+              <Button type="button" variant="outline" size="sm" onClick={() => onOpenProvider(openTab.id)} data-testid="model-picker-connect">
+                {t(openTab.problem === "not-connected" ? "modelPicker.connect" : "modelPicker.openProvider")}
+              </Button>
             </div>
           ) : null}
-          {!searching && openTab?.loading ? <p className={note} role="status">{t("modelPicker.loading")}</p> : null}
         </div>
         <div
           aria-live="polite"

@@ -381,6 +381,8 @@ function normalizeCachedModelListEntries(
     if (maxOutputTokens !== undefined) entry.maxOutputTokens = maxOutputTokens;
     if (inputModalities) entry.inputModalities = inputModalities;
     if (outputModalities) entry.outputModalities = outputModalities;
+    const remoteHost = normalizeCachedModelListString(record.remoteHost);
+    if (remoteHost) entry.remoteHost = remoteHost;
     if (supportedParameters) entry.supportedParameters = supportedParameters;
     if (reasoningEfforts) entry.reasoningEfforts = reasoningEfforts;
     if (record.imageInput === true) entry.imageInput = true;
@@ -1006,6 +1008,7 @@ export function normalizeSystem(input: unknown): SystemSettings {
   }
   const rawLaunchAtStartup = obj.launchAtStartup;
   acceptField(result, "launchAtStartup", rawLaunchAtStartup, isBooleanValue, "system", STORED_FIELD);
+  acceptField(result, "idleMemoryNoticeSeen", obj.idleMemoryNoticeSeen, isBooleanValue, "system", STORED_FIELD);
   const rawLaunchMinimized = obj.launchMinimized;
   acceptField(result, "launchMinimized", rawLaunchMinimized, isBooleanValue, "system", STORED_FIELD);
   acceptNormalizedField(

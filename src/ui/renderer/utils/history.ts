@@ -33,7 +33,7 @@ export function historyToEntries(
   const toolOrderByGroupId = new Map<string, number>();
   let latestCheckpointCreatedAt: number | null = null;
 
-  for (const m of messages) {
+  for (const [position, m] of messages.entries()) {
     if (m.role === "tool_result") {
       const toolUseId = m.toolUseId ?? `hist-tool-${m.index}`;
       const pending = outstanding.get(toolUseId);
@@ -173,6 +173,10 @@ export function historyToEntries(
       out = finalizeStreamingAssistant(out, visibleText, {
         // Stamp restored assistant entries here so replayed system notices are not presented as fresh errors.
         restored: true,
+        // The text a failed round had shown stays an answer above its error notice, as in the live view.
+        ...(m.systemNotice === undefined && !m.toolCalls?.length && messages[position + 1]?.systemNotice !== undefined
+          ? { phase: "final" as const }
+          : {}),
         ...(m.createdAt !== undefined ? { createdAt: m.createdAt } : {}),
         ...(m.messageId !== undefined ? { messageId: m.messageId } : {}),
         ...(isReplayableSystemNotice(m.systemNotice)

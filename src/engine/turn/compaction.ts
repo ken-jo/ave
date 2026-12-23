@@ -45,6 +45,7 @@ import { createLogger } from "../../lib/logger.js";
 import { FALLBACK_CONTEXT_WINDOW } from "../../shared/model-host-policy.js";
 import {
   getPreflightThreshold,
+  getSummaryOutputLimit,
   getUsableContext,
   llmRouteCatalogAddress,
   resolveContextWindowForRoute,
@@ -57,6 +58,7 @@ import {
   type LlmRouteProviderPreset,
   type LlmRouteSettings,
 } from "../../shared/context-budget.js";
+import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
 import { refreshRouteModelList } from "../llm/model-list.js";
 import type { ReasoningPlan } from "../llm/reasoning-plan.js";
 import type { SubscriptionChatRuntimeSelection } from "../../shared/subscription-runtime.js";
@@ -308,7 +310,7 @@ export interface PreviousCompactionTurn {
   /** Where the turn's API route sent the chat; a subscription checks its own account. */
   route: SystemSubagentRouteIdentity | null;
   modelOverride: string | undefined;
-  budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource" | "imageTokenRoute">;
+  budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource" | "imageTokenRoute" | "contextWindow" | "contextWindowSource">;
   vendor: LLMVendor;
 }
 
@@ -338,12 +340,14 @@ function compactionReviewer(self: ConversationLoop, previous?: PreviousCompactio
               functionId: MODEL_CALL_FUNCTION_IDS.compaction,
               modelOverride,
               outputTokenLimit: generation.maxTokens,
+              rejectCutOff: generation.rejectCutOff,
             });
           }
           return cachedPrefix === undefined
-            ? self.generateCompactionText(text, generation.systemPrompt, generation.signal, generation.maxTokens)
+            ? self.generateCompactionText(text, generation.systemPrompt, generation.signal, generation.maxTokens, generation.rejectCutOff)
             : self.generateCompactionTextOnCachedPrefix(
               cachedPrefix as CachedChatRequest, text, generation.systemPrompt, generation.signal, generation.maxTokens,
+              generation.rejectCutOff,
             );
         },
       });
@@ -383,11 +387,11 @@ function compactionCachedPrefix(self: ConversationLoop, forced = false): Compact
   return { coveredKeys: request.coveredKeys, prefixTokens, maxInputTokens: budget.usableContext, request };
 }
 
-function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryWireRoute"> {
+function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryMaxTokens" | "summaryWireRoute"> {
   const llm = conversationLlmSettings(self);
   const presets = self.deps.settingsService.get("marketplace").installedProviderPresets;
   const { model } = compactionModelSelection(llm, presets);
-  if (!model) return {};
+  if (!model) return summaryOutputLimit(chat);
   const summaryLlm = systemSubagentLlmSettings(self.deps.settingsService, model);
   const route = resolveContextWindowForRoute(summaryLlm, presets, model.model);
   const capacity = {
@@ -399,8 +403,31 @@ function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudge
     summaryInputTokens: summaryRouteInputLimit(capacity) > summaryRouteInputLimit(chat)
       ? summaryRouteInputLimit(capacity)
       : Math.min(chat.preflight, capacity.preflight),
+    summaryMaxTokens: getSummaryOutputLimit(route.contextWindow, route.source),
     summaryWireRoute: { vendor: model.vendor, imageRoute: route.imageTokenRoute },
   };
+}
+
+/** A subscription that states no window keeps the recap limit: its models are large. */
+function summaryOutputLimit(
+  budget: Pick<RuntimeContextBudget, "contextWindow" | "contextWindowSource">,
+): Pick<CompactWithBoundaryArgs, "summaryMaxTokens"> {
+  return budget.contextWindow === undefined
+    ? {}
+    : { summaryMaxTokens: getSummaryOutputLimit(budget.contextWindow, budget.contextWindowSource) };
+}
+
+function summarizerIdentity(self: ConversationLoop, chatIdentity: string): string {
+  const { model } = compactionModelSelection(
+    self.deps.settingsService.get("llm"),
+    self.deps.settingsService.get("marketplace").installedProviderPresets,
+  );
+  return model ? JSON.stringify(model) : chatIdentity;
+}
+
+/** How much a request grows before an ineffective automatic compaction is tried again. */
+export function compactRearmGrowth(preflight: number): number {
+  return Math.max(1_000, Math.floor(preflight * 0.25));
 }
 
 function summaryRouteInputLimit(budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource">): number {
@@ -432,6 +459,7 @@ async function compactAfterModelSwitch(
       memoryReviewer,
       cachedPrefix: undefined,
       summaryInputTokens: summaryRouteInputLimit(previous.budget),
+      summaryMaxTokens: summaryOutputLimit(previous.budget).summaryMaxTokens,
       summaryWireRoute: { vendor: previous.vendor, imageRoute: previous.budget.imageTokenRoute },
       requireStructuredSummary: true,
     });
@@ -649,6 +677,7 @@ export async function applyBoundaryToSession(
     acceptReplay?: () => void,
   ): Promise<void> {
     const sessionId = self.sessionId;
+    self.cutOffCompaction = undefined;
     queueMemoryHarvest(self, sessionId, messagesBefore, result.newHistory);
     // The rewrite below drops the first request from the transcript; an untitled conversation keeps the title it gave.
     try {
@@ -960,6 +989,12 @@ export async function runPreflightGuard(
       });
       return false;
     }
+    const pressure = Math.max(estimated, contextTokensIn);
+    const summarizer = summarizerIdentity(self, identity);
+    if (!forceRecover && !forceRateLimit && self.cutOffCompaction?.summarizer === summarizer && pressure < self.cutOffCompaction.armedAbove) {
+      tracePreflightGuard(self, "skipped", "summary-cut-off", { threshold: preflight, armedAbove: self.cutOffCompaction.armedAbove, estimated, contextTokensIn });
+      return false;
+    }
     const triggerSource: Exclude<CompactTriggerSource, "manual"> = forceRecover
       ? "force-recover"
       : forceRateLimit
@@ -985,8 +1020,7 @@ export async function runPreflightGuard(
         `preflight: TRIGGER — source=${triggerSource} estimated=${estimated} contextTokensIn=${contextTokensIn} preflight=${preflight} (model=${identity}) → LLM compact #${self.compactNum + 1}`,
       );
       // Reduce token preservation under pressure; forced recovery uses zero token preserve but retains the turn floor.
-      const preflightPressure = Math.max(estimated, contextTokensIn);
-      const usagePct = preflight > 0 ? preflightPressure / preflight : 0;
+      const usagePct = preflight > 0 ? pressure / preflight : 0;
       const basePreserveRecentTokens = forceRecover || forceRateLimit || forceImageCount || usagePct >= 1.0
         ? 0
         : usagePct >= 0.8
@@ -1078,6 +1112,10 @@ export async function runPreflightGuard(
       // Failed compaction leaves history and the chat turn intact; report a nonterminal maintenance notice.
       log.warn(`preflight: LLM compact failed — ${(err as Error).message}. Delegating to context_error safety net.`);
       self.tracer.step("COMPACTION_RESULT", { status: "error", triggerSource, message: (err as Error).message });
+      // The same model would most likely be cut off again, at the price of two requests a turn: wait for growth or another model.
+      if (err instanceof CutOffAnswerError) {
+        self.cutOffCompaction = { summarizer, armedAbove: pressure + compactRearmGrowth(preflight) };
+      }
       if (!abortSignal?.aborted) callbacks?.onError?.("Automatic compaction failed", undefined, undefined, "compaction");
       return false;
     } finally {

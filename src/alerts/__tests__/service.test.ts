@@ -853,6 +853,7 @@ describe("host kinds", () => {
       results.push(result);
       return result;
     });
+    await h.service.setKind("@host:due-soon", { enabled: false });
     await scan();
     expect(results.at(-1)).toEqual({ status: "disabled_by_user" });
     expect(h.shown).toEqual([]);
@@ -932,14 +933,15 @@ describe("host kinds", () => {
     expect(persisted.open).toEqual([expect.objectContaining({ alertId: changedId, expiresAt: Date.parse(item.due_at) })]);
   });
 
-  it("starts off, registers without plugins, and preserves host identity while staging a valid source", async () => {
+  it("starts on, registers without plugins, and preserves host identity while staging a valid source", async () => {
     const h = await harness();
     await h.service.registerHostKinds();
     expect(await h.service.listKinds()).toMatchObject([{
       kindKey: "@host:due-soon", pluginId: "@host", pluginLabel: "Built-in",
-      choice: { enabled: false, osNotification: false, seenByUser: false },
+      choice: { enabled: true, osNotification: true, seenByUser: false },
       blockedByPredecessor: null,
     }]);
+    await h.service.setKind("@host:due-soon", { enabled: false, osNotification: false });
     const input = { kind: "due-soon", key: "7:2026-09-26T01:00:00.000Z", slots: { title: "Finish report", itemId: "7" } };
     expect(await h.service.raise("@host", input)).toEqual({ status: "disabled_by_user" });
     await h.service.setKind("@host:due-soon", { enabled: true, osNotification: true });

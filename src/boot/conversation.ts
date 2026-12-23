@@ -447,6 +447,8 @@ type CallLlmOptions = {
   maxTokens?: number;
   systemPrompt?: string;
   signal?: AbortSignal;
+  /** See `GenerateTextOptions.rejectCutOff`. */
+  rejectCutOff?: boolean;
   /** Host-side call class; the wiring of each consumer sets it, never a plugin. */
   functionId?: ModelCallFunctionId;
 };
@@ -460,6 +462,7 @@ function callLlmWithOptionalOutputLimit(
   return conversationLoop.generateText(prompt, opts?.systemPrompt, opts?.signal, {
     ...(opts?.maxTokens === undefined ? {} : { outputTokenLimit: opts.maxTokens }),
     ...(opts?.functionId === undefined ? {} : { functionId: opts.functionId }),
+    ...(opts?.rejectCutOff ? { rejectCutOff: true } : {}),
   });
 }
 

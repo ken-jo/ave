@@ -15,7 +15,7 @@ import type { AppSettings, AveApi } from "../types.js";
 import { requestSettingsSection } from "../utils/app-shell-requests.js";
 
 const BACKGROUND_SWITCHES = [
-  { field: "memoryRetrievalEmbeddings", testId: "memory-retrieval-embeddings-toggle", label: "chatTab.memoryRetrievalEmbeddingsLabel", hint: "chatTab.memoryRetrievalEmbeddingsHint" },
+  { field: "memoryRetrievalEmbeddings", testId: "memory-retrieval-embeddings-toggle", label: "chatTab.memoryRetrievalEmbeddingsLabel", hint: "chatTab.memoryRetrievalEmbeddingsHint", experimental: true },
   { field: "idlePreferenceRefresh", testId: "idle-preference-refresh-toggle", label: "chatTab.idleRefreshLabel", hint: "chatTab.idleRefreshHint" },
   { field: "idleMemoryConsolidation", testId: "idle-memory-consolidation-toggle", label: "chatTab.idleMemoryConsolidationLabel", hint: "chatTab.idleMemoryConsolidationHint" },
 ] as const;
@@ -57,8 +57,8 @@ export function AgentSetupTab({ api, background, settingsLoaded, onSaved, onOpen
           </div>
           <MemoryEmbeddingsSection api={api.memoryMap} onOpenProviders={onOpenProviders} />
           <div className={SETUP_ROWS_CLASS}>
-            {BACKGROUND_SWITCHES.map(({ field, testId, label, hint }) => (
-              <SwitchRow key={field} id={`features.${field}`} testId={testId} label={t(label)} hint={t(hint)} on={background[field].on}
+            {BACKGROUND_SWITCHES.map(({ field, testId, label, hint, ...row }) => (
+              <SwitchRow key={field} id={`features.${field}`} testId={testId} label={t(label)} hint={t(hint)} on={background[field].on} experimental={"experimental" in row}
                 disabled={!settingsLoaded} onChange={background[field].set} />
             ))}
           </div>
@@ -129,12 +129,13 @@ function OrchestratorSection({ api, settings, orchestrator, onOpenProviders }: {
   );
 }
 
-function SwitchRow({ id, testId, label, hint, on, disabled = false, onChange }: {
-  id: string; testId: string; label: string; hint: string; on: boolean; disabled?: boolean; onChange: (on: boolean) => void;
+function SwitchRow({ id, testId, label, hint, on, experimental = false, disabled = false, onChange }: {
+  id: string; testId: string; label: string; hint: string; on: boolean; experimental?: boolean; disabled?: boolean; onChange: (on: boolean) => void;
 }) {
+  const { t } = useTranslation();
   return (
     <div className="px-4 py-3" data-setting-row={id}>
-      <SetupRow label={label} detail={hint} inline>
+      <SetupRow label={label} badge={experimental ? t("chatTab.experimentalBadge") : undefined} detail={hint} inline>
         <Switch checked={on} disabled={disabled} aria-label={label} data-testid={testId} data-setting-id={id} onCheckedChange={(checked) => onChange(checked === true)} />
       </SetupRow>
     </div>

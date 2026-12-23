@@ -14,6 +14,7 @@ import {
 import { SettingsSection } from "../PageShell.js";
 import { useNotifySaved } from "../../context/SavedToastContext.js";
 import { PERMISSION_JUDGE_CACHE_KEY, useSettingsControls, useSettingsEditor } from "../../context/SettingsEditorContext.js";
+import { useSavedModelListsChange } from "../../hooks/use-model-catalog.js";
 import { SystemSubagentModelSelect } from "../SystemSubagentModelSelect.js";
 
 type JudgeStage = PermissionJudgeSettings["chain"][number];
@@ -51,7 +52,8 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false, onOpenProv
   const dirtyRef = useRef(false);
   const editRevisionRef = useRef(0);
   // The first read may take the judge answer the settings view already holds; a retry or a change event asks again.
-  const editorCache = useSettingsEditor()?.cache;
+  const editor = useSettingsEditor();
+  const editorCache = editor?.cache;
 
   useEffect(() => {
     if (busyRef.current) return;
@@ -90,6 +92,13 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false, onOpenProv
     if (dirtyRef.current) setExternalChange(true);
     else setReadAttempt((attempt) => attempt + 1);
   }), []);
+
+  useSavedModelListsChange(editor?.settings, () => {
+    const read = () => window.ave.permission.judgeGet();
+    void (editorCache ? editorCache.load(PERMISSION_JUDGE_CACHE_KEY, read) : read()).then((result) => {
+      if (result.ok) setSnapshot((current) => current && { ...current, modelOptions: result.modelOptions });
+    }).catch(() => {});
+  });
 
   function reload() {
     dirtyRef.current = false;

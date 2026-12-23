@@ -51,13 +51,11 @@ import {
 import {
   llmModelListCacheKey,
   STANDARD_CATALOGUE_ENDPOINT_VENDORS,
-  usesEndpointModelCatalogue,
   type LlmModelListCache,
 } from "../../../shared/llm-model-list.js";
 import {
   marketplaceProviderPresetIdFromSecretId,
   marketplaceProviderPresetSecretId,
-  modelDiscoveryPolicyAllowsFetch,
   modelDiscoveryPolicyUsesSeededOptions,
   type MarketplaceInstalledProviderPreset,
   type MarketplaceProviderModelDiscoveryPolicy,
@@ -114,10 +112,12 @@ import {
   apiRouteLabel,
   apiRowChatBlocker,
   apiModelOptions,
+  apiRowModelListRequest,
   subscriptionModelOptions,
   modelProviderTabs,
   rememberedSubscriptionModels,
   toggledModelPins,
+  shouldSyncModelList,
   apiModelOption,
   rowModelChoices,
 } from "../utils/model-options.js";
@@ -329,20 +329,6 @@ function ImmediateBadge() {
       {t("llmTab.immediateApply")}
     </span>
   );
-}
-
-/** Whether this provider has a model list worth asking its endpoint for. The two contract questions come FIRST, before any address is considered: may the host fetch this provider's list at all, and does this provider have an endpoint list at all. An address is not a catalogue; Azure AI Foundry's `baseUrl` names one deployment
- * while its models are the curated table here; so letting a configured endpoint short-circuit these made a card fetch a list it does not read, and paint itself red when the fetch failed. Only once both are answered does the address decide: a user-supplied endpoint is asked, and so are the vendors whose `/models` is fixed and known. */
-function shouldSyncModelList(
-  vendorId: string,
-  baseUrl?: string,
-  modelDiscoveryPolicy?: MarketplaceProviderModelDiscoveryPolicy,
-): boolean {
-  if (!vendorId) return false;
-  if (!modelDiscoveryPolicyAllowsFetch(modelDiscoveryPolicy)) return false;
-  if (STANDARD_CATALOGUE_ENDPOINT_VENDORS.has(vendorId)) return true;
-  if (!usesEndpointModelCatalogue(vendorId)) return false;
-  return Boolean(baseUrl?.trim());
 }
 
 /** Ask for endpoints only when users own the address, such as self-hosted or account-specific routes; fixed presets already supply theirs. */
@@ -859,25 +845,12 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
       modelDiscoveryPolicy?: MarketplaceProviderModelDiscoveryPolicy;
     };
   } | null => {
-    if (!row.apiVendorId || !row.modelListKey) return null;
-    const [vendorId, baseUrl, credentialScope] = row.modelListKey.split("\n");
-    if (!vendorId) return null;
-    const preset = credentialScope ? installedPresetById.get(credentialScope) : undefined;
-    const modelDiscoveryPolicy = preset?.modelDiscoveryPolicy;
-    if (!shouldSyncModelList(vendorId, baseUrl, modelDiscoveryPolicy)) return null;
-    // A route reached with no credential can only come back 401. There is nothing to ask yet and nothing to
-    // refresh, so the card says what is missing (`rowChatBlocker`) instead of showing a control that would fail.
-    if (rowRequiresApiKey(row) && !credentialedProviderIds.has(rowCredentialId(row))) return null;
-    return {
-      vendorId,
-      options: {
-        ...(baseUrl ? { baseUrl } : {}),
-        ...(vendorId === "openai-compatible" && !credentialScope ? { wire: customProviderWire(savedVendorBlocks[vendorId]?.wire) } : {}),
-        ...(credentialScope ? { credentialScope } : {}),
-        ...(modelDiscoveryPolicy ? { modelDiscoveryPolicy } : {}),
-      },
-    };
-  }, [credentialedProviderIds, installedPresetById, rowRequiresApiKey, savedVendorBlocks]);
+    const request = apiRowModelListRequest(
+      { vendors: savedVendorBlocks, presets: installedPresetById, credentialedIds: credentialedProviderIds }, row);
+    if (!request) return null;
+    const { vendor: vendorId, ...options } = request;
+    return { vendorId, options };
+  }, [credentialedProviderIds, installedPresetById, savedVendorBlocks]);
 
   const configuredRoutes = useMemo(() => configuredApiRoutes(
     { vendors: savedVendorBlocks, presets: installedPresetById, modelLists, credentialedIds: credentialedProviderIds },

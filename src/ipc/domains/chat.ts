@@ -55,6 +55,7 @@ import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
 import type { ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
+import { undoIdleWork } from "../../memory/idle-work-log.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
 import { sendWithAttachments, takeAttachments } from "../turn-attachments.js";
@@ -2510,7 +2511,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   handleCall(CHANNELS.memory.undo, ["token"], async ({ token }: { token?: unknown }) => {
     if (typeof token !== "string" || !UNDO_TOKEN_PATTERN.test(token)) return { ok: false, error: "invalid-input" };
     try {
-      return await memorySaveNotices.undo(token);
+      const answer = await memorySaveNotices.undo(token);
+      return !answer.ok && answer.error === "not-found" ? await undoIdleWork(memoryManager, token) : answer;
     } catch {
       return { ok: false, error: "write-failed" };
     }

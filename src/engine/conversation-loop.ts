@@ -270,6 +270,8 @@ export class ConversationLoop {
   compactNum: number = 0;
   /** The request size the next turn-boundary tool-result clear waits for (see clearAgedToolResults). */
   toolResultClearArmedAbove = 0;
+  /** After an automatic summary that was cut off with nothing to keep: the summarizer, and the request size to try it again at. */
+  cutOffCompaction: { summarizer: string; armedAbove: number } | undefined;
   /** The last chat request the provider reported serving or writing from its prompt cache (see CachedChatRequest). Set
    * through rememberCachedChatRequest, which lets it go once the cache it proves has lapsed. */
   lastCachedChatRequest: CachedChatRequest | undefined;
@@ -403,7 +405,7 @@ export class ConversationLoop {
       if (selection.model) {
         const resolved = await resolveSystemSubagentRoute(this.deps, selection.model);
         const { catalogModel } = resolveContextWindowForRoute(resolved.llmSettings, presets, resolved.model);
-        route = { provider: resolved.provider, model: resolved.model, catalogModel };
+        route = { provider: resolved.provider, model: resolved.model, catalogModel, llm: resolved.llmSettings };
       }
       if (signal.aborted || !isEnabled()) return;
       const redact = settings.get("privacy")?.piiRedactEnabled === true;
@@ -680,12 +682,14 @@ export class ConversationLoop {
     systemPrompt?: string,
     abortSignal?: AbortSignal,
     outputTokenLimit?: number,
+    rejectCutOff?: boolean,
   ): Promise<string> {
     const llm = conversationLlmSettings(this);
     const selection = compactionModelSelection(llm, this.deps.settingsService.get("marketplace").installedProviderPresets);
     const options = {
       functionId: MODEL_CALL_FUNCTION_IDS.compaction,
       ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
+      ...(rejectCutOff ? { rejectCutOff } : {}),
     };
     if (selection.unavailableLabel) {
       throw new Error(`Compaction model unavailable: ${selection.unavailableLabel}`);
@@ -724,6 +728,7 @@ export class ConversationLoop {
     systemPrompt?: string,
     abortSignal?: AbortSignal,
     outputTokenLimit?: number,
+    rejectCutOff?: boolean,
   ): Promise<string> {
     const userText = systemPrompt === undefined || systemPrompt.trim() === "" ? prompt : `${systemPrompt}\n\n${prompt}`;
     return generateTextOnCachedPrefix(
@@ -737,6 +742,7 @@ export class ConversationLoop {
         this.tracer.step("COMPACTION_CACHED_PREFIX", { ...this.lastCompactionPrefixUsage, cold: cacheReadTokens === 0 });
         if (cacheReadTokens === 0) log.warn(`compaction: cached-prefix summary read nothing from the prompt cache (write=${cacheWriteTokens})`);
       },
+      rejectCutOff,
     );
   }
 

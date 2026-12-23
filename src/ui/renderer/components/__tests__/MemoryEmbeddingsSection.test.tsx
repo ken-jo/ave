@@ -11,6 +11,9 @@ import { makeMockAveApi } from '../../../../../test/renderer/mock-ave-api.js';
 import { getLocale, setLocale } from '../../../../i18n/index.js';
 import { SettingsEditorProvider, _unregisteredSettingsControlsForTest } from '../../context/SettingsEditorContext.js';
 import { MemoryEmbeddingsSection } from '../MemoryEmbeddingsSection.js';
+import { deferred } from '../../../../__tests__/support/deferred.js';
+import { llmModelListCacheKey, type LlmModelListResult } from '../../../../shared/llm-model-list.js';
+import type { AppSettings } from '../../types.js';
 import { en } from '../../../../i18n/messages/en.js';
 import { ko } from '../../../../i18n/messages/ko.js';
 
@@ -30,7 +33,7 @@ async function pickModel(name: string, tab?: string) {
 }
 // The handlers load their runtime on the first request; load it here so its module graph is not transformed inside a waitFor.
 beforeAll(async () => { await import('../../../../ipc/domains/memory-map-runtime.js'); });
-afterEach(() => { setLocale(previousLocale); });
+afterEach(() => { setLocale(previousLocale); vi.unstubAllGlobals(); });
 
 describe('memory embeddings settings', () => {
   it('keeps the previous model error when the runtime is lost with no inference switch', async () => {
@@ -216,22 +219,71 @@ describe('memory embeddings settings', () => {
     await pickModel('embed-b'); expect(consent).not.toBeChecked(); expect(save).toBeDisabled();
     fireEvent.click(consent); fireEvent.click(save);
     await waitFor(() => expect(api.settingsSet).toHaveBeenCalledWith({ source: 'provider', providerId: 'configured', modelId: 'embed-b', endpointId: ROUTE.endpointId, consent: true }));
-    await pickModel('로컬');
+    await pickModel('내장 모델');
     await waitFor(() => expect(api.settingsSet).toHaveBeenLastCalledWith({ source: 'local' }));
   });
-  it('lists untagged and other models of a provider without a known embedding model', async () => {
+  it('offers a model of an unstated kind, and says why it was not saved when its trial fails', async () => {
     setLocale('ko');
     const api = createMemoryMapApi(); const result = await api.settingsGet(); if (!result.ok) throw new Error('Missing settings');
-    api.settingsGet.mockResolvedValue({ ok: true, value: { ...result.value, providers: [{ id: 'openai', models: [], otherModels: ['my-merge', 'gpt-5.4'], route: ROUTE, reason: 'provider-no-embedding-model' }] } });
+    api.settingsGet.mockResolvedValue({ ok: true, value: { ...result.value, providers: [{ id: 'openai', models: [], otherModels: ['my-merge'], route: ROUTE, reason: 'provider-no-embedding-model' }] } });
+    api.settingsSet.mockResolvedValueOnce({ ok: false, error: 'provider-model-trial-failed' });
     render(<MemoryEmbeddingsSection api={api} />);
     await waitFor(() => expect(picker()).toBeEnabled());
     fireEvent.click(picker());
     expect(await screen.findByRole('group', { name: ko['modelPicker.kindUnknown'] })).toHaveTextContent('my-merge');
-    expect(screen.queryByRole('option', { name: /gpt-5\.4/ })).toBeNull();
-    fireEvent.click(screen.getByRole('switch', { name: ko['modelPicker.showAll'] }));
-    fireEvent.click(screen.getByRole('option', { name: /gpt-5\.4.*채팅 모델/ }));
-    expect(picker()).toHaveTextContent('gpt-5.4');
-    expect(screen.getByRole('checkbox')).toBeEnabled();
+    fireEvent.click(screen.getByRole('option', { name: 'my-merge' }));
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: '저장' }));
+    expect(await screen.findByText(ko['memoryMap.error.provider-model-trial-failed'])).toBeInTheDocument();
+  });
+  it.each([
+    ['another computer', {}, undefined, 'memoryEmbeddings.consent'],
+    ['a server on this device', { onThisDevice: true as const }, undefined, 'memoryEmbeddings.consentOnThisDevice'],
+    ['a server on this device that passes it on', { onThisDevice: true as const }, { 'embed-a': 'models.example' }, 'memoryEmbeddings.consentForwarded'],
+  ] as const)('asks for consent to exactly what is known about %s', async (_name, place, forwardedTo, key) => {
+    setLocale('en');
+    const api = createMemoryMapApi(); const result = await api.settingsGet(); if (!result.ok) throw new Error('Missing settings');
+    api.settingsGet.mockResolvedValue({ ok: true, value: { ...result.value, providers: [{ id: 'ollama', models: ['embed-a'], route: { ...ROUTE, ...place }, ...(forwardedTo ? { forwardedTo } : {}) }] } });
+    render(<MemoryEmbeddingsSection api={api} />);
+    await pickModel('embed-a');
+    const text = en[key].replace('{provider}', 'Ollama').replace('{host}', 'models.example');
+    expect(screen.getByRole('checkbox', { name: text })).toBeEnabled();
+  });
+  it('asks for a missing list only when the picker opens, and offers the embedding model it brings', async () => {
+    setLocale('en');
+    const api = createMemoryMapApi();
+    const local = await api.settingsGet();
+    if (!local.ok) throw new Error('Missing settings');
+    api.settingsGet.mockResolvedValue({ ok: true, value: { ...local.value, providers: [{ id: 'openrouter', models: [], route: ROUTE }] } });
+    const { api: settingsApi } = makeMockAveApi();
+    const app = await settingsApi.getSettings() as unknown as AppSettings;
+    const unlisted = { ...app, llm: { ...app.llm, provider: 'openrouter', modelListCache: {} } } as AppSettings;
+    settingsApi.getSettings.mockResolvedValue(unlisted as never);
+    settingsApi.hasApiKey.mockImplementation((async (id: string) => id === 'openrouter') as never);
+    const endpoint = 'https://openrouter.ai/api/v1/models';
+    const reply = deferred<LlmModelListResult>();
+    settingsApi.listLlmModels.mockReturnValue(reply.promise as never);
+    vi.stubGlobal('aveApi', settingsApi);
+    render(<SettingsEditorProvider api={settingsApi as never} modifiedOnly={false}><MemoryEmbeddingsSection api={api} /></SettingsEditorProvider>);
+    await waitFor(() => expect(picker()).toBeEnabled());
+    expect(settingsApi.listLlmModels).not.toHaveBeenCalled();
+    fireEvent.click(picker());
+    await waitFor(() => expect(settingsApi.listLlmModels).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ vendor: 'openrouter' })));
+    fireEvent.click(await screen.findByTestId('model-picker-tab:api:openrouter'));
+
+    const modelEntries = [{ id: 'chat-a', outputModalities: ['text'] }, { id: 'embed-a', outputModalities: ['embeddings'] }];
+    const fetchedAt = '2026-01-01T00:00:00.000Z';
+    api.settingsGet.mockResolvedValue({ ok: true, value: { ...local.value, providers: [{ id: 'openrouter', models: ['embed-a'], route: ROUTE }] } });
+    await act(async () => {
+      reply.resolve({ ok: true, vendor: 'openrouter', endpoint, models: ['chat-a'], modelEntries, fetchedAt });
+      const key = llmModelListCacheKey('openrouter', settingsApi.listLlmModels.mock.calls[0]?.[0]?.baseUrl ?? '', '');
+      const saved = { ...unlisted, llm: { ...unlisted.llm, modelListCache: { [key]: { vendor: 'openrouter', endpoint, models: ['chat-a'], modelEntries, fetchedAt } } } };
+      for (const [listener] of settingsApi.onSettingsUpdated.mock.calls) listener(saved);
+    });
+    const option = await screen.findByRole('option', { name: /embed-a/ });
+    await waitFor(() => expect(option).not.toHaveAttribute('aria-disabled'));
+    fireEvent.click(option);
+    await waitFor(() => expect(picker()).toHaveTextContent('embed-a'));
   });
   it('keeps setup disabled for an unsupported local runtime when opting into a provider', async () => {
     const api = createMemoryMapApi();
