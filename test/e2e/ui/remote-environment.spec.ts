@@ -86,7 +86,7 @@ function createLaptop(officePort: number) {
 
 const MODEL = "remote-environment-model";
 /** `begin` is said at once, `text` when it is there. */
-type Answer = { readonly begin?: string; readonly text: string | Promise<string>; readonly write?: { readonly path: string; readonly content: string } };
+type Answer = { readonly begin?: string; readonly text: string | Promise<string>; readonly call?: readonly [name: string, args: Record<string, unknown>] };
 
 /** Answers each message by its text, and knows whether the app still waits for the answer. */
 async function startModel(answers: Readonly<Record<string, Answer>>) {
@@ -109,9 +109,9 @@ async function startModel(answers: Readonly<Record<string, Answer>>) {
       res.on("close", () => { if (!res.writableEnded) dropped.add(name); });
     }
     res.writeHead(200, { "content-type": "text/event-stream" });
-    if (answer.write && messages.at(-1)?.role !== "tool") {
-      const call = modelToolCall("write_file", answer.write);
-      send({ role: "assistant", tool_calls: [{ index: 0, id: "write-1", type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
+    if (answer.call && messages.at(-1)?.role !== "tool") {
+      const call = modelToolCall(...answer.call);
+      send({ role: "assistant", tool_calls: [{ index: 0, id: "call-1", type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
       send({}, "tool_calls");
     } else {
       if (answer.begin) send({ role: "assistant", content: answer.begin }, null);
@@ -148,9 +148,10 @@ test("a paired computer opens this one, works and answers there as the remote us
   const model = await startModel({
     "Hello from the laptop": { text: "First answer from the office." },
     "And one more": { text: duringBreak.value },
-    "Write the file": { write: { path: outside, content: "written there\n" }, text: "The file is written." },
-    "Write another": { write: { path: testInfo.outputPath("another.txt"), content: "too\n" }, text: "Another is written." },
-    "Write a third": { write: { path: testInfo.outputPath("third.txt"), content: "three\n" }, text: "A third is written." },
+    "Write the file": { call: ["write_file", { path: outside, content: "written there\n" }], text: "The file is written." },
+    "Ask me": { call: ["ask_user_question", { questions: [{ question: "Which one?", choices: ["The first", "The second"] }] }], text: "The first, then." },
+    "Write another": { call: ["write_file", { path: testInfo.outputPath("another.txt"), content: "too\n" }], text: "Another is written." },
+    "Write a third": { call: ["write_file", { path: testInfo.outputPath("third.txt"), content: "three\n" }], text: "A third is written." },
     "A long one": { begin: "It begins well.", text: untilCut.value },
   });
   const settings = buildLlmSettings("openai-compatible", MODEL);
@@ -259,6 +260,13 @@ test("a paired computer opens this one, works and answers there as the remote us
       await expect(laptop.getByText("A third is written.")).toHaveCount(1);
       await say("Write a third");
       await expect(laptop.getByText("A third is written.")).toHaveCount(2);
+    });
+
+    await test.step("a question is asked there too", async () => {
+      await say("Ask me");
+      await laptop.getByTestId("ask-user-question-card").getByRole("option", { name: "The first" }).click();
+      await expect(laptop.getByText("The first, then.")).toBeVisible();
+      await expect(office.page.getByTestId("ask-user-question-card")).toHaveCount(0);
     });
 
     await test.step("the office takes the conversation with its waiting card", async () => {

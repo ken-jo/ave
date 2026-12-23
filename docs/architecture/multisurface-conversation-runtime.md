@@ -413,15 +413,31 @@ come down one stream. Both pass a hidden window of the opened computer
   nothing (`captureKeyboardSurface`).
 - **What it may ask.** `src/shared/remote-environment-access.ts` lists the calls and
   events; any other name is refused before it reaches the window. Settings start as
-  the defaults, and only the named ones are this computer's own.
+  the defaults, and only the named ones are this computer's own. The page numbers
+  its calls and sends one request at a time; a call whose answer was lost goes
+  again with its number and is carried out once, and so is a message sent twice
+  under one `sendRequestId`.
 - **What it is not.** Never the primary window or the one in use, and not in
-  `getMainWindows()`. Its cards and questions are asked at the opened computer.
+  `getMainWindows()`.
+- **Cards and questions.** The window owns those of its conversations, so they show
+  on the opening computer only, and an answer is recorded as `paired-computer`. What
+  an answer remembers means the same as at the desk. A request that belongs to no
+  conversation, such as a change of the permission mode, asks at the opened computer;
+  changes of rules, extensions, pairing and isolation are not among the calls.
+- **One screen at a time.** Opening a conversation there that is open here moves it: the
+  tile's loop, running turn, waiting messages and cards change their place
+  (`moveToTile` in `src/ipc/domains/chat.ts`), and the old window's card is taken down.
+  The tile that lost it, and whoever opens it from the list here, is told which computer
+  has it and can bring it back, also with that computer away. The conversation of the
+  primary window's first tile is the one other transports share; when another takes its
+  tile it waits without one and returns with the next conversation begun there.
 - **Connection lost.** The window, its turns and up to 8 MiB of the stream stay; the
-  page goes on where it was, or loads again. Cut off, the window closes, which stops
-  its turns and terminals.
+  page goes on where it was, or loads again. After ten minutes without a page the
+  window closes if no conversation is left in it. Cut off, it closes at once, which
+  stops its turns and terminals; a turn begun there stops also after its conversation
+  moved to this computer.
 
-Off unless a source run sets `AVE_REMOTE_ENVIRONMENT=1`, until conversations can
-move between computers and cards can be answered from there.
+Off unless a source run sets `AVE_REMOTE_ENVIRONMENT=1`.
 
 ### Jobs from another of the owner's computers
 
