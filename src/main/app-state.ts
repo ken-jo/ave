@@ -1,4 +1,5 @@
 import { requireServiceShutdown } from "./service-shutdown.js";
+import type { TailnetConversationCommandActor } from "./conversation-command-port.js";
 import type { MainWindow } from "./main-window-host.js";
 // Shared runtime accessors return live values, never snapshots.
 import type { Tray, WebContents } from "electron";
@@ -17,6 +18,8 @@ interface MainWindowRegistration {
   contents: WebContents;
   onDestroyed: () => void;
   attachment: ReturnType<typeof attachApprovalSurface>;
+  /** Set for the window without a picture that works for a paired computer: whoever calls through it is this remote user. */
+  remoteUser?: TailnetConversationCommandActor;
 }
 
 const mainWindows = new Map<MainWindow, MainWindowRegistration>();
@@ -41,12 +44,18 @@ function liveMainWindows(): MainWindow[] {
   return [...mainWindows.keys()].filter((win) => !win.isDestroyed());
 }
 
+/** The windows on this computer's screen. */
 export function getMainWindows(): MainWindow[] {
+  return liveMainWindows().filter((win) => mainWindows.get(win)?.remoteUser === undefined);
+}
+
+/** With the windows of paired computers: whoever shows app state hears of its changes. */
+export function getMainAndRemoteWindows(): MainWindow[] {
   return liveMainWindows();
 }
 
 export function getMainWindow(): MainWindow | null {
-  const live = liveMainWindows();
+  const live = getMainWindows();
   return live.find((win) => win.id === focusedMainWindowId) ?? live.at(-1) ?? null;
 }
 
@@ -75,6 +84,21 @@ export function registerMainWindow(win: MainWindow, role: MainWindowRole): void 
   recordFocus(entry);
 }
 
+/** Never primary and never the window in use. */
+export function registerRemoteWindow(win: MainWindow, remoteUser: TailnetConversationCommandActor): void {
+  if (mainWindows.has(win)) throw new Error("main-window-already-registered");
+  const id = win.id;
+  const contents = win.webContents;
+  const onDestroyed = (): void => unregisterMainWindow(win);
+  mainWindows.set(win, { id, contents, onDestroyed, attachment: attachApprovalSurface(contents, id, { keyboard: false }), remoteUser });
+  contents.once?.("destroyed", onDestroyed);
+}
+
+/** Whom a call from this renderer acts for; undefined for the person at this computer. */
+export function remoteUserOf(contents: unknown): TailnetConversationCommandActor | undefined {
+  return [...mainWindows.values()].find((entry) => entry.contents === contents)?.remoteUser;
+}
+
 export function unregisterMainWindow(win: MainWindow): void {
   const entry = mainWindows.get(win);
   if (!entry) return;
@@ -85,7 +109,7 @@ export function unregisterMainWindow(win: MainWindow): void {
   if (historyIndex >= 0) focusHistory.splice(historyIndex, 1);
   if (focusedMainWindowId === id) {
     // Back to the window the user was in before this one.
-    const liveIds = new Set(liveMainWindows().map((live) => live.id));
+    const liveIds = new Set(getMainWindows().map((live) => live.id));
     focusedMainWindowId = [...focusHistory].reverse().find((id) => liveIds.has(id)) ?? null;
   }
   if (primaryMainWindowId === id) primaryMainWindowId = null;
@@ -97,7 +121,7 @@ export function unregisterMainWindow(win: MainWindow): void {
 
 export function markMainWindowFocused(win: MainWindow): void {
   const entry = mainWindows.get(win);
-  if (entry && !win.isDestroyed()) recordFocus(entry);
+  if (entry && entry.remoteUser === undefined && !win.isDestroyed()) recordFocus(entry);
 }
 
 // The live main window whose renderer is `contents`, or null.
@@ -143,7 +167,8 @@ export function findSessionMainWindowContents(sessionId: string | undefined): We
 
 /** The question gate receives only the registered address of the current recipient. */
 export function resolveQuestionSurface(sessionId: string | undefined) {
-  return surfaceForContents(findSessionMainWindowContents(sessionId) ?? getMainWindow()?.webContents);
+  const holder = findSessionMainWindowContents(sessionId);
+  return surfaceForContents(holder && remoteUserOf(holder) === undefined ? holder : getMainWindow()?.webContents);
 }
 
 // The renderer that last sent the side chat a turn. The side chat is one conversation drawn in whichever window's panel the user typed it in; its

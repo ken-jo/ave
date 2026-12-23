@@ -58,7 +58,7 @@ export interface TailnetPairedControllerActorOptions {
   readonly pairedShareGuard: TailnetPairedShareGuard;
 }
 
-type TailnetConversationCommandActor = {
+export type TailnetConversationCommandActor = {
   readonly kind: "tailnet-controller";
   readonly actorId: `tailnet:${string}`;
   readonly pairedShare?: TailnetPairingShareBinding;
@@ -93,14 +93,14 @@ export const LOOPBACK_CONVERSATION_ACTOR: ConversationCommandActor = Object.free
 export function createTailnetControllerActor(
   identityDigest: string,
   paired?: TailnetPairedControllerActorOptions,
-): ConversationCommandActor {
+): TailnetConversationCommandActor {
   if (!/^[a-f0-9]{64}$/.test(identityDigest)) {
     throw new Error("tailnet-controller-identity-invalid");
   }
   if (paired !== undefined && !isPairedControllerActorOptions(paired)) {
     throw new Error("tailnet-paired-share-invalid");
   }
-  const actor: ConversationCommandActor = {
+  const actor: TailnetConversationCommandActor = {
     kind: "tailnet-controller",
     actorId: `tailnet:${identityDigest}`,
     ...(paired === undefined
@@ -147,6 +147,8 @@ type ConversationCommand =
       readonly payload: unknown;
       readonly keyboardIntent?: ChatSendContext["keyboardIntent"];
       readonly publicTurn?: HostOwnedPublicTurn;
+      /** The draft and conversation a tile of this app sent it from; an outside transport has neither. */
+      readonly tile?: { readonly sendRequestId?: unknown; readonly expectedSessionId?: unknown };
     }
   | {
       readonly kind: "turn.cancel-own";
@@ -224,9 +226,10 @@ export function createConversationCommandPort(
           : { ...commandContext, abortSignal: commandContext.abortSignal
               ? AbortSignal.any([commandContext.abortSignal, publicTurn.abortController.signal])
               : publicTurn.abortController.signal };
+        const payload = bindMessageSendPayload(actor, command.payload);
         return handleChatSend(
           deps,
-          bindMessageSendPayload(actor, command.payload),
+          command.tile && payload ? { ...payload, ...command.tile } : payload,
           remoteControllerAuthority === undefined
             ? { ...abortableContext, keyboardIntent: actor.kind === "desktop-owner" ? command.keyboardIntent : undefined }
             : { ...abortableContext, remoteControllerAuthority: bindRemoteControllerToSession(remoteControllerAuthority, deps.conversationLoop.getSessionId()) },
@@ -300,7 +303,7 @@ export function bindMessageSendPayload(
   };
 }
 
-function remoteControllerAuthorityFor(
+export function remoteControllerAuthorityFor(
   actor: ConversationCommandActor,
 ): RemoteControllerAuthority | undefined {
   if (actor.kind === "tailnet-controller") {

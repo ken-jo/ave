@@ -26,7 +26,8 @@ import { isRewindMode, type RewindMode } from "../../shared/code-rewind.js";
 import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
 import {
-  BRANCH_CONTINUATION_REFUSED, captureKeyboardGesture, hasUserKeyboardIntent, INPUT_ATTESTATION_REFUSED, InputAttestationError, refuseFailedAttestation, USER_GESTURE, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED,
+  BRANCH_CONTINUATION_REFUSED, bindRemoteControllerToSession, captureKeyboardGesture, hasUserKeyboardIntent, INPUT_ATTESTATION_REFUSED, InputAttestationError, refuseFailedAttestation, USER_GESTURE, RETRY_STEERING_NOT_RESENT, USER_KEYBOARD_REQUIRED,
+  isRemoteControllerAuthorityCurrent,
   type UserKeyboardIntent,
 } from "../../shared/chat-origin.js";
 import { ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
@@ -65,6 +66,7 @@ import { sendToWebContents } from "../safe-send.js";
 import { type SurfaceRef, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import {
   getMainWindows,
+  remoteUserOf,
   getPrimaryMainWindow,
   isSecondaryMainWindowContents,
   mainWindowForContents,
@@ -78,6 +80,8 @@ import { desktopTurnQueue, desktopTurnStream } from "../../boot/desktop-turn-str
 import {
   createConversationCommandPort,
   DESKTOP_CONVERSATION_ACTOR,
+  remoteControllerAuthorityFor,
+  type TailnetConversationCommandActor,
 } from "../../main/conversation-command-port.js";
 import { createLogger } from "../../lib/logger.js";
 import { readDiffSidecar, isSafeId } from "../../tools/write-diff-cache.js";
@@ -775,6 +779,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     surfaceRuntime: ConversationSurfaceRuntime;
     record?: ChatGroupRecord;
     sender?: WebContents;
+    /** The tile belongs to a paired computer: nothing in it runs as the person at this one. */
+    remoteUser?: TailnetConversationCommandActor;
     commandPort: ConversationCommandPort;
     buildSink: (streamId?: number) => ConversationStreamEventSink;
     turns: GroupTurns;
@@ -808,7 +814,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const contents = groupTargetContents(group.sender ?? null);
     // Only the host's registered app window may own this group's approvals.
     const window = contents && mainWindowForContents(contents);
-    updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: surfaceForContents(window?.webContents) });
+    // Its cards are answered at this computer.
+    if (group.remoteUser) updateApprovalSurface({ kind: "attach-focused", sessionId: group.loop.getSessionId() });
+    else updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: surfaceForContents(window?.webContents) });
     askUserQuestionGate?.refreshRecipients();
   };
   setSessionContentsLookup((sessionId) => {
@@ -858,7 +866,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const isMain = record === undefined;
     const loop = record ? record.loop : conversationLoop;
     if (!loop) throw new Error("Chat group has no allocated loop");
-    const groupDeps: IpcDeps = isMain ? deps : { ...deps, conversationLoop: loop, chatGroupId };
+    const remoteUser = sender && remoteUserOf(sender);
+    const groupDeps: IpcDeps = isMain ? deps : { ...deps, conversationLoop: loop, chatGroupId, ...(remoteUser && { remoteUser }) };
     // Only the primary group receives the runtime shared with external transports.
     const surfaceRuntime = isMain
       ? deps.conversationSurfaceRuntime ?? createConversationSurfaceRuntime()
@@ -927,7 +936,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     detach.push(surfaceRuntime.activity.onTurnAcquired(() => loop.cancelSuggestedReplies?.()));
     releasePublication = isMain ? undefined : deps.conversationSurfaceRuntime?.publication.add(surfaceRuntime.activity);
     const context: ChatGroupContext = {
-      address, record, sender,
+      address, record, sender, remoteUser,
       rendererGroupId,
       loop,
       deps: groupDeps,
@@ -1117,7 +1126,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   });
   ipcMain.handle(CHANNELS.chat.queueInput, async (event, command: unknown, chatGroupId: unknown, keyboard?: unknown) => {
     if (!admitHostRendererSender(event, CHANNELS.chat.queueInput)) return UNAUTHORIZED_FRAME;
-    const keyboardSurface = keyboard === true ? captureKeyboardSurface(event.sender) : undefined;
+    const keyboardSurface = keyboard === true && !remoteUserOf(event.sender) ? captureKeyboardSurface(event.sender) : undefined;
     if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
     const address = captureGroupAddress(event, chatGroupId, CHANNELS.chat.queueInput);
     const group = resolveGroup(address);
@@ -1152,16 +1161,19 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       isTurnRunning: () => activity.activeTurn() !== null || loop.hasActiveTurn(),
       send: (claim, admission, finish, keyboardIntent) => {
         if (activity.isBusy() || loop.hasActiveTurn()) return false;
+        const remote = group.remoteUser && remoteControllerAuthorityFor(group.remoteUser);
+        if (!isRemoteControllerAuthorityCurrent(remote)) return false;
         const source = queueAppSource(claim.rows);
         const text = formatQueueInject(claim.rows);
         const result = handleChatSend(group.deps, {
           input: source === undefined ? text : formatAppMessageEnvelope(text, source),
-          inputOrigin: source === undefined ? (keyboardIntent ? "user-keyboard" : "queue-auto") : "app-emitted",
+          inputOrigin: source !== undefined ? "app-emitted" : remote ? "tailnet-surface" : keyboardIntent ? "user-keyboard" : "queue-auto",
           ...(keyboardIntent ? { userActivation: true } : {}),
           expectedSessionId: loop.getSessionId(),
           sendRequestId: claim.requestId,
         }, {
           keyboardIntent,
+          ...(remote && { remoteControllerAuthority: bindRemoteControllerToSession(remote, loop.getSessionId()) }),
           createStreamEventSink: (streamId, sendRequestId) => createPlatformConversationEventSink(timeline, {
             conversationId: loop.getSessionId(),
             turnId: createPlatformTurnId(streamId),
@@ -1424,7 +1436,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
 
   const sendMessage = async (
     group: ChatGroupContext,
-    { payload: { input, expectedSessionId }, interrupt, ownerInput }: Extract<CoreTurnRequest, { kind: "send" }>,
+    { payload: { input, expectedSessionId, sendRequestId }, interrupt, ownerInput }: Extract<CoreTurnRequest, { kind: "send" }>,
     payload: object,
     keyboardIntent: VerifiedUserKeyboardIntent | undefined,
   ) => {
@@ -1445,7 +1457,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           interrupted = true;
         }
       }
-      const send = () => group.commandPort.execute(DESKTOP_CONVERSATION_ACTOR, { kind: "message.send", payload, keyboardIntent });
+      const send = () => group.commandPort.execute(group.remoteUser ?? DESKTOP_CONVERSATION_ACTOR, {
+        kind: "message.send", payload, keyboardIntent,
+        ...(group.remoteUser && { tile: { ...(expectedSessionId !== undefined && { expectedSessionId }), ...(sendRequestId !== undefined && { sendRequestId }) } }),
+      });
       const start = () => ownerInput ? runWithSkillMemoryOwnerInput(input as string, send) : send();
       const result = await (admission ? admission.handoff(start) : start());
       return interrupted ? flagInterruptedRefusal(result) : result;
@@ -1464,19 +1479,21 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const admitted = parseChatSendPayload(payload);
     if (!admitted.ok) return admitted;
     const interrupt = isInterruptSend(payload);
-    const keyboard = hasUserKeyboardIntent(admitted.payload);
-    const appInterrupt = interrupt && admitted.payload.inputOrigin === "app-emitted" && admitted.payload.userActivation === true;
+    const typed = hasUserKeyboardIntent(admitted.payload);
+    const remoteUser = remoteUserOf(e.sender);
+    const keyboard = typed && !remoteUser;
+    const appInterrupt = interrupt && !remoteUser && admitted.payload.inputOrigin === "app-emitted" && admitted.payload.userActivation === true;
     const keyboardSurface = keyboard || appInterrupt ? captureKeyboardSurface(e.sender) : undefined;
     if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
     const group = groupOf(e, chatGroupId, CHANNELS.chat.send);
     const claimed = (payload as { skillMemoryOwnerInput?: unknown }).skillMemoryOwnerInput === true;
-    const ownerInput = claimed && admitted.payload.inputOrigin === "user-keyboard"
+    const ownerInput = claimed && !remoteUser && admitted.payload.inputOrigin === "user-keyboard"
       && isAttendedSkillMemoryOwner(e) && securitySettingsGestures.consume(e.sender, {
         channel: CHANNELS.chat.send, payload: admitted.payload.input,
       }) !== null;
     return sendWithAttachments(e.sender.id, group.address, payload as object, (sent, attachments) => requestTurn(group, {
       kind: "send", payload: sent, ownerInput,
-      ...(interrupt ? { interrupt: keyboardSurface ? "take-over" : "check-session" } : {}),
+      ...(interrupt ? { interrupt: keyboardSurface || (typed && remoteUser) ? "take-over" : "check-session" } : {}),
     }, keyboard && keyboardSurface ? { gesture: admitted.payload, surface: keyboardSurface } : undefined, attachments));
   });
 

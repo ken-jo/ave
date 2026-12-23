@@ -19,6 +19,7 @@ import { SessionGoalStore } from "../../../main/session-goal-store.js";
 import type { SessionGoal } from "../../../shared/session-goal.js";
 import { approvalSurfaceRegistry } from "../../../permissions/approval-surface-registry.js";
 import { installNativeChatWindow, nativeChatFrameEvent } from "../../../__tests__/support/native-chat-window.js";
+import { isRemoteControllerBoundToSession, type RemoteControllerAuthority } from "../../../shared/chat-origin.js";
 import type { ConversationInputReply } from "../../../shared/conversation-input-command.js";
 
 // What preload sends once it consumed the click's gesture token: main runs a replay as the user's turn only with it.
@@ -1421,6 +1422,98 @@ describe("ave:chat:* across several main windows", () => {
     expect(await from(secondary.window.webContents, CHANNELS.chat.getHistory)).toEqual(fresh);
     expect(await from(primary.window.webContents, CHANNELS.chat.getHistory)).toMatchObject({ sessionId: main.getSessionId() });
     expect(main.cleanupSession).not.toHaveBeenCalled();
+  });
+
+  describe("of a paired computer", () => {
+    async function pairedComputer() {
+      const appState = await import("../../../main/app-state.js");
+      const { createTailnetControllerActor } = await import("../../../main/conversation-command-port.js");
+      const desk = fakeMainWindow(1);
+      const remote = fakeMainWindow(2);
+      const pairing = { current: true };
+      const actor = createTailnetControllerActor("a".repeat(64), {
+        pairedShare: { pairingId: crypto.randomUUID(), pairingEpoch: 1, shareId: crypto.randomUUID(), shareEpoch: 1, scope: crypto.randomUUID() },
+        pairedShareGuard: { isCurrent: () => pairing.current, refreshCurrent: async () => pairing.current },
+      });
+      appState.registerMainWindow(desk.window as never, "primary");
+      appState.registerRemoteWindow(remote.window as never, actor);
+      const setup = await registerWithGroups(desk.window);
+      const sender = remote.window.webContents;
+      const call = (channel: string, ...args: unknown[]) => handlers.get(channel)?.({ sender, senderFrame: sender.mainFrame }, ...args) as Promise<unknown>;
+      await call(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID);
+      const loop = setup.groups.get("window-20:main");
+      if (!loop) throw new Error("Missing remote group");
+      const runTurn = vi.fn(async (..._args: unknown[]) => ({ text: "", toolCalls: [], route: "default", stopReason: "end" }));
+      Object.assign(loop, { runTurn });
+      const turnOptions = () => runTurn.mock.calls[0]?.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg);
+      return { appState, desk, remote, pairing, actor, call, loop, runTurn, turnOptions, ...setup };
+    }
+
+    it("runs a message as the remote user bound to its conversation, whatever the page claims", async () => {
+      const { call, loop, runTurn, turnOptions, main } = await pairedComputer();
+      await call(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "hello", personaPromptId: "claimed", expectedSessionId: loop.sessionId }, MAIN_CHAT_GROUP_ID);
+      expect(runTurn).toHaveBeenCalledOnce();
+      const options = turnOptions() as { remoteControllerAuthority?: RemoteControllerAuthority };
+      expect(options).toMatchObject({ inputOrigin: "tailnet-surface", remoteControllerAuthority: { kind: "tailnet-controller" } });
+      expect(isRemoteControllerBoundToSession(options.remoteControllerAuthority, loop.sessionId)).toBe(true);
+      expect(isRemoteControllerBoundToSession(options.remoteControllerAuthority, main.sessionId)).toBe(false);
+    });
+
+    it("runs a queued message as the remote user too", async () => {
+      const { call, runTurn, turnOptions } = await pairedComputer();
+      const { snapshot } = await call(CHANNELS.chat.queueInput, { kind: "snapshot" }, MAIN_CHAT_GROUP_ID) as { snapshot: { generation: number } };
+      await call(CHANNELS.chat.queueInput, { kind: "add", mode: "queue", generation: snapshot.generation, text: "next" }, MAIN_CHAT_GROUP_ID, true);
+      await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
+      expect(turnOptions()).toMatchObject({ inputOrigin: "tailnet-surface", remoteControllerAuthority: { kind: "tailnet-controller" } });
+    });
+
+    it("refuses a message that arrives without that user", async () => {
+      const { actor, loop, runTurn } = await pairedComputer();
+      const { handleChatSend } = await import("../../handlers/chat.js");
+      const { createConversationCommandPort, DESKTOP_CONVERSATION_ACTOR } = await import("../../../main/conversation-command-port.js");
+      const { createConversationSurfaceRuntime } = await import("../../../engine/conversation-surface-runtime.js");
+      const deps = { conversationLoop: loop, remoteUser: actor } as unknown as Parameters<typeof handleChatSend>[0];
+      const port = createConversationCommandPort(deps, createConversationSurfaceRuntime());
+      const refused = { ok: false, error: "remote-user-required" };
+      await expect(port.execute(DESKTOP_CONVERSATION_ACTOR, { kind: "message.send", payload: { ...KEYBOARD_GESTURE, input: "hello" } })).resolves.toEqual(refused);
+      await expect(handleChatSend(deps, { input: "hello", inputOrigin: "tailnet-surface" }, {} as never)).resolves.toEqual(refused);
+      expect(runTurn).not.toHaveBeenCalled();
+    });
+
+    it("does nothing any more once the pairing is cut", async () => {
+      const { call, pairing, runTurn } = await pairedComputer();
+      pairing.current = false;
+      await expect(call(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "hello" }, MAIN_CHAT_GROUP_ID)).resolves.toEqual({ ok: false, error: "remote-controller-revoked" });
+      expect(runTurn).not.toHaveBeenCalled();
+    });
+
+    it("never counts as a keystroke at this computer", async () => {
+      const { call, remote } = await pairedComputer();
+      const { captureKeyboardSurface } = await import("../../../main/approval-surfaces.js");
+      expect(captureKeyboardSurface(remote.window.webContents as never)).toBeNull();
+      await expect(call(CHANNELS.chat.guide, "and this", MAIN_CHAT_GROUP_ID, KEYBOARD_GESTURE)).resolves.toMatchObject({ ok: false });
+      await expect(call(CHANNELS.chat.sendRoutineRequest, "every day", true, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ ok: false });
+    });
+
+    it("is no window of this computer: not in use, not primary, and its cards go to the one in use", async () => {
+      const { appState, desk, remote, loop } = await pairedComputer();
+      appState.markMainWindowFocused(remote.window as never);
+      expect(appState.getMainWindows()).toEqual([desk.window]);
+      expect(appState.getMainWindow()).toBe(desk.window);
+      expect(appState.getMainAndRemoteWindows()).toEqual([desk.window, remote.window]);
+      expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(testSurface(desk.window.webContents));
+      expect(appState.resolveQuestionSurface(loop.sessionId)).toBe(testSurface(desk.window.webContents));
+      appState.unregisterMainWindow(desk.window as never);
+      expect(appState.getMainWindow()).toBeNull();
+      expect(appState.nextMainWindowRole()).toBe("primary");
+    });
+
+    it("stops its running turn when its window closes", async () => {
+      const { remote, loop, onLoopCleaned } = await pairedComputer();
+      for (const handler of remote.events.destroyed ?? []) handler();
+      expect(loop.abortCurrentTurn).toHaveBeenCalled();
+      await vi.waitFor(() => expect(onLoopCleaned).toHaveBeenCalledWith("window-20:main"));
+    });
   });
 
   it("scopes a secondary window's tiles to that window and releases only them when it closes", async () => {
