@@ -24,6 +24,9 @@ describe("protected Git metadata diagnostics", () => {
     "fatal: .GIT/hooks/pre-commit: Permission denied",
     "fatal: invalid gitfile format: /project/.git",
     "fatal: cannot stat '/project/.git/hooks': Not a directory",
+    "mkdir: cannot create directory ‘.git/hooks’: Read-only file system",
+    "cp: cannot create regular file ‘C:\\project\\.git’: Permission denied",
+    "GIT_DIR=.git/x: Operation not permitted",
   ])("explains the existing approval route for %s", async message => {
     const output = await annotateWithSandboxViolations("command", message);
     expect(output).toContain("`.git` metadata is protected; rerun outside the sandbox after approval");
