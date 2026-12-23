@@ -1,0 +1,874 @@
+import { triggerIntersection } from "../../../../test/renderer/setup.js";
+import { act, fireEvent, render, within } from "@testing-library/react";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { t } from "../../../i18n/runtime.js";
+import { makeMockAveApi } from "../../../../test/renderer/mock-ave-api.js";
+import { TooltipProvider } from "../../../components/ui/tooltip.js";
+import { type ChatEntry, upsertPermissionReview } from "../../../lib/chat-stream-state.js";
+import { formatFileMentionReference } from "../../../shared/file-mention-reference.js";
+import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
+import { BLOCK_UNITS, blockEnd } from "../../../shared/transcript-blocks.js";
+import { ContentSearchContext, ProgressiveContent } from "../components/ProgressiveContent.js";
+import { ToolPayloadBlock } from "../components/ToolPayloadBlock.js";
+import { TranscriptWithView as TranscriptRenderer } from "../../../__tests__/support/transcript-renderer.js";
+import type { TranscriptTurn } from "../hooks/use-transcript-turns.js";
+import { locateStar } from "../hooks/use-starred.js";
+import { contentMatch, searchBlockEnd, transcriptFinder } from "../state/transcript-find.js";
+import { TranscriptHeights } from "../state/transcript-heights.js";
+import { LocalTranscriptRange, locateTurn, windowNavigation } from "../state/transcript-range.js";
+import { bindTranscriptSelection, selectedText, TranscriptSelection } from "../state/transcript-selection.js";
+import { classifyTurnEntries } from "../utils/classify-turn-entries.js";
+
+function makeTurn(start: number, entries: ChatEntry[], active = false): TranscriptTurn {
+  const turn = { start, identity: String(start), messageKey: String(start), occurrence: 0, entries,
+    classes: classifyTurnEntries(entries, active).entryClassMap, active, followsAnswer: false };
+  return turn;
+}
+
+function retainedCopy(entry: ChatEntry, before?: (host: HTMLElement) => void) {
+  vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+  const host = document.createElement("div");
+  document.body.append(host);
+  Object.defineProperty(host, "clientHeight", { value: 600 });
+  const mounted = render(<TooltipProvider><TranscriptRenderer entries={[entry]} currentSessionId="s" streaming={false}
+    onPreviewTarget={vi.fn()} windowing={{ viewport: { current: host }, hidden: false }} /></TooltipProvider>, { container: host });
+  if (before) act(() => before(host));
+  const turns = [makeTurn(0, [entry])];
+  const selection = new TranscriptSelection();
+  selection.anchor = selection.focus = { turn: 0, offset: 0 };
+  const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn());
+  try {
+    const end = selection.rows.get(0)?.text.length ?? 0;
+    return selectedText(turns, selection.rows, selection.anchor, { turn: 0, offset: end });
+  } finally {
+    release?.();
+    mounted.unmount();
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+}
+
+describe("transcript window", () => {
+  it("keeps fractional corrections across canvas boundaries and ignores hidden observations", () => {
+    const tree = new TranscriptHeights();
+    tree.resize(300000);
+    tree.measure(0, 400.5);
+    tree.measure(31, 70.25);
+    tree.measure(32, 30000);
+    expect(tree.measure(32, 0)).toBe(false);
+    expect(tree.top(33)).toBe(33 * 300 + 100.5 - 229.75 + 29700);
+    for (const index of [0, 1, 31, 32, 33, 125000, 299999]) {
+      expect(tree.address(tree.top(index))).toBe(index);
+      expect(tree.address(tree.top(index + 1) - 0.01)).toBe(index);
+    }
+    const y = tree.top(125000);
+    const around = tree.range(y, 800, 0, 2);
+    expect(around.base + around.before).toBe(tree.top(around.first));
+    expect(around.base + around.before + (y - tree.top(around.first))).toBe(y);
+    expect(around.end).toBeGreaterThan(125003);
+    tree.resize(31);
+    tree.resize(300000);
+    expect(tree.top(33)).toBe(33 * 300 + 100.5);
+  });
+
+  it("keeps strict schedule ties and skips timestamps inside consumed work", () => {
+    const turns = [
+      makeTurn(0, [{ kind: "user", text: "start", createdAt: 100 }, { kind: "reasoning", text: "work" },
+        { kind: "assistant", phase: "work", text: "hidden", createdAt: 500 }, { kind: "assistant", text: "done", createdAt: 200 }]),
+      makeTurn(4, [{ kind: "user", text: "next", createdAt: 300 }]),
+      makeTurn(5, [{ kind: "user", text: "later" }]),
+    ];
+    const records: ScheduleRunRecord[] = [90, 200, 300].map(recordedAt => ({
+      recordedAt, kind: "schedule-run", id: String(recordedAt), title: "Digest",
+      run: { routineId: "digest", firedAt: "2026-12-04T00:00:00.000Z", status: "done" },
+    }));
+    const range = new LocalTranscriptRange();
+    range.update(turns, records, () => {});
+    expect(range.firstRecord(1)).toBe(1);
+    expect(range.firstRecord(2)).toBe(2);
+    expect(locateStar(turns.flatMap(turn => turn.entries), 3)).toBe(4);
+    expect(locateTurn(turns, 3)).toBe(0);
+    expect(locateTurn(turns, 4)).toBe(1);
+  });
+
+  it("reports a height as stale only where another turn takes the place", () => {
+    const row = (id: string): ChatEntry => ({ kind: "user", text: id, messageId: id });
+    const turn = (index: number, id: string, key = id) => ({ ...makeTurn(index, [row(id)]), identity: id, messageKey: key });
+    const range = new LocalTranscriptRange();
+    const replaced = (turns: TranscriptTurn[]) => {
+      const indices: number[] = [];
+      range.update(turns, undefined, index => indices.push(index));
+      return indices;
+    };
+    expect(replaced([turn(0, "a"), turn(1, "b")])).toEqual([0, 1]);
+    // The last turn grew, or its answer was regenerated.
+    expect(replaced([turn(0, "a"), turn(1, "b")])).toEqual([]);
+    // Older history arrived above.
+    expect(replaced([turn(0, "z"), turn(1, "a"), turn(2, "b")])).toEqual([0, 1, 2]);
+    // The conversation was cut back.
+    expect(replaced([turn(0, "z")])).toEqual([1, 2]);
+    // Another conversation whose message keys start over.
+    expect(replaced([turn(0, "other", "z")])).toEqual([0]);
+  });
+
+  it("withholds ambiguous trigger cohorts until their original key context is unique again", () => {
+    const trigger: ChatEntry = { kind: "imported_trigger", sessionId: "same", source: "overlay:notes",
+      prompt: "note", summary: "from notes", toolCallCount: 0, importedAt: "2026-05-20T00:00:00.000Z" };
+    const turns = [makeTurn(0, [trigger]), makeTurn(1, [{ ...trigger, messageId: "second" }])];
+    const snapshot = new LocalTranscriptRange();
+    snapshot.update(turns, undefined, () => {});
+    expect(snapshot.supported).toBe(false);
+    snapshot.update(turns.slice(1), undefined, () => {});
+    expect(snapshot.supported).toBe(true);
+  });
+
+  it("searches masked results once per entry and keeps the active header out of navigation", () => {
+    const turn = makeTurn(90, [{ kind: "user", text: "Q" },
+      { kind: "reasoning", text: "Needle" }, { kind: "assistant", text: "needle", phase: "status" },
+      { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+        tools: [0, 1].map(displayOrder => ({ name: "read", status: "done", toolUseId: String(displayOrder), displayOrder, result: "Needle [masked]" })) },
+    ], true);
+    expect(transcriptFinder("needle", false, "tools", true)(turn)).toEqual([93]);
+    expect(transcriptFinder("needle", true, "full", true)(turn)).toEqual([]);
+    expect(transcriptFinder("needle", false, "full", false)(turn)).toEqual([]);
+    expect(transcriptFinder("needle", false, "tools", true)(makeTurn(90, turn.entries))).toEqual([91, 92, 93]);
+  });
+
+  it("ranks visible results without ranking compacted stub bookkeeping", () => {
+    const turn = makeTurn(0, [
+      { kind: "tool_group", groupId: "stub", groupIds: ["stub"], status: "done",
+        tools: [{ name: "read", status: "done", toolUseId: "stub", displayOrder: 0,
+          result: "[tool_result truncated by host: originalBytes=1234]" }] },
+      { kind: "tool_group", groupId: "plain", groupIds: ["plain"], status: "done",
+        tools: [{ name: "read", status: "done", toolUseId: "plain", displayOrder: 0,
+          result: "The response includes originalBytes metadata." }] },
+    ]);
+    expect(transcriptFinder("originalBytes", true, "full", true)(turn)).toEqual([1]);
+  });
+
+  it("copies a reverse selection across evictions without bisecting emoji or crossing revisions", () => {
+    const turns = ["하나😀", "둘\n[masked]", "셋👍"].map((text, i) => makeTurn(i, [{ kind: "user", text }]));
+    const rows = new Map(turns.map((revision, index) => [index, { revision, text: ["하나😀", "둘\n[masked]", "셋👍"][index] }]));
+    const from = { turn: 2, offset: 3 };
+    const to = { turn: 0, offset: 2 };
+    expect(selectedText(turns, rows, from, to)).toBe("😀\n둘\n[masked]\n셋👍");
+    expect(selectedText([...turns].reverse(), rows, from, to)).toBeUndefined();
+    rows.delete(1);
+    expect(selectedText(turns, rows, from, to)).toBeUndefined();
+  });
+
+  it("copies the whole sent message from a selection across a pasted text, open or closed", () => {
+    const text = `Why does it fail?\n----- Pasted text #1 (3000 lines) -----\n${Array.from({ length: 3000 }, (_, i) => `line ${i}`).join("\n")}\n----- end Pasted text #1 -----\n`;
+    const entry: ChatEntry = { kind: "user", messageId: "u", text };
+    expect(retainedCopy(entry)).toBe(text);
+    expect(retainedCopy(entry, host => within(host).getByRole("button", { name: /3000/ }).click())).toBe(text);
+  });
+
+  it("copies the file mentioned in a prompt but not the message controls", () => {
+    const mention = formatFileMentionReference(1, { path: "src/pay.ts", startLine: 3, endLine: 9, turnId: "turn" });
+    expect(retainedCopy({ kind: "user", messageId: "u", text: `Fix the bug in ${mention} please ${"x".repeat(BLOCK_UNITS)}` }))
+      .toMatch(/^Fix the bug in src\/pay\.ts:3-9 please x+$/);
+  });
+
+  it("keeps a long tool result in its scrolling code block and brings a late match into view", () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const text = `${"col1   col2\n".repeat(4000)}Needle`;
+    const rects = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+      return new DOMRect(0, this.hasAttribute("data-transcript-hit") ? 900 : 0, 700, 20);
+    });
+    const draw = (query: string) => <TooltipProvider><div role="log">
+      <ContentSearchContext.Provider value={{ query }}>
+        <ToolPayloadBlock value={text} result isError />
+      </ContentSearchContext.Provider></div></TooltipProvider>;
+    const mounted = render(draw(""));
+    try {
+      const box = mounted.container.querySelector("[data-radix-scroll-area-viewport]");
+      const code = box?.querySelector("pre.font-mono.text-destructive");
+      expect(code?.textContent).toContain(text.slice(0, blockEnd(text, 0)));
+      mounted.rerender(draw("needle"));
+      expect(box?.querySelector("[data-transcript-hit]")?.textContent).toBe("Needle");
+      expect(box?.scrollTop).toBe(900);
+    } finally {
+      mounted.unmount();
+      rects.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("continues a long tool result by one block each time its end comes near, until it is complete", () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const text = "col1   col2\n".repeat(BLOCK_UNITS / 4);
+    const ends = [blockEnd(text, 0)];
+    while (ends[ends.length - 1] < text.length) ends.push(blockEnd(text, ends[ends.length - 1]));
+    const mounted = render(<TooltipProvider><ToolPayloadBlock value={text} result /></TooltipProvider>);
+    try {
+      const box = mounted.container.querySelector("[data-radix-scroll-area-viewport]");
+      const code = mounted.getByTestId("tool-payload");
+      expect(ends.length).toBeGreaterThan(2);
+      for (const end of ends) {
+        expect(code.textContent?.length).toBe(end);
+        const more = code.querySelector("[data-transcript-more]");
+        expect(Boolean(more)).toBe(end < text.length);
+        if (more) act(() => { expect(triggerIntersection(more, true, box)).toBe(1); });
+      }
+      expect(code.textContent).toBe(text);
+    } finally {
+      mounted.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("renders an answer and its reasoning over one block in full, the answer as Markdown", () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const long = "word ".repeat(BLOCK_UNITS / 5 + 100);
+    const host = document.createElement("div");
+    document.body.append(host);
+    const mounted = render(<TooltipProvider><TranscriptRenderer currentSessionId="s" streaming={false}
+      windowing={{ viewport: { current: host }, hidden: false }} workGroupsForceOpen entries={[
+        { kind: "user", text: "write a report", messageId: "u" },
+        { kind: "reasoning", text: `${long}last thought` },
+        { kind: "assistant", text: `${long}\n\n**last words**` },
+      ]} /></TooltipProvider>, { container: host });
+    try {
+      act(() => host.querySelector<HTMLButtonElement>('[data-chat-entry-index="1"] button')?.click());
+      expect(host.querySelector('[data-chat-entry-index="1"]')?.textContent).toContain("last thought");
+      expect(host.querySelector('[data-chat-entry-index="2"] strong')?.textContent).toBe("last words");
+    } finally {
+      mounted.unmount();
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("copies table cells, empty ones included, as tab-separated rows", () => {
+    expect(retainedCopy({ kind: "assistant", messageId: "a", text: "Costs\n\n| a | b | c |\n| - | - | - |\n| 1 | | 3 |\n| | 5 | |\n\nDone" }))
+      .toContain("Costs\n\na\tb\tc\n1\t\t3\n\t5\t\n\nDone");
+  });
+
+  it("shows a long result up to a case-sensitive match across a block edge and reads on from there", () => {
+    const text = `needle${"a".repeat(BLOCK_UNITS - 8)}Needle😀${"b".repeat(BLOCK_UNITS * 2)}`;
+    const draw = (query: string) => (
+      <ContentSearchContext.Provider value={{ query, sensitive: true }}>
+        <ProgressiveContent text={text} searchable />
+      </ContentSearchContext.Provider>
+    );
+    const result = render(draw(""));
+    const shown = () => result.container.textContent;
+    expect(shown()).toBe(text.slice(0, BLOCK_UNITS));
+    result.rerender(draw("Needle"));
+    expect(Array.from(result.container.querySelectorAll("[data-transcript-hit]"), hit => hit.textContent).join("")).toBe("Needle");
+    const second = blockEnd(text, BLOCK_UNITS);
+    expect(shown()).toBe(text.slice(0, second));
+    result.rerender(draw(""));
+    expect(shown()).toBe(text.slice(0, second));
+    const more = result.container.querySelector("[data-transcript-more]");
+    if (!more) throw new Error("Missing continuation");
+    act(() => { triggerIntersection(more, true, null); });
+    expect(shown()).toBe(text.slice(0, blockEnd(text, second)));
+    result.unmount();
+  });
+
+  it("restores the shown part of a tool result after eviction and starts a new result at the first block", () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const prompts: ChatEntry[] = Array.from({ length: 160 }, (_, i) => ({ kind: "user", messageId: String(i), text: String(i) }));
+    const withResult = (result: string): ChatEntry[] => [...prompts, {
+      kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+      tools: [{ name: "read", status: "done", toolUseId: "tool", displayOrder: 0, result }],
+    }, { kind: "assistant", text: "done" }];
+    const windowing = { viewport: { current: host }, hidden: false };
+    const draw = (items: ChatEntry[]) => <TooltipProvider><TranscriptRenderer entries={items}
+      currentSessionId="s" streaming={false} windowing={windowing} workGroupsForceOpen /></TooltipProvider>;
+    const mounted = render(draw(withResult(`${"x".repeat(BLOCK_UNITS)}끝`)), { container: host });
+    try {
+      const body = within(host);
+      const open = () => act(() => body.getByTestId("tool-row-header").click());
+      const shown = () => body.getByTestId("tool-payload").textContent;
+      open();
+      expect(shown()).toBe("x".repeat(BLOCK_UNITS));
+      const more = host.querySelector("[data-transcript-more]");
+      if (!more) throw new Error("Missing continuation");
+      act(() => { triggerIntersection(more); });
+      expect(shown()).toBe(`${"x".repeat(BLOCK_UNITS)}끝`);
+      act(() => windowNavigation(host)?.around(5));
+      expect(body.queryByTestId("tool-payload")).toBeNull();
+      act(() => windowNavigation(host)?.latest());
+      expect(shown()).toContain("끝");
+      mounted.rerender(draw(withResult(`${"y".repeat(BLOCK_UNITS)}끝`)));
+      if (!body.queryByTestId("tool-payload")) open();
+      expect(shown()).toBe("y".repeat(BLOCK_UNITS));
+    } finally {
+      mounted.unmount();
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("copies the whole tool result from a selection across its shown part, also after it grew and left the page", async () => {
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    const text = `${"word ".repeat(BLOCK_UNITS / 2)}끝`;
+    const host = document.createElement("div");
+    document.body.append(host);
+    Object.defineProperty(host, "clientHeight", { value: 200 });
+    const turns = [makeTurn(0, [{ kind: "user", text: "turn" }])];
+    const mounted = render(<TooltipProvider><span data-window-turn="0" /><p>before</p>
+      <ToolPayloadBlock value={text} result /><p>after</p></TooltipProvider>, { container: host });
+    const selection = new TranscriptSelection();
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn());
+    try {
+      const first = mounted.getByText("before").firstChild;
+      const last = mounted.getByText("after").firstChild;
+      if (!first || !last) throw new Error("Missing text");
+      const shown = host.textContent;
+      expect(shown?.length).toBeLessThan(text.length);
+      document.getSelection()?.setBaseAndExtent(first, 3, last, 2);
+      document.dispatchEvent(new Event("selectionchange"));
+      let copied: string | undefined;
+      document.addEventListener("copy", () => { copied = document.getSelection()?.toString(); }, { once: true });
+      fireEvent.copy(host);
+      // The test page also counts the scroll area's style sheet as text.
+      expect(copied?.replace(host.querySelector("style")?.textContent ?? "", "")).toBe(`ore${text}af`);
+      vi.runAllTimers();
+      expect(host.textContent).toBe(shown);
+      const logical = () => selection.anchor && selection.focus
+        && selectedText(turns, selection.rows, selection.anchor, selection.focus);
+      expect(logical()).toBe(`ore\n${text}\naf`);
+      const more = host.querySelector("[data-transcript-more]");
+      if (!more) throw new Error("Missing continuation");
+      await act(async () => { triggerIntersection(more, true, more.closest("[data-radix-scroll-area-viewport]")); });
+      expect(host.textContent?.length).toBeGreaterThan(shown?.length ?? 0);
+      release?.();
+      expect(logical()).toBe(`ore\n${text}\naf`);
+    } finally {
+      release?.();
+      document.getSelection()?.removeAllRanges();
+      mounted.unmount();
+      host.remove();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps a reverse selection at inline boundaries without retaining unrelated scrollback", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    Object.defineProperty(host, "clientHeight", { value: 200 });
+    const turns = Array.from({ length: 50 }, (_, i) => makeTurn(i, [{ kind: "user", text: "한😀끝" }]));
+    const display = (i: number) => {
+      const marker = document.createElement("span");
+      marker.dataset.windowTurn = String(i);
+      const body = document.createElement("div");
+      const first = document.createElement("b");
+      const last = document.createElement("em");
+      first.textContent = "한";
+      last.textContent = "끝";
+      body.append(first, "😀", last);
+      host.replaceChildren(marker, body);
+      return body;
+    };
+    const row = display(0);
+    const state = new TranscriptSelection();
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), state, display);
+    try {
+      document.getSelection()?.setBaseAndExtent(row, 3, row, 1);
+      document.dispatchEvent(new Event("selectionchange"));
+      document.dispatchEvent(new Event("pointerup"));
+      for (let i = 1; i < turns.length; i++) {
+        display(i);
+        state.onLayout?.();
+      }
+      expect([...state.rows.keys()]).toEqual([0]);
+      expect(state.anchor && state.focus && selectedText(turns, state.rows, state.anchor, state.focus)).toBe("😀끝");
+    } finally {
+      release?.();
+      document.getSelection()?.removeAllRanges();
+      host.remove();
+    }
+  });
+
+  it("tracks original scalar boundaries and yields between turns with large results", () => {
+    const source = "İNeedle😀";
+    const hit = contentMatch(source, "needle");
+    expect(hit && source.slice(hit.start, hit.end)).toBe("Needle");
+    expect(contentMatch(source, "needle", true)).toBeUndefined();
+    const group: ChatEntry = { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+      tools: [{ name: "read", displayOrder: 0, status: "done", toolUseId: "id", result: "x".repeat(1024 * 1024) }] };
+    const turns = [makeTurn(0, [group]), makeTurn(1, [{ kind: "user", text: "next" }])];
+    expect(searchBlockEnd(turns, 0, true)).toBe(1);
+    expect(searchBlockEnd(turns, 1, true)).toBe(2);
+    expect(searchBlockEnd(turns, 0, false)).toBe(2);
+  });
+
+  it("continues keyboard selection through an unmounted edge and respects composition", async () => {
+    const root = document.createElement("div");
+    document.body.append(root);
+    Object.defineProperty(root, "clientHeight", { value: 200 });
+    const rows = ["처음", "😀끝"].map((text, i) => makeTurn(i, [{ kind: "user", text }]));
+    const display = (i: number) => {
+      const marker = document.createElement("span");
+      marker.dataset.windowTurn = String(i);
+      const body = document.createElement("div");
+      body.textContent = i ? "😀끝" : "처음";
+      root.replaceChildren(marker, body);
+    };
+    display(0);
+    const selection = new TranscriptSelection();
+    selection.anchor = { turn: 0, offset: 0 };
+    selection.focus = { turn: 0, offset: 2 };
+    selection.dragging = true;
+    expect(selection.limit(100, 2000, 200)).toBe(200);
+    selection.dragging = false;
+    const release = bindTranscriptSelection(root, () => rows, "s", undefined, vi.fn(), selection, display);
+    const right = (isComposing: boolean) => document.dispatchEvent(new KeyboardEvent("keydown",
+      { key: "ArrowRight", shiftKey: true, isComposing, cancelable: true }));
+    try {
+      right(true);
+      expect(selection.focus).toEqual({ turn: 0, offset: 2 });
+      right(false);
+      await Promise.resolve();
+      right(false);
+      expect(selection.focus).toEqual({ turn: 1, offset: 2 });
+      expect(selectedText(rows, selection.rows, selection.anchor, selection.focus)).toBe("처음\n😀");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+      expect(selection.retained).toBe(false);
+      expect(selection.anchor).toBeUndefined();
+      expect(selection.focus).toBeUndefined();
+    } finally {
+      release?.();
+      root.remove();
+    }
+  });
+
+  it("uses complete scalar and line boundaries in both views", () => {
+    const value = `${"x".repeat(BLOCK_UNITS - 1)}😀\r\n한글`;
+    const end = blockEnd(value, 0);
+    expect(value.slice(end)).toBe("😀\r\n한글");
+    expect(blockEnd(value, end)).toBe(value.length);
+  });
+
+  it("captures each committed drag range before the next correction and rejects changed display text", async () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    Object.defineProperty(host, "clientHeight", { value: 200 });
+    const turns = ["첫째", "둘째😀", "셋째"].map((text, i) => makeTurn(i, [{ kind: "user", text }]));
+    const selection = new TranscriptSelection();
+    selection.anchor = { turn: 0, offset: 0 };
+    selection.focus = { turn: 0, offset: 2 };
+    selection.dragging = true;
+    const show = (i: number) => {
+      const marker = document.createElement("span");
+      marker.dataset.windowTurn = String(i);
+      const body = document.createElement("div");
+      const entry = turns[i].entries[0];
+      if (entry.kind === "user") body.textContent = entry.text;
+      host.replaceChildren(marker, body);
+      selection.onLayout?.();
+      return body;
+    };
+    show(0);
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, show);
+    try {
+      let top = 0;
+      for (let i = 0; i < 8; i++) top = selection.limit(top, 1200, 200);
+      expect(top).toBe(100);
+      show(1);
+      expect(selection.limit(top, 1200, 200)).toBe(200);
+      const last = show(2);
+      selection.focus = { turn: 2, offset: 2 };
+      expect(selectedText(turns, selection.rows, selection.anchor, selection.focus)).toBe("첫째\n둘째😀\n셋째");
+      if (last.firstChild) last.firstChild.nodeValue = "changed";
+      await Promise.resolve();
+      expect(selectedText(turns, selection.rows, selection.anchor, selection.focus)).toBeUndefined();
+    } finally {
+      release?.();
+      host.remove();
+    }
+  });
+
+  it("pairs earlier, late and repeated verdicts with an offscreen tool and restores a no-start card", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const windowing = { viewport: { current: host }, hidden: false };
+    const review: ChatEntry = { kind: "permission_review", toolUseId: "same", groupId: "g",
+      status: "reviewing", toolName: "read", displayOrder: 0 };
+    const tool: ChatEntry = { kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+      tools: [{ toolUseId: "same", displayOrder: 0, status: "done", name: "read", result: "ok" }] };
+    const middle: ChatEntry[] = Array.from({ length: 100 }, (_, i) => ({ kind: "user", text: String(i) }));
+    const draw = (entries: ChatEntry[]) => <TooltipProvider><TranscriptRenderer currentSessionId="s"
+      entries={entries} streaming={false} windowing={windowing} workGroupsForceOpen /></TooltipProvider>;
+    const first = [middle[0], review, ...middle];
+    const mounted = render(draw([...first, tool]), { container: host });
+    const verdicts = () => [...host.querySelectorAll<HTMLElement>('[data-testid="permission-review-status-card"]')]
+      .map(node => [node.dataset.variant, node.dataset.status]);
+    expect(verdicts()).toEqual([["attached", "reviewing"]]);
+    mounted.rerender(draw(upsertPermissionReview([...first, tool], { ...review, status: "auto_approved" })));
+    expect(verdicts()).toEqual([["attached", "auto_approved"]]);
+    act(() => windowNavigation(host)?.around(1));
+    expect(verdicts()).toEqual([]);
+    mounted.rerender(draw(first));
+    expect(verdicts()).toEqual([["standalone", "reviewing"]]);
+    mounted.unmount();
+    host.remove();
+  });
+
+  it("retains an expanded step through eviction and retires it on an offscreen replacement", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const entries: ChatEntry[] = Array.from({ length: 160 }, (_, i) => ({ kind: "user", text: String(i) }));
+    entries.push({ kind: "reasoning", text: "original thought" }, { kind: "assistant", text: "done" });
+    const windowing = { viewport: { current: host }, hidden: false };
+    const draw = (items: ChatEntry[]) => <TooltipProvider><TranscriptRenderer currentSessionId="s"
+      entries={items} streaming={false} windowing={windowing} workGroupsForceOpen /></TooltipProvider>;
+    const mounted = render(draw(entries), { container: host });
+    const step = () => host.querySelector<HTMLButtonElement>('[data-chat-entry-index="160"] button');
+    try {
+      act(() => step()?.click());
+      act(() => windowNavigation(host)?.around(3));
+      expect(host.querySelector('[data-chat-entry-index="3"]')).toBeTruthy();
+      act(() => windowNavigation(host)?.latest());
+      expect(step()?.getAttribute("aria-expanded")).toBe("true");
+      act(() => windowNavigation(host)?.around(3));
+      const edited = entries.slice();
+      edited[160] = { kind: "reasoning", text: "replaced thought" };
+      mounted.rerender(draw(edited));
+      mounted.rerender(draw(entries));
+      act(() => windowNavigation(host)?.latest());
+      expect(step()?.getAttribute("aria-expanded")).toBe("false");
+    } finally {
+      mounted.unmount();
+      host.remove();
+    }
+  });
+
+  it("keeps an opened pasted text open while its message is away and the conversation grows", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const entries: ChatEntry[] = Array.from({ length: 160 }, (_, i) => ({ kind: "user", text: String(i), messageId: String(i) }));
+    entries[3] = { kind: "user", messageId: "3", text: "See\n\n----- Pasted text #1 (1 lines) -----\npasted words\n----- end Pasted text #1 -----" };
+    const draw = (items: ChatEntry[]) => <TooltipProvider><TranscriptRenderer currentSessionId="s" entries={items}
+      streaming={false} windowing={{ viewport: { current: host }, hidden: false }} /></TooltipProvider>;
+    const mounted = render(draw(entries), { container: host });
+    try {
+      act(() => windowNavigation(host)?.around(3));
+      act(() => within(host).getByTestId("sent-paste-card").querySelector("button")?.click());
+      expect(host.textContent).toContain("pasted words");
+      act(() => windowNavigation(host)?.latest());
+      expect(within(host).queryByTestId("sent-paste-card")).toBeNull();
+      mounted.rerender(draw([...entries, { kind: "assistant", text: "next", messageId: "next" }]));
+      act(() => windowNavigation(host)?.around(3));
+      expect(host.textContent).toContain("pasted words");
+    } finally {
+      mounted.unmount();
+      host.remove();
+    }
+  });
+
+  it.each([
+    { size: 1, evicted: false },
+    { size: 1024 * 1024, evicted: true },
+  ])("restores expanded captures of $size characters after their turn leaves the window", async ({ size, evicted }) => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const { api } = makeMockAveApi();
+    const fetchResult = vi.fn(async (_sessionId: string, toolUseId: string) => ({
+      content: `captured ${toolUseId}\n${"x".repeat(size)}`, lineCount: 2,
+    }));
+    api.chatGetVerbatimToolResult = fetchResult;
+    vi.stubGlobal("aveApi", api);
+    vi.stubGlobal("ave", { ...window.ave, env: { ...window.ave?.env, transcriptWindow: true } });
+    const entries: ChatEntry[] = Array.from({ length: 160 }, (_, i) => ({ kind: "user", text: String(i) }));
+    entries.push({
+      kind: "tool_group", groupId: "g", groupIds: ["g"], status: "done",
+      tools: ["first", "second"].map((toolUseId, displayOrder) => ({
+        name: "read", status: "done", toolUseId, displayOrder,
+        result: "[tool_result stripped: tool=read, origLen=1200]",
+      })),
+    }, { kind: "assistant", text: "done" });
+    const mounted = render(<TooltipProvider><TranscriptRenderer currentSessionId="s" entries={entries}
+      streaming={false} windowing={{ viewport: { current: host }, hidden: false }} workGroupsForceOpen /></TooltipProvider>,
+    { container: host });
+    try {
+      const body = within(host);
+      const expand = t("compactedToolResult.expandButton");
+      const collapse = t("compactedToolResult.collapseButton");
+      const tool = (index: number) => {
+        const row = body.getAllByTestId("tool-row-header")[index]?.parentElement;
+        if (!row) throw new Error(`Missing tool row ${index}`);
+        return within(row);
+      };
+      act(() => body.getByText(t("toolGroupCard.toolsResult")).click());
+      act(() => {
+        for (const row of body.getAllByTestId("tool-row-header")) row.click();
+      });
+      await act(async () => { tool(0).getByText(expand).click(); });
+      expect(tool(0).getByText(/^captured first\b/)).toBeTruthy();
+      await act(async () => { tool(1).getByText(expand).click(); });
+      expect(tool(0).getByText(evicted ? expand : collapse)).toBeTruthy();
+      expect(tool(1).getByText(collapse)).toBeTruthy();
+      expect(Boolean(tool(0).queryByText(/^captured first\b/))).toBe(!evicted);
+      expect(tool(1).getByText(/^captured second\b/)).toBeTruthy();
+      act(() => windowNavigation(host)?.around(3));
+      expect(body.queryByText(collapse)).toBeNull();
+      act(() => windowNavigation(host)?.latest());
+      expect(tool(0).getByText(evicted ? expand : collapse)).toBeTruthy();
+      expect(tool(1).getByText(/^captured second\b/)).toBeTruthy();
+      expect(fetchResult).toHaveBeenCalledTimes(2);
+      if (!evicted) act(() => tool(0).getByText(collapse).click());
+      await act(async () => { tool(0).getByText(expand).click(); });
+      expect(tool(0).getByText(/^captured first\b/)).toBeTruthy();
+      expect(fetchResult).toHaveBeenCalledTimes(evicted ? 3 : 2);
+    } finally {
+      mounted.unmount();
+      host.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps the first visible row at its pixel after measured scrollback changes width", () => {
+    let entries: ChatEntry[] = Array.from({ length: 600 }, (_, i) => ({ kind: "user", text: String(i), messageId: String(i) }));
+    const host = document.createElement("div");
+    document.body.append(host);
+    let scale = 1;
+    let top = 0;
+    const height = (el: HTMLElement) => el.hidden ? 0 : el.style.height ? Number.parseFloat(el.style.height) : 90 * scale;
+    const total = () => Array.from(host.children).reduce((sum, el) => sum + height(el as HTMLElement), 0);
+    Object.defineProperties(host, {
+      clientHeight: { value: 640 }, clientWidth: { get: () => 700 / scale },
+      scrollHeight: { get: total },
+      scrollTop: { get: () => top, set: (y: number) => { top = Math.max(0, Math.min(y, total() - 640)); } },
+    });
+    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+      if (this === host) return new DOMRect(0, 0, 700, 640);
+      let y = -top;
+      for (let e = this.previousElementSibling; e; e = e.previousElementSibling) y += height(e as HTMLElement);
+      return new DOMRect(0, y, 700, height(this));
+    });
+    const viewport = { current: host };
+    const draw = () => <TooltipProvider><TranscriptRenderer entries={entries} currentSessionId="s" streaming={false}
+      windowing={{ viewport, hidden: false }} /></TooltipProvider>;
+    const mounted = render(draw(), { container: host });
+    try {
+      for (const i of [100, 125, 150, 175, 200]) act(() => windowNavigation(host)?.around(i));
+      const firstVisible = () => Array.from(host.querySelectorAll("[data-chat-entry-index]"))
+        .find(node => node.getBoundingClientRect().top >= 0);
+      const first = firstVisible();
+      expect(first).toBeDefined();
+      const y = first?.getBoundingClientRect().top ?? 0;
+      scale = 1.25;
+      mounted.rerender(draw());
+      expect(firstVisible()).toBe(first);
+      expect(Math.abs((first?.getBoundingClientRect().top ?? 0) - y)).toBeLessThanOrEqual(2);
+      const index = Number(first?.getAttribute("data-chat-entry-index"));
+      entries = [{ kind: "user", text: "before" }, ...entries.map(entry => ({ ...entry }))];
+      mounted.rerender(draw());
+      expect(firstVisible()?.getAttribute("data-chat-entry-index")).toBe(String(index + 1));
+      expect(Math.abs((firstVisible()?.getBoundingClientRect().top ?? 0) - y)).toBeLessThanOrEqual(2);
+    } finally {
+      mounted.unmount();
+      measure.mockRestore();
+      host.remove();
+    }
+  });
+
+  describe("a scroll with real row heights", () => {
+    const user = (id: string): ChatEntry => ({ kind: "user", text: id, messageId: id });
+    const rows = (count: number) => Array.from({ length: count }, (_, i) => user(String(i)));
+
+    function mountRows(entries: ChatEntry[], heightOf: (id: string) => number) {
+      const host = document.createElement("div");
+      document.body.append(host);
+      let top = 0;
+      const height = (el: HTMLElement) => el.hidden ? 0 : el.style.height ? Number.parseFloat(el.style.height)
+        : el.dataset.chatEntryIndex ? heightOf(shown[Number(el.dataset.chatEntryIndex)]) : 0;
+      const total = () => Array.from(host.children).reduce((sum, el) => sum + height(el as HTMLElement), 0);
+      Object.defineProperties(host, {
+        clientHeight: { value: 640 }, clientWidth: { value: 700 }, scrollHeight: { get: total },
+        scrollTop: { get: () => top, set: (y: number) => { top = Math.max(0, Math.min(y, total() - 640)); } },
+      });
+      const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+        if (this === host) return new DOMRect(0, 0, 700, 640);
+        let y = -top;
+        for (let e = this.previousElementSibling; e; e = e.previousElementSibling) y += height(e as HTMLElement);
+        return new DOMRect(0, y, 700, height(this));
+      });
+      const frames: FrameRequestCallback[] = [];
+      const request = vi.spyOn(window, "requestAnimationFrame").mockImplementation(run => frames.push(run));
+      const viewport = { current: host };
+      let shown: string[] = [];
+      const draw = (next: ChatEntry[]) => {
+        shown = next.map(entry => "text" in entry ? entry.text : "");
+        return <TooltipProvider><TranscriptRenderer entries={next} currentSessionId="s" streaming={false}
+          windowing={{ viewport, hidden: false }} /></TooltipProvider>;
+      };
+      const mounted = render(draw(entries), { container: host });
+      onTestFinished(() => {
+        mounted.unmount();
+        request.mockRestore();
+        measure.mockRestore();
+        host.remove();
+      });
+      const settle = () => { while (frames.length) act(() => frames.shift()?.(0)); };
+      return {
+        host, settle,
+        /** Looks at the page as it is painted, right after the frame callbacks. */
+        frame: (look: () => void) => { act(() => { while (frames.length) frames.shift()?.(0); look(); }); settle(); },
+        show: (next: ChatEntry[]) => { mounted.rerender(draw(next)); settle(); },
+        around: (index: number) => { act(() => windowNavigation(host)?.around(index)); settle(); },
+        scrollTo: (y: number) => { host.scrollTop = y; fireEvent.scroll(host); },
+        visible: () => Array.from(host.querySelectorAll<HTMLElement>("[data-chat-entry-index]"), row =>
+          ({ row, id: shown[Number(row.dataset.chatEntryIndex)], rect: row.getBoundingClientRect() }))
+          .filter(({ rect }) => rect.bottom > 0 && rect.top < 640),
+      };
+    }
+
+    it.each([
+      ["just under the view height", [630]], ["at the view height", [640]], ["just over it", [650]], ["well over it", [1100]],
+      ["twice within one frame", [400, 400]], ["past every mounted row", [30_000]],
+    ])("keeps what it shows in place once the rows around it are measured: %s", (_name, steps) => {
+      // Heights on both sides of the estimate.
+      const { host, settle, around, scrollTo, visible } = mountRows(rows(600), id => 100 + Number(id) * 97 % 450);
+      for (const direction of [-1, 1]) {
+        around(300 + direction * 100);
+        for (const step of steps) scrollTo(host.scrollTop + direction * step);
+        const shown = visible();
+        const passed = steps[0] > 10_000;
+        expect(shown.length > 0).toBe(!passed);
+        settle();
+        for (const { row, rect } of shown) expect(Math.abs(row.getBoundingClientRect().top - rect.top)).toBeLessThan(1);
+        const now = visible();
+        expect(now[0].rect.top).toBeLessThanOrEqual(0);
+        expect(now[now.length - 1].rect.bottom).toBeGreaterThanOrEqual(640);
+        // A jump lands on the row that the estimate puts there.
+        const landed = Number(now[0].id) - (300 + direction * 100);
+        if (passed) expect(Math.abs(landed - direction * 100)).toBeLessThan(5);
+      }
+    });
+
+    it("ends at the top when one step goes there past a turn that was never measured, and holds it when older turns arrive", () => {
+      const turn = (id: string): ChatEntry[] => [user(id), { kind: "assistant", text: `answer ${id}` }];
+      const turns = Array.from({ length: 40 }, (_, i) => turn(String(i))).flat();
+      const { host, settle, around, scrollTo, show, visible } = mountRows(turns, id => id.startsWith("answer") ? 2_400 : 60);
+      around(8);
+      scrollTo(3_320);
+      settle();
+      expect(host.querySelector('[data-chat-entry-index="0"]')).toBeNull();
+      scrollTo(0);
+      expect(visible().map(({ id }) => id)).toEqual(["1", "answer 1"]);
+      settle();
+      expect(host.scrollTop).toBe(0);
+      const first = visible().map(({ id, rect }) => [id, rect.top]);
+      expect(first).toEqual([["0", 0], ["answer 0", 60]]);
+      show([...turn("older"), ...turns]);
+      expect(visible().map(({ id, rect }) => [id, rect.top])).toEqual(first);
+    });
+
+    it.each([
+      ["one step up", -1, [3200]], ["one step down", 1, [3200]],
+      ["a flick up", -1, Array(8).fill(300)], ["a flick down", 1, Array(8).fill(300)],
+    ])("moves the text by the distance scrolled past every mounted row, without an empty frame: %s", (_name, direction, steps) => {
+      const { host, frame, around, scrollTo, visible } = mountRows(rows(600), id => 100 + Number(id) * 37 % 120);
+      const place = () => {
+        const [{ id, rect }] = visible();
+        return Array.from({ length: Number(id) }, (_, i) => 100 + i * 37 % 120).reduce((sum, height) => sum + height, -rect.top);
+      };
+      around(300);
+      const before = place();
+      for (const step of steps) scrollTo(host.scrollTop + direction * step);
+      expect(visible()).toEqual([]);
+      frame(() => {
+        const rects = visible().map(({ rect }) => rect);
+        expect(rects[0]?.top).toBeLessThanOrEqual(0);
+        expect(rects[rects.length - 1].bottom).toBeGreaterThanOrEqual(640);
+      });
+      expect(Math.abs(place() - before - direction * steps.reduce((sum, step) => sum + step))).toBeLessThan(1);
+    });
+
+    it("holds a row that starts below the blank space and runs past the lower edge", () => {
+      const { host, settle, around, scrollTo, visible } = mountRows(rows(600), () => 520);
+      around(300);
+      const first = host.querySelector<HTMLElement>("[data-chat-entry-index]");
+      if (!first) throw new Error("Missing row");
+      scrollTo(host.scrollTop + first.getBoundingClientRect().top - 300);
+      expect(visible().map(({ row, rect }) => [row, rect.top])).toEqual([[first, 300]]);
+      settle();
+      expect(first.getBoundingClientRect().top).toBe(300);
+    });
+  });
+
+  it("leaves the previous turn unmounted while a tall last answer grows at the bottom", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    let top = 0;
+    // One pixel per character makes the streamed answer the tall row.
+    const height = (el: HTMLElement) => el.hidden ? 0 : el.style.height ? Number.parseFloat(el.style.height) : el.textContent?.length ?? 0;
+    const total = () => Array.from(host.children).reduce((sum, el) => sum + height(el as HTMLElement), 0);
+    Object.defineProperties(host, {
+      clientHeight: { value: 640 }, clientWidth: { value: 700 }, scrollHeight: { get: total },
+      scrollTop: { get: () => top, set: (y: number) => { top = Math.max(0, Math.min(y, total() - 640)); } },
+    });
+    const measure = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+      if (this === host) return new DOMRect(0, 0, 700, 640);
+      let y = -top;
+      for (let e = this.previousElementSibling; e; e = e.previousElementSibling) y += height(e as HTMLElement);
+      return new DOMRect(0, y, 700, height(this));
+    });
+    const viewport = { current: host };
+    const before: ChatEntry[] = [{ kind: "user", text: "first", messageId: "u1" },
+      { kind: "assistant", text: "word ".repeat(1000), messageId: "a1" }, { kind: "user", text: "second", messageId: "u2" }];
+    const draw = (words: number) => <TooltipProvider><TranscriptRenderer currentSessionId="s" streaming
+      entries={[...before, { kind: "assistant", text: "word ".repeat(words), messageId: "a2", streaming: true }]}
+      windowing={{ viewport, hidden: false }} /></TooltipProvider>;
+    const mounted = render(draw(800), { container: host });
+    const observer = new MutationObserver(() => {});
+    try {
+      expect(host.querySelector('[data-chat-entry-index="2"]')).toBeTruthy();
+      expect(host.querySelector('[data-chat-entry-index="1"]')).toBeNull();
+      observer.observe(host, { childList: true, subtree: true });
+      for (const words of [801, 850, 900]) mounted.rerender(draw(words));
+      expect(host.querySelector('[data-chat-entry-index="3"]')?.textContent?.length).toBeGreaterThan(4400);
+      const rows = observer.takeRecords().flatMap(record => [...record.addedNodes])
+        .filter((node): node is HTMLElement => node instanceof HTMLElement)
+        .flatMap(node => [node, ...node.querySelectorAll<HTMLElement>("[data-chat-entry-index]")]);
+      expect(rows.map(row => row.dataset.chatEntryIndex).filter(index => index === "0" || index === "1")).toEqual([]);
+    } finally {
+      observer.disconnect();
+      mounted.unmount();
+      measure.mockRestore();
+      host.remove();
+    }
+  });
+
+  it("navigates by absolute index, keeps surviving siblings mounted and shows a silent drag indicator", () => {
+    const entries: ChatEntry[] = Array.from({ length: 400 }, (_, i) => ({ kind: "user", text: String(i), messageId: String(i) }));
+    const host = document.createElement("div");
+    const container = document.createElement("div");
+    const thumb = document.createElement("div");
+    thumb.setAttribute("data-radix-scroll-area-thumb", "");
+    const overlayHost = document.createElement("div");
+    container.append(host, thumb, overlayHost);
+    document.body.append(container);
+    const viewport = { current: host };
+    const mounted = render(<TooltipProvider><TranscriptRenderer entries={entries} currentSessionId="s" streaming={false}
+      windowing={{ viewport, hidden: false, overlayHost }} /></TooltipProvider>, { container: host });
+    const entry = (i: number) => host.querySelector(`[data-chat-entry-index="${i}"]`);
+    expect(entry(399)).toBeTruthy();
+    expect(host.querySelectorAll("[data-chat-entry-index]").length).toBeLessThan(25);
+    act(() => windowNavigation(host)?.around(88));
+    const surviving = entry(88);
+    expect(surviving).toBeTruthy();
+    expect(overlayHost).toBeEmptyDOMElement();
+    fireEvent.pointerDown(thumb);
+    act(() => windowNavigation(host)?.around(89));
+    expect(entry(88)).toBe(surviving);
+    expect(within(overlayHost).getByText(/%.*\/ 400$/)).toBeTruthy();
+    expect(within(overlayHost).queryByRole("status")).toBeNull();
+    fireEvent.pointerUp(thumb);
+    act(() => windowNavigation(host)?.latest());
+    expect(entry(399)).toBeTruthy();
+    expect(overlayHost).toBeEmptyDOMElement();
+    mounted.unmount();
+    container.remove();
+  });
+});

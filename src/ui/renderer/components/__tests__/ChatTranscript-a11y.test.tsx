@@ -45,6 +45,15 @@ describe("ChatTranscript accessibility", () => {
     expect(screen.getByTestId("chat-transcript-status").textContent).toBe("");
   });
 
+  it("keeps recycled entries quiet and announces response completion separately", () => {
+    const { rerender } = render(<ChatTranscript {...props(true)} windowed />);
+    expect(screen.getByRole("log")).toHaveAttribute("aria-live", "off");
+    rerender(<ChatTranscript {...props(false)} windowed transcriptEntries={<p>Earlier message</p>} />);
+    expect(screen.getByRole("log")).toHaveTextContent("Earlier message");
+    expect(screen.getByRole("log")).toHaveAttribute("aria-live", "off");
+    expect(screen.getByTestId("chat-transcript-status")).toHaveTextContent(t("chatView.responseComplete"));
+  });
+
   it("keeps status cards from being a second live region inside the log", () => {
     const entry = { kind: "permission_review", toolUseId: "t1", status: "reviewing", source: "builtin" } as const;
     const card = <PermissionReviewStatusCard entry={entry as never} />;

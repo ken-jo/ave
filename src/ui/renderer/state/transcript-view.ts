@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
+import { isToolResultStubContent } from "../../../shared/tool-result-stub.js";
 import { textRevision, valueRevision } from "../utils/chat-entry-revision.js";
 import { CHAT_BOTTOM_THRESHOLD_PX, type SavedChatScrollPosition } from "./chat-scroll-store.js";
 
@@ -13,6 +14,7 @@ export interface TranscriptControl {
   view: TranscriptView;
   key: string;
   calls?: TranscriptControl[];
+  capture?: TranscriptControl;
   prompt?: string;
   input?: Record<string, unknown>;
   reasoning?: string;
@@ -65,6 +67,10 @@ type Draft = {
 const STATE_BYTES = 4 * 1024 * 1024 - 512 * 1024;
 const RECORD_BYTES = 512;
 
+export type CapturedResultState =
+  | { status: "loading" | "missing" }
+  | { status: "loaded"; open: boolean; content: string };
+
 interface SavedControl {
   bytes: number;
   owner: string;
@@ -75,6 +81,7 @@ interface SavedControl {
   growing?: boolean;
   live?: boolean;
   schedule?: { error?: string };
+  captured?: CapturedResultState;
 }
 
 // Inputs are JSON from the transcript. Serialize only on interaction or
@@ -97,7 +104,7 @@ function matches(saved: SavedControl, control: TranscriptControl) {
   return control.input ? saved.input === JSON.stringify(control.input) : saved.input === undefined;
 }
 
-// A single eviction order covers live overrides, settled flags and row errors.
+// Evict captured text before live overrides, settled flags and row errors.
 // The one active draft is outside this budget.
 export class TranscriptView {
   private readonly saved = new Map<string, SavedControl>();
@@ -154,7 +161,15 @@ export class TranscriptView {
     this.notify(prior.owner);
   }
 
+  private evictCapturedText(needed: number) {
+    for (const [key, item] of this.saved) {
+      if (this.bytes + needed <= STATE_BYTES) break;
+      if (item.captured?.status === "loaded") this.remove(key);
+    }
+  }
+
   private makeRoom(needed: number) {
+    this.evictCapturedText(needed);
     for (const key of this.saved.keys()) {
       if (this.bytes + needed <= STATE_BYTES) break;
       this.remove(key);
@@ -166,13 +181,21 @@ export class TranscriptView {
   }
 
   private store(key: string, item: SavedControl) {
-    if (this.closed) return;
+    if (this.closed) return false;
     this.remove(key);
-    if (item.bytes > STATE_BYTES) return;
+    const { captured } = item;
+    if (captured?.status === "loaded") item.bytes += 2 * captured.content.length;
+    if (item.bytes > STATE_BYTES) return false;
+    if (captured?.status === "loaded") {
+      // Captured text may displace other captures, never what the user expanded.
+      this.evictCapturedText(item.bytes);
+      if (this.bytes + item.bytes > STATE_BYTES) return false;
+    }
     this.makeRoom(item.bytes);
     this.saved.set(key, item);
     this.bytes += item.bytes;
     this.notify(item.owner);
+    return true;
   }
 
   // Prune only on committed timeline changes. A filtered or unmounted
@@ -194,6 +217,7 @@ export class TranscriptView {
       if (!retired.size) break;
       for (const control of controls) {
         keep(control, control.key);
+        if (control.capture) keep(control.capture, control.capture.key);
         if (control.calls) for (const call of control.calls) {
           const saved = this.saved.get(call.key);
           // An expanded inline call just acquired a parent. Open it once on that transition.
@@ -201,6 +225,7 @@ export class TranscriptView {
             this.store(control.key, snapshot(control, control.key));
           }
           keep(call, control.key);
+          if (call.capture) keep(call.capture, call.capture.key);
         }
       }
     }
@@ -264,6 +289,14 @@ export class TranscriptView {
     if (next) this.notify(next.key);
   }
 
+  captured(key: string) {
+    return this.saved.get(key)?.captured;
+  }
+
+  saveCaptured(control: TranscriptControl, captured: CapturedResultState) {
+    return this.store(control.key, { ...snapshot(control, control.key), captured });
+  }
+
   schedule(key: string) {
     return this.saved.get(key)?.schedule?.error;
   }
@@ -313,8 +346,11 @@ export function childControl(view: TranscriptView, turn: string, role: string, i
       const calls = entry.tools.toSorted((a, b) => a.displayOrder - b.displayOrder).map(tool => {
         const occurrence = seen.get(tool.toolUseId) ?? 0;
         seen.set(tool.toolUseId, occurrence + 1);
-        return { view, prompt, input: tool.input,
-          key: JSON.stringify([key, tool.sourceGroupId ?? entry.groupId, tool.toolUseId, occurrence, tool.name, valueRevision(tool.input)]) };
+        const callKey = JSON.stringify([key, tool.sourceGroupId ?? entry.groupId, tool.toolUseId, occurrence, tool.name, valueRevision(tool.input)]);
+        const capture = window.ave?.env?.transcriptWindow && typeof tool.result === "string" && isToolResultStubContent(tool.result)
+          ? { view, prompt, key: JSON.stringify([callKey, "capture", textRevision(tool.result)]) }
+          : undefined;
+        return { view, prompt, input: tool.input, key: callKey, capture };
       });
       return calls.length === 1 ? calls[0] : { view, prompt, key, calls };
     }
@@ -328,9 +364,13 @@ export function childControl(view: TranscriptView, turn: string, role: string, i
   return { view, prompt, key: JSON.stringify([turn, role, index, revision]) };
 }
 
-export function useControlValue<T>({ view, key }: TranscriptControl, read: (view: TranscriptView, key: string) => T) {
-  const subscribe = useCallback((notify: () => void) => view.subscribe(key, notify), [view, key]);
-  const snapshot = () => read(view, key);
+export function useControlValue<T>(control: TranscriptControl, read: (view: TranscriptView, key: string) => T): T;
+export function useControlValue<T>(control: TranscriptControl | undefined, read: (view: TranscriptView, key: string) => T): T | undefined;
+export function useControlValue<T>(control: TranscriptControl | undefined, read: (view: TranscriptView, key: string) => T) {
+  const view = control?.view;
+  const key = control?.key;
+  const subscribe = useCallback((notify: () => void) => view && key !== undefined ? view.subscribe(key, notify) : () => {}, [view, key]);
+  const snapshot = () => view && key !== undefined ? read(view, key) : undefined;
   return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
