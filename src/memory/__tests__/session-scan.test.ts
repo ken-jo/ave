@@ -46,6 +46,7 @@ describe("sequential session scan", () => {
   });
   afterEach(() => {
     sessions.closeSearchIndex();
+    vi.unstubAllEnvs();
     vi.restoreAllMocks();
     vi.clearAllMocks();
   });

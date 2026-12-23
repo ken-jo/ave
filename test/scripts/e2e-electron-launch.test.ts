@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } 
 import { tmpdir } from "node:os";
 import { join, relative, resolve, sep } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { externalNetworkBlockArgs } from "../e2e/ui/seeded-electron.js";
 import { launchBaseEnv, windowsProfileEnv } from "../e2e/ui/windows-e2e-profile.js";
 
 // The shared launcher substitutes keychain access to prevent real prompts.
@@ -49,7 +50,7 @@ describe("e2e Electron launches", () => {
     expect(harness).toContain(
       'export const E2E_CHROMIUM_SWITCHES: readonly string[] = process.platform === "darwin" ? ["--use-mock-keychain"] : [];',
     );
-    expect(harness).toMatch(/args: \[\.\.\.E2E_CHROMIUM_SWITCHES, \.\.\.runtimeArgs, \.\.\.\(options\?\.args \?\? \[\]\)\]/);
+    expect(harness).toMatch(/args: \[\.\.\.E2E_CHROMIUM_SWITCHES, \.\.\.runtimeArgs, \.\.\.networkArgs\]/);
     expect(harness).toContain('executablePath && !options?.executablePath');
     expect(harness).toContain('"lib/server/electron/loader.js"');
   });
@@ -60,6 +61,29 @@ describe("e2e Electron launches", () => {
       'export const E2E_RUNTIME_ENV = Object.freeze({ AVE_E2E: "1", NODE_ENV: "test", AVE_HOME_ISOLATION_GUARD_ACTIVE: "1" });',
     );
     expect(harness).toContain("env: { ...baseEnv, ...E2E_RUNTIME_ENV },");
+  });
+});
+
+describe("external network in e2e", () => {
+  it("is blocked for every launch that does not opt out", () => {
+    const harness = readFileSync(resolve(ROOT, HARNESS), "utf8");
+    expect(harness).toContain("{ externalNetwork = false }");
+    expect(harness).toContain('["-r", resolve(HERE, "external-network-block.cjs"), ...externalNetworkBlockArgs(specArgs)]');
+  });
+
+  it("opts out only the spec that talks to a live model", () => {
+    const optedOut = sourceFiles(resolve(ROOT, "test/e2e"))
+      .filter((path) => /externalNetwork: true/.test(readFileSync(path, "utf8")))
+      .map((path) => relative(ROOT, path).split(sep).join("/"));
+    expect(optedOut).toEqual(["test/e2e/ui/live-model-turn.spec.ts"]);
+  });
+
+  it("keeps a spec's own host mapping in front of the block", () => {
+    const args = externalNetworkBlockArgs(["main.js", "--host-resolver-rules=MAP login.example 127.0.0.1"]);
+    expect(args.filter((arg) => arg.startsWith("--host-resolver-rules="))).toEqual([
+      "--host-resolver-rules=MAP login.example 127.0.0.1 , MAP * ~NOTFOUND , EXCLUDE localhost , EXCLUDE *.localhost , EXCLUDE 127.0.0.1 , EXCLUDE ::1",
+    ]);
+    expect(args.at(-1)).toBe("main.js");
   });
 });
 

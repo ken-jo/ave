@@ -1,8 +1,11 @@
-import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
+import { desktopCalls, desktopProxy, wireObject } from "../../boot/desktop-loopback.js";
+import { createCoreChannels, createCoreCommands, GESTURE_REFUSED } from "../core-command.js";
+import { announcePermissionChange } from "../permission-changes.js";
+import type { SurfaceRef } from "../../permissions/approval-surface-registry.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-path-kind-errors.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { securitySettingsGestures } from "../security-settings-gesture.js";
+import { attestNativeInput, securitySettingsGestures, type SecuritySettingsDecision } from "../security-settings-gesture.js";
 import { isSecuritySettingsPatch } from "../../shared/security-settings.js";
 import { broadcastSettingsSnapshot, rendererSettingsSnapshot } from "./settings.js";
 /** Permissions domain IPC handlers. Covers: ave:permission:*, ave:approval:*, ave:policy:* */
@@ -42,16 +45,14 @@ import {
   type PermissionReviewSuggestionReason,
   type ScopedPermissionRule,
 } from "../../shared/permissions-events.js";
-import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
 import {
   validateHostRendererSender,
   UNAUTHORIZED_FRAME,
   auditUnauthorized,
-  admitHostRendererSender,
 } from "../gated.js";
 import { buildApprovalScopeOptions } from "../../permissions/approval-scope-options.js";
 import type { ApprovalRequestFacts } from "../../permissions/reviewer/approval-sentence-selector.js";
-import { sendToWebContents, sendToWindow } from "../safe-send.js";
+import { sendToWebContents } from "../safe-send.js";
 import { findSessionMainWindowContents } from "../../main/app-state.js";
 import type { ConversationShellRouteResult, ConversationShellRouteStatus } from "../../shared/conversation-shell-route.js";
 import { isValidSessionId } from "../../shared/session-id.js";
@@ -127,15 +128,6 @@ function validateRulePatternInput(pattern: unknown, action: "allow" | "ask" | "d
   return { ok: true, pattern: normalized };
 }
 
-function requireUserKeyboardIntent(payload: unknown): { ok: true } | { ok: false; error: string; message: string } {
-  if (hasUserKeyboardIntent(payload)) return { ok: true };
-  return {
-    ok: false,
-    error: "user-keyboard-required",
-    message: "permission change requires active user gesture (keyboard intent)",
-  };
-}
-
 /** Run one review action; its known refusals reach the card as their own message, and every success is audited. */
 async function homeTrustAction<T extends { ok: true; detail: Record<string, unknown> }>(
   action: string,
@@ -199,17 +191,6 @@ interface ApprovalAllowSample {
   choice: ApprovalDecision["choice"];
 }
 
-function broadcastPermissionReviewSuggestion(
-  deps: IpcDeps,
-  payload: PermissionReviewSuggestionPayload,
-): void {
-  const mainWindow = deps.getMainWindow();
-  const windows = deps.getAppWindows?.() ?? [mainWindow];
-  for (const win of windows) {
-    sendToWindow(win, PERMISSIONS.reviewSuggestion, payload);
-  }
-}
-
 function createPermissionReviewSuggestionTracker() {
   let samples: ApprovalAllowSample[] = [];
   let lastSuggestedAt = 0;
@@ -244,36 +225,16 @@ function createPermissionReviewSuggestionTracker() {
 
       lastSuggestedAt = now;
       logPermissionEvent("permission_review_suggestion", {  });
-      broadcastPermissionReviewSuggestion(deps, {
+      const suggestion: PermissionReviewSuggestionPayload = {
         reason,
         allowCount: samples.length,
         allowAlwaysCount,
         threshold: REVIEW_SUGGESTION_REPEAT_THRESHOLD,
         windowMs: REVIEW_SUGGESTION_WINDOW_MS,
-      });
+      };
+      announcePermissionChange(deps, { change: "review-suggestion", suggestion: wireObject(suggestion) });
     },
   };
-}
-
-/** Notify all renderers that the allowed-directories config mutated (session-add via slash dispatch / PermissionsTab dirDispatch / etc.). Multi-window subscribers (PermissionsTab) refresh their views without manual reload. Sent as a hint
- * event; listeners pull fresh state via the existing `permission.dirDispatch("list")` rather than receiving the full list in the broadcast payload (avoids serialization size and keeps a single source of truth in the slash dispatcher). */
-export type PermissionConfigBroadcastTarget = Pick<IpcDeps, "getMainWindow" | "getAppWindows">;
-
-export function broadcastPermissionConfigChanged(deps: PermissionConfigBroadcastTarget): void {
-  const mainWindow = deps.getMainWindow();
-  const windows = deps.getAppWindows?.() ?? [mainWindow];
-  for (const win of windows) {
-    sendToWindow(win, PERMISSIONS.configChanged, {});
-  }
-}
-
-/** Hint every app window that the sandbox status snapshot changed. Payload-less like `configChanged`: listeners re-read `sandboxCapability`,
- * which recomputes the shell plan from the current state, so a renderer that read the snapshot during the Windows MXC check stops showing it. */
-function broadcastSandboxCapabilityChanged(deps: PermissionConfigBroadcastTarget): void {
-  const windows = deps.getAppWindows?.() ?? [deps.getMainWindow()];
-  for (const win of windows) {
-    sendToWindow(win, PERMISSIONS.sandboxCapabilityChanged, {});
-  }
 }
 
 function conversationShellRouteStatus(manager: PermissionManager, sessionId: string): ConversationShellRouteStatus {
@@ -291,11 +252,9 @@ function conversationShellRouteStatus(manager: PermissionManager, sessionId: str
 export function registerPermissionsHandlers(deps: IpcDeps): void {
   const { conversationLoop, approvalGate } = deps;
   // The status snapshot can change after the first renderer read (the Windows MXC start probe settles seconds after boot); push a hint on every change.
-  setSandboxStatusChangeListener(() => broadcastSandboxCapabilityChanged(deps));
+  setSandboxStatusChangeListener(() => announcePermissionChange(deps, { change: "sandbox" }));
   // A whole-home scan that finishes after boot can add a row; an open review re-reads it.
-  setAveHomeTrustReviewChangeListener(() => {
-    for (const win of deps.getAppWindows?.() ?? [deps.getMainWindow()]) sendToWindow(win, PERMISSIONS.homeTrustReviewChanged, {});
-  });
+  setAveHomeTrustReviewChangeListener(() => announcePermissionChange(deps, { change: "home-trust" }));
   const reviewSuggestionTracker = createPermissionReviewSuggestionTracker();
   const isNativeApprovalFrame = (event: IpcMainInvokeEvent): boolean => {
     if (!event.sender || event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) return false;
@@ -303,53 +262,68 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     return windows.some((window) => window && !window.isDestroyed() && window.webContents === event.sender);
   };
 
+  const admitAppWindow = (event: IpcMainInvokeEvent, channel: string): boolean => {
+    if (validateHostRendererSender(event) && isNativeApprovalFrame(event)) return true;
+    auditUnauthorized(channel);
+    return false;
+  };
+  const coreCommands = createCoreCommands();
+  const { command } = coreCommands;
+  const { handleRead, handleChange, handleCommandLine } = createCoreChannels(coreCommands);
+  // Windows re-read what they show: folders, rules and saved approvals can change from another window.
+  const configChanged = () => announcePermissionChange(deps, { change: "config" });
+
+  /** The window may read and set only the route of the conversation it shows. */
   function admitConversationRouteRequest(event: IpcMainInvokeEvent, channel: string, sessionId: unknown) {
-    if (!validateHostRendererSender(event) || !isNativeApprovalFrame(event)) {
-      auditUnauthorized(channel);
-      return { ok: false, error: UNAUTHORIZED_FRAME.error } as const;
-    }
+    if (!admitAppWindow(event, channel)) return { ok: false, error: UNAUTHORIZED_FRAME.error } as const;
     if (!isValidSessionId(sessionId) || findSessionMainWindowContents(sessionId) !== event.sender) {
       return { ok: false, error: "session-changed" } as const;
     }
-    const manager = conversationLoop.permissionManager;
-    if (!manager) return { ok: false, error: "conversation-shell-route-unavailable" } as const;
-    return { ok: true, manager, sessionId } as const;
+    return { ok: true, sessionId } as const;
   }
 
-  ipcMain.handle(PERMISSIONS.getConversationShellRoute, (event, sessionId: unknown): ConversationShellRouteResult => {
+  const readRoute = command(PERMISSIONS.getConversationShellRoute, ({ sessionId }: { sessionId: string }): ConversationShellRouteResult => {
+    const manager = conversationLoop.permissionManager;
+    if (!manager) return { ok: false, error: "conversation-shell-route-unavailable" };
+    return { ok: true, status: conversationShellRouteStatus(manager, sessionId) };
+  });
+  ipcMain.handle(PERMISSIONS.getConversationShellRoute, (event, sessionId: unknown) => {
     const admitted = admitConversationRouteRequest(event, PERMISSIONS.getConversationShellRoute, sessionId);
-    if (!admitted.ok) return admitted;
-    return { ok: true, status: conversationShellRouteStatus(admitted.manager, admitted.sessionId) };
+    return admitted.ok ? readRoute(admitted) : admitted;
   });
 
-  ipcMain.handle(PERMISSIONS.setConversationShellRoute, (event, payload: unknown): ConversationShellRouteResult => {
+  const setRoute = command(PERMISSIONS.setConversationShellRoute, (
+    { sessionId, route, decision }: { sessionId: string; route: "host" | "contained"; decision?: SecuritySettingsDecision },
+  ): ConversationShellRouteResult => {
+    const manager = conversationLoop.permissionManager;
+    if (!manager) return { ok: false, error: "conversation-shell-route-unavailable" };
+    const { availability } = conversationShellRouteStatus(manager, sessionId);
+    if (availability !== "available") {
+      return { ok: false, error: availability === "hidden" ? "conversation-shell-route-unavailable" : availability };
+    }
+    if (securitySettingsGestures.redeemSurface(decision, { channel: PERMISSIONS.setConversationShellRoute, payload: [sessionId, route] }) instanceof Error) {
+      return { ok: false, error: "user-keyboard-required" };
+    }
+    manager.setConversationShellRoute(sessionId, route);
+    return { ok: true, status: conversationShellRouteStatus(manager, sessionId) };
+  });
+  ipcMain.handle(PERMISSIONS.setConversationShellRoute, async (event, payload: unknown): Promise<ConversationShellRouteResult> => {
     const { sessionId, route, intent } = payloadRecord(payload);
     const channel = PERMISSIONS.setConversationShellRoute;
     const admitted = admitConversationRouteRequest(event, channel, sessionId);
     if (!admitted.ok) return admitted;
     if (route !== "host" && route !== "contained") return { ok: false, error: "invalid-conversation-shell-route" };
-    const status = conversationShellRouteStatus(admitted.manager, admitted.sessionId);
-    if (status.availability !== "available") {
-      return { ok: false, error: status.availability === "hidden" ? "conversation-shell-route-unavailable" : status.availability };
-    }
-    if (!hasUserKeyboardIntent(intent)
-      || !securitySettingsGestures.consume(event.sender, { channel, payload: [admitted.sessionId, route] })) {
-      return { ok: false, error: "user-keyboard-required" };
-    }
-    admitted.manager.setConversationShellRoute(admitted.sessionId, route);
-    const updated = conversationShellRouteStatus(admitted.manager, admitted.sessionId);
-    sendToWebContents(event.sender, PERMISSIONS.conversationShellRouteChanged, updated);
-    return { ok: true, status: updated };
+    const decision = attestNativeInput(event.sender, intent, { channel, payload: [admitted.sessionId, route] });
+    const result = await setRoute({ sessionId: admitted.sessionId, route, decision });
+    if (result.ok) sendToWebContents(event.sender, PERMISSIONS.conversationShellRouteChanged, result.status);
+    return result;
   });
 
-  ipcMain.handle(PERMISSIONS.getMode, (e) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.getMode)) return UNAUTHORIZED_FRAME;
-    return handleGetMode(deps);
-  });
+  handleRead(PERMISSIONS.getMode, () => handleGetMode(deps));
 
-  // read-only, sender guard optional; honest OS sandbox capability for the current platform. `available`/`kind` report the PLATFORM's potential (macOS/Linux can fully confine, Windows can partially confine filesystem + network, others cannot), NOT whether a runner
+  // read-only; honest OS sandbox capability for the current platform. `available`/`kind` report the PLATFORM's potential (macOS/Linux can fully confine, Windows can partially confine filesystem + network, others cannot), NOT whether a runner
   // is currently registered; registration is verified at boot, so reporting the platform potential lets the toggle show "not available on this platform" rather than reading as unavailable merely because it's off. `enabled` separately reflects the current setting.
-  ipcMain.handle(PERMISSIONS.sandboxCapability, async () => {
+  handleRead(PERMISSIONS.sandboxCapability, async () => {
     const { sandboxConfinementForPlatform, describeShellSandboxStatus, sandboxBootOutcomeView } = await import(
       "../../shared/sandbox-capability-info.js"
     );
@@ -434,10 +408,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     };
   });
 
-  ipcMain.handle(PERMISSIONS.windowsExtensionTrustRevoke, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.windowsExtensionTrustRevoke)) return UNAUTHORIZED_FRAME;
-    const intent = requireUserKeyboardIntent(payloadRecord(payload).intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.windowsExtensionTrustRevoke, async () => {
     if (process.platform !== "win32") return { ok: false, error: "windows-extension-trust-unavailable" };
     try {
       const { revokeWindowsExtensionTrust } = await import("../../permissions/windows-extension-launch.js");
@@ -449,8 +420,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   // read-only, sender-frame-guarded; the shell egress grants that outlive a call (conversation, terminal tab, workspace, always), for Settings → Permissions → Network.
-  ipcMain.handle(PERMISSIONS.egressGrantsList, async (e) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.egressGrantsList)) return UNAUTHORIZED_FRAME;
+  handleRead(PERMISSIONS.egressGrantsList, async () => {
     const { listEgressGrants } = await import("../../permissions/egress-runtime.js");
     try {
       return { ok: true as const, grants: await listEgressGrants() };
@@ -460,11 +430,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   // MUTATING (sender-frame-guarded + user-keyboard intent): revoke one shell egress grant. The payload names it exactly; anything else is refused.
-  ipcMain.handle(PERMISSIONS.egressGrantRevoke, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.egressGrantRevoke)) return UNAUTHORIZED_FRAME;
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.egressGrantRevoke, async (body) => {
     const { scope, origin, host, port, projectRoot, sessionId, network } = body;
     if (network !== undefined && !isEgressGrantNetwork(network)) {
       return { ok: false, error: "invalid-egress-grant-destination", message: "revoke: invalid network class" };
@@ -511,7 +477,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   // and writer for the renderer, and neither ever returns a credential value (only whether one is stored).
   const upstreamProxyView = async (): Promise<UpstreamProxyView> => {
     const { describeUpstreamProxy, upstreamProxyDeps, parseStoredProxyCredentials } = await import("../../permissions/upstream-proxy.js");
-    const routerDeps = upstreamProxyDeps(deps.settingsService, (url) => session.defaultSession.resolveProxy(url));
+    const routerDeps = upstreamProxyDeps(deps.settingsService, desktopProxy((url) => session.defaultSession.resolveProxy(url)));
     const settings = deps.settingsService.get("upstreamProxy");
     const stored = parseStoredProxyCredentials(await deps.settingsService.getSecret(UPSTREAM_PROXY_CREDENTIALS_SECRET));
     return {
@@ -522,18 +488,13 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     };
   };
 
-  ipcMain.handle(PERMISSIONS.watchedQuarantineList, async (e) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.watchedQuarantineList)) return UNAUTHORIZED_FRAME;
+  handleRead(PERMISSIONS.watchedQuarantineList, async () => {
     const { listWatchedQuarantine } = await import("../../permissions/windows-watched-rows.js");
     try { return { ok: true as const, entries: listWatchedQuarantine() }; }
     catch (error) { return { ok: false as const, error: "watched-quarantine-unreadable", message: errorMessage(error) }; }
   });
 
-  ipcMain.handle(PERMISSIONS.watchedQuarantineRestore, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.watchedQuarantineRestore)) return UNAUTHORIZED_FRAME;
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.watchedQuarantineRestore, async (body) => {
     const { slot, index } = body;
     if (typeof slot !== "string" || typeof index !== "number" || !Number.isInteger(index) || index < 0) {
       return { ok: false, error: "invalid-watched-quarantine-entry", message: "restore: slot and index are required" };
@@ -548,21 +509,12 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     }
   });
 
-  ipcMain.handle(PERMISSIONS.upstreamProxyGet, async (e) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.upstreamProxyGet)) return UNAUTHORIZED_FRAME;
+  handleRead(PERMISSIONS.upstreamProxyGet, async () => {
     return upstreamProxyView();
   });
 
-  ipcMain.handle(PERMISSIONS.upstreamProxySet, async (e, payload: unknown) => {
-    // This setter redirects all sandbox egress, and the keyboard-intent marker below is the renderer's own claim: it also requires the main
-    // frame of one of Ave's own windows (the approvalRespond rule), never a subframe or another webContents that loads a host-renderer URL.
-    const windows = deps.getAppWindows?.() ?? [deps.getMainWindow()];
-    const appWindowMainFrame = e.senderFrame !== null && e.senderFrame === e.sender?.mainFrame
-      && windows.some((window) => window?.webContents === e.sender);
-    if (!validateHostRendererSender(e) || !appWindowMainFrame) { auditUnauthorized(PERMISSIONS.upstreamProxySet); return UNAUTHORIZED_FRAME; }
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  // This setter redirects all sandbox egress, so it also requires the main frame of one of Ave's own windows (the approvalRespond rule).
+  handleChange(PERMISSIONS.upstreamProxySet, async (body) => {
     const { parseProxyUrl, proxyOrigin, parseStoredProxyCredentials } = await import("../../permissions/upstream-proxy.js");
     const { normalizeUpstreamProxy } = await import("../../data/settings-normalization.js");
     const next = deps.settingsService.get("upstreamProxy");
@@ -631,10 +583,9 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       view: await upstreamProxyView(),
       ...(credentialsChange === "removed" ? { credentialsRemoved: true as const } : {}),
     };
-  });
+  }, admitAppWindow);
 
-  ipcMain.handle(PERMISSIONS.homeTrustReview, async (e) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.homeTrustReview)) return UNAUTHORIZED_FRAME;
+  handleRead(PERMISSIONS.homeTrustReview, async () => {
     const review = getAveHomeTrustReview();
     if (review === undefined) return null;
     // Report the available isolation independently of what a later extension start is allowed to do.
@@ -642,11 +593,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     return { ...review, extensionsConfined } satisfies AveHomeTrustReviewView;
   });
 
-  ipcMain.handle(PERMISSIONS.homeTrustApprove, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.homeTrustApprove)) return UNAUTHORIZED_FRAME;
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.homeTrustApprove, async (body) => {
     const keys = body.keys;
     if (typeof body.snapshotId !== "string"
       || (keys !== undefined && (!Array.isArray(keys) || keys.length === 0 || !keys.every((key) => typeof key === "string")))) {
@@ -659,11 +606,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     });
   });
 
-  ipcMain.handle(PERMISSIONS.homeTrustRemove, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.homeTrustRemove)) return UNAUTHORIZED_FRAME;
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.homeTrustRemove, async (body) => {
     if (typeof body.snapshotId !== "string" || typeof body.key !== "string") {
       return { ok: false, error: "invalid-payload", message: "snapshotId and key are required" };
     }
@@ -673,11 +616,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     });
   });
 
-  ipcMain.handle(PERMISSIONS.homeTrustRepairAccess, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.homeTrustRepairAccess)) return UNAUTHORIZED_FRAME;
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.homeTrustRepairAccess, async (body) => {
     if (typeof body.snapshotId !== "string" || typeof body.key !== "string") {
       return { ok: false, error: "invalid-payload", message: "snapshotId and key are required" };
     }
@@ -690,16 +629,9 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   let securitySettingsWrite: Promise<unknown> = Promise.resolve();
-  ipcMain.handle(PERMISSIONS.updateSecuritySettings, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event) || !isNativeApprovalFrame(event)) {
-      auditUnauthorized(PERMISSIONS.updateSecuritySettings);
-      return UNAUTHORIZED_FRAME;
-    }
-    const body = payloadRecord(payload);
-    const gesture = hasUserKeyboardIntent(body.intent)
-      ? securitySettingsGestures.consume(event.sender, { channel: PERMISSIONS.updateSecuritySettings, payload: body.patch })
-      : null;
-    if (!gesture) {
+  const saveSecuritySettings = command(PERMISSIONS.updateSecuritySettings, async (body: { patch: unknown; decision?: SecuritySettingsDecision }) => {
+    // Spent on arrival: a write waiting in the queue below must not outlive the input that allowed it.
+    if (securitySettingsGestures.redeemSurface(body.decision, { channel: PERMISSIONS.updateSecuritySettings, payload: body.patch }) instanceof Error) {
       logPermissionEvent("security_settings_refused", { reasonCode: "user-keyboard-required" });
       return { ok: false, error: "user-keyboard-required" };
     }
@@ -723,12 +655,14 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     securitySettingsWrite = write.catch(() => undefined);
     return write;
   });
+  ipcMain.handle(PERMISSIONS.updateSecuritySettings, async (event, payload: unknown) => {
+    const channel = PERMISSIONS.updateSecuritySettings;
+    if (!admitAppWindow(event, channel)) return UNAUTHORIZED_FRAME;
+    const { patch, intent } = payloadRecord(payload);
+    return saveSecuritySettings({ patch, decision: attestNativeInput(event.sender, intent, { channel, payload: patch }) });
+  });
 
-  ipcMain.handle(PERMISSIONS.setMode, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.setMode)) return UNAUTHORIZED_FRAME;
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.setMode, async (body) => {
     return handleSetPermissionMode(deps, body.mode, {
       source: "settings-ui",
       trustOrigin: "user-keyboard",
@@ -736,24 +670,18 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     });
   });
 
-  ipcMain.handle(PERMISSIONS.listRules, async (e) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.listRules)) return UNAUTHORIZED_FRAME;
+  handleRead(PERMISSIONS.listRules, async () => {
     const pm = conversationLoop.permissionManager;
     if (!pm) return [];
     return pm.listPersistedRules();
   });
 
-  ipcMain.handle(PERMISSIONS.listScopedRules, async (e) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.listScopedRules)) return UNAUTHORIZED_FRAME;
+  handleRead(PERMISSIONS.listScopedRules, async () => {
     const pm = conversationLoop.permissionManager;
     return pm ? pm.listScopedRules() : { rules: [], errors: [] };
   });
 
-  ipcMain.handle(PERMISSIONS.removeScopedRule, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.removeScopedRule)) return UNAUTHORIZED_FRAME;
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.removeScopedRule, async (body) => {
     const pm = conversationLoop.permissionManager;
     if (!pm) return { ok: false, error: "no-permission-manager" };
     try {
@@ -772,11 +700,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     }
   });
 
-  ipcMain.handle(PERMISSIONS.addRule, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.addRule)) return UNAUTHORIZED_FRAME;
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.addRule, async (body) => {
     const action = body.action;
     if (action !== "allow" && action !== "deny" && action !== "ask") {
       return { ok: false, error: "invalid-action", message: `invalid action: '${action}' (allowed: allow, deny, ask)` };
@@ -813,11 +737,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     }
   });
 
-  ipcMain.handle(PERMISSIONS.removeRule, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.removeRule)) return UNAUTHORIZED_FRAME;
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.removeRule, async (body) => {
     const action = body.action;
     if (action !== "allow" && action !== "deny" && action !== "ask") {
       return { ok: false, error: "invalid-action", message: `invalid action: '${action}' (allowed: allow, deny, ask)` };
@@ -855,7 +775,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
 
   // ave:approval:request direction is main→renderer (webContents.send); no ipcMain.handle needed
   ipcMain.handle(PERMISSIONS.approvalRespond, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e) || !isNativeApprovalFrame(e)) { auditUnauthorized(PERMISSIONS.approvalRespond); return UNAUTHORIZED_FRAME; }
+    if (!admitAppWindow(e, PERMISSIONS.approvalRespond)) return UNAUTHORIZED_FRAME;
     const body = payloadRecord(payload);
     if (typeof body.requestId !== "string" ||
       body.browserSite !== undefined || body.userOwnedSurface !== undefined || body.userOwnedSurfaceReviewFallback !== undefined ||
@@ -878,24 +798,17 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   });
 
   // Reloads and conversation moves recover only the live owner's signed cards.
+  const pendingApprovals = command(PERMISSIONS.approvalPending, ({ surface }: { surface: SurfaceRef }) => approvalGate?.listPendingRendererRequests(surface) ?? []);
   ipcMain.handle(PERMISSIONS.approvalPending, (e) => {
-    if (!validateHostRendererSender(e) || !isNativeApprovalFrame(e)) { auditUnauthorized(PERMISSIONS.approvalPending); return UNAUTHORIZED_FRAME; }
+    if (!admitAppWindow(e, PERMISSIONS.approvalPending)) return UNAUTHORIZED_FRAME;
     const surface = surfaceForContents(e.sender);
-    return approvalGate && surface ? approvalGate.listPendingRendererRequests(surface) : [];
+    return surface ? pendingApprovals({ surface }) : [];
   });
 
   /** Approval-sentence results are proposals only; require the user to confirm an existing pending choice and never resolve the gate here.
    * Read identity and paths from the host pending entry, not renderer claims. */
-  ipcMain.handle(PERMISSIONS.approvalSentenceSelect, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e) || !isNativeApprovalFrame(e)) {
-      auditUnauthorized(PERMISSIONS.approvalSentenceSelect);
-      return UNAUTHORIZED_FRAME;
-    }
-    const body = payloadRecord(payload);
-    // Only a keyboard-origin submission speaks for the user. Agent output, tool results and remote-controller text all reach the composer.
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
-
+  // Only a keyboard-origin submission speaks for the user. Agent output, tool results and remote-controller text all reach the composer.
+  handleChange(PERMISSIONS.approvalSentenceSelect, async (body, surface) => {
     const rawInput = typeof body.input === "string" ? body.input : "";
     const requestId = typeof body.requestId === "string" ? body.requestId : "";
     const { dispatchPermissionSlash } = await import("../../permissions/permission-slash.js");
@@ -916,7 +829,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
         message: "no pending directory approval matches this request id",
       };
     }
-    if (!approvalGate!.canAccessRendererRequest(requestId, surfaceForContents(e.sender) ?? undefined, "desk")) return UNAUTHORIZED_FRAME;
+    if (!approvalGate!.canAccessRendererRequest(requestId, surface, "desk")) return UNAUTHORIZED_FRAME;
     const options = buildApprovalScopeOptions({
       candidatePath: state.candidatePath,
       suggestedParent: state.suggestedParent,
@@ -968,27 +881,22 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
           message: "the approval sentence could not be resolved",
         };
     }
-  });
+  }, admitAppWindow);
 
-  ipcMain.handle(PERMISSIONS.policyGet, async (e) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.policyGet)) return UNAUTHORIZED_FRAME;
+  handleRead(PERMISSIONS.policyGet, async () => {
     const policy = await loadPolicy();
     // `editable` is host-derived, never re-derived in the renderer: it is the same predicate that decides whether `savePolicy` will accept a write.
     return { ...policy, editable: isPolicyUserEditable(policy) };
   });
 
-  ipcMain.handle(
+  handleCommandLine(
     PERMISSIONS.dirDispatch,
-    async (e, args: { rawArgs: string }) => {
-      if (!admitHostRendererSender(e, PERMISSIONS.dirDispatch)) return UNAUTHORIZED_FRAME;
+    async (rawArgs, mayChange) => {
       const { parsePermissionDirCommand, dispatchPermissionDirCommand } =
         await import("../../permissions/permission-slash.js");
-      const parsed = parsePermissionDirCommand(args?.rawArgs ?? "");
+      const parsed = parsePermissionDirCommand(rawArgs);
       if (isParseError<PermissionDirCommand>(parsed)) return { ok: false, error: parsed.error };
-      if (parsed.verb !== "list") {
-        const intent = requireUserKeyboardIntent((args as { intent?: unknown } | undefined)?.intent);
-        if (!intent.ok) return intent;
-      }
+      if (parsed.verb !== "list" && !mayChange) return GESTURE_REFUSED;
       const lifecycle = getWorkspaceRootLifecycle();
       const requiresPersistentLifecycle =
         parsed.verb === "deny" || (parsed.verb === "allow" && !parsed.session);
@@ -1003,24 +911,20 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       // Notify all renderer windows whenever the directory config mutates (any successful allow/deny that touches persisted
       // or session additions). The `verb === "list"` short-circuit avoids spurious broadcasts from read-only list queries.
       if (result.ok && result.verb !== "list") {
-        broadcastPermissionConfigChanged(deps);
+        configChanged();
       }
       return result;
     },
   );
 
-  ipcMain.handle(
+  handleCommandLine(
     PERMISSIONS.reviewerDispatch,
-    async (e, args: { rawArgs: string }) => {
-      if (!admitHostRendererSender(e, PERMISSIONS.reviewerDispatch)) return UNAUTHORIZED_FRAME;
+    async (rawArgs, mayChange) => {
       const { parsePermissionReviewerCommand, dispatchPermissionReviewerCommandWithRewire } =
         await import("../../permissions/permission-slash.js");
-      const parsed = parsePermissionReviewerCommand(args?.rawArgs ?? "");
+      const parsed = parsePermissionReviewerCommand(rawArgs);
       if (isParseError<PermissionReviewerCommand>(parsed)) return { ok: false, error: parsed.error };
-      if (parsed.verb !== "show") {
-        const intent = requireUserKeyboardIntent((args as { intent?: unknown } | undefined)?.intent);
-        if (!intent.ok) return intent;
-      }
+      if (parsed.verb !== "show" && !mayChange) return GESTURE_REFUSED;
       const result = await dispatchPermissionReviewerCommandWithRewire(
         parsed,
         deps.rewireReviewerAgent,
@@ -1041,18 +945,12 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   );
 
   // Denial history is host-only display data; reruns require a fresh user gesture and executor admission.
-  ipcMain.handle(PERMISSIONS.recentlyDeniedList, async (event) => {
-    if (!admitHostRendererSender(event, PERMISSIONS.recentlyDeniedList)) return UNAUTHORIZED_FRAME;
+  handleRead(PERMISSIONS.recentlyDeniedList, async () => {
     const entries = await conversationLoop.permissionManager?.getRecentlyDenied()?.list() ?? [];
     return { ok: true, entries };
   });
 
-  ipcMain.handle(PERMISSIONS.recentlyDeniedRerun, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, PERMISSIONS.recentlyDeniedRerun)) return UNAUTHORIZED_FRAME;
-    if (!isNativeApprovalFrame(event)) return UNAUTHORIZED_FRAME;
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.recentlyDeniedRerun, async (body) => {
     const id = body.id;
     if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) {
       return { ok: false, error: "invalid-id" };
@@ -1063,10 +961,9 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const matched = result.ok || result.error === "rerun-in-progress" || result.error === "rerun-failed";
     logPermissionEvent("recently_denied_rerun", { requestId: permissionLogId(id, matched ? "uuid" : "token") });
     return result;
-  });
+  }, admitAppWindow);
 
-  ipcMain.handle(PERMISSIONS.hookTrustList, async (e) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.hookTrustList)) return UNAUTHORIZED_FRAME;
+  handleRead(PERMISSIONS.hookTrustList, async () => {
     const state = deps.scriptHookManager
       ? (await import("../../hooks/hook-source-controller.js")).listRuntimeHookTrustState(deps.scriptHookManager,
         conversationLoop.getSessionProjectRoot?.() ?? undefined)
@@ -1079,14 +976,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     };
   });
 
-  ipcMain.handle(PERMISSIONS.hookTrustReview, async (event, payload: unknown) => {
-    if (!validateHostRendererSender(event) || !isNativeApprovalFrame(event)) {
-      auditUnauthorized(PERMISSIONS.hookTrustReview);
-      return UNAUTHORIZED_FRAME;
-    }
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.hookTrustReview, async (body) => {
     if (typeof body.sourceId !== "string" || body.sourceId.length === 0 || body.sourceId.length > 512
       || typeof body.fileName !== "string" || body.fileName.length === 0 || body.fileName.length > 255
       || typeof body.expectedSha256 !== "string" || !/^[a-f0-9]{64}$/.test(body.expectedSha256)
@@ -1110,15 +1000,11 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     } catch {
       return { ok: false, error: "hook-review-failed" };
     }
-  });
+  }, admitAppWindow);
 
 
 
-  ipcMain.handle(PERMISSIONS.policySet, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.policySet)) return UNAUTHORIZED_FRAME;
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.policySet, async (body) => {
     try {
       const patch = validatePolicyPatch(body.patch);
       const updated = await savePolicy(patch);
@@ -1133,13 +1019,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
 
   // ── User-Approval Store handlers ──────────────────────────
 
-  ipcMain.handle(PERMISSIONS.userApprovalRecord, async (e, payload: unknown) => {
-    if (!validateHostRendererSender(e) || !isNativeApprovalFrame(e)) { auditUnauthorized(PERMISSIONS.userApprovalRecord); return UNAUTHORIZED_FRAME; }
-    const body = payloadRecord(payload);
-    // parity with peer mutating handlers (addRule, removeRule, setMode, dirDispatch, reviewerDispatch, recentlyDeniedRerun, policySet).
-    // Gates on user-keyboard freshness so a synthetic record submission from a compromised renderer cannot record without an active gesture.
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.userApprovalRecord, async (body, surface) => {
     const scope = body.scope;
     const decision = body.decision ?? "allow";
     const displayedVerdictAtApproval = body.verdictAtApproval;
@@ -1170,15 +1050,15 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (!approvalGate || !snapshot) {
       return { ok: false, error: "no-such-request", message: "user-approval record: no in-flight ApprovalRequest for requestId" };
     }
-    if (!approvalGate.canAccessRendererRequest(requestId, surfaceForContents(e.sender) ?? undefined, "desk")) return UNAUTHORIZED_FRAME;
+    if (!approvalGate.canAccessRendererRequest(requestId, surface, "desk")) return UNAUTHORIZED_FRAME;
     const capturedAuthority = approvalGate.capturePendingRequestAuthority(requestId);
     const authorityUnavailable = { ok: false, error: "no-such-request", message: "Approval authority is unavailable" } as const;
     if (!capturedAuthority) return authorityUnavailable;
     const rulePayload = body.rule === undefined ? undefined : payloadRecord(body.rule);
     const isShellRuleSave = rulePayload !== undefined && snapshot.shellRule !== undefined;
-    const isControllerCurrent = () => capturedAuthority.controller.isCurrent() && approvalGate.canAccessRendererRequest(requestId, surfaceForContents(e.sender) ?? undefined, "desk");
+    const isControllerCurrent = () => capturedAuthority.controller.isCurrent() && approvalGate.canAccessRendererRequest(requestId, surface, "desk");
     const settleChangedProjectScope = () => {
-      if (!isControllerCurrent() || !approvalGate.mayRecordFrom(requestId, surfaceForContents(e.sender) ?? undefined)) return authorityUnavailable;
+      if (!isControllerCurrent() || !approvalGate.mayRecordFrom(requestId, surface)) return authorityUnavailable;
       return approvalGate.cancelPendingRequest(requestId, snapshot.sessionId, "project-scope-changed")
         ? { ok: false, error: "project-scope-changed" } as const
         : authorityUnavailable;
@@ -1209,7 +1089,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     }
     if (rulePayload !== undefined) {
       // A card's rule save (owner 2026-10-25, unified approval card): the renderer names the choice's action and scope and, only when the person edited it, the rule text. The host checks an edited rule against the card's own rule grammar and requires it to decide this very request; without one it stores the rule it derived itself.
-      if (!approvalGate?.mayRecordFrom(requestId, surfaceForContents(e.sender) ?? undefined)) {
+      if (!approvalGate?.mayRecordFrom(requestId, surface)) {
         return { ok: false, error: "not-request-owner", message: "This request is answered from the window that owns its terminal tab" };
       }
       const manager = conversationLoop.permissionManager;
@@ -1232,7 +1112,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
           const saved = await plan.persist(guardFor(controller));
           if (!saved.ok) return { ok: false, error: saved.message === undefined ? saved.error : `${saved.error}: ${saved.message}` };
           logRuleSaved(saved);
-          broadcastPermissionConfigChanged(deps);
+          configChanged();
           return { ok: true, store: "rules", from, to: manager.getPolicyEpoch(), scope: saved.scope };
         });
         if (!staged) return authorityUnavailable;
@@ -1245,7 +1125,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
         if (!saved.ok) return saved.error === "project-scope-changed" ? settleChangedProjectScope() : saved;
         savedScope = saved.scope;
         logRuleSaved(saved);
-        broadcastPermissionConfigChanged(deps);
+        configChanged();
         return saved.warning === undefined ? { ok: true } : { ok: true, warning: saved.warning };
       } finally {
         if (manager !== undefined) approvalGate.completeApprovalRuleSave(saveToken, manager.getPolicyEpoch(), savedScope);
@@ -1339,7 +1219,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       const remembered = (): void => {
         if (!readjudicate) logPermissionEvent("approval_remembered", { sessionId: permissionLogId(snapshot.sessionId, "session"), requestId: permissionLogId(requestId, "uuid"), tool: permissionLogId(snapshot.toolName), source: snapshot.source, decision, scope, store: "exact" });
         // User-approval store mutation; outside PermissionManager, so emit the broadcast explicitly to keep the Active Approvals view in multi-window PermissionsTab fresh.
-        broadcastPermissionConfigChanged(deps);
+        configChanged();
       };
       if (defersAllowSave) {
         const refusal = scope === "persistent" || scope === "global" ? homeFolderRefusal() : undefined;
@@ -1366,15 +1246,9 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     } catch (err) {
       return exactSaveFailure(err);
     }
-  });
+  }, admitAppWindow);
 
-  ipcMain.handle(PERMISSIONS.userApprovalRevoke, async (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.userApprovalRevoke)) return UNAUTHORIZED_FRAME;
-    // revoke is destructive (forces re-approval). Gate on user-keyboard intent for parity with peer mutating handlers. Payload contract: object `{ key, intent
-    // }`. The preload bridge auto-injects `intent`; untrusted callers that submit a raw string key will fail the `payloadRecord` narrow and return `invalid-key`.
-    const body = payloadRecord(payload);
-    const intent = requireUserKeyboardIntent(body.intent);
-    if (!intent.ok) return intent;
+  handleChange(PERMISSIONS.userApprovalRevoke, async (body) => {
     const key = body.key;
     if (typeof key !== "string" || key.trim().length === 0) {
       return { ok: false, error: "invalid-key", message: "revoke: key must be a non-empty string" };
@@ -1382,16 +1256,12 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     try {
       await revokeApprovalByKey(key.trim());
       // Destructive; emit broadcast so the Active Approvals table refreshes in any concurrently open PermissionsTab.
-      broadcastPermissionConfigChanged(deps);
+      configChanged();
       return { ok: true };
     } catch (err) {
       return { ok: false, error: "managed", message: (err as Error).message };
     }
   });
 
-  ipcMain.handle(PERMISSIONS.userApprovalList, async (e, payload?: unknown) => {
-    if (!admitHostRendererSender(e, PERMISSIONS.userApprovalList)) return UNAUTHORIZED_FRAME;
-    if (payloadRecord(payload).scope === "session") return listSessionApprovals();
-    return listApprovals();
-  });
+  handleRead(PERMISSIONS.userApprovalList, async ({ scope }) => scope === "session" ? listSessionApprovals() : listApprovals());
 }

@@ -147,7 +147,7 @@ the user left off, exactly as it did before panes had locations of their own.
 `continue-last-user`, `edit-resend`, `compact`, `session-resume`,
 `get-history`, `get-verbatim-tool-result`, `get-sub-agent-transcript`,
 `enter-checkpoint-view`, `exit-checkpoint-view`, `branch-from-checkpoint`,
-`has-provider`, `group-release`
+`group-release`
 
 **Window-scoped — unchanged:**
 `sessions`, `session-history`, `session-update`, `session-delete`,

@@ -137,7 +137,7 @@ valueless option is a usage error. The staged-file modes are:
 | --- | --- |
 | `--dir-rename <dir…> <name> <to…> <target> --expect <token>` | `committed` after `published <token>`, `cross-volume`, `replace`, or `refused source` (exit 3) when the source is not the staged file. |
 | `--dir-remove <dir…> <name> --expect <token>` | `removed`, `absent`, or `refused source` (exit 3) when the entry is not the staged file. |
-| `--dir-stamp <dir…> <name>` | `stamp <token>` of the regular file at the name, `absent`, or `refused source` for another kind of entry. |
+| `--dir-stamp <dir…> <name> [--written]` | `stamp <token>` of the regular file at the name, `absent`, or `refused source` for another kind of entry. With `--written`, an empty file is `absent`. |
 | `--dir-sweep <dir…> [--keep-records]` | `swept <n>`. Each entry is removed only if it still has the stamp the listing reported for it. |
 
 The host stamps a completed download once and passes that token to every later

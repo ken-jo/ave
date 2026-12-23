@@ -69,7 +69,7 @@ import { WINDOWS_BACKEND_EVIDENCE, type WindowsBackendEvidence } from "../window
 import { openWindowsExtensionAttempt, windowsExtensionKey } from "../windows-extension-lifecycle.js";
 import type { MxcBundledHolderInput } from "../../sandbox/wrap-bundled-command.js";
 import { startWindowsExtensionJob } from "../windows-extension-job.js";
-import { configureWindowsExtensionDesktop, runWithWindowsExtensionDesktopOwner, startWindowsExtension, type WindowsExtensionDefinition, windowsExtensionPlatformCandidate } from "../windows-extension-launch.js";
+import { configureWindowsExtensionDesktop, revokeWindowsExtensionTrust, runWithWindowsExtensionDesktopOwner, startWindowsExtension, type WindowsExtensionDefinition, windowsExtensionPlatformCandidate } from "../windows-extension-launch.js";
 
 function approvalKey(request: { readonly key: string } | undefined): string {
   if (!request) throw new Error("Expected a launch approval request");
@@ -311,8 +311,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
   let cwd: string;
   let command: string;
   let signal: AbortController;
-  let policyEpoch: string;
   const owner = { surfaceId: "desk", generation: 1 };
+  let desktopSurface: typeof owner | undefined;
   const startMxc = vi.fn(async () => "confined");
   const input = () => ({
     kind: "mcp-stdio" as const, componentId: cwd, source: "fixture", generation: "fixture",
@@ -347,9 +347,9 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     cwd = mkdtempSync(join(tmpdir(), "win-ext-"));
     command = join(cwd, "target.exe");
     writeFileSync(command, "first image");
-    policyEpoch = "first policy";
+    desktopSurface = owner;
     configureWindowsExtensionDesktop({ secrets: async () => ({ read: () => null, write: () => {} }),
-      surface: () => owner, policyEpoch: () => policyEpoch });
+      surface: () => desktopSurface });
     signal = new AbortController();
     runtime.ready = false;
     runtime.typedPlatformAbsence = true;
@@ -388,7 +388,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     vi.unstubAllEnvs();
     await rm(cwd, { recursive: true, force: true, maxRetries: 3 });
   });
-  const answer = (response: "yes" | "no", beforeAnswer = () => {}) => {
+  const answer = (response: "yes" | "no" | "trust-definition", beforeAnswer = () => {}) => {
     setExtensionStartAsker({ ask: async (starts) => {
       beforeAnswer();
       return new Map(starts.map(start => [start.key, response]));
@@ -501,11 +501,12 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     },
   );
 
-  it("retires ordinary authority when MXC becomes ready during approval", async () => {
-    answer("yes", () => { runtime.ready = true; });
+  it.each(["yes", "trust-definition"] as const)("spends no host authority when MXC becomes ready during approval (%s)", async response => {
+    answer(response, () => { runtime.ready = true; });
     await expect(begin()).resolves.toEqual({ route: "mxc", process: "confined" });
     expect(startMxc).toHaveBeenCalledOnce();
     expect(runtime.spawn).not.toHaveBeenCalled();
+    expect(runtime.revisions.size).toBe(0);
   });
 
   it("asks again when only the physical project identity changes", async () => {
@@ -1868,6 +1869,44 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     expect(ask).toHaveBeenCalledTimes(stale === "retired activation" ? 1 : 0);
   });
 
+  it.each((["plugin child", "stdio MCP", "plugin hook"] as const).flatMap(kind =>
+    (["trust revocation", "window loss", "stop"] as const).map(loss => ({ kind, loss }))))(
+    "sends no create instruction for a trusted $kind after $loss", async ({ kind, loss }) => {
+      const id = "trusted-start-loss";
+      const child = kind === "plugin child" ? pluginChildFixture(id) : undefined;
+      const hook = kind === "plugin hook" ? pluginHookFixture(id) : undefined;
+      const start = async (): Promise<unknown> => child ? child.run("1.0.0") : hook ? hook.run("local")
+        : runWithWindowsExtensionDesktopOwner("local", signal.signal, () => new McpClient(
+            { id, transport: "stdio", command, cwd }, governanceWithPolicy(buildPolicy([stdioApproval(id, command)])),
+            new ToolRegistry(), unusedNetworkFetch).connect());
+      // A hook reports its failed start as a denial. The other starts reject.
+      const settle = async () => { await start().catch(() => undefined); };
+      const asked = vi.fn();
+      const create = vi.fn();
+      let lose = () => {};
+      answer("trust-definition", asked);
+      runtime.spawn.mockImplementation(async ({ assertCreate }: { assertCreate(): void }) => {
+        lose();
+        assertCreate();
+        create();
+        throw new Error("Fixture reached create");
+      });
+      await settle();
+      expect(create).toHaveBeenCalledOnce();
+      expect(runtime.revisions.size).toBe(1);
+
+      lose = {
+        "trust revocation": revokeWindowsExtensionTrust,
+        "window loss": () => { desktopSurface = undefined; },
+        stop: () => signal.abort(),
+      }[loss];
+      await settle();
+      expect(runtime.spawn).toHaveBeenCalledTimes(2);
+      expect(create).toHaveBeenCalledOnce();
+      expect(asked).toHaveBeenCalledOnce();
+    },
+  );
+
   it("sends zero create instructions for a flagged interpreter script denied at admission", async () => {
     const image = join(cwd, "node.exe");
     const script = join(cwd, "server.js");
@@ -2047,7 +2086,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows target admission"
     });
     if (kind === "no desktop surface") {
       configureWindowsExtensionDesktop({ secrets: async () => { throw new Error("Unexpected secret read"); },
-        surface: () => undefined, policyEpoch: () => policyEpoch });
+        surface: () => undefined });
     }
     if (kind === "required isolation") vi.stubEnv("AVE_PLUGIN_WORKER_CONFINEMENT", "1");
     const id = "ineligible-protected-name";

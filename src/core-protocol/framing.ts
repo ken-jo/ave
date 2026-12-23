@@ -96,22 +96,19 @@ export function coreNotification<S extends CoreSender, K extends keyof CoreNotif
   return { jsonrpc: "2.0", method, params: params as object };
 }
 
-/** UTF-8 byte length of a string, counted without allocating an encoded copy. */
+/** UTF-8 byte length of a string, counted without allocating an encoded copy. ASCII, most of any frame, is one byte a unit. */
 export function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const unit = text.charCodeAt(index);
-    if (unit < 0x80) {
-      bytes += 1;
-    } else if (unit < 0x800) {
-      bytes += 2;
-    } else if (unit >= 0xd800 && unit <= 0xdbff && index + 1 < text.length
-      && (text.charCodeAt(index + 1) & 0xfc00) === 0xdc00) {
-      bytes += 4;
-      index += 1;
-    } else {
-      // Includes a lone surrogate, which UTF-8 encoders replace with U+FFFD (3 bytes).
-      bytes += 3;
+  let bytes = text.length;
+  for (const { 0: run } of text.matchAll(/[^\0-\x7f]+/g)) {
+    for (let index = 0; index < run.length; index += 1) {
+      const unit = run.charCodeAt(index);
+      if (unit < 0x800) {
+        bytes += 1;
+      } else {
+        // A surrogate pair is four bytes for two units. A lone surrogate is U+FFFD, three bytes.
+        bytes += 2;
+        if (unit >= 0xd800 && unit <= 0xdbff && (run.charCodeAt(index + 1) & 0xfc00) === 0xdc00) index += 1;
+      }
     }
   }
   return bytes;

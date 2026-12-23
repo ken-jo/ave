@@ -16,6 +16,12 @@ traces. Run the same subset locally with:
 bun run test:ui-e2e ui/approval-dialog.spec.ts ui/background-focus.spec.ts --retries=0 --output=test-results/background/cases
 ```
 
+A second step in the same job runs the permission decisions at the file and network
+boundary: `ui/denied-write-retry.spec.ts`, `ui/file-approval-cards.spec.ts`,
+`ui/tainted-project-read.spec.ts` and `ui/approval-egress.spec.ts`, plus
+`ui/external-network-block.spec.ts`, which proves the network block every e2e launch
+relies on.
+
 The runtime requires both `AVE_E2E=1` and `NODE_ENV=test` to enable inactive
 windows and document focus emulation in unpackaged apps. Packaged apps ignore
 this policy. Each standalone test app installs the same policy before readiness.
@@ -72,6 +78,19 @@ xvfb-run -a bun run test:ui-e2e:os-focus
 The `Native OS focus` workflow runs this project on a hosted Linux virtual
 display nightly and on manual dispatch. It preserves native select/navigation
 and popup focus coverage separately from the default suite.
+
+## External network
+
+`launchElectron` lets the app's main process, renderers and browser tabs reach
+this machine only, so a run never sends a real provider a request with a seeded
+key. A blocked Node request names its host in the error and on stderr
+(`[e2e-network]`); a blocked page or Chromium request ends in
+`ERR_NAME_NOT_RESOLVED`. Serve what a spec needs from `127.0.0.1`, or map a name
+to it with `--host-resolver-rules`. `externalNetwork: true` lifts the block and
+is for a spec whose subject is a real service; today that is
+`ui/live-model-turn.spec.ts`. Processes the app starts, such as extensions, MCP
+servers, shells and subscription CLIs, are not covered.
+`ui/external-network-block.spec.ts` is the control.
 
 ## Manual full background sweep
 

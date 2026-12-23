@@ -19,6 +19,7 @@ import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
 import { streamedKeyboardTurn, userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { wrapChildReportForParentJudgment } from "../a2a-subagent-message-codec.js";
+import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { resolveConversationTitle } from "../../shared/conversation-title.js";
 import { t } from "../../i18n/runtime.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
@@ -107,7 +108,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
       expect(loop.queueGuidanceWithDisposition("Revise the answer", {})).toBe("queued");
     };
     const sink = vi.fn();
-    await expect(runStreamedTurn(loop, "Question", sink, streamedKeyboardTurn(loop, "Question")))
+    await expect(runStreamedTurn(loop, "Question", sink, streamedKeyboardTurn(loop)))
       .resolves.toMatchObject({ stopReason: "stream-error" });
     expect(sink).toHaveBeenCalledWith(expect.objectContaining({
       kind: "assistant.round.completed",
@@ -117,7 +118,10 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     expect(sink).toHaveBeenLastCalledWith({ kind: "turn.completed" });
   });
 
-  it.each(["queue", "steer"] as const)("delivers busy %s input at its selected boundary", async mode => {
+  it.each([
+    ["queue", "끝나면 요약", "after the turn"], ["steer", "끝나면 요약", "in the turn"],
+    ["steer", "long line\n".repeat(1000).trim(), "after the turn"],
+  ] as const)("delivers busy %s input %# whole %s", async (mode, text, boundary) => {
     const provider = new FakeProvider([
       ...endTurnScript("Initial response completed."),
       ...endTurnScript("Follow-up delivered."),
@@ -125,7 +129,6 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     const loop = makeLoop(provider);
     const rounds = vi.fn();
     const injected = vi.fn();
-    const text = "끝나면 요약";
     let active: ReturnType<ConversationLoop["runTurn"]> | null = null;
     let followUp: Promise<unknown> | undefined;
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
@@ -157,7 +160,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     expect(provider.requests).toHaveLength(2);
     expect(provider.requests[1]?.findLast(row => row.role === "user")?.content).toBe(text);
     expect(binding.current().snapshot().rows).toEqual([]);
-    if (mode === "steer") {
+    if (boundary === "in the turn") {
       expect(result.text).toBe("Follow-up delivered.");
       expect(rounds.mock.calls[0]?.[0]).toMatchObject({ stopReason: "end_turn", continuesForGuidance: true });
       expect(injected).toHaveBeenCalledWith(text, expect.objectContaining({ steering: true }));
@@ -167,7 +170,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     }
   });
 
-  it.each(["single", "mixed"])("reports only the expired steer from a %s handoff when the turn ends", async batch => {
+  it.each(["single", "mixed"])("reports only the expired app steer from a %s handoff when the turn ends", async batch => {
     const provider = new FakeProvider(endTurnScript("Initial response completed."));
     const loop = makeLoop(provider);
     const activity = createConversationActivityCoordinator();
@@ -189,7 +192,8 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
     });
     binding.observe(activity.onAdmissionOpen(binding.reconcile), activity.onTurnOutcome(result => binding.observeOutcome(result)));
     const queue = binding.current();
-    const add = (text: string) => binding.command({ kind: "add", mode: "steer", text, generation: queue.generation }, false);
+    const add = (text: string, appSource?: string) =>
+      binding.command({ kind: "add", mode: "steer", text, generation: queue.generation, ...(appSource === undefined ? {} : { appSource }) }, true);
     const now = vi.spyOn(Date, "now");
     try {
       const result = await activity.trackTurn(() => loop.runTurn("Start", {
@@ -197,7 +201,7 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
           // This round has already decided to end. The steer reaches turn cleanup unapplied.
           const createdAt = Date.now();
           now.mockReturnValue(createdAt);
-          expect(add(expiredText).ok).toBe(true);
+          expect(add(expiredText, "app:demo").ok).toBe(true);
           if (batch === "mixed") {
             now.mockReturnValue(createdAt + 10);
             expect(add(liveText).ok).toBe(true);
@@ -210,14 +214,16 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
             expect(live.delivery).toEqual(expiring.delivery);
             held = true;
           }
-          now.mockReturnValue(expiring.expiresAt + 1);
+          now.mockReturnValue((expiring.expiresAt ?? 0) + 1);
         },
         onGuidanceDropped: dropped,
       }, undefined, userKeyboardTurn()));
       expect(result.stopReason).toBe("end_turn");
       expect(send).not.toHaveBeenCalled();
       expect(provider.requests).toHaveLength(1);
-      expect(dropped).toHaveBeenCalledExactlyOnceWith(expiredText, "turn-ended");
+      expect(dropped).toHaveBeenCalledExactlyOnceWith(
+        batch === "single" ? formatAppMessageEnvelope(expiredText, "app:demo") : expiredText, "turn-ended",
+      );
       expect(queue.snapshot().rows).toEqual(batch === "single" ? [] : [
         expect.objectContaining({ text: liveText, delivery: { state: "pending" } }),
       ]);
@@ -432,6 +438,39 @@ describe("ConversationLoop guidance queue + boundary inject", () => {
 
     expect(injected).toHaveLength(1);
     expect(injected[0]).toBe("첫번째 지시\n\n두번째 지시");
+  });
+
+  it("keeps an app's message in a row of its own beside other guidance", async () => {
+    const provider = new FakeProvider([
+      [
+        {
+          type: "tool_call",
+          id: "t1",
+          name: "noop_tool",
+          input: {},
+        } as StreamEvent,
+        { type: "message_complete", stopReason: "tool_use" } as StreamEvent,
+      ],
+      [
+        { type: "text_delta", text: "done" } as StreamEvent,
+        { type: "message_complete", stopReason: "end_turn" } as StreamEvent,
+      ],
+    ]);
+    const loop = makeLoop(provider);
+    const appMessage = formatAppMessageEnvelope("Review the item", "app:invoices");
+    const injected: string[] = [];
+    const turnPromise = loop.runTurn(
+      "작업 시작",
+      { onGuidanceInjected: (t) => injected.push(t) },
+      undefined,
+      { ...userKeyboardTurn() },
+    );
+    await Promise.resolve();
+    loop.queueGuidance("첫번째 지시");
+    loop.queueGuidance(appMessage);
+    await turnPromise;
+
+    expect(injected).toEqual(["첫번째 지시", appMessage]);
   });
 
   it("extends a 1-round turn by one round to deliver queued guide BEFORE end-turn", async () => {

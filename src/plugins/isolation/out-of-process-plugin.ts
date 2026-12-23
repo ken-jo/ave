@@ -88,7 +88,7 @@ import { openPluginProtocolSession } from "./plugin-protocol-session.js";
 import { prepareMxcPluginChildLaunch } from "./mxc-plugin-child-launch.js";
 import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import { attachMxcPluginChild, spawnMxcPluginChild, type MxcPluginChild, type MxcPluginChildLaunch } from "./mxc-plugin-child.js";
-import { nativePluginChildFactoryBudgetMs, nativePluginChildStopBudgetMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { nativePluginChildFactoryBudgetMs, nativePluginChildStopBudgetMs, pluginChildTerminationBudgetMs, TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { MxcProcessContractError } from "../../permissions/mxc-extension-errors.js";
 import { assertConfiguredLauncherEnvironment } from "../../permissions/launcher-environment.js";
 import { resolvePosixHolderLaunch } from "../../sandbox/wrap-bundled-command.js";
@@ -1019,7 +1019,7 @@ export function createOutOfProcessPluginFactory(
       if (!nativeRevoked) withdrawConfinement = spec.onChildSpawned?.((child as MxcPluginChild).containerConfinement) ?? undefined;
       // The channel and `teardown` stay here: the lifecycle gets the instance, whose `stop` is its one hand on the child's lifetime.
       nativeInstances.add(session.instance);
-    }
+    } else if (!session.construction.lifecycleHooks.includes("stop")) hooklessInstances.add(session.instance);
     const recovery = "deadlineRecovery" in spawned ? spawned.deadlineRecovery : undefined;
     if (recovery) {
       let initialStop: Promise<void> | undefined;
@@ -1065,6 +1065,8 @@ export function createOutOfProcessPluginFactory(
 
 const nativeFactories = new WeakSet<RuntimePluginFactory>();
 const nativeInstances = new WeakSet<RuntimePlugin>();
+/** Ordinary children with no stop hook: only the host's own termination steps run in their stop. */
+const hooklessInstances = new WeakSet<RuntimePlugin>();
 const mxcRetirements = new WeakMap<RuntimePlugin, {
   readonly recovering: boolean;
   stop(): Promise<void>;
@@ -1081,7 +1083,9 @@ export function pluginFactoryDeadlineMs(factory: RuntimePluginFactory, fallbackM
   return fallbackMs;
 }
 
-/** The runtime's stop budget for one instance: a native child's stop includes the owned process's disposal deadline. */
+/** The runtime's stop budget for one instance: a native child's stop includes the owned process's disposal deadline, and a
+ * hookless child's the steps that end it. A shorter budget would quarantine a child the host is still ending. */
 export function pluginStopBudgetMs(instance: RuntimePlugin, fallbackMs: number): number {
-  return nativeInstances.has(instance) ? Math.max(fallbackMs, nativePluginChildStopBudgetMs()) : fallbackMs;
+  if (nativeInstances.has(instance)) return Math.max(fallbackMs, nativePluginChildStopBudgetMs());
+  return hooklessInstances.has(instance) ? Math.max(fallbackMs, pluginChildTerminationBudgetMs()) : fallbackMs;
 }

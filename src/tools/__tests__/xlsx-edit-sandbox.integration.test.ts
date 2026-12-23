@@ -42,6 +42,8 @@ import { parseTableDocument } from "../table-document-reader.js";
 import { setAgentObservationSink } from "../agent-observation-context.js";
 import type { DocumentEditJournalRecord } from "../../shared/document-edit-journal.js";
 
+vi.unmock("../../shared/windows-boot-path-facts.js");
+
 // Unsupported host tiers carry a per-test skip reason; integrity, probe and execution failures remain failures.
 withSourceHostResources();
 

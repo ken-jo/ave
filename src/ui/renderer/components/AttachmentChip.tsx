@@ -68,7 +68,7 @@ function FileThumb() {
   );
 }
 
-function PasteThumb() {
+export function PasteThumb() {
   return (
     <div className="flex h-12 w-12 items-center justify-center rounded border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) text-warning">
       <ClipboardPaste className="h-4 w-4" />

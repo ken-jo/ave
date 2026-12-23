@@ -142,6 +142,45 @@ describe("MCP server start authority", () => {
     expect(undoRemove).not.toHaveBeenCalled();
   });
 
+  const gestured: Array<[string, { mock: { calls: unknown[][] } }, unknown[]]> = [
+    [CHANNELS.mcp.startServer, startServer, ["notes", "a".repeat(64), activeIntent]],
+    [CHANNELS.mcp.undoRemove, undoRemove, ["notes", activeIntent]],
+    [CHANNELS.mcp.clearApiKey, clearApiKey, ["notes", activeIntent]],
+  ];
+
+  it.each(gestured)("%s: a click dies with its window's focus before the core acts on it", async (channel, effect, args) => {
+    const { contents, event } = await register();
+    contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    const request = getHandler(channel)(event, ...args);
+    contents.emit("blur");
+    await expect(request).rejects.toThrow("user-keyboard-required");
+    expect(effect).not.toHaveBeenCalled();
+  });
+
+  it.each(gestured)("%s: one click serves one of two requests, and only the window that got it", async (channel, effect, args) => {
+    const { contents, event } = await register();
+    const other = Object.assign(new EventEmitter(), { mainFrame: hostFrameEvent().senderFrame, isDestroyed: () => false, isFocused: () => true });
+    testSurface(other);
+    securitySettingsGestures.observe(other as never);
+    contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    await expect(getHandler(channel)({ sender: other, senderFrame: other.mainFrame }, ...args)).rejects.toThrow("user-keyboard-required");
+    const answers = await Promise.allSettled([1, 2].map(() => getHandler(channel)(event, ...args)));
+    expect(answers.map(({ status }) => status)).toEqual(["fulfilled", "rejected"]);
+    expect(effect).toHaveBeenCalledOnce();
+  });
+
+  it.each(["close", "navigation", "new input"] as const)("withdraws a running start after %s", async cause => {
+    const { contents, event } = await register();
+    contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    await getHandler(CHANNELS.mcp.startServer)(event, "notes", "a".repeat(64), activeIntent);
+    const owner = vi.mocked(startServer).mock.calls[0].at(-1) as unknown as () => boolean;
+    expect(owner()).toBe(true);
+    if (cause === "close") contents.emit("destroyed");
+    if (cause === "navigation") contents.emit("did-start-navigation");
+    if (cause === "new input") contents.emit("before-mouse-event", {}, { type: "mouseDown" });
+    expect(owner()).toBe(false);
+  });
+
   it("refuses expired renderer activation despite earlier native input", async () => {
     const { contents, event } = await register();
     const start = getHandler(CHANNELS.mcp.startServer);

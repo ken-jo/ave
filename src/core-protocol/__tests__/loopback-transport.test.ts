@@ -30,7 +30,7 @@ class Point {
 describe("LoopbackTransport", () => {
   it("delivers frames asynchronously, in order, as parsed copies", async () => {
     const { main, received } = channels();
-    const params = { deadlineMs: 1000, turnId: "t1", reason: "user" };
+    const params = { deadlineMs: 1000, loop: "main" as const };
     main.send(coreRequest("main", 1, "turn/cancel", params));
     main.send(coreNotification("main", "$/ack", { seq: 4 }));
     expect(received).toEqual([]);

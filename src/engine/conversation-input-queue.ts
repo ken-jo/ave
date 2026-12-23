@@ -9,7 +9,7 @@
 import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { isAppMessageOrigin } from "../shared/mcp-app-message-source.js";
 import { groupQueueItems } from "../shared/conversation-input-grouping.js";
-import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "../shared/conversation-input-limits.js";
+import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS, CONVERSATION_INPUT_MAX_TOTAL_CHARS } from "../shared/conversation-input-limits.js";
 
 export type ConversationInputMode = "steer" | "queue";
 
@@ -26,7 +26,8 @@ export interface ConversationInputRow {
   readonly mode: ConversationInputMode;
   readonly selected: boolean;
   readonly createdAt: number;
-  readonly expiresAt: number;
+  /** Absent for a message the user typed: it waits as long as the queue does. */
+  readonly expiresAt?: number;
   readonly delivery: Delivery;
 }
 
@@ -36,8 +37,12 @@ export interface ConversationInputClaim {
   readonly turnId?: string;
 }
 
-const TTL_MS = 30 * 60 * 1000;
+const APP_ROW_TTL_MS = 30 * 60 * 1000;
 const PENDING = { state: "pending" } as const;
+
+function isExpired(row: ConversationInputRow, now: number): boolean {
+  return row.expiresAt !== undefined && row.expiresAt <= now;
+}
 
 /** Created and retired by the authorized conversation holder, once per session generation. */
 export class ConversationInputQueue {
@@ -52,28 +57,30 @@ export class ConversationInputQueue {
     return { generation: this.generation, retired: this.retired, paused: this.paused, rows: this.rows };
   }
 
-  isFull(): boolean {
+  /** Whether a row with `text` no longer fits. */
+  isFull(text: string): boolean {
     this.prune();
-    return this.rows.length >= CONVERSATION_INPUT_MAX_ROWS;
+    return this.rows.length >= CONVERSATION_INPUT_MAX_ROWS || this.exceedsTotal(this.rows, text);
   }
 
   add(text: string, mode: ConversationInputMode, appSource?: string): string | undefined {
     if (this.retired) return;
     const value = text.trim();
-    if (!value || value.length > CONVERSATION_INPUT_MAX_CHARS || this.isFull()) return;
+    if (!value || value.length > CONVERSATION_INPUT_MAX_CHARS || this.isFull(value)) return;
     if (appSource !== undefined && !isAppMessageOrigin(appSource)) return;
     const now = Date.now();
     const id = createDlpSafeUuid();
     this.rows = [...this.rows, {
       id, text: value, mode, ...(appSource === undefined ? {} : { appSource }), selected: false,
-      createdAt: now, expiresAt: now + TTL_MS, delivery: PENDING,
+      createdAt: now, ...(appSource === undefined ? {} : { expiresAt: now + APP_ROW_TTL_MS }), delivery: PENDING,
     }];
     return id;
   }
 
-  edit(id: string, text: string): "invalid-input" | "stale-row" | undefined {
+  edit(id: string, text: string): "invalid-input" | "queue-full" | "stale-row" | undefined {
     const value = text.trim();
     if (!value || value.length > CONVERSATION_INPUT_MAX_CHARS) return "invalid-input";
+    if (this.exceedsTotal(this.rows.filter(row => row.id !== id), value)) return "queue-full";
     if (!this.update(id, row => ({ ...row, text: value, delivery: PENDING }))) return "stale-row";
   }
 
@@ -126,7 +133,7 @@ export class ConversationInputQueue {
   /** The adapter checks authorization, holds and readiness, then acquires its lease in this call. */
   tryClaim(
     acquire: (claim: ConversationInputClaim) => boolean,
-    intent: { readonly ids?: ReadonlySet<string>; readonly turnId?: string } = {},
+    intent: { readonly ids?: ReadonlySet<string>; readonly turnId?: string; readonly single?: boolean } = {},
   ): boolean {
     if (this.retired || this.claim || (this.paused && intent.ids === undefined)) return false;
     this.prune();
@@ -136,9 +143,11 @@ export class ConversationInputQueue {
     const eligible = intent.ids === undefined
       ? this.rows.filter(row => row.delivery.state === "pending")
       : this.rows.filter(row => this.isEditable(row) && intent.ids?.has(row.id));
-    const steering = eligible.filter(row => row.mode === "steer");
+    // A message too long for the running turn waits for its end; the steers after it still go to the turn.
+    const steering = eligible.filter(row => row.mode === "steer"
+      && !(intent.turnId !== undefined && row.delivery.state === "pending" && row.delivery.steerRefusal === "too-long"));
     const rows = intent.ids !== undefined || steering.length > 0 || intent.turnId !== undefined
-      ? groupQueueItems(intent.ids !== undefined ? eligible : steering)[0]
+      ? groupQueueItems(intent.ids !== undefined ? eligible : steering)[0]?.slice(0, intent.single ? 1 : undefined)
       : eligible.slice(0, 1);
     if (!rows?.length) return false;
 
@@ -185,7 +194,7 @@ export class ConversationInputQueue {
   refuseSteering(requestId: string, reason: string): void {
     const turnId = this.claim?.requestId === requestId ? this.claim.turnId : undefined;
     if (turnId === undefined) return;
-    this.lastRefusedSteeringTurn = turnId;
+    if (reason !== "too-long") this.lastRefusedSteeringTurn = turnId;
     this.finishClaim(requestId, { state: "pending", steerRefusal: reason });
   }
 
@@ -203,7 +212,7 @@ export class ConversationInputQueue {
     const handedOff = new Set(rows);
     this.rows = this.rows.flatMap(row => {
       if (!handedOff.has(row)) return [row];
-      if (row.expiresAt <= now) return [];
+      if (isExpired(row, now)) return [];
       restored.add(row.id);
       return [{ ...row, delivery: PENDING }];
     });
@@ -229,6 +238,10 @@ export class ConversationInputQueue {
     return true;
   }
 
+  private exceedsTotal(rows: readonly ConversationInputRow[], text: string): boolean {
+    return rows.reduce((total, row) => total + row.text.length, text.length) > CONVERSATION_INPUT_MAX_TOTAL_CHARS;
+  }
+
   private isEditable(row: ConversationInputRow): boolean {
     return row.delivery.state === "pending" || row.delivery.state === "paused";
   }
@@ -243,8 +256,8 @@ export class ConversationInputQueue {
 
   private prune(): void {
     const now = Date.now();
-    if (this.rows.some(row => this.isEditable(row) && row.expiresAt <= now)) {
-      this.rows = this.rows.filter(row => !this.isEditable(row) || row.expiresAt > now);
+    if (this.rows.some(row => this.isEditable(row) && isExpired(row, now))) {
+      this.rows = this.rows.filter(row => !this.isEditable(row) || !isExpired(row, now));
     }
   }
 }

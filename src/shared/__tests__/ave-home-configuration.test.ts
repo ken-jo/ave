@@ -20,6 +20,9 @@ import { getDefaultSensitiveReadDenyPaths, getDefaultSensitiveWriteDenyPaths } f
 import { hostRuntimeReads } from "../../sandbox/wrap-bundled-command.js";
 import * as policyHome from "../policy-home.js";
 
+// The app still asks most of these questions with one helper process each; this suite keeps that route.
+vi.unmock("../windows-boot-path-facts.js");
+
 beforeAll(() => { configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }); });
 
 const home = useTempPaths("ave-config-", ".ave");

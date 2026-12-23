@@ -334,12 +334,14 @@ describe("SessionRepository", () => {
       utimesSync(path, stamp, stamp);
     };
     write("First title", "First reply", 40);
-    const before = statSync(path);
+    const before = statSync(path, { bigint: true });
     expect(repository.getSessionListEntry(sessionId)).toMatchObject({ title: "First title", preview: "First reply" });
     expect((await getUsageSummary(repository, 1, now)).today.outputTokens).toBe(40);
 
-    write("Other title", "Other reply", 90);
-    expect(statSync(path)).toMatchObject({ mtimeMs: before.mtimeMs, size: before.size });
+    // Only the change time tells the two files apart, and Windows can give two quick writes the same one.
+    do write("Other title", "Other reply", 90);
+    while (statSync(path, { bigint: true }).ctimeNs === before.ctimeNs);
+    expect(statSync(path, { bigint: true })).toMatchObject({ mtimeNs: before.mtimeNs, size: before.size });
     const listEntry = repository.getSessionListEntry(sessionId);
     const usage = await getUsageSummary(repository, 1, now);
     expect.soft(listEntry).toMatchObject({ title: "Other title", preview: "Other reply" });

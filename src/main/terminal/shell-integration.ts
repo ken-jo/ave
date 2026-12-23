@@ -26,7 +26,8 @@ function shellQuoteForRc(value: string): string {
   return `'${value.replace(/'/gu, "'\\''")}'`;
 }
 
-const HEADER = "# Ave terminal shell integration (generated; this HOME is discarded when the terminal closes).";
+// Plain words only: a zsh whose HISTCHARS leaves out `#` reads this line as a command, and one parenthesis in it ends the whole startup file.
+const HEADER = "# Ave terminal shell integration, generated. This HOME is discarded when the terminal closes.";
 
 // File in the sandbox HOME that hands the nonce to the startup file, which reads it into an unexported shell variable and deletes it before anything
 // else runs. Nothing the shell later starts can find it: not in the environment, not on disk.

@@ -18,6 +18,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { routineSummaryOf } from "../shared/routine-summary.js";
 import { routineFailureWithHostDenial, routineToolsBlocked, routineTurnFailure } from "./routine-turn-outcome.js";
+import { redactOutgoingContent } from "../audit/outgoing-dlp.js";
 const log = createLogger("routine-engine");
 
 export interface Routine {
@@ -355,7 +356,9 @@ export class RoutineEngine {
       const skippedHostCalls = new Map<string, string>();
       let needsApproval = false;
       try {
-        const runRoutineTurn = () => loop.runTurn(input.prePrompt, {
+        // This turn has no stream, so it does not pass runStreamedTurn's outgoing DLP.
+        const redact = (text: string) => redactOutgoingContent(loop.deps.settingsService, text, undefined).input;
+        const runRoutineTurn = () => loop.runTurn(redact(input.prePrompt), {
           onToolEnd: (name, result, isError, meta) => {
             if (!isError || !meta.hostDenial || skippedHostCalls.has(meta.toolUseId)) return;
             if (meta.hostDenial === "no-approver") needsApproval = true;
@@ -366,7 +369,7 @@ export class RoutineEngine {
           },
         }, input.signal, {
           inputOrigin: "plugin-emitted",
-          ...(input.displayText !== undefined ? { displayText: input.displayText } : {}),
+          ...(input.displayText !== undefined ? { displayText: redact(input.displayText) } : {}),
         });
         const policy = turnExtensionPolicyContext.getStore();
         const result = await (input.trigger === "schedule" ? turnExtensionPolicyContext.run(Object.freeze({

@@ -513,6 +513,18 @@ describe("native plugin child quarantine through the runtime", () => {
     };
   }
 
+  /** The result of the next restart the runtime asks of itself; neither its start nor its end has a fixed time. */
+  function nextRestart(runtime: PluginRuntime) {
+    const asked = deferred<{ result: ReturnType<PluginRuntime["restartPlugin"]> }>();
+    const restart = runtime.restartPlugin.bind(runtime);
+    vi.spyOn(runtime, "restartPlugin").mockImplementationOnce((...args) => {
+      const result = restart(...args);
+      asked.resolve({ result });
+      return result;
+    });
+    return asked.promise.then(({ result }) => result);
+  }
+
   it.each(["verified", "late proof", "unverified"] as const)(
     "retires a confined generation after a stop deadline with %s",
     async (verdict) => {
@@ -752,14 +764,17 @@ describe("native plugin child quarantine through the runtime", () => {
     routeNative(runtime, vi.fn());
     await runtime.startAll();
     const lease = await lifecycle.acquire(PLUGIN_ID);
+    let restarted: ReturnType<typeof nextRestart> | undefined;
     try {
       await expect(lifecycle.runWithLease(lease, () => runtime.restartPlugin(PLUGIN_ID))).resolves.toBe("deferred");
       expect(fixture.stop).not.toHaveBeenCalled();
+      restarted = nextRestart(runtime);
     } finally {
       lease.release();
     }
     await withdrawn;
-    await vi.waitFor(() => expect(fixture.card()?.runtimeLoaded).toBe(true));
+    await expect(restarted).resolves.toBe("started");
+    expect(fixture.card()?.runtimeLoaded).toBe(true);
     await expect(runtime.call("native_quarantine_ping")).resolves.toBe("2");
     await runtime.stopAll();
   });
@@ -1385,12 +1400,12 @@ describe("native plugin child quarantine through the runtime", () => {
     runtime.setWildcardConfigOverride({ hostApiVendor: "latest-route" });
     runtime.noteWildcardRouteChange();
     expect(runtime.listWildcardRestartPluginIds()).not.toContain(PLUGIN_ID);
+    const reloaded = nextRestart(runtime);
     resume.resolve();
     await expect(retry).resolves.toBe(mode === "immediate" ? "started" : "preparing");
     await ready;
-    await vi.waitFor(async () => {
-      await expect(runtime.call("native_quarantine_ping")).resolves.toBe("latest");
-    });
+    await expect(reloaded).resolves.toBe("started");
+    await expect(runtime.call("native_quarantine_ping")).resolves.toBe("latest");
     expect(create.mock.calls).toEqual([["retry-route"], ["latest-route"]]);
     expect(spawnNativeChild).toHaveBeenCalledTimes(4);
     expect(recovered.dispose).toHaveBeenCalledOnce();

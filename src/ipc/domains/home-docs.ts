@@ -1,7 +1,6 @@
-import { ipcMain } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { listAveHomeDocUpgradeMarkers, type AveHomeDocUpgradeMarker } from "../../main/seed-ave-home-docs.js";
-import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
+import { createCoreChannels } from "../core-command.js";
 
 interface HomeDocUpgradeMarkerView extends AveHomeDocUpgradeMarker {
   markerDisplayPath: string;
@@ -17,8 +16,7 @@ function displayPath(relativePath: string): string {
 }
 
 export function registerHomeDocsHandlers(): void {
-  ipcMain.handle(CHANNELS.homeDocs.upgradeMarkersList, (event) => {
-    if (!admitHostRendererSender(event, CHANNELS.homeDocs.upgradeMarkersList)) return UNAUTHORIZED_FRAME;
+  createCoreChannels().handleCall(CHANNELS.homeDocs.upgradeMarkersList, [], () => {
     return {
       markers: listAveHomeDocUpgradeMarkers().map((marker) => ({
         ...marker,

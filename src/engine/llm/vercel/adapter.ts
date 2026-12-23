@@ -49,10 +49,10 @@ import {
 import { createLogger } from "../../../lib/logger.js";
 import { normalizeLocalUserContentParts } from "../../../main/subscription-attachment-input.js";
 import {
+  OPENROUTER_MARKED_MODELS,
   cachedSystemPrompt,
   withCachedConversationPrefix,
   withCachedToolList,
-  OPENROUTER_MARKED_MODELS,
   withOpenRouterCacheBreakpoints,
 } from "./prompt-cache.js";
 import {

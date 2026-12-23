@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { expect, test } from "@playwright/test";
-import { buildLlmSettings, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
+import { buildLlmSettings, launchSeededElectron, settleSurfaceGuides, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
 import { liveByTestId } from "./live-locator.js";
 
 test("sidebar overlay and rail tooltip stay above an embedded page", async ({ browserName: _browserName }, testInfo) => {
@@ -16,7 +16,8 @@ test("sidebar overlay and rail tooltip stay above an embedded page", async ({ br
   const url = `http://127.0.0.1:${address.port}/`;
   let context: Awaited<ReturnType<typeof launchSeededElectron>> | undefined;
   try {
-    context = await launchSeededElectron({ historyRows: [], settings: { ...buildLlmSettings(), system: { sidebarState: "rail" } } });
+    context = await launchSeededElectron({ historyRows: [], settings: { ...buildLlmSettings(), system: { sidebarState: "rail" } },
+      prepareHome: (home) => settleSurfaceGuides(home, "browser-tab-v1") });
     const { app, page } = context;
     await setWindowSize(app, 600, 800);
     await page.getByTestId("sidebar-web").click();

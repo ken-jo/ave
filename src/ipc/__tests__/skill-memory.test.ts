@@ -29,7 +29,7 @@ afterEach(() => vi.restoreAllMocks());
 
 function fixture() {
   const frame = { url: "file:///renderer.html" };
-  const contents = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  const contents = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false, isFocused: () => state.focused });
   testSurface(contents);
   securitySettingsGestures.observe(contents as never);
   const event = { sender: contents, senderFrame: frame };

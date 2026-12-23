@@ -1,4 +1,6 @@
-import { HOST_FRAME_URL, hostFrameEvent } from "../../../__tests__/test-helpers.js";
+import { expect, vi } from "vitest";
+import { HOST_FRAME_URL, foreignFrameEvent, hostFrameEvent, isolatedAppFrameEvent } from "../../../__tests__/test-helpers.js";
+import { LoopbackTransport } from "../../../core-protocol/loopback-transport.js";
 
 export function invokeAppIpcHandler(
   handlers: Map<string, (...args: unknown[]) => unknown>,
@@ -61,5 +63,44 @@ export function registeredIpcHandlers(
     const fn = handlers.get(channel);
     if (!fn) throw new Error(`missing handler for ${channel}`);
     return fn as (...args: unknown[]) => Promise<unknown>;
+  };
+}
+
+/**
+ * Every registered channel refuses a page that is not the app's, by reply or by throwing, and sends the core nothing.
+ * `otherRefusals` names the ones that refuse with something else than the shared code, and with what.
+ */
+export async function expectForeignFramesRefused(
+  handlers: ReadonlyMap<string, (...args: never[]) => unknown>,
+  atLeast: number,
+  otherRefusals: Readonly<Record<string, unknown>> = {},
+): Promise<void> {
+  const answers: Record<string, unknown> = {};
+  const frames = vi.spyOn(LoopbackTransport.prototype, "send");
+  try {
+    expect(handlers.size).toBeGreaterThanOrEqual(atLeast);
+    for (const [channel, handler] of handlers) {
+      for (const event of [isolatedAppFrameEvent(), foreignFrameEvent("https://evil.example.com/")]) {
+        const refusal = await Promise.resolve().then(() => handler(event as never, "notes" as never, {} as never)).then(
+          (value) => {
+            const reply = value as { ok?: unknown; error?: unknown; code?: unknown } | null | undefined;
+            return reply?.error ?? reply?.code ?? value ?? null;
+          },
+          (error: unknown) => (error as Error).message.split(":")[0],
+        );
+        if (refusal !== "unauthorized-frame") answers[channel] = refusal;
+      }
+    }
+    expect(answers).toEqual(otherRefusals);
+    expect(frames).not.toHaveBeenCalled();
+  } finally { frames.mockRestore(); }
+}
+
+/** A page's call to one registered channel. */
+export function pageInvoker(handlers: ReadonlyMap<string, (...args: never[]) => unknown>) {
+  return (channel: string, event: unknown, ...args: unknown[]): unknown => {
+    const handler = handlers.get(channel) as ((...args: unknown[]) => unknown) | undefined;
+    if (!handler) throw new Error(`No handler for ${channel}`);
+    return handler(event, ...args);
   };
 }

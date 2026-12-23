@@ -380,9 +380,16 @@ it.each(["switch", "withdraw"] as const)("retires a consented local entry with %
     return drain.promise;
   });
   await admitted.promise;
+  const published = deferred<void>();
+  const preparing = runtime.prepareRuntimeGeneration.bind(runtime);
+  vi.spyOn(runtime, "prepareRuntimeGeneration").mockImplementationOnce((...args) => {
+    const prepared = preparing(...args);
+    return { ...prepared, publish: () => { prepared.publish(); published.resolve(); } };
+  });
   const restored = runtime.retireLocalArtifact(PLUGIN_ID, sourceBinding, "switch");
   try {
-    await vi.waitFor(() => expect(runtime.getRuntimeGenerationProjection(PLUGIN_ID)?.localCapture).toBeUndefined());
+    await Promise.race([published.promise, restored.then(() => { throw new Error("Switch settled before its admitted work drained"); })]);
+    expect(runtime.getRuntimeGenerationProjection(PLUGIN_ID)?.localCapture).toBeUndefined();
     expect(controller.signal.aborted).toBe(false);
     await localCapture.capture.verify();
   } finally {

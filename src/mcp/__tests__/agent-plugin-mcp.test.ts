@@ -51,6 +51,7 @@ describe("agent plugin MCP runtime resolution", () => {
     const projection = resolveRuntimeMcp(item.staticServers, item.activation).projections[0]!;
     expect(projection.owner.pluginId).toBe("agent-plugin/kit");
     expect(projection.approval.bundled).toMatchObject({ package: "agent-plugin/kit", server: "local" });
+    expect(projection.approval.maxTools).toBe(2_048);
     expect(projection.config.transport).toBe("stdio");
     if (projection.config.transport !== "stdio") return;
     expect(projection.config.cwd).toBe(realpathSync(item.generationRoot));

@@ -11,6 +11,11 @@ import { pageTable, type PageResult } from "./transcript-scale/page-results.js";
 
 const repo = resolve(import.meta.dirname, "../..");
 const harness = join(import.meta.dirname, "transcript-scale");
+if (process.argv.includes("--window")) {
+  const { runWindowBench } = await import("./transcript-scale/window-comparison.js");
+  await runWindowBench(repo, process.argv.slice(2));
+  process.exit(0);
+}
 const options = parseOptions(process.argv.slice(2));
 const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
 const revision = (ref: string) => git("rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`);

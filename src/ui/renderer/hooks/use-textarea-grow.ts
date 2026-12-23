@@ -22,6 +22,9 @@ export function useTextareaGrow(ref: RefObject<HTMLTextAreaElement | null>, text
       const next = entries[0]?.contentRect.width ?? width;
       if (next === width) return;
       width = next;
+      // A hidden pane reports no width and its text no height. Measured there, the field came back too short and grew a
+      // frame after the transcript above had restored its position.
+      if (next === 0) return;
       sizeToContent(field, false);
     });
     observer?.observe(field);

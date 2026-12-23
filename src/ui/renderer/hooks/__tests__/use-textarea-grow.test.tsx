@@ -96,6 +96,30 @@ describe("useTextareaGrow — only typing moves", () => {
 });
 
 describe("useTextareaGrow — the placeholder never sizes the field", () => {
+  it("keeps its height while its pane is hidden, and measures a text that arrived meanwhile when it is shown", () => {
+    let content = 32;
+    scrollHeight.mockImplementation(() => content);
+    const observed: { resize?: ResizeObserverCallback } = {};
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class { constructor(cb: ResizeObserverCallback) { observed.resize = cb; } observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
+    const resizeTo = (width: number) => observed.resize?.([{ contentRect: { width } } as ResizeObserverEntry], {} as ResizeObserver);
+    try {
+      const { getByTestId, rerender } = render(<Field text="" />);
+      const field = getByTestId("field") as HTMLTextAreaElement;
+      resizeTo(300);
+      // A hidden field has no layout: its content measures as nothing.
+      content = 0;
+      resizeTo(0);
+      expect(field.style.height).toBe("32px");
+      rerender(<Field text={"one\ntwo"} />);
+      content = 52;
+      resizeTo(300);
+      expect(field.style.height).toBe("52px");
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
+  });
+
   it("keeps an empty field one line tall under a placeholder that wraps, so a busy turn's longer hint shifts nothing", () => {
     // The browser counts a wrapping placeholder in `scrollHeight`; the field sizes to what was typed.
     scrollHeight.mockImplementation(function (this: HTMLTextAreaElement) {

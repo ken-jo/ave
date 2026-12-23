@@ -24,6 +24,7 @@ beforeAll(() => {
 
 function makeLoop(opts: { text?: string; throws?: boolean } = {}) {
   return {
+    deps: { settingsService: { get: () => undefined } },
     getSessionId: vi.fn(() => "test-session-id"),
     startRoutineConversation: vi.fn(async () => "test-session-id"),
     runTurn: vi.fn(async () => {
@@ -134,18 +135,23 @@ describe("RoutineEngine.runRoutine", () => {
   });
 
   it("returns missing-tag marker when runTurn returns no <summary> tag", async () => {
-    const loop = {
-      getSessionId: vi.fn(() => "test-session-id"),
-      startRoutineConversation: vi.fn(async () => "test-session-id"),
-      runTurn: vi.fn(async () => ({ text: "", toolCalls: [], route: "llm" })),
-      cleanupSession: vi.fn(async (): Promise<void> => {}),
-      dispose: vi.fn(),
-    };
+    const loop = makeLoop();
+    loop.runTurn.mockResolvedValueOnce({ text: "", toolCalls: [], route: "llm" });
     const engine = new RoutineEngine({ createConversationLoop: () => loop as any });
 
     const result = await engine.runRoutine({ id: "schedule", trigger: "schedule", prePrompt: "" });
 
     expect(result.summary).toBe("[요약 형식 누락]");
+  });
+
+  it("redacts the scheduled prompt when personal data redaction is on", async () => {
+    const loop = Object.assign(makeLoop(), { deps: { settingsService: { get: () => ({ piiRedactEnabled: true }) } } });
+    const engine = new RoutineEngine({ createConversationLoop: () => loop as never });
+
+    await engine.runRoutine({ id: "schedule", trigger: "schedule", prePrompt: "Write to alice@example.com", displayText: "To alice@example.com" });
+
+    expect(loop.runTurn).toHaveBeenCalledOnce();
+    expect(JSON.stringify(loop.runTurn.mock.calls[0])).not.toContain("alice@example.com");
   });
 
   it("keeps the existing error summary when a turn throws", async () => {

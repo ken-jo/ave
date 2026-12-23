@@ -1,5 +1,6 @@
 import { writeSync } from "node:fs";
 import { app } from "electron";
+import { closeNativeDialogs } from "./desktop-approval-presentation.js";
 import { assertBackgroundWindowRequest, beginFocusEmulation, isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 import { isAppQuitRequested } from "./app-quit-intent.js";
 
@@ -28,6 +29,7 @@ export function configureE2eWindowPolicy(): void {
   }
   if (!isBackgroundWindowRuntime()) return;
   if (process.platform === "darwin") app.setActivationPolicy("prohibited");
+  void closeNativeDialogs();
   app.on("browser-window-created", (_event, window) => {
     window.setFocusable(false);
   });
