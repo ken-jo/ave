@@ -40,6 +40,7 @@ import {
   type ResolvedReasoningSupport,
   type ResolvedToolCallSupport,
 } from "../../../shared/context-budget.js";
+import { modelFit, modelKinds, type ModelKind } from "../../../shared/model-kind.js";
 import { parseSubscriptionModelPin, subscriptionModelPin } from "../../../shared/pinned-models.js";
 import { planReasoning } from "../../../engine/llm/reasoning-plan.js";
 import { supportsVision } from "../../../engine/llm/vendor-capabilities.js";
@@ -129,7 +130,7 @@ export function credentialCandidateKeyFor(presets: readonly MarketplaceInstalled
   ])].filter(Boolean).sort().join("\n");
 }
 
-export function modelOptionsFor(
+function modelOptionsFor(
   vendorId: string,
   selectedModel: string,
   syncedOptions?: readonly string[],
@@ -165,7 +166,7 @@ export function modelRetirementOn(
 }
 
 /** Whether a model is in either retirement tier; both are hidden from the pickers. */
-export function modelRetiredOn(
+function modelRetiredOn(
   cache: LlmModelListCache,
   modelListKey: string | undefined,
   vendorId: string,
@@ -242,6 +243,10 @@ export interface UnifiedModelOption {
   fixed?: boolean;
   /** Saved, but no longer in the endpoint's catalogue; see `unlistedSavedModel`. */
   unlisted?: boolean;
+  /** What the model answers with; absent when no source says. Read only by a list that picks for a job. */
+  kinds?: readonly ModelKind[];
+  /** Why this row cannot take the model: it is shown with the reason and cannot be picked. */
+  blocked?: string;
   /** This model's entry in `llm.pinnedModels`; absent where models cannot be favorites. */
   pin?: string;
 }
@@ -496,11 +501,11 @@ export function apiRowChatBlocker(catalog: ApiModelCatalog, row: ApiModelRow): C
   return state?.status === "ready" ? "catalogue-empty" : "awaiting-catalogue";
 }
 
-/** The models of every API row chat can use. */
+/** The models of every API row chat can use; `otherKinds` adds what the same routes list for other jobs. */
 export function apiModelOptions(
   catalog: ApiModelCatalog,
   rows: readonly ApiModelRow[],
-  { unlistedModel, t }: { unlistedModel?: string | null; t: I18nContextValue["t"] },
+  { unlistedModel, otherKinds = false, t }: { unlistedModel?: string | null; otherKinds?: boolean; t: I18nContextValue["t"] },
 ): UnifiedModelOption[] {
   const options: UnifiedModelOption[] = [];
   const pushed = new Set<string>();
@@ -518,7 +523,7 @@ export function apiModelOptions(
     const catalogModel = row.presetId ? undefined : block?.catalogModel;
     const billingRoute = apiModelBillingRoute(
       row.apiVendorId, apiRowRequiresApiKey(catalog, row), catalog.credentialedIds?.has(rowId) === true);
-    for (const modelId of apiRowModelIds(catalog, row)) {
+    for (const modelId of new Set([...apiRowModelIds(catalog, row), ...(otherKinds ? entries.keys() : [])])) {
       // Keyed by the row, not the vendor: two presets are two providers reached through one vendor.
       const value = unifiedValue(apiProviderId(rowId), modelId);
       if (pushed.has(value)) continue;
@@ -573,6 +578,7 @@ export function apiModelOptions(
             catalogModel,
           }),
         }) ? { vision: true } : {}),
+        ...statedKinds({ vendor: row.apiVendorId, model: modelId, baseUrl: reportedBaseUrl || undefined, entry }),
         ...(rowId === catalog.activeRowId && modelId === unlistedModel
           ? { unlisted: true, facts: t("llmTab.modelUnlisted") }
           : {}),
@@ -580,6 +586,56 @@ export function apiModelOptions(
     }
   }
   return options;
+}
+
+function statedKinds(params: Parameters<typeof modelKinds>[0]): Pick<UnifiedModelOption, "kinds"> {
+  const kinds = modelKinds(params);
+  return kinds ? { kinds } : {};
+}
+
+/** How well an option fits the job a list picks for. */
+export function optionFit(role: ModelKind, option: UnifiedModelOption): ReturnType<typeof modelFit> {
+  return modelFit(role, option.modelId, option.kinds);
+}
+
+/** An API model a settings row may save, for the closed field and wherever no catalogue describes it better. */
+export function apiModelOption(params: { vendor: string; presetId?: string | undefined; model: string; label?: string }): UnifiedModelOption {
+  const label = params.label ?? getVendorInfo(params.vendor).label;
+  const rowLabel = params.presetId ? `${label} · ${params.presetId}` : label;
+  const providerId = apiProviderId(params.presetId ? marketplaceProviderPresetSecretId(params.presetId) : params.vendor);
+  return {
+    value: unifiedValue(providerId, params.model),
+    providerId,
+    providerLabel: rowLabel,
+    vendorLabel: rowLabel,
+    modelId: params.model,
+    pin: params.model,
+    ...statedKinds({ vendor: params.vendor, model: params.model }),
+  };
+}
+
+/** The catalogue as one settings row sees it: what the row can save, described by the catalogue where that lists it. With `blocked`,
+ * the rest of the catalogue carries the reason it cannot be saved. */
+export function rowModelChoices(
+  catalog: { options: readonly UnifiedModelOption[]; tabs: readonly ModelProviderTab[] },
+  offered: readonly UnifiedModelOption[],
+  blocked?: (option: UnifiedModelOption) => string,
+): { options: UnifiedModelOption[]; tabs: ModelProviderTab[] } {
+  const byValue = new Map(offered.map((option) => [option.value, option]));
+  const described = new Set(catalog.options.map((option) => option.value));
+  const options = [
+    ...offered.filter((option) => !described.has(option.value)),
+    ...catalog.options.map((option) => {
+      const own = byValue.get(option.value);
+      if (!own) return blocked ? { ...option, blocked: blocked(option) } : option;
+      // The row's own source may know the kind where the listing does not.
+      return option.kinds === undefined && own.kinds ? { ...option, kinds: own.kinds } : option;
+    }),
+  ];
+  const known = new Set(catalog.tabs.map((tab) => tab.id));
+  const added = new Map(options.filter((option) => !known.has(option.providerId))
+    .map((option) => [option.providerId, { id: option.providerId, label: option.providerLabel }]));
+  return { options, tabs: [...catalog.tabs, ...added.values()] };
 }
 
 export interface SubscriptionModelRef {
@@ -613,6 +669,7 @@ export function subscriptionModelOptions(
       providerLabel: label,
       vendorLabel: label,
       modelId: name,
+      kinds: ["chat"],
       pin: subscriptionModelPin(provider, modelId),
       ...extra,
     });

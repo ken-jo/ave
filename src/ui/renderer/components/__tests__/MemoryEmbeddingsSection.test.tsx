@@ -21,6 +21,13 @@ const { handlers } = vi.hoisted(() => ({
 vi.mock('electron', () => ({ ipcMain: { handle: (channel: string, handler: never) => handlers.set(channel, handler) } }));
 
 const previousLocale = getLocale();
+const picker = () => screen.getByTestId('memory-embedding-model');
+async function pickModel(name: string, tab?: string) {
+  await waitFor(() => expect(picker()).toBeEnabled());
+  fireEvent.click(picker());
+  if (tab) fireEvent.click(await screen.findByTestId(`model-picker-tab:${tab}`));
+  fireEvent.click(await screen.findByRole('option', { name }));
+}
 // The handlers load their runtime on the first request; load it here so its module graph is not transformed inside a waitFor.
 beforeAll(async () => { await import('../../../../ipc/domains/memory-map-runtime.js'); });
 afterEach(() => { setLocale(previousLocale); });
@@ -88,15 +95,15 @@ describe('memory embeddings settings', () => {
       <MemoryEmbeddingsSection api={api} />
     </SettingsEditorProvider>);
 
-    await waitFor(() => expect(screen.getByRole('radio', { name: messages['memoryEmbeddings.provider'] })).toBeChecked());
+    await waitFor(() => expect(picker()).toHaveTextContent(modelId));
     await waitFor(() => expect(_unregisteredSettingsControlsForTest(view.container)).toEqual([]));
     const marker = '[data-setting-control-id="memoryEmbedding.source"][data-setting-registered="true"]';
     await waitFor(() => expect(view.container.querySelector(marker)).toHaveAttribute('data-setting-modified', 'true'));
-    expect(screen.getByRole('combobox', { name: messages['memoryEmbeddings.model'] })).toHaveValue(modelId);
+    expect(screen.getByRole('combobox', { name: messages['memoryEmbeddings.model'] })).toBe(picker());
 
     const reset = view.getByLabelText(messages['settingsEditor.resetLabel'].replace('{label}', messages['memoryEmbeddings.source']));
     fireEvent.click(reset);
-    await waitFor(() => expect(screen.getByRole('radio', { name: messages['memoryEmbeddings.local'] })).toBeChecked());
+    await waitFor(() => expect(picker()).toHaveTextContent(messages['memoryEmbeddings.local']));
     expect(api.settingsSet).toHaveBeenCalledWith({ source: 'local' });
     expect(settingsApi.updateSettings).not.toHaveBeenCalled();
     await waitFor(() => expect(view.container.querySelector(marker)).toHaveAttribute('data-setting-modified', 'false'));
@@ -140,10 +147,7 @@ describe('memory embeddings settings', () => {
       await invoke('settingsSet', input) as Awaited<ReturnType<typeof api.settingsSet>>);
 
     render(<MemoryEmbeddingsSection api={api} />);
-    await waitFor(() => expect(screen.getByRole('radio', { name: '제공자' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('radio', { name: '제공자' }));
-    fireEvent.change(screen.getByRole('combobox', { name: '제공자' }), { target: { value: 'openai' } });
-    fireEvent.change(screen.getByRole('combobox', { name: '임베딩 모델' }), { target: { value: 'embed-a' } });
+    await pickModel('embed-a', 'api:openai');
     const previousDestination = screen.queryByText(/https:\/\/api\.openai\.com/);
     const acknowledgement = screen.getByRole('checkbox');
     fireEvent.click(acknowledgement);
@@ -204,31 +208,30 @@ describe('memory embeddings settings', () => {
       return { ok: true, value: { ...initial.value, source: selection.source, namespace: { ...initial.value.namespace, source: selection.source } } };
     });
     render(<MemoryEmbeddingsSection api={api} />);
-    await waitFor(() => expect(screen.getByRole('radio', { name: '제공자' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('radio', { name: '제공자' }));
-    const save = screen.getByRole('button', { name: '저장' }); expect(save).toBeDisabled();
-    const provider = screen.getByRole('combobox', { name: '제공자' }); const model = screen.getByRole('combobox', { name: '임베딩 모델' });
-    fireEvent.change(provider, { target: { value: 'configured' } }); fireEvent.change(model, { target: { value: 'embed-a' } });
+    await pickModel('embed-a');
+    const save = screen.getByRole('button', { name: '저장' });
     expect(save).toBeDisabled(); expect(api.settingsSet).not.toHaveBeenCalled();
     const consent = screen.getByRole('checkbox'); expect(consent).toHaveAccessibleName(/configured/); expect(consent).toHaveAccessibleName(/질문/);
     fireEvent.click(consent); expect(save).toBeEnabled();
-    fireEvent.change(model, { target: { value: 'embed-b' } }); expect(consent).not.toBeChecked(); expect(save).toBeDisabled();
+    await pickModel('embed-b'); expect(consent).not.toBeChecked(); expect(save).toBeDisabled();
     fireEvent.click(consent); fireEvent.click(save);
     await waitFor(() => expect(api.settingsSet).toHaveBeenCalledWith({ source: 'provider', providerId: 'configured', modelId: 'embed-b', endpointId: ROUTE.endpointId, consent: true }));
-    await waitFor(() => expect(screen.getByRole('radio', { name: '로컬' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('radio', { name: '로컬' }));
+    await pickModel('로컬');
     await waitFor(() => expect(api.settingsSet).toHaveBeenLastCalledWith({ source: 'local' }));
   });
-  it.each(['provider-no-embedding-model', 'provider-route-ineligible'] as const)('shows translated refusal for %s', async reason => {
+  it('lists untagged and other models of a provider without a known embedding model', async () => {
+    setLocale('ko');
     const api = createMemoryMapApi(); const result = await api.settingsGet(); if (!result.ok) throw new Error('Missing settings');
-    api.settingsGet.mockResolvedValue({ ok: true, value: { ...result.value, providers: [{ id: 'no-embedding', models: [], route: ROUTE, reason }] } });
+    api.settingsGet.mockResolvedValue({ ok: true, value: { ...result.value, providers: [{ id: 'openai', models: [], otherModels: ['my-merge', 'gpt-5.4'], route: ROUTE, reason: 'provider-no-embedding-model' }] } });
     render(<MemoryEmbeddingsSection api={api} />);
-    await waitFor(() => expect(screen.getByRole('radio', { name: '제공자' })).toBeEnabled());
-    fireEvent.click(screen.getByRole('radio', { name: '제공자' })); fireEvent.change(screen.getByRole('combobox', { name: '제공자' }), { target: { value: 'no-embedding' } });
-    expect(screen.getByText(ko[`memoryMap.error.${reason}`])).toBeTruthy();
-    expect(screen.getByRole('combobox', { name: '임베딩 모델' })).toBeDisabled();
-    expect(screen.getByRole('checkbox')).toBeDisabled();
-    expect(screen.getByRole('button', { name: '저장' })).toBeDisabled();
+    await waitFor(() => expect(picker()).toBeEnabled());
+    fireEvent.click(picker());
+    expect(await screen.findByRole('group', { name: ko['modelPicker.kindUnknown'] })).toHaveTextContent('my-merge');
+    expect(screen.queryByRole('option', { name: /gpt-5\.4/ })).toBeNull();
+    fireEvent.click(screen.getByRole('switch', { name: ko['modelPicker.showAll'] }));
+    fireEvent.click(screen.getByRole('option', { name: /gpt-5\.4.*채팅 모델/ }));
+    expect(picker()).toHaveTextContent('gpt-5.4');
+    expect(screen.getByRole('checkbox')).toBeEnabled();
   });
   it('keeps setup disabled for an unsupported local runtime when opting into a provider', async () => {
     const api = createMemoryMapApi();
@@ -246,12 +249,10 @@ describe('memory embeddings settings', () => {
     const existing = screen.getByRole('button', { name: '기존 모델 사용' });
     expect(download).toBeDisabled();
     expect(existing).toBeDisabled();
-    fireEvent.click(screen.getByRole('radio', { name: '제공자' }));
-    fireEvent.change(screen.getByRole('combobox', { name: '제공자' }), { target: { value: 'configured' } });
-    fireEvent.change(screen.getByRole('combobox', { name: '임베딩 모델' }), { target: { value: 'embed-a' } });
+    await pickModel('embed-a');
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: '저장' }));
-    await waitFor(() => expect(screen.getByRole('radio', { name: '제공자' })).toBeEnabled());
+    await waitFor(() => expect(picker()).toBeEnabled());
     expect(api.settingsSet).toHaveBeenCalledOnce();
     expect(screen.getByText(unavailable)).toBeTruthy();
     expect(download).toBeDisabled();

@@ -101,10 +101,9 @@ export const ALL_VENDORS: VendorOption[] = LLM_VENDORS.map((id) => ({
   },
 }));
 
-export const VENDORS = [...ALL_VENDORS];
 
 export function getVendorOption(vendorId: string): VendorOption {
-  return ALL_VENDORS.find((vendor) => vendor.id === vendorId) ?? VENDORS[0]!;
+  return ALL_VENDORS.find((vendor) => vendor.id === vendorId) ?? ALL_VENDORS[0]!;
 }
 
 export function visibleVendorsFor(): VendorOption[] {
