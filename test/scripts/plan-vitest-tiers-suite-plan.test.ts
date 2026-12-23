@@ -11,7 +11,6 @@ vi.mock("node:child_process", async (importOriginal) => {
   const reply = (stdout: string, status = 0) => ({ pid: 0, output: [null, stdout, ""], stdout, stderr: "", status, signal: null });
   const spawnSync = ((command: string, args: readonly string[] = [], options?: ChildProcess.SpawnSyncOptions) => {
     if (command === "git" && args[0] === "rev-list") return reply(`${"c".repeat(40)} ${"a".repeat(40)} ${"b".repeat(40)}\n`);
-    if (command === "git" && args[0] === "merge-base") return reply("");
     if (command === "git" && args[0] === "diff") {
       return reply(scenario.paths.map(path => `:100644 100644 ${"1".repeat(40)} ${"2".repeat(40)} M\0${path}\0`).join(""));
     }
@@ -22,14 +21,12 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const UNRELATED_TEST = "src/ui/renderer/hooks/__tests__/use-send-message-resource.test.tsx";
-const MAIN_PUSH = { eventName: "push", ref: "refs/heads/main" };
-const PULL_REQUEST = { eventName: "pull_request", ref: "refs/pull/1/merge" };
 
-function suitePlan(paths: string[], event: typeof MAIN_PUSH, refs: { headRef?: string; baseRef?: string }, discovery?: Discovery) {
+function suitePlan(paths: string[], refs: { headRef: string; baseRef: string }, discovery?: Discovery) {
   scenario.paths = paths;
   scenario.discovery = discovery;
-  const written = JSON.parse(JSON.stringify(planCiSuite(event.eventName, { ...refs, ref: event.ref, before: "a".repeat(40) })));
-  return { written, tiers: (plan: unknown = written) => planVitestTiers({ ...event, plan, changedPaths: paths }) };
+  const written = JSON.parse(JSON.stringify(planCiSuite("pull_request", refs)));
+  return { written, tiers: (plan: unknown = written) => planVitestTiers({ eventName: "pull_request", plan, changedPaths: paths }) };
 }
 
 afterEach(() => { scenario.paths = []; scenario.discovery = undefined; });
@@ -40,7 +37,7 @@ describe("Vitest tiers for written planCiSuite plans", () => {
     ["a category merge", { headRef: "integration/renderer", baseRef: "main" }],
     ["a pull request into an integration base", { headRef: "test/renderer", baseRef: "integration/renderer" }],
   ])("selects neither tier for %s with only a default-tier test change", (_label, refs) => {
-    const { written, tiers } = suitePlan([UNRELATED_TEST], PULL_REQUEST, refs);
+    const { written, tiers } = suitePlan([UNRELATED_TEST], refs);
     expect(written).toMatchObject({
       mode: "affected", reason: "test-only diff: changed test files",
       tests: expect.arrayContaining([UNRELATED_TEST, "test/scripts/run-ci-suite.test.ts"]),
@@ -52,21 +49,14 @@ describe("Vitest tiers for written planCiSuite plans", () => {
   it("selects the native tier only when its inventory contains a changed suite", () => {
     const refs = { headRef: "test/permissions", baseRef: "main" };
     const native = "src/permissions/__tests__/os-sandbox-mxc-egress.test.ts";
-    expect(suitePlan([native], PULL_REQUEST, refs).tiers()).toMatchObject({ native: true });
+    expect(suitePlan([native], refs).tiers()).toMatchObject({ native: true });
   });
-
-  it("selects the native tier for a comparable main push", () => {
-    const { written, tiers } = suitePlan([UNRELATED_TEST], MAIN_PUSH, {});
-    expect(written.reason).toMatch(/^main push: trusted selection over before\.\.HEAD; /u);
-    expect(written.tracedEvent).toBe("push");
-    expect(tiers()).toMatchObject({ native: true });
-  }, 120_000);
 
   it("selects the native tier for a traced dependency of a native tier suite", () => {
     // Discovery reports one native importer, so the tier comes from the traced plan rather than a must-run group.
     const source = "src/lib/confined-process-phase.ts";
     const importer = "src/permissions/__tests__/os-sandbox-mxc-egress.test.ts";
-    const { written, tiers } = suitePlan([source], PULL_REQUEST, { headRef: "fix/phase", baseRef: "main" },
+    const { written, tiers } = suitePlan([source], { headRef: "fix/phase", baseRef: "main" },
       { status: 0, stdout: JSON.stringify([{ source, tests: [importer] }]) });
     expect(written.reason).toMatch(/^pull request into main; 1 changed module\(s\) reach 1 test file\(s\); /u);
     expect(written.tests).toContain(importer);
@@ -75,7 +65,7 @@ describe("Vitest tiers for written planCiSuite plans", () => {
   }, 120_000);
 
   it("selects the native tier for an integration plan that carries a fallback warning", () => {
-    const { written, tiers } = suitePlan(["src/shared/shell-filesystem-path.ts"], PULL_REQUEST, { headRef: "fix/paths", baseRef: "integration/permissions" }, { status: 1, stdout: "" });
+    const { written, tiers } = suitePlan(["src/shared/shell-filesystem-path.ts"], { headRef: "fix/paths", baseRef: "integration/permissions" }, { status: 1, stdout: "" });
     expect(written).toMatchObject({ mode: "affected", reason: expect.stringContaining("related test discovery failed; ") });
     expect(written).not.toHaveProperty("tracedEvent");
     expect(tiers()).toMatchObject({ native: true });
@@ -83,7 +73,7 @@ describe("Vitest tiers for written planCiSuite plans", () => {
 
   it("selects the native tier for an integration plan whose path warning opens like the traced summary", () => {
     const path = "1 changed module(s) reach 1 test file(s); a.ts";
-    const { written, tiers } = suitePlan([UNRELATED_TEST, path], PULL_REQUEST, { headRef: "fix/paths", baseRef: "integration/renderer" }, { status: 0, stdout: "[]" });
+    const { written, tiers } = suitePlan([UNRELATED_TEST, path], { headRef: "fix/paths", baseRef: "integration/renderer" }, { status: 0, stdout: "[]" });
     expect(written).toMatchObject({ mode: "affected", reason: expect.stringMatching(/^pull request into integration\/renderer; 1 changed module\(s\) reach 1 test file\(s\); a\.ts is not a safe command-line path; /u) });
     expect(written.tests.length).toBeGreaterThan(0);
     expect(written).not.toHaveProperty("tracedEvent");
@@ -91,10 +81,10 @@ describe("Vitest tiers for written planCiSuite plans", () => {
   }, 120_000);
 
   it("selects the native tier for a full, invalid or empty written plan", () => {
-    const fullPlan = suitePlan(["tsconfig.tests.json"], PULL_REQUEST, { headRef: "fix/config", baseRef: "main" });
+    const fullPlan = suitePlan(["tsconfig.tests.json"], { headRef: "fix/config", baseRef: "main" });
     expect(fullPlan.written.mode).toBe("full");
     expect(fullPlan.tiers()).toMatchObject({ native: true });
-    const { written, tiers } = suitePlan([UNRELATED_TEST], PULL_REQUEST, { headRef: "test/renderer", baseRef: "main" });
+    const { written, tiers } = suitePlan([UNRELATED_TEST], { headRef: "test/renderer", baseRef: "main" });
     for (const plan of [
       { mode: written.mode, reason: "pull request into main; empty legacy selection", tests: [] },
       null,
@@ -108,7 +98,7 @@ describe("Vitest tiers for written planCiSuite plans", () => {
 
   it("trusts traced evidence only for the event that wrote it", () => {
     const source = "src/lib/confined-process-phase.ts";
-    const { written, tiers } = suitePlan([source], PULL_REQUEST, { headRef: "fix/phase", baseRef: "main" },
+    const { written, tiers } = suitePlan([source], { headRef: "fix/phase", baseRef: "main" },
       { status: 0, stdout: JSON.stringify([{ source, tests: ["src/permissions/__tests__/os-sandbox-mxc-egress.test.ts"] }]) });
     const { tracedEvent: _, ...untraced } = written;
     for (const plan of [untraced, { ...written, tracedEvent: "push" }, { ...written, tracedEvent: "schedule" }]) {

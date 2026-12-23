@@ -30,6 +30,7 @@ import { homedir, tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { t } from "../../i18n/index.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { captureTerminalCommands } from "../../__tests__/support/terminal-observation.js";
 import { getHostShellExecutionPlanAuditProjection } from "../../permissions/host-shell-execution-plan.js";
 import { logger } from "../../lib/logger.js";
@@ -289,6 +290,8 @@ function executePowerShell(toolContext: ToolExecutionContext, command = "Write-O
 }
 
 withSourceHostResources();
+
+withTemporaryPolicyHome();
 
 describe("builtin shell — Windows MXC containers", () => {
   it.runIf(ORIGINAL_PLATFORM === "win32").each([1, 2])(
@@ -978,7 +981,7 @@ describe("builtin shell — Windows MXC containers", () => {
   it("leaves the no-parse card and dispatch unchanged when a parser responds after discard", async () => {
     bootMxcShells();
     const cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
-    const command = "Get-Content $n";
+    const command = "Get-Content $n.Name";
     const tool = new PowerShellTool();
     const execute = vi.spyOn(tool, "execute");
     const registry = new ToolRegistry();
@@ -992,7 +995,7 @@ describe("builtin shell — Windows MXC containers", () => {
     const decode = vi.spyOn(powerShellAst, "normalizePowerShellAstSummary");
     const lateAst = JSON.stringify({ errors: [], redirections: [], unsupported: [], members: [],
       commands: [{ name: "Get-Content", text: command, arguments: [
-        { kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n" },
+        { kind: "literal", text: "Get-Content", value: "Get-Content" }, { kind: "dynamic", text: "$n.Name" },
       ] }],
     });
     Object.assign(child, { kill: vi.fn(() => true) });

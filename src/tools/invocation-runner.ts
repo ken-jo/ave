@@ -61,6 +61,7 @@ import {
   findPowerShellAstPathViolationInDecision,
   containedPreCardParseWanted,
   prepareContainedPowerShellVariableRead,
+  containedVariableOperandViolation,
   parsePowerShellAstBeforeCard,
   type PreCardPowerShellParse,
   validatePowerShellCommandStructure,
@@ -102,7 +103,7 @@ import {
   refreshApprovalPersistence,
 } from "../permissions/approval-persistence-guard.js";
 import { isRationaleEligible, RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
-import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalTargetFor, approvalTargetAbsence, HOST_PROVENANCE, isAnsweredApprovalDenial, isHostApprovalCancelledDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision, type DecisionProvenance } from "../permissions/approval-gate.js";
+import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalTargetFor, approvalTargetAbsence, HOST_PROVENANCE, isAnsweredApprovalDenial, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision, type DecisionProvenance } from "../permissions/approval-gate.js";
 import { answeredPermission, approvalFailureOutcome as getApprovalFailureOutcome, hostRefusalOfApproval, hostShutdownDenial, isSelectedRefusal, refusal, userAbortRefusal } from "./pipeline/approval-outcome.js";
 import {
   buildPermissionEvaluationContext,
@@ -116,6 +117,7 @@ import {
   buildRuntimeAllowedDirectories,
   directoryKey,
   isFilesystemRootPath,
+  isPathAllowed,
   pickClosestParent,
   validateDirectoryAddition,
 } from "../permissions/allowed-directories.js";
@@ -189,6 +191,7 @@ import {
 // invocation-authorization.ts. The shared initial state and abort terminal
 // live in invocation-context.ts.
 import { createInvocationContext, returnUserAbort } from "./pipeline/invocation-context.js";
+import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn } from "./pipeline/turn-denials.js";
 import type { RationaleHostRuntime } from "./pipeline/rationale-orchestrator.js";
 import type { RationaleExecutorControlOutcome } from "./pipeline/rationale-pr1-contract.js";
 import {
@@ -1818,7 +1821,7 @@ async function runToolInvocationAttempt(
     };
     const requestOutOfAllowedDirectoryAccess = async (
       // `realPath`: the resolved location in its on-disk spelling; `canonicalPath` is the case-folded matching form.
-      outOfAllowedTarget: { filePath: string; canonicalPath: string; realPath: string },
+      outOfAllowedTarget: { filePath: string; canonicalPath: string; realPath: string; outsideWrite?: true | undefined },
       dirLayerResult: PermissionCheckResult,
       requestSensitivePathPattern: string | null,
       reviewerPathFields: readonly string[],
@@ -2022,6 +2025,25 @@ async function runToolInvocationAttempt(
       const auditDirectoryToolCall = auditCurrentToolCall;
       type DirectoryAuditPermission = PermissionCheckResult | { decision: "deny"; reason: string; provenance?: never };
       if (services.approvalGate && !headless) {
+        // Only a card that asks for a write outside the allowed folders takes part in the turn's record of denials; a read, a
+        // network request or any other reason asks again.
+        const asksOutsideWrite = (invocationCategory === "write" || invocationCategory === "shell")
+          && (outOfAllowedTarget.outsideWrite === true || (memoryRequest?.paths ?? []).some(({ lexical, canonical, runtimePath, effect }) => effect === "write"
+            && !isPathAllowed(directoryKey(lexical, caseFoldForMatch(foldCanonicalPathSeparators(runtimePath ?? canonical))), { directories: directoryScope })));
+        // The user already denied this exact call in this turn: refuse it without asking again.
+        const deniedCall = deniedCallKey({
+          source, toolName: toolUse.name, input: finalInput, pathFields: tool.pathFields ?? [], cwd: executionCwd, canonicalTargets,
+          terminal: terminalScope,
+        });
+        if (asksOutsideWrite && deniedEarlierInTurn(deniedCall)) {
+          const msg = t("be_executor.approvalDeniedEarlierInTurn", { name: toolUse.name });
+          const durationMs = Date.now() - startTime;
+          emitToolStart(callbacks, toolUse.name, finalInput, meta);
+          callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
+          await auditDirectoryToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime,
+            refusal("user denied this call earlier in the turn", HOST_PROVENANCE), Infinity, invocationPermissionContext, invocationCategory, executionCwd);
+          return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs }) };
+        }
         type PermissionCheckResult = DirectoryAuditPermission;
         type DirectoryAuditArgs<Args extends AuditToolCallArgs = AuditToolCallArgs> = {
           [Index in keyof Args]: Index extends "8" ? PermissionCheckResult : Args[Index];
@@ -2160,6 +2182,8 @@ async function runToolInvocationAttempt(
           }
           const hostFailure = surfaceRefused ? { content: dirLayerResult.reason, permission: dirLayerResult }
             : approvalFailureOutcome(decision, toolUse.name, dirLayerResult);
+          const deniedPermission = hostFailure?.permission ?? { ...dirLayerResult, decision: "deny" as const };
+          if (asksOutsideWrite && !isHostApprovalRejectedDecision(decision) && deniedPermission.provenance.kind === "answered") noteDeniedInTurn(deniedCall);
           const msg = hostFailure?.content ?? (
             t("be_executor.dirPolicyUserDenied", { name: toolUse.name, filePath: outOfAllowedTarget.filePath })
             + buildPolicyDenialGuidance({
@@ -2175,7 +2199,7 @@ async function runToolInvocationAttempt(
           emitToolStart(callbacks, toolUse.name, finalInput, meta);
           callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
           await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime,
-            hostFailure?.permission ?? { ...dirLayerResult, decision: "deny" }, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
+            deniedPermission, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
           return { allowed: false as const, approvalDecision: decision, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs }) };
         };
         assertIssuedConversationShellRoute(hostShellExecutionPlan);
@@ -2593,9 +2617,13 @@ async function runToolInvocationAttempt(
             && containedPreCardParseWanted(finalInput.command, resolvedCwd)) {
             // The tool refuses a dynamic path operand after consent on this route, so an attended request is refused before its card.
             // The approved run takes this parse instead of launching its own.
-            const parsed = await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal);
+            // A variable operand the text proves needs no parser, so the answer does not change with the parser's speed.
+            const proven = containedVariableOperandViolation(finalInput.command, resolvedCwd, executionCwd,
+              invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories);
+            const parsed = proven === undefined
+              ? await parsePowerShellAstBeforeCard(finalInput.command, resolvedCwd, hostShellExecutionPlan, sessionId, abortSignal) : undefined;
             preCardPowerShellParse = parsed;
-            const violation = parsed === undefined ? null : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
+            const violation = parsed === undefined ? proven : withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
               parsed.ast, resolvedCwd, executionCwd, invocationRuntimeAllowedDirectories, blockReadsOutsideWorkingDirectories, parsed.command, undefined, undefined,
               invocationPermissionContext.windowsNativeInvocation));
             // Only an operand the parser leaves unresolved, or a pipeline target or command that comes from a variable or a subexpression;
@@ -2693,7 +2721,7 @@ async function runToolInvocationAttempt(
             ],
           };
           const resolution = await requestOutOfAllowedDirectoryAccess(
-            { filePath: shellPathViolation.path, canonicalPath, realPath },
+            { filePath: shellPathViolation.path, canonicalPath, realPath, outsideWrite: shellPathViolation.outsideWrite },
             dirLayerResult,
             null,
             [],

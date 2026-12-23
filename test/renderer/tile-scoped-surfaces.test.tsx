@@ -49,6 +49,31 @@ function permissionSubscription(name: string): ReturnType<typeof vi.fn> {
   return (window.ave.permission as unknown as Record<string, ReturnType<typeof vi.fn>>)[name]!;
 }
 
+describe("find in the conversation with two tiles", () => {
+  it("moves and marks the current hit only in the focused conversation", async () => {
+    const { container } = await renderApp({ hasApiKey: true, currentSession: "previous",
+      history: { sessionId: "previous", messages: [{ index: 0, role: "user", content: "a needle" }, { index: 1, role: "assistant", content: "an answer" }] } });
+    const tiles = await splitIntoTwoTiles(container);
+    const messageIn = (tile: typeof tiles[number]) => tile.element.querySelector('[data-chat-entry-index="0"]');
+    await waitFor(() => { for (const tile of tiles) expect(messageIn(tile)).not.toBeNull(); });
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    for (const focused of tiles) {
+      await focusTile(focused);
+      fireEvent.keyDown(window, { key: "f", code: "KeyF", ctrlKey: true });
+      fireEvent.change(await screen.findByTestId("unified-search-input"), { target: { value: "needle" } });
+      scroll.mockClear();
+      await advanceAnimationFrame();
+      for (const tile of tiles) {
+        expect(scroll.mock.contexts.some(element => tile.element.contains(element as Element))).toBe(tile === focused);
+        expect(messageIn(tile)?.outerHTML.includes("to-primary")).toBe(tile === focused);
+      }
+      fireEvent.change(screen.getByTestId("unified-search-input"), { target: { value: "" } });
+      await advanceAnimationFrame();
+    }
+    scroll.mockRestore();
+  });
+});
+
 describe("permission disclosure history with two tiles", () => {
   it("subscribes and renders once for the window, not once per tile", async () => {
     const { container } = await renderApp({ hasApiKey: true });
@@ -2541,7 +2566,7 @@ describe("notices with two tiles", () => {
     const { container, emitNotificationToast } = await renderApp({ hasApiKey: true });
     await splitIntoTwoTiles(container);
     await act(async () => { emitNotificationToast({ id: "main:1", createdAt: Date.now(), kind: "system", title: "완료", body: "창 전체에 한 번" }); });
-    await waitFor(() => expect(screen.getByTestId("notification-bell-count")).toHaveTextContent("1"));
+    await waitFor(() => expect(screen.getByTestId("notification-bell")).toHaveAccessibleName(/알림 1개$/));
     expect(toasts(container)).toHaveLength(0);
     expect(container.querySelectorAll('[data-testid="composer-toast-dock"] [data-testid="status-toast"]')).toHaveLength(0);
     fireEvent.click(screen.getByTestId("notification-bell"));

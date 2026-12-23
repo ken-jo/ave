@@ -21,7 +21,7 @@ import { configureHostExecutable, configureHostResources, getConfiguredHostResou
  * The remaining inline glue here is the earliest bring-up (core services,
  * approval gate, permission manager, routines store, plugin runtime) plus the
  * tail lifecycle hooks (watcher telemetry, shutdown-hook diff-cache cleanup,
- * starred/feedback stores, release prep). Everything with real weight lives in
+ * starred store, release prep). Everything with real weight lives in
  * a focused step module:
  *
  *   steps/network-fetch-setup     Electron fetch surface (net + private + plugin
@@ -90,7 +90,7 @@ import { finishPreBootTiming, markPreBoot } from "./main/pre-boot-timing.js";
 import { writeExitDiagnostic } from "./shared/exit-diagnostic.js";
 import { configureTracing, parseTelemetrySpec } from "./engine/telemetry/tracing.js";
 import { getAveAppVersion } from "./shared/app-version.js";
-import { ensureAveHomePrivate, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
+import { ensureAveHomePrivate, aveHome, getAveHomePrivacyFailure, setAveHomePrivacyAtBoot, setAveHomeWriteCheckFailureReporter, setAveHomeConfigurationRefusedAtBoot } from "./shared/ave-home.js";
 import { migrateAveHomeConfigurationAtBoot } from "./shared/ave-home-configuration.js";
 import { evaluateAveHomeTrustAtBoot, finishAveHomeInheritanceScan } from "./shared/ave-home-trust.js";
 import { isAveHomeConfigurationOwner } from "./shared/ave-home-configuration-access.js";
@@ -132,6 +132,7 @@ import { snapshotA2ARemoteGates } from "./main/a2a-remote-gates.js";
 import { buildSingleFlightAgentActionApprover } from "./permissions/agent-action-approver.js";
 import { PluginBundleLifecycle } from "./plugins/plugin-bundle-lifecycle.js";
 import { configureChatGptPlanRuntime } from "./main/chatgpt-plan/runtime.js";
+import { configureSubscriptionProxy } from "./main/subscription-proxy.js";
 import { configureClaudeCodeReleaseFetch } from "./main/claude-code-authenticity.js";
 const log = createLogger("ave");
 // Passing boots finish the approval-gate window in about 50 ms.
@@ -232,6 +233,7 @@ export async function bootstrap(
     log.info({ phase: `home-protection-${step}`, durationMs: Math.round(durationMs) }, "boot: phase completed");
   });
   setAveHomePrivacyAtBoot(homePrivacy);
+  setAveHomeWriteCheckFailureReporter((failure) => log.warn(failure, "ave_home_write_check_failed"));
   if (homePrivacy.enforcement === "win32-dacl" && homePrivacy.removedRootAces !== undefined) {
     log.info({ phase: "home-protection", outcome: "repaired", removedAceCount: homePrivacy.removedRootAces }, "ave_home_root_dacl_reapplied");
   }
@@ -776,6 +778,8 @@ export async function bootstrap(
   // Claude Code publisher verification on Linux fetches Anthropic's signed release metadata through the host network stack (OS proxy and trust store)
   // behind its own request allowlist. Configured before the subscription service is first created.
   configureClaudeCodeReleaseFetch(host.networkFetch);
+  // Every subscription runtime starts on the route the host resolves for its provider.
+  configureSubscriptionProxy(host.resolveProviderRoutes);
   // ChatGPT plan usage keeps its account record in the encrypted secret store and sends every request through the
   // host network stack behind its own egress allowlist. Configured before the subscription service is first created.
   configureChatGptPlanRuntime({

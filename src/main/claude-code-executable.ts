@@ -1,22 +1,7 @@
-import { promises as fs } from "node:fs";
 import { authenticateClaudeCodeExecutable } from "./claude-code-authenticity.js";
-import { openClaudeCodeRuntimeCopy } from "./subscription-runtime-copies.js";
-import {
-  hashExecutableFile, openExecutableFile, verifyCodexExecutableArtifact, type CodexExecutableArtifact,
-} from "./codex-executable-artifact.js";
-import {
-  assertCodexExecutableLocation, assertCodexPrivateRuntimeDirectory, type CodexLocationTrustInputs,
-} from "./codex-executable-location.js";
+import { openExecutableFile } from "./codex-executable-artifact.js";
+import { assertCodexExecutableLocation, type CodexLocationTrustInputs } from "./codex-executable-location.js";
 import { isNativeExecutableFile } from "./native-executable-format.js";
-import type { CliDiscoveryEnvironment } from "./user-cli-discovery.js";
-
-export interface ClaudeCodeExecutable {
-  readonly executable: string;
-  readonly identity: string;
-  readonly verify: () => Promise<void>;
-  // Drops this pin's hold; the copy stays for reuse until a sweep finds it unreferenced.
-  readonly discard: () => Promise<void>;
-}
 
 export class ClaudeCodeNativeRequiredError extends Error {
   constructor() {
@@ -46,50 +31,22 @@ function sourceLocationTrust(candidate: string, source: string, platform: NodeJS
   return {};
 }
 
-async function contentHash(path: string, trustInputs: CodexLocationTrustInputs): Promise<string> {
-  await assertCodexExecutableLocation(path, "native", trustInputs);
-  const file = await openExecutableFile(path);
-  try { return await hashExecutableFile(file); } finally { await file.close(); }
-}
-
-// Only native bytes are admitted; scripts and package launchers are never probed or executed. `releaseFetch` carries Linux release-metadata requests.
-export async function pinClaudeCodeExecutable(
+// Only native bytes from the publisher are admitted; scripts and package launchers are never probed or executed. `executable` is the real path of
+// `candidate`, `tempDir` holds the verifier's own files, and `releaseFetch` carries Linux release-metadata requests.
+export async function admitClaudeCodeExecutable(
   candidate: string,
-  runtimeDirectory: string,
-  discovery: CliDiscoveryEnvironment,
+  executable: string,
+  tempDir: string,
+  platform: NodeJS.Platform,
   releaseFetch: typeof fetch,
-): Promise<ClaudeCodeExecutable> {
-  const source = await fs.realpath(candidate);
-  if (isNpmInstallation(candidate) || isNpmInstallation(source) || /\.(?:cmd|bat|[cm]?js)$/iu.test(source)) {
+): Promise<void> {
+  if (isNpmInstallation(candidate) || isNpmInstallation(executable) || /\.(?:cmd|bat|[cm]?js)$/iu.test(executable)) {
     throw new ClaudeCodeNativeRequiredError();
   }
-  const trustInputs = sourceLocationTrust(candidate, source, discovery.platform);
-  await assertCodexExecutableLocation(candidate, "native", trustInputs);
-  const input = await openExecutableFile(source);
+  await assertCodexExecutableLocation(candidate, "native", sourceLocationTrust(candidate, executable, platform));
+  const input = await openExecutableFile(executable);
   try {
-    if (!await isNativeExecutableFile(input, discovery.platform, process.arch)) throw new ClaudeCodeNativeRequiredError();
+    if (!await isNativeExecutableFile(input, platform, process.arch)) throw new ClaudeCodeNativeRequiredError();
   } finally { await input.close(); }
-  const sourceHash = await contentHash(source, trustInputs);
-  await assertCodexPrivateRuntimeDirectory(runtimeDirectory, "native");
-  const copy = await openClaudeCodeRuntimeCopy(source, runtimeDirectory, sourceHash, discovery.platform, process.arch, trustInputs);
-  try {
-    const artifact: CodexExecutableArtifact = Object.freeze({ executable: copy.executable, contentHash: sourceHash, companion: null });
-    await authenticateClaudeCodeExecutable(artifact.executable, source, sourceHash, discovery.platform, process.arch, releaseFetch);
-    const verify = async (): Promise<void> => {
-      await assertCodexExecutableLocation(candidate, "native", trustInputs);
-      if (await fs.realpath(candidate) !== source || await contentHash(source, trustInputs) !== sourceHash) {
-        throw new Error("Subscription executable changed");
-      }
-      await verifyCodexExecutableArtifact(artifact, "native");
-    };
-    await verify();
-    await copy.admitted();
-    return Object.freeze({ executable: artifact.executable,
-      identity: JSON.stringify([source, sourceHash]), verify,
-      discard: copy.release,
-    });
-  } catch (error) {
-    await copy.reject();
-    throw error;
-  }
+  await authenticateClaudeCodeExecutable(executable, tempDir, platform, process.arch, releaseFetch);
 }

@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { entryPaths, writeDenyPaths } from "../../__tests__/support/filesystem-policy-paths.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { ReadFileTool } from "../../tools/file-tools.js";
 import { assertReadableFilePath } from "../../tools/file-read-core.js";
 import { validateShellCommandPathPolicy } from "../../tools/shell-path-policy.js";
@@ -19,6 +20,8 @@ import {
   getRuntimeSensitiveKeyPaths,
   isSensitivePath,
 } from "../sensitive-paths.js";
+
+withTemporaryPolicyHome();
 
 describe("native host external key path protection", () => {
   let root: string;

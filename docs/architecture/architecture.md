@@ -1141,9 +1141,9 @@ Important rules:
   guidance, hook context and the re-prompt are not re-sent. Composer-queue
   steering has no keyboard proof, so it keeps its other-principal treatment and
   is not re-sent either; when the turn had any, retry shows a notice saying so.
-- Window notices, including foreground turn-end records, enter the bell's session
-  history rather than the composer notification area. OS delivery keeps its focus,
-  settings and cooldown gates and also records the event in the bell. Approval
+- Window notices, including foreground turn-end records, enter the notices
+  button's session history rather than the composer notification area. OS delivery keeps its focus,
+  settings and cooldown gates and also records the event there. Approval
   and ask-user requests stay on their cards and never enter the in-app history.
 - The main window uses one responsive layout. A wide canvas may show up to
   four conversations; a narrow canvas draws the focused tile while preserving
@@ -1498,10 +1498,11 @@ one-hour write (`cache_creation.ephemeral_1h_input_tokens`); otherwise the
 request counts as five minutes (`writtenPromptCacheTtl`).
 
 The system prompt holds only resident sections: role, safety, AGENTS.md, tool
-strategy, the loaded tool listing, environment and the continuity guard. Two
+strategy, browser guidance and the sources of loaded extension tools,
+environment and the continuity guard. Two
 turns of one conversation therefore send the same system bytes, and a change
 between turns does not rewrite the cached system block and the history behind
-it. The tool listing follows the tool scope, as the tools array does, and the
+it. That browser and source section follows the tool scope, as the tools array does, and the
 tools array is first in the provider's order. The system prompt changes only
 on a resident change (AGENTS.md, locale, tool scope, environment). When it
 changes, the turn stops replaying every signed thinking block, because each
@@ -1790,6 +1791,40 @@ and Codex subscription requests to this contract. It owns the model-visible
 request projection; transport adapters retain their wire formats, credentials,
 and native session state. Subscription credentials never become API keys, and
 an unavailable connection never silently selects another authentication route.
+
+### Provider network route
+
+Every API-key model call, provider embedding, memory model download and Vertex
+access token goes through one transport,
+[`provider-transport.ts`](../../src/main/provider-transport.ts). There is no
+host-specific route, and a model call without this transport is refused.
+
+- Each connection takes its route from the upstream proxy resolver: proxy
+  variables and `NO_PROXY`, then the computer's proxy or PAC answer. Loopback is
+  always direct. The resolver caches an answer briefly and asks again after a
+  failed connection; sockets belong to one route and are never reused on another.
+- A configured proxy that fails is reported and never bypassed. A direct route
+  is used only when the PAC answer lists it or the computer has no proxy.
+- A password in a proxy variable is sent to that proxy only. SOCKS is refused,
+  and `ALL_PROXY` is ignored here; only the sandbox's upstream proxy follows it.
+- Node cannot sign in with Kerberos or NTLM, so a proxy that needs either is
+  reported as asking for a password.
+- The vendors' own services are verified with the bundled roots plus the
+  corporate certificate when it is turned on. A server that the person or an
+  installed preset configured is also verified with the computer's store, which
+  is read once, at the first such connection (about 0.2 s).
+- The transport uses Node sockets, not Chromium's: Chromium allows six HTTP/1.1
+  connections per host, which starves parallel streams to a local server, and on
+  macOS and Linux it ends HTTP/2 streams when the network changes.
+
+The proxy variables also apply to the app's default Chromium session, so model
+lists, web tools, plugin requests, MCP over HTTP, the ChatGPT plan and
+marketplace downloads take the same route. That session cannot send a password
+and Ave does not support SOCKS, so when a variable carries a password or names a
+SOCKS proxy the session keeps the computer's settings.
+Browser tabs, sign-in windows, MCP apps and the updater keep the computer's
+settings. The sandbox's upstream proxy setting stays separate: it governs what
+confined commands may reach.
 
 The [installed CLI subscription runtime](claude-code-subscription-runtime.md)
 defines its model selection, billing disclosure and isolated authentication.
@@ -2987,11 +3022,13 @@ Key boundaries:
   state receives a 4xx without consuming the waiter, and rejection logs omit
   query values. A matching provider error is returned as validated error fields.
   Plugins must use PKCE S256 together with that state. Protocol 4 was never
-  released. Ave 0.15.0 introduced protocol 5, and Ave 0.16.0 continues to
+  released. Ave 0.15.0 introduced protocol 5, and Ave 0.17.0 continues to
   serve it exclusively. Protocol negotiation rejects older contracts before
   activation. Extensions that call the device-code methods introduced in
   0.16.0 declare `requires.hostProtocol: "5"` and
-  `requires.minAppVersion: "0.16.0"`.
+  `requires.minAppVersion: "0.16.0"`. Extensions that declare
+  `runtimeDependencies` or call `publishWorkerOutput` declare
+  `requires.minAppVersion: "0.17.0"`.
   The [protocol contract](../design/plugin-hostapi-protocol.md#331-host-validated-loopback-oauth)
   and [author guide](../guides/plugin-development.md#loopback-oauth-with-pkce) own
   the wire and migration details.
@@ -3028,11 +3065,15 @@ Key boundaries:
   declares one `firstTask` and up to five `highlights`; the host asks each as a
   tile overlay card once and remembers the answer — accept, later, or never — in
   `~/.ave/onboarding/proposals.json`. Accepting performs the declared `action`
-  and only that (prefill the visible composer, or move the settings view onto a
-  destination written `<tab>` or `<tab>/<section>`, so the reader lands on the
-  control rather than on the page that holds it); nothing auto-submits, starts a
-  turn, or invokes a tool, and undeclared or unusable extensions produce no
-  proposal. The host validates both halves of the path against the tabs and
+  and only that: send the sentence the card shows, or move the settings view
+  onto a destination written `<tab>` or `<tab>/<section>`, so the reader lands on
+  the control rather than on the page that holds it. The card shows the whole
+  sentence above its buttons, with hidden characters spelled out, and pressing the button sends exactly that text as
+  the user's message in the conversation that showed the card, through the
+  ordinary send path; the composer's draft stays as it is. A sentence that
+  cannot be sent leaves the card unanswered, and one that reads as a slash command
+  is not offered. Nothing is sent without that press,
+  and undeclared or unusable extensions produce no proposal. The host validates both halves of the path against the tabs and
   sections its build ships and rejects the manifest otherwise;
 - no package locks or privileges itself. The manifest's retired
   `installPolicy` and `publisher` are refused at install and ignored, with one
@@ -3766,29 +3807,25 @@ rule scope while editing. A forced one-shot request never offers remembered allo
 
 The [builtin shell sandbox policy](permission-policy-design.md#os-shell-sandbox-policy)
 defines writes within project and temporary roots, mandatory control-file
-write denies for repository configuration, hooks and pointers, bounded nested
-repository discovery, broad reads subject to existing protections, domain approval
+write denies for repository configuration, hooks and pointers, protection of
+each write root's own repository without walking the project, broad reads subject to existing protections, domain approval
 through the local egress proxy, and denied Unix sockets. Inactive shell
 confinement remains visible in the chat header and Settings through a
 persistent reason-bearing status. Workspace terminals, plugin network and
 worker control channels retain their own contracts.
 
-Write-policy preparation can remove a broad root's grant when bounded
-repository discovery cannot complete. Independently scanned narrower roots,
-including the working directory and private temporary directory, keep their
-own grants; removing an ambient temporary-root grant does not deny those
-children. The linked policy owns discovery and serialized-policy limits.
-The command result reports why access was narrowed,
-which roots lost their grants and which roots remain writable.
+Write-policy preparation removes a root's grant when its route is not proven
+local or, on Linux, when a writable link could replace a protected path. A `.git`
+that cannot be read refuses the command. Narrower roots keep their own grants. The linked policy owns the
+serialized-policy limits. The command result names each withheld root.
 
 Existing repository metadata permits index/ref updates, commits, branches and
 stashes. macOS blocks new `.git` entries and requires the existing approved
 host route. Linux deny-mounts existing Git controls only, preserving missing
-routing records as absent, and re-scans nested controls before each command.
-After confirmed exit it atomically quarantines newly appeared controls,
-new or replaced marker entries, new submodule/private-worktree stores,
-newly materialized pre-resolved stores and reserved bare-layout entries within
-discovery coverage and the final effective write grants. Inaccessible control
+routing records as absent, and reads the write root's own controls before each
+command. After confirmed exit it atomically quarantines newly appeared controls,
+new or replaced marker entries, newly materialized pre-resolved stores and
+reserved bare-layout entries within the final effective write grants. Inaccessible control
 subtrees are excluded; a whole-entry move that would include protected state
 fails visibly instead. New routing or directory links cannot authorize cleanup
 targets. The entries remain recoverable, and existing result and terminal
@@ -4909,7 +4946,12 @@ in its directory.
   deadline. The script uses up to three
   seconds per target and twelve seconds overall, with one second reserved for
   exit. The host can wait up to three seconds for a sent datagram within that
-  measurement deadline. The plain exit check uses the remaining startup
+  measurement deadline. The background feature admission reads only the exit
+  result, so it gets its answer when the container exits while that wait goes
+  on; the next admission check starts after the wait, and quit ends it. A check
+  that needs the full result can run beside it, with a listener and nonce of its
+  own. The plain exit
+  check uses the remaining startup
   budget if the invocation listener is unavailable. A measured launch's exit
   result determines shell availability.
   `rawIp: "blocked"` requires the control to pass, an IPv4 local `10013`

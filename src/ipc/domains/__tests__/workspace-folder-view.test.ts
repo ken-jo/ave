@@ -6,6 +6,7 @@ import fsModule, { type Dirent } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, sep } from "node:path";
+import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 
@@ -46,6 +47,7 @@ vi.mock("../../../main/windows-path-kind-launcher.js", async (original) => {
 });
 
 import { registerWorkspaceHandlers } from "../workspace.js";
+import * as readableFilePath from "../../../tools/file-read-core.js";
 import * as permissionLog from "../../../lib/permission-log.js";
 import * as fileAccessPolicy from "../../../tools/file-access-policy.js";
 import { localFs } from "../../../shared/local-path-io.js";
@@ -920,6 +922,35 @@ describe("workspace.openPath", () => {
       additionalDirectories.value = [root];
       rmSync(swapped, { force: true });
     }
+  });
+
+  it.each(["openPath", "saveEdit"] as const)("%s: does nothing once the clicked page is gone after the first check", async (action) => {
+    const target = join(root, "page-gone.txt");
+    const text = "before\n";
+    writeFileSync(target, text);
+    const event = frameEvent();
+    const leave = () => { event.senderFrame.detached = true; };
+    const spy = process.platform === "win32"
+      ? vi.spyOn(localFs, "stat").mockImplementationOnce(((stat) => (verdict) => { leave(); return stat(verdict); })(localFs.stat))
+      : vi.spyOn(fsModule.promises, "stat").mockImplementationOnce(((stat) => async (...args) => { leave(); return stat(...args); })(fsModule.promises.stat));
+    const request = { projectRoot: root, path: target, intent: GESTURE, baseHash: createHash("sha256").update(text).digest("hex"), text: "after\n" };
+    try {
+      expect(await invoke(CHANNELS.workspace[action], event, request)).toEqual({ ok: false, error: "unauthorized" });
+      expect(event.senderFrame.detached).toBe(true);
+      expect(openPathMock).not.toHaveBeenCalled();
+      expect(readFileSync(target, "utf8")).toBe(text);
+    } finally {
+      spy.mockRestore();
+      rmSync(target, { force: true });
+    }
+  });
+
+  it("searches no folder outside the registered projects, even a readable one", async () => {
+    const readable = vi.spyOn(readableFilePath, "assertReadableFilePath").mockReturnValueOnce({ ok: true, resolved: outside });
+    try {
+      expect(await invoke(CHANNELS.workspace.searchFiles, frameEvent(), "secret", { folder: outside })).toEqual({ ok: false, error: "folder-not-allowed" });
+      expect(readable).toHaveBeenCalledOnce();
+    } finally { readable.mockRestore(); }
   });
 
   it("reports the default app's failure without claiming success", async () => {

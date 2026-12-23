@@ -871,9 +871,6 @@ export function buildInternalApiSurface() {
       ipcRenderer.invoke(CHANNELS.logs.tail, args),
   },
 
-  submitFeedback: async (payload: { sessionId: string; messageIndex: number; rating: "up" | "down"; reason?: string }) =>
-    ipcRenderer.invoke(CHANNELS.feedback.submit, payload) as Promise<{ ok: boolean; error?: string }>,
-
   onViewActivate: (handler: (viewKey: string, settingsTab?: string) => void) => {
     const listener = (_event: unknown, payload: { viewKey?: string; settingsTab?: string }) =>
       handler(payload?.viewKey ?? "home", typeof payload?.settingsTab === "string" ? payload.settingsTab : undefined);

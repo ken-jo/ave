@@ -11,6 +11,7 @@ import {
 } from "../../shared/subscription-runtime.js";
 import {
   resolveClaudeCodeSubscriptionExecutable,
+  claudeCodeAccount,
   sanitizedClaudeCodeEnvironment,
 } from "../claude-code-subscription-client.js";
 import { claudeCodeMcpToolNames } from "../claude-code-conversation-runtime.js";
@@ -23,6 +24,7 @@ import type { ClaudeCodeConversationRuntimeOptions } from "../claude-code-conver
 import { claudeCodePrintArgs } from "../claude-code-stream.js";
 import { catalogChatModelIds } from "../../shared/model-catalog/vendor-models.js";
 import { readFileSync } from "node:fs";
+import { userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 
 function fakeCodexClient(): CodexAppServerClient {
@@ -273,5 +275,30 @@ describe("subscription credentials remain owned by the CLI", () => {
     // The one CLAUDE_ variable present is Ave's own: the isolated config dir, never the user's real one.
     expect(env.CLAUDE_CONFIG_DIR).toBe(home);
     expect(env.HOME).toBe(home);
+  });
+
+  it("uses the account's home only in the packaged macOS app", () => {
+    for (const platform of ["darwin", "linux", "win32"] as const) expect(claudeCodeAccount(platform)).toBeUndefined();
+    Object.defineProperty(process.versions, "electron", { value: "1.0.0", configurable: true });
+    try {
+      for (const platform of ["linux", "win32"] as const) expect(claudeCodeAccount(platform)).toBeUndefined();
+      expect(claudeCodeAccount("darwin")).toEqual({ home: userInfo().homedir, username: userInfo().username });
+    } finally { Reflect.deleteProperty(process.versions, "electron"); }
+  });
+
+  it("keeps the isolated home in a development run that is marked as isolated", async () => {
+    vi.resetModules();
+    vi.doMock("../../shared/ave-home-test-guard.js", async (original) => ({ ...await original<object>(), AVE_HOME_ISOLATION_GUARD_ACTIVE: false }));
+    try {
+      const client = await import("../claude-code-subscription-client.js");
+      vi.stubEnv("AVE_HOME_ISOLATION_GUARD_ACTIVE", "1");
+      expect(client.claudeCodeAccount("darwin")).toBeUndefined();
+      vi.stubEnv("AVE_HOME_ISOLATION_GUARD_ACTIVE", undefined);
+      expect(client.claudeCodeAccount("darwin")).toEqual({ home: userInfo().homedir, username: userInfo().username });
+    } finally {
+      vi.unstubAllEnvs();
+      vi.doUnmock("../../shared/ave-home-test-guard.js");
+      vi.resetModules();
+    }
   });
 });

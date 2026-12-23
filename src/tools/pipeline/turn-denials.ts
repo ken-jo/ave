@@ -14,7 +14,7 @@ export function runWithTurnDenials<T>(run: () => Promise<T>): Promise<T> {
 }
 
 /** The identity of a call: its tool, each path field with its targets in the permission matching form (case and separators
- * folded), and its other arguments. */
+ * folded), its other arguments and, for a command typed into the user's terminal, that terminal's tab and folder. */
 export function deniedCallKey(call: {
   source: string;
   toolName: string;
@@ -23,6 +23,8 @@ export function deniedCallKey(call: {
   cwd: string;
   /** The call's resolved targets, as the permission check matches them. */
   canonicalTargets: readonly { filePath: string; canonicalPath: string }[];
+  /** The sealed terminal target: the arguments name neither its folder nor, usually, its tab. */
+  terminal?: { tabId: string; cwdForMatch: string } | undefined;
 }): string {
   // A path value is compared through its resolved target, so d:\x, D:\x and D:/x are one call; a value with no target stays as
   // written. Each stays under its field: the same path under another field is another call.
@@ -37,7 +39,8 @@ export function deniedCallKey(call: {
   };
   const targets = call.pathFields.map((field) => [field, values(field).map(target)]);
   const args = Object.fromEntries(Object.entries(call.input).filter(([field]) => !call.pathFields.includes(field)));
-  return sha256Hex(canonicalStringify({ source: call.source, tool: call.toolName, targets, args }));
+  const terminal = call.terminal === undefined ? null : { tabId: call.terminal.tabId, folder: call.terminal.cwdForMatch };
+  return sha256Hex(canonicalStringify({ source: call.source, tool: call.toolName, targets, args, terminal }));
 }
 
 /** True when the user denied this exact call earlier in the turn the caller runs inside. */

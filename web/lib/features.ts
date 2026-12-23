@@ -117,7 +117,7 @@ const ko: Pages = {
       { q: "승인 창이 떠 있는 동안 페이지가 바뀌면요?", a: "그 동작은 아무것도 하지 않습니다. 에이전트가 다시 시도하면 바뀐 페이지를 기준으로 다시 묻습니다." },
       { q: "직접 페이지를 조작한 뒤 돌려주면 어떻게 되나요?", a: "에이전트가 바뀐 페이지를 다시 읽습니다. 넘겨받기 전에 대기 중이던 동작은 다시 실행하지 않습니다." },
       { q: "열 수 없는 주소는 어떻게 되나요?", a: "http나 https가 아니거나 주소에 자격 증명이 들어 있으면 승인 창을 띄우지 않고 바로 거부합니다." },
-      { q: "화면을 캡처할 수도 있나요?", a: "네. browser_screenshot은 탭에 보이는 화면을 캡처합니다. 텍스트 개요만으로 부족할 때 씁니다." },
+      { q: "화면을 캡처할 수도 있나요?", a: "네. 에이전트가 탭에 보이는 화면을 캡처합니다. 텍스트 개요만으로 부족할 때 씁니다." },
       { q: "루틴에서도 브라우저를 쓸 수 있나요?", a: "아니요. 루틴과 헤드리스 실행에는 브라우저 도구가 주어지지 않습니다." },
     ],
     next: {
@@ -487,7 +487,7 @@ const en: Pages = {
       { q: "What if the page changes while the approval card is open?", a: "The action does nothing. If the agent tries again, it asks about the page as it is now." },
       { q: "What happens when I hand a page back?", a: "The agent takes a fresh look at the page. It discards any action that was waiting when you took over." },
       { q: "What about addresses it can’t open?", a: "Anything that isn’t http or https, or that carries credentials in the address, is refused without showing an approval card." },
-      { q: "Can it take a screenshot?", a: "Yes. browser_screenshot captures what a tab shows, for when the text outline isn’t enough." },
+      { q: "Can it take a screenshot?", a: "Yes. The agent can capture what a tab shows, for when the text outline isn’t enough." },
       { q: "Can routines use the browser?", a: "No. Routines and headless runs are not given the browser tools." },
     ],
     next: {

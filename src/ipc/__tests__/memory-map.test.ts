@@ -1,3 +1,4 @@
+import { unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
 import type { IpcDeps } from '../types.js';
@@ -35,7 +36,7 @@ const { invoke, providerEndpointId } = createMemoryMapInvoker(state.handles, hos
 it('projects host egress admission and refusal without the destination', () => {
   const capture = collectPermissionEvents();
   try {
-    createMemoryMapRuntime({ settingsService: { get: vi.fn() } } as unknown as IpcDeps, () => ({ ok: true, options: {} }), vi.fn());
+    createMemoryMapRuntime({ settingsService: { get: vi.fn() }, providerFetch: () => vi.fn() } as unknown as IpcDeps, () => ({ ok: true, options: {} }), vi.fn());
     const project = vi.mocked(createMemoryProviderEgress).mock.lastCall?.[2];
     expect(project).toBeDefined();
     project?.({ allowed: true, origin: 'https://example.com', method: 'POST' });
@@ -54,12 +55,12 @@ beforeEach(() => {
   Object.defineProperty(process, 'platform', { ...originalPlatform, value: 'linux' });
   vi.clearAllMocks(); state.handles.clear(); state.localConfined = true;
   state.status.mockReset().mockResolvedValue({ status: 'unconfigured' });
-  registerMemoryMapHandlers({ settingsService: { get: () => undefined, set: vi.fn(), hasStoredSecret: vi.fn(async () => false) } } as unknown as IpcDeps,
+  registerMemoryMapHandlers({ providerFetch: unusedProviderFetch, settingsService: { get: () => undefined, set: vi.fn(), hasStoredSecret: vi.fn(async () => false) } } as unknown as IpcDeps,
     raw => (raw as { projectRoot?: string } | undefined)?.projectRoot === '/denied' ? { ok: false, error: 'project-not-allowed' } : { ok: true, options: {} });
 });
 afterEach(() => { Object.defineProperty(process, 'platform', originalPlatform); });
 describe('memory retrieval embeddings over the memory-map runtime', () => {
-  const register = (settings: Record<string, unknown>) => registerMemoryMapHandlers({
+  const register = (settings: Record<string, unknown>) => registerMemoryMapHandlers({ providerFetch: unusedProviderFetch,
     settingsService: { get: (key: string) => settings[key], set: vi.fn(), hasStoredSecret: vi.fn(async () => false) },
   } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
   it('embeds in the warm inference session with the verified model folder, and releases it', async () => {
@@ -106,7 +107,7 @@ describe('memory map host boundary', () => {
     state.status.mockResolvedValue({ status: localModelPath ? 'ready' : 'unconfigured' });
     let config: MemoryEmbeddingConfig = { source: 'local', localModelPath };
     const set = vi.fn(async (_key: string, value: MemoryEmbeddingConfig) => { config = value; });
-    registerMemoryMapHandlers({
+    registerMemoryMapHandlers({ providerFetch: unusedProviderFetch,
       settingsService: {
         get: (key: string) => key === 'memoryEmbedding' ? config : undefined,
         hasStoredSecret: async (name: string) => name === 'llm.apiKey.openai',
@@ -139,7 +140,7 @@ describe('memory map host boundary', () => {
     const readMemoryPanelCatalog = vi.fn(() => ({ notes: [note] }));
     const options = { projectRoot: 'D:/workspace/example' };
     let authorized = true;
-    const { readSource } = registerMemoryMapHandlers({
+    const { readSource } = registerMemoryMapHandlers({ providerFetch: unusedProviderFetch,
       settingsService: { get: () => undefined },
       memoryManager: { readMemoryPanelCatalog, readManagedMemoryAt },
     } as unknown as IpcDeps, () => authorized ? { ok: true, options } : { ok: false, error: 'project-not-allowed' });
@@ -157,7 +158,7 @@ describe('memory map host boundary', () => {
   it('persists only host-versioned consent and clears it when returning to local', async () => {
     let config: unknown;
     const set = vi.fn(async (_key: string, value: unknown) => { config = value; });
-    registerMemoryMapHandlers({ settingsService: {
+    registerMemoryMapHandlers({ providerFetch: unusedProviderFetch, settingsService: {
       get: (key: string) => key === 'memoryEmbedding' ? config : key === 'llm' ? {} : {}, set,
       hasStoredSecret: async (key: string) => key === 'llm.apiKey.openai',
     } } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
@@ -174,7 +175,7 @@ describe('memory map host boundary', () => {
     let config: unknown; let release!: () => void; let started!: () => void;
     const waiting = new Promise<void>(resolve => { release = resolve; }); const entered = new Promise<void>(resolve => { started = resolve; });
     const set = vi.fn(async (_key: string, value: { source: string }) => { if (value.source === 'provider') { started(); await waiting; } config = value; });
-    registerMemoryMapHandlers({ settingsService: { get: (key: string) => key === 'memoryEmbedding' ? config : {}, set, hasStoredSecret: async (key: string) => key === 'llm.apiKey.openai' } } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
+    registerMemoryMapHandlers({ providerFetch: unusedProviderFetch, settingsService: { get: (key: string) => key === 'memoryEmbedding' ? config : {}, set, hasStoredSecret: async (key: string) => key === 'llm.apiKey.openai' } } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
     const old = invoke('settingsSet', { source: 'provider', providerId: 'openai', modelId: 'text-embedding-3-small', endpointId: await providerEndpointId(), consent: true }); await entered;
     const local = invoke('settingsSet', { source: 'local' }); release();
     expect(await old).toEqual({ ok: false, error: 'request-stale' }); expect(await local).toMatchObject({ ok: true });
@@ -189,7 +190,7 @@ describe('memory map host boundary', () => {
     const entered = new Promise<void>(resolve => { started = resolve; });
     const set = vi.fn();
     const transport = vi.fn();
-    registerMemoryMapHandlers({ singleHopNetworkFetch: transport, settingsService: {
+    registerMemoryMapHandlers({ providerFetch: () => transport, settingsService: {
       get: (key: string) => key === 'llm' ? { vendors: { openai: { baseUrl } } } : undefined,
       set,
       hasStoredSecret: async (name: string) => {
@@ -212,7 +213,7 @@ describe('memory map host boundary', () => {
     const set = vi.fn();
     const transport = vi.fn();
     registerMemoryMapHandlers({
-      singleHopNetworkFetch: transport,
+      providerFetch: () => transport,
       settingsService: {
         get: (key: string) => key === 'llm' ? {
           vendors: { openai: { baseUrl } },

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Plan test selection once; shards consume that exact file list.
-// Patch and category merges use affected tests; untrusted selections retain the full backstop.
+// Pull requests use affected tests; untrusted selections and every other event run the full suite.
 
 import { spawnSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -12,6 +12,7 @@ import { isCanonicalGitPath } from "./hooks/pre-push-markdown-policy.mjs";
 import {
   getRelatedCoverageFullReason,
   isCollectedVitestFile,
+  isPlaywrightSpec,
   isTestHelperModule,
   isTestOnlyDiff,
   isTestSupportFile,
@@ -25,7 +26,7 @@ import { ciShardCount, readPlanFile, runsCoverage } from "./verify-ci-shard-coun
 
 export { expandMustRunTests, MUST_RUN_TESTS_PATH, readPlanFile, testOnlyFilesForDiff };
 
-// Broad affected selections use the full suite on non-integration bases.
+// A change that reaches more tests than this uses the full suite on non-integration bases.
 export const AFFECTED_TEST_LIMIT = 600;
 
 // Computed imports escape the module graph and require full checks on non-integration bases.
@@ -40,7 +41,13 @@ const RELATIVE_PATH_LITERAL = /["'`](\.{1,2}\/[^"'`\s$]+)["'`]/gu;
 // Retain fixture-directory readers when split path joins hide the complete changed path.
 const FIXTURE_DIRECTORY_LITERAL = /["'`](?:[^"'`$\r\n]*\/)?fixtures(?:\/[^"'`$\r\n]*)?["'`]/u;
 // A root-level directory join names every path below that directory.
-const ROOTED_DIRECTORY_LITERAL = /\b(?:resolve|join)\(\s*[\w.]*(?:root|ROOT|Root|cwd\(\)|__dirname|dirname)[^)]*?["'`](src|test|scripts|config|resources|docs)\/?["'`]/gu;
+const ROOTED_DIRECTORY_LITERAL = /\b(?:resolve|join)\(\s*[\w.]*(?:root|ROOT|Root|REPO|cwd\(\)|__dirname|dirname)[^)]*?["'`](src|test|scripts|config|resources|docs)\/?["'`]/gu;
+// So does a bare directory passed to a walker or listed beside another one: walk("test"), ["src", "test"].
+const WALKED_DIRECTORY_LITERAL = /\b\w*(?:walk|readdir|glob|files)\w*\(\s*["'`](src|test|scripts|config|resources|docs)\/?["'`]/giu;
+const STRING_LIST = /\[(?:\s*["'`][^"'`\s$]+["'`]\s*,?)+\s*\]/gu;
+const DIRECTORY_ITEM = /["'`](src|test|scripts|config|resources|docs)\/?["'`]/gu;
+// Going up from the test's own directory reaches a tree too: join(__dirname, "..", "..").
+const PARENT_DIRECTORY_JOIN = /(?:\b__dirname|\bimport\.meta\.dirname|\bimport\.meta\.url\s*\)\s*\))((?:\s*,\s*["'`]\.\.["'`])+(?:\s*,\s*["'`][^"'`\s$]+["'`])*)/gu;
 const MODULE_EXTENSION = /\.(?:tsx?|mts|cts|mjs|cjs|jsx?)$/u;
 
 // Literal file reads and tree scans reach inputs outside the import graph.
@@ -48,6 +55,14 @@ export function namedRepositoryPaths(testPath, text) {
   const paths = new Set();
   for (const [, literal] of text.matchAll(REPO_PATH_LITERAL)) paths.add(literal);
   for (const [, directory] of text.matchAll(ROOTED_DIRECTORY_LITERAL)) paths.add(`${directory}/`);
+  for (const [, directory] of text.matchAll(WALKED_DIRECTORY_LITERAL)) paths.add(`${directory}/`);
+  for (const [list] of text.matchAll(STRING_LIST)) {
+    const directories = [...list.matchAll(DIRECTORY_ITEM)];
+    if (directories.length > 1) for (const [, directory] of directories) paths.add(`${directory}/`);
+  }
+  for (const [, segments] of text.matchAll(PARENT_DIRECTORY_JOIN)) {
+    paths.add(posix.join(posix.dirname(testPath), ...[...segments.matchAll(/[^"'`\s,]+/gu)].map(([segment]) => segment)));
+  }
   for (const [, literal] of text.matchAll(RELATIVE_PATH_LITERAL)) {
     paths.add(posix.normalize(posix.join(posix.dirname(testPath), literal)));
   }
@@ -128,8 +143,7 @@ function traceableInputs(changes, trackedTests) {
 }
 
 // Follow helper readers and match paths before opening them to retain deleted or renamed targets.
-function testNamesChangedPath(test, changedPaths, readText) {
-  const fixtureChanged = changedPaths.some((path) => path.includes("/fixtures/"));
+function testReaches(test, readText, matches) {
   const seen = new Set();
   const pending = [test];
   while (pending.length > 0) {
@@ -138,9 +152,8 @@ function testNamesChangedPath(test, changedPaths, readText) {
     seen.add(path);
     const text = readText(path);
     if (typeof text !== "string") continue;
-    if (fixtureChanged && FIXTURE_DIRECTORY_LITERAL.test(text)) return true;
     const named = namedRepositoryPaths(path, text);
-    if (changedPaths.some((changed) => named.some((name) => namesChangedPath(name, changed)))) return true;
+    if (matches(text, named)) return true;
     for (const name of named) {
       const base = name.replace(MODULE_EXTENSION, "");
       for (const candidate of [name, ...HELPER_EXTENSIONS.flatMap((ext) => [`${base}${ext}`, `${base}/index${ext}`])]) {
@@ -153,14 +166,39 @@ function testNamesChangedPath(test, changedPaths, readText) {
   return false;
 }
 
+function testNamesChangedPath(test, changedPaths, readText) {
+  const fixtureChanged = changedPaths.some((path) => path.includes("/fixtures/"));
+  return testReaches(test, readText, (text, named) => (fixtureChanged && FIXTURE_DIRECTORY_LITERAL.test(text)) ||
+    changedPaths.some((changed) => named.some((name) => namesChangedPath(name, changed))));
+}
+
+/**
+ * Benchmarks run by hand. Nothing outside the directory imports them except the suites that name it, so a pull request
+ * runs those suites for a benchmark instead of the full suite. test/scripts/run-ci-suite.test.ts fails on any other importer.
+ */
+export const BENCHMARK_DIRECTORY = "scripts/perf/";
+
+const isBenchmarkEdit = ({ path, status, oldMode, newMode }) => path.startsWith(BENCHMARK_DIRECTORY) && isCanonicalGitPath(path) &&
+  newMode === "100644" && (status === "A" || (status === "M" && oldMode === newMode));
+
+// The benchmarks import each other, so a suite that names any of them runs for all of them.
+export function testNamesBenchmarks(test, readText) {
+  return testReaches(test, readText, (text, named) => text.includes(BENCHMARK_DIRECTORY.slice(0, -1)) ||
+    named.some((name) => namesChangedPath(name, BENCHMARK_DIRECTORY)));
+}
+
 // Related-test discovery returns null on failure, not an empty successful result.
 // Integration bases retain the best traced selection when coverage is uncertain.
-export function selectCiTests({ changes, trackedTests, mustRunTests, readText, discoverRelated, selectCatalog, baseRef }) {
+export function selectCiTests({ changes: allChanges, trackedTests, mustRunTests, readText, discoverRelated, selectCatalog, baseRef }) {
+  const changes = allChanges.filter((change) => !isBenchmarkEdit(change));
+  const benchmarks = allChanges.length - changes.length;
   const integrationBase = typeof baseRef === "string" && baseRef.startsWith("integration/");
   const testOnly = isTestOnlyDiff(changes);
   const scoped = integrationBase || testOnly;
   const fullReasons = [];
-  let fast = selectFastSourceChecks(changes);
+  let fast = changes.length === 0 && benchmarks > 0
+    ? { eligible: true, testFiles: [], relatedFiles: [], messageCatalogEntries: [] }
+    : selectFastSourceChecks(changes);
   if (!fast.eligible) {
     if (!scoped) return full(fast.reason);
     if (!testOnly) fullReasons.push(fast.reason);
@@ -198,12 +236,14 @@ export function selectCiTests({ changes, trackedTests, mustRunTests, readText, d
     }
   }
 
+  const mayLackImporters = (path) => testOnly || isPlaywrightSpec(path);
   let related = [];
   if (fast.relatedFiles.length > 0) {
     const coverage = discoverRelated(fast.relatedFiles);
     const reason = coverage === null ? "related test discovery failed"
-      // Unused helpers may have no importers; report records and returned paths must still validate.
-      : getRelatedCoverageFullReason(testOnly ? [] : fast.relatedFiles, coverage, testOnly ? fast.relatedFiles : []);
+      // Unused helpers and Playwright specs may have no importers; report records and returned paths must still validate.
+      : getRelatedCoverageFullReason(fast.relatedFiles.filter((path) => !mayLackImporters(path)), coverage,
+        fast.relatedFiles.filter(mayLackImporters));
     if (reason) {
       if (testOnly) throw new Error(`test-only selection cannot resolve importers: ${reason}`);
       if (!scoped) return full(reason);
@@ -213,6 +253,7 @@ export function selectCiTests({ changes, trackedTests, mustRunTests, readText, d
   }
 
   const changedPaths = changes.map(({ path }) => path);
+  const spec = changedPaths.some(isPlaywrightSpec);
   const textReaders = [];
   for (const test of trackedTests) {
     const text = readText(test);
@@ -223,15 +264,19 @@ export function selectCiTests({ changes, trackedTests, mustRunTests, readText, d
       fullReasons.push(reason);
       continue;
     }
-    const namesChange = testOnly || helper
+    const namesChange = testOnly || helper || spec
       ? testNamesChangedPath(test, changedPaths, readText)
       : changedPaths.some((changed) => namedRepositoryPaths(test, text).some((path) => namesChangedPath(path, changed)));
-    if (namesChange) textReaders.push(test);
+    if (namesChange || (benchmarks > 0 && testNamesBenchmarks(test, readText))) textReaders.push(test);
   }
 
   const traced = new Set([...fast.testFiles, ...related, ...textReaders]);
-  if (traced.size > AFFECTED_TEST_LIMIT) {
-    const reason = `${traced.size} changed and related test files exceed ${AFFECTED_TEST_LIMIT}`;
+  // Suites that scan a whole top-level directory run for every change there, so they say nothing about how far this one reaches.
+  const scansChangedRoot = (test) => namedRepositoryPaths(test, readText(test) ?? "")
+    .some((name) => /^[^/]+\/?$/u.test(name) && changedPaths.some((path) => namesChangedPath(name, path)));
+  const reached = new Set([...fast.testFiles, ...related, ...textReaders.filter((test) => !scansChangedRoot(test))]);
+  if (reached.size > AFFECTED_TEST_LIMIT) {
+    const reason = `${reached.size} changed and related test files exceed ${AFFECTED_TEST_LIMIT}`;
     if (!scoped) return full(reason);
     fullReasons.push(reason);
   }
@@ -282,29 +327,11 @@ function trackedVitestFiles() {
   return git(["ls-files", "-z", "--", "src", "test"]).split("\0").filter((path) => path && isCollectedVitestFile(path)).sort();
 }
 
-function rawDiff(base, what, detection = ["--no-renames"]) {
-  const entries = parseGitRawDiff(git(["diff", ...detection, "--raw", "-z", base, "HEAD", "--"]));
-  return entries === null ? { reason: `${what} could not be parsed` } : { entries, base };
-}
-
 function pullRequestChanges() {
   const parents = git(["rev-list", "--parents", "-n", "1", "HEAD"]).trim().split(" ").slice(1);
   if (parents.length !== 2) return { reason: `HEAD has ${parents.length} parent(s), not a pull request merge commit` };
-  return rawDiff(parents[0], "the merge commit's diff", ["--find-renames", "--find-copies-harder", "-l0"]);
-}
-
-const FULL_SHA = /^[0-9a-f]{40}$/u;
-
-// Compare every delivered commit, not just the final parent, so earlier production changes cannot hide.
-// Missing or non-ancestral before commits provide no trusted base.
-function pushChanges(before) {
-  if (typeof before !== "string" || !FULL_SHA.test(before)) return { reason: "the push has no before commit to diff against" };
-  if (/^0+$/u.test(before)) return { reason: "the push created the branch (zero before commit)" };
-  const ancestry = spawnSync("git", ["merge-base", "--is-ancestor", before, "HEAD"], { encoding: "utf8" });
-  if (ancestry.error || ancestry.status !== 0) {
-    return { reason: `the push's before commit ${before} is not an ancestor of HEAD` };
-  }
-  return rawDiff(before, "the push's before..HEAD diff");
+  const entries = parseGitRawDiff(git(["diff", "--find-renames", "--find-copies-harder", "-l0", "--raw", "-z", parents[0], "HEAD", "--"]));
+  return entries === null ? { reason: "the merge commit's diff could not be parsed" } : { entries, base: parents[0] };
 }
 
 function discoverRelatedTests(paths) {
@@ -326,28 +353,27 @@ export function isCategoryMergeToMain(headRef, baseRef) {
   return baseRef === "main" && typeof headRef === "string" && headRef.startsWith("integration/");
 }
 
-export function planCiSuite(eventName, { headRef, baseRef, ref, before } = {}) {
+export function planCiSuite(eventName, { headRef, baseRef } = {}) {
   if (typeof eventName !== "string" || eventName.length === 0) {
     throw new Error("GITHUB_EVENT_NAME is unset: the CI suite needs the triggering event");
   }
-  const mainPush = eventName === "push" && ref === "refs/heads/main";
-  if (eventName !== "pull_request" && !mainPush) return full(`${eventName} runs the full suite`);
-  if (!mainPush && (typeof headRef !== "string" || headRef.length === 0 || typeof baseRef !== "string" || baseRef.length === 0)) {
+  if (eventName !== "pull_request") return full(`${eventName} runs the full suite`);
+  if (typeof headRef !== "string" || headRef.length === 0 || typeof baseRef !== "string" || baseRef.length === 0) {
     throw new Error("GITHUB_HEAD_REF and GITHUB_BASE_REF must be set for a pull_request run");
   }
   let changes;
   try {
-    changes = mainPush ? pushChanges(before) : pullRequestChanges();
+    changes = pullRequestChanges();
   } catch (error) {
     changes = { reason: error instanceof Error ? error.message : String(error) };
   }
   if (changes.reason) {
     return full(changes.reason);
   }
-  if (!mainPush && changes.entries.some(({ status }) => /^[RC]/u.test(status))) {
+  if (changes.entries.some(({ status }) => /^[RC]/u.test(status))) {
     return full("the pull request renames or copies files");
   }
-  const testOnlyFiles = mainPush ? null : testOnlyFilesForDiff(changes.entries);
+  const testOnlyFiles = testOnlyFilesForDiff(changes.entries);
   const trackedTests = trackedVitestFiles();
   const mustRunDocument = JSON.parse(readFileSync(MUST_RUN_TESTS_PATH, "utf8"));
   if (testOnlyFiles !== null) {
@@ -364,7 +390,7 @@ export function planCiSuite(eventName, { headRef, baseRef, ref, before } = {}) {
   const textCache = new Map();
   const { traced, ...plan } = selectCiTests({
     changes: changes.entries,
-    baseRef: mainPush ? "main" : baseRef,
+    baseRef,
     trackedTests,
     mustRunTests,
     readText: (path) => {
@@ -389,18 +415,18 @@ export function planCiSuite(eventName, { headRef, baseRef, ref, before } = {}) {
       },
     }),
   });
-  const rule = mainPush ? "main push: trusted selection over before..HEAD" : isCategoryMergeToMain(headRef, baseRef)
+  const rule = isCategoryMergeToMain(headRef, baseRef)
     ? (isTestOnlyDiff(changes.entries) ? "test-only category merge" : "category merge: affected checks") : `pull request into ${baseRef}`;
   return { ...plan, reason: `${rule}; ${plan.reason}`, ...(traced && { tracedEvent: eventName }) };
 }
 
-// Only proven renderer-only patches omit native regression runners. Unknown
-// paths and broad plans retain all platforms, including on scheduled releases.
+// Only pull requests proven renderer-only omit native regression runners. Unknown
+// paths, broad plans and every other event retain all platforms.
 export function platformChecksRequired(eventName, plan, changes, baseRef) {
-  if (eventName === "pull_request" && (!Array.isArray(changes) || changes.some(({ status }) => /^[RC]/u.test(status)))) return true;
+  if (eventName !== "pull_request" || !Array.isArray(changes) || changes.some(({ status }) => /^[RC]/u.test(status))) return true;
   // A selected suite may require a platform job outside the integration shortcut.
-  if (eventName === "pull_request" && baseRef?.startsWith("integration/")) return plan.testOnlyFiles !== undefined;
-  if (plan.mode === "full" || !["pull_request", "push"].includes(eventName) || !Array.isArray(changes) || changes.length === 0) return true;
+  if (baseRef?.startsWith("integration/")) return plan.testOnlyFiles !== undefined;
+  if (plan.mode === "full" || changes.length === 0) return true;
   return changes.some(({ path }) => path === "src/ui/renderer/types.ts" || !["src/ui/renderer/", "src/components/", "src/i18n/messages/"].some((prefix) => path.startsWith(prefix)));
 }
 
@@ -445,15 +471,13 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
       : planCiSuite(process.env.GITHUB_EVENT_NAME, {
         headRef: process.env.GITHUB_HEAD_REF,
         baseRef: process.env.GITHUB_BASE_REF,
-        ref: process.env.GITHUB_REF,
-        before: process.env.AVE_CI_DIFF_BASE,
       });
     const eventName = process.env.GITHUB_EVENT_NAME;
     const coverage = runsCoverage(eventName, plan);
     if (writePlanAt) {
       writeFileSync(writePlanAt, `${JSON.stringify(plan)}\n`, "utf8");
       let changes;
-      try { changes = eventName === "push" ? pushChanges(process.env.AVE_CI_DIFF_BASE).entries : pullRequestChanges().entries; } catch { /* Unknown impact retains platforms. */ }
+      try { if (eventName === "pull_request") changes = pullRequestChanges().entries; } catch { /* Unknown impact retains platforms. */ }
       const platforms = platformChecksRequired(eventName, plan, changes, process.env.GITHUB_BASE_REF);
       const shardCount = ciShardCount(plan, coverage, platforms);
       const shards = Array.from({ length: shardCount }, (_, index) => index + 1);

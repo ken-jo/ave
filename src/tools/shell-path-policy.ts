@@ -17,7 +17,7 @@ import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
 import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
-import { isReadOnlyShellLeaf } from "../permissions/reviewer/host-risk-inspector.js";
+import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
 import { RECURSIVE_TRAVERSAL_COMMANDS, recursiveTraversalFlag } from "../shared/shell-recursive-traversal.js";
@@ -51,6 +51,8 @@ export interface ShellPathPolicyViolation {
   fromVariable?: true;
   /** The command was never judged: its parser could not run. */
   parserFailed?: true;
+  /** The path lies outside the allowed folders and the command certainly writes it. Never decides admission. */
+  outsideWrite?: true;
 }
 
 // Exempt only public child standard streams; arbitrary descriptor paths can expose other files.
@@ -376,6 +378,8 @@ interface OperandSlotClassification {
   // Refuse operands that execute text unavailable to static inspection.
   dynamicExecution: string | null;
   unknownWriteTarget?: string;
+  /** Like unknownWriteTarget, for a script that is outside the grammar. It applies only when every word of the script is known. */
+  unreadProgram?: string;
 }
 
 const COMPILER_COMMANDS = new Set(["cc", "c++", "gcc", "g++", "clang", "clang++"]);
@@ -627,6 +631,40 @@ const FIND_PRIMARY_OPERANDS: ReadonlyMap<string, readonly FindOperandRole[]> = n
   ].map((primary): [string, readonly FindOperandRole[]] => [primary, []]),
 ]);
 
+/** `file -C` compiles each magic source into a `.mgc` file: older versions write it beside the source, newer ones in the working directory. */
+function classifyFileOperandSlots(argv: readonly string[]): OperandSlotClassification {
+  const extraCandidates: ShellPathCandidate[] = [];
+  for (let index = 1; index < argv.length; index += 1) {
+    const token = argv[index] ?? "";
+    if (token === "--") break;
+    const equals = token.indexOf("=");
+    let attached: string | undefined;
+    if (longOptionAbbreviates(token, ["--magic-file"])) attached = equals < 0 ? undefined : token.slice(equals + 1);
+    else if (shortClusterHas(token, "m")) attached = token.slice(token.indexOf("m") + 1) || undefined;
+    else continue;
+    const at = attached === undefined ? index + 1 : index;
+    for (const source of (attached ?? argv[at] ?? "").split(":").filter(Boolean)) {
+      for (const value of new Set([`${source}.mgc`, `${source.replace(/^.*[\\/]/u, "")}.mgc`])) extraCandidates.push({ value, index: at, effect: "write" });
+    }
+  }
+  if (extraCandidates.length === 0) extraCandidates.push({ value: "magic.mgc", index: 0, effect: "write" });
+  return { nonPathIndices: new Set(), extraCandidates, nestedCommands: [], dynamicExecution: null };
+}
+
+/** `tree -R` writes one listing into each folder that it prints. With `o` in a cluster, any later word can be the output file. */
+function classifyTreeOutputs(argv: readonly string[]): OperandSlotClassification {
+  const outputOption = argv.findIndex((arg) => shortClusterHas(arg, "o"));
+  const perFolder = argv.some((arg) => shortClusterHas(arg, "R"));
+  const extraCandidates: ShellPathCandidate[] = [];
+  for (let index = 1; index < argv.length; index += 1) {
+    const value = argv[index] ?? "";
+    if (value.startsWith("-")) continue;
+    if (outputOption >= 0 && index > outputOption) extraCandidates.push({ value, index, effect: "write" });
+    if (perFolder) extraCandidates.push({ value: `${value}/00Tree.html`, index, effect: "write" });
+  }
+  return { nonPathIndices: new Set(), extraCandidates, nestedCommands: [], dynamicExecution: null };
+}
+
 function classifyFindOperandSlots(argv: readonly string[], verbIndex: number): OperandSlotClassification {
   const nonPathIndices = new Set<number>();
   const extraCandidates: ShellPathCandidate[] = [];
@@ -752,6 +790,7 @@ function classifyUvRunOperandSlots(argv: readonly string[]): OperandSlotClassifi
     nestedCommands,
     dynamicExecution: childSlots.dynamicExecution,
     ...(childSlots.unknownWriteTarget ? { unknownWriteTarget: childSlots.unknownWriteTarget } : {}),
+    ...(childSlots.unreadProgram ? { unreadProgram: childSlots.unreadProgram } : {}),
   };
 }
 
@@ -1120,6 +1159,8 @@ function classifyCommandOperandSlots(argv: readonly string[]): OperandSlotClassi
   if (verb === "sqlite3") return classifySqliteArgumentSlots(argv);
   if (verb === "sed") return classifySedArgumentSlots(argv);
   if (verb === "find") return classifyFindOperandSlots(argv, verbIndex);
+  if (verb === "file" && fileCompilesMagic(argv)) return classifyFileOperandSlots(argv);
+  if (verb === "tree" && argv.some((arg) => shortClusterHas(arg, "oR"))) return classifyTreeOutputs(argv);
   if (verb === "findstr" || verb === "findstr.exe") return classifyFindstrOperandSlots(argv, verbIndex);
   if (["grep", "egrep", "fgrep"].includes(verb)) return classifyGrepOperandSlots(argv, verbIndex);
   if (verb === "pgrep") return classifyProcessPatternOperandSlots(argv, verbIndex);
@@ -1682,6 +1723,10 @@ function isUnknownWriteTarget(verb: string, index: number, argv: readonly (strin
   if (!NON_OUTPUT_COMMANDS.has(verb) && (previous !== undefined && SHELL_OUTPUT_PATH_OPTIONS.has(previous)
     || /^(?:--output(?:-file|-document)?|--out)=/u.test(raw)
     || /^-o[^-]/u.test(raw) || raw === "-o" && argv[index] === undefined)) return true;
+  if (verb === "sort" && [raw, previous?.includes("=") ? "" : previous ?? ""].some((option) => longOptionAbbreviates(option, ["--output", "--temporary-directory"]))) return true;
+  if (verb === "sort" && (/^-[^-]*o$/u.test(previous ?? "") || shortClusterHas(raw, "o"))) return true;
+  if (verb === "tree" && argv.slice(0, index + 1).some((arg) => arg !== undefined && shortClusterHas(arg, "o"))) return true;
+  if (verb === "file") return fileCompilesMagic(knownArgv);
   if (["cp", "mv", "install", "ln"].includes(verb) && (previous === "-t" || previous === "--target-directory"
     || raw.startsWith("--target-directory=") || /^-t[^-]/u.test(raw) || raw === "-t" && argv[index] === undefined)) return true;
   if (verb === "dd") return raw.startsWith("of=");
@@ -1712,7 +1757,7 @@ function isUnknownWriteTarget(verb: string, index: number, argv: readonly (strin
     return targetDirectory >= 0 ? index === targetDirectory + 1 || index === targetDirectory : index === argv.length - 1;
   }
   if (DIRECT_PATH_MUTATORS.has(verb)) return !raw.startsWith("-");
-  return verb === "sed" && knownArgv.some((arg) => arg === "-i" || arg.startsWith("--in-place"));
+  return verb === "sed" && classifySedArgumentSlots(knownArgv).inPlace;
 }
 
 /** Native adapters preserve unknown argument positions and reuse these operand roles. */
@@ -2300,6 +2345,10 @@ function findShellPathPolicyViolationInDecision(
         nonPathIndices: new Set([...slots.nonPathIndices, ...event.testExpression.dataIndices]),
       } : slots;
       if(projectedSlots.dynamicExecution) decline(projectedSlots.dynamicExecution);
+      if (projectedSlots.unreadProgram && ![...projectedSlots.programIndices ?? []].some((index) => argv[index] === undefined)) {
+        if (!evidence) decline(projectedSlots.unreadProgram);
+        onUnknownWrite?.(projectedSlots.unreadProgram);
+      }
       const unknowns = argv.flatMap((argument, index) => argument === undefined && !dataOnly
         && !(["curl", "wget"].includes(verb) && isQuotedRemoteUrl(words[index]!))
         && (verb === "curl" || projectedSlots.programIndices?.has(index) || !projectedSlots.nonPathIndices.has(index) || projectedSlots.extraCandidates.some((path) => path.index === index)) ? [index] : []);

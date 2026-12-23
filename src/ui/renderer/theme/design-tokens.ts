@@ -19,6 +19,9 @@ export const MOTION_EASE = {
     + "0.9938, 1.0049, 1.0113, 1.0144, 1.0152, 1.0145, 1.013, 1.0112, 1.0092, 1.0073, 1.0056, 1.0041, 1.003, 1)",
 } as const;
 
+/** How much of a scheme's selection colour `::selection` lays over the ground; the selected text's colour is solved on that wash. */
+export const SELECTION_WASH_ALPHA = 0.5;
+
 /** Shared shape, typography and motion values applied before paint and projected to embedded views. */
 export const STATIC_DESIGN_TOKENS = {
   "--radius": "0.6rem", "--shape-radius-xs": "0.15rem", "--shape-radius-sm": "0.25rem",
@@ -40,7 +43,7 @@ export const STATIC_DESIGN_TOKENS = {
   "--motion-slow": `${MOTION_MS.slow}ms`, "--motion-stagger": `${MOTION_MS.stagger}ms`, "--motion-loop": `${MOTION_MS.loop}ms`,
   "--motion-ease-standard": MOTION_EASE.standard, "--motion-ease-out": MOTION_EASE.enter,
   "--motion-ease-in": MOTION_EASE.exit, "--motion-ease-spring": MOTION_EASE.spring,
-  "--border-width": "1px",
+  "--border-width": "1px", "--selection-wash-alpha": String(SELECTION_WASH_ALPHA),
   "--shadow-sm-offsets": "0 1px 2px", "--shadow-md-offsets": "0 4px 12px",
   "--shadow-lg-offsets": "0 8px 24px", "--shadow-xl-offsets": "0 16px 48px",
 } as const;

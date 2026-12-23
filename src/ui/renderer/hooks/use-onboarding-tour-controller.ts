@@ -76,7 +76,7 @@ export interface UseOnboardingTourControllerResult {
   setTipsEnabled: (enabled: boolean) => Promise<boolean>;
   /** This version's notes, also available with tips turned off. */
   whatsNew: ReleaseScenarioId | null;
-  releaseBadge: ReleaseScenarioId | null;
+  releaseNotice: ReleaseScenarioId | null;
   markReleaseSeen: (scenarioId: ReleaseScenarioId) => void;
 }
 
@@ -444,7 +444,7 @@ export function useOnboardingTourController(
     recordGuide,
     setTipsEnabled,
     whatsNew,
-    releaseBadge: releaseLaunch === "returning" && tourState?.tipsEnabled && releaseUnseen ? whatsNew : null,
+    releaseNotice: releaseLaunch === "returning" && tourState?.tipsEnabled && releaseUnseen ? whatsNew : null,
     markReleaseSeen,
   };
 }

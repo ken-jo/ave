@@ -318,13 +318,17 @@ export interface InstallPlanView {
   runsCode: boolean;
   authority: AuthorityView | null;
   components: AgentPluginComponents | null;
-  /** Confinement observed by the host when this review plan was issued. */
-  hookConfinement: "sandboxed" | "user-permissions";
+  /** How the host starts hook and stdio server programs, read when this review plan was issued. */
+  startConfinement: ComponentStartConfinement;
   rungs: RungView[];
   mcp: McpRuntimeView | null;
   /** Show excluded top-level folder entries; git has no exclusions here. */
   notInstalled: string[];
 }
+
+/** How a program of an approved hook or stdio server starts: `off` and `ask` have no container, `contained-or-*` is a
+ * container that accepts only some programs. */
+export type ComponentStartConfinement = "off" | "contained" | "contained-or-ask" | "contained-or-refused" | "ask" | "refused";
 
 export type ConsentJson = null | boolean | number | string | ConsentJson[] | { [key: string]: ConsentJson };
 

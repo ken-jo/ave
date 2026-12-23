@@ -329,7 +329,7 @@ describe("SubscriptionLlmProvider", () => {
       { type: "message_complete", stopReason: "end_turn", subscriptionUsage },
     ]);
     expect(events[1]).not.toHaveProperty("usage");
-    expect(service.openTextSession).toHaveBeenCalledWith(provider.subscriptionRuntime, { tools });
+    expect(service.openTextSession).toHaveBeenCalledWith(provider.subscriptionRuntime, { tools, continuation: true });
     const serialized = streamTurn.mock.calls[0]?.[0] as string;
     expect(serialized).toContain("Apply the Ave conversation and use only declared host tools.");
     expect(serialized).toContain("Please summarize this.");
@@ -368,8 +368,19 @@ describe("SubscriptionLlmProvider", () => {
 
     expect(service.openTextSession).toHaveBeenCalledWith(
       provider.subscriptionRuntime,
-      { tools, fallbackSelection: parentSelection },
+      { tools, fallbackSelection: parentSelection, continuation: true },
     );
+  });
+
+  it("marks only a round after a tool result as a continuation of the same message", async () => {
+    const { session } = sessionWith([{ type: "message_complete", stopReason: "end_turn" }]);
+    const openTextSession = vi.fn(async () => session);
+    const provider = providerWith({ openTextSession });
+    const round = params();
+    await collect(provider.streamTurn({ ...round, messages: [...round.messages, { role: "user", content: "And now?" }] }));
+    expect(openTextSession).toHaveBeenLastCalledWith(provider.subscriptionRuntime, {});
+    await collect(provider.streamTurn(round));
+    expect(openTextSession).toHaveBeenLastCalledWith(provider.subscriptionRuntime, { continuation: true });
   });
 
   it("separates original user image bytes from the text envelope", () => {
@@ -802,8 +813,22 @@ describe("SubscriptionLlmProvider", () => {
       { type: "tool_call", id: "subscription_tool_1", name: "list_directory", input: { path: "src" } },
       { type: "message_complete", stopReason: "tool_use" },
     ]);
-    expect(service.openTextSession).toHaveBeenCalledWith(provider.subscriptionRuntime, { tools });
+    expect(service.openTextSession).toHaveBeenCalledWith(provider.subscriptionRuntime, { tools, continuation: true });
     expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it.each(["claude-code", "codex"] as const)("repeats only a long tool description in the %s envelope when that runtime cuts it", async (runtime) => {
+    const { session, streamTurn } = sessionWith([{ type: "message_complete", stopReason: "end_turn" }]);
+    const provider = providerWith({ openTextSession: vi.fn(async () => session) }, runtime);
+    const inputSchema = { type: "object" as const, properties: {} };
+    const long = `${"Method reference. ".repeat(130)}Last method.`;
+    const tools = [{ name: "short_tool", description: "Short text.", inputSchema }, { name: "long_tool", description: long, inputSchema }];
+
+    await collect(provider.streamTurn(params({ tools })));
+
+    const envelope = String(streamTurn.mock.calls[0]?.[0]);
+    expect(envelope.includes("Last method.")).toBe(runtime === "claude-code");
+    expect(envelope).not.toContain("Short text.");
   });
 
   it("normalizes runtime failures and always stops the opened session", async () => {
@@ -1012,6 +1037,13 @@ describe("SubscriptionLlmProvider", () => {
     ["subscription-runtime-native-required", "native subscription runtime installation required"],
     ["subscription-runtime-unauthenticated", "subscription runtime publisher could not be authenticated"],
     ["subscription-runtime-release-metadata-unavailable", "subscription runtime release metadata unavailable"],
+    ["subscription-runtime-incompatible", "subscription runtime output refused"],
+    ["subscription-sign-in-rejected", "subscription sign-in rejected"],
+    ["subscription-usage-limit", "subscription usage limit reached"],
+    ["subscription-model-changed", "subscription answer from another model refused"],
+    ["subscription-input-too-long", "subscription input exceeds the model limit"],
+    ["subscription-request-declined", "subscription request declined by the model"],
+    ["subscription-proxy-unusable", "configured proxy cannot be used by the subscription runtime"],
   ] as const)("reports %s without retrying or creating an API route", async (code, messagePreview) => {
     const service = {
       openTextSession: vi.fn(async () => {
@@ -1026,6 +1058,7 @@ describe("SubscriptionLlmProvider", () => {
     expect(events).toEqual([{
       type: "error",
       error: code,
+      ...(code === "subscription-request-declined" ? { code: "provider-refusal" } : {}),
       classification: "subscription-chat-unavailable",
       providerError: {
         origin: "unknown", providerCode: code, isRetryable: false,

@@ -51,6 +51,10 @@ export function useInputStatusRow(api: AveApi, sessionId?: string | null): Input
         setVendorModel("");
         return;
       }
+      if (active.kind === "none" && active.reason === "no-model-selected") {
+        setVendorModel(t("modelPicker.choose"));
+        return;
+      }
       if (active.kind === "subscription") {
         const descriptor = subscriptionRuntimeDescriptor(active.provider);
         // A CLI with no chosen model runs its own default; say so rather than name a model Ave did not pick.

@@ -27,7 +27,7 @@ type OverlayItemSource =
   // host's keyed identity for (plugin, kind, key), so a re-raise refreshes the card instead of adding one.
   | { kind: "alert"; pluginId: string; kindId: string; alertId: string }
   // A plugin's onboarding proposal, staged by main once the tour gate opens. It ASKS rather than stages: it carries no
-  // `pendingPrompt` and starts no turn, and `action` is what accepting it does — performed by the host.
+  // `pendingPrompt`, and `action` is what accepting it does — performed by the host.
   | {
       kind: "proposal";
       pluginId: string;
@@ -35,8 +35,12 @@ type OverlayItemSource =
       action: PluginOnboardingAction;
     };
 
-/** Unrequested cards go to Suggestions; app cards retain origin sessions and onboarding proposals remain inline without
- * starting turns. */
+/** The one sentence a composer proposal shows on its card and sends when accepted. */
+export function proposalMessage(action: PluginOnboardingAction): string | undefined {
+  return action.kind === "composer" ? action.prompt.trim() : undefined;
+}
+
+/** Unrequested cards go to Suggestions; app cards retain origin sessions and onboarding proposals remain inline. */
 export function routeToSuggestionsSession(item: OverlayItem): OverlayItem {
   switch (item.source.kind) {
     case "app":

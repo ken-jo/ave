@@ -55,7 +55,7 @@ describe("English release notes", () => {
   it("translates every published release and preserves the grouped section order", () => {
     const all = parseChangelog(readFileSync("CHANGELOG.md", "utf8"));
     const published = all.slice(0, all.findIndex((r) => r.name === "v0.14.0") + 1);
-    expect(published.map((r) => r.name)).toEqual(["v0.16.0", "v0.15.0", "v0.14.0"]);
+    expect(published.map((r) => r.name)).toEqual(["v0.17.0", "v0.16.0", "v0.15.0", "v0.14.0"]);
     expect(staleEnglishNotes(published.map((r) => r.name))).toEqual([]);
     for (const r of published) {
       expect(englishRelease(r).blocks.map((b) => b.kind)).toEqual(r.blocks.map((b) => b.kind));
@@ -63,14 +63,15 @@ describe("English release notes", () => {
     const blocks = englishRelease(currentRelease()).blocks;
     expect(blocks.filter((b) => b.kind === "h3").map((b) => b.text)).toEqual([
       [{ t: "text", v: "Before you update" }],
+      [{ t: "text", v: "Fixes for problems in 0.16.0" }],
       [{ t: "text", v: "New features" }],
+      [{ t: "text", v: "Speed and cost" }],
       [{ t: "text", v: "Permissions and security" }],
       [{ t: "text", v: "For extension developers" }],
-      [{ t: "text", v: "Fixes" }],
     ]);
     const upgrades = blocks[1];
     if (upgrades?.kind !== "list") throw new Error("Missing upgrade list");
-    expect(upgrades.items[0]?.title).toEqual([{ t: "text", v: "Windows shell isolation moves to MXC containers" }]);
+    expect(upgrades.items[0]?.title).toEqual([{ t: "text", v: "Ave now tidies memories by itself" }]);
   });
 
   it("keeps the ungrouped release as one list", () => {
@@ -97,7 +98,7 @@ describe("English release notes", () => {
   it("rejects missing sections and mismatched block kinds", () => {
     const r = currentRelease();
     r.blocks.pop();
-    expect(() => englishRelease(r)).toThrow(/has 10 blocks, CHANGELOG.md has 9/u);
+    expect(() => englishRelease(r)).toThrow(/has 12 blocks, CHANGELOG.md has 11/u);
     const changed = currentRelease();
     changed.blocks[0] = { kind: "p", text: [{ t: "text", v: "Unexpected paragraph" }] };
     expect(() => englishRelease(changed)).toThrow("block 1 is h3, CHANGELOG.md has p");

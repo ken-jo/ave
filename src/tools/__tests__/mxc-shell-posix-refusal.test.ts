@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -138,11 +139,8 @@ function launchSession(mode: typeof MODES[number]) {
   return createAveHomeBoundarySnapshot(sessionId);
 }
 
-it.each(MODES)("refuses a deep linked marker after yielding and before staging (%s)", async mode => {
-  for (let i = 0; i < 300; i++) writeFileSync(join(cwd, String(i)), "");
-  const nested = join(cwd, "one", "two", "three", "four");
-  mkdirSync(nested, { recursive: true });
-  const marker = join(nested, ".git");
+it.each(MODES)("refuses a linked marker of the project before staging (%s)", async mode => {
+  const marker = join(cwd, ".git");
   symlinkSync(root, marker, host === "win32" ? "junction" : "dir");
   lifecycle.defer(() => unlinkSync(marker));
   await expect(launchSession(mode).run(() => prepare())).rejects.toThrow("Linked sandbox Git markers are unsupported");
@@ -269,6 +267,54 @@ describe("POSIX container launch requests and refusals", () => {
     expect(launch.holdsHostGit).toBe(false);
     expect(verify).not.toHaveBeenCalled();
   }
+
+  it.runIf(host === "darwin").each([
+    ["a profile over its size limit", "profile-size"], ["a folder its owner closed", "filesystem-access"],
+  ] as const)("withholds a split write root for %s and still runs", async (_label, reason) => {
+    const state = join(cwd, "state");
+    const own = join(state, "own");
+    const child = join(cwd, "child");
+    const other = join(root, "other");
+    for (const path of [own, child, other]) mkdirSync(path, { recursive: true });
+    writeFileSync(join(state, "private"), "private");
+    writeFileSync(join(child, "file"), "ordinary");
+    if (reason === "profile-size") for (let index = 0; index < 300; index++) mkdirSync(join(cwd, `folder-${index}`));
+    else {
+      const closed = join(cwd, "closed");
+      mkdirSync(closed);
+      chmodSync(closed, 0);
+      lifecycle.defer(() => chmodSync(closed, 0o700));
+    }
+    // The folders above the fixture hold any number of entries, which count toward the split's limits.
+    const policyLookups = posixPolicy.posixPolicyLookups;
+    vi.spyOn(posixPolicy, "posixPolicyLookups").mockImplementation((home, foldsCase) => {
+      const lookups = policyLookups(home, foldsCase);
+      return { ...lookups, children: (path, limit) => path === root || path.startsWith(`${root}/`) ? lookups.children(path, limit) : [] };
+    });
+    // The grant inside the denied folder splits the outer one.
+    const launch = await prepareMxcPosixShellLaunch({
+      cwd, egressToken: invocation.token, commandLine: "printf control", env: { PATH: "/usr/bin:/bin" },
+      allowRead: [cwd], allowWrite: [cwd, own, other], denyRead: [state], floorPierces: [], timeoutMs: 0,
+    }, lifecycle);
+    expect(launch.narrowedWriteRoots).toEqual([{ root: cwd, reason }]);
+    const [staging] = readdirSync(runtimeRoot);
+    if (staging === undefined) throw new Error("Launch did not stage a request");
+    const { filesystem: rows, seatbelt } = JSON.parse(readFileSync(join(runtimeRoot, staging, "request.json"), "utf8"));
+    expect(rows.readwritePaths.toSorted()).toEqual([other, own].toSorted());
+    if (process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
+      const native = spawnSync("/usr/bin/sandbox-exec", ["-p", seatbelt.profileOverride, "/bin/sh", "-c", [
+        '/bin/cat "$1/child/file" || exit 10',
+        'echo own > "$2/file" || exit 11',
+        'echo other > "$3/file" || exit 12',
+        'if (echo new > "$1/new"); then exit 13; fi',
+        'if (echo new > "$1/child/file"); then exit 14; fi',
+        'if /bin/cat "$1/state/private"; then exit 15; fi',
+        'if /bin/chmod 700 "$1/closed"; then exit 16; fi',
+      ].join("\n"), "probe", cwd, own, other], { encoding: "utf8", timeout: 15_000, env: { PATH: "/usr/bin:/bin" } });
+      expect(native.status, native.stderr).toBe(0);
+      expect(existsSync(join(cwd, "new"))).toBe(false);
+    }
+  });
 
   posixIt("refuses a working directory inside another instance's runtime root", async () => {
     const other = join(runtimeRoot, "..", "fedc4321");

@@ -860,6 +860,15 @@ async function runPowerShellJson(script, env, processState) {
   return parseJsonProcessResult(result, "PowerShell");
 }
 
+// The first PowerShell start on a fresh hosted runner took 1.2-15.7 s in 14 passing jobs and over 30 s in a failed one; every
+// later start took under 1 s. Start it once here, so the 30 s limit of each query measures the query.
+async function startPowerShellOnce() {
+  const startedAt = performance.now();
+  await runProcess(powershellExecutable(), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "exit 0"],
+    { timeoutMs: 120_000, env: windowsPowerShellEnv() });
+  process.stdout.write(`[windows-installer-smoke] first PowerShell start took ${Math.round(performance.now() - startedAt)} ms\n`);
+}
+
 async function reportRehearsalUninstall(phase) {
   const time = new Date().toISOString();
   try {
@@ -2318,7 +2327,10 @@ function observeHostedHelperExtraction({ label, script, exe }, timeoutMs, { filt
   };
 }
 
-function assertHostedGitPlacement({ installDir }) {
+export function assertHostedGitPlacement({ installDir }) {
+  // build/installer.nsh leaves the script's exit code and message here when Git was not placed.
+  const failure = join(installDir, "git-install-failure.txt");
+  if (existsSync(failure)) throw new Error(`Setup did not install Git: ${readFileSync(failure, "utf8").trim()}`);
   const prefix = process.arch === "arm64" ? "clangarm64" : "ucrt64";
   const gitDir = join(installDir, "git");
   // Match the pinned archive layout checked by build/install-windows-git.ps1.
@@ -2648,6 +2660,19 @@ async function runInstallerPass(
         try {
           await assertNoCurrentUserProtocolHandlers("installed app launch");
           await assertRuntimeNotificationArtifacts(state.machineInstall);
+          // A given installer was downloaded, so no unpacked build sits beside it.
+          if (hostedProfile && !options.installer) {
+            const profileRoot = mkdtempSync(join(process.env.RUNNER_TEMP, "ave-nsis-profile-"));
+            state.runningApp = await startInstalledApp(
+              join(resolve(options.releaseDir), "win-unpacked", basename(state.machineInstall.installedExe)),
+              options.launchTimeoutMs,
+              { home: join(profileRoot, "ave-home"), userData: join(profileRoot, "user-data") },
+            );
+            await state.runningApp.stop();
+            state.runningApp = null;
+            await assertRuntimeNotificationArtifacts(state.machineInstall);
+            process.stdout.write("[windows-installer-smoke] unpacked start left the installed notification entry unchanged\n");
+          }
         } catch (error) {
           launchError ??= error;
           process.stderr.write(`[windows-installer-smoke] launch postcondition failed; retaining failure while verifying uninstall: ${error.message}\n`);
@@ -2745,6 +2770,7 @@ async function main() {
     options.installer = process.env.AVE_REHEARSAL_INSTALLER;
   }
   const installer = findInstaller(options);
+  if (hosted) await startPowerShellOnce();
   await assertCleanInstallSurface();
   assertNoExistingUserDataTargets();
 

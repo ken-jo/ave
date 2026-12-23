@@ -4,6 +4,7 @@ import { Button } from "../../../components/ui/button.js";
 import { Input } from "../../../components/ui/input.js";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../../../components/ui/tabs.js";
 import { ScrollArea } from "../../../components/ui/scroll-area.js";
+import { ConversationSearchStatus } from "./ConversationSearchStatus.js";
 import { stripTopHeading, memoryProjectOptions, useMemorySearch, type NoteResult, type SessionResult } from "../hooks/use-memory-search.js";
 import { MemoryDetailContent, type OpenMemorySession } from "./MemoryDetailContent.js";
 import type { MemoryDetailResult, MemoryListSummary } from "../../../shared/memory-detail.js";
@@ -149,7 +150,8 @@ type PanelToast =
 
 export function MemorySearchPanel({ api, project, defaultProject, onStartConversation, onOpenSession, initialQuery, onAskAveToFix }: MemorySearchPanelProps) {
   const { t, locale } = useTranslation();
-  const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, loading, refresh } = useMemorySearch(api, project);
+  const [tab, setTab] = useState("notes");
+  const { query, setQuery, summaries, catalogRevision, noteCatalog, noteResults, sessionResults, sessionGap, sessionsLoading, retrySessions, loading, refresh } = useMemorySearch(api, project, { sessionsVisible: tab === "sessions" });
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState<PanelToast | null>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
@@ -421,7 +423,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             </ul>
           </section>
         ) : null}
-        <Tabs defaultValue="notes" className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-1 flex-col">
           <TabsList className="w-full">
             <TabsTrigger value="notes" className="flex-1 gap-1.5">
               {t("memorySearchPanel.notesTab")}
@@ -515,7 +517,7 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             </div>
           </TabsContent>
           <TabsContent value="sessions" className="mt-2 flex-1 min-h-0 overflow-hidden rounded-lg border">
-            {sessionResults.length > 0 && !loading && (
+            {sessionResults.length > 0 && !sessionsLoading && (
               <div className="flex items-center rounded-t-lg border-b bg-muted/(--opacity-medium) px-3 py-2">
                 <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground">
                   {t("memorySearchPanel.sessionsTab")}
@@ -524,9 +526,10 @@ export function MemorySearchPanel({ api, project, defaultProject, onStartConvers
             )}
             <ScrollArea className="h-full pr-2">
               <div className="flex flex-col gap-2 p-3">
-                {loading ? (
+                <ConversationSearchStatus loading={sessionsLoading} gap={sessionGap} found={query.trim() ? sessionResults.length : undefined} onRetry={retrySessions} />
+                {sessionsLoading ? (
                   <p className="py-4 text-micro text-muted-foreground">{t("memorySearchPanel.searching")}</p>
-                ) : sessionResults.length === 0 ? (
+                ) : sessionGap ? null : sessionResults.length === 0 ? (
                   <EmptyState className="px-0 py-4" title={query === "" ? t("memorySearchPanel.noSessionsEmpty") : t("memorySearchPanel.noResults")} />
                 ) : (
                   sessionResults.map((s) => (

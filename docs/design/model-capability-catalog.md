@@ -361,10 +361,10 @@ route's model reason" for the settings chooser and the engine, in the style of
 endpoint's `/models` report — a reasoning parameter in `supported_parameters`
 (`reasoning`, `reasoning_effort`, `include_reasoning`, preferred in that order) or an
 `internal_reasoning` price; then the catalog where the route establishes the model; else
-nobody states it (the host fallback). A report that names no reasoning parameter is not a
-denial. The route carries the answer (`RouteModelCapabilities.reasoning`) into the round
-settings, and `planReasoning` plans from it; a routeless call (a fallback) asks the
-catalog alone. Plans the report decides have source `endpoint-report`.
+the effort levels the endpoint's list states; else nobody states it (the host fallback). A
+report that names no reasoning parameter is not a denial. The route carries the answer
+(`RouteModelCapabilities.reasoning`) into the round settings, and `planReasoning` plans
+from it; a routeless call (a fallback) asks the catalog alone. Plans the report decides have source `endpoint-report`.
 
 What is sent, and why each is justified:
 
@@ -385,6 +385,18 @@ What is sent, and why each is justified:
   rung is preserved unless an eligible catalog identity declares accepted
   levels, in which case the same nearest-accepted-level rule applies.
   Numeric budgets are never sent through effort controls.
+- **Anthropic's list** states levels, not a parameter: `capabilities.effort.<level>.supported`
+  and `capabilities.thinking.types.adaptive.supported` per model
+  (`https://platform.claude.com/docs/en/api/models/list`, fetched 2026-12-23). A model that
+  states both gets adaptive thinking at the nearest stated level, and the chooser offers
+  `max` only when it is stated. This speaks only for a model the catalog does not know:
+  the list states neither numeric budgets nor interleaving, which the catalog does, so a
+  catalogued model keeps its catalog plan. It closes the gap between a model's release and
+  the next launch after a catalog refresh.
+  A list saved before Ave read these fields holds only the window. The turn budget asks for
+  the list again in the background, whatever its age, while an Anthropic route's reasoning is
+  unstated: at most one request per route and launch, on the probe that already serves an
+  unknown window. The rounds after the answer use it.
 - **OpenAI-family routes** (OpenAI, Azure) send `reasoningEffort`, which the SDK writes
   as `reasoning.effort` on the Responses wire and `reasoning_effort` on Chat
   Completions; a report decides only when it names that wire's parameter (`reasoning`
@@ -415,7 +427,9 @@ Slice 4 is implemented.
   2. the endpoint's `/models` report (`inputModalities`; an empty list states nothing);
   3. the catalog entry's `modalities.input` for the model id, matched by name only
      where the endpoint establishes the model's identity (§4);
-  4. nobody states the modalities: the turn may not carry images. Until slice 7 regex
+  4. the image statement of Anthropic's list (`capabilities.image_input.supported`), kept
+     in its own entry field so that it speaks only for a model the catalog does not know;
+  5. nobody states the modalities: the turn may not carry images. Until slice 7 regex
      lists over model names (`supportsVisionByName`) guessed here.
 
   **Image input** defaults to **Automatic**, which applies that order. **Supported**

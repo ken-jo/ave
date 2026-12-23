@@ -6,7 +6,6 @@ import {
   assertCodexExecutableLocation,
   assertCodexLocations,
   type CodexLocationRequest,
-  type CodexLocationTrustInputs,
 } from "./codex-executable-location.js";
 import { isNativeExecutableFile } from "./native-executable-format.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
@@ -15,7 +14,7 @@ import { hostPlatform } from "../shared/platform.js";
 const HASH_BUFFER_BYTES = 1024 * 1024;
 const COPY_BUFFER_BYTES = 64 * 1024;
 
-interface ExecutableArtifactFile {
+export interface ExecutableArtifactFile {
   readonly executable: string;
   readonly contentHash: string;
 }
@@ -75,14 +74,6 @@ export async function hashExecutableFile(handle: FileHandle): Promise<string> {
   return hash.digest("hex");
 }
 
-export async function copyExecutableFile(
-  source: string,
-  executable: string,
-): Promise<ExecutableArtifactFile> {
-  await assertCodexExecutableLocation(source);
-  return copyAdmittedExecutableFile(source, executable);
-}
-
 // Copy a source whose location the caller already admitted, for example in one batch.
 async function copyAdmittedExecutableFile(
   source: string,
@@ -124,9 +115,8 @@ export async function copyNativeExecutableFile(
   platform: NodeJS.Platform,
   arch: NodeJS.Architecture,
   routeKind: CodexLocationRequest["routeKind"] = "native",
-  trustInputs: CodexLocationTrustInputs = {},
 ): Promise<ExecutableArtifactFile> {
-  await assertCodexExecutableLocation(source, routeKind, trustInputs);
+  await assertCodexExecutableLocation(source, routeKind);
   const artifact = await copyAdmittedExecutableFile(source, executable);
   const copied = await openExecutableFile(executable);
   try {
@@ -172,6 +162,15 @@ export async function verifyCodexExecutableArtifact(
   for (const file of files) {
     if (dirname(file.executable) !== directory) throw new CodexExecutableArtifactError();
   }
+  await verifySealedFiles(directory, files, routeKind);
+}
+
+// The files of one private copy, at any depth below its directory: private location, sealed mode, single link and expected bytes.
+export async function verifySealedFiles(
+  directory: string,
+  files: readonly ExecutableArtifactFile[],
+  routeKind: CodexLocationRequest["routeKind"] = "native",
+): Promise<void> {
   await assertCodexLocations([
     { path: directory, kind: "private-directory", routeKind },
     ...files.map((file) => ({ path: file.executable, kind: "executable" as const, routeKind })),

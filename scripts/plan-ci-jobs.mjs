@@ -3,8 +3,8 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { changedPathsFor } from "./plan-vitest-tiers.mjs";
-import { readPlanFile } from "./run-ci-suite.mjs";
+import { pullRequestChangedPaths } from "./plan-vitest-tiers.mjs";
+import { BENCHMARK_DIRECTORY, readPlanFile } from "./run-ci-suite.mjs";
 
 const GLOBAL_JOB_INFRASTRUCTURE = [
   ".github/",
@@ -183,7 +183,9 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
   const globalInfra = changedPaths.find(path => startsWithAny(path, GLOBAL_JOB_INFRASTRUCTURE));
   if (globalInfra) return allEnabled(`${globalInfra} affects all CI jobs`);
 
-  const anyMatch = (prefixes, regex) => changedPaths.some(path =>
+  // No job builds or starts a benchmark; the script tests still run for one.
+  const jobPaths = changedPaths.filter(path => !path.startsWith(BENCHMARK_DIRECTORY));
+  const anyMatch = (prefixes, regex, paths = jobPaths) => paths.some(path =>
     startsWithAny(path, prefixes) || regex?.test(path) === true);
   const changedPathSet = new Set(changedPaths);
   const diffIsTestOnly = testOnlyChanges?.length === changedPathSet.size
@@ -193,7 +195,7 @@ export function planCiJobs({ eventName, baseRef, plan, changedPaths, platformChe
     windows_arm64_path_kind: platformChecks && anyMatch(ARM64_PATH_KIND_TRIGGERS, ARM64_PATH_KIND_NAME),
     windows_payload_packaging: preparation && anyMatch(PAYLOAD_PACKAGING_TRIGGERS, PAYLOAD_PACKAGING_NAME),
     windows_nsis_smoke: anyMatch(NSIS_SMOKE_TRIGGERS),
-    windows_script_tests: preparation && anyMatch(SCRIPT_TEST_TRIGGERS),
+    windows_script_tests: preparation && anyMatch(SCRIPT_TEST_TRIGGERS, undefined, changedPaths),
     windows_dev_boot: preparation && anyMatch(DEV_BOOT_TRIGGERS),
     background_ui: anyMatch(BACKGROUND_UI_TRIGGERS),
     linux_confinement_x64: platformChecks && anyMatch(LINUX_X64_TRIGGERS, LINUX_X64_NAME),
@@ -209,9 +211,7 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const plan = readPlanFile(readFileSync(planFile, "utf8"), process.cwd());
   const platformChecks = process.env.AVE_CI_PLATFORM_CHECKS === "true";
   const windowsTierTests = process.env.AVE_CI_WINDOWS_TIER_TESTS === "true";
-  const changedPaths = eventName === "pull_request"
-    ? changedPathsFor(eventName, process.env.AVE_CI_DIFF_BASE)
-    : [];
+  const changedPaths = eventName === "pull_request" ? pullRequestChangedPaths() : [];
   const selection = {
     ...planCiJobs({
       eventName,

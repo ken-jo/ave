@@ -11,7 +11,7 @@ import type { MainWindow } from "../main/main-window-host.js";
  *   settings      ave:settings:*, ave:shell:open-external,
  *   tour          ave:tour:*        — tour state and sender-scoped replay
  *   chat          ave:chat:*, ave:llm:*, ave:memory:*, ave:starred:*,
- *                 ave:feedback:*, ave:ask-user-question:*
+ *                 ave:ask-user-question:*
  *   sidechat      ave:sidechat:*
  *   plugins       ave:plugins:*, ave:plugin:*, ave:mcp:*, ave:runtime:*,
  *                 ave:agents:*, ave:skills:*, ave:bootstrap:*,

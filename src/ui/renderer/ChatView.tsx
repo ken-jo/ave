@@ -97,6 +97,8 @@ export interface ChatViewProps {
   sessionChangePending: boolean;
   acceptsPendingDraft?: boolean;
   unsentQueueInputReader?: React.RefObject<(() => boolean) | null>;
+  /** Filled with the send a suggestion card uses, beside the composer. */
+  sendSuggestionRef?: React.RefObject<((text: string) => Promise<boolean>) | null>;
   newChatNotice?: React.ComponentProps<typeof ChatComposerDock>["newChatNotice"];
   composerRef: React.RefObject<ComposerHandle | null>;
   trackStaging?: import("./hooks/use-attachment-picker.js").TrackAttachmentStaging;
@@ -127,7 +129,6 @@ export interface ChatViewProps {
   /** Mid-stream "guide" utterance — non-interrupting direction adjustment. Returns IPC result so caller can preserve typed text on rejection. */
   onGuide: (text: string, intent?: UserKeyboardIntentSnapshot, appSource?: string) => Promise<{ ok: true } | { ok: false; error: string }>;
   restoreAppDraft: (text: string, appSource: string) => void;
-  onFeedback?: (messageIdx: number, rating: "up" | "down", reason?: string) => void | Promise<void>;
   /** Workflow state stays at App level to survive view navigation. */
   subAgentSpawns: SubAgentSpawn[];
   loadedSkills: SkillBadgeProps[];
@@ -191,7 +192,7 @@ export interface ChatViewProps {
 }
 
 
-export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, unsentQueueInputReader, newChatNotice, composerRef, trackStaging, departurePending, isDepartureLocked, isInputLocked, isSubmitLocked, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, onFeedback, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, projectName, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
+export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePending, acceptsPendingDraft, unsentQueueInputReader, sendSuggestionRef, newChatNotice, composerRef, trackStaging, departurePending, isDepartureLocked, isInputLocked, isSubmitLocked, appDraftSuggestion, onAsk, onRunMcpPrompt, onRunPluginPrompt, onEditSave, onFork, onReturnHere, onToggleStar, onRetryEffort, onContinueFromLastUser, isEntryStarred, onAbort, onQueueInterrupt, onGuide, restoreAppDraft, subAgentSpawns, loadedSkills, hasAskQuestions, askQuestions, onResolveAskQuestion, approvalSentenceInterceptSubmit, pendingApprovals, busyEnterMode, plugins, onSelectPlugin, onOpenApprovalQueue, currentSessionKind = "main", currentSessionTitle, onLoadSession, commandActions, slashPickerOpen, onSlashPickerOpenChange, statusBar, onAttachmentWarning, thumbnailOpen = false, sidePanelOpen = false, onColumnsVisibilityChange, onSidePanelOpenChange, sideChatOpenRequest, onSessionsChanged, sideChatPendingAnswer = false, sideChatWorking = false, activeProject, workspaceProjects, projectName, onNewChatForProject, onProjectError, chatGroupId, revealMessage, onMessageRevealHandled }: ChatViewProps) {
   const { t } = useTranslation();
   const approvals = useApprovalSurface();
   const approvalHead = pendingApprovals[0] ?? null;
@@ -682,10 +683,11 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     chatEndRef,
     viewMode,
     searchOpen,
-    searchHighlight: windowed ? searchHighlight : undefined,
-    searchCase: windowed ? searchCase : undefined,
+    searchQuery: searchHighlight,
+    searchCase,
     searchMatches,
     searchIdx,
+    windowed,
     hidden,
     revealMessage,
     onMessageRevealHandled,
@@ -719,6 +721,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     store: messageQueueStore,
     hasUnsentQueueInput,
     handleComposerSend,
+    sendSuggestion,
     sendOtherMode,
     sendNow: handleMessageQueueSendNow,
     handleQueueShortcut,
@@ -762,6 +765,11 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     unsentQueueInputReader.current = hasUnsentQueueInput;
     return () => { unsentQueueInputReader.current = null; };
   }, [hasUnsentQueueInput, unsentQueueInputReader]);
+  useLayoutEffect(() => {
+    if (!sendSuggestionRef) return;
+    sendSuggestionRef.current = sendSuggestion;
+    return () => { sendSuggestionRef.current = null; };
+  }, [sendSuggestion, sendSuggestionRef]);
 
   // Clear queued messages only after the host confirms a conversation rewind.
   const [rewindEntryIdx, setRewindEntryIdx] = useState<number | null>(null);
@@ -931,7 +939,6 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         onReturnHere: handleReturnHere,
         onToggleStar,
         onRetryEffort,
-        onFeedback,
         handleEnterView,
         handleBranchFrom,
       }}

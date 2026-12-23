@@ -45,6 +45,11 @@ export interface CustomTitleBarProps {
 // buttons. All live in `shared/shell-geometry.ts` next to the geometry they
 // are derived from, rather than as literals here.
 
+/** A band this narrow has no room to line up with the rail below it: trailing buttons leave only the edge gutter
+ * (`BAND_EDGE_PAD`), and leading ones the run of three narrowed buttons plus the tight gap. */
+const CRAMPED_TRAILING_PAD = "max-[400px]:pl-[12px]!";
+const CRAMPED_LEADING_PAD = "max-[320px]:pl-[100px]!";
+
 export function CustomTitleBar({ children, leadClearance = 0, keepVisibleInFullscreen = false }: CustomTitleBarProps = {}) {
   // Rules-of-hooks: all hook calls MUST come before any early return so the
   // hook order stays stable across renders. The platformBridge check is moved
@@ -136,7 +141,8 @@ export function CustomTitleBar({ children, leadClearance = 0, keepVisibleInFulls
   // Each button is `--chrome-window-button-width` (px, not rem), so the cluster is exactly the run the Linux lead pad reserves.
   // The buttons span the FULL band height so their hover fill reaches the band's top and bottom edges; the wrapper is no-drag
   // so they receive mouse events while the rest of the band drags.
-  const buttonClass = "titlebar-btn h-full w-(--chrome-window-button-width) rounded-none text-muted-foreground";
+  // At the minimum window width, zoom leaves the band under 320 CSS px while these buttons keep their px, so they give way.
+  const buttonClass = "titlebar-btn h-full w-(--chrome-window-button-width) max-[320px]:w-[32px] rounded-none text-muted-foreground";
   const minimize = (
     <Button key="minimize" data-testid="titlebar-minimize" type="button" variant="ghost" size="icon" onClick={handleMinimize}
       title={t("customTitleBar.minimize")} aria-label={t("customTitleBar.minimize")} className={`${buttonClass} titlebar-btn-minimize hover:bg-accent hover:text-foreground`}>
@@ -181,7 +187,7 @@ export function CustomTitleBar({ children, leadClearance = 0, keepVisibleInFulls
     <div
       data-testid="custom-titlebar"
       data-window-controls={leading ? "leading" : "trailing"}
-      className="ave-glass-titlebar relative flex h-(--chrome-band-height) min-w-0 shrink-0 items-center gap-(--chrome-gap) bg-canvas text-foreground select-none"
+      className={`ave-glass-titlebar relative flex h-(--chrome-band-height) min-w-0 shrink-0 items-center gap-(--chrome-gap) bg-canvas text-foreground select-none ${leading ? CRAMPED_LEADING_PAD : CRAMPED_TRAILING_PAD}`}
       data-press-ground="canvas"
       style={{
         paddingLeft: `${Math.max(leading ? BAND_LEAD_PAD_LINUX : BAND_EDGE_PAD, leadClearance)}px`,

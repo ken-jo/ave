@@ -56,6 +56,7 @@ vi.mock("../../llm/provider-factory.js", async (importOriginal) => ({
 
 async function makeLoop(llm: ReturnType<typeof fakeLlmSettings> & { activeChatRuntime?: ActiveChatRuntime } = fakeLlmSettings({ model: "gpt-5.4" })) {
   const loop = new ConversationLoop({
+    providerFetch: () => fetch,
     settingsService: { get: () => llm, getSecret: () => "test-key" },
     systemPromptBuilder: { build: () => "system", setToolScope: vi.fn() },
     toolRegistry: new ToolRegistry(),
@@ -241,6 +242,7 @@ describe("/model", () => {
     let secret: () => Promise<string> = async () => "test-key";
     const llm = fakeLlmSettings({ model: "gpt-5.4" });
     const loop = new ConversationLoop({
+      providerFetch: () => fetch,
       settingsService: { get: () => llm, getSecret: () => secret() },
       systemPromptBuilder: { build: () => "system", setToolScope: vi.fn() },
       toolRegistry: new ToolRegistry(),

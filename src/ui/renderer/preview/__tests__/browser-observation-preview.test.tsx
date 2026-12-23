@@ -78,6 +78,17 @@ describe("agent browser live preview panel", () => {
     expect((screen.getByRole("img") as HTMLImageElement).src).toBe("data:image/jpeg;base64,frame2");
   });
 
+  it("acknowledges a repeated picture, which the image element never loads again", () => {
+    show();
+    act(() => emitEvents([action(1)]));
+    act(() => emitPreview(frame(1)));
+    fireEvent.load(screen.getByRole("img"));
+    act(() => emitPreview({ ...BINDING, kind: "state", state: "updating" }));
+    act(() => emitPreview({ ...frame(2), data: "frame1" }));
+    expect(screen.queryByTestId("browser-observation-preview-updating")).toBeNull();
+    expect(requests).toHaveBeenLastCalledWith({ action: "rendered", ...BINDING, frame: 2 });
+  });
+
   it("stops and drops the frame when the panel stays mounted but becomes invisible", async () => {
     show();
     act(() => emitEvents([action(1)]));

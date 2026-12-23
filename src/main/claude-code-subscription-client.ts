@@ -1,12 +1,15 @@
-// Qualify the installed CLI in an empty probe home; real turns validate its print protocol and isolation. Credentials stay in the isolated CLI home;
-// this module reads no token files and sends no model prompts.
+// Qualify the installed CLI in an empty probe home; real turns validate its print protocol and isolation. Credentials stay with the CLI: in the login
+// keychain on macOS, in the isolated CLI home elsewhere. This module reads no credentials and sends no model prompts.
+import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { OAuthLoginAttempt, type OpenOAuthLogin } from "./oauth-login.js";
 import { constants as fsConstants, promises as fs } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { isAbsolute, join, posix, win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { TextDecoder } from "node:util";
+import { isPackagedElectronProcess } from "../boot/dev-flags.js";
+import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
 import { isRecord } from "../shared/is-record.js";
 import {
   CLAUDE_CODE_CLI_MINIMUM_VERSION,
@@ -25,9 +28,10 @@ import {
   type CliDiscoveryEnvironment,
 } from "./user-cli-discovery.js";
 
-import { ClaudeCodeNativeRequiredError, pinClaudeCodeExecutable, type ClaudeCodeExecutable } from "./claude-code-executable.js";
+import { admitClaudeCodeExecutable, ClaudeCodeNativeRequiredError } from "./claude-code-executable.js";
 import { ClaudeCodeAuthenticityError, ClaudeCodeVersionUnsupportedError } from "./claude-code-authenticity.js";
 import { assertCodexLocations, CodexExecutableLocationError, createPrivateTempDirectory } from "./codex-executable-location.js";
+import { removeClaudeCodeCopies } from "./subscription-runtime-copies.js";
 
 const PROBE_TIMEOUT_MS = 15_000;
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
@@ -43,7 +47,8 @@ type SpawnClaude = (
 ) => ChildProcess;
 
 export class ClaudeCodeSubscriptionError extends Error {
-  constructor(readonly code: ClaudeCodeSubscriptionErrorCode) {
+  // `reason` is a fixed code for the log; it never carries CLI output.
+  constructor(readonly code: ClaudeCodeSubscriptionErrorCode, readonly reason?: string) {
     super(code);
     this.name = "ClaudeCodeSubscriptionError";
   }
@@ -68,7 +73,7 @@ export interface ClaudeCodeSubscriptionClientOptions {
   spawn?: SpawnClaude;
   // Test seam for filesystem-based executable validation.
   resolveExecutable?: (candidate: string) => Promise<string>;
-  _pinExecutableForTest?: (candidate: string) => Promise<ClaudeCodeExecutable>;
+  _admitExecutableForTest?: (candidate: string, executable: string) => Promise<void>;
   platform?: NodeJS.Platform;
   // Discovery inputs; production reads the process environment and home.
   env?: NodeJS.ProcessEnv;
@@ -77,17 +82,22 @@ export interface ClaudeCodeSubscriptionClientOptions {
   candidates?: () => readonly string[];
 }
 
-// An answer about the probed bytes themselves, cached by content identity; anything else is asked again.
+// An answer about the file itself, remembered while the file stays the same; anything else is asked again.
 function isBinaryVerdict(error: unknown): boolean {
   return error instanceof ClaudeCodeSubscriptionError
     && (error.code === "claude-code-runtime-incompatible" || error.code === "claude-code-runtime-version-unsupported");
 }
 
-// A found CLI that passed qualification, bound to the bytes it was probed on.
-interface QualifiedClaudeCode {
-  readonly artifact: ClaudeCodeExecutable;
+// The installed CLI a discovery found. `key` holds the values that stand for its content: the paths and the real file's size and modification time.
+interface InstalledClaudeCode {
+  readonly candidate: string;
   readonly executable: string;
-  readonly identity: string;
+  readonly key: string;
+}
+
+// An installed CLI that passed the full check.
+interface CheckedClaudeCode {
+  readonly executable: string;
   readonly version: string;
 }
 
@@ -240,11 +250,26 @@ export function missingClaudeCodeAuthCommands(help: string): string[] {
     !new RegExp(`^\\s{2}${command}(?=\\s|$)`, "m").test(help));
 }
 
+interface ClaudeCodeAccount {
+  readonly home: string;
+  readonly username: string;
+}
+
+// The macOS CLI keeps its sign-in in the login keychain, which the system finds only below the account's own home. Both values come from the account
+// database, because an inherited HOME can name another folder. Tests and isolated development runs keep the isolated home.
+export function claudeCodeAccount(platform: NodeJS.Platform = process.platform): ClaudeCodeAccount | undefined {
+  const isolatedRun = AVE_HOME_ISOLATION_GUARD_ACTIVE || process.env.AVE_HOME_ISOLATION_GUARD_ACTIVE === "1";
+  if (platform !== "darwin" || (isolatedRun && !isPackagedElectronProcess())) return undefined;
+  const { homedir: home, username } = userInfo();
+  return { home, username };
+}
+
 export function sanitizedClaudeCodeEnvironment(
   runtimeHome: string,
   parentEnv: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   runtimeTempDir = join(runtimeHome, "tmp"),
+  account?: ClaudeCodeAccount,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(parentEnv)) {
@@ -262,19 +287,26 @@ export function sanitizedClaudeCodeEnvironment(
     env.LOCALAPPDATA = win32.join(isolatedHome, "localappdata");
   } else {
     env.HOME = isolatedHome;
+    // With the account's home and without this, the CLI would use an API profile from the user's own ~/.config for Ave's conversations.
     env.XDG_CONFIG_HOME = join(isolatedHome, "config");
     env.XDG_DATA_HOME = join(isolatedHome, "data");
     env.XDG_CACHE_HOME = join(isolatedHome, "cache");
   }
+  if (account) {
+    env.HOME = account.home;
+    env.USER = account.username;
+    // Without it the CLI keeps lock files below the account's home.
+    env.XDG_STATE_HOME = join(isolatedHome, "state");
+  }
   env.TEMP = isolatedTemp;
   env.TMP = isolatedTemp;
   env.TMPDIR = isolatedTemp;
-  // The official CLI stores auth and session transcripts under this directory.
+  // The official CLI stores settings, session transcripts and file-based auth under this directory, and names its keychain item after it.
   env.CLAUDE_CONFIG_DIR = isolatedHome;
   // The host supplies the complete MCP catalog and owns tool discovery.
   env.ENABLE_TOOL_SEARCH = "false";
   env.ENABLE_CLAUDEAI_MCP_SERVERS = "false";
-  // Runtime updates require rediscovery and publisher authentication of a new sealed artifact.
+  // The CLI must not replace itself during a turn; Ave checks a new file before it starts one.
   env.DISABLE_UPDATES = "1";
   env.NO_COLOR = "1";
   env.TERM = "dumb";
@@ -296,25 +328,21 @@ export class ClaudeCodeSubscriptionClient {
   private readonly openAuthorizationUrl: OpenOAuthLogin | null;
   private completedLoginError = false;
   private readonly spawn: SpawnClaude;
-  private readonly pinExecutable: (candidate: string) => Promise<ClaudeCodeExecutable>;
-  private readonly artifacts = new Map<string, ClaudeCodeExecutable>();
+  private readonly admitExecutable: (candidate: string, executable: string) => Promise<void>;
   private readonly resolveExecutable: (candidate: string) => Promise<string>;
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
   private readonly homeDir: string;
   private readonly candidates: () => readonly string[];
-  // The CLI the last discovery found and qualified, or null when none was found.
-  private found: QualifiedClaudeCode | null = null;
-  // Qualification verdicts by executable identity; a probe that could not run is not remembered.
-  private readonly qualifications = new Map<string, Promise<QualifiedClaudeCode>>();
+  // The full check of the file seen last. Simultaneous callers share it, and it stands until the file changes.
+  private check: { readonly key: string; readonly result: Promise<CheckedClaudeCode | null> } | null = null;
   private pendingLogin: PendingLogin | null = null;
   // The version the last probed CLI reported, kept when it failed qualification.
   private lastVersion: string | null = null;
   // The last status read, for an error response that still has to describe the card.
   private lastStatus: ClaudeCodeSubscriptionStatus = configuredStatus();
-  private verifiedVersion: string | null = null;
-  // The identity `verify()` proved; a different binary must be verified again.
-  private verifiedIdentity: string | null = null;
+  // `verify()` confirmed the sign-in. A changed CLI file is checked again but keeps the sign-in.
+  private verified = false;
   private stopped = false;
   private epoch = 0;
   private loginStarting = false;
@@ -332,22 +360,18 @@ export class ClaudeCodeSubscriptionClient {
     this.env = options.env ?? process.env;
     this.homeDir = options.homeDir ?? homedir();
     const releaseFetch = options.releaseFetch;
-    this.pinExecutable = options._pinExecutableForTest ?? ((candidate) => pinClaudeCodeExecutable(candidate, this.runtimeHome, {
-      platform: this.platform, env: this.env, homeDir: this.homeDir,
-    }, releaseFetch));
+    this.admitExecutable = options._admitExecutableForTest
+      ?? ((candidate, executable) => admitClaudeCodeExecutable(candidate, executable, this.runtimeTempDir, this.platform, releaseFetch));
     this.candidates = options.candidates ?? (() => claudeCodeExecutableCandidates({
       platform: this.platform, env: this.env, homeDir: this.homeDir,
     }));
   }
 
-  // Return the artifact admitted by local qualification and connected auth status.
-  async verifiedRuntime(): Promise<ClaudeCodeExecutable> {
-    const found = await this.locate();
-    if (!found) throw new ClaudeCodeSubscriptionError("claude-code-runtime-not-configured");
-    if (this.verifiedIdentity !== found.identity) {
-      throw new ClaudeCodeSubscriptionError("claude-code-runtime-unverified");
-    }
-    return found.artifact;
+  // The installed CLI to start now, checked if its file is new, after `verify()` confirmed the sign-in.
+  async verifiedRuntime(): Promise<string> {
+    const { executable } = await this.requireChecked();
+    if (!this.verified) throw new ClaudeCodeSubscriptionError("claude-code-runtime-unverified");
+    return executable;
   }
 
   getRuntimePaths(): {
@@ -370,26 +394,30 @@ export class ClaudeCodeSubscriptionClient {
       throw new ClaudeCodeSubscriptionError("claude-code-login-failed");
     }
     if (this.pendingLogin) {
-      return claudeCodeSubscriptionStatus("ready", "pending", this.verifiedVersion ?? this.found?.version ?? null, "browser");
+      return claudeCodeSubscriptionStatus("ready", "pending", this.lastVersion, "browser");
     }
-    let found: QualifiedClaudeCode | null;
+    let checked: CheckedClaudeCode | null;
     try {
-      found = await this.locate();
+      checked = await this.ensureChecked();
     } catch (error) {
       // The card still has to say which CLI it found while it reports the error.
       this.lastStatus = claudeCodeSubscriptionStatus("unavailable", "unknown", this.lastVersion);
       throw error;
     }
-    if (!found) return this.remember(configuredStatus());
+    if (!checked) return this.remember(configuredStatus());
     try {
       const auth = await this.readAuthStatus();
       return this.remember(claudeCodeSubscriptionStatus(
-        this.verifiedVersion ? "ready" : "unverified",
+        this.verified ? "ready" : "unverified",
         auth.loggedIn === true ? "connected" : "signed-out",
-        this.verifiedVersion ?? found.version,
+        checked.version,
       ));
     } catch (error) {
       if (error instanceof ClaudeCodeSubscriptionError && error.code === "claude-code-runtime-unsafe-location") throw error;
+      if (error instanceof SubscriptionProxyError) {
+        this.lastStatus = claudeCodeSubscriptionStatus("unavailable", "unknown", checked.version);
+        throw error;
+      }
       return this.remember(unavailableStatus());
     }
   }
@@ -405,41 +433,29 @@ export class ClaudeCodeSubscriptionClient {
   }
 
   async verify(): Promise<ClaudeCodeSubscriptionStatus> {
-    const found = await this.locate();
-    if (!found) throw new ClaudeCodeSubscriptionError("claude-code-runtime-not-configured");
+    const { version } = await this.requireChecked();
     const epoch = this.epoch;
-    this.verifiedVersion = null;
-    this.verifiedIdentity = null;
+    this.verified = false;
     const auth = await this.readAuthStatus();
-    if (auth.loggedIn !== true) {
-      this.assertCurrent(epoch);
-      this.assertStillFound(found);
-      return this.remember(claudeCodeSubscriptionStatus("unverified", "signed-out", found.version));
-    }
-    try { await found.artifact.verify(); } catch (error) {
-      if (error instanceof CodexExecutableLocationError) throw claudeCodeLocationError();
-      throw error;
-    }
     this.assertCurrent(epoch);
-    this.assertStillFound(found);
-    this.verifiedVersion = found.version;
-    this.verifiedIdentity = found.identity;
-    return this.remember(claudeCodeSubscriptionStatus("ready", "connected", found.version));
+    if (auth.loggedIn !== true) return this.remember(claudeCodeSubscriptionStatus("unverified", "signed-out", version));
+    this.verified = true;
+    return this.remember(claudeCodeSubscriptionStatus("ready", "connected", version));
   }
 
   async startBrowserLogin(): Promise<ClaudeCodeSubscriptionStatus> {
-    await this.locate();
-    const executable = this.requireExecutable();
+    await this.requireChecked();
     if (this.pendingLogin || this.loginStarting) {
       throw new ClaudeCodeSubscriptionError("claude-code-login-in-progress");
     }
     const epoch = this.epoch;
     this.loginStarting = true;
     try {
-      await this.prepareExecutable(executable, epoch);
+      const proxy = await subscriptionProxyEnvironment("claude");
+      const executable = await this.prepareStart(epoch);
       const child = this.spawn(executable, ["auth", "login"], {
         cwd: this.workspaceDir,
-        env: sanitizedClaudeCodeEnvironment(this.runtimeHome, process.env, this.platform, this.runtimeTempDir),
+        env: { ...sanitizedClaudeCodeEnvironment(this.runtimeHome, process.env, this.platform, this.runtimeTempDir, claudeCodeAccount(this.platform)), ...proxy },
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         windowsHide: true,
@@ -470,7 +486,7 @@ export class ClaudeCodeSubscriptionClient {
         await this.cancelLoginQuietly();
         throw new ClaudeCodeSubscriptionError("claude-code-login-failed");
       }
-      return this.remember(claudeCodeSubscriptionStatus("ready", "pending", this.verifiedVersion ?? this.found?.version ?? null, "browser"));
+      return this.remember(claudeCodeSubscriptionStatus("ready", "pending", this.lastVersion, "browser"));
     } finally { this.loginStarting = false; }
   }
 
@@ -480,25 +496,21 @@ export class ClaudeCodeSubscriptionClient {
   }
 
   async logout(): Promise<ClaudeCodeSubscriptionStatus> {
-    await this.locate();
-    const executable = this.requireExecutable();
+    await this.requireChecked();
     await this.invalidateCommands();
-    await this.runCaptured(executable, ["auth", "logout"], PROBE_TIMEOUT_MS);
-    this.verifiedVersion = null;
-    return this.remember(claudeCodeSubscriptionStatus("unverified", "signed-out", this.found?.version ?? null));
+    await this.runCaptured(["auth", "logout"], PROBE_TIMEOUT_MS);
+    this.verified = false;
+    return this.remember(claudeCodeSubscriptionStatus("unverified", "signed-out", this.lastVersion));
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
     await this.invalidateCommands();
-    await Promise.all([...this.artifacts.values()].map((artifact) => artifact.discard()));
-    this.artifacts.clear();
   }
 
   private async invalidateCommands(): Promise<void> {
     this.epoch += 1;
-    this.verifiedVersion = null;
-    this.verifiedIdentity = null;
+    this.verified = false;
     await Promise.all([...this.commands].map((cancel) => cancel()));
     await this.cancelLoginQuietly();
   }
@@ -507,31 +519,54 @@ export class ClaudeCodeSubscriptionClient {
     if (this.stopped || this.epoch !== epoch) throw new ClaudeCodeSubscriptionError("claude-code-operation-failed");
   }
 
-  private async prepareExecutable(executable: string, epoch: number): Promise<void> {
-    const artifact = this.artifacts.get(executable);
-    if (!artifact) throw new ClaudeCodeSubscriptionError("claude-code-runtime-invalid-executable");
-    await validateClaudeCodeRuntimeDirectories([this.runtimeHome, this.workspaceDir, this.runtimeTempDir]);
-    try { await artifact.verify(); } catch (error) {
-      if (error instanceof CodexExecutableLocationError) throw claudeCodeLocationError();
-      throw new ClaudeCodeSubscriptionError("claude-code-runtime-unverified");
-    }
+  // Every start rechecks the runtime folders and compares the installed file with its check; a probe is part of that check.
+  private async prepareStart(epoch: number, probe?: { readonly executable: string; readonly home: string }): Promise<string> {
+    await validateClaudeCodeRuntimeDirectories([this.runtimeHome, this.workspaceDir, this.runtimeTempDir, ...(probe ? [probe.home] : [])]);
+    const { executable } = probe ?? await this.requireChecked();
     this.assertCurrent(epoch);
+    return executable;
   }
 
-  private requireExecutable(): string {
-    this.assertCurrent(this.epoch);
-    if (!this.found) {
-      throw new ClaudeCodeSubscriptionError("claude-code-runtime-not-configured");
-    }
-    return this.found.executable;
+  private async requireChecked(): Promise<CheckedClaudeCode> {
+    const checked = await this.ensureChecked();
+    if (!checked) throw new ClaudeCodeSubscriptionError("claude-code-runtime-not-configured");
+    return checked;
   }
 
-  // Find the CLI and qualify it. The first candidate that exists decides: an unusable one is reported, never skipped for the next, so Ave does not run a
-  // different `claude` than the user's own shell would.
-  private async locate(): Promise<QualifiedClaudeCode | null> {
+  // The installed CLI after its full check, or null when none is installed. A file whose values were not seen yet is checked first; one that changes
+  // during its own check is checked once more.
+  private async ensureChecked(): Promise<CheckedClaudeCode | null> {
     const epoch = this.epoch;
     this.assertCurrent(epoch);
-    let candidatePath: string | null = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const file = await this.find();
+      this.assertCurrent(epoch);
+      if (!file) {
+        this.check = null;
+        this.lastVersion = null;
+        this.verified = false;
+        return null;
+      }
+      const checked = await this.checkOnce(file);
+      this.assertCurrent(epoch);
+      if (checked) return checked;
+    }
+    throw new ClaudeCodeSubscriptionError("claude-code-runtime-unverified");
+  }
+
+  private checkOnce(file: InstalledClaudeCode): Promise<CheckedClaudeCode | null> {
+    if (this.check?.key === file.key) return this.check.result;
+    const check = { key: file.key, result: this.fullCheck(file) };
+    this.check = check;
+    const forget = () => { if (this.check === check) this.check = null; };
+    // Only an answer about the file is remembered; a check that could not finish says nothing and is made again next time.
+    check.result.then((checked) => { if (!checked) forget(); }, (error: unknown) => { if (!isBinaryVerdict(error)) forget(); });
+    return check.result;
+  }
+
+  // The first candidate that exists decides: an unusable one is reported, never skipped for the next, so Ave does not run a different `claude` than the
+  // user's own shell would.
+  private async find(): Promise<InstalledClaudeCode | null> {
     for (const candidate of this.candidates()) {
       try {
         await fs.lstat(candidate);
@@ -542,22 +577,25 @@ export class ClaudeCodeSubscriptionClient {
       // Like a shell, pass over an entry that is not a runnable file — a dangling link left by an old install, a directory, a file without the execute bit —
       // and keep looking. A runnable file decides.
       try {
-        await this.resolveExecutable(candidate);
-        candidatePath = candidate;
+        const executable = await this.resolveExecutable(candidate);
+        // The real file, not the candidate: a link keeps its own size and time when its target changes.
+        const { size, mtimeMs } = await fs.stat(executable);
+        return { candidate, executable, key: JSON.stringify([candidate, executable, size, mtimeMs]) };
       } catch (error) {
         if (error instanceof ClaudeCodeSubscriptionError && error.code === "claude-code-runtime-invalid-executable") continue;
-        throw error;
+        if (error instanceof ClaudeCodeSubscriptionError) throw error;
+        throw new ClaudeCodeSubscriptionError("claude-code-runtime-unavailable");
       }
-      break;
     }
-    if (!candidatePath) {
-      this.lastVersion = null;
-      this.adopt(null);
-      return null;
-    }
-    let artifact: ClaudeCodeExecutable;
-    try { artifact = await this.pinExecutable(candidatePath); } catch (error) {
-      this.adopt(null);
+    return null;
+  }
+
+  // Location, publisher and probes, in that order, so nothing of an unauthenticated file runs. Null when the file changed meanwhile.
+  private async fullCheck(file: InstalledClaudeCode): Promise<CheckedClaudeCode | null> {
+    const unchanged = async (): Promise<boolean> => (await this.find())?.key === file.key;
+    this.lastVersion = null;
+    await validateClaudeCodeRuntimeDirectories([this.runtimeTempDir]);
+    try { await this.admitExecutable(file.candidate, file.executable); } catch (error) {
       if (error instanceof CodexExecutableLocationError) throw claudeCodeLocationError();
       if (error instanceof ClaudeCodeNativeRequiredError) throw new ClaudeCodeSubscriptionError("claude-code-runtime-native-required");
       if (error instanceof ClaudeCodeVersionUnsupportedError) {
@@ -570,77 +608,21 @@ export class ClaudeCodeSubscriptionClient {
       }
       throw new ClaudeCodeSubscriptionError("claude-code-runtime-invalid-executable");
     }
-    if (this.stopped || this.epoch !== epoch) {
-      await artifact.discard();
-      this.assertCurrent(epoch);
-    }
-    const { executable, identity } = artifact;
-    let verdict = this.qualifications.get(identity);
-    if (!verdict) {
-      this.artifacts.set(executable, artifact);
-      verdict = this.qualify(artifact);
-      this.qualifications.set(identity, verdict);
-      verdict.catch((error: unknown) => {
-        // Only an answer about the binary is a verdict; a probe that could not run says nothing and is asked again next time.
-        if (!isBinaryVerdict(error)) {
-          if (this.qualifications.get(identity) === verdict) this.qualifications.delete(identity);
-        }
-      });
-    }
-    if (this.artifacts.get(executable) !== artifact) await artifact.discard();
-    let retained = artifact;
-    try {
-      const qualified = await verdict;
-      retained = qualified.artifact;
-      await qualified.artifact.verify();
-      this.assertCurrent(epoch);
-      this.adopt(qualified);
-      return qualified;
-    } catch (error) {
-      this.adopt(null);
-      if (!isBinaryVerdict(error)) {
-        if (this.qualifications.get(identity) === verdict) this.qualifications.delete(identity);
-      }
-      if (this.artifacts.get(retained.executable) === retained) {
-        try {
-          await retained.discard();
-          this.artifacts.delete(retained.executable);
-        } catch (cleanupError) {
-          if (this.qualifications.get(identity) === verdict) this.qualifications.delete(identity);
-          throw cleanupError;
-        }
-      }
-      if (error instanceof CodexExecutableLocationError) throw claudeCodeLocationError();
-      throw error;
-    }
+    if (!await unchanged()) return null;
+    const version = await this.qualify(file.executable);
+    if (!await unchanged()) return null;
+    await removeClaudeCodeCopies(this.runtimeHome, this.platform);
+    return Object.freeze({ executable: file.executable, version });
   }
 
-  // A discovery in between may have adopted another binary; a proof must name the one it ran on.
-  private assertStillFound(found: QualifiedClaudeCode): void {
-    if (this.found?.identity !== found.identity) {
-      throw new ClaudeCodeSubscriptionError("claude-code-operation-failed");
-    }
-  }
-
-  private adopt(found: QualifiedClaudeCode | null): void {
-    if (this.found?.identity !== found?.identity) {
-      this.verifiedVersion = null;
-      this.verifiedIdentity = null;
-    }
-    this.found = found;
-  }
-
-  private async qualify(artifact: ClaudeCodeExecutable): Promise<QualifiedClaudeCode> {
-    const { executable, identity } = artifact;
+  private async qualify(executable: string): Promise<string> {
     const incompatible = () => new ClaudeCodeSubscriptionError("claude-code-runtime-incompatible");
     // A probe that ran and exited non-zero is an answer about the binary (an old CLI without `auth`, a different program named `claude`); one that could not
     // run, timed out or was cancelled rejects instead and is retried.
-    this.lastVersion = null;
-    await validateClaudeCodeRuntimeDirectories([this.runtimeTempDir]);
     const probeHome = await createPrivateTempDirectory(join(this.runtimeTempDir, "probe-"));
     try {
       const probe = async (args: readonly string[]): Promise<string> => {
-        const output = await this.runCaptured(executable, args, PROBE_TIMEOUT_MS, { anyExitCode: true, probeHome });
+        const output = await this.runCaptured(args, PROBE_TIMEOUT_MS, { anyExitCode: true, probe: { executable, home: probeHome } });
         if (output.code !== 0) throw incompatible();
         return output.stdout;
       };
@@ -653,7 +635,7 @@ export class ClaudeCodeSubscriptionClient {
       }
       const authHelp = await probe(["auth", "--help"]);
       if (missingClaudeCodeAuthCommands(authHelp).length > 0) throw incompatible();
-      return Object.freeze({ artifact, executable, identity, version });
+      return version;
     } finally {
       await fs.rm(probeHome, { recursive: true, force: true });
     }
@@ -705,8 +687,7 @@ export class ClaudeCodeSubscriptionClient {
   }
 
   private async readAuthStatus(): Promise<AuthStatusPayload> {
-    const executable = this.requireExecutable();
-    const output = await this.runCaptured(executable, ["auth", "status"], PROBE_TIMEOUT_MS, { acceptedCodes: [0, 1] });
+    const output = await this.runCaptured(["auth", "status"], PROBE_TIMEOUT_MS, { acceptedCodes: [0, 1] });
     try {
       const parsed: unknown = JSON.parse(output.stdout);
       if (!isRecord(parsed) || typeof parsed.loggedIn !== "boolean"
@@ -722,14 +703,14 @@ export class ClaudeCodeSubscriptionClient {
   }
 
   private async runCaptured(
-    executable: string,
     args: ReadonlyArray<string>,
     timeoutMs: number,
-    options: { probeHome?: string; acceptedCodes?: readonly number[]; anyExitCode?: boolean } = {},
+    options: { probe?: { readonly executable: string; readonly home: string }; acceptedCodes?: readonly number[]; anyExitCode?: boolean } = {},
   ): Promise<{ stdout: string; code: number }> {
     const epoch = this.epoch;
-    if (options.probeHome) await validateClaudeCodeRuntimeDirectories([options.probeHome]);
-    await this.prepareExecutable(executable, epoch);
+    // A probe with its own empty home reads the version and contacts no one.
+    const proxy = options.probe ? {} : await subscriptionProxyEnvironment("claude");
+    const executable = await this.prepareStart(epoch, options.probe);
     return await new Promise((resolvePromise, rejectPromise) => {
       let settled = false;
       let outputBytes = 0;
@@ -737,7 +718,8 @@ export class ClaudeCodeSubscriptionClient {
       const stdoutDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
       const child = this.spawn(executable, args, {
         cwd: this.workspaceDir,
-        env: sanitizedClaudeCodeEnvironment(options.probeHome ?? this.runtimeHome, process.env, this.platform, this.runtimeTempDir),
+        env: { ...sanitizedClaudeCodeEnvironment(options.probe?.home ?? this.runtimeHome, process.env, this.platform, this.runtimeTempDir,
+          options.probe ? undefined : claudeCodeAccount(this.platform)), ...proxy },
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         windowsHide: true,

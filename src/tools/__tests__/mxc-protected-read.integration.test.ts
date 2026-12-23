@@ -15,6 +15,7 @@ import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } fr
 import { configureHostResources } from "../../main/host-resources.js";
 import { openEgressInvocation } from "../../permissions/egress-invocations.js";
 import * as shellPermit from "../../permissions/host-shell-execution-permit.js";
+import { configureEnclosingRepository } from "../../permissions/enclosing-repository-discovery.js";
 import { establishMxcRuntimeRoot, establishMxcSandboxHomesParent } from "../../permissions/mxc-runtime-root.js";
 import * as mxc from "../../permissions/mxc-windows.js";
 import { initializeOsSandbox, resetOsSandbox } from "../../permissions/os-sandbox.js";
@@ -73,7 +74,7 @@ const PROTECTED_NAMES: readonly ReadFixture[] = [
 describe.runIf(process.platform === "win32")("native scoped read protection", () => {
   registerMxcShellLaunchAdmissionFixture();
 
-  it.for(["runner cache", "isolated local app data"] as const)("applies the contained read decision through the conversation batch with %s", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async (layout, { skip }) => {
+  it.for(["runner cache", "isolated local app data", "an ordinary repository", "a project inside a repository"] as const)("applies the contained read decision through the conversation batch with %s", { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs }, async (layout, { skip }) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const capability = await requireMxcCapability(skip);
     const explicitScratch = inject("explicitTestTmpRoot");
@@ -104,8 +105,15 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
     const marker = randomUUID();
     const { gate, cards } = cardGate("allow-once");
     const localAppData = join(directory, "mxc-cache");
+    const isolated = layout !== "runner cache";
+    const initRepository = (path: string): string[] => {
+      execFileSync("git", ["init", "-q", "--", path], {
+        cwd: directory, stdio: "ignore", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" },
+      });
+      return ["alternates", "http-alternates"].map(name => join(path, ".git", "objects", "info", name));
+    };
     try {
-      if (layout === "isolated local app data") {
+      if (isolated) {
         // The test runtime selector takes mxc-cache beneath the sandbox base.
         mkdirSync(join(localAppData, "Temp"), { recursive: true });
         mkdirSync(syntheticAveHome);
@@ -116,8 +124,15 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       mkdirSync(project, { recursive: true });
       writeFileSync(join(project, "notes.txt"), marker);
       writeFileSync(protectedPath, randomUUID());
+      const absentNames = layout === "an ordinary repository" ? initRepository(project) : [];
+      if (layout === "a project inside a repository") {
+        initRepository(parent);
+        mkdirSync(join(parent, "docs"));
+        writeFileSync(join(parent, "docs", "a.md"), marker);
+        configureEnclosingRepository(() => true);
+      }
       const runtimeRoot = establishMxcRuntimeRoot();
-      if (layout === "isolated local app data") {
+      if (isolated) {
         expect(mxc.isWindowsPathAtOrUnder(runtimeRoot, localAppData)).toBe(true);
         expect(runtimeRoot.toLowerCase().split("\\")).not.toContain(".ave");
       }
@@ -134,7 +149,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       const tool = new PowerShellTool();
       const execute = vi.spyOn(tool, "execute");
       registry.register(tool);
-      const run = async (command: string, approval = { gate, cards }) => {
+      const run = async (command: string, approval = { gate, cards }, additionalDirectories: readonly string[] = []) => {
         const executor = new ToolExecutor(registry, undefined, permissions, undefined, approval.gate);
         const previousCards = approval.cards().length;
         execute.mockClear();
@@ -142,7 +157,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         const batch = await executor.executeConversationBatch(
           [{ id: randomUUID(), name: tool.name, input: { command } }],
           { sessionId: randomUUID(), executionCwd: project, interceptedMetaToolHandler: async () => null,
-            permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive" } },
+            permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories } },
         );
         if (batch.outcome !== "completed") throw new Error(`Unexpected batch outcome: ${batch.outcome}`);
         expect(batch.results).toHaveLength(1);
@@ -173,6 +188,51 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
           message: "Incomplete protected read coverage: Protected read deny covers a required launch path",
         }) });
         expect(variable).toMatchObject({ cards: 0, executed: 0, payloads: [],
+          result: { is_error: true, content: expect.stringContaining("Use a literal") } });
+        return;
+      }
+      if (layout === "a project inside a repository") {
+        for (const command of ["Get-Content ..\\docs\\a.md", "$p = '..\\docs\\a.md'; Get-Content $p"]) {
+          expect.soft(await run(command), command).toMatchObject({ executed: 1, sandboxed: true, returncode: 0, result: { content: expect.stringContaining(marker) } });
+        }
+        writeFileSync(join(parent, "docs", ".env"), randomUUID());
+        for (const [command, target, content] of [
+          ["$p = '..\\docs\\a.md'; Get-ItemProperty $p", join(parent, "docs", "a.md"), "a.md"],
+          ["$p = '..\\docs'; Get-ChildItem $p", join(parent, "docs"), "a.md"],
+          ["$p = '..'; Get-ChildItem $p", parent, "docs"],
+        ] as const) {
+          const read = await run(command);
+          expect.soft(read, command).toMatchObject({ executed: 1, sandboxed: true, returncode: 0, result: { content: expect.stringContaining(content) } });
+          const granted = read.payloads[0]?.filesystem.readonlyPaths.filter(path => mxc.isWindowsPathAtOrUnder(path, parent) && !mxc.isWindowsPathAtOrUnder(path, project));
+          expect.soft(granted, command).toEqual([target]);
+        }
+        expect.soft(await run("$p = '..\\.git\\HEAD'; Get-Content $p")).toMatchObject({ executed: 0, payloads: [], result: { is_error: true } });
+        // A write asks as any variable operand does. The tool then refuses it before a container starts.
+        expect.soft(await run("$p = '..\\docs\\a.md'; Set-Content $p changed")).toMatchObject({ cards: 1, executed: 1, payloads: [], result: { is_error: true } });
+        expect.soft(readFileSync(join(parent, "docs", "a.md"), "utf8")).toBe(marker);
+        writeFileSync(join(parent, "beside.txt"), "");
+        linkSync(join(parent, "beside.txt"), join(parent, "docs", "linked.txt"));
+        expect.soft(await run("$p = '..\\docs\\a.md'; Get-Content $p")).toMatchObject({ executed: 1, returncode: 0, result: { content: expect.stringContaining(marker) } });
+        expect.soft(await run("$p = '..\\docs'; Get-ChildItem $p")).toMatchObject({ cards: 0, executed: 0, payloads: [],
+          result: { is_error: true, content: expect.stringContaining("Use a literal") } });
+        return;
+      }
+      if (layout === "an ordinary repository") {
+        const second = join(parent, "second");
+        absentNames.push(...initRepository(second));
+        const beside = await run("$p = 'notes.txt'; Get-Content $p", undefined, [second]);
+        for (const [read, stores] of [[variable, [project]], [beside, [project, second]]] as const) {
+          expect.soft(read).toMatchObject({ executed: 1, sandboxed: true, result: { content: expect.stringContaining(marker) } });
+          expect.soft(read.payloads).toHaveLength(1);
+          const denied = read.payloads[0]?.filesystem.deniedPaths.map(path => path.toLowerCase()) ?? [];
+          for (const store of stores) expect.soft(denied).toContain(join(store, ".git").toLowerCase());
+        }
+        const control = await run("$p = '.git/HEAD'; Get-Content $p");
+        expect.soft(control.result?.content).not.toContain("refs/heads");
+        expect.soft(absentNames.filter(existsSync)).toEqual([]);
+        const linked = join(project, "linked.txt");
+        linkSync(protectedPath, linked);
+        expect.soft(await run("$p = 'notes.txt'; Get-Content $p")).toMatchObject({ cards: 0, executed: 0, payloads: [],
           result: { is_error: true, content: expect.stringContaining("Use a literal") } });
         return;
       }
@@ -234,7 +294,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         return { started: started.promise, release: () => { resume.resolve(); hold.mockRestore(); } };
       };
       for (const [command, budgetMs] of [
-        ["Get-Content $p", TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs],
+        ["Get-Content $p.Name", TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs],
         ["$p = 'notes.txt'; Get-Content $p", TOOL_TIMEOUT_POLICY.windowsPowerShellVariableReadPreCardParseMs],
       ] as const) {
         const baselineApproval = cardGate("deny-once");
@@ -459,6 +519,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       }
     } finally {
       gate.disposeAll();
+      configureEnclosingRepository(() => false);
       __resetActiveSandboxCapabilityForTest();
       __resetSandboxRequestedAtBootForTest();
       __resetWindowsSandboxSubstrateForTest();
@@ -467,7 +528,93 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       commandLine.mockRestore();
       transport.mockRestore();
       policy.mockRestore();
-      if (layout === "isolated local app data") vi.unstubAllEnvs();
+      if (isolated) vi.unstubAllEnvs();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.for(["file", "folder", "folder with a denied store", "project folder with a denied store"] as const)("reads a named %s and nothing outside the grant", {
+    timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs,
+  }, async (kind, { skip }) => {
+    configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    await requireMxcCapability(skip);
+    const directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-named-target-")));
+    const parent = join(directory, "parent");
+    const project = join(parent, "project");
+    const inProject = kind === "project folder with a denied store";
+    const docs = join(inProject ? project : parent, "docs");
+    const policy = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(directory, "policy-home")]);
+    let egress: ReturnType<typeof openEgressInvocation> | undefined;
+    let launch: Awaited<ReturnType<typeof prepareOwnedMxcShellLaunch>> | undefined;
+    try {
+      mkdirSync(project, { recursive: true });
+      mkdirSync(join(docs, "nested"), { recursive: true });
+      const marker = randomUUID();
+      for (const path of [join(docs, "a.md"), join(docs, "nested", "b.md"), join(parent, "beside.md")]) writeFileSync(path, marker);
+      const store = join(docs, "nested", ".git");
+      if (kind.endsWith("with a denied store")) {
+        execFileSync("git", ["init", "-q", "--", dirname(store)], {
+          cwd: directory, stdio: "ignore", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" },
+        });
+        writeFileSync(join(store, "objects", "one"), marker);
+        linkSync(join(store, "objects", "one"), join(store, "objects", "two"));
+        symlinkSync(store, join(parent, "alias"), "junction");
+      }
+      const target = kind === "file" ? join(docs, "a.md") : docs;
+      const relative = kind === "file" ? "..\\docs\\a.md" : inProject ? "docs" : "..\\docs";
+      const reads: Record<string, readonly [path: string, read: string, expected: string]> = {
+        ...Object.fromEntries([["relative", relative], ["absolute", target]].flatMap(([form, path]) => [
+          [`${form} Test-Path`, [path, "Test-Path $p", "True"]],
+          [`${form} Get-Item`, [path, "(Get-Item $p).Name", kind === "file" ? "a.md" : "docs"]],
+          ...(kind === "file" ? [[`${form} Get-Content`, [path, "Get-Content $p", marker]]] : [
+            [`${form} Get-ChildItem`, [path, "(Get-ChildItem $p).Name -join ','", "nested,a.md"]],
+            [`${form} Get-ChildItem -Recurse`, [path, "(Get-ChildItem $p -Recurse).Name -join ','", "nested,a.md,b.md"]],
+            [`${form} Get-Content below`, [`${path}\\nested\\b.md`, "Get-Content $p", marker]],
+          ]),
+        ])),
+        // Controls: the ancestors and their other content are not granted.
+        "sibling Get-Content": [join(parent, "beside.md"), "Get-Content $p", "refused"],
+        "parent Get-ChildItem": [parent, "(Get-ChildItem $p).Name -join ','", "refused"],
+        ...(kind.endsWith("with a denied store") ? {
+          "store Get-ChildItem": [store, "(Get-ChildItem $p -Force).Name -join ','", "refused"] as const,
+          "store Get-Content": [join(store, "config"), "Get-Content $p", "refused"] as const,
+          "store hard link": [join(store, "objects", "two"), "Get-Content $p", "refused"] as const,
+          "store through a link": [join(parent, "alias", "config"), "Get-Content $p", "refused"] as const,
+          "store in a recursive listing": [docs, "$($n = (Get-ChildItem $p -Recurse -Force -ErrorAction SilentlyContinue).Name; "
+            + "($n -contains 'b.md') -and -not ($n -contains 'config' -or $n -contains 'objects' -or $n -contains 'two'))", "True"] as const,
+        } : {}),
+        ...(kind === "file" ? { "beside the file": [join(docs, "nested", "b.md"), "Get-Content $p", "refused"] as const } : {}),
+      };
+      const script = ["$ErrorActionPreference = 'Stop'", ...Object.entries(reads).map(([name, [path, read]]) =>
+        `$p = ${quotePowerShell(path)}; try { $r = ${read}; "${name}|$r|" } catch { "${name}|refused|$($_.CategoryInfo.Reason)" }`), "exit 0"].join("; ");
+      await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
+      egress = openEgressInvocation({ kind: "shell", toolName: "powershell", toolUseId: undefined, requiresListener: true,
+        context: { sessionId: undefined, workspaceRoot: project, approvalSurface: "unavailable" } });
+      const systemRoot = windowsSystemRoot();
+      const prepared = await prepareOwnedMxcShellLaunch({
+        egressToken: egress.token, cwd: project, commandLine: mxc.powerShellMxcCommandLine(systemRoot, script, project),
+        filesystem: { allowWrite: [project], allowRead: inProject ? [] : [target], denyRead: [], denyWrite: [] },
+        env: { SYSTEMROOT: systemRoot, LOCALAPPDATA: project, HOME: project, USERPROFILE: project },
+        timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync,
+        protectedReadScan: { deadline: performance.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs, namedReads: inProject ? [] : [target] },
+      });
+      launch = prepared;
+      const [launcher, ...args] = prepared.argv;
+      if (launcher === undefined) throw new Error("Native launcher was not prepared");
+      const output = await new Promise<string>(resolveRun => {
+        prepared.activate();
+        prepared.bindChild(execFile(launcher, args, { cwd: dirname(launcher), windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs },
+          (_error, stdout, stderr) => { resolveRun(`${stdout}\n${stderr}`); }));
+      });
+      console.info("Named target only", kind, output);
+      const seen = new Map(output.split(/\r?\n/u).map(line => line.split("|")).map(([name, value]) => [name, value]));
+      expect(Object.fromEntries(Object.keys(reads).map(name => [name, seen.get(name)])))
+        .toEqual(Object.fromEntries(Object.entries(reads).map(([name, [, , expected]]) => [name, expected])));
+    } finally {
+      await launch?.release();
+      egress?.release();
+      await resetOsSandbox();
+      policy.mockRestore();
       rmSync(directory, { recursive: true, force: true });
     }
   });

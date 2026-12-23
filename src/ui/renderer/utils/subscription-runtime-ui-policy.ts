@@ -43,7 +43,7 @@ export interface SubscriptionRuntimeUiPolicyInput {
   /** Null while the active runtime's safe status request is in flight. A failed or malformed response is represented by the
    * all-false shared default. */
   readonly capabilities: SubscriptionRuntimeCapabilities | null;
-  /** Connected and ready but not proven since this launch: main proves it on the first turn and refuses the turn if that fails. */
+  /** Signed in but not proven since this launch (`isSubscriptionRuntimeProvableOnUse`): main proves it on the first turn and refuses the turn if that fails. */
   readonly provableOnUse?: boolean;
 }
 

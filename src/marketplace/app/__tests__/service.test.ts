@@ -9,8 +9,6 @@ import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setProvenLinuxHolderRoute } from "../../../permissions/linux-holder-route.js";
-import { isMxcExtensionBackendSelected } from "../../../sandbox/wrap-bundled-command.js";
-import { __resetMacExtensionPlanForTest, setMacExtensionPlan } from "../../../permissions/sandbox-capability.js";
 import { AGENT_PLUGINS_SCHEMA_URL } from "../../../plugins/public-contract.js";
 import { readPayloadFiles } from "../../../plugins/contribution-approval-digest.js";
 import { requiresPackage } from "../../updates/eligibility.js";
@@ -599,36 +597,20 @@ describe("MarketplaceService", () => {
     setPluginWorkerConfinementRequestedAtBoot(true);
     setAveHomePrivacyAtBoot({ enforcement: "none", home: root, category: "read-back-failed", reason: "fixture" });
     await expect(service.planInstall({ sourceId: "acme-tools", kind: "skill", name: "review" }))
-      .resolves.toMatchObject({ hookConfinement: "user-permissions", version: "1.0.0" });
+      .resolves.toMatchObject({ startConfinement: "ask", version: "1.0.0" });
   });
 
-  it("keeps the Windows hook label as it was when the Windows container backend is selected", async () => {
-    const { url } = market();
-    await addMarket(url);
-    setProcessPlatform("win32");
-    setPluginWorkerConfinementRequestedAtBoot(true);
-    // A selected, ready container plan, which is what the Windows boot publishes when MXC is ready.
-    setMacExtensionPlan({ platform: "darwin", requestedBackend: "mxc", selectedBackend: "mxc", readiness: "ready", reason: "ready", egressIdentity: "shared" });
-    try {
-      expect(isMxcExtensionBackendSelected()).toBe(true);
-      await expect(service.planInstall({ sourceId: "acme-tools", kind: "skill", name: "review" }))
-        .resolves.toMatchObject({ hookConfinement: "user-permissions" });
-    } finally {
-      __resetMacExtensionPlanForTest();
-    }
-  });
-
-  it("labels plugin hooks sandboxed where they run as Linux holders, and user-permissions while the route is unproven", async () => {
+  it("reads how component programs start when the plan is made", async () => {
     const { url } = market();
     await addMarket(url);
     setProcessPlatform("linux");
+    const plan = () => service.planInstall({ sourceId: "acme-tools", kind: "skill", name: "review" });
+    await expect(plan()).resolves.toMatchObject({ startConfinement: "off" });
     setPluginWorkerConfinementRequestedAtBoot(true);
-    await expect(service.planInstall({ sourceId: "acme-tools", kind: "skill", name: "review" }))
-      .resolves.toMatchObject({ hookConfinement: "user-permissions" });
+    await expect(plan()).resolves.toMatchObject({ startConfinement: "ask" });
     setProvenLinuxHolderRoute({} as Parameters<typeof setProvenLinuxHolderRoute>[0]);
     try {
-      await expect(service.planInstall({ sourceId: "acme-tools", kind: "skill", name: "review" }))
-        .resolves.toMatchObject({ hookConfinement: "sandboxed" });
+      await expect(plan()).resolves.toMatchObject({ startConfinement: "contained" });
     } finally {
       setProvenLinuxHolderRoute(undefined);
     }

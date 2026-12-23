@@ -1,9 +1,11 @@
-import "../../../../../test/renderer/setup.js";
-import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { triggerIntersection } from "../../../../../test/renderer/setup.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { UnifiedSearchPanel, type UnifiedSearchPanelProps } from "../UnifiedSearchPanel.js";
 import { makeMockAveApi, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import type { AveApi } from "../../types.js";
+import { SESSION_SEARCH_LIMIT } from "../../../../shared/session-search.js";
+import { deferred } from "../../../../__tests__/support/deferred.js";
 
 function asApi(mock: MockAveApi): AveApi {
   return mock as unknown as AveApi;
@@ -65,7 +67,10 @@ function defaultProps(overrides: Partial<UnifiedSearchPanelProps> = {}): Unified
 }
 
 describe("UnifiedSearchPanel", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
   it("combines conversation, session, starred, routine, and memory results", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     render(<UnifiedSearchPanel {...defaultProps()} />);
 
     const panel = screen.getByTestId("unified-search-panel");
@@ -79,12 +84,13 @@ describe("UnifiedSearchPanel", () => {
     expect(screen.getByText("핀")).toBeTruthy();
     expect(screen.queryByLabelText("날짜 선택")).toBeNull();
 
-    await waitFor(() => {
-      expect(screen.getByText("루틴")).toBeTruthy();
-      expect(screen.getByText("메모리")).toBeTruthy();
-      expect(screen.getAllByText(/뉴스/).length).toBeGreaterThan(0);
-      expect(screen.getByText("검색 메모리")).toBeTruthy();
-    });
+    // Loading the memory catalog restarts the typing delay, so let it finish before the delay runs out.
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(screen.getByText("루틴")).toBeTruthy();
+    expect(screen.getByText("메모리")).toBeTruthy();
+    expect(screen.getAllByText(/뉴스/).length).toBeGreaterThan(0);
+    expect(screen.getByText("검색 메모리")).toBeTruthy();
   });
 
   it("keeps Cmd/Ctrl+F conversation navigation wired through the same panel", () => {
@@ -171,5 +177,136 @@ describe("UnifiedSearchPanel", () => {
 
     await waitFor(() => expect(onLoadSession).toHaveBeenCalledWith("sess-1"));
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it.each([["busy", /저장하는 중/], ["unavailable", /지금은 대화를 검색할 수 없습니다/], ["off", /색인이 꺼져/]] as const)(
+    "says why conversations cannot be searched (%s) instead of finding nothing", async (unanswered, text) => {
+      const props = defaultProps({ query: "nothing else matches", conversationMatches: [], sessions: [], starred: [] });
+      vi.mocked(props.api.memorySearchEntries).mockResolvedValue([]);
+      vi.mocked(props.api.memorySearchSessions).mockResolvedValue({ unanswered });
+      render(<UnifiedSearchPanel {...props} />);
+      await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(text));
+      expect(screen.getByTestId("unified-search-results").contains(screen.getByRole("status"))).toBe(false);
+      expect(screen.queryByText("검색 결과가 없습니다.")).toBeNull();
+    });
+
+  it("offers to search again once it no longer does so by itself, and keeps the keyboard there", async () => {
+    vi.useFakeTimers();
+    try {
+      const props = defaultProps();
+      vi.mocked(props.api.memorySearchSessions).mockResolvedValue({ unanswered: "busy" });
+      render(<UnifiedSearchPanel {...props} />);
+      for (const pause of [200, 1_000, 2_000, 4_000, 8_000, 16_000]) await act(async () => { await vi.advanceTimersByTimeAsync(pause); });
+      expect(screen.getByRole("status").textContent).toBe("대화를 검색하지 못해 대화 결과가 빠져 있습니다.");
+      const retry = screen.getByRole("button", { name: "다시 시도" });
+      retry.focus();
+      fireEvent.click(retry);
+      const status = screen.getByRole("status");
+      expect(status.textContent).toBe("대화를 아직 검색하고 있습니다.");
+      expect(document.activeElement).toBe(status.parentElement);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("adds late conversations below everything else, keeping the focused result and its place", async () => {
+    const props = defaultProps();
+    const conversations = deferred<Awaited<ReturnType<AveApi["memorySearchSessions"]>>>();
+    vi.mocked(props.api.memorySearchSessions).mockReturnValue(conversations.promise);
+    render(<UnifiedSearchPanel {...props} />);
+    const note = (await screen.findByText("검색 메모리")).closest("button");
+    if (!note) throw new Error("Missing note result");
+    await waitFor(() => expect(props.api.memorySearchSessions).toHaveBeenCalled());
+    expect(screen.getByRole("status").textContent).toBe("대화를 아직 검색하고 있습니다.");
+    expect(within(screen.getByTestId("unified-search-section-대화 내용")).getByText("검색 중")).toBeTruthy();
+    triggerIntersection(screen.getByTestId("unified-search-section-대화 내용"));
+    note.focus();
+    const before = screen.getAllByRole("button");
+
+    conversations.resolve([{ sessionId: "sess-2", matchedMessage: "늦은 대화", timestamp: "2026-05-11T00:00:00.000Z" }]);
+    const late = (await screen.findByText("늦은 대화")).closest("button");
+    expect(document.activeElement).toBe(note);
+    expect(screen.getAllByRole("button")).toEqual([...before, late]);
+    expect(screen.getByRole("status").textContent).toBe("찾은 대화: 1개");
+    fireEvent.click(note);
+    expect(props.onOpenMemoryView).toHaveBeenCalledOnce();
+    expect(props.onLoadSession).not.toHaveBeenCalled();
+  });
+
+  it("leads to the found conversations while none of them is in view, without changing the height of the line", async () => {
+    const props = defaultProps();
+    const conversations = deferred<Awaited<ReturnType<AveApi["memorySearchSessions"]>>>();
+    vi.mocked(props.api.memorySearchSessions).mockReturnValue(conversations.promise);
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView");
+    try {
+      render(<UnifiedSearchPanel {...props} />);
+      await waitFor(() => expect(props.api.memorySearchSessions).toHaveBeenCalled());
+      const section = screen.getByTestId("unified-search-section-대화 내용");
+      const line = screen.getByRole("status").parentElement;
+      const lineClass = line?.className;
+      expect(lineClass).toContain("min-h-8");
+      expect(screen.queryByRole("button", { name: /찾은 대화로 이동/ })).toBeNull();
+
+      conversations.resolve(["첫", "둘째"].map((name) => ({ sessionId: name, matchedMessage: `${name} 대화`, timestamp: "2026-05-11T00:00:00.000Z" })));
+      const lead = await screen.findByRole("button", { name: "찾은 대화로 이동 (2개)" });
+      expect(line?.contains(lead)).toBe(true);
+      expect(line?.className).toBe(lineClass);
+
+      act(() => { expect(triggerIntersection(section, true, screen.getByTestId("unified-search-results"))).toBe(1); });
+      expect(screen.queryByRole("button", { name: /찾은 대화로 이동/ })).toBeNull();
+      expect(line?.className).toBe(lineClass);
+
+      act(() => { triggerIntersection(section, false); });
+      fireEvent.click(screen.getByRole("button", { name: "찾은 대화로 이동 (2개)" }));
+      expect(scroll.mock.contexts).toEqual([section]);
+      expect(document.activeElement).toBe(screen.getByText("첫 대화").closest("button"));
+
+      const again = screen.getByRole("button", { name: "찾은 대화로 이동 (2개)" });
+      again.focus();
+      act(() => { triggerIntersection(section, true); });
+      expect(document.activeElement).toBe(line);
+    } finally {
+      scroll.mockRestore();
+    }
+  });
+
+  it.each([[SESSION_SEARCH_LIMIT - 1, "49개"], [SESSION_SEARCH_LIMIT, "50개 이상"]])("says that there may be more when a search returned as many as it can (%i)", async (count, said) => {
+    const props = defaultProps();
+    vi.mocked(props.api.memorySearchSessions).mockResolvedValue(Array.from({ length: count }, (_, index) => ({ sessionId: `sess-${index}`, matchedMessage: "대화", timestamp: "2026-05-11T00:00:00.000Z" })));
+    render(<UnifiedSearchPanel {...props} />);
+    expect(await screen.findByRole("button", { name: `찾은 대화로 이동 (${said})` })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toBe(`찾은 대화: ${said}`);
+  });
+
+  it("stops watching the conversations when a new search starts and when the panel closes", async () => {
+    const props = defaultProps();
+    const { rerender } = render(<UnifiedSearchPanel {...props} />);
+    const section = () => screen.getByTestId("unified-search-section-대화 내용");
+    const lead = { name: "찾은 대화로 이동 (1개)" };
+    await screen.findByRole("button", lead);
+    const next = deferred<Awaited<ReturnType<AveApi["memorySearchSessions"]>>>();
+    vi.mocked(props.api.memorySearchSessions).mockReturnValue(next.promise);
+    rerender(<UnifiedSearchPanel {...props} query="검색 둘" />);
+    await waitFor(() => expect(screen.queryByRole("button", lead)).toBeNull());
+    expect(triggerIntersection(section(), false)).toBe(0);
+
+    next.resolve([{ sessionId: "sess-3", matchedMessage: "다음", timestamp: "2026-05-11T00:00:00.000Z" }]);
+    await screen.findByRole("button", lead);
+    const last = section();
+    act(() => { expect(triggerIntersection(last, false)).toBe(1); });
+    rerender(<UnifiedSearchPanel {...props} query="검색 둘" open={false} />);
+    expect(triggerIntersection(last, false)).toBe(0);
+  });
+
+  it("does not claim that nothing was found while conversations are still being searched", async () => {
+    const props = defaultProps({ query: "nothing else matches", conversationMatches: [], sessions: [], starred: [] });
+    const conversations = deferred<Awaited<ReturnType<AveApi["memorySearchSessions"]>>>();
+    vi.mocked(props.api.memorySearchEntries).mockResolvedValue([]);
+    vi.mocked(props.api.memorySearchSessions).mockReturnValue(conversations.promise);
+    render(<UnifiedSearchPanel {...props} />);
+    await waitFor(() => expect(props.api.memorySearchSessions).toHaveBeenCalled());
+    expect(screen.queryByText("검색 결과가 없습니다.")).toBeNull();
+    conversations.resolve([]);
+    expect(await screen.findByText("검색 결과가 없습니다.")).toBeTruthy();
   });
 });

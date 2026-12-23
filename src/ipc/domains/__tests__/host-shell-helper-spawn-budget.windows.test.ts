@@ -3,11 +3,12 @@ import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IpcMainInvokeEvent } from "electron";
-import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { allowOnceCardAnswer } from "../../../__tests__/support/approval-card-answer.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { makeRecentlyDeniedStore } from "../../../__tests__/support/recently-denied.js";
 import { takeWindowsHelperLaunches, totalLaunches } from "../../../__tests__/support/windows-helper-spawns.js";
+import { withTemporaryPolicyHome } from "../../../__tests__/support/temporary-policy-home.js";
 import { mxcShellCapability, planWindowsSandbox, windowsProxyOnlyCapability } from "../../../boot/steps/windows-sandbox-plan.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { configureHostResources } from "../../../main/host-resources.js";
@@ -149,9 +150,12 @@ it.runIf(Boolean(process.env.CI) && process.platform === "win32")("has the nativ
   expect(helperPresent).toBe(true);
 });
 
+withTemporaryPolicyHome();
+
 // The native helper only runs on Windows; elsewhere these launches do not exist.
 describe.skipIf(!helperPresent)("host shell admission native helper launch budget", () => {
   beforeAll(() => configureHostResources({ resourcePath, isPackaged: false }));
+  beforeEach(() => trackAdmissionDecisions());
 
   it("counts a synchronous pin as one helper launch", () => {
     takeWindowsHelperLaunches();
@@ -186,7 +190,6 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
       return { output: "admitted", isError: false };
     });
     f.registry.register(tool);
-    trackAdmissionDecisions();
     takeWindowsHelperLaunches();
     launchesByDecision = {};
     const running = f.executor.executeAll([{ id: `${toolName}-budget`, name: toolName,
@@ -217,7 +220,7 @@ describe.skipIf(!helperPresent)("host shell admission native helper launch budge
       const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard");
       const { attributed, launches } = await admitGitStatus("powershell");
       expect(parse).toHaveBeenCalledOnce();
-      vi.restoreAllMocks();
+      parse.mockRestore();
       return { count: attributed.card.unattributed ?? 0, daclReads: launches.card["--dacl"] ?? 0 };
     };
     const cold = await parseLaunches();
