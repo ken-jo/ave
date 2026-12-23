@@ -94,7 +94,7 @@ import { supportsVision, withholdToolResultImages } from "../vendor-capabilities
 import { MODEL_CALL_FUNCTION_IDS } from "../../telemetry/model-call-ids.js";
 import { recordModelCallUsage } from "../../telemetry/model-call-usage.js";
 import { toGrammarSafeToolSchemas } from "../grammar-safe-tool-schema.js";
-import { assistantRowReachesWire, replayedReasoningContent, selectAssistantWireThinkingBlocks, wantsReasoningContent } from "../assistant-wire-content.js";
+import { assistantRowReachesWire, replayedReasoningContent, selectAssistantWireThinkingBlocks, wantsReasoningContent, withDeepSeekReasoningHistory } from "../assistant-wire-content.js";
 import { observeServedRequest } from "./observe-served-request.js";
 
 /** Vendor slot recognised by VercelUnifiedProvider. */
@@ -986,7 +986,8 @@ export class VercelUnifiedProvider implements LLMProvider {
         // Completions schema itself, not a server extension.
         includeUsage: true,
         // Conversation requests stream; one-shot calls have no prefix to reuse and are not marked, as on the Claude slot.
-        transformRequestBody: OPENROUTER_MARKED_MODELS.test(modelId) && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
+        transformRequestBody: slot === "deepseek" ? (body) => withDeepSeekReasoningHistory(body, modelId)
+          : OPENROUTER_MARKED_MODELS.test(modelId) && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
           ? (body) => body.stream === true ? withOpenRouterCacheBreakpoints(body) : body
           : undefined,
         fetch: observedFetch,

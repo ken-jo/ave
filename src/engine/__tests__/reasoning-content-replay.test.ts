@@ -69,6 +69,45 @@ describe("reasoning_content in later requests", () => {
     expect(JSON.stringify(requests)).not.toContain("reasoning");
   });
 
+  /** The assistant rows of one finished request for a conversation of mixed origin. */
+  async function mixedHistory(vendor: LLMVendor, model: string): Promise<WireRow[]> {
+    let rows: WireRow[] = [];
+    const provider = new VercelUnifiedProvider(vendor, "fixture-key", "https://provider.invalid/v1", async (_url, init) => {
+      rows = (JSON.parse(String(init?.body)) as { messages: WireRow[] }).messages;
+      return answer({ content: "ok" }, "stop");
+    }, { getRetiredModelId: noRetirementEvidence });
+    const call = { id: "call_1", name: "look", input: {} };
+    const messages: GenericMessage[] = [
+      { role: "user", content: "one" },
+      { role: "assistant", content: "stopped", thought: "unmarked words", meta: { interrupted: true } },
+      { role: "user", content: "two" },
+      { role: "assistant", content: "from Claude", thought: "Claude words", thinkingBlocks: [{ thinking: "Claude words", signature: "sig" }] },
+      { role: "user", content: "three" },
+      { role: "assistant", content: "own", thought: "own words", thoughtVendor: vendor },
+      { role: "user", content: "four" },
+      { role: "assistant", content: "", thought: "tool words", thoughtVendor: vendor, toolCalls: [call] },
+      { role: "tool_result", toolUseId: "call_1", content: "ok" },
+    ];
+    for await (const _event of provider.streamTurn({ model, systemPrompt: "s", messages })) { /* the request is what counts */ }
+    expect(rows.filter((entry) => entry.role !== "assistant").some((entry) => "reasoning_content" in entry)).toBe(false);
+    return rows.filter((entry) => entry.role === "assistant");
+  }
+
+  it.each(["deepseek-flash", "deepseek-v4-pro", "deepseek-v4.1-flash", "deepseek-next"])("tells %s that a row without its own reasoning has none", async (model) => {
+    expect((await mixedHistory("deepseek", model)).map((entry) => entry.reasoning_content)).toEqual(["", "", "own words", "tool words"]);
+  });
+
+  it.each(["deepseek-chat", "deepseek-reasoner", "deepseek-v3.2"])("sends %s, an older model, only the reasoning of the open turn", async (model) => {
+    expect((await mixedHistory("deepseek", model)).map((entry) => entry.reasoning_content)).toEqual([undefined, undefined, undefined, "tool words"]);
+  });
+
+  it("sends no empty reasoning to Moonshot, and no field at all to another vendor with a DeepSeek model", async () => {
+    expect((await mixedHistory("moonshot", "kimi-k3")).map((entry) => entry.reasoning_content)).toEqual([undefined, undefined, "own words", "tool words"]);
+    for (const vendor of ["openai-compatible", "openrouter"] as const) {
+      expect(JSON.stringify(await mixedHistory(vendor, "deepseek-v4-pro"))).not.toContain("reasoning_content");
+    }
+  });
+
   const row = (thoughtVendor?: LLMVendor): GenericMessage => ({
     role: "assistant", content: "ok", thought: "private words ".repeat(200), ...(thoughtVendor ? { thoughtVendor } : {}),
   });
