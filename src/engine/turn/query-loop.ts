@@ -1410,7 +1410,7 @@ export async function queryLoop(
       // Keep cache reads and writes separate for their distinct prices.
       if (stream.usage) recordProviderUsage(stream.usage, true);
 
-      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, toolCalls: pendingToolCalls, stopReason } = stream;
+      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: pendingToolCalls, stopReason } = stream;
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
@@ -1506,7 +1506,7 @@ export async function queryLoop(
         content: wasCapped
           ? `${storedText(mergedText)}\n\n[capped at ${MAX_TOOL_CALLS_PER_ROUND} of ${pendingToolCalls.length} tool_use blocks]`
           : storedText(mergedText),
-        ...(mergedThought && { thought: mergedThought }),
+        ...(mergedThought && { thought: mergedThought, ...(thoughtVendor ? { thoughtVendor } : {}) }),
         ...(preserveThinkingBlocks && roundThinkingBlocks.length > 0 && { thinkingBlocks: roundThinkingBlocks }),
         // Persist only executed calls; live UI may still report the full intended count.
         ...(persistedToolCalls.length > 0 && { toolCalls: persistedToolCalls }),

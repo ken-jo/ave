@@ -94,7 +94,7 @@ import { supportsVision, withholdToolResultImages } from "../vendor-capabilities
 import { MODEL_CALL_FUNCTION_IDS } from "../../telemetry/model-call-ids.js";
 import { recordModelCallUsage } from "../../telemetry/model-call-usage.js";
 import { toGrammarSafeToolSchemas } from "../grammar-safe-tool-schema.js";
-import { assistantRowReachesWire, selectAssistantWireThinkingBlocks } from "../assistant-wire-content.js";
+import { assistantRowReachesWire, replayedReasoningContent, selectAssistantWireThinkingBlocks, wantsReasoningContent } from "../assistant-wire-content.js";
 import { observeServedRequest } from "./observe-served-request.js";
 
 /** Vendor slot recognised by VercelUnifiedProvider. */
@@ -1066,7 +1066,7 @@ type AssistantPart =
   | {
       type: "reasoning";
       text: string;
-      providerOptions: { anthropic: Pick<ThinkingBlock, "signature" | "redactedData"> };
+      providerOptions?: { anthropic: Pick<ThinkingBlock, "signature" | "redactedData"> };
     }
   | {
       type: "tool-call";
@@ -1260,6 +1260,8 @@ export function genericToModelMessages(
       if (vendor === "claude" && replayableThinking.length !== (msg.thinkingBlocks?.length ?? 0)) {
         messageMapperLog.warn("thinkingBlock missing signature — skipping");
       }
+      const reasoningContent = replayedReasoningContent(msg, vendor);
+      if (reasoningContent) parts.push({ type: "reasoning", text: reasoningContent });
       const pushCallsUpTo = (end: number): void => {
         for (const tc of calls.slice(callsSent, end)) {
           const call = projectToolCallForWire(tc);
@@ -1568,7 +1570,7 @@ export async function* fullStreamToStreamEvent(
           ));
           return;
         }
-        // Only Claude signs its thinking; every other model's blocks are unsigned and shown, never replayed.
+        // Only Claude signs its thinking. Other blocks are shown; `thoughtVendor` marks the plain text that goes back.
         const replayable = vendor === "claude" && !unsignedThinking && !blankTextBeforeThinking && thinkingBlocks.length > 0;
         if (vendor === "claude" && unsignedThinking) {
           streamMapperLog.warn("reasoning block missing signature — this response's thinking is not replayed");
@@ -1577,6 +1579,7 @@ export async function* fullStreamToStreamEvent(
           type: "message_complete",
           stopReason,
           ...(replayable ? { thinkingBlocks } : {}),
+          ...(wantsReasoningContent(vendor) ? { thoughtVendor: vendor } : {}),
           usage,
         };
         break;
