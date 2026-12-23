@@ -54,8 +54,10 @@ function parsed(command: string): PowerShellAstSummary {
   }));
   const [name = "", operand = "", ...rest] = command.split("; ").at(-1)?.split(" ") ?? [];
   const literal = (text: string) => ({ kind: "literal" as const, text, value: text.replaceAll("'", "") });
+  const argument = (text: string) => text.startsWith("$") ? { kind: "dynamic" as const, text }
+    : text.startsWith("-") ? { kind: "parameter" as const, text, name: text.slice(1) } : literal(text);
   return { errors: [], unsupported: [], members: [], redirections: [], literalAssignments, commands: [{ name, text: [name, operand, ...rest].join(" "),
-    arguments: [literal(name), operand.startsWith("$") ? { kind: "dynamic", text: operand } : literal(operand), ...rest.map(literal)] }] };
+    arguments: [literal(name), ...[operand, ...rest].map(argument)] }] };
 }
 
 describe.runIf(process.platform === "win32")("variable reads in the enclosing repository", () => {
@@ -188,6 +190,21 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
   it("refuses a write before a container starts, also after its card is allowed", async () => {
     expect(await run("$p='..\\docs\\a.md'; Set-Content $p x")).toMatchObject({ ...refused, cards: 1,
       content: expect.stringContaining("is outside the sandbox boundary") });
+  });
+
+  // This route takes a few read cmdlets with one path and no option. Options that write, run a program or read a list of files never reach it.
+  it.each([
+    "sed -n p $p", "sed -i s/a/b/ $p", "sed -n -f $p notes.txt", "sort $p", "sort -o $p notes.txt", "sort --files0-from $p",
+    "file -f $p", "file -C -m $p", "wc --files0-from $p", "tree -o $p", "tree --fromfile $p",
+  ])("gives another program its card and no grant: %s", async command => {
+    const observe = vi.spyOn(shellLaunch, "observeMxcShellFilesystem");
+    expect(await run(`$p='..\\docs\\a.md'; ${command}`)).toMatchObject({ ...refused, cards: 1,
+      content: expect.stringContaining("is outside the sandbox boundary") });
+    expect(observe).not.toHaveBeenCalled();
+  });
+
+  it.each(["cat $p", "Get-Content $p -Wait", "Get-Content -Path $p -Stream x"])("does not admit an alias or an option: %s", async command => {
+    expect(await run(`$p='..\\docs\\a.md'; ${command}`)).toMatchObject(incomplete);
   });
 
   it("refuses a folder beside the repository", async () => {
