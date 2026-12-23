@@ -29,6 +29,9 @@ interface Anchor {
 // How far a step may go and still mount every row on its way.
 const HOLD_VIEWS = 6;
 
+// Up to this many turns every row is mounted. Such a list opens in about a tenth of a second and keeps its real heights.
+const WHOLE_TURNS = 30;
+
 // Read each sibling once. A scroll correction changes the viewport-relative
 // coordinates uniformly, so capturing its next anchor can reuse the batch.
 function measureRows(root: HTMLElement, shift = 0) {
@@ -102,7 +105,14 @@ function windowState() {
     origin: 0, top: 0, height: 800, lead: 0, pinned: true, layout: "", dragging: false,
     anchor: undefined as Anchor | undefined, target: undefined as number | undefined,
     frame: 0, restoring: true, locked: false,
+    whole: false, // Every row is mounted for a selection across all of them.
+    shown: undefined as TranscriptTurn[] | undefined, live: false,
   };
+}
+
+function rangeOf(state: ReturnType<typeof windowState>, count: number, keep?: number) {
+  const range = state.heights.range(state.pinned ? state.heights.top(count) : state.top, state.height, state.origin, state.lead, keep);
+  return state.whole || count <= WHOLE_TURNS ? { first: 0, end: count, base: 0, before: 0, after: 0 } : range;
 }
 
 const views = new WeakMap<TranscriptView, ReturnType<typeof windowState>>();
@@ -148,10 +158,9 @@ export function useTranscriptWindow(
     }
   }
   const enabled = state?.snapshot.supported;
-  const pixel = state?.pinned ? state.heights.top(turns.length) : state?.top;
   const range = enabled && state
     ? ((state.locked || hidden) && state.previous && state.previous.end <= turns.length ? state.previous
-      : state.heights.range(pixel ?? 0, state.height, state.origin, state.lead, state.pinned ? undefined : state.anchor?.index))
+      : rangeOf(state, turns.length, state.pinned ? undefined : state.anchor?.index))
     : undefined;
 
   useLayoutEffect(() => {
@@ -160,7 +169,11 @@ export function useTranscriptWindow(
     return bindTranscriptSelection(root, () => state.turns, scope, transfer, result => {
       state.notice = result;
       redraw();
-    }, state.selection, index => windowNavigation(root)?.around(index));
+    }, state.selection, index => windowNavigation(root)?.around(index), whole => {
+      if (state.whole === whole) return;
+      state.whole = whole;
+      flushSync(redraw);
+    });
   }, [state, element, enabled, scope, transfer, hidden]);
 
   useLayoutEffect(() => {
@@ -197,7 +210,7 @@ export function useTranscriptWindow(
       if (requested !== root.scrollTop) root.scrollTop = requested;
       const delta = root.scrollTop + state.origin - state.top;
       if (Math.abs(delta) < 1) return;
-      const jump = Math.sign(delta) === edge;
+      const jump = Math.sign(delta) === edge && state.previous && state.previous.end - state.previous.first < state.turns.length;
       edge = 0;
       if (jump) {
         // The browser animates to the end that it knew when the key went down. The rows measured on the way move that end.
@@ -220,8 +233,7 @@ export function useTranscriptWindow(
       state.lead = Math.sign(delta) * Math.min(2, Math.floor(34 * Math.abs(delta) / Math.max(1, now - time) / state.height));
       time = now;
       if (!revealed && !state.dragging && !state.selection.dragging && state.previous && !state.frame) {
-        const next = state.heights.range(state.pinned ? state.heights.top(state.turns.length) : state.top,
-          state.height, state.origin, state.lead);
+        const next = rangeOf(state, state.turns.length);
         if (next.first === state.previous.first && next.end === state.previous.end && next.base === state.origin) return stick(root);
       }
       frame();
@@ -241,6 +253,8 @@ export function useTranscriptWindow(
     observer?.observe(root);
     const column = root.querySelector('[role="log"]');
     if (column) observer?.observe(column);
+    state.shown = state.turns;
+    state.live = false;
     const drag = (event: Event) => {
       if (event.type === "pointerdown" && !(event.target as Element)?.closest('[data-radix-scroll-area-thumb],[data-orientation="vertical"]')) return;
       if (event.type !== "pointerdown" && !state.dragging) return;
@@ -267,6 +281,7 @@ export function useTranscriptWindow(
       state.frame = 0;
       state.restoring = true;
       state.locked = state.dragging = false;
+      column?.removeAttribute("aria-live");
       root.style.overflowAnchor = old;
       root.removeEventListener("scroll", scroll);
       for (const name of ["keydown", "wheel", "pointerdown"]) win.removeEventListener(name, key);
@@ -338,7 +353,11 @@ export function useTranscriptWindow(
     state.top = state.heights.top(range.first) + root.scrollTop - range.before;
     state.anchor = capture(root, turns, 0, rows, root.scrollTop - top) ?? (held && { ...held, top: root.scrollTop });
     stick(root);
-    const updated = state.heights.range(state.pinned ? state.heights.top(turns.length) : state.top, state.height, state.origin, state.lead);
+    // Rows that a scroll mounts are not news. Rows that arrive while the end is in view are.
+    state.live = state.pinned && (state.live || turns !== state.shown);
+    state.shown = turns;
+    column.setAttribute("aria-live", state.live || (range.first === 0 && range.end === turns.length) ? "polite" : "off");
+    const updated = rangeOf(state, turns.length);
     if (!state.locked && (updated.first !== range.first || updated.end !== range.end
       || Math.abs(updated.before - range.before) >= 1 || Math.abs(updated.after - range.after) >= 1)) redraw();
   });

@@ -118,6 +118,7 @@ function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, P
 export function bindTranscriptSelection(
   root: HTMLElement, turns: () => TranscriptTurn[], sessionId: string, transfer: Transfer | undefined,
   notify: (result: TransferResult) => void, state: TranscriptSelection, around: (entry: number) => void,
+  mountAll: (all: boolean) => void,
 ) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
@@ -129,6 +130,10 @@ export function bindTranscriptSelection(
   let pointer: PointerEvent | undefined;
   let frame = 0;
   let highlight: Highlight | undefined;
+  // Where the last click put the caret. A click with Shift selects from there, however far the view has moved since.
+  let caret: Point | undefined;
+  let pressed = false;
+  const mounted = (turn: number) => !!root.querySelector(`[data-window-turn="${turn}"]`);
   const fail = () => notify({ ok: false, error: "transfer-failed" });
   const detach = () => {
     if (highlight && win.CSS.highlights.get("transcript-selection") === highlight) win.CSS.highlights.delete("transcript-selection");
@@ -172,9 +177,10 @@ export function bindTranscriptSelection(
   };
   const capture = () => {
     const selection = doc.getSelection();
+    if (root.clientHeight && selection?.isCollapsed) mountAll(false);
     if (state.retained || !root.clientHeight || !selection || !root.contains(selection.anchorNode)) return;
     if (selection.isCollapsed) {
-      if (!pointer && state.anchor && root.querySelector(`[data-window-turn="${state.anchor.turn}"]`)) clear();
+      if (!pointer && state.anchor && mounted(state.anchor.turn)) clear();
       return;
     }
     const runs = project(root, turns(), rows);
@@ -221,8 +227,20 @@ export function bindTranscriptSelection(
     }
     if (dy) frame = win.requestAnimationFrame(extend);
   };
-  doc.addEventListener("pointerdown", () => {
-    if (root.clientHeight) clear();
+  doc.addEventListener("pointerdown", event => {
+    pressed = true;
+    if (!root.clientHeight) return;
+    clear();
+    if (!event.shiftKey || !caret || !root.contains(event.target as Node) || mounted(caret.turn)) return;
+    // The browser extends its own selection from the caret, so put it back between mounted rows.
+    mountAll(true);
+    const { turn, offset } = caret;
+    const run = project(root, turns(), new Map(), index => index === turn).findLast(item => item.offset <= offset);
+    if (run) doc.getSelection()?.collapse(run.node, Math.min(run.node.length, offset - run.offset));
+  }, options);
+  // The command that selects everything, from a key or a menu, starts at an element around the transcript.
+  doc.addEventListener("selectstart", event => {
+    if (!pressed && root.clientHeight && event.target !== root && (event.target as Node).contains(root)) mountAll(true);
   }, options);
   doc.addEventListener("focusin", event => { if (root.clientHeight && !root.contains(event.target as Node)) clear(); }, options);
   doc.addEventListener("selectionchange", capture, options);
@@ -233,8 +251,14 @@ export function bindTranscriptSelection(
       if (!frame) frame = win.requestAnimationFrame(extend);
     }
   }, options);
-  const release = () => {
+  const release = (event: PointerEvent) => {
+    const selection = doc.getSelection();
+    if (root.clientHeight && !event.shiftKey) {
+      caret = selection && root.contains(selection.anchorNode)
+        ? point(project(root, turns(), new Map()), selection.anchorNode, selection.anchorOffset) : undefined;
+    }
     pointer = undefined;
+    pressed = false;
     state.dragging = false;
     state.projected();
     state.trim();
@@ -259,7 +283,7 @@ export function bindTranscriptSelection(
     if (text === undefined) return;
     const edge = forward ? focus.offset === text.length : focus.offset === 0;
     const nextTurn = focus.turn + (forward ? 1 : -1);
-    if (!state.retained && (!edge || !turns()[nextTurn])) return;
+    if (!state.retained && (!edge || !turns()[nextTurn] || mounted(nextTurn))) return;
     event.preventDefault();
     state.retained = true;
     if (edge && turns()[nextTurn]) {

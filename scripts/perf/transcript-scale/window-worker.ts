@@ -35,13 +35,16 @@ function memory() {
 function addGeometry(host: HTMLElement) {
   const height = 720;
   let top = 0;
-  const size = (node: HTMLElement) => {
+  const mounted = () => host.querySelector<HTMLElement>("[data-window-rows]");
+  const sum = (nodes: HTMLCollection) => Array.from(nodes).reduce((total, node) => total + size(node as HTMLElement), 0);
+  const size = (node: HTMLElement): number => {
+    if (node === mounted()) return sum(node.children);
     if (node.hidden) return 0;
     if (node.style.height) return Number.parseFloat(node.style.height);
     const entry = node.getAttribute("data-chat-entry-index");
     return entry === null ? 50 : 90 + Number(entry) % 7 * 8;
   };
-  const total = () => Array.from(host.children).reduce((sum, node) => sum + size(node as HTMLElement), 0);
+  const total = () => sum((mounted()?.parentElement ?? host).children);
   const bounds = (offset: number, size: number) => new window.DOMRect(0, offset, 900, size);
   Object.defineProperties(host, {
     clientHeight: { value: height }, clientWidth: { value: 900 },
@@ -51,9 +54,11 @@ function addGeometry(host: HTMLElement) {
   const original = window.HTMLElement.prototype.getBoundingClientRect;
   window.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
     if (this === host) return bounds(0, height);
-    if (this.parentElement !== host) return original.call(this);
+    const rows = mounted();
+    if (!rows || (this.parentElement !== rows && this.parentElement !== rows.parentElement)) return original.call(this);
     let y = -top;
     for (let node = this.previousElementSibling; node; node = node.previousElementSibling) y += size(node as HTMLElement);
+    if (this.parentElement === rows) y += size(rows.previousElementSibling as HTMLElement);
     return bounds(y, size(this));
   };
   return () => { window.HTMLElement.prototype.getBoundingClientRect = original; };
