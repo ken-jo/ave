@@ -8475,7 +8475,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "agentSetup.judgeSends": "판단할 메시지를 {destination}에 보냅니다.",
   "agentSetup.judgeTest": "{model}에 시험 질문을 하나 보낸 뒤 사용합니다. 대화 내용은 들어 있지 않습니다.",
   "agentSetup.runsHere": "이 모델은 이 컴퓨터에서 실행됩니다",
-  "agentSetup.consent": "판단할 메시지, 첨부 파일 이름, 프로필 이름을 {destination}에 보내는 데 동의합니다",
+  "agentSetup.consent": "판단할 메시지, 첨부 파일 이름, 프로필 이름, 프로젝트 열림 여부를 {destination}에 보내는 데 동의합니다",
   "agentSetup.confirm": "확인하고 쓰기",
   "agentSetup.checking": "시험 질문을 보내는 중…",
   "agentSetup.check": "다시 확인",

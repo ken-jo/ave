@@ -77,9 +77,19 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
     return { ...choices, options: choices.options.map((option) =>
       isSubscriptionRuntimeId(option.providerId) ? { ...option, blocked: t("modelPicker.noSubscription") } : option) };
   }, [judgeOption, judges, t]);
+  // The answers to a judge, or its buttons, are gone: the caret goes back to the row they belong to.
+  const part = draft ? "draft" : judge ? "judge" : "none";
+  const lastPart = useRef(part);
+  useEffect(() => {
+    const left = lastPart.current === "draft" || part === "none";
+    if (lastPart.current !== part && left && document.activeElement === document.body) document.getElementById(`${baseId}-judge`)?.focus();
+    lastPart.current = part;
+  }, [baseId, part]);
   const hardOption = options.find((option) => option.value === hardValue);
 
+  /** One change at a time. The controls stay enabled, so the caret keeps its place. */
   const run = async (change: () => Promise<string | null>) => {
+    if (busy) return false;
     setBusy(true);
     const refused = await change();
     setBusy(false);
@@ -131,7 +141,6 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
               tabs={tabs}
               value={hardValue}
               placeholder={t("agentSetup.choose")}
-              disabled={busy}
               onValueChange={(value) => { void run(() => pickHard(value)); }}
               {...(onOpenProviders ? { onOpenProvider: onOpenProviders } : {})}
             />
@@ -148,7 +157,6 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
             tabs={easyChoices.tabs}
             value={easyOption?.value ?? ""}
             placeholder={t("agentSetup.choose")}
-            disabled={busy}
             onValueChange={(value) => { void pickEasy(value); }}
             {...(onOpenProviders ? { onOpenProvider: onOpenProviders } : {})}
           />
@@ -164,7 +172,7 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
             tabs={judgeChoices.tabs}
             value={draft?.option.value ?? judgeOption?.value ?? ""}
             placeholder={t("agentSetup.choose")}
-            disabled={busy || draft !== null}
+            disabled={draft !== null}
             openRequested={turningOn && !compact && !judge && !draft}
             onValueChange={(value) => { void pickJudge(value); }}
             {...(onOpenProviders ? { onOpenProvider: onOpenProviders } : {})}
@@ -227,7 +235,7 @@ function JudgeConsent({ destination, model, mayBeLocal, busy, onCancel, onConfir
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={busy || !(local || consent)} onClick={() => onConfirm({ runsOnThisComputer: local, consent: !local && consent })} data-testid="agent-setup-confirm">
+        <Button size="sm" disabled={!(local || consent)} onClick={() => onConfirm({ runsOnThisComputer: local, consent: !local && consent })} data-testid="agent-setup-confirm">
           {t("agentSetup.confirm")}
         </Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>{t("agentSetup.cancel")}</Button>
@@ -244,7 +252,7 @@ function JudgeActions({ orchestrator, judge, busy, run }: {
   const [answered, setAnswered] = useState<string | null>(null);
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="outline" disabled={busy} data-testid="agent-setup-check" onClick={() => {
+      <Button size="sm" variant="outline" data-testid="agent-setup-check" onClick={() => {
         setAnswered(null);
         void run(async () => {
           const result = await orchestrator.checkJudge(judge);
@@ -253,7 +261,7 @@ function JudgeActions({ orchestrator, judge, busy, run }: {
           return null;
         });
       }}>{t("agentSetup.check")}</Button>
-      <Button size="sm" variant="ghost" disabled={busy} data-testid="agent-setup-remove" onClick={() => { void run(() => orchestrator.removeJudge(judge)); }}>
+      <Button size="sm" variant="ghost" data-testid="agent-setup-remove" onClick={() => { void run(() => orchestrator.removeJudge(judge)); }}>
         {t("agentSetup.remove")}
       </Button>
       <span role="status" className="text-micro text-muted-foreground">{busy ? "" : answered}</span>

@@ -132,9 +132,9 @@ describe("the page Agent setup", () => {
     await waitFor(() => { expect(calls.orchestratorSet).toHaveBeenCalledWith(expect.objectContaining({ mode: "same" })); });
   });
 
-  it("tries the next request shape only when the answer had another one, and shows why a model cannot judge", async () => {
+  it.each(["invalid", "unavailable"])("tries the next request shape only when this one is %s, and shows why a model cannot judge", async (reason) => {
     const { api, calls } = host();
-    calls.decisionModelAdd.mockResolvedValueOnce({ ok: false, error: "decision-model-check-failed", reason: "invalid", status: 404 })
+    calls.decisionModelAdd.mockResolvedValueOnce({ ok: false, error: "decision-model-check-failed", reason })
       .mockResolvedValueOnce({ ok: false, error: "decision-model-check-failed", reason: "unauthorized", status: 401 });
     await openPage(api);
     fireEvent.click(screen.getByTestId("agent-setup-judge"));
@@ -164,12 +164,16 @@ describe("the page Agent setup", () => {
     await pickModel("near-judge");
     fireEvent.click(await screen.findByRole("checkbox", { name: t("agentSetup.runsHere") }));
     fireEvent.click(screen.getByTestId("agent-setup-confirm"));
-    fireEvent.click(await screen.findByTestId("agent-setup-check"));
+    const check = await screen.findByTestId("agent-setup-check");
+    expect(screen.getByTestId("agent-setup-judge")).toHaveFocus();
+    fireEvent.click(check);
     expect(await screen.findByText(t("agentSetup.answered", { seconds: "0.2" }))).toBeTruthy();
+    screen.getByTestId("agent-setup-remove").focus();
     fireEvent.click(screen.getByTestId("agent-setup-remove"));
     await waitFor(() => { expect(calls.decisionModelRemove).toHaveBeenCalled(); });
     expect(saved().mode).toBe("same");
     expect(saved().judge).toBeUndefined();
+    await waitFor(() => { expect(screen.getByTestId("agent-setup-judge")).toHaveFocus(); });
     expect(screen.getByTestId("agent-setup-same")).toHaveAttribute("aria-checked", "true");
   });
 

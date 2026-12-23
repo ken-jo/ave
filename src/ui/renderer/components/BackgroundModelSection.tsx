@@ -88,7 +88,7 @@ function BackgroundModel({ api, job, models: { snapshot, failed }, onSaved, onOp
         unsetLabel={t(`${texts}.currentModel`)}
         placeholder={t(`${texts}.currentModel`)}
         unavailableLabel={t("permissionJudge.modelUnavailableFacts")}
-        disabled={!settings || !snapshot || pending !== null}
+        disabled={!settings || !snapshot}
         onOpenProvider={onOpenProviders}
         onChange={(picked) => { void change(picked ?? null); }}
       />

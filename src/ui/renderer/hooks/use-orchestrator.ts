@@ -101,8 +101,8 @@ export function useOrchestrator(api: AveApi): { orchestrator: Orchestrator | nul
             return write({ ...settings, ...change, judge: ref });
           }
           refusal ??= refusalOf(result);
-          // Only an answer in another shape says that the model may take the next one.
-          if (result.error !== "decision-model-check-failed" || result.reason !== "invalid") return refusalOf(result);
+          // The next one only after an answer in another shape, or where this provider has no such request and nothing was sent.
+          if (result.error !== "decision-model-check-failed" || (result.reason !== "invalid" && result.reason !== "unavailable")) return refusalOf(result);
         }
         return refusal ?? formatIpcError("decision-model-check-failed", undefined);
       }, (text) => text),

@@ -8473,7 +8473,7 @@ export const en = {
   "agentSetup.judgeSends": "Messages to judge are sent to {destination}.",
   "agentSetup.judgeTest": "{model} gets one test question first. It contains nothing from your conversations.",
   "agentSetup.runsHere": "This model runs on this computer",
-  "agentSetup.consent": "I agree that messages to judge, the names of attached files and the profile name are sent to {destination}",
+  "agentSetup.consent": "I agree that messages to judge, the names of attached files, the profile name and whether a project is open are sent to {destination}",
   "agentSetup.confirm": "Test and use",
   "agentSetup.checking": "Sending the test question…",
   "agentSetup.check": "Test again",
