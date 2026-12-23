@@ -14,6 +14,7 @@ import { TooltipProvider } from "../../components/ui/tooltip.js";
 import { ThemeProvider } from "./theme/index.js";
 import { OverlayContextProvider, type OverlayItem } from "./context/OverlayContext.js";
 import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-presence.js";
+import { OwnComputerRequestNotice } from "./components/OwnComputerRequestNotice.js";
 import { ReleaseNotice } from "./components/ReleaseNotice.js";
 import type { ReleaseScenarioId } from "../../shared/tour-contract.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
@@ -1896,6 +1897,7 @@ export function App() {
   }, []);
   const { markReleaseSeen } = onboarding;
   // Seen is recorded once the notes are on screen, not on the click.
+  const openOwnComputers = useCallback(() => navigateToSettingsPath({ tab: "remote-surfaces", section: "remote-own-computers" }), [navigateToSettingsPath]);
   const openReleaseNotes = useCallback((id: ReleaseScenarioId) => navigateToSettingsPath(
     { tab: "getting-started", section: "getting-started-release-notes" },
     () => markReleaseSeen(id),
@@ -2916,6 +2918,7 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
+          <OwnComputerRequestNotice api={api} onOpen={openOwnComputers} />
           <ReleaseNotice scenarioId={onboarding.releaseNotice} onOpen={openReleaseNotes} onDismiss={markReleaseSeen} />
           <GettingStartedContext.Provider value={gettingStarted}>
           <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest

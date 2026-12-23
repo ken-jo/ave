@@ -31,7 +31,7 @@ export function OwnComputersSection({ api, onSetUpTailscale }: { api: AveApi; on
   const { t, locale } = useTranslation();
   const [reading, setReading] = useState<Reading>(null);
   const [adding, setAdding] = useState(false);
-  const [cutting, setCutting] = useState<{ readonly id: string; readonly name: string; readonly incoming: boolean } | null>(null);
+  const [cutting, setCutting] = useState<{ readonly id: string; readonly name: string; readonly note?: string } | null>(null);
   const [failed, setFailed] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -84,7 +84,7 @@ export function OwnComputersSection({ api, onSetUpTailscale }: { api: AveApi; on
               <Button type="button" size="sm" variant="outline" disabled={origin === null} onClick={() => { if (origin) void api.openExternalUrl(origin); }}>
                 {t("ownComputers.openConversation")}
               </Button>
-              <Button type="button" size="sm" variant="outline" aria-label={t("ownComputers.cutNamed", { name })} onClick={() => setCutting({ id, name, incoming: false })}>
+              <Button type="button" size="sm" variant="outline" aria-label={t("ownComputers.cutNamed", { name })} onClick={() => setCutting({ id, name, note: state === "offline" ? t("ownComputers.cutStaysThere", { name }) : undefined })}>
                 {t("ownComputers.cut")}
               </Button>
             </Row>
@@ -101,7 +101,7 @@ export function OwnComputersSection({ api, onSetUpTailscale }: { api: AveApi; on
                 live={false}
                 detail={[folders.join(", ") || t("ownComputers.noFoldersLeft"), t("ownComputers.lastUsed", { when: relativeTime(new Date(lastUsedAt).toISOString(), locale) })].join(" · ")}
               >
-                <Button type="button" size="sm" variant="outline" aria-label={t("ownComputers.cutNamed", { name })} onClick={() => setCutting({ id, name, incoming: true })}>
+                <Button type="button" size="sm" variant="outline" aria-label={t("ownComputers.cutNamed", { name })} onClick={() => setCutting({ id, name, note: t("ownComputers.cutKeepsBrowser") })}>
                   {t("ownComputers.cut")}
                 </Button>
               </Row>
@@ -168,7 +168,7 @@ export function OwnComputersSection({ api, onSetUpTailscale }: { api: AveApi; on
         <DialogContent className="sm:max-w-md" data-testid="own-computers-cut-dialog">
           <DialogHeader>
             <DialogTitle>{t("ownComputers.cutQuestion", { name: cutting?.name ?? "" })}</DialogTitle>
-            <DialogDescription>{t("ownComputers.cutEffect")}{cutting?.incoming ? ` ${t("ownComputers.cutKeepsBrowser")}` : ""}</DialogDescription>
+            <DialogDescription>{t("ownComputers.cutEffect")}{cutting?.note ? ` ${cutting.note}` : ""}</DialogDescription>
           </DialogHeader>
           <DialogFooter className="sm:justify-start">
             <Button

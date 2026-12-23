@@ -3811,6 +3811,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "ownComputers.cutQuestion": "{name} 연결을 끊을까요?",
   "ownComputers.cutEffect": "다시 쓰려면 새로 연결해야 합니다.",
   "ownComputers.cutKeepsBrowser": "브라우저로 연 대화는 별개이며, 아래 Tailnet 접근에서 끊습니다.",
+  "ownComputers.cutStaysThere": "{name}이(가) 꺼져 있어, 그쪽에서도 끊을 때까지 목록에 이 컴퓨터가 남습니다.",
+  "ownComputers.openRequest": "비교하기",
   "ownComputers.incomingTitle": "이 컴퓨터에 일을 맡기는 컴퓨터",
   "ownComputers.noFoldersLeft": "남은 폴더 없음",
   "ownComputers.lastUsed": "마지막 사용 {when}",

@@ -3809,6 +3809,8 @@ export const en = {
   "ownComputers.cutQuestion": "Disconnect {name}?",
   "ownComputers.cutEffect": "To use it again you have to pair it again.",
   "ownComputers.cutKeepsBrowser": "A conversation it opened in the browser is separate; end that under Tailnet access below.",
+  "ownComputers.cutStaysThere": "{name} is off, so it still lists this computer until it is disconnected there too.",
+  "ownComputers.openRequest": "Compare",
   "ownComputers.incomingTitle": "Computers that hand work to this one",
   "ownComputers.noFoldersLeft": "No folder left",
   "ownComputers.lastUsed": "last used {when}",

@@ -36,7 +36,8 @@ test("two computers of one account pair, and either side ends it", async () => {
     settings: buildE2eBaseSettings(true, "ko"),
     launchArgs: process.platform === "linux" ? ["--password-store=basic"] : [],
     launchEnv: {
-      PATH: [bin, process.env.PATH].filter(Boolean).join(delimiter),
+      // The pretend CLI only: a real one on this machine must not be reachable.
+      PATH: [bin, ...(process.platform === "win32" ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32")] : ["/usr/bin", "/bin"])].join(delimiter),
       AVE_TAILNET_FIXTURE_ENTRY: MAIN_ENTRY,
       AVE_TAILNET_FIXTURE_LOGIN: OWNER,
       AVE_TAILNET_FIXTURE_COMPUTERS: JSON.stringify(others),
@@ -82,6 +83,10 @@ test("two computers of one account pair, and either side ends it", async () => {
     await expect(request.getByTestId("own-computer-digits")).toHaveText(await digits.textContent() ?? "");
     for (const box of await request.getByRole("checkbox").all()) await expect(box).not.toBeChecked();
     await shoot("digits");
+    await pages.office.getByRole("button", { name: /^알림/ }).first().click();
+    await expect(pages.office.getByRole("button", { name: "비교하기" })).toBeVisible();
+    await shoot("notice");
+    await pages.office.getByRole("button", { name: "비교하기" }).click();
 
     await request.getByRole("button", { name: "허용" }).click();
     await expect(request.getByRole("alert")).toBeVisible();
