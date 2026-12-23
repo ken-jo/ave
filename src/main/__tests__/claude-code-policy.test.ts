@@ -319,6 +319,8 @@ function assertIsolatedSpawn(command: string, options: SpawnOptions, f: Awaited<
   expect(env.HOME).toBe(account ? userInfo().homedir : env.CLAUDE_CONFIG_DIR);
   expect(env.USER).toBe(account ? userInfo().username : undefined);
   expect(env.XDG_STATE_HOME).toBe(account ? join(f.runtimeHome, "state") : undefined);
+  // Without it the CLI looks for an API profile in the account's own ~/.config and would send conversations on that account.
+  if (account) expect(env.XDG_CONFIG_HOME).toBe(join(f.runtimeHome, "config"));
   for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]) {
     if (env[name] !== undefined) expect(env[name]).toContain(String(env.CLAUDE_CONFIG_DIR));
   }

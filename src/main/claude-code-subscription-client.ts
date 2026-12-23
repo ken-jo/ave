@@ -280,6 +280,7 @@ export function sanitizedClaudeCodeEnvironment(
     env.LOCALAPPDATA = win32.join(isolatedHome, "localappdata");
   } else {
     env.HOME = isolatedHome;
+    // With the account's home and without this, the CLI would use an API profile from the user's own ~/.config for Ave's conversations.
     env.XDG_CONFIG_HOME = join(isolatedHome, "config");
     env.XDG_DATA_HOME = join(isolatedHome, "data");
     env.XDG_CACHE_HOME = join(isolatedHome, "cache");

@@ -179,7 +179,8 @@ account database, not inherited values. `CLAUDE_CONFIG_DIR`, the `XDG_*` folders
 and the temporary folder stay in Ave's folder, so settings, instructions, hooks,
 plugins and sessions of the user's own CLI take no part. The CLI names its keychain
 item after `CLAUDE_CONFIG_DIR`, so it is separate from the user's own sign-in. A
-sign-in that an earlier version of Ave left in the CLI's file is still used. Probes
+sign-in that an earlier version of Ave left in the CLI's file is still used. The
+keychain item outlives Ave: sign out in Ave before removing the app. Probes
 of an unqualified binary keep an empty isolated home, and so do Windows and Linux,
 where the CLI keeps its sign-in in a file.
 
