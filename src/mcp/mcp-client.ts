@@ -11,6 +11,8 @@ import { waitForMcpExit } from "./stdio-ownership.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { constants as bufferConstants } from "node:buffer";
+import { statSync } from "node:fs";
+import { resolve } from "node:path";
 import { WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import type { AveHomeAuthorityEffect } from "../shared/ave-home-authority.js";
 import { dispatchMcpRequest, runMcpAdmittedTurn, withMcpStartAdmission } from "./mcp-start-admission.js";
@@ -86,7 +88,7 @@ import {
 } from "../sandbox/wrap-bundled-command.js";
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
-import { HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, resolveHostProgram } from "../shared/host-program-path.js";
+import { findWindowsImage, HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, resolveHostProgram } from "../shared/host-program-path.js";
 import { MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
 import type { Readable, Writable } from "node:stream";
 import { terminateChildProcess } from "../tools/terminate-child-process.js";
@@ -2115,6 +2117,11 @@ class StdioTransport implements McpTransport {
         throw new Error("mcp-policy-refused: Server path is denied");
       }
     };
+    const jobInput = () => ({
+      attempt: this.attempt, args: spawnCommand.args,
+      environment: Object.fromEntries(Object.entries(baseEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+      signal: this.startSignal ?? new AbortController().signal,
+    });
     if (!start && process.platform === "win32") {
       const cwd = this.config.cwd ?? this.config.sandboxRoot;
       if (!cwd) throw new Error("MCP host start requires a working directory");
@@ -2122,9 +2129,7 @@ class StdioTransport implements McpTransport {
       this.attempt.assertPrepare("host", true);
       assertHostCreate();
       const job = await startWindowsExtensionJob({
-        attempt: this.attempt, cwd, image: executable, args: spawnCommand.args,
-        environment: Object.fromEntries(Object.entries(baseEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-        signal: this.startSignal ?? new AbortController().signal,
+        ...jobInput(), cwd, image: executable,
         beforeCreate: () => this.attempt.handoff("host"), assertCreate: assertHostCreate,
       });
       this.attachContained(windowsExtensionJobHolder(job));
@@ -2138,13 +2143,30 @@ class StdioTransport implements McpTransport {
       this.startSignal?.throwIfAborted();
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     }
+    const assertCreate = () => {
+      if (!start) return assertHostCreate();
+      this.assertLaunchCurrent();
+      assertExtensionStartAllowed({ start: { ...start, spend: true } });
+    };
+    const image = process.platform === "win32" ? findWindowsImage(executable) : undefined;
+    const cwd = resolve(this.config.cwd ?? ".");
+    // Without a startable file and folder, the plain start below runs the app execution alias or gives the reason.
+    if (image !== undefined && statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+      // Killing a launcher such as npx or uv leaves the server it started. The job ends them together.
+      this.assertLaunchCurrent();
+      let refusal: { error: unknown } | undefined;
+      const job = await startWindowsExtensionJob({
+        ...jobInput(), cwd, image, route: "legacy",
+        assertCreate: () => {
+          try { assertCreate(); } catch (error) { refusal = { error }; throw error; }
+        },
+      }).catch((error: unknown) => { throw refusal ? refusal.error : error; });
+      this.attachContained(windowsExtensionJobHolder(job));
+      return;
+    }
     const processGroup = !start && process.platform !== "win32";
     this.process = this.attempt.createChild("legacy", () => {
-      if (!start) assertHostCreate();
-      else {
-        this.assertLaunchCurrent();
-        assertExtensionStartAllowed({ start: { ...start, spend: true } });
-      }
+      assertCreate();
       return spawn(executable, spawnCommand.args, {
         stdio: ["pipe", "pipe", "pipe"],
         detached: processGroup,

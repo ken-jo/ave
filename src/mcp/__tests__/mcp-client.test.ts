@@ -48,6 +48,11 @@ vi.mock("node:child_process", async original => ({
     if (typeof callback === "function") callback(new Error("execFile is not faked in mcp-client tests"));
   },
 }));
+// These tests fake the plain start; the Windows job start has its own.
+vi.mock("../../shared/host-program-path.js", async original => ({
+  ...await original<typeof import("../../shared/host-program-path.js")>(),
+  findWindowsImage: () => undefined,
+}));
 vi.mock("../../main/uv-runtime.js", () => ({
   resolveBundledUvBinaryPath: vi.fn(() => (process.platform === "win32" ? "C:\\test-runtime\\uv.exe" : "/test-runtime/uv")),
 }));
