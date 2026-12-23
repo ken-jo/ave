@@ -2,6 +2,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { accessSync, constants, lstatSync, readdirSync, realpath, realpathSync, type Stats } from "node:fs";
 import { access, lstat, readdir } from "node:fs/promises";
 import { posix, win32 } from "node:path";
+import { raceWithAbort } from "./abortable-deadline.js";
 import { check, runChecksAsync, runChecksSync, type Checks } from "./sync-async-checks.js";
 import { admitWindowsReparse, mapWindowsGenericRights, pinWindowsPaths, readWindowsDacls, windowsObjectKey, type WindowsDaclFacts } from "./windows-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -260,13 +261,29 @@ export function proveWindowsInstallationIdentity(candidate: string, roots: reado
 /**
  * Fills an empty cache entry with the verdict the proof worker reached by {@link proveWindowsInstallationIdentity} for
  * the same candidate and roots, once the client revalidated its snapshot. An existing entry, a refusal included, is
- * never replaced. The PowerShell parser warm-up is its only caller.
+ * never replaced. The early PowerShell installation check is its only caller.
  */
 export function adoptWindowsInstallationProof(executable: string, roots: readonly string[], identity: string): boolean {
   const key = JSON.stringify(["win32", executable, roots]);
   if (installationProofs.has(key) || !hasValidInstallationRoots(executable, roots, "win32")) return false;
   installationProofs.set(key, windowsVerifiedExecutable(executable, identity));
   return true;
+}
+
+let offeredAdoption: ((signal?: AbortSignal) => Promise<void>) | undefined;
+
+/**
+ * Boot leaves the adoption of its early check here. It runs once, when the first container command needs the installation,
+ * so the tree is compared again after that command asked.
+ */
+export function offerWindowsInstallationAdoption(adopt: () => Promise<void>): void {
+  let adoption: Promise<void> | undefined;
+  offeredAdoption = (signal) => raceWithAbort(adoption ??= adopt(), signal);
+}
+
+/** Concurrent first commands share one adoption. Cancellation ends only the caller's wait; without an adopted verdict the command proves synchronously. */
+export async function adoptOfferedWindowsInstallation(signal?: AbortSignal): Promise<void> {
+  await offeredAdoption?.(signal);
 }
 
 /** A proven image, re-pinned before each spawn against the object key its proof observed. */

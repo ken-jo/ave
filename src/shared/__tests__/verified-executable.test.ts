@@ -454,6 +454,31 @@ describe("verified native installations", () => {
     expect(adoptWindowsInstallationProof("reader.exe", ["Tools"], "system-volume:reader.exe")).toBe(false);
   });
 
+  it("gives concurrent first commands one adoption, and a cancelled one stops waiting at once", async () => {
+    windowsFixture();
+    const { adoptOfferedWindowsInstallation, adoptWindowsInstallationProof, offerWindowsInstallationAdoption, resolveVerifiedExecutable } = await import("../verified-executable.js");
+    await adoptOfferedWindowsInstallation();
+    let finishWalk!: () => void;
+    const walk = new Promise<void>(resolve => { finishWalk = resolve; });
+    const adopt = vi.fn(async () => {
+      await walk;
+      adoptWindowsInstallationProof(WINDOWS_EXECUTABLE, [WINDOWS_ROOT], `system-volume:${WINDOWS_EXECUTABLE}`);
+    });
+    offerWindowsInstallationAdoption(adopt);
+    expect(adopt).not.toHaveBeenCalled();
+    const cancel = new AbortController();
+    const reason = new Error("Command cancelled");
+    const cancelled = adoptOfferedWindowsInstallation(cancel.signal);
+    const waiting = adoptOfferedWindowsInstallation(new AbortController().signal);
+    cancel.abort(reason);
+    await expect(cancelled).rejects.toBe(reason);
+    finishWalk();
+    await waiting;
+    expect(adopt).toHaveBeenCalledOnce();
+    expect(resolveVerifiedExecutable([{ executable: WINDOWS_EXECUTABLE }], "win32")).not.toBeNull();
+    expect(nativeFacts.read).not.toHaveBeenCalled();
+  });
+
   it("keeps a synchronous refusal over a later worker verdict", async () => {
     windowsFixture();
     const normal = nativeFacts.read.getMockImplementation();
@@ -467,7 +492,7 @@ describe("verified native installations", () => {
     expect(resolveVerifiedExecutable([{ executable: WINDOWS_EXECUTABLE }], "win32")).toBeNull();
   });
 
-  it("is adopted only by the PowerShell parser warm-up", async () => {
+  it("is adopted only by the early PowerShell installation check", async () => {
     const { readdirSync, readFileSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
     const sources = readdirSync("src", { recursive: true, encoding: "utf8" })
       .map(path => path.replaceAll("\\", "/"))

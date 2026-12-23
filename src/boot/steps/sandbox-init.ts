@@ -9,7 +9,7 @@ import { basename, join } from "node:path";
 import { createLogger } from "../../lib/logger.js";
 import { prepareWindowsBashAtBoot } from "../../lib/shell-resolver.js";
 import { trustedWindowsPowerShellInstallation } from "../../shared/powershell-executable.js";
-import { adoptWindowsInstallationProof } from "../../shared/verified-executable.js";
+import { adoptWindowsInstallationProof, offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
 import { provenWindowsInstallation, WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS, windowsInstallationProofState } from "../../permissions/rules/windows-installation-proof-client.js";
 import type { BootContext } from "../context.js";
 import type { SessionRepository } from "../../memory/session-repository.js";
@@ -46,33 +46,34 @@ class PosixBootRefusalError extends Error {}
 
 // This start could not prove the container runtime root private: no container, and no sandbox HOME, until a restart.
 let runtimeRootFailure: "absent" | "unproved" | undefined;
-const PARSER_WARMUP_POLL_MS = 250;
+const PROOF_POLL_MS = 250;
 
 /**
- * Proves the trusted installation the contained PowerShell parser runs in the proof worker, off the main thread, and
- * hands a revalidated verdict to the synchronous cache. It starts no container, parses and grants nothing; a refusal,
- * worker failure or timeout adopts nothing and the first parse proves synchronously.
+ * Starts proving the trusted installation the contained PowerShell parser runs, in the proof worker and off the main
+ * thread. It starts no container, parses and grants nothing. The returned adoption waits for that walk, compares its whole
+ * snapshot with the tree again and hands the verdict to the synchronous cache; a mismatch, refusal, worker failure or
+ * timeout adopts nothing and the command proves synchronously.
  */
-export async function warmContainedPowerShellParser(): Promise<void> {
+export function startContainedPowerShellCheck(): (() => Promise<void>) | undefined {
   const installation = trustedWindowsPowerShellInstallation();
-  if (installation === undefined) return;
-  const started = performance.now();
+  if (installation === undefined) return undefined;
   const deadline = Date.now() + WINDOWS_INSTALLATION_PROOF_TIMEOUT_MS;
-  try {
-    let adopted = false;
-    for (;;) {
-      const proven = await provenWindowsInstallation([installation]);
-      if (proven !== null) {
-        adopted = adoptWindowsInstallationProof(installation.executable, installation.roots, proven.identity);
-        break;
+  const walk = provenWindowsInstallation([installation]).catch(() => null);
+  return async () => {
+    const started = performance.now();
+    try {
+      await walk;
+      while (windowsInstallationProofState(installation)?.state === "pending" && Date.now() <= deadline) {
+        await new Promise(resolve => setTimeout(resolve, PROOF_POLL_MS).unref());
       }
-      if (windowsInstallationProofState(installation)?.state !== "pending" || Date.now() > deadline) break;
-      await new Promise(resolve => setTimeout(resolve, PARSER_WARMUP_POLL_MS).unref());
+      // Asked once: after a mismatch the client starts a new walk, which this command does not wait for.
+      const proven = windowsInstallationProofState(installation)?.state === "ready" ? await provenWindowsInstallation([installation]) : null;
+      const adopted = proven !== null && adoptWindowsInstallationProof(installation.executable, installation.roots, proven.identity);
+      log.debug({ elapsedMs: Math.round(performance.now() - started), proven: adopted }, "PowerShell installation check adopted for the first container command");
+    } catch (error) {
+      log.debug({ reason: errorMessage(error) }, "PowerShell installation check failed");
     }
-    log.debug({ elapsedMs: Math.round(performance.now() - started), proven: adopted }, "boot: PowerShell parser warm-up finished");
-  } catch (error) {
-    log.debug({ reason: errorMessage(error) }, "boot: PowerShell parser warm-up failed");
-  }
+  };
 }
 
 export async function recoverBackgroundShellTranscripts(
@@ -242,6 +243,7 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       // One start probe per boot: its result settles whatever route this boot holds when it arrives, so an equivalent
       // republish meanwhile keeps the settlement, and a route another boot (or a reset) replaced discards it.
       let shellStartProbe: Promise<void> | undefined;
+      let adoptPowerShellCheck: (() => Promise<void>) | undefined;
       let windowsRoute: { readonly started: "proxy-only" | "none"; readonly failed: boolean } | undefined;
       let lastPublished: ReturnType<typeof getWindowsSandboxSubstrate> = null;
       let isWindowsRelayCurrent: (() => boolean) | undefined;
@@ -315,7 +317,10 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
           settled.extensions,
           settled.shellEgressIdentity,
         );
-        if (settled.shells === "mxc") void warmContainedPowerShellParser();
+        if (settled.shells === "mxc") {
+          adoptPowerShellCheck ??= startContainedPowerShellCheck();
+          if (adoptPowerShellCheck !== undefined) offerWindowsInstallationAdoption(adoptPowerShellCheck);
+        }
       };
       const recordWindows = (started: "proxy-only" | "none", failed: boolean): void => {
         if (windowsInputs === undefined) return;
@@ -331,6 +336,8 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
         }
         // The probe settles the shell route and this boot's extension check; skip it when neither takes a container.
         if (probing && (windowsInputs.shellRequested || extensionPending)) {
+          // Beside the probe, so the walk is usually done before shells settle in containers.
+          if (windowsInputs.shellRequested && shellStartProbe === undefined) adoptPowerShellCheck = startContainedPowerShellCheck();
           shellStartProbe ??= settleWindowsMxcStartProbe(windowsInputs.launcherIdentity).then(settleWindowsStart);
         }
         if (extensionPending && shellStartProbe !== undefined) extensionCheck ??= shellStartProbe;

@@ -112,6 +112,7 @@ vi.mock("../../permissions/sandbox-process-home.js", async (importOriginal) => {
 });
 
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { offerWindowsInstallationAdoption } from "../../shared/verified-executable.js";
 import { _setPreCardParseBudgetForTest, BashTool, parsePowerShellAstBeforeCard, PowerShellTool } from "../shell-tools.js";
 import { runWithAgentObservationInvocation, runWithAgentObservationTurn } from "../agent-observation-context.js";
 import { setAgentTerminalObservationSink, type AgentTerminalObservationSink } from "../agent-terminal-observation.js";
@@ -1389,6 +1390,77 @@ describe("builtin shell — Windows MXC containers", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("while the early installation check runs", () => {
+    const pendingCheck = () => {
+      const check = deferred<void>();
+      const adopt = vi.fn(() => check.promise);
+      offerWindowsInstallationAdoption(adopt);
+      return { check, adopt };
+    };
+    const routes = [
+      ["a container command", (cwd: string, signal?: AbortSignal) =>
+        new PowerShellTool().execute({ command: "Write-Output hi", timeoutSeconds: 7 }, { ...context("early-check"), cwd, ...(signal ? { abortSignal: signal } : {}) })],
+      ["a container command's parse before its card", (cwd: string, signal?: AbortSignal) =>
+        parsePowerShellAstBeforeCard("Write-Output hi", cwd, getHostShellExecutionPlan(), "early-check", signal)],
+      ["a host command's contained parse before its card", (cwd: string, signal?: AbortSignal) =>
+        parsePowerShellAstBeforeCard("Write-Output hi", cwd, getHostShellExecutionPlan("host"), "early-check", signal)],
+    ] as const;
+    let cwd: string;
+    beforeEach(() => {
+      bootMxcShells();
+      cwd = realpathSync(mkdtempSync(join(tmpdir(), "ave-mxc-workspace-")));
+    });
+    afterEach(() => {
+      offerWindowsInstallationAdoption(async () => {});
+      rmSync(cwd, { recursive: true, force: true });
+    });
+
+    it.each(routes)("%s waits for it before proving the installation itself", async (_label, start) => {
+      const { check, adopt } = pendingCheck();
+      const running = start(cwd);
+      await vi.waitFor(() => expect(adopt).toHaveBeenCalledOnce());
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(installationMock.resolve).not.toHaveBeenCalled();
+      check.resolve();
+      await running;
+      expect(installationMock.resolve).toHaveBeenCalled();
+      expect(childProcessMock.spawn).toHaveBeenCalled();
+    });
+
+    it.each(routes)("cancelling %s ends its wait and starts nothing", async (_label, start) => {
+      const { check, adopt } = pendingCheck();
+      const cancel = new AbortController();
+      const outcome = start(cwd, cancel.signal).then(
+        value => value !== undefined && "isError" in value && value.isError, () => true);
+      await vi.waitFor(() => expect(adopt).toHaveBeenCalledOnce());
+      cancel.abort(new Error("Command cancelled"));
+      expect(await outcome).toBe(true);
+      expect(installationMock.resolve).not.toHaveBeenCalled();
+      expect(childProcessMock.spawn).not.toHaveBeenCalled();
+      check.resolve();
+    });
+
+    it.runIf(ORIGINAL_PLATFORM === "win32")("does not hold a command that runs outside the container", async () => {
+      const { adopt } = pendingCheck();
+      installationMock.resolve.mockReturnValue(null);
+      setShellSandboxRequestedAtBoot(false);
+      const plan = getHostShellExecutionPlan();
+      expect(plan.mode).toBe("plain");
+      const input = { command: "Write-Output hi", timeoutSeconds: 7 };
+      const binding = buildHostShellExecutionPermitBinding({ plan, toolName: "powershell", toolUseId: "early-check-host", rawInput: input,
+        executionCwd: cwd, extraAllowedDirectories: [] });
+      if (binding === undefined) throw new Error("Missing host command binding");
+      recordHostShellPolicyAuthorization(binding, undefined);
+      const hostShellExecutionPermit = mintHostShellExecutionPermit({ plan, binding, answer: undefined });
+      if (hostShellExecutionPermit === undefined) throw new Error("Missing host shell permit");
+      const result = await new PowerShellTool().execute(input, { ...context("early-check-host"), cwd, hostShellExecutionPlan: plan, hostShellExecutionPermit });
+      expect(result.isError).toBe(true);
+      // It got as far as proving the installation itself.
+      expect(installationMock.resolve).toHaveBeenCalled();
+      expect(adopt).not.toHaveBeenCalled();
+    });
   });
 
   it("refuses an untrusted image before preparing either parser or caller container", async () => {
