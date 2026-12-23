@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { createHmac, randomBytes } from "node:crypto";
-import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
+import { componentStartConfinement } from "../../sandbox/component-start-confinement.js";
 import { isMissingPathError } from "../../lib/atomic-file.js";
 import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
@@ -1628,8 +1628,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       runsCode: runsCode(row.kind, version.components),
       authority: version.authority ? authorityView(version.authority) : null,
       components: version.components ?? null,
-      // A plugin hook is confined as a holder where the container backend is selected on macOS and Linux.
-      hookConfinement: process.platform !== "win32" && isMxcExtensionBackendSelected() ? "sandboxed" : "user-permissions",
+      startConfinement: componentStartConfinement(),
       rungs,
       mcp,
       notInstalled: captured?.notInstalled ?? [],

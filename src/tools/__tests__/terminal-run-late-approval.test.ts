@@ -22,6 +22,7 @@ import { formatRuleSpecifier } from "../../permissions/rules/rule-specifier.js";
 import { ToolExecutor } from "../executor.js";
 import * as invocationExecution from "../invocation-execution.js";
 import { runWithHostTerminalTurn, noteToolResultsReturnedToModel } from "../host-terminal-turn.js";
+import { runWithTurnDenials } from "../pipeline/turn-denials.js";
 import { createTerminalRunTool } from "../terminal-run.js";
 import { ToolRegistry } from "../registry.js";
 import type { ToolResult } from "../executor.js";
@@ -71,7 +72,8 @@ async function fixture(options: { outside?: boolean; mode?: "strict"; exactRule?
   };
 
   const tracker = new TerminalBlockTracker({ nonce: TERMINAL_TEST_NONCE, marksPromptEnd: true });
-  tracker.recordOutput(`${terminalMarker("D;0")}${terminalMarker(`P;Cwd=${root};Keys=emacs;Paste=1`)}${terminalMarker("A")}% ${terminalMarker("B")}`);
+  const promptIn = (folder: string) => tracker.recordOutput(`${terminalMarker("D;0")}${terminalMarker(`P;Cwd=${folder};Keys=emacs;Paste=1`)}${terminalMarker("A")}% ${terminalMarker("B")}`);
+  promptIn(root);
   const terminal = terminalSessionFixture(TAB_ID, "manual");
   registerTerminalBlockTracker(terminal, tracker, WINDOW_ID);
   const typed: string[] = [];
@@ -130,7 +132,7 @@ async function fixture(options: { outside?: boolean; mode?: "strict"; exactRule?
   });
   const capture = collectPermissionEvents();
   onTestFinished(capture.restore);
-  return { manager, pause, typed, cards, request, approve, deny, gate, reached, release, run, command, events: capture.events };
+  return { root, promptIn, manager, pause, typed, cards, request, approve, deny, gate, reached, release, run, command, events: capture.events };
 }
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
@@ -340,6 +342,27 @@ describe("host terminal late native approval", () => {
       expect(f.typed).toEqual([f.command]);
       expect(f.cards).toHaveLength(1);
     });
+  });
+
+  it("asks again for a denied command once the terminal is in another folder", async () => {
+    const f = await fixture({ command: "printf ready > ../output.txt", mode: "strict", exactRule: false, holdFinalizer: false });
+    const deeper = join(f.root, "sub", "deeper");
+    mkdirSync(deeper);
+    const refused = t("be_executor.approvalDeniedEarlierInTurn", { name: "terminal_run" });
+    await runWithHostTerminalTurn({ sessionId: SESSION_ID, turnId: "moved-terminal-turn" }, () => runWithTurnDenials(async () => {
+      // The first folder raises the folder card; from the others the same text names a file of the project, on the tool card.
+      for (const [index, folder] of [f.root, join(f.root, "sub"), deeper].entries()) {
+        f.promptIn(folder);
+        const pending = f.run();
+        await vi.waitFor(() => expect(f.cards).toHaveLength(index + 1), CARD_WAIT);
+        expect(f.cards[index]?.kind === "out-of-allowed-dir").toBe(index === 0);
+        f.deny(f.cards[index]);
+        expect((await pending)[0].content).not.toBe(refused);
+        expect((await f.run())[0]).toMatchObject({ is_error: true, content: refused });
+        expect(f.cards).toHaveLength(index + 1);
+      }
+      expect(f.typed).toEqual([]);
+    }));
   });
 
   it("checks a relative write against the directory a failed cd leaves the user's shell in", async () => {

@@ -700,8 +700,8 @@ state. The
 [native host guide](../guides/native-server.md) owns launcher, profile, key-file,
 and Linux artifact instructions.
 
-`createWindowlessHost` owns one service graph, `ConversationSurfaceRuntime`, and
-`ConversationCommandPort`. Attached clients share the active main conversation,
+Over one service graph, `startCore` owns the `ConversationSurfaceRuntime` and
+`ConversationCommandPort` of every host. Attached clients share the active main conversation,
 command arbitration, and ordered event source. Each transport retains its actor,
 authorization, and projection boundary; attaching clients does not create
 independent concurrent conversation loops. Configured Tailnet surfaces,

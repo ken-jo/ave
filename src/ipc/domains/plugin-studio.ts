@@ -5,7 +5,8 @@ import { randomUUID } from "node:crypto";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { LocalExecution, localHookConfinement } from "../../marketplace/content/local-execution.js";
+import { LocalExecution } from "../../marketplace/content/local-execution.js";
+import { componentStartConfinement } from "../../sandbox/component-start-confinement.js";
 import { LocalExtensionExecution } from "../../marketplace/content/local-extension-execution.js";
 import { manifestAuthority } from "../../marketplace/resolve/manifest-rules.js";
 import { openLocalFolder } from "../../marketplace/content/local-content-capture.js";
@@ -174,9 +175,7 @@ export function registerPluginStudioHandlers(
       diagnostics: local?.diagnostics ?? [], incompatible, description,
       files: files.map(({ path, data }) => ({ path, text: studioFileText(data) })),
       components: structuredClone(staged.content.components),
-      // A plugin hook is confined by the wrap, or as a holder where the container backend is selected on macOS and
-      // Linux. Windows keeps its own label: a holder there is decided per hook (Git Bash cannot start in a container).
-      hookConfinement: localHookConfinement(),
+      startConfinement: componentStartConfinement(),
       treeDigest: staged.contentSha256, expiresAt: new Date(expires).toISOString() };
   };
   const saveExport = async (files: Files): Promise<string | null> => {
