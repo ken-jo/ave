@@ -34,7 +34,7 @@ function CopyRow({ label, shown, value, testId, large = false }: { label: string
       <span className="text-micro text-muted-foreground">{label}</span>
       <div className="flex min-w-0 items-center gap-2">
         <code className={`min-w-0 flex-1 select-all truncate rounded bg-muted px-2 py-1 font-mono ${large ? "text-body" : "text-micro"}`} data-testid={testId}>{shown}</code>
-        <Button type="button" size="sm" variant="outline" aria-label={t("artifactShare.copyLabel", { label })} onClick={() => copy(value)} data-testid={`${testId}-copy`}>
+        <Button type="button" size="sm" variant="outline" className="gap-1.5" aria-label={t("artifactShare.copyLabel", { label })} onClick={() => copy(value)} data-testid={`${testId}-copy`}>
           {copied ? <Check className="size-3" aria-hidden={true} /> : <Copy className="size-3" aria-hidden={true} />}
           {t(copied ? "subscriptionProvidersSection.commandCopied" : "subscriptionProvidersSection.copyCommand")}
         </Button>
