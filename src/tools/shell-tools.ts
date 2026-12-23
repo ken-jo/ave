@@ -6071,6 +6071,7 @@ function powerShellMxcFilesystem(writePaths: readonly string[], readPolicy: Retu
       denyWrite: [...new Set(mandatory.denyWrite.map((entry) => typeof entry === "string" ? entry : entry.path))],
       independentWriteDenies: sensitiveDenyWrite,
       requiredWriteDenies: mandatory.windowsRequiredWriteDenies,
+      ownWorktreeConfigs: mandatory.windowsOwnWorktreeConfigs,
       floorPierces: readPolicy.floorPierces,
     },
     vacantWriteDenies: mandatory.windowsVacantGitMarkers,
