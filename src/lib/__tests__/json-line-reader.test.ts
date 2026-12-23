@@ -8,10 +8,10 @@ function makeReader(maxLineBytes = 32) {
 }
 
 describe("JSON line framing", () => {
-  it("accepts coalesced lines even when the chunk exceeds one line limit", () => {
+  it("accepts coalesced lines, each with its own byte size, even when the chunk exceeds one line limit", () => {
     const { reader, onMessage, onError } = makeReader(7);
     reader.write('{"a":1}\n{"a":2}\n{"a":3}\n');
-    expect(onMessage.mock.calls).toEqual([[{ a: 1 }], [{ a: 2 }], [{ a: 3 }]]);
+    expect(onMessage.mock.calls).toEqual([[{ a: 1 }, 7], [{ a: 2 }, 7], [{ a: 3 }, 7]]);
     expect(onError).not.toHaveBeenCalled();
   });
 
@@ -19,7 +19,7 @@ describe("JSON line framing", () => {
     const { reader, onMessage, onError } = makeReader();
     const bytes = Buffer.from('{"text":"한글"}\n');
     for (const byte of bytes) reader.write(Buffer.from([byte]));
-    expect(onMessage).toHaveBeenCalledExactlyOnceWith({ text: "한글" });
+    expect(onMessage).toHaveBeenCalledExactlyOnceWith({ text: "한글" }, bytes.length - 1);
     expect(onError).not.toHaveBeenCalled();
   });
 
@@ -35,7 +35,7 @@ describe("JSON line framing", () => {
   it("accepts an exact byte limit and skips empty lines", () => {
     const { reader, onMessage, onError } = makeReader(5);
     reader.write('\n \r\n"한"\n');
-    expect(onMessage).toHaveBeenCalledExactlyOnceWith("한");
+    expect(onMessage).toHaveBeenCalledExactlyOnceWith("한", 5);
     expect(onError).not.toHaveBeenCalled();
   });
 

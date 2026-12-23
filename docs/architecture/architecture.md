@@ -1751,6 +1751,14 @@ longer than the cache that could use them. Otherwise, or when that request fails
 not a full 12-section summary, the summary request is the digest alone, as
 above. Both go through the shared reviewer queue, where a summary runs ahead of
 queued background memory work.
+  The summary's output limit is an eighth of the summarizing model's window,
+  from 1,200 to 4,000 tokens, and 1,200 when the window is unknown. A summary
+  that ended at its limit counts as a failed try. When the second one is cut
+  off too, its whole lines are kept, and every section the cut reached says
+  that it is missing or incomplete. When no section has a whole line, the
+  compaction fails and the history stays; automatic compaction then asks the
+  same model again only after the request grew by a quarter of the threshold,
+  or when the provider refuses the request.
 
 Images follow VS Code Copilot. A tool-produced image stays in history for the
 whole turn that produced it; there is no age- or round-based eviction inside a
@@ -2045,11 +2053,26 @@ run on it; preference refresh, recap and skill lessons stay on chat.
   automatic but is visible and reversible: the save notice names what a save
   retired and its undo restores them; the memory panel lists retired memories
   of its scope (masked title, reason) with a restore action. A restore puts the
-  copy back under its original name with its id, admits it through
-  provenance, records a `restored` row, and is refused when the copy's bytes no
+  copy back under its original name with its id (without an end date that has
+  passed), admits it through provenance, records a `restored` row, keeps a
+  memory the user brought back out of later lifecycle passes, and is refused when the copy's bytes no
   longer match its recorded digest or its title is in use again. Pinned memories
   are never retired or given an expiry.
-- Lifecycle pass. After consolidation in each idle maintenance cycle, at most
+- Idle maintenance. Capture, the lifecycle pass, preference refresh and
+  consolidation run in that order while the computer is idle, not on battery,
+  and no chat, routine or sub-agent turn runs; the last two are on by default
+  (`features.idlePreferenceRefresh`, `features.idleMemoryConsolidation`), and a
+  notice says so once, and these two wait until the person has used an Ave
+  window with that notice in the inbox. Each step stores the fingerprint of the sources it had
+  answered in `memories/idle-work.json`, so unchanged sources are not sent
+  again, also after a restart. The person's return, battery power, sleep or quit
+  cancels the open request and changes nothing; a busy CPU alone does not. The
+  profile is replaced only by a complete answer; an answer that ended at its
+  output limit is refused, and that profile is left alone until it changes. The same file keeps the last
+  thirty changes for thirty days (profile, overview, retirement, end date); the
+  memory panel lists them, and each can be undone unless what it wrote has
+  changed since.
+- Lifecycle pass. Before consolidation in each idle maintenance cycle, at most
   once every six hours per scope (global and the current project; the last run
   per scope is kept in `memories/lifecycle-state.json`, so restarts keep the
   cadence), expired
@@ -2059,7 +2082,7 @@ run on it; preference refresh, recap and skill lessons stay on chat.
   memories to retire (stale, contradicted, superseded) and time-bound ones to
   expire, at most ten in total across both lists, each expiry at least one day
   ahead. One invalid item refuses the whole answer, and a failed request
-  retires nothing.
+  retires nothing. Unchanged memories are looked at again once a week.
 - Capture. A short reply (at most 24 characters and four words) is reviewed
   together with the question that ends the assistant answer just before the
   turn's row; the memory must be what the user affirmed, with evidence quoted
@@ -2095,6 +2118,13 @@ Insights is the default home for calendar-based activity review:
 - daily LLM narrative with deterministic fallback;
 - starred items for the selected day;
 - conversation and project activity summaries.
+
+Token usage covers the main, side chat and subagent conversations and the model
+calls Ave makes on its own, such as memory work, compaction and permission
+review. Those calls have no transcript, so each is recorded when it ends in
+`usage/background.jsonl` (`src/engine/background-usage-log.ts`): counts and price
+only, never text, names, paths or ids. The usage page lists them by kind and
+counts them in its totals (see `docs/references/observability-guide.md`).
 
 Daily narratives are generated through host IPC and must fail closed to the
 deterministic UI fallback when no provider is configured or generation fails.

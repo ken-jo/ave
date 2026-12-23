@@ -1,7 +1,8 @@
 import { strict as assert } from "node:assert";
 import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
+import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loop.js";
@@ -192,6 +193,32 @@ describe("automatic compaction failure visibility", () => {
     expect(onError).toHaveBeenCalledExactlyOnceWith("Automatic compaction failed", undefined, undefined, "compaction");
     expect(onTextDelta).toHaveBeenCalledWith("available summary");
     expect(result.stopReason).toBe("end_turn");
+  });
+
+  it("does not ask a model whose summaries are cut off again on every turn, only after growth or with another model", async () => {
+    const { loop, llm } = fixture(undefined, { failures: 0 });
+    vi.mocked(compactWithBoundary).mockRejectedValue(new CutOffAnswerError(""));
+    onTestFinished(() => { vi.mocked(compactWithBoundary).mockReset(); });
+    let totalTokens = 90_000;
+    vi.spyOn(loop, "estimateCurrentRequestProjection").mockImplementation(() => ({
+      totalTokens, systemPromptTokens: 0, messageTokens: totalTokens, toolSchemaTokens: 0,
+    }));
+    const turn = async () => {
+      vi.mocked(compactWithBoundary).mockClear();
+      const onError = vi.fn();
+      const { stopReason } = await settle(loop.runTurn("hello", { onError }, undefined, { ...userKeyboardTurn() }));
+      return { attempts: vi.mocked(compactWithBoundary).mock.calls.length, notices: onError.mock.calls.length, stopReason };
+    };
+    expect(await turn()).toEqual({ attempts: 1, notices: 1, stopReason: "end_turn" });
+    expect(await turn()).toEqual({ attempts: 0, notices: 0, stopReason: "end_turn" });
+    totalTokens = 130_000;
+    expect(await turn()).toMatchObject({ attempts: 1 });
+    expect(await turn()).toMatchObject({ attempts: 0 });
+    llm.compactionModelSelection = null;
+    expect(await turn()).toMatchObject({ attempts: 1 });
+    // A request the provider refused as too large is always worth an attempt.
+    loop.contextErrorPending = true;
+    expect(await turn()).toMatchObject({ attempts: 1 });
   });
 });
 

@@ -88,9 +88,9 @@ describe("reported subscription quota projection", () => {
       tools: [], mcp_servers: [], plugins: [] });
     expect(() => stream.accept({ ...records.rateLimitEvent, session_id: "foreign" })).toThrow();
     expect(onPlanUsage).not.toHaveBeenCalled();
-    expect(stream.accept(records.rateLimitEvent)).toEqual([]);
+    expect(stream.accept(records.rateLimitEvent)).toBeNull();
     expect(onPlanUsage).toHaveBeenLastCalledWith([{ id: "five_hour", usedPercent: 85, resetsAt: 1730947200000 }]);
-    expect(stream.accept(records.rateLimitAllowed)).toEqual([]);
+    expect(stream.accept(records.rateLimitAllowed)).toBeNull();
     expect(onPlanUsage).toHaveBeenLastCalledWith([{ id: "seven_day", resetsAt: 1730950800000 }]);
     expect(() => stream.accept({ ...records.rateLimitEvent, rate_limit_info: "malformed" })).not.toThrow();
   });

@@ -1,6 +1,7 @@
 /** Work handed to another computer: choosing it at the message box, and one card per job in the conversation. */
 import { useState } from "react";
 import { Badge } from "../../../components/ui/badge.js";
+import { getToolDisplayName } from "../utils/tool-display.js";
 import { Button } from "../../../components/ui/button.js";
 import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-select.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -82,7 +83,8 @@ export function GivenJobCard({ given, api, onUseResult }: {
   const isOpen = phase === "sending" || phase === "waiting" || phase === "running";
   const note = failure ? t(FAILURE_KEYS[failure], { name })
     : isOpen && !reached ? t(job ? "givenWork.lost" : "givenWork.notSent", { name })
-    : job?.note ?? null;
+    // While it runs the note is its last step, a tool, or a sentence of the other computer, which stays as it is.
+    : job?.note ? phase === "running" ? getToolDisplayName(job.note) : job.note : null;
   const result = job?.result ?? null;
   const change = async (run: () => Promise<{ readonly ok: boolean }>) => {
     const changed = await run().catch(() => null);
@@ -102,7 +104,7 @@ export function GivenJobCard({ given, api, onUseResult }: {
           {job && job.refused.length > 0 ? (
             <div className="text-micro text-muted-foreground">
               <p className="font-medium">{t("givenWork.refusedActions", { count: job.refused.length })}</p>
-              <ul className="my-1 list-disc pl-4">{[...new Set(job.refused)].map((tool) => <li key={tool} className="break-all font-mono">{tool}</li>)}</ul>
+              <ul className="my-1 list-disc pl-4">{[...new Set(job.refused.map(getToolDisplayName))].map((label) => <li key={label} className="break-words">{label}</li>)}</ul>
               <p>{t("givenWork.refusedWhy", { name })}</p>
             </div>
           ) : null}

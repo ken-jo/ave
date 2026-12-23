@@ -20,8 +20,8 @@ describe("a job card", () => {
 
   it("shows the step and stops the job", async () => {
     const { api } = show(GIVEN);
-    expect(screen.getByRole("heading")).toHaveTextContent("office이(가) 하는 중shop-api");
-    expect(screen.getByRole("status")).toHaveTextContent("read_file");
+    expect(screen.getByRole("heading")).toHaveTextContent("office에서 하는 중shop-api");
+    expect(screen.getByRole("status")).toHaveTextContent("파일 읽기");
     expect(screen.queryByRole("button", { name: "닫기" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "중단" }));
     await waitFor(() => expect(api.stopGivenJob).toHaveBeenCalledWith("here"));
@@ -37,10 +37,11 @@ describe("a job card", () => {
   });
 
   it("shows the result as text with what was refused, and hands it to the message box once", () => {
-    const { onUseResult } = show({ ...GIVEN, job: { ...JOB, phase: "done", note: null, result: "<b>Fixed</b> 3", refused: ["bash", "bash"] } });
+    const { onUseResult } = show({ ...GIVEN, job: { ...JOB, phase: "done", note: null, result: "<b>Fixed</b> 3", refused: ["write_file", "write_file"] } });
     expect(screen.getByTestId("given-job-result")).toHaveTextContent("<b>Fixed</b> 3");
     expect(screen.getByText("거부된 작업 2개")).toBeInTheDocument();
-    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+    // What a person calls it, once.
+    expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(["파일 쓰기"]);
     fireEvent.click(screen.getByRole("button", { name: "대화에 넣기" }));
     expect(onUseResult).toHaveBeenCalledWith("<b>Fixed</b> 3");
     expect(screen.getByRole("button", { name: "입력창에 넣음" })).toBeDisabled();
@@ -100,7 +101,7 @@ describe("choosing who does the work", () => {
     expect(screen.getByRole("status")).toHaveTextContent("첨부를 빼거나");
     const off = { ...OFFICE, state: "offline" as const };
     view.rerender(<WorkerChoice choice={{ ...choice, workers: [off], worker: off }} onlyText refusal={null} />);
-    expect(screen.getByRole("status")).toHaveTextContent("닿지 않아 맡길 수 없습니다");
+    expect(screen.getByRole("status")).toHaveTextContent("닿지 않거나 꺼져 있어 맡길 수 없습니다");
     fireEvent.change(screen.getByRole("combobox", { name: "누가 합니까" }), { target: { value: "" } });
     expect(choice.choose).toHaveBeenCalledWith(null);
     view.rerender(<WorkerChoice choice={{ ...choice, workers: [], worker: null }} onlyText refusal={null} />);

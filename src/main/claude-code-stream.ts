@@ -27,7 +27,7 @@ const FOREIGN_ACTIVITY = /^(?:hook|task|background_task|agent|subagent|local_com
 export function claudeCodePrintArgs(mcpConfigPath: string, toolNames: readonly string[], model?: string): string[] {
   if (model !== undefined && !CLAUDE_CODE_MODEL_ID.test(model)) invalid();
   return [
-    "-p", "--output-format", "stream-json", "--verbose",
+    "-p", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
     "--tools", "", "--permission-mode", "default",
     "--strict-mcp-config", "--mcp-config", mcpConfigPath,
     "--setting-sources", "", "--settings", PRINT_SETTINGS,
@@ -66,6 +66,11 @@ function isAcceptedPlugin(plugin: unknown): boolean {
     && !DISABLED_BUILT_IN_PLUGINS.has(plugin.name);
 }
 
+interface ClaudeCodeText {
+  readonly type: "text_delta" | "text_replaced";
+  readonly text: string;
+}
+
 // Validates each user-requested print stream. Tool announcements never authorize a host call. Ave supplies complete history on every round, so native
 // session ids are checked but never resumed.
 export class ClaudeCodeStream {
@@ -73,7 +78,9 @@ export class ClaudeCodeStream {
   private result = false;
   private announcedHostTool = false;
   private hostToolAccepted = false;
-  private hasText = false;
+  // The answer so far: what complete records confirmed, and what partial records showed of the block that is still being written.
+  private confirmedText = "";
+  private partialText = "";
   stopReason: "end_turn" | "max_tokens" = "end_turn";
   private readonly allowedTools: ReadonlySet<string>;
 
@@ -88,14 +95,14 @@ export class ClaudeCodeStream {
     this.hostToolAccepted = true;
   }
 
-  accept(event: unknown): string[] {
+  accept(event: unknown): ClaudeCodeText | null {
     if (!isRecord(event) || typeof event.type !== "string") invalid("record");
     // Metadata carries no answer, tool or execution authority.
     if (event.type === "system" && event.subtype !== "init") {
       if (typeof event.subtype !== "string" || FOREIGN_ACTIVITY.test(event.subtype)) {
         throw new ClaudeCodeStreamError(/^model_/u.test(String(event.subtype)) ? "model-change" : "refused", `system-${token(event.subtype)}`);
       }
-      return [];
+      return null;
     }
     if (event.type === "system") {
       if (this.initialized
@@ -111,7 +118,7 @@ export class ClaudeCodeStream {
       const exposed = event.tools;
       if ([...this.allowedTools].some((tool) => !exposed.includes(tool))) throw new ClaudeCodeStreamError("unfinished", "init-host-tools");
       this.sessionId = event.session_id;
-      return [];
+      return null;
     }
     if (!this.initialized) invalid(`before-init-${token(event.type)}`);
     if (event.session_id !== this.sessionId) invalid("session");
@@ -119,9 +126,20 @@ export class ClaudeCodeStream {
       try { this.onPlanUsage?.(parseClaudeCodePlanUsage(event)); } catch {
         // Optional quota observers cannot change the invocation's execution verdict.
       }
-      return [];
+      return null;
     }
     if (this.result) invalid(`after-result-${token(event.type)}`);
+    if (event.type === "stream_event") {
+      if (event.parent_tool_use_id !== undefined && event.parent_tool_use_id !== null) invalid("stream-agent");
+      if (!isRecord(event.event)) invalid("stream-event");
+      // A repeated or continued request starts over; the CLI dropped the block it had not finished.
+      if (event.event.type === "message_start") return this.settleText("");
+      if (event.event.type !== "content_block_delta" || !isRecord(event.event.delta) || event.event.delta.type !== "text_delta") return null;
+      const { text } = event.event.delta;
+      if (typeof text !== "string") invalid("stream-event");
+      this.partialText += text;
+      return text ? { type: "text_delta", text } : null;
+    }
     if (event.type === "assistant") {
       if (event.parent_tool_use_id !== undefined && event.parent_tool_use_id !== null) invalid("assistant-agent");
       if (event.error !== undefined) {
@@ -134,13 +152,12 @@ export class ClaudeCodeStream {
         throw new ClaudeCodeStreamError(SERVICE_FAILURES.get(error) ?? "service", `service-${error}`);
       }
       if (!isRecord(event.message) || !Array.isArray(event.message.content)) invalid("assistant");
-      const text: string[] = [];
+      let text = "";
       for (const part of event.message.content) {
         if (!isRecord(part)) invalid("assistant");
         if (part.type === "text") {
           if (typeof part.text !== "string") invalid("assistant");
-          if (part.text) this.hasText = true;
-          text.push(part.text);
+          text += part.text;
         } else if (part.type === "tool_use") {
           if (typeof part.name !== "string" || !this.isAllowedTool(part.name)
             || typeof part.id !== "string" || !part.id || !isRecord(part.input)) invalid("assistant-tool");
@@ -149,7 +166,7 @@ export class ClaudeCodeStream {
           invalid(`assistant-${token(part.type)}`);
         }
       }
-      return text;
+      return this.settleText(text);
     }
     if (event.type === "result") {
       if (event.permission_denials !== undefined
@@ -159,19 +176,28 @@ export class ClaudeCodeStream {
       this.result = true;
       if (event.stop_reason === "max_tokens") this.stopReason = "max_tokens";
       // The result also carries the actual answer. Project it when no assistant text was reported, without duplicating preceding text.
-      return !this.hasText && event.result ? [event.result] : [];
+      return this.settleText(this.confirmedText ? "" : event.result);
     }
     if (event.type === "user" && isRecord(event.message)
       && Array.isArray(event.message.content)) {
       // The CLI continues an answer that reached the output limit or was refused, and records its own prompt for that.
       const continuation = event.isSynthetic === true && (event.parent_tool_use_id === undefined || event.parent_tool_use_id === null);
-      if (event.message.content.every((part) => isRecord(part) && (part.type === "tool_result" || (continuation && part.type === "text")))) return [];
+      if (event.message.content.every((part) => isRecord(part) && (part.type === "tool_result" || (continuation && part.type === "text")))) return null;
     }
     invalid(`record-${token(event.type)}`);
   }
 
   assertComplete(): void {
     if (!this.result) throw new ClaudeCodeStreamError("unfinished", "no-result");
+  }
+
+  // A complete record decides the text of its blocks. Partial text that it does not begin with was written for an answer the CLI gave up.
+  private settleText(text: string): ClaudeCodeText | null {
+    const shown = this.partialText;
+    this.partialText = "";
+    this.confirmedText += text;
+    if (!text.startsWith(shown)) return { type: "text_replaced", text: this.confirmedText };
+    return text.length > shown.length ? { type: "text_delta", text: text.slice(shown.length) } : null;
   }
 
   private isAllowedTool(name: string): boolean {

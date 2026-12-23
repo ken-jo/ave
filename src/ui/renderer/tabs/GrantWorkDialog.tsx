@@ -34,7 +34,10 @@ export function GrantWorkDialog({ computers, projects, onAllow, onClose }: {
       <DialogContent className="sm:max-w-md" data-testid="grant-work-dialog">
         <DialogHeader>
           <DialogTitle>{t("connections.grantTitle")}</DialogTitle>
-          <DialogDescription>{t("connections.grantEffect")}</DialogDescription>
+          <DialogDescription>
+            {t("connections.grantEffect")}
+            {window.navigator.platform === "Win32" ? ` ${t("connections.grantWindowsPrograms")}` : null}
+          </DialogDescription>
         </DialogHeader>
         <fieldset className="text-body-sm">
           <legend className="mb-2 font-medium">{t("connections.grantWho")}</legend>

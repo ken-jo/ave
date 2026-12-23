@@ -32,7 +32,6 @@ import type { SubscriptionToolBridge } from "./subscription-tool-bridge.js";
 
 import type { SubscriptionPlanUsageWindow } from "../shared/subscription-plan-usage.js";
 
-const MAX_QUEUED_EVENTS = 256;
 const ARGUMENT_ERROR_MARKERS = ["error: unknown option ", "error: unknown argument ", "error: too many arguments"] as const;
 
 export interface ClaudeCodeConversationRuntimeOptions {
@@ -126,7 +125,6 @@ export class ClaudeCodeConversationRuntime {
     };
     const push = (event: StreamEvent) => {
       if (ended || failure) return;
-      if (queue.length >= MAX_QUEUED_EVENTS) { fail(operationFailed()); return; }
       queue.push(event);
       notify();
     };
@@ -193,12 +191,14 @@ export class ClaudeCodeConversationRuntime {
       const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
       const reader = new JsonLineReader({
         maxLineBytes: CLAUDE_CODE_MAX_OUTPUT_BYTES,
-        onMessage: (message) => {
+        onMessage: (message, bytes) => {
           if (failure || ended) return;
           try {
-            for (const value of stream.accept(message)) {
-              if (!toolBoundary && value) push({ type: "text_delta", text: value });
-            }
+            const value = stream.accept(message);
+            // Partial records repeat what the complete ones hold, with a frame around every few characters. Only the text kept from them counts.
+            outputBytes += (message as { type?: unknown }).type === "stream_event" ? Buffer.byteLength(value?.text ?? "") : bytes;
+            if (outputBytes > CLAUDE_CODE_MAX_OUTPUT_BYTES) throw operationFailed();
+            if (value && !toolBoundary) push(value);
           } catch (error) { fail(streamFailure(error)); }
         },
         onError: () => fail(operationFailed("output")),
@@ -206,8 +206,6 @@ export class ClaudeCodeConversationRuntime {
       const consume = (chunk: Buffer | string) => {
         if (failure || ended) return;
         try {
-          outputBytes += Buffer.byteLength(chunk);
-          if (outputBytes > CLAUDE_CODE_MAX_OUTPUT_BYTES) throw operationFailed();
           decoder.decode(typeof chunk === "string" ? Buffer.from(chunk) : chunk, { stream: true });
           reader.write(chunk);
         } catch { fail(operationFailed("output")); }

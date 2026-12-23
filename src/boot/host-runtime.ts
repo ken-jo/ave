@@ -56,6 +56,8 @@ interface LiveDesktopEffects {
 export interface DesktopHostCapabilities extends LiveDesktopEffects {
   initializeNotificationPresenter(): Promise<boolean>;
   notificationOptions: Partial<NotificationServiceOptions>;
+  /** Sites in the browser may send system notifications only while this says so. */
+  gateSiteNotifications: (isAllowed: () => boolean) => void;
   prepareRelease(input: ReleasePrepInput): ReleasePrepOutput;
 }
 

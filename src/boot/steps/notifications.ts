@@ -23,6 +23,8 @@ const log = createLogger("ave");
 export async function setupNotifications(ctx: BootContext): Promise<void> {
   const { getMainWindow, aveHomeDocUpgradeMarkers } = ctx;
 
+  const isOsNotificationsEnabled = () => ctx.settingsService.get("alerts").osNotificationsEnabled;
+  ctx.host.desktop?.gateSiteNotifications(isOsNotificationsEnabled);
   // Resolve the live main window after close and reopen.
   const notificationService = new NotificationService({
     getMainWindow,
@@ -31,7 +33,7 @@ export async function setupNotifications(ctx: BootContext): Promise<void> {
       isAnyWindowFocused: () => false,
       notificationActivationRegistration: null,
     }),
-    isOsNotificationsEnabled: () => ctx.settingsService.get("alerts").osNotificationsEnabled,
+    isOsNotificationsEnabled,
   });
   const agentsRefreshStatus = getAgentsRefreshStatus();
   if (agentsRefreshStatus !== null && agentsRefreshStatus !== "pending-review") {

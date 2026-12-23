@@ -1,10 +1,12 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   genericToModelMessages,
   fullStreamToStreamEvent,
+  VercelUnifiedProvider,
 } from "../adapter.js";
 import type { GenericMessage, StreamEvent, ToolCallBlock } from "../../types.js";
 import { MAX_LOCAL_USER_CONTENT_PARTS } from "../../../../main/subscription-attachment-input.js";
+import { noRetirementEvidence } from "../../model-wire-gate.js";
 import { collectStreamEvents, streamFromArray } from "./test-helpers.js";
 
 describe("genericToModelMessages — multimodal user content", () => {
@@ -307,5 +309,45 @@ describe("genericToModelMessages — tool-call input never leaves as a non-objec
   it("leaves a well-formed object input byte-identical", () => {
     const input = { command: "ls" };
     expect(toolCallPart(input).input).toBe(input);
+  });
+
+  it("joins the kept text of a failed round with its error notice so roles alternate", () => {
+    expect(genericToModelMessages([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "half" },
+      { role: "assistant", content: "connection lost", meta: { systemNotice: "stream-error" } },
+      { role: "user", content: "go on" },
+    ])).toEqual([
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "half" }, { type: "text", text: "\n\nconnection lost" }],
+      },
+      { role: "user", content: [{ type: "text", text: "go on" }] },
+    ]);
+  });
+
+  it("sends Claude no blank text block after a failed round and keeps its signed thinking in place", async () => {
+    const fetchResponse = vi.fn<typeof fetch>(async () => new Response("refused", { status: 400 }));
+    const provider = new VercelUnifiedProvider("claude", "fixture-key", undefined, fetchResponse, { getRetiredModelId: noRetirementEvidence });
+    for await (const _event of provider.streamTurn({
+      model: "claude-opus-5-5", systemPrompt: "s", enableThinking: true,
+      tools: [{ name: "read_file", description: "Read a file", inputSchema: { type: "object", properties: {} } }],
+      messages: [
+        { role: "user", content: "hi" },
+        { role: "assistant", content: "look", thinkingBlocks: [{ thinking: "plan", signature: "sig" }], toolCalls: [{ id: "t1", name: "read_file", input: {} }] },
+        { role: "tool_result", toolUseId: "t1", toolName: "read_file", content: "body" },
+        { role: "assistant", content: "half" },
+        { role: "assistant", content: "connection lost", meta: { systemNotice: "stream-error" } },
+        { role: "user", content: "go on" },
+      ],
+    })) { /* only the request matters */ }
+    const { messages } = JSON.parse(String(fetchResponse.mock.calls[0]?.[1]?.body)) as {
+      messages: { role: string; content: { type: string; text?: string }[] }[];
+    };
+    expect(messages.map((m) => m.role)).toEqual(["user", "assistant", "user", "assistant", "user"]);
+    expect(messages[1]?.content).toMatchObject([{ type: "thinking", thinking: "plan", signature: "sig" }, { type: "text", text: "look" }, { type: "tool_use", id: "t1" }]);
+    expect(messages[3]?.content).toMatchObject([{ type: "text", text: "half" }, { type: "text", text: "\n\nconnection lost" }]);
+    expect(messages.flatMap((m) => m.content).filter((part) => part.type === "text" && !part.text?.trim())).toEqual([]);
   });
 });

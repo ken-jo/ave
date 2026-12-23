@@ -39,7 +39,6 @@ function shutdownContext(approvalGate: ApprovalGate, abortCurrentTurn = () => {}
     disposeRefreshActiveLlmWildcard: stop,
     memoryMaintenanceCoordinator: { stop },
     memoryCaptureService: { stop },
-    preferenceRefreshService: { stop },
     routinesScheduler: { stop },
     alertsService: { stop },
     conversationLoop: { abortCurrentTurn },
