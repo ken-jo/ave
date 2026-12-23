@@ -1,12 +1,14 @@
 import { EventEmitter } from "node:events";
 import { realpathSync } from "node:fs";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resolve } from "node:path";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { captureWorkBoardTestGesture } from "../../../__tests__/support/work-board-ipc.js";
 import { LoopbackTransport } from "../../../core-protocol/loopback-transport.js";
 import { ROUTINES, WORK_APPROVALS, WORK_BOARD } from "../../../shared/ipc-channels.js";
+import { configureHostResources } from "../../../main/host-resources.js";
 import { planHashOf } from "../../../main/work-board-store.js";
 import { securitySettingsGestures } from "../../security-settings-gesture.js";
 import type { IpcDeps } from "../../types.js";
@@ -69,6 +71,8 @@ function setup(extra: object = {}) {
   return { contents, event, store, engine, deps, show, press, token, send };
 }
 
+// As main does at start-up: on Windows a project folder is compared with the help of a program found there.
+beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 beforeEach(() => { handlers.clear(); authorized.clear(); authorized.add("/work/a").add("/work/b"); openPath.mockClear(); });
 
 it("the board, its templates and the approvals refuse a foreign page on every registered channel and send the core nothing", async () => {

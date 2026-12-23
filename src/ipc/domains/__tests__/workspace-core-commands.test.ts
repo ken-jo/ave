@@ -1,10 +1,11 @@
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { join, resolve } from "node:path";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
+import { configureHostResources } from "../../../main/host-resources.js";
 import { ensureAveHomePrivate } from "../../../shared/ave-home.js";
 import { setAveHomeConfigurationOwner } from "../../../shared/ave-home-configuration-access.js";
 import { expectForeignFramesRefused, pageInvoker } from "./test-helpers.js";
@@ -31,6 +32,8 @@ const register = (windowId?: number) => registerWorkspaceHandlers({
   routinesStore: { revokeWorkspaceRoot: async () => {} }, memoryManager: { sessions: { detachSessionsFromProject: () => 0 } },
 } as never);
 
+// As main does at start-up: on Windows the settings folder is checked by a helper program found there.
+beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 beforeEach(async () => {
   setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
   handlers.clear();
