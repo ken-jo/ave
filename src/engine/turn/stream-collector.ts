@@ -339,6 +339,13 @@ export async function collectRoundStream(
     };
   }
 
+  // The output limit can cut a call off before any argument text arrived. It then reads as `{}`,
+  // which a tool with only optional arguments would accept.
+  const lastCall = toolCalls.at(-1);
+  if (stopReason === "max_tokens" && lastCall && !lastCall.invalidInput && Object.keys(lastCall.input).length === 0) {
+    lastCall.invalidInput = { raw: "", reason: "unparsable-json", rawChars: 0 };
+  }
+
   return {
     kind: "ok",
     text,

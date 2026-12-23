@@ -904,6 +904,56 @@ describe("ConversationLoop queryLoop", () => {
     expect(resultIds.sort()).toEqual(persistedIds.slice().sort());
   });
 
+  it.each([
+    { stopReason: "max_tokens" as const, runs: ["first"] },
+    { stopReason: "tool_use" as const, runs: ["first", "last"] },
+  ])("runs a last call without arguments only when the round was not cut off ($stopReason)", async ({ stopReason, runs }) => {
+    const executed: string[] = [];
+    const toolRegistry = new ToolRegistry();
+    for (const name of ["first", "last"]) {
+      toolRegistry.register(createDynamicTool({
+        name,
+        description: "tool with optional arguments",
+        source: "builtin",
+        category: "read",
+        isReadOnly: () => true,
+        jsonSchema: { type: "object", properties: { limit: { type: "number" } } },
+        execute: async () => {
+          executed.push(name);
+          return { output: "ok", isError: false };
+        },
+      }));
+    }
+    const provider = new FakeProvider([
+      [
+        { type: "tool_call", id: "tu-first", name: "first", input: {} },
+        { type: "tool_call", id: "tu-last", name: "last", input: {} },
+        { type: "message_complete", stopReason },
+      ],
+      [
+        { type: "text_delta", text: "done" },
+        { type: "message_complete", stopReason: "end_turn" },
+      ],
+    ]);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+
+    const result = await loop.runTurn("call two tools", {}, undefined, { ...userKeyboardTurn() });
+
+    expect(result.text).toBe("done");
+    expect([...executed].sort()).toEqual(runs);
+    const results = loop.getHistory().getMessages().filter((m) => m.role === "tool_result") as Array<{
+      toolUseId: string; content: string; isError?: boolean;
+    }>;
+    const last = results.find((m) => m.toolUseId === "tu-last")!;
+    if (stopReason === "max_tokens") {
+      expect(last.isError).toBe(true);
+      expect(last.content).toBe(t("be_conversationLoop.toolCallInvalidArguments", { excerpt: "" }));
+    } else {
+      expect(last.isError).not.toBe(true);
+    }
+  });
+
   it("answers a call whose arguments never parsed with an error and keeps executing the rest", async () => {
     const executed: string[] = [];
     const toolRegistry = new ToolRegistry();
