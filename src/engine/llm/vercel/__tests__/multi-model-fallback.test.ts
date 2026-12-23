@@ -253,6 +253,24 @@ describe("(c) auth error → no fallback, re-throws", () => {
     expect(factory).not.toHaveBeenCalled();
   });
 
+  it("a proxy that needs a password is reported at once instead of five times", async () => {
+    const primary: LLMProvider = {
+      vendor: "claude",
+      streamTurn: async function* () {
+        yield { type: "error" as const, error: "Cannot connect to API: the configured proxy http://proxy.test:8080 asks for a password that Ave does not have", classification: "network" };
+      },
+    };
+    const factory: ProviderFactory = vi.fn(() => makeProvider("openai", GOOD_EVENTS));
+
+    const events = await collect(
+      streamWithFallback(primary, BASE_PARAMS, CHAIN, getApiKey, factory),
+    );
+
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: "error", classification: "network" });
+    expect(factory).not.toHaveBeenCalled();
+  });
+
   it("thrown error matching 401 pattern is re-thrown without fallback", async () => {
     const primary = makeThrowingProvider("claude", new Error("401 unauthorized"));
     const factory: ProviderFactory = vi.fn(() => makeProvider("openai", GOOD_EVENTS));

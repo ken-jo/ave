@@ -97,6 +97,7 @@ const SUBSCRIPTION_STOPS: ReadonlyMap<string, string> = new Map([
   ["subscription-runtime-native-required", "native subscription runtime installation required"],
   ["subscription-runtime-unauthenticated", "subscription runtime publisher could not be authenticated"],
   ["subscription-runtime-release-metadata-unavailable", "subscription runtime release metadata unavailable"],
+  ["subscription-proxy-unusable", "configured proxy cannot be used by the subscription runtime"],
   ["subscription-runtime-incompatible", "subscription runtime output refused"],
   ["subscription-sign-in-rejected", "subscription sign-in rejected"],
   ["subscription-usage-limit", "subscription usage limit reached"],

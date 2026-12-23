@@ -184,10 +184,6 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { computedCall: 1 },
     classification: "computed: one page action named by the typed browser/action request, on main's page action table; no turn entry",
   },
-  "boot/node-host-runtime.ts": {
-    sites: { computedCall: 1 },
-    classification: "computed: a Reflect.get forwarding proxy over a host runtime object; no turn entry",
-  },
   "boot/steps/plugin-runtime/host-api-factory.ts": {
     sites: { computedCall: 1 },
     classification: "computed: the plugin HostApi proxy's Reflect.get; plugins reach no turn entry through it",
@@ -264,6 +260,10 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { userKeyboardLiteral: 1 },
     classification: "the trust origin of an A2A remote action card a person approves; not a turn origin",
   },
+  "main/dispatcher-handoff.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: a Reflect.get forwarding proxy over an HTTP response handler; no turn entry",
+  },
   "main/exec-mode.ts": {
     sites: { runStreamedTurn: 2, userKeyboardLiteral: 1 },
     classification: "headless `ave exec`: the owner's command-line prompt, proven by a single-use host-minted unattended authority; it never gets the host-terminal capability",
@@ -271,6 +271,10 @@ const CLASSIFIED: Record<string, Classified> = {
   "main/platform-host.ts": {
     sites: { computedCall: 1 },
     classification: "computed: the platformHost proxy's Reflect.get over the current OS's host-operation table; no turn entry",
+  },
+  "main/provider-transport.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: a Reflect.get forwarding proxy over an HTTP response handler; no turn entry",
   },
   "main/session-goal-revival.ts": {
     sites: { runTurn: 2 },

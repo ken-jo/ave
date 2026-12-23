@@ -1791,6 +1791,40 @@ request projection; transport adapters retain their wire formats, credentials,
 and native session state. Subscription credentials never become API keys, and
 an unavailable connection never silently selects another authentication route.
 
+### Provider network route
+
+Every API-key model call, provider embedding, memory model download and Vertex
+access token goes through one transport,
+[`provider-transport.ts`](../../src/main/provider-transport.ts). There is no
+host-specific route, and a model call without this transport is refused.
+
+- Each connection takes its route from the upstream proxy resolver: proxy
+  variables and `NO_PROXY`, then the computer's proxy or PAC answer. Loopback is
+  always direct. The resolver caches an answer briefly and asks again after a
+  failed connection; sockets belong to one route and are never reused on another.
+- A configured proxy that fails is reported and never bypassed. A direct route
+  is used only when the PAC answer lists it or the computer has no proxy.
+- A password in a proxy variable is sent to that proxy only. SOCKS is refused,
+  and `ALL_PROXY` is ignored here; only the sandbox's upstream proxy follows it.
+- Node cannot sign in with Kerberos or NTLM, so a proxy that needs either is
+  reported as asking for a password.
+- The vendors' own services are verified with the bundled roots plus the
+  corporate certificate when it is turned on. A server that the person or an
+  installed preset configured is also verified with the computer's store, which
+  is read once, at the first such connection (about 0.2 s).
+- The transport uses Node sockets, not Chromium's: Chromium allows six HTTP/1.1
+  connections per host, which starves parallel streams to a local server, and on
+  macOS and Linux it ends HTTP/2 streams when the network changes.
+
+The proxy variables also apply to the app's default Chromium session, so model
+lists, web tools, plugin requests, MCP over HTTP, the ChatGPT plan and
+marketplace downloads take the same route. That session cannot send a password
+and Ave does not support SOCKS, so when a variable carries a password or names a
+SOCKS proxy the session keeps the computer's settings.
+Browser tabs, sign-in windows, MCP apps and the updater keep the computer's
+settings. The sandbox's upstream proxy setting stays separate: it governs what
+confined commands may reach.
+
 The [installed CLI subscription runtime](claude-code-subscription-runtime.md)
 defines its model selection, billing disclosure and isolated authentication.
 It admits only publisher-signed releases at or above a single-sourced minimum

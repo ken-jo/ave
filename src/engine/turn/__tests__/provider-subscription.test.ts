@@ -36,6 +36,7 @@ function buildRetryDeps(
   const subscriptionProviderFactory = vi.fn(() => candidate);
   return {
     deps: {
+      providerFetch: () => fetch,
       settingsService: {
         get: vi.fn(() => ({ activeChatRuntime: selection })),
         getSecret,
@@ -78,6 +79,7 @@ function buildSubscriptionDeps(
   }));
   return {
     deps: {
+      providerFetch: () => fetch,
       settingsService: {
         get: () => ({ activeChatRuntime: selection }),
       },
@@ -451,6 +453,7 @@ describe("buildProvider — profile moved off a retired vendor", () => {
   function apiDeps(retiredProvider?: "copilot") {
     const getSecret = vi.fn(() => "sk-openai-saved-for-another-vendor");
     const deps = {
+      providerFetch: () => fetch,
       settingsService: {
         get: vi.fn((key: string) => key === "llm"
           ? {

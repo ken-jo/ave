@@ -1,4 +1,5 @@
 // Capture signatures per stream step and echo them verbatim; aggregate responses can lose them.
+import { unusedNetworkFetch } from "../../../../__tests__/support/network-fetch-stubs.js";
 import { describe, it, expect, vi } from "vitest";
 import { collectStreamEvents as collect, streamFromArray as fromArray } from "./test-helpers.js";
 import type { StreamEvent } from "../../types.js";
@@ -376,7 +377,7 @@ describe("VercelUnifiedProvider claude — adapter wiring (mocked streamText)", 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     await collect(
       provider.streamTurn({
@@ -432,7 +433,7 @@ describe("VercelUnifiedProvider claude — adapter wiring (mocked streamText)", 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     await collect(
       provider.streamTurn({
@@ -472,7 +473,7 @@ describe("VercelUnifiedProvider claude — adapter wiring (mocked streamText)", 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     await collect(
       provider.streamTurn({
@@ -515,7 +516,7 @@ describe("VercelUnifiedProvider claude — adapter wiring (mocked streamText)", 
     }));
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("claude", "test-key", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     await collect(
       provider.streamTurn({

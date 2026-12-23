@@ -1,4 +1,5 @@
 // Main-owned print transport. Ave retains history and executes host tools.
+import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
@@ -174,13 +175,14 @@ export class ClaudeCodeConversationRuntime {
         // An answer would let the CLI start another paid model request before it ends. The call stays open until its connection closes.
         return new Promise<never>(() => undefined);
       });
+      const proxy = await subscriptionProxyEnvironment("claude");
       await validateClaudeCodeRuntimeDirectories([runtimeHome, workspaceDir, runtimeTempDir]);
       await runtime.verify();
       assertActive();
       const spawned = this.spawn(runtime.executable, claudeCodePrintArgs(configPath, toolNames, this.options.model), {
         cwd: workspaceDir,
-        env: sanitizedClaudeCodeEnvironment(runtimeHome, process.env, this.options.platform, runtimeTempDir,
-          claudeCodeAccount(this.options.platform)),
+        env: { ...sanitizedClaudeCodeEnvironment(runtimeHome, process.env, this.options.platform, runtimeTempDir,
+          claudeCodeAccount(this.options.platform)), ...proxy },
         stdio: ["pipe", "pipe", "pipe"], shell: false, windowsHide: true,
         detached: (this.options.platform ?? process.platform) !== "win32",
       });
@@ -268,7 +270,7 @@ export class ClaudeCodeConversationRuntime {
       }
     } catch (error) {
       if (error instanceof CodexExecutableLocationError) throw claudeCodeLocationError();
-      if (error instanceof ClaudeCodeSubscriptionError || (error instanceof Error && error.name === "AbortError")) throw error;
+      if (error instanceof ClaudeCodeSubscriptionError || error instanceof SubscriptionProxyError || (error instanceof Error && error.name === "AbortError")) throw error;
       throw operationFailed();
     } finally {
       ended = true;

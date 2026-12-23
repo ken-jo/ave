@@ -1,4 +1,5 @@
 import type { ChildProcess } from "node:child_process";
+import { subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import { OAuthLoginAttempt, type OpenOAuthLogin } from "./oauth-login.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
@@ -387,6 +388,7 @@ export class CodexAppServerClient {
     this.accountStatus = blankStatus("ready");
 
     // Parent IPC owns secure namespace creation; validate the ready paths here before passing them to the third-party runtime.
+    const proxy = await subscriptionProxyEnvironment("codex");
     const runtimeHome = validateRuntimeDirectory(this.runtimeHome);
     const sqliteHome = validateRuntimeDirectory(this.sqliteHome);
     const workspaceDir = validateRuntimeDirectory(this.workspaceDir);
@@ -407,7 +409,7 @@ export class CodexAppServerClient {
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
           shell: false,
-          env: sanitizedCodexConversationEnvironment(runtimeHome, sqliteHome, runtimeTempDir),
+          env: { ...sanitizedCodexConversationEnvironment(runtimeHome, sqliteHome, runtimeTempDir), ...proxy },
         },
       );
     } catch {

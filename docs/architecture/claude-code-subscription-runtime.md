@@ -175,6 +175,14 @@ The host drops every inherited `ANTHROPIC_*` and `CLAUDE_*` variable before
 spawn; its own `CLAUDE_CONFIG_DIR` points to the isolated runtime home. Login
 uses only `auth login` with that same folder. Credential files and account tokens
 remain owned by the CLI, outside the host's settings and secret stores.
+Inherited proxy variables are dropped as well. At each start the host resolves
+its own route for the subscription's hosts and passes that one address as
+`HTTPS_PROXY`, with loopback and directly reachable hosts in `NO_PROXY`; the
+same applies to the Codex, Kimi and Grok runtimes. The address never carries a
+password, the proxy sees an encrypted tunnel, and inherited certificate
+variables stay blocked. A proxy with a password, a SOCKS proxy, or different
+proxies for one subscription's hosts stops the start with its own error. A
+running process keeps its proxy until it is started again.
 
 On macOS the CLI keeps its sign-in in the login keychain, and the system finds
 that keychain only below the account's own home. With an isolated `HOME` there is

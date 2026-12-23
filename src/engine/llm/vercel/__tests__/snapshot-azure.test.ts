@@ -1,3 +1,4 @@
+import { unusedNetworkFetch } from "../../../../__tests__/support/network-fetch-stubs.js";
 import { describe, it, expect, vi } from "vitest";
 import { collectStreamEvents as collect } from "./test-helpers.js";
 import type { StreamEvent } from "../../types.js";
@@ -36,7 +37,7 @@ describe("VercelUnifiedProvider azure-foundry", () => {
     const provider = new VercelUnifiedProvider(
       "azure-foundry",
       "azure-key",
-      endpoint, undefined, { getRetiredModelId: noRetirementEvidence },
+      endpoint, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
 
     const events = await collect(
@@ -93,7 +94,7 @@ describe("VercelUnifiedProvider azure-foundry", () => {
     const provider = new VercelUnifiedProvider(
       "azure-foundry",
       "azure-key",
-      "https://myresource.openai.azure.com/openai/v1/", undefined, { getRetiredModelId: noRetirementEvidence },
+      "https://myresource.openai.azure.com/openai/v1/", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
 
     const events = await collect(
@@ -172,7 +173,7 @@ describe("VercelUnifiedProvider azure-foundry", () => {
     const provider = new VercelUnifiedProvider(
       "azure-foundry",
       "azure-key",
-      "https://myresource.openai.azure.com/openai/v1/", undefined, { getRetiredModelId: noRetirementEvidence },
+      "https://myresource.openai.azure.com/openai/v1/", unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence },
     );
 
     const events = await collect(
@@ -316,7 +317,7 @@ describe("VercelUnifiedProvider azure-foundry", () => {
     });
 
     const { VercelUnifiedProvider } = await import("../adapter.js");
-    const provider = new VercelUnifiedProvider("azure-foundry", "k", undefined, undefined, { getRetiredModelId: noRetirementEvidence });
+    const provider = new VercelUnifiedProvider("azure-foundry", "k", undefined, unusedNetworkFetch, { getRetiredModelId: noRetirementEvidence });
 
     const events = await collect(
       provider.streamTurn({

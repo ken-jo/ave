@@ -1,4 +1,5 @@
 // Owns setup and authentication checks for approved runtimes; it exposes no LLM provider or native tools.
+import { subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { OAuthLoginAttempt, type OpenOAuthLogin } from "./oauth-login.js";
 import { constants as fsConstants, promises as fs } from "node:fs";
@@ -697,8 +698,12 @@ export class AcpSubscriptionRuntimeClient {
     });
   }
 
+  // Resolved with the executable, immediately before each start.
+  private proxyEnvironment: Record<string, string> = {};
+
   private async requireExecutable(): Promise<string> {
     if (!this.executablePath) throw new AcpSubscriptionRuntimeError("acp-runtime-not-configured");
+    this.proxyEnvironment = await subscriptionProxyEnvironment(this.options.provider);
     await this.requireRuntimeDirectories();
     try {
       return await this.resolveExecutable(this.executablePath);
@@ -719,7 +724,7 @@ export class AcpSubscriptionRuntimeClient {
     );
     return this.spawn(executable, args, {
       cwd: this.options.workspaceDir,
-      env,
+      env: { ...env, ...this.proxyEnvironment },
       // ACP authentication is JSONL over stdin/stdout. Keeping stdin piped is required for the probe and harmless for version/login subcommands.
       stdio: ["pipe", "pipe", "pipe"],
       shell: false,

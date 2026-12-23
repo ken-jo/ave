@@ -1018,6 +1018,7 @@ describe("SubscriptionLlmProvider", () => {
     ["subscription-model-changed", "subscription answer from another model refused"],
     ["subscription-input-too-long", "subscription input exceeds the model limit"],
     ["subscription-request-declined", "subscription request declined by the model"],
+    ["subscription-proxy-unusable", "configured proxy cannot be used by the subscription runtime"],
   ] as const)("reports %s without retrying or creating an API route", async (code, messagePreview) => {
     const service = {
       openTextSession: vi.fn(async () => {
