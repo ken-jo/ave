@@ -29,6 +29,7 @@ import type { AttachTextResult } from "../preview/composer-targets.js";
 import { navigateBrowserTabAsUser, useBrowserControlState } from "../preview/agent-browser-bridge.js";
 import { BrowserSurfaceTools } from "./BrowserSurfaceTools.js";
 import { BrowserObservationLiveStrip } from "../preview/BrowserObservationLiveStrip.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 import { directoryName } from "./TerminalPaneHeader.js";
 
 /** A web page's name for its pane: its title, else its host, else the kind's label. */
@@ -135,7 +136,9 @@ function SurfaceWorkPanel({
   const onWidthChange = useCallback((px: number) => { setWidth(px); }, [setWidth]);
   const onWidthCommit = useCallback((px: number) => { setWidth(px); commitWidth(Math.max(SIDE_PANEL_MIN_RESERVE, px)); }, [setWidth, commitWidth]);
   if (!slot?.panel || !motion.present) return null;
-  const shownTab = changesTab === null ? "chat" : tab;
+  // From afar this conversation cannot run, so only the changes are here.
+  const hasChat = !isRemoteMainWindow();
+  const shownTab = changesTab === null ? "chat" : hasChat ? tab : "changes";
   const tabButton = (id: SurfacePanelTab, label: ReactNode, icon: ReactNode) => (
     <button type="button" role="tab" aria-selected={shownTab === id} data-testid={`pane-work-panel-tab-${id}`}
       className={`${PANEL_TAB_CLASS} ${shownTab === id ? "bg-primary/(--opacity-subtle) text-primary" : "text-muted-foreground hover:bg-muted/(--opacity-muted) hover:text-foreground"}`}
@@ -152,7 +155,7 @@ function SurfaceWorkPanel({
         <div className="flex h-full min-h-0 w-full min-w-0 flex-col overflow-hidden" data-testid="pane-chat" data-tab-id={surface.tabId}>
           <div className="flex min-w-0 shrink-0 items-center gap-2 border-b px-2 py-1" data-testid="pane-work-panel-tab-strip">
             <div role="tablist" aria-label={t("chatPreviewRail.tabsLabel")} className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
-              {tabButton("chat", t("chatTab.title"), <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />)}
+              {hasChat ? tabButton("chat", t("chatTab.title"), <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />) : null}
               {changesTab !== null ? tabButton("changes", <>{t("terminalFileReview.tab")}<span className="tabular-nums">{changesTab}</span></>,
                 <FileDiff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />) : null}
             </div>
@@ -171,7 +174,7 @@ function SurfaceWorkPanel({
           {/* The chat stays mounted under the changes view: its draft, transcript and pending cards survive the switch.
               Keyed by the tab: a pane that comes to hold another surface shows that surface's own conversation. */}
           <div className={shownTab === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-            <SideChatView
+            {hasChat ? <SideChatView
               key={surface.tabId}
               api={api}
               boundSurface={surface}
@@ -179,7 +182,7 @@ function SurfaceWorkPanel({
               chatGroupId={surfacePaneChatGroup(paneId)}
               composerVisible={tileShown && open && shownTab === "chat"}
               onSessionsChanged={onSessionsChanged}
-            />
+            /> : null}
           </div>
           {shownTab === "changes" ? <TerminalChangesView api={api} tabId={surface.tabId} visible={open} /> : null}
         </div>
@@ -258,7 +261,7 @@ export function SurfacePane({
     if (!chatOpen) onChatOpenChange(true);
   }, [revealToken, chatOpen, onChatOpenChange]);
   // The work panel's toggle sits where a conversation pane has its own: at the head of the trailing cluster.
-  const trailing = (
+  const trailing = isRemoteMainWindow() ? undefined : (
     <Tooltip>
       <TooltipTrigger asChild>
         <Button variant="ghost" size="icon" className={HEADER_BUTTON_CLASS} onClick={() => onChatOpenChange(!chatOpen)}

@@ -48,6 +48,18 @@ export const REMOTE_CALLS: ReadonlySet<string> = new Set([
   CHANNELS.settings.hasApiKey,
 ]);
 
+/** What a person presses that stays at the opened computer. Its controls do not all say so when it fails, so the page does. */
+export const REMOTE_REFUSALS_SAID: ReadonlySet<string> = new Set([
+  CHANNELS.attach.openFile, CHANNELS.attach.openExternal, CHANNELS.attach.registerDrop, CHANNELS.attach.redeemDrop, CHANNELS.attach.saveClipboardImage,
+  CHANNELS.chat.guide, CHANNELS.chat.controlShellTask, CHANNELS.chat.stopShellTasks, CHANNELS.chat.compact, CHANNELS.chat.editResend,
+  CHANNELS.chat.rewindTo, CHANNELS.chat.decideTurnReview, CHANNELS.chat.fork, CHANNELS.chat.continueLastUser, CHANNELS.chat.retryEffort,
+  CHANNELS.chat.export, CHANNELS.chat.import, CHANNELS.chat.sessionUpdate, CHANNELS.chat.sessionDelete, CHANNELS.chat.branchFromCheckpoint,
+  CHANNELS.sessionGoal.pause, CHANNELS.sessionGoal.resume, CHANNELS.sessionGoal.clear, CHANNELS.sessionTasks.clear,
+  CHANNELS.starred.add, CHANNELS.starred.remove, CHANNELS.shell.openExternal, PERMISSIONS.setMode,
+  CHANNELS.workspace.pickRoot, CHANNELS.workspace.removeRoot, CHANNELS.workspace.reveal, CHANNELS.workspace.openPath, CHANNELS.workspace.openInEditor,
+  CHANNELS.workspace.saveEdit,
+]);
+
 /** Asked for by the screen as it starts, and empty from afar: these stay at the computer itself. */
 export const REMOTE_EMPTY_ANSWERS: ReadonlyMap<string, unknown> = new Map<string, unknown>([
   [CHANNELS.plugins.uiList, []],

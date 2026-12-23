@@ -1,4 +1,4 @@
-import { isSecondaryMainWindow } from "./utils/main-window-role.js";
+import { isRemoteMainWindow, isSecondaryMainWindow } from "./utils/main-window-role.js";
 import { isChatNewResetUnavailable, isRefusedChatHistory, type LiveChatHistory } from "../../shared/chat-history-types.js";
 import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } from "./components/project-home/composer-offer.js";
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
@@ -2943,7 +2943,7 @@ export function App() {
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
           <OwnComputerRequestNotice api={api} onOpen={openOwnComputers} />
-          <IdleMemoryNotice visible={idleMemoryNoticeVisible} dueSoonReminderOn={dueSoonReminderOn} onSeen={handleIdleMemoryNoticeSeen}
+          <IdleMemoryNotice visible={idleMemoryNoticeVisible && !isRemoteMainWindow()} dueSoonReminderOn={dueSoonReminderOn} onSeen={handleIdleMemoryNoticeSeen}
             {...(idleMemoryNoticeUndelivered ? { onDelivered: handleIdleMemoryNoticeDelivered } : {})}
             onOpenSettings={openIdleMemorySettings} onOpenMemory={openMemoryView} />
           <ReleaseNotice scenarioId={onboarding.releaseNotice} onOpen={openReleaseNotes} onDismiss={markReleaseSeen} />
@@ -3020,6 +3020,7 @@ export function App() {
                   </Button>
                 )}
                 <MainToolbar
+                  api={api}
                   notificationHistory={notificationHistory}
                   onOpenNotification={handleStatusToastClick}
                   viewNav={viewNav}
@@ -3042,12 +3043,12 @@ export function App() {
                     onRetry: () => void retryBootstrap(),
                     onOpenPermissions: (section) => navigateToSettingsPath({ tab: "permissions", ...(section ? { section } : {}) }),
                   }}
-                  workApprovals={{
+                  {...(isRemoteMainWindow() ? {} : { workApprovals: {
                     api,
                     projectRoot: (activeProject ?? defaultWorkspaceProject)?.projectRoot,
                     onOpenItem: (key, projectRoot) => openWorkApprovals({ key, projectRoot }),
                     onOpenAll: () => openWorkApprovals("all"),
-                  }}
+                  } })}
                 />
               </CustomTitleBar>
               {/* The floating-card Sidebar is anchored against the full-height shell

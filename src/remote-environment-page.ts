@@ -3,9 +3,10 @@
 import { CHANNELS } from "./contract/app-contract.js";
 import { MAIN_WINDOW_ROLE_QUERY_KEY, REMOTE_MAIN_WINDOW_ROLE } from "./shared/main-window-role.js";
 import { parseTerminalDataEvent } from "./shared/terminal-session.js";
+import { REMOTE_REFUSALS_SAID } from "./shared/remote-environment-access.js";
 import { createRemoteCallLine } from "./shared/remote-call-line.js";
 import {
-  decodeRemote, REMOTE_PAGE_START_META, REMOTE_PAGE_TOKEN_HEADER, type RemotePageStart, type RemoteStreamLine,
+  decodeRemote, ONLY_AT_THIS_COMPUTER, REMOTE_PAGE_START_META, REMOTE_PAGE_TOKEN_HEADER, type RemotePageStart, type RemoteStreamLine,
 } from "./shared/remote-environment-wire.js";
 
 type Listener = (event: object, ...args: unknown[]) => void;
@@ -18,6 +19,7 @@ const CONFIRM_CHARS = 64 * 1024;
 const CONFIRM_MS = 1_000;
 /** Keeps the confirmations of a flood well below the requests that the opened computer takes in a minute. */
 const CONFIRM_PAUSE_MS = 40;
+const REFUSAL_MS = 4_000;
 const TOO_MANY = 429;
 
 const start = decodeRemote(document.querySelector(`meta[name="${REMOTE_PAGE_START_META}"]`)?.getAttribute("content") ?? "null") as RemotePageStart;
@@ -38,14 +40,25 @@ const post = (path: string, body = "", signal?: AbortSignal) => fetch(`./${path}
 });
 /** Whether the line down is there. Without it nobody sees what a key does, so none is taken for a shell. */
 let connected = false;
-const broken = document.createElement("div");
-broken.setAttribute("role", "status");
-broken.dataset.testid = "connection-broken";
-broken.textContent = start.brokenText;
-Object.assign(broken.style, {
-  position: "fixed", top: "8px", left: "50%", transform: "translateX(-50%)", zIndex: "2147483647", padding: "6px 14px", borderRadius: "8px",
-  font: "13px system-ui", color: "#fff", background: "#8a3b00", pointerEvents: "none",
-});
+function bar(testId: string, text: string, background: string): HTMLElement {
+  const element = document.createElement("div");
+  element.setAttribute("role", "status");
+  element.dataset.testid = testId;
+  element.textContent = text;
+  Object.assign(element.style, {
+    position: "fixed", top: "8px", left: "50%", transform: "translateX(-50%)", zIndex: "2147483647", padding: "6px 14px", borderRadius: "8px",
+    font: "13px system-ui", color: "#fff", background, pointerEvents: "none",
+  });
+  return element;
+}
+const broken = bar("connection-broken", start.brokenText, "#8a3b00");
+const refusal = bar("refused-from-afar", start.refusedText, "#33475f");
+let refusalOver: ReturnType<typeof setTimeout> | undefined;
+function sayRefusal(): void {
+  clearTimeout(refusalOver);
+  document.body.append(refusal);
+  refusalOver = setTimeout(() => refusal.remove(), REFUSAL_MS);
+}
 function setConnected(value: boolean): void {
   connected = value;
   if (value) broken.remove();
@@ -90,7 +103,9 @@ const begun = (async () => {
 })();
 
 /** As Electron words it; some callers read the part behind the name. */
-const invokeError = (channel: string, error: string) => new Error(`Error invoking remote method '${channel}': ${error}`);
+/** A refusal reads as a sentence wherever the screen shows it. */
+const invokeError = (channel: string, error: string) =>
+  new Error(error === ONLY_AT_THIS_COMPUTER ? start.refusedText : `Error invoking remote method '${channel}': ${error}`);
 
 function receive(line: RemoteStreamLine): void {
   at = line.at;
@@ -102,7 +117,10 @@ function receive(line: RemoteStreamLine): void {
   }
   const call = waiting.get(line.id);
   waiting.delete(line.id);
-  if ("error" in line) call?.reject(invokeError(call.channel, line.error));
+  if ("error" in line) {
+    if (line.error === ONLY_AT_THIS_COMPUTER && REMOTE_REFUSALS_SAID.has(call?.channel ?? "")) sayRefusal();
+    call?.reject(invokeError(call.channel, line.error));
+  }
   else call?.resolve(line.value);
 }
 
@@ -115,6 +133,7 @@ async function follow(): Promise<void> {
       const response = await post("events", String(at), silent.signal);
       if (response.status === 401) {
         document.body.textContent = start.endedText;
+        Object.assign(document.body.style, { display: "grid", placeItems: "center", minHeight: "100vh", font: "15px system-ui" });
         return;
       }
       // Its window there is gone, or too much was missed.
