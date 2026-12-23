@@ -7,7 +7,7 @@
 //
 // Usage: `vi.mock("../mxc-posix-shell-launch.js", () => bridgedPosixContainerLaunch());`
 
-export const BRIDGED_CONTAINER_LAUNCHER = "/bridged/container-launcher";
+const BRIDGED_CONTAINER_LAUNCHER = "/bridged/container-launcher";
 
 export async function bridgedPosixContainerLaunch() {
   const childProcess = await import("node:child_process");
