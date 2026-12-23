@@ -860,6 +860,15 @@ async function runPowerShellJson(script, env, processState) {
   return parseJsonProcessResult(result, "PowerShell");
 }
 
+// The first PowerShell start on a fresh hosted runner took 1.2-15.7 s in 14 passing jobs and over 30 s in a failed one; every
+// later start took under 1 s. Start it once here, so the 30 s limit of each query measures the query.
+async function startPowerShellOnce() {
+  const startedAt = performance.now();
+  await runProcess(powershellExecutable(), ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "exit 0"],
+    { timeoutMs: 120_000, env: windowsPowerShellEnv() });
+  process.stdout.write(`[windows-installer-smoke] first PowerShell start took ${Math.round(performance.now() - startedAt)} ms\n`);
+}
+
 async function reportRehearsalUninstall(phase) {
   const time = new Date().toISOString();
   try {
@@ -2748,6 +2757,7 @@ async function main() {
     options.installer = process.env.AVE_REHEARSAL_INSTALLER;
   }
   const installer = findInstaller(options);
+  if (hosted) await startPowerShellOnce();
   await assertCleanInstallSurface();
   assertNoExistingUserDataTargets();
 
