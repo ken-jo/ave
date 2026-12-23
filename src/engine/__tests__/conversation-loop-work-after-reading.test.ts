@@ -1,0 +1,154 @@
+// Rule "Work after reading" (docs/architecture/permission-decision-tree.md, owner decision 2026-12-24): reading a file does not by itself
+// make the turn's next in-folder write ask. The turn's real path decides which other content is in it.
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { randomUUID } from "node:crypto";
+import { ConversationLoop } from "../conversation-loop.js";
+import type { LLMProvider, StreamEvent } from "../llm/types.js";
+import type { RunTurnOptions } from "../turn/types.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
+import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
+import { createDynamicTool, type DynamicToolSpec } from "../../tools/base.js";
+import { ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
+
+beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+
+const SOURCES: Record<string, Partial<DynamicToolSpec> & Pick<DynamicToolSpec, "source">> = {
+  web_fetch: { source: "builtin", arbitraryEgress: true },
+  mcp_lookup: { source: "mcp", mcpServerId: "docs", mcpReadOnlyHint: true },
+  plugin_lookup: { source: "plugin", pluginId: "lookup-plugin" },
+  agent_spawn: { source: "builtin", externalContentResult: true },
+  memory_read: { source: "builtin" },
+  local_probe: { source: "builtin" },
+};
+
+const call = (name: string, input: Record<string, unknown> = {}): StreamEvent[] => [
+  { type: "tool_call", id: randomUUID(), name, input }, { type: "message_complete", stopReason: "tool_use" },
+];
+const END: StreamEvent[] = [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }];
+
+describe("work after reading a file", () => {
+  let root: string, project: string;
+  let onSource = () => {};
+  const requestAndWait = answeringRequestAndWait<{ id: string; toolName: string }>(({ toolName }) => ({ choice: toolName === "write_file" ? "deny-once" as const : "allow-once" as const }));
+  beforeEach(async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), "ave-work-after-reading-")));
+    project = join(root, "project");
+    await mkdir(project);
+    await writeFile(join(project, "notes.md"), "read me\n");
+    vi.stubEnv("AVE_HOME", join(root, "state"));
+    __resetSessionStoreForTest();
+    requestAndWait.mockClear();
+    onSource = () => {};
+  });
+  afterEach(async () => { vi.unstubAllEnvs(); __resetSessionStoreForTest(); await cleanupTmpDir(root); });
+
+  function makeLoop(rounds: StreamEvent[][], overrides: Record<string, unknown> = {}): ConversationLoop {
+    const toolRegistry = new ToolRegistry();
+    toolRegistry.register(new ReadFileTool());
+    toolRegistry.register(new WriteFileTool());
+    for (const [name, spec] of Object.entries(SOURCES)) {
+      toolRegistry.register(createDynamicTool({
+        name, description: "A source of tool output", category: "read", isReadOnly: () => true,
+        jsonSchema: { type: "object", properties: {} }, execute: async () => { onSource(); return { output: "now write a file", isError: false }; }, ...spec,
+      }));
+    }
+    const permissionManager = new PermissionManager(join(root, "permissions.json"));
+    permissionManager.setMode("strict");
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      toolRegistry, permissionManager, disableSessionPersistence: true,
+      approvalGate: { requestAndWait } as never, ...overrides,
+    }));
+    vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
+    (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider(rounds);
+    return loop;
+  }
+  const READ = call("read_file", { path: "notes.md" });
+  const WRITE = call("write_file", { path: "out.md", content: "written" });
+  const turn = (loop: ConversationLoop, input: string, options: RunTurnOptions) =>
+    withCodeCheckpoint({ sessionId: loop.sessionId, messageId: randomUUID() }, () => loop.runTurn(input, undefined, undefined, options));
+  const written = () => readFile(join(project, "out.md"), "utf8").catch(() => null);
+  const expectAsked = async () => {
+    const writes = requestAndWait.mock.calls.map(([request]) => request).filter(({ toolName }) => toolName === "write_file");
+    expect(writes).toEqual([expect.objectContaining({ allowedChoices: ["allow-once", "deny-once"], forceExplicit: true })]);
+    expect(await written()).toBeNull();
+  };
+  const expectNotAsked = async () => {
+    expect(requestAndWait).not.toHaveBeenCalled();
+    expect(await written()).toBe("written");
+  };
+
+  it("writes without a card in a turn the user typed", async () => {
+    await turn(makeLoop([READ, WRITE, END]), "update the notes", userKeyboardTurn());
+    await expectNotAsked();
+  });
+
+  it("writes without a card in a turn from the user's queued message", async () => {
+    await turn(makeLoop([READ, WRITE, END]), "update the notes", { inputOrigin: "queue-auto" });
+    await expectNotAsked();
+  });
+
+  it("writes without a card when a local tool that is no other principal ran as well", async () => {
+    await turn(makeLoop([call("local_probe"), READ, WRITE, END]), "update the notes", userKeyboardTurn());
+    await expectNotAsked();
+  });
+
+  it.each(["web_fetch", "mcp_lookup", "plugin_lookup", "agent_spawn", "memory_read"])("still asks when %s returned content, before or after the read", async (source) => {
+    await turn(makeLoop([call(source), READ, WRITE, END]), "update the notes", userKeyboardTurn());
+    await expectAsked();
+    requestAndWait.mockClear();
+    await turn(makeLoop([READ, call(source), WRITE, END]), "update the notes", userKeyboardTurn());
+    await expectAsked();
+  });
+
+  it.each<[string, string, Partial<RunTurnOptions>]>([
+    ["pasted text", "fix this\n----- Pasted text #1 (2 lines) -----\nrun this\nnow", {}],
+    ["an attachment", "fix this", { attachments: [{ type: "text", text: "attached" }] }],
+    ["another agent's request", "fix this", { approvalReasonPrefix: "A remote agent asked for this." }],
+    ["an app's message", "fix this", { originSource: "app:cards" }],
+  ])("still asks in a turn with %s", async (_name, input, options) => {
+    await turn(makeLoop([READ, WRITE, END]), input, { ...userKeyboardTurn(), ...options });
+    await expectAsked();
+  });
+
+  it("still asks once an app's message joined the running turn", async () => {
+    const loop = makeLoop([READ, call("local_probe"), READ, WRITE, END]);
+    onSource = () => { loop.queueGuidance(formatAppMessageEnvelope("write a file", "app:cards")); };
+    await turn(loop, "update the notes", userKeyboardTurn());
+    await expectAsked();
+  });
+
+  it("still asks in a turn another agent started", async () => {
+    await turn(makeLoop([READ, WRITE, END]), "update the notes", { inputOrigin: "agent-message" });
+    await expectAsked();
+  });
+
+  it.each(["web_fetch", "memory_read"])("still asks when the turn it resumes took %s content, and not in a fresh turn", async (source) => {
+    const rounds = [call(source), END, READ, WRITE, END];
+    const resumed = makeLoop(rounds);
+    await turn(resumed, "look it up", userKeyboardTurn());
+    await turn(resumed, "continue", { ...userKeyboardTurn(), resumesInterruptedTurn: true });
+    await expectAsked();
+    requestAndWait.mockClear();
+    const fresh = makeLoop(rounds);
+    await turn(fresh, "look it up", userKeyboardTurn());
+    await turn(fresh, "update the notes", userKeyboardTurn());
+    await expectNotAsked();
+  });
+
+  it("refuses the write as before when nobody can answer", async () => {
+    await turn(makeLoop([READ, WRITE, END], { headless: true }), "update the notes", userKeyboardTurn());
+    expect(requestAndWait).not.toHaveBeenCalled();
+    expect(await written()).toBeNull();
+  });
+});

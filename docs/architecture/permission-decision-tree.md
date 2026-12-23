@@ -274,8 +274,21 @@ Notes that are part of the contract:
   - a headless read, or a read in the unattended lane;
   - admission, deny and ask rules and every other floor, in their usual order. No deny or ask becomes an allow.
 
-  The exemption removes only the other-principal floor on those reads. The taint still propagates, so a later write,
-  shell, network or out-of-project read in the same turn still hits the one-time floor.
+  The exemption removes only the other-principal floor on those reads. The taint still propagates, so a later network
+  call, out-of-project read, or any write or shell the next rule does not cover still hits the one-time floor.
+- **Work after reading (owner decision 2026-12-24, "모든 대화에 적용"):** "사용자가 보낸 대화나 본인 컴퓨터가 맡긴 일에서는 파일을 읽었다는 이유만으로 다시 묻지 않는다. 작업 폴더 안의 되돌릴 수 있는 파일 수정과 격리된 명령은 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일, 폴더 밖, 네트워크, 격리되지 않은 셸은 지금처럼 묻는다."
+  The rule lifts the other-principal floor when the content of the turn's own built-in file reads is its only other
+  principal, for a built-in write inside the working folder or project roots that a checkpoint can restore and for a
+  shell command the active sandbox contains whose working directory and every path it names lie in those folders. The call then takes the decision it had before the read, in every mode and
+  with every rule. The floor stays, once only, for:
+  - a turn that also holds web, browser, extension, other-agent, app, skill or saved-memory content, or resumes a turn that did;
+  - a turn that starts with pasted text, an attachment or another staged source, or has an approval-reason prefix;
+  - a turn the user did not type or queue: a routine, a template stage, a sub-agent, a remote controller, a headless run;
+  - a target with a secret name, any other 질문† target, an exfiltration signal, a request to leave the sandbox;
+  - any read or write outside those folders, and a command with a path outside them or one its text does not show (a variable, a substitution, a glob).
+
+  A conversation allow for a shell command still needs untainted input (see the no-confinement floor), so it does not
+  answer for a command after a read. Work from the user's own computer follows when that kind of controller exists.
 - Native copy-class operand grammar (destination slot, protected-write floor) is matched by the executable spelling as typed,
   extension included (`copy.exe`), before the extension-stripped verb. Bare `copy` stays the cmd builtin / copy-item alias.
 - Exfil (owner decision 2026-10-30, aligned with Codex, Claude Code and Hermes): an upload/exfil signal found in

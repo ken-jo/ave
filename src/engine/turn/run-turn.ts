@@ -27,7 +27,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
 import { isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
-import { continuedTurnTookExternalContent, initialToolTrustOrigin, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
+import { continuedTurnTookExternalContent, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
@@ -743,6 +743,11 @@ async function runTurnInSpan(
           memoryQuery,
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
+          onlyFileReadsAddedContent: (current) => onlyFileReadsAddedContent({
+            ...current, inputOrigin, keyboardVerified: userKeyboardVerified, startTrustOrigin: toolTrustOrigin,
+            delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent",
+            remoteControllerAuthority: options.remoteControllerAuthority, taintReasons: memoryCaptureTaint,
+          }),
           isMemoryExternalToolResult: () => memoryCaptureTaint.has("external-tool-result"),
           ...(onStopHook ? { onStopHook } : {}),
         },

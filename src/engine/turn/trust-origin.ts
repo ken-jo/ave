@@ -1,8 +1,9 @@
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
-import { isUserKeyboardOrigin } from "../../shared/chat-origin.js";
-import { stagedOriginForInput } from "../../shared/staged-origins.js";
+import { isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { isStagedTurnSource, stagedOriginForInput } from "../../shared/staged-origins.js";
+import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RationaleEligibilityProvenance } from "../../tools/pipeline/rationale-control.js";
@@ -80,6 +81,45 @@ export function otherPrincipalOf(origin: ToolTrustOrigin, approvalReasonPrefix?:
   return origin === "file-content" || origin === "agent-message" || approvalReasonPrefix !== undefined;
 }
 
+/**
+ * Rule "Work after reading" (docs/architecture/permission-decision-tree.md): the one place that says a turn the user sent has no
+ * other principal in it than the content its own built-in file reads returned. Pasted text and attachments make the turn start
+ * tainted. Web, extension and other-agent content are taint reasons.
+ */
+export function onlyFileReadsAddedContent(turn: {
+  inputOrigin: ChatInputOrigin;
+  keyboardVerified: boolean;
+  /** A run under owner-away or routine authority, or a sub-agent's turn. */
+  delegated: boolean;
+  remoteControllerAuthority: RemoteControllerAuthority | undefined;
+  startTrustOrigin: ToolTrustOrigin;
+  trustOrigin: ToolTrustOrigin;
+  approvalReasonPrefix: string | undefined;
+  stagedOrigin: string | null;
+  taintReasons: ReadonlySet<MemoryCaptureTaintReason>;
+  tookMemoryContent: boolean;
+}): boolean {
+  // A queued message is the user's own and carries no fresh keyboard proof.
+  const queued = turn.inputOrigin === "queue-auto";
+  return (turn.keyboardVerified || queued) && !turn.delegated && turn.remoteControllerAuthority === undefined
+    && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
+    && turn.trustOrigin === "file-content" && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin)
+    && [...turn.taintReasons].every((reason) => queued && reason === "non-keyboard-origin") && !turn.tookMemoryContent;
+}
+
+const MEMORY_CONTENT_TOOLS = new Set(["memory_search", "memory_read"]);
+
+/** Whether the running turn, with the interrupted turns it resumes, called a tool that returns saved memory. */
+export function turnTookMemoryContent(messages: readonly GenericMessage[]): boolean {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message === undefined) continue;
+    if (isTurnStartMessage(message) && message.meta?.resumesInterruptedTurn !== true) return false;
+    if (message.role === "assistant" && message.toolCalls?.some((call) => MEMORY_CONTENT_TOOLS.has(call.name))) return true;
+  }
+  return false;
+}
+
 const hostRunResults = new WeakMap<ToolResult, { use: ToolUseBlock; origin: ToolTrustOrigin }>();
 
 /** Only host decoration preserves evidence, bound to the same invocation even if ids repeat. */
@@ -135,7 +175,8 @@ export class RunTrustCell {
     options: ReplayOptions,
     executeReplay: (use: ToolUseBlock, options: ReplayOptions) => Promise<ToolResult>,
   ): Promise<ToolResult> {
-    const base = options.permissionContext;
+    // A script's calls may include pages and extensions, so what it reads is never "file reads only".
+    const { onlyFileReads: _onlyFileReads, ...base } = options.permissionContext;
     const trustOrigin = this.#current;
     const pending = executeReplay(use, {
       ...options,

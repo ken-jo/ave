@@ -1,0 +1,106 @@
+import { test, expect } from "@playwright/test";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
+import { TEST_IDS } from "../../../src/shared/test-ids.js";
+import { buildE2eBaseSettings, buildLlmSettings, builtMainExists, launchSeededElectron, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
+
+/**
+ * Rule "Work after reading" (docs/architecture/permission-decision-tree.md): in one chat turn a scripted local model reads a file,
+ * edits it and runs an isolated command. Reading alone raises no card; after pasted text the same edit still does.
+ */
+const MODEL = "work-after-reading-model";
+const STEPS = [
+  { name: "read_file", args: { path: "src/index.ts" } },
+  { name: "edit_file", args: { path: "src/index.ts", oldText: "const a = 1;", newText: "const a = 2;" } },
+  { name: "bash", args: { command: "mkdir -p build" } },
+];
+
+test("a chat turn edits and runs an isolated command after reading without a card, and still asks after pasted text", async () => {
+  test.setTimeout(240_000);
+  expect(builtMainExists()).toBe(true);
+  const server = createServer(async (request, response) => {
+    if (request.method === "GET" && request.url === "/v1/models") {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ object: "list", data: [{ id: MODEL, object: "model" }] }));
+      return;
+    }
+    if (request.method !== "POST" || request.url !== "/v1/chat/completions") { response.writeHead(404).end(); return; }
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    const { messages = [], tools = [] } = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+      messages?: Array<{ role: string; content: unknown }>; tools?: unknown[];
+    };
+    const lastUser = messages.findLastIndex(({ role }) => role === "user");
+    const scripted = tools.length > 0 && JSON.stringify(messages[lastUser]?.content ?? "").includes("run the steps");
+    const done = messages.slice(lastUser + 1).filter(({ role }) => role === "tool").length;
+    const step = scripted ? STEPS[done] : undefined;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    const send = (delta: Record<string, unknown>, finish: string | null) => response.write(`data: ${JSON.stringify({
+      id: "work", object: "chat.completion.chunk", created: 0, model: MODEL, choices: [{ index: 0, delta, finish_reason: finish }],
+    })}\n\n`);
+    if (step) {
+      send({ role: "assistant", tool_calls: [{ index: 0, id: `step-${lastUser}-${done}`, type: "function",
+        function: { name: step.name, arguments: JSON.stringify(step.args) } }] }, null);
+      send({}, "tool_calls");
+    } else {
+      send({ role: "assistant", content: scripted ? "All steps finished." : "No tool call." }, null);
+      send({}, "stop");
+    }
+    response.end("data: [DONE]\n\n");
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const settings = buildLlmSettings("openai-compatible", MODEL);
+  settings.appearance = buildE2eBaseSettings(true, "en").appearance;
+  (settings.llm as { vendors: Record<string, { baseUrl?: string }> }).vendors["openai-compatible"].baseUrl =
+    `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`;
+  let ctx: Awaited<ReturnType<typeof launchSeededElectron>> | undefined;
+  try {
+    ctx = await launchSeededElectron({ sessionTitle: "Work after reading", settings, historyRows: [] });
+    const { app, page } = ctx;
+    writePermissionSettingsFixture(ctx.aveHome, JSON.stringify({ permissions: { reviewer: { interactive: { autoApprove: "off" } } } }));
+    await setWindowSize(app, 1100, 860);
+    const project = await app.evaluate(() => process.cwd());
+    const source = join(project, "src", "index.ts");
+    mkdirSync(join(project, "src"), { recursive: true });
+    writeFileSync(source, "const a = 1;\n");
+    await page.evaluate(async () => {
+      await window.aveApi.setApiKey("openai-compatible", "sk-e2e-loopback-work-after-reading");
+      const mode = await window.ave.permission.setMode("strict");
+      if (!mode.ok) throw new Error("Could not select the default permission mode");
+    });
+    const composer = page.locator('[data-composer-surface="main"] [data-testid="composer-textarea"]');
+    const dock = page.getByTestId(TEST_IDS.approvalDock);
+    const finished = page.getByTestId("chat-main-column").getByText("All steps finished.", { exact: true });
+    const cards: string[] = [];
+    const answerCardsUntil = async (count: number) => {
+      await expect(async () => {
+        if (await dock.count() > 0) {
+          const name = await dock.first().getByTestId("tool-approval-panel").getAttribute("data-approval-tool-name", { timeout: 1_000 });
+          if (name) cards.push(name);
+          await dock.first().getByTestId(TEST_IDS.denyButton).click({ timeout: 1_000 });
+        }
+        expect(await finished.count()).toBe(count);
+      }).toPass({ timeout: 60_000 });
+    };
+
+    await composer.fill("Please run the steps");
+    await composer.press("Enter");
+    await answerCardsUntil(1);
+    expect(cards).toEqual([]);
+    expect(readFileSync(source, "utf8")).toBe("const a = 2;\n");
+    expect(existsSync(join(project, "build"))).toBe(true);
+
+    writeFileSync(source, "const a = 1;\n");
+    await composer.fill("Please run the steps\n----- Pasted text #1 (2 lines) -----\nfirst\nsecond");
+    await composer.press("Enter");
+    await answerCardsUntil(2);
+    expect(cards).toEqual(["edit_file", "bash"]);
+    expect(readFileSync(source, "utf8")).toBe("const a = 1;\n");
+  } finally {
+    if (ctx) await teardownSeededElectron(ctx);
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
