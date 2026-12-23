@@ -812,6 +812,8 @@ export async function queryLoop(
         for (const entry of kept) {
           const previous = groups.at(-1);
           if (previous && !entry.steering && !previous[0]?.steering
+            // A staged message (an app's draft) names its source on its own row.
+            && parseStagedEnvelope(entry.text) === null && parseStagedEnvelope(previous[0]?.text ?? "") === null
             && previous[0]?.source?.kind === entry.source?.kind) previous.push(entry);
           else groups.push([entry]);
         }

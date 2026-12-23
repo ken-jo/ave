@@ -1,24 +1,26 @@
 import type { GitMarketplacePort } from "./git-marketplace.js";
-import { pickNativeFiles, pickNativeSavePath, showNativeMessage } from "../../main/desktop-approval-presentation.js";
+import { showNativeMessage } from "../../main/desktop-approval-presentation.js";
 import { t } from "../../i18n/index.js";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { homedir } from "node:os";
-import { LocalExecution, localHookConfinement } from "../../marketplace/content/local-execution.js";
+import { LocalExecution } from "../../marketplace/content/local-execution.js";
+import { componentStartConfinement } from "../../sandbox/component-start-confinement.js";
 import { LocalExtensionExecution } from "../../marketplace/content/local-extension-execution.js";
 import { manifestAuthority } from "../../marketplace/resolve/manifest-rules.js";
 import { openLocalFolder } from "../../marketplace/content/local-content-capture.js";
 import { forgetRemovedWorkspaceReceipts, LocalContent } from "../../marketplace/content/local-content.js";
 import { FilePolicySource, folderPolicyBlock } from "../../marketplace/sources/policy.js";
 import { ConfirmationRequiredError } from "../../marketplace/errors.js";
-import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
+import { askPath, askSavePath } from "../core-dialogs.js";
+import { announceStateChange } from "../state-changes.js";
 import { registerShutdownHook } from "../../main/app-shutdown.js";
 import { isHostWorkspaceConsumable } from "../../shared/host-workspace-gate.js";
 import { isAuthorizedWorkspaceProjectRoot } from "../../main/project-root-authorization.js";
 import { createLogger } from "../../lib/logger.js";
-import { ipcMain, shell, type IpcMainInvokeEvent, type MessageBoxOptions, type OpenDialogOptions, type SaveDialogOptions } from "electron";
-import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
+import { ipcMain, shell, type IpcMainInvokeEvent, type MessageBoxOptions } from "electron";
+import { desktopCalls } from "../../boot/desktop-loopback.js";
 import { loopbackRequest } from "../../core-protocol/loopback-method.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { stageAgentPluginRecord, stageLocalAgentPlugin } from "../../marketplace/content/store.js";
@@ -62,19 +64,9 @@ function writeRequest(value: unknown): StudioWriteRequest {
 
 // The core asks and main shows the native dialog; a person answers in their own time.
 const PERSON_DEADLINE_MS = Number.MAX_SAFE_INTEGER;
-const openDialog = desktopCalls.request("core", "dialog/pickFiles", async ({ options }) => {
-  const picked = await pickNativeFiles({ ...options as OpenDialogOptions });
-  return { paths: picked.canceled ? [] : picked.filePaths };
-});
-const saveDialog = desktopCalls.request("core", "dialog/pickSavePath", async ({ options }) => {
-  const picked = await pickNativeSavePath({ ...options as SaveDialogOptions });
-  return picked.canceled || !picked.filePath ? {} : { path: picked.filePath };
-});
 const messageDialog = desktopCalls.request("core", "dialog/message", async ({ message }) =>
   // No answer, as in a run without windows, is the cancel button.
   ({ response: (await showNativeMessage({ ...message as unknown as MessageBoxOptions }))?.response ?? 0 }));
-const pickPath = async (options: OpenDialogOptions) =>
-  (await openDialog({ deadlineMs: PERSON_DEADLINE_MS, options: wireObject(options) })).paths[0];
 const confirmed = async (options: { type: "question" | "warning"; message: string; detail: string; accept: string }) => {
   const { accept, ...shown } = options;
   const { response } = await messageDialog({ deadlineMs: PERSON_DEADLINE_MS,
@@ -129,7 +121,7 @@ export function registerPluginStudioHandlers(
       const runtime = new LocalContent({ execution: executable, extensions, activity: conversationSurfaceRuntime.publication,
         skills: skillStore, agents: agentProfileStore, prompts: personaPromptStore, policy,
         checkFiles: async (files) => assertNoStoredCredentials(files, await storedCredentials()),
-        onPublished: () => broadcastPromptsUpdated(deps),
+        onPublished: () => announceStateChange(deps, { change: "prompts" }),
         workspaceAllowed: (path) => isAuthorizedWorkspaceProjectRoot(path) && isHostWorkspaceConsumable(path),
         studioGuard: (name) => () => store.bindCompletedWrite(name),
       });
@@ -183,15 +175,12 @@ export function registerPluginStudioHandlers(
       diagnostics: local?.diagnostics ?? [], incompatible, description,
       files: files.map(({ path, data }) => ({ path, text: studioFileText(data) })),
       components: structuredClone(staged.content.components),
-      // A plugin hook is confined by the wrap, or as a holder where the container backend is selected on macOS and
-      // Linux. Windows keeps its own label: a holder there is decided per hook (Git Bash cannot start in a container).
-      hookConfinement: localHookConfinement(),
+      startConfinement: componentStartConfinement(),
       treeDigest: staged.contentSha256, expiresAt: new Date(expires).toISOString() };
   };
   const saveExport = async (files: Files): Promise<string | null> => {
     const manifest = JSON.parse(files.find((file) => file.path === "plugin.json")!.data.toString("utf8")) as { name: string; version: string };
-    const { path } = await saveDialog({ deadlineMs: PERSON_DEADLINE_MS,
-      options: { defaultPath: `${manifest.name}-${manifest.version}.zip`, filters: [{ name: "Plugin package", extensions: ["zip"] }] } });
+    const path = await askSavePath({ defaultPath: `${manifest.name}-${manifest.version}.zip`, filters: [{ name: "Plugin package", extensions: ["zip"] }] });
     if (!path) return null;
     await writeFile(path, studioZip(files), { flag: "wx" });
     return path;
@@ -218,7 +207,7 @@ export function registerPluginStudioHandlers(
     return store.confirmConnectorCopy(string(name, "name"), id, await previewStudioConnector(deps.mcpManager, id), confirmation);
   });
   handle(channels.importPackage, async () => {
-    const path = await pickPath({ properties: ["openFile", "openDirectory"], filters: [{ name: "Plugin package", extensions: ["zip"] }] });
+    const path = await askPath({ properties: ["openFile", "openDirectory"], filters: [{ name: "Plugin package", extensions: ["zip"] }] });
     if (!path) return null;
     return store.importPackage(path);
   });
@@ -245,7 +234,7 @@ export function registerPluginStudioHandlers(
   handle(channels.exportToCheckout, async (name) => {
     const draftName = string(name, "name");
     const files = studioExportFiles(await store.reviewedFiles(draftName), false, await storedCredentials());
-    const root = await pickPath({ properties: ["openDirectory"], title: "Choose a marketplace checkout" });
+    const root = await askPath({ properties: ["openDirectory"], title: "Choose a marketplace checkout" });
     if (!root) return null;
     const rootStat = await lstat(root);
     if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || !(await lstat(join(root, ".git")).then(() => true, () => false))) {
@@ -270,7 +259,7 @@ export function registerPluginStudioHandlers(
     return { path: target, steps: ["Run the repository checker", "Review and commit the package", "Open a pull request"] };
   });
   handle(channels.previewInstallFromFile, async () => {
-    const path = await pickPath({ properties: ["openFile", "openDirectory"], filters: [{ name: "Plugin package", extensions: ["zip"] }] });
+    const path = await askPath({ properties: ["openFile", "openDirectory"], filters: [{ name: "Plugin package", extensions: ["zip"] }] });
     if (!path) return null;
     const local = await readLocalAgentPlugin(path);
     return preview(local.files, local);
@@ -366,7 +355,7 @@ export function registerPluginStudioHandlers(
     const project = mode === "project-skills" ? workspace() : undefined;
     if (mode === "project-skills" && !project) throw new Error("Open a project before registering its skill folder");
     const kind = mode === "plugins-and-skills" ? "mixed" : "skills";
-    const path = await pickPath({ properties: ["openDirectory"] });
+    const path = await askPath({ properties: ["openDirectory"] });
     if (!path) return null;
     if (project && workspace() !== project) throw new Error("Workspace changed while choosing a skill folder");
     const runtime = await getLocal();

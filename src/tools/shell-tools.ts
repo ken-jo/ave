@@ -3623,8 +3623,7 @@ async function runPosixContainerShell(input: {
       } else {
         const policyNotices = [...read.policyNotices,
           ...(launch.carvedReadLimitedAt?.map(folder => t("sandboxPolicy.carvedReadLimited", { folder })) ?? []),
-          ...launch.narrowedWriteRoots.map(({ root, link }) => link === undefined
-            ? t("sandboxPolicy.containerWriteWithheld", { root }) : t("sandboxPolicy.containerWriteWithheldLink", { root, link })),
+          ...withheldWriteNotices(launch.narrowedWriteRoots),
           ...(cleanupNotice === undefined ? [] : [cleanupNotice]),
         ];
         // The SDK reports a shell ended by a signal, or a child lost before exec, as -1; 255 is a literal exit status.
@@ -5238,6 +5237,8 @@ function checkPowerShellAstPaths(
   // Every literal operand is still checked, so a conclusive violation outranks an unresolved one.
   let unresolved: ShellPathPolicyViolation | null = refusal
     ? { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, unresolvedOperand: true } : null;
+  // The effect below is "write" for every command not known to read; only a redirection or a cmdlet that writes each path it names is a certain write.
+  let writesOperands = true;
   const inspect = (argument: PowerShellArgument, effect: "read" | "write", literalPath = false, networkUrls = false, providerPath = true): ShellPathPolicyViolation | null => {
     if (argument.kind === "parameter") return argument.argument ? inspect(argument.argument, effect, literalPath, networkUrls, providerPath) : null;
     // Each constant element of an array literal is checked as its own literal operand; any other element stays unresolved.
@@ -5275,7 +5276,7 @@ function checkPowerShellAstPaths(
       }
       if (effect === "read") onReadPath?.(absolute);
       const violation = findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot);
-      if (violation) return violation;
+      if (violation) return writesOperands && effect === "write" && violation.kind === "sandbox-boundary" ? { ...violation, outsideWrite: true } : violation;
     }
     return null;
   };
@@ -5283,6 +5284,7 @@ function checkPowerShellAstPaths(
   for (const redirect of ast.redirections) { const violation = inspect(redirect, "write"); if (violation) return violation; }
   for (const command of ast.commands) {
     const name = effectPowerShellCommandName(command.name!);
+    writesOperands = FILESYSTEM_COMMANDS.has(name) && name !== "copy-item" && name !== "copy-itemproperty";
     const runtimeReads = powerShellHostScriptReadPaths(ast, source);
     if (isPowerShellWindowsWorkbook(command) && runtimeReads.length === 0) {
       return { kind: "dynamic-path", reason: WINDOWS_WORKBOOK_LITERAL_REQUIRED };
@@ -6063,8 +6065,8 @@ function powerShellMxcFilesystem(writePaths: readonly string[], readPolicy: Retu
   const mandatory = withLocalityDecision(() => buildMandatorySandboxWritePolicy(writePaths, undefined, sensitiveDenyWrite));
   return {
     filesystem: {
-      allowWrite: mandatory.allowWrite,
-      allowRead: readPolicy.allowRead,
+      allowWrite: [...mandatory.allowWrite, ...mandatory.closedGitContainers.flatMap(({ openStores }) => openStores)],
+      allowRead: [...readPolicy.allowRead, ...mandatory.closedGitContainers.map(({ path }) => path)],
       denyRead: readPolicy.denyRead,
       denyWrite: [...new Set(mandatory.denyWrite.map((entry) => typeof entry === "string" ? entry : entry.path))],
       independentWriteDenies: sensitiveDenyWrite,
@@ -6072,10 +6074,17 @@ function powerShellMxcFilesystem(writePaths: readonly string[], readPolicy: Retu
       floorPierces: readPolicy.floorPierces,
     },
     vacantWriteDenies: mandatory.windowsVacantGitMarkers,
+    narrowedWriteRoots: mandatory.narrowedWriteRoots,
   };
 }
 
 export { powerShellMxcFilesystem as _powerShellMxcFilesystemForTest };
+
+function withheldWriteNotices(withheld: readonly { readonly root: string; readonly reason: string; readonly link?: string }[]): string[] {
+  return withheld.map(({ root, reason, link }) => link !== undefined
+    ? t("sandboxPolicy.containerWriteWithheldLink", { root, link })
+    : t(reason === "git-stores" ? "sandboxPolicy.containerWriteWithheldGit" : "sandboxPolicy.containerWriteWithheld", { root }));
+}
 
 async function spawnPowerShellInMxc(
   command: string,
@@ -6217,7 +6226,8 @@ async function spawnPowerShellInMxc(
     // directory as read-only (existing) or denied (absent).
     const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withLocalityDecision(getDefaultSensitiveWriteDenyPaths));
     markParserTiming?.("sensitive-write-floor-ready");
-    const { filesystem, vacantWriteDenies } = powerShellMxcFilesystem(sandboxWritePaths, readPolicy, sensitiveDenyWrite);
+    const { filesystem, vacantWriteDenies, narrowedWriteRoots } = powerShellMxcFilesystem(sandboxWritePaths, readPolicy, sensitiveDenyWrite);
+    policyNotices = [...policyNotices, ...withheldWriteNotices(narrowedWriteRoots)];
     if (protectedRead && JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)) {
       throw new MxcProtectedReadCoverageError(new Error("Container read scope changed"));
     }

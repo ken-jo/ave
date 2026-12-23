@@ -732,6 +732,13 @@ describe("native confined holder admission", () => {
     expect(recorded).toBe(`${table.join("\n")}\n`);
   });
 
+  it.each([["hook", true], ["mcp-server", true], ["plugin-child", false]] as const)("admits a %s with its own package's read row open: %s", async (role, open) => {
+    state.admit.mockImplementationOnce(() => { throw new Error("Stopped at admission"); });
+    await expect(spawnMxcConfinedChild({ ...spec(), egressOwner: { kind: "worker", role, pluginId: "sample", instanceId: "pre" } }))
+      .rejects.toThrow("Stopped at admission");
+    expect(state.admit.mock.calls[0]?.[4]).toBe(open);
+  });
+
   it.each(([
     { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "server" },
     { kind: "worker", role: "plugin-child", pluginId: "sample" },

@@ -7,6 +7,8 @@ import { TEST_IDS, testIdSelector } from "../../../shared/test-ids.js";
 import { MAIN_CHAT_GROUP_ID } from "../../../contract/app-contract.js";
 import { ChatGroupSessionRegistry } from "../components/chat-group-session-registry.js";
 import { t } from "../../../i18n/runtime.js";
+import { guidanceDropNotice } from "../../../i18n/guidance-drop-notice.js";
+import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 
 function suggestion(text: string, serverId = "fixture") {
   return {
@@ -78,6 +80,24 @@ describe("conversation app draft suggestions", () => {
     expect(container.querySelector('[data-testid="app-draft-banner"]')).toBeNull();
   });
 
+  it("keeps an app draft that arrives while the conversation is still loading", async () => {
+    const published = vi.spyOn(ChatGroupSessionRegistry.prototype, "publish");
+    let load = (_history: { sessionId: string; messages: never[] }): void => {};
+    const history = new Promise<{ sessionId: string; messages: never[] }>((resolve) => { load = resolve; });
+    const { container, api, emitOverlayShow } = await renderApp({ hasApiKey: true, currentSession: "previous", history });
+    const composer = () => container.querySelector<HTMLTextAreaElement>(testIdSelector(TEST_IDS.composerTextarea));
+    await waitFor(() => expect(api.chatGetHistory).toHaveBeenCalled());
+    await waitFor(() => expect(composer()).not.toBeNull());
+    await act(async () => emitOverlayShow(suggestion("Review this")));
+    expect(composer()).toHaveValue("Review this");
+    expect(published.mock.calls.some(([, handle]) => handle.currentSessionId !== "")).toBe(false);
+    await act(async () => load({ sessionId: "previous", messages: [] }));
+    await waitFor(() => expect(published.mock.calls.some(([group, handle]) =>
+      group === MAIN_CHAT_GROUP_ID && handle.currentSessionId === "previous")).toBe(true));
+    expect(composer()).toHaveValue("Review this");
+    expect(api.chatNew).not.toHaveBeenCalled();
+  });
+
   it("refuses a tile-targeted opening with unsent input and preserves app provenance in an eligible tile", async () => {
     const published = vi.spyOn(ChatGroupSessionRegistry.prototype, "publish");
     const { container, api } = await renderApp({ hasApiKey: true,
@@ -98,5 +118,41 @@ describe("conversation app draft suggestions", () => {
     await act(async () => { fireEvent.keyDown(textarea, { key: "Enter", code: "Enter" }); });
     expect(api.chatSend.mock.lastCall?.[0]).toContain('<app-message source="app:fixture">');
     expect(container.querySelector('[data-testid="app-draft-banner"]')).toBeNull();
+  });
+
+  /** Accept an app draft and send it into the running turn with the guide shortcut. */
+  async function guideAppDraft() {
+    const app = await renderApp({ hasApiKey: true });
+    const textarea = await waitFor(() => requiredFixture(
+      app.container.querySelector<HTMLTextAreaElement>(testIdSelector(TEST_IDS.composerTextarea))));
+    await act(async () => app.emitOverlayShow(suggestion("Review this")));
+    await waitFor(() => expect(textarea).toHaveValue("Review this"));
+    await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
+    await act(async () => { fireEvent.keyDown(textarea, { key: "k", code: "KeyK", ctrlKey: true }); });
+    await waitFor(() => expect(app.api.chatGuide).toHaveBeenCalledWith("Review this", undefined, "app:fixture"));
+    await waitFor(() => expect(textarea).toHaveValue(""));
+    return app;
+  }
+
+  const appCards = (container: HTMLElement) => within(container).queryAllByText("app:fixture", { exact: true });
+
+  it("shows a guided app draft once, when it is delivered, and once after a reload", async () => {
+    const { container, emitChatStream, unmount } = await guideAppDraft();
+    expect(appCards(container)).toHaveLength(0);
+    const envelope = suggestion("Review this").pendingPrompt;
+    await act(async () => { emitChatStream({ type: "guidance_injected", text: envelope, messageId: "row-1" }); });
+    await waitFor(() => expect(appCards(container)).toHaveLength(1));
+    unmount();
+    const reloaded = await renderApp({ hasApiKey: true, currentSession: "previous", history: { sessionId: "previous", messages: [
+      { index: 0, role: "user", content: envelope, meta: { messageId: "row-1", hostInput: "guidance", displayText: envelope } },
+    ] } });
+    await waitFor(() => expect(appCards(reloaded.container)).toHaveLength(1));
+  });
+
+  it("shows no card for a guided app draft that the turn dropped", async () => {
+    const { container, emitChatStream } = await guideAppDraft();
+    await act(async () => { emitChatStream({ type: "guidance_dropped", text: suggestion("Review this").pendingPrompt, guidanceDropReason: "turn-ended" }); });
+    await waitFor(() => expect(container.textContent).toContain(guidanceDropNotice("turn-ended", "Review this")));
+    expect(appCards(container)).toHaveLength(0);
   });
 });

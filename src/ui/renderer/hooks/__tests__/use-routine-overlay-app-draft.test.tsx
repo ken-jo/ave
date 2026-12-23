@@ -4,11 +4,11 @@ import { describe, expect, it, vi } from "vitest";
 import { useRoutineOverlay } from "../use-routine-overlay.js";
 import type { OverlayItem } from "../../context/OverlayContext.js";
 
-function setup(sessionId: string, newChatAccepted = true) {
+function setup(sessionId: string) {
   let show!: (item: OverlayItem) => void;
   const stageAppMessage = vi.fn();
   const ask = vi.fn();
-  const startNewChat = vi.fn(async () => newChatAccepted);
+  const startNewChat = vi.fn(async () => false);
   const addFire = vi.fn();
   const api = {
     onRoutineRunningStarted: () => () => {}, onRoutineRunningFinished: () => () => {},
@@ -41,17 +41,11 @@ describe("panel app drafts", () => {
     expect(s.ask).not.toHaveBeenCalled();
     expect(s.addFire).not.toHaveBeenCalled();
   });
-  it("opens a new conversation before staging when no conversation is open", async () => {
+  it("fills the composer of a conversation that is still loading, which keeps the text once it arrives", async () => {
     const s = setup("");
     await s.show();
-    expect(s.startNewChat).toHaveBeenCalledWith(undefined, { draft: "Review this", appSource: "app:fixture" });
-    expect(s.stageAppMessage).not.toHaveBeenCalled();
-    expect(s.ask).not.toHaveBeenCalled();
-  });
-  it("does not stage into a conversation when opening it was refused", async () => {
-    const s = setup("", false);
-    await s.show();
-    expect(s.stageAppMessage).not.toHaveBeenCalled();
+    expect(s.stageAppMessage).toHaveBeenCalledWith("Review this", "app:fixture");
+    expect(s.startNewChat).not.toHaveBeenCalled();
     expect(s.ask).not.toHaveBeenCalled();
   });
 });

@@ -190,14 +190,8 @@ export function useRoutineOverlay({
           console.warn("[ave] app draft has no valid composer target");
           return;
         }
-        const stageDraft = async () => {
-          if (!tile.currentSessionId) {
-            await tile.startNewChat(undefined, { draft: envelope.body, appSource: envelope.source });
-            return;
-          }
-          tile.stageAppMessage(envelope.body, envelope.source);
-        };
-        void stageDraft().catch((err) => console.warn("[ave] app draft failed:", errorMessage(err)));
+        // Also while its conversation is still loading: the composer keeps what is there for the one that arrives.
+        tile.stageAppMessage(envelope.body, envelope.source);
         return;
       }
       // The lookup handlePluginPrimaryAction reads by id; the queue takes the same (routed) object, so the confirm resolves the

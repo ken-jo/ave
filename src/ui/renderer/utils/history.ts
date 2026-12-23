@@ -330,7 +330,8 @@ function importedTriggerFromMessage(
   // from the envelope still present in the content — for whichever staged
   // kind wrote it. A CLOSED envelope is required: a truncated one is text
   // the user can see, not a provenance claim worth rendering as a card.
-  const card = stagedEnvelopeCard(textContent(message.content));
+  // Guidance delivered during a turn carries a header for the model, so its envelope is read from the text shown to the user.
+  const card = stagedEnvelopeCard(message.hostInput === "guidance" ? visibleUserText(message) : textContent(message.content));
   if (!card) return null;
   return {
     kind: "imported_trigger",

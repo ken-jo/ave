@@ -379,7 +379,6 @@ export function ChatGroupSession({
     flushStreamingText, resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
     clearForNewChat, appendUserEntry, dropUserEntry, appendSystemEntry,
     applyInitialSession, applyLoadedSession, truncateToEntry,
-    insertImportedTriggerEntry,
   } = useChatState(api, announceProviderFallback);
 
   // What this tile's composer dock draws above the composer, built once per change of the queue so the memoized view below
@@ -758,8 +757,6 @@ export function ChatGroupSession({
       if (result && typeof result === "object" && "ok" in result) {
         const r = result as { ok: boolean; error?: string };
         if (r.ok) {
-          if (appSource) insertImportedTriggerEntry({ sessionId: crypto.randomUUID(), source: appSource,
-            prompt: formatAppMessageEnvelope(text, appSource), summary: text });
           return { ok: true };
         }
         return { ok: false, error: r.error ?? "unknown-error" };
@@ -768,7 +765,7 @@ export function ChatGroupSession({
     } catch (err) {
       return { ok: false, error: (err as Error)?.message ?? "ipc-error" };
     }
-  }, [api, insertImportedTriggerEntry]);
+  }, [api]);
 
   const handleFeedback = useCallback(
     async (messageIdx: number, rating: "up" | "down", reason?: string) => {
@@ -1233,6 +1230,9 @@ export function ChatGroupSession({
   const restoreAppDraft = useCallback((text: string, appSource: string) => {
     setComposerDraft(current => current.text ? current : { ...current, text, appSource });
   }, [setComposerDraft]);
+  // The matches are entry numbers of the focused conversation; in any other they would name unrelated messages.
+  const search = useMemo(() => focused || env.search.searchMatches.length === 0 ? env.search
+    : { ...env.search, searchMatches: [], searchMatchSet: new Set<number>() }, [focused, env.search]);
   const chatContextValue = useMemo<ChatContextValue>(() => ({
     entries, streaming, editBusy,
     question, appSource: composerDraft.appSource, draftIdentity: composerDraft, setQuestion, chatEndRef, currentSessionId, hidden,
@@ -1244,7 +1244,7 @@ export function ChatGroupSession({
     memoryFix: memoryFix?.sessionId === currentSessionId ? memoryFix.memory : null,
     onDismissMemoryFix: dismissMemoryFix,
     composerFocusRequest,
-    ...env.search,
+    ...search,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
     llmContextWindow: env.llmContextWindow, llmInputLimit: env.llmInputLimit,
     autoCompactEnabled: env.autoCompactEnabled,
@@ -1268,7 +1268,7 @@ export function ChatGroupSession({
     llmImageTokenRoute: env.llmImageTokenRoute,
   }), [
     entries, streaming, editBusy,
-    question, composerDraft, currentSessionId, hidden, env, memoryFix, dismissMemoryFix, composerFocusRequest,
+    question, composerDraft, currentSessionId, hidden, env, search, memoryFix, dismissMemoryFix, composerFocusRequest,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
     tpmLimit, tpmPct, isTpmOverflow,
     attachments, setAttachments, costEstimate, costBadgeClass,

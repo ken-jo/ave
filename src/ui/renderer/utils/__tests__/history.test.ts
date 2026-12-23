@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { historyToEntries } from "../history.js";
 import { sessionHistoryToEntries } from "../../hooks/use-sessions.js";
-import { EMPTY_ASSISTANT_RESPONSE_TEXT, applyUserMessageFrame } from "../../../../lib/chat-stream-state.js";
+import { EMPTY_ASSISTANT_RESPONSE_TEXT, applyTranscriptFrame, applyUserMessageFrame } from "../../../../lib/chat-stream-state.js";
 import { formatStagedEnvelope, stagedOriginFor } from "../../../../shared/staged-origins.js";
 import { serializeHistoryMessage } from "../../../../shared/chat-history.js";
 
@@ -704,6 +704,15 @@ describe("staged prompt turn start: live and reloaded", () => {
     expect(live).toHaveLength(1);
     expect(card(live)).toEqual(card(reloaded));
     expect(card(live)).toEqual(card(legacy));
+  });
+
+  it("an app message delivered during a turn is the app's card, live and after a reload", () => {
+    const envelope = formatStagedEnvelope(stagedOriginFor("app-emitted"), "Review the selected item", "app:invoices");
+    const live = applyTranscriptFrame([], { type: "guidance_injected", text: envelope, messageId: "row-1" });
+    const reloaded = historyToEntries([historyMessage("user", 0, `[Additional input while in progress]\n${envelope}`,
+      { messageId: "row-1", hostInput: "guidance", displayText: envelope })]);
+    expect(live).toMatchObject([{ kind: "imported_trigger", source: "app:invoices", summary: "Review the selected item", messageId: "row-1" }]);
+    expect(card(live)).toEqual(card(reloaded));
   });
 
   it("adds no card for a prompt frame whose envelope does not match its origin", () => {

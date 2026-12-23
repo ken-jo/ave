@@ -11,6 +11,6 @@ export interface VitestTierOutputs {
   vitest_tier_job: string;
   windows_tiers: string;
 }
-export function planVitestTiers(input: { eventName: string; ref: string | undefined; baseRef?: string; plan: unknown; changedPaths: readonly string[] | null }): VitestTierSelection;
+export function planVitestTiers(input: { eventName: string; baseRef?: string; plan: unknown; changedPaths: readonly string[] | null }): VitestTierSelection;
 export function vitestTierOutputs(eventName: string, ref: string | undefined, tiers: VitestTierSelection): VitestTierOutputs;
-export function changedPathsFor(eventName: string, before: string | undefined, run?: (args: string[]) => string): string[] | null;
+export function pullRequestChangedPaths(run?: (args: string[]) => string): string[] | null;

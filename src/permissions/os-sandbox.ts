@@ -51,7 +51,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { t } from "../i18n/index.js";
 import { hostDirectoryFloorPierces } from "../plugins/sandbox-authority.js";
 import { resolvePluginPaths } from "../plugins/plugin-paths.js";
-import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, compactSandboxWriteDenies, defaultSystemGitConfigPaths, isGrantPathWithin } from "./sandbox-write-policy.js";
+import { assertSandboxWritePolicySize, buildMandatorySandboxWritePolicy, closedGitContainerRows, compactSandboxWriteDenies, defaultSystemGitConfigPaths, isGrantPathWithin } from "./sandbox-write-policy.js";
 export { isGrantPathWithin } from "./sandbox-write-policy.js";
 import { closeAllEgressRelayConnections, closeEgressRelayConnections, egressRelayViolationLines, startEgressRelayService, stopEgressRelayService, subscribeEgressRelayViolations } from "./egress-relay/relay.js";
 import { noteSandboxUnixSocketPolicy } from "./egress-identity.js";
@@ -530,7 +530,7 @@ export function admitMxcExtensionFilesystem(
 }
 
 function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemRequest, ownership?: MxcExtensionFilesystemOwnership,
-  stagingRoot?: string, dependency?: WindowsDependencyWorker): {
+  stagingRoot?: string, dependency?: WindowsDependencyWorker, packageProcess = false): {
   /** The holder's admitted policy as rows, every path literal. */
   readonly model: PolicyModel;
   readonly configuredWriteDenies: readonly string[];
@@ -608,7 +608,8 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
   const explicitReadFloor = literalDenies(admitted.denyRead).filter(path => !reallowableMasks.some(mask => samePath(path, mask)));
   const protectedFloor = [...new Set([...literalDenies(floor), ...explicitReadFloor])];
   // The user's denies are stated as their own rows below; the container rank refuses a pierce they cover and withholds what they deny.
-  const allowRead = readGrantsOutsideReadDenies(admitted.allowRead, protectedFloor, pierces, [], dependency);
+  const allowRead = readGrantsOutsideReadDenies(admitted.allowRead, protectedFloor, pierces, [], dependency,
+    packageProcess ? pinnedOwnership?.readRoots : undefined);
   const readDenies = literalDenies([
     ...getDefaultSensitiveReadDenyPaths(), ...admitted.denyRead,
     ...aveHomeReadBoundaryRoots(), ...namespaceRoots, ...(pinnedOwnership?.hostStorageRoots ?? []),
@@ -632,7 +633,7 @@ function admitMxcExtensionFilesystemInSnapshot(filesystem: HolderFilesystemReque
       ...allowRead.map((path) => policyGrantRow(path, "ro", "extension-manifest", true)),
       ...pierces.map((path) => policyGrantRow(path, "ro", "floor-pierce", true)),
     ],
-    launchGrants: [],
+    launchGrants: closedGitContainerRows(mandatory.closedGitContainers),
   });
   assertSandboxWritePolicySize([...writeFloor, ...requiredWrites], undefined, admitted.denyWrite);
   const grantEntries = [...(pinned.allowRead ?? []), ...(pinned.allowWrite ?? []),
@@ -922,7 +923,7 @@ export function aveHomeReadBoundaryCovering(path: string): string | undefined {
   return withLocalityDecision(() => aveHomeReadBoundaryMatcher()(canonicalizePathForMatch(path), path));
 }
 
-function aveHomeReadBoundaryMatcher(dependency?: WindowsDependencyWorker): (canonicalPath: string, path: string) => string | undefined {
+function aveHomeReadBoundaryMatcher(dependency?: WindowsDependencyWorker, packageRoots: readonly string[] = []): (canonicalPath: string, path: string) => string | undefined {
   // The deepest root decides: an Ave home relocated beneath another spelling is judged by its own re-allowed children.
   const roots = aveHomeReadBoundaryRoots()
     .map((root) => ({ root, key: caseFoldForMatch(canonicalizePathForMatch(root)).replace(/\/+$/, "") }))
@@ -939,7 +940,8 @@ function aveHomeReadBoundaryMatcher(dependency?: WindowsDependencyWorker): (cano
     const bound = selectedRoot && foldPath(path) === selectedRoot && foldPath(resolvePathForPolicy(path)) === selectedRoot ? dependency : undefined;
     const approvedHome = mcpHome && segments[0] === "mcp-profiles"
       && foldPath(path) === foldPath(mcpHome) && foldPath(resolvePathForPolicy(path)) === foldPath(mcpHome);
-    if (!isAveHomeReadReallowed(segments, process.platform, bound, approvedHome === true)) return owner.root;
+    const ownPackage = packageRoots.some(root => isWindowsPathAtOrUnder(path, root));
+    if (!isAveHomeReadReallowed(segments, process.platform, bound, approvedHome === true, ownPackage)) return owner.root;
     // Beneath `worktrees` the ceiling row is open only to the session this composition is for, and only for the stage workspace it is bound to.
     return segments[0] === "worktrees" && !isBoundStageWorkspacePath(sessionId, resolvePathForPolicy(path)) ? owner.root : undefined;
   };
@@ -1252,6 +1254,7 @@ function readGrantsOutsideReadDenies(
   floorPierces: readonly string[],
   userDenies: readonly string[] = getUserReadDenies(),
   dependency?: WindowsDependencyWorker,
+  packageRoots?: readonly string[],
 ): string[] {
   const ceiling = floorPierceCeiling();
   for (const pierce of floorPierces) {
@@ -1265,7 +1268,7 @@ function readGrantsOutsideReadDenies(
     const cover = userCovering(canonicalizePathForMatch(pierce));
     if (cover !== undefined) throw (cover.certain ? userDenyCoversPierce : userDenyMayCoverPierce)(cover.rule, pierce);
   }
-  return withholdUnder(grants, floor, floorPierces, "read grant", (path) => userCovering(path)?.rule, dependency);
+  return withholdUnder(grants, floor, floorPierces, "read grant", (path) => userCovering(path)?.rule, dependency, packageRoots);
 }
 
 // The user's read denies judged as the package reads them: home references expanded, and on Windows only the home variables, as
@@ -1306,11 +1309,12 @@ function withholdUnder(
   kind: string,
   userCovering: (canonicalPath: string) => string | undefined = () => undefined,
   dependency?: WindowsDependencyWorker,
+  packageRoots?: readonly string[],
 ): string[] {
   const canonicalPierces = pierces.map((pierce) => canonicalizePathForMatch(pierce));
   const floorCovering = paths.length === 0 ? () => undefined : readDenyCovering(floor);
   // The Ave home boundary is a ceiling over every wrap: a grant there re-opens the root deny unless it is a re-allowed child.
-  const boundaryCovering = paths.length === 0 ? () => undefined : aveHomeReadBoundaryMatcher(dependency);
+  const boundaryCovering = paths.length === 0 ? () => undefined : aveHomeReadBoundaryMatcher(dependency, packageRoots);
   return paths.filter((path) => {
     const resolved = canonicalizePathForMatch(path);
     const user = userCovering(resolved);
@@ -1962,7 +1966,7 @@ export function buildSandboxConfig(
     const requiredWriteKeys = requiredWriteDenies.length > 0 ? new Set(requiredWriteDenies.map(windowsDenyTargetKey)) : undefined;
     const denyWriteUnion: FilesystemPathEntry[] = [];
     const denyWriteSeen = new Set<string>();
-    for (const p of [...writeFloor.entries, ...mandatory.denyWrite, ...(trustedSettings.denyWrite ?? [])]) {
+    for (const p of [...writeFloor.entries, ...mandatory.denyWrite, ...mandatory.closedGitContainers.map(({ path }) => path), ...(trustedSettings.denyWrite ?? [])]) {
       const key = filesystemDenyEntryKey(p);
       if (!denyWriteSeen.has(key)) {
         denyWriteSeen.add(key);
@@ -2473,6 +2477,8 @@ export async function annotateWithSandboxViolations(
     && /destination path .*already exists and is not an empty directory/iu.test(annotated);
   if (deniedMetadata || blockedCloneDestination) {
     return `${annotated}\n\`.git\` metadata is protected; rerun outside the sandbox after approval\n`
+      + (/\.git[\\/](?:modules|worktrees)\b/iu.test(annotated)
+        ? "`.git/worktrees` and `.git/modules` are read-only: a sandboxed command cannot add, move or remove a linked worktree or submodule. With very many of them, some are read-only themselves.\n" : "")
       + 'Use the existing shell request with executionMode: "host" and a justification; host approval is required.';
   }
   return annotated;

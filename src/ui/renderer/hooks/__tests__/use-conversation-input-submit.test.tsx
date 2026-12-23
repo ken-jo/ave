@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../../__tests__/support/deferred.js";
+import { requiredFixture } from "../../../../__tests__/support/required-fixture.js";
 import { ConversationInputQueue } from "../../../../engine/conversation-input-queue.js";
 import { CONVERSATION_INPUT_MAX_CHARS, CONVERSATION_INPUT_MAX_ROWS } from "../../../../shared/conversation-input-limits.js";
 import { NO_SHORTCUT_OVERRIDES } from "../../../../shared/shortcuts.js";
@@ -19,13 +20,14 @@ import { discardDeletedSessionDrafts } from "../../state/refused-conversation-dr
 
 type QueueCommand = (command: ConversationInputCommand) => Promise<ConversationInputReply>;
 
-function BusyComposer({ command, subscribe, sessionId = "session", initialAppSource, interceptSubmit, intercepts }: {
+function BusyComposer({ command, subscribe, sessionId = "session", initialAppSource, interceptSubmit, intercepts, guide }: {
   command: QueueCommand;
   subscribe?: (listener: (state: ConversationInputState) => void) => () => void;
   sessionId?: string;
   initialAppSource?: string;
   interceptSubmit?: (text: string) => boolean;
   intercepts?: (text: string) => boolean;
+  guide?: Parameters<typeof useConversationInput>[0]["guide"];
 }) {
   const composerRef = useRef<ComposerHandle>(null);
   const { draft, setDraft, setQuestion } = useComposerDraft();
@@ -35,7 +37,7 @@ function BusyComposer({ command, subscribe, sessionId = "session", initialAppSou
   const input = useConversationInput({
     command, subscribe, composerRef, currentSessionId: sessionId, question, attachments,
     appSource: draft.appSource, draftIdentity: draft, restoreAppDraft,
-    setQuestion, setAttachments, onAsk: vi.fn(), onAbort: vi.fn(),
+    setQuestion, setAttachments, onAsk: vi.fn(), onAbort: vi.fn(), guide,
     ...(interceptSubmit ? { interceptSubmit, draftInterceptedOnSubmit: intercepts?.(question) === true } : {}),
   });
   return (
@@ -126,6 +128,40 @@ describe("after-turn composer submissions", () => {
     expect(composer.command).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       kind: "interrupt", ids: [selected], draft: { text: "current draft" },
     }), expect.anything());
+  });
+
+  it("guides the running turn instead of opening the command menu on the same key, and only while a turn runs", async () => {
+    const inject = vi.fn(async () => ({ ok: true }));
+    const state = { sessionId: "session", snapshot: new ConversationInputQueue().snapshot(), held: false, revision: 1 };
+    const emit = { state: (_state: ConversationInputState) => {} };
+    const command: QueueCommand = async () => ({ ok: true, ...state, running: false, revision: 0 });
+    const subscribe = (listener: (state: ConversationInputState) => void) => { emit.state = listener; return () => {}; };
+    const element = () => <BusyComposer command={command} subscribe={subscribe} guide={{ inject }} />;
+    let mounted: ReturnType<typeof render> | undefined;
+    // The app's command menu listener: registered first, and it re-renders the composer.
+    const openMenu = vi.fn(() => { mounted?.rerender(element()); });
+    window.addEventListener("keydown", openMenu);
+    try {
+      mounted = render(element());
+      await act(async () => {});
+      const field = screen.getByRole<HTMLTextAreaElement>("textbox");
+      fireEvent.input(field, { target: { value: "use the other file" } });
+      const primary = rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true };
+      // Dispatched outside act, as the browser does, so the re-render commits before the next listener.
+      const press = async () => {
+        field.dispatchEvent(new KeyboardEvent("keydown", { key: "k", code: "KeyK", bubbles: true, cancelable: true, ...primary }));
+        await act(async () => {});
+      };
+      await press();
+      expect(inject, "no running turn to guide").not.toHaveBeenCalled();
+      expect(openMenu).toHaveBeenCalledTimes(1);
+      await act(async () => { emit.state({ ...state, running: true }); });
+      await press();
+      expect(inject).toHaveBeenCalledExactlyOnceWith("use the other file", expect.anything(), undefined);
+      expect(openMenu).toHaveBeenCalledTimes(1);
+    } finally {
+      window.removeEventListener("keydown", openMenu);
+    }
   });
 
   it("keeps both Alt+Enter submissions in the composer across the first queue row mount", async () => {
@@ -346,6 +382,22 @@ describe("after-turn composer submissions", () => {
     expect(count).toHaveTextContent("50/50");
     expect(count).toHaveClass("border-warning");
     expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.fullNotice"));
+  });
+
+  it("drops the full notice once the queue has room again, without another queue action", async () => {
+    const queue = new ConversationInputQueue();
+    for (let index = 0; index < CONVERSATION_INPUT_MAX_ROWS; index++) queue.add(`queued ${index}`, "queue");
+    let push: (state: ConversationInputState) => void = () => undefined;
+    const reply = (revision: number) => ({ ok: true as const, sessionId: "session", snapshot: queue.snapshot(), held: false, running: true, revision });
+    render(<BusyComposer command={async () => reply(1)} subscribe={(listener) => { push = listener; return () => undefined; }} />);
+    await act(async () => undefined);
+    const field = screen.getByRole<HTMLTextAreaElement>("textbox");
+    fireEvent.change(field, { target: { value: "keep this draft" } });
+    fireEvent.keyDown(field, { key: "Enter", altKey: true });
+    expect(screen.getByTestId("message-queue-notice")).toHaveTextContent(t("messageQueuePanel.fullNotice"));
+    queue.remove(requiredFixture(queue.snapshot().rows[0]).id);
+    await act(async () => push(reply(2)));
+    expect(screen.queryByText(t("messageQueuePanel.fullNotice"))).toBeNull();
   });
 
   it("keeps an oversized draft and its refusal beside the existing Restore action", async () => {
