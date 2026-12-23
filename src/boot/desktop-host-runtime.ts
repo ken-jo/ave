@@ -31,6 +31,7 @@ import { desktopResourcePath } from "../main/desktop-resource-path.js";
 import { queryWindowsDocumentsDirectory } from "../main/windows-path-kind-launcher.js";
 import { relaunchDesktopHost } from "./desktop-relaunch.js";
 import { settingsFilePath } from "../data/settings-store.js";
+import { logStartStep } from "../main/start-step-log.js";
 import { protectRuntimeSettingsPath } from "../permissions/sensitive-paths.js";
 
 export function createDesktopBootHost(projectRoot: string): BootHost {
@@ -52,6 +53,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
   });
   let capture: AudioCaptureService | undefined;
   const dock = desktopFloatingDock(() => new ElectronFloatingDockSurface(hostDockThemeSource));
+  logStartStep("system language");
   const host: BootHost = {
     execPath: process.execPath,
     userDataPath: app.getPath("userData"),
@@ -126,6 +128,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
       closeDocuments: (signal) => closeMainWindowDocuments(getAppWindows(), signal),
     },
   };
+  logStartStep("first drive query");
   const releaseSettingsPath = protectRuntimeSettingsPath(settingsFilePath(host.userDataPath), host.resourcePath);
   const releaseOAuthOpener = installOAuthLoginOpener(openLogin);
   const releaseApprovalCardPresenters = installApprovalCardPresenters(desktopCardPresenters(desktopApprovalCardPresenters));

@@ -16,6 +16,8 @@ const io = vi.hoisted(() => ({
   realpath: vi.fn(),
   acquireHostInstanceLock: vi.fn(async () => {}),
   sharedBootstrap: vi.fn(),
+  appendFile: vi.fn(),
+  systemLanguages: vi.fn(() => ["en"]),
 }));
 
 vi.unmock("../../shared/windows-drive-locality.js");
@@ -28,6 +30,7 @@ vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
   return {
     ...fs,
+    appendFileSync: io.appendFile,
     accessSync: (file: Parameters<typeof fs.accessSync>[0], mode?: number) => (
       typeof file === "string" && file.endsWith("ave-path-kind.exe") ? io.accessHelper(file) : fs.accessSync(file, mode)
     ),
@@ -48,7 +51,7 @@ vi.mock("electron", () => ({
   app: {
     isPackaged: false,
     getPath: () => "C:\\profile",
-    getPreferredSystemLanguages: () => ["en"],
+    getPreferredSystemLanguages: io.systemLanguages,
   },
   powerMonitor: {},
   session: { fromPartition: vi.fn() },
@@ -235,6 +238,26 @@ describe("desktop host resource startup", () => {
     expect(checkHelper).toHaveBeenCalledWith(win32.join(expectedResources.resourcePath, "windows-path-kind", process.arch, "ave-path-kind.exe"));
     expect(io.spawnHelper).toHaveBeenCalledBefore(io.realpath);
     expect(io.realpath).toHaveBeenCalledBefore(io.sharedBootstrap);
+  });
+
+  it("writes each start step to the log file before the step runs", async () => {
+    vi.stubEnv("AVE_LOG_FILE", "1");
+    const events: string[] = [];
+    io.appendFile.mockImplementation((_path: string, line: string) => { events.push((JSON.parse(line) as { msg: string }).msg); });
+    io.acquireHostInstanceLock.mockImplementationOnce(async () => { events.push("lock"); });
+    io.systemLanguages.mockImplementationOnce(() => { events.push("languages"); return ["en"]; });
+    io.accessHelper.mockImplementationOnce(() => { events.push("drive query"); });
+    io.sharedBootstrap.mockImplementationOnce(async () => { events.push("boot"); });
+    const { app } = await import("electron");
+    Object.defineProperty(app, "isPackaged", { value: true });
+    const { bootstrap } = await import("../../desktop-boot.js");
+    await bootstrap(PROJECT_ROOT, null, () => null, "interactive");
+    expect(events).toEqual([
+      "start step: instance lock", "lock",
+      "start step: system language", "languages",
+      "start step: first drive query", "drive query",
+      "start step: host boot", "boot",
+    ]);
   });
 
   it.each([false, true])("builds the desktop host without global resources (packaged: %s)", async (isPackaged) => {

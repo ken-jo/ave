@@ -34,6 +34,7 @@ import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
 import { DesktopImportError, DesktopIpcLoadError, loadMainStartupDependencies, observeStartupImport } from "./main/startup-dependencies.js";
 import { markPreBoot } from "./main/pre-boot-timing.js";
+import { logStartStep } from "./main/start-step-log.js";
 import { showConfigurationBootError } from "./main/configuration-boot-error.js";
 import { showNativeError } from "./main/desktop-approval-presentation.js";
 import { updateSplashStatus, waitForMinimumBootstrapSplash } from "./main/bootstrap-splash.js";
@@ -185,11 +186,14 @@ async function main() {
     if (isAppQuitRequested()) return null;
     updateSplashStatus("be_main.splashCheckingCerts");
     return loadMainStartupDependencies(
-      () => import("./desktop-boot.js").catch((cause: unknown) => {
-        // The import can fail before quit but be consumed after certificate setup.
-        if (!isAppQuitRequested()) throw cause;
-        throw new DesktopImportError("Could not load desktop boot module", { cause });
-      }),
+      () => {
+        logStartStep("native modules");
+        return import("./desktop-boot.js").catch((cause: unknown) => {
+          // The import can fail before quit but be consumed after certificate setup.
+          if (!isAppQuitRequested()) throw cause;
+          throw new DesktopImportError("Could not load desktop boot module", { cause });
+        });
+      },
       // The settings file is read synchronously here because injection has to
       // happen before the first outbound request, which is well before
       // `bootstrap()` constructs SettingsService.

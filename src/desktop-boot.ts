@@ -4,6 +4,7 @@ import { acquireHostInstanceLock } from "./main/host-instance-lock.js";
 import { isAppQuitRequested } from "./main/app-state.js";
 import { mainDir } from "./main/main-paths.js";
 import { retireWindowsDesktopPathFacts, withWindowsBootPathFacts } from "./shared/windows-boot-path-facts.js";
+import { logStartStep } from "./main/start-step-log.js";
 import { join } from "node:path";
 
 import { bootstrap as bootstrapHost, type BootLaunch } from "./boot.js";
@@ -20,10 +21,12 @@ export async function bootstrap(
 ) {
   startupSignal?.throwIfAborted();
   if (isAppQuitRequested()) return null;
+  logStartStep("instance lock");
   await acquireHostInstanceLock();
   startupSignal?.throwIfAborted();
   if (isAppQuitRequested()) return null;
   const host = createDesktopBootHost(projectRoot);
+  logStartStep("host boot");
   const start = () => bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal, onSandboxCheckStarted);
   if (process.platform !== "win32") return start();
   const lease = leaseDesktopFacts && launch === "interactive" && mainWindow !== null
