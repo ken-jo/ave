@@ -763,7 +763,7 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
   }
   if (!session?.active) {
-    // Outside boot and the desktop lease, one configuration write checks the home root and its own files many times.
+    // Outside boot and the desktop lease, one configuration read or write checks the home root and its own files many times.
     // Share the process only. A short write or a changed DACL can change the very next admission.
     if (isHomeRead(args)
       && !windowsDesktopPathFactsHome() && !runtimePathFactsClosed && process.platform === "win32") {
