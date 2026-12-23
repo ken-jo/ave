@@ -11,7 +11,7 @@ describe("foldPath", () => {
     [String.raw`C:\work\name `, String.raw`c:\work\name `],
     ["C:\\work\\repo\\", String.raw`c:\work\repo`],
     ["C:\\work\\\\repo\\\\", String.raw`c:\work\repo`],
-    [String.raw`C:/Work/repo`, String.raw`c:\work\repo`],
+    ["C:/Work/repo", String.raw`c:\work\repo`],
     [String.raw`C:\work/repo`, String.raw`c:\work\repo`],
     [String.raw`C:\work\.\repo`, String.raw`c:\work\repo`],
     [String.raw`C:\work\..\repo`, String.raw`c:\repo`],
