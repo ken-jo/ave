@@ -2064,6 +2064,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "chatView.approvalScopeGlobal": "모든 곳",
   "chatView.approvalScopeSession": "세션",
   "chatView.approvalScopeRun": "실행",
+  "chatView.waitsAtComputer": "연결한 컴퓨터 앞에서 답해야 할 질문이 있습니다.",
   "chatView.approvalWaitingBand": "승인을 기다리는 중: {tools}. 승인 카드에 답하면 응답이 이어집니다.",
   "chatView.approvalUnansweredNotice": "⚠️ {tools} 승인에 답하지 않아 응답이 중단되었습니다. 다시 요청하면 승인 카드가 다시 표시됩니다 — 이번 1회만 / 이 세션 / 항상 중에서 고르세요.",
   "chatView.permissionReviewSuggestionTitle": "LLM 권한 검증으로 전환",

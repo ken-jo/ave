@@ -189,6 +189,7 @@ async function registerWithGroups(
     webContents: { on: (name: string, fn: (...args: unknown[]) => void) => void };
   },
   groupSeed?: unknown[],
+  approvalGate?: object,
 ) {
   const appState = await import("../../../main/app-state.js");
   if (window && !appState.mainWindowForContents(window.webContents)) await installNativeChatWindow(window);
@@ -246,6 +247,7 @@ async function registerWithGroups(
     memoryManager,
     sessionGoalStore,
     getMainWindow: vi.fn(() => window ?? null),
+    ...(approvalGate && { approvalGate }),
   } as unknown as Parameters<typeof registerChatHandlers>[0]);
   const invoke = (channel: string, ...args: unknown[]) => handlers.get(channel)!(nativeChatFrameEvent(), ...args);
   return { main, groups, createGroupLoop, onLoopCleaned, invoke, memoryManager, sessionGoalStore, lifecycle };
@@ -1425,7 +1427,7 @@ describe("ave:chat:* across several main windows", () => {
   });
 
   describe("of a paired computer", () => {
-    async function pairedComputer() {
+    async function pairedComputer(approvalGate?: object) {
       const appState = await import("../../../main/app-state.js");
       const { createTailnetControllerActor } = await import("../../../main/conversation-command-port.js");
       const desk = fakeMainWindow(1);
@@ -1438,7 +1440,7 @@ describe("ave:chat:* across several main windows", () => {
       appState.registerMainWindow(desk.window as never, "primary");
       const cut = new AbortController();
       appState.registerRemoteWindow(remote.window as never, { id: "laptop", name: "Laptop", ended: cut.signal, remoteUser: actor });
-      const setup = await registerWithGroups(desk.window);
+      const setup = await registerWithGroups(desk.window, undefined, approvalGate);
       const sender = remote.window.webContents;
       const call = (channel: string, ...args: unknown[]) => handlers.get(channel)?.({ sender, senderFrame: sender.mainFrame }, ...args) as Promise<unknown>;
       await call(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID);
@@ -1547,6 +1549,23 @@ describe("ave:chat:* across several main windows", () => {
       expect(await call(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID)).not.toMatchObject({ sessionId });
       await atDesk(CHANNELS.chat.new, undefined, MAIN_CHAT_GROUP_ID);
       await expect(atDesk(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ sessionId: main.sessionId });
+    });
+
+    it("hears that its conversation waits for a card at this computer, and when that is over", async () => {
+      const gate = { waiting: false, changed: () => {} };
+      const { call, remote } = await pairedComputer({
+        waitsAtThisComputer: () => gate.waiting, onConversationInputHoldChanged: (listener: () => void) => { gate.changed = listener; return () => {}; },
+      });
+      const told = () => remote.window.webContents.send.mock.calls.filter(([channel]) => channel === CHANNELS.chat.waitsAtComputer).map(([, state]) => state as unknown);
+      for (const waiting of [true, true, false]) {
+        gate.waiting = waiting;
+        gate.changed();
+      }
+      const state = (waiting: boolean) => ({ chatGroupId: MAIN_CHAT_GROUP_ID, waiting });
+      expect(told().slice(-2)).toEqual([state(true), state(false)]);
+      gate.waiting = true;
+      await call(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID);
+      expect(told().at(-1)).toEqual(state(true));
     });
 
     it("does not take a tile whose own turn runs", async () => {

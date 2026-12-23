@@ -269,6 +269,19 @@ test("a paired computer opens this one, works and answers there as the remote us
       await expect(office.page.getByTestId("ask-user-question-card")).toHaveCount(0);
     });
 
+    await test.step("it says that a card waits at the office", async () => {
+      const tell = (waiting: boolean) => office.app.evaluate(({ BaseWindow, BrowserWindow }, state) => {
+        for (const window of BaseWindow.getAllWindows()) {
+          if (window instanceof BrowserWindow) window.webContents.send("ave:chat:waits-at-computer", { chatGroupId: "main", waiting: state });
+        }
+      }, waiting);
+      await tell(true);
+      await expect(laptop.getByTestId("approval-waiting-band")).toHaveText("연결한 컴퓨터 앞에서 답해야 할 질문이 있습니다.");
+      await laptop.screenshot({ path: testInfo.outputPath("laptop-waits.png") });
+      await tell(false);
+      await expect(laptop.getByTestId("approval-waiting-band")).toHaveCount(0);
+    });
+
     await test.step("the office takes the conversation with its waiting card", async () => {
       await say("Write another");
       await expect(once(laptop)).toBeVisible({ timeout: 30_000 });

@@ -286,6 +286,8 @@ export function ChatGroupSession({
   const onProjectError = env.onProjectError;
   const [bindingNotice, setBindingNotice] = useState<ToastItem | null>(null);
   const [heldElsewhere, setHeldElsewhere] = useState<HeldConversation | null>(takenConversation ?? null);
+  const [waitsAtComputer, setWaitsAtComputer] = useState(false);
+  useEffect(() => api.onChatWaitsAtComputer?.(({ waiting }) => setWaitsAtComputer(waiting)), [api]);
   const reportHeldElsewhere = useCallback((sessionId: string, computer: string) => setHeldElsewhere({ sessionId, computer }), []);
   const reportChatNewRefused = useCallback((error: string, retry?: () => void) => {
     if (!retry) {
@@ -1351,6 +1353,7 @@ export function ChatGroupSession({
         onResolveAskQuestion={dismissAskQuestion}
         approvalSentenceInterceptSubmit={env.approvalSentenceInterceptSubmit}
         pendingApprovals={pendingApprovals}
+        waitsAtComputer={waitsAtComputer}
         busyEnterMode={env.busyEnterMode}
         sideChatPendingAnswer={sideChatPendingAnswer}
         sideChatWorking={sideChat?.streaming ?? false}

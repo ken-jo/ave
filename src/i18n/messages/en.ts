@@ -2062,6 +2062,7 @@ export const en = {
   "chatView.approvalScopeGlobal": "everywhere",
   "chatView.approvalScopeSession": "session",
   "chatView.approvalScopeRun": "run",
+  "chatView.waitsAtComputer": "A question waits at the connected computer.",
   "chatView.approvalWaitingBand": "Waiting for your approval: {tools}. The response continues once you answer the approval card.",
   "chatView.approvalUnansweredNotice": "⚠️ The response stopped because the approval for {tools} was never answered. Ask again to bring the approval card back — choose once, this session, or always.",
   "chatView.permissionReviewSuggestionTitle": "Switch to LLM permission review",

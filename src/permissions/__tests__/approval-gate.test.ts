@@ -1,6 +1,7 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { readFileSync } from "node:fs";
 import { attachApprovalSurface } from "../../main/approval-surfaces.js";
+import { runWithAgentObservationTurn } from "../../tools/agent-observation-context.js";
 import { approvalSurfaceRegistry, updateApprovalSurface } from "../approval-surface-registry.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
@@ -2165,6 +2166,37 @@ describe("a conversation shown on a paired computer", () => {
     await expect(answer(away, card)).resolves.toBeFalsy();
     await answer(office, card);
     await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
+  });
+
+  it("keeps the start of an extension without isolation at the desk, and says there that it waits", async () => {
+    const { desk, laptop, gate, answer, office, away } = setup();
+    const waits = () => gate.waitsAtThisComputer((id) => id === sessionId);
+    const start = { id: "row", label: "Extension", kind: "mcp-stdio", cause: "no-backend" };
+    const waiting = gate.requestAndWait(makeRequest({
+      id: "extension", sessionId, kind: "extension-start", toolName: "extension_start", source: undefined, args: { isolation: "none", starts: [start] },
+      allowedChoices: ["allow-once", "deny-once"], durableApprovalRecordAllowed: false, forceExplicit: true,
+    }));
+    const [card] = sentApprovalCards<ApprovalRequest>(desk);
+    expect(card?.id).toBe("extension");
+    expect(sentApprovalCards(laptop)).toEqual([]);
+    expect(waits()).toBe(true);
+    await expect(answer(away, card)).resolves.toBeFalsy();
+    updateApprovalSurface({ kind: "attach", sessionId, surface: office });
+    gate.refreshRecipients();
+    expect(waits()).toBe(false);
+    expect(settled(desk)).toBe(0);
+    gate.disposeAll();
+    await waiting;
+  });
+
+  it("names the conversation whose turn asks for something that belongs to none", async () => {
+    const { desk, gate } = setup();
+    const waiting = runWithAgentObservationTurn({ sessionId, turnId: "turn" }, () => gate.requestAndWait(makeRequest({ id: "input" })));
+    await vi.waitFor(() => expect(sentApprovalCards(desk)).toHaveLength(1));
+    expect(gate.waitsAtThisComputer((id) => id === sessionId)).toBe(true);
+    expect(gate.waitsAtThisComputer((id) => id === "another")).toBe(false);
+    gate.disposeAll();
+    await waiting;
   });
 
   it("moves a waiting card with its conversation: the old screen loses it before the new one can answer", async () => {

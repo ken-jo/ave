@@ -28,6 +28,7 @@ import { matchesReviewerApprovalBasis, type ReviewerApprovalBasis, type Reviewer
 import { matchesApprovalRuleBasis, type ApprovalRuleBasis } from "./approval-rule-evidence.js";
 import { pendingAnswerDefersAllowSaves, pendingApprovalReasonCode, pendingRuleAsk, spendStandingAnswer, type PermissionQuestion, type StaleAnswerOutcome, type StandingAnswer } from "./pending-answer-policy.js";
 import { NO_APPROVER_MESSAGE, permissionFloorCode, SANDBOX_UNAVAILABLE_REASON, type PermissionDecisionRequest } from "./decision-pipeline.js";
+import { currentTurnSessionId } from "../tools/agent-observation-context.js";
 import { isIssuedToolApprovalWait, withToolApprovalWait, type ToolApprovalWait } from "../tools/executor-ceiling.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { formatApprovalArgs, isExactApprovalText, maskArgsForDisplay, requestedOutputArgsError } from "../shared/approval-args-display.js";
@@ -916,7 +917,9 @@ interface PendingEntry {
   stagedAllowSave?: StagedAllowSave;
   turnSignal?: AbortSignal;
   presentationSignal: AbortSignal;
-  /** Unattributed cards stay with their recipient until that window leaves. */
+  /** The conversation that waits for an unattributed card; it owns nothing of it. */
+  askedDuring?: string;
+  /** Unattributed cards, and those kept at this computer, stay with their recipient until that window leaves. */
   unattributedOwner?: SurfaceRef;
   /** The window that was sent the card; the settle announcement reaches it and whichever renderer shows the session by then. */
   readonly sent: { to: SurfaceRef | null };
@@ -1621,6 +1624,24 @@ export class ApprovalGate implements ApprovalPort {
     return registeredSurface(surface, true);
   }
 
+  /**
+   * The window that answers a card: the one that shows its conversation. Starting an extension without isolation is decided at this
+   * computer (owner decision 2026-12-24), so that card goes to the window in use here when the conversation is open on a paired one.
+   */
+  private cardSurface({ sessionId, kind }: Pick<ApprovalRequest, "sessionId" | "kind">): SurfaceRef | null {
+    const surface = this.liveSurfaceFor(sessionId);
+    return kind === "extension-start" && isRemoteSurface(surface) ? this.liveSurfaceFor(undefined) : surface;
+  }
+
+  /** Whether a conversation open on a paired computer waits for a card that is answered at this one. */
+  waitsAtThisComputer(isConversation: (sessionId: string) => boolean): boolean {
+    return [...this.pending.values()].some((entry) => {
+      const sessionId = entry.sessionId ?? entry.askedDuring;
+      return sessionId !== undefined && entry.rendererRequest !== undefined && entry.projectDelivery === undefined && isConversation(sessionId)
+        && isRemoteSurface(this.liveSurfaceFor(sessionId)) && !isRemoteSurface(entry.unattributedOwner ?? this.cardSurface(entry));
+    });
+  }
+
   hasRemoteToolApprovalRecipient(sessionId: string | undefined, authority: RemoteControllerAuthority | undefined): boolean {
     if (!sessionId || !authority || this.lifetime.signal.aborted || !isRemoteControllerBoundToSession(authority, sessionId)) return false;
     return [...this.pendingObservers].some(observer => observer.canReceiveToolApproval?.(sessionId, authority) === true);
@@ -2159,7 +2180,7 @@ export class ApprovalGate implements ApprovalPort {
     const canDeliverRemotely = () => req.category === "tool" && (req.kind === undefined || req.kind === "tool") &&
       hostTerminal === undefined && userOwnedSurface === undefined && oneShotPermitBinding?.executionMode !== "host" &&
       this.hasRemoteToolApprovalRecipient(req.sessionId, remoteControllerAuthority);
-    if (deliveryProject === undefined && this.liveSurfaceFor(fullReq.sessionId) === null && !canDeliverToPhone() && !canDeliverRemotely()) {
+    if (deliveryProject === undefined && this.cardSurface(fullReq) === null && !canDeliverToPhone() && !canDeliverRemotely()) {
       if (isAborted()) return denyForAbortedTurn(fullReq, executionPlanAudit);
       const headless = this.headlessDenied !== undefined;
       logPermissionEvent("approval_surface_unavailable", {
@@ -2251,6 +2272,7 @@ export class ApprovalGate implements ApprovalPort {
       let checkRecipients: ReturnType<typeof setInterval> | undefined;
       let outputEntry: PendingEntry["requestedOutput"];
       const sent: PendingEntry["sent"] = { to: null };
+      const askedDuring = fullReq.sessionId === undefined ? currentTurnSessionId() : undefined;
       const presentation = new AbortController();
       const projectDelivery: PendingEntry["projectDelivery"] = deliveryProject === undefined ? undefined : { project: deliveryProject, recipient: null };
       const settle = (decision: ApprovalDecision, refusedRecipient?: SurfaceRef): void => {
@@ -2285,7 +2307,7 @@ export class ApprovalGate implements ApprovalPort {
         }
         if (projectDelivery) return;
         try {
-          const currentOwner = this.liveSurfaceFor(fullReq.sessionId);
+          const currentOwner = this.cardSurface(fullReq);
           if (currentOwner && currentOwner !== refusedRecipient && !recipients.includes(currentOwner) &&
               (decision.reasonCode !== "approval-recipient-unresponsive" || !isApprovalRendererUnresponsive(currentOwner))) {
             this.announceSettledToRenderer(fullReq.id, [currentOwner]);
@@ -2348,6 +2370,7 @@ export class ApprovalGate implements ApprovalPort {
       const extensionRows = fullReq.kind === "extension-start" ? extensionStartApprovalRows(fullReq.args) ?? [] : undefined;
       const trustedWindowsStartIds = new Set(extensionRows?.filter(row => row.trustedWindows !== undefined).map(row => row.id));
       this.pending.set(fullReq.id, {
+        ...(askedDuring === undefined ? {} : { askedDuring }),
         sent,
         ...(outputEntry === undefined ? {} : { requestedOutput: outputEntry }),
         ...(ruleAsk === undefined ? {} : { explicitAskRule: true as const }),
@@ -2534,7 +2557,7 @@ export class ApprovalGate implements ApprovalPort {
       let surfaceUnavailable = false;
       try {
         // Resolve the live owner again before sending; a conversation may have moved.
-        const surface = this.liveSurfaceFor(fullReq.sessionId);
+        const surface = this.cardSurface(fullReq);
         if (!surface) {
           if (canDeliverToPhone() || canDeliverRemotely()) return;
           surfaceUnavailable = true;
@@ -2542,7 +2565,7 @@ export class ApprovalGate implements ApprovalPort {
         }
         if (this.lifetime.signal.aborted || !this.pending.has(fullReq.id)) return;
         if (this.refuseUnresponsiveDelivery(fullReq.id, parked, surface)) return;
-        if (fullReq.sessionId === undefined) {
+        if (fullReq.sessionId === undefined || !sameSurface(surface, this.liveSurfaceFor(fullReq.sessionId))) {
           const handoff = (previous: SurfaceRef): void => {
             if (this.pending.get(fullReq.id) !== parked || !sameSurface(parked.unattributedOwner, previous)) return;
             try {
@@ -2655,7 +2678,7 @@ export class ApprovalGate implements ApprovalPort {
   private isRendererOwner(entry: PendingEntry, contents: SurfaceRef | undefined): boolean {
     if (!isSurfaceAttached(contents)) return false;
     if (entry.projectDelivery) return this.ownsProjectDelivery(entry.projectDelivery, contents);
-    return sameSurface(entry.unattributedOwner ?? this.liveSurfaceFor(entry.sessionId), contents);
+    return sameSurface(entry.unattributedOwner ?? this.cardSurface(entry), contents);
   }
 
   // Request-bound renderer operations (answers, remembered choices and scope
@@ -2685,7 +2708,7 @@ export class ApprovalGate implements ApprovalPort {
     entry.rendererRequest = { ...entry.rendererRequest, extensionStartAnswered: Object.fromEntries(answered) };
     try {
       const delivery = entry.projectDelivery;
-      const surface = delivery ? delivery.recipient : this.liveSurfaceFor(entry.sessionId);
+      const surface = delivery ? delivery.recipient : entry.unattributedOwner ?? this.cardSurface(entry);
       if (delivery && (!surface || !this.ownsProjectDelivery(delivery, surface))) return;
       if (isSurfaceAttached(surface)) {
         void Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, entry.rendererRequest, entry.presentationSignal))
@@ -3087,7 +3110,12 @@ export class ApprovalGate implements ApprovalPort {
   refreshRecipients(): void {
     for (const [requestId, entry] of this.pending) {
       if (entry.rendererRequest === undefined || entry.projectDelivery || entry.unattributedOwner || !entry.sent.to) continue;
-      const next = this.liveSurfaceFor(entry.sessionId);
+      const next = this.cardSurface(entry);
+      // One that stays here stays in the window that shows it.
+      if (!sameSurface(next, this.liveSurfaceFor(entry.sessionId))) {
+        entry.unattributedOwner = entry.sent.to;
+        continue;
+      }
       if (!next || sameSurface(next, entry.sent.to)) continue;
       const readers = [entry.sent.to, ...this.refetchedBy.get(requestId) ?? []].filter((reader) => !sameSurface(reader, next));
       this.refetchedBy.delete(requestId);

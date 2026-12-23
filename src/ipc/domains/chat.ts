@@ -793,6 +793,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     turns: GroupTurns;
     inputQueue?: ConversationInputBinding;
     resetting?: boolean;
+    /** What its tile on a paired computer was last told. */
+    waitsHere?: boolean;
   }
   const lifecycle = deps.chatGroupLifecycle;
   const runtimeOf = (record: ChatGroupRecord) => record.runtime as ChatGroupContext | undefined;
@@ -1265,6 +1267,19 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
 
   // Build the primary group before exposing channels so injected runtimes are ready.
   const mainGroup = chatGroupContext(HOME_PLACE);
+  /** A tile of a paired computer learns whether its conversation waits for a card that is answered at this one. */
+  const tellWaiting = (group: ChatGroupContext, always = false): void => {
+    if (!environmentOf(group)) return;
+    const sessionId = group.loop.getSessionId();
+    const waiting = deps.approvalGate?.waitsAtThisComputer?.((candidate) => candidate === sessionId
+      || deps.getSubAgentRunner?.()?.resolveOriginSessionId(candidate) === sessionId) ?? false;
+    if (!always && waiting === (group.waitsHere ?? false)) return;
+    group.waitsHere = waiting;
+    sendToWebContents(contentsOf(group), CHANNELS.chat.waitsAtComputer, { chatGroupId: group.place?.tileId, waiting }, log);
+  };
+  deps.approvalGate?.onConversationInputHoldChanged?.(() => {
+    for (const group of chatGroupRuntimes(lifecycle?.active())) tellWaiting(group);
+  });
   const pages = registerTranscriptHandlers((event, id, channel) => {
     const address = captureGroupAddress(event, id, channel);
     const { document, label, sender } = address;
@@ -1896,6 +1911,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         async (group, isCurrent) => ({ group, isCurrent, history: (await readThread({ deadlineMs: TURN_DEADLINE_MS, loop: group.address })).reply as unknown as LiveChatHistory }));
       if (!isCurrent()) return { ok: false, error: "chat-group-closed" };
       // Taken last: a frame sent after this follows the answer.
+      tellWaiting(group, true);
       const live = history.replay ? undefined : group.liveTurn.current();
       return { ...history, ...(live && { live }) };
     } catch (error) {

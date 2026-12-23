@@ -62,6 +62,7 @@ export const REMOTE_EVENTS: readonly string[] = [
   CHANNELS.chat.fallback,
   CHANNELS.chat.queueUpdated,
   CHANNELS.chat.groupMoved,
+  CHANNELS.chat.waitsAtComputer,
   CHANNELS.approval.request,
   CHANNELS.approval.settled,
   CHANNELS.askUserQuestion.request,

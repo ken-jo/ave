@@ -659,6 +659,7 @@ describe("preload contextBridge world shape lock", () => {
           "onChatSessionsChanged": "function",
           "onChatSessionsDeleted": "function",
           "onChatStream": "function",
+          "onChatWaitsAtComputer": "function",
           "onMarketplaceAnnouncements": "function",
           "onMarketplaceUpdatesAvailable": "function",
           "onMemorySaveResult": "function",

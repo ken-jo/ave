@@ -648,6 +648,8 @@ export type AvePreloadApi = {
   chatNew: (project?: { projectRoot?: string; projectName?: string }, options?: import("../../shared/chat-history-types.js").ChatNewOptions) => Promise<import("../../shared/chat-history-types.js").ChatNewReply>;
   chatSessions: (opts?: SessionListQuery) => Promise<SessionListResult>;
   /** Conversation rows or pins changed outside this renderer (the app-control API); refetch the list and pins. */
+  /** On the screen of a paired computer: whether this conversation waits for a card that is answered at the opened one. */
+  onChatWaitsAtComputer?: (handler: (state: { waiting: boolean }) => void) => () => void;
   /** A tile of this window lost its conversation to another computer, or got one from there: what it shows has to be read again. */
   onChatGroupMoved?: (handler: (moved: import("../../shared/chat-history-types.js").ChatGroupMoved) => void) => () => void;
   onChatSessionsChanged: (handler: () => void) => () => void;

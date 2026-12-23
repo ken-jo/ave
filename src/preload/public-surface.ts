@@ -128,6 +128,8 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       : ipcRenderer.invoke(CHANNELS.chat.new, project, chatGroupId, options),
   chatSessions: async (opts?: SessionListQuery) =>
     ipcRenderer.invoke(CHANNELS.chat.sessions, opts) as Promise<SessionListResult>,
+  onChatWaitsAtComputer: (handler: (state: { waiting: boolean }) => void) =>
+    subscribeForChatGroup(CHANNELS.chat.waitsAtComputer, chatGroupId, handler),
   onChatGroupMoved: (handler: (moved: ChatGroupMoved) => void) => {
     const listener = (_event: unknown, moved: ChatGroupMoved) => handler(moved);
     ipcRenderer.on(CHANNELS.chat.groupMoved, listener);

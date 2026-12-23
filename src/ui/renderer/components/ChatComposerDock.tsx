@@ -141,6 +141,8 @@ export interface ChatComposerDockProps {
   onOpenApprovalQueue?: () => void;
   /** Approvals this conversation's turn is parked on; the band above the queue names them. */
   pendingApprovals: readonly ApprovalRequest[];
+  /** A card for this conversation waits at the computer that is opened here. */
+  waitsAtComputer?: boolean;
   askQuestions: AskUserQuestionRequest[];
   onResolveAskQuestion: (id: string) => void;
   /** Active project — drives the empty-state project selector trigger label. */
@@ -353,6 +355,7 @@ export function ChatComposerDock({
   onOpenPermissions,
   onOpenApprovalQueue,
   pendingApprovals,
+  waitsAtComputer = false,
   askQuestions,
   onResolveAskQuestion,
   activeProject,
@@ -424,7 +427,7 @@ export function ChatComposerDock({
       data-composer-surface="main"
     >
       <div className={`${dockColumnClass} px-3`} data-testid="composer-queue-dock">
-        <ApprovalWaitingBand pendingApprovals={pendingApprovals} />
+        <ApprovalWaitingBand pendingApprovals={pendingApprovals} waitsAtComputer={waitsAtComputer} />
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={onMessageQueueSendNow}
@@ -634,9 +637,9 @@ export function ComposerVisionUnsupportedHint({ llmModel }: { llmModel: string }
  * would show a turn that has simply stopped moving and a queue that never
  * drains. Its frame follows the queue card below it; the icon carries the warning state.
  */
-function ApprovalWaitingBand({ pendingApprovals }: { pendingApprovals: readonly ApprovalRequest[] }) {
+function ApprovalWaitingBand({ pendingApprovals, waitsAtComputer }: { pendingApprovals: readonly ApprovalRequest[]; waitsAtComputer: boolean }) {
   const { t } = useTranslation();
-  if (pendingApprovals.length === 0) return null;
+  if (pendingApprovals.length === 0 && !waitsAtComputer) return null;
   const tools = [...new Set(pendingApprovals.map((req) => req.toolName))].join(", ");
   return (
     <div
@@ -648,7 +651,7 @@ function ApprovalWaitingBand({ pendingApprovals }: { pendingApprovals: readonly 
       data-signal="approval"
     >
       <ShieldQuestion className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
-      <span className="min-w-0 truncate">{t("chatView.approvalWaitingBand", { tools })}</span>
+      <span className="min-w-0 truncate">{pendingApprovals.length > 0 ? t("chatView.approvalWaitingBand", { tools }) : t("chatView.waitsAtComputer")}</span>
     </div>
   );
 }

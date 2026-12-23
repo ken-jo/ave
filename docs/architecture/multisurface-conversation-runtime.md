@@ -422,7 +422,9 @@ come down one stream. Both pass a hidden window of the opened computer
 - **Cards and questions.** The window owns those of its conversations, so they show
   on the opening computer only, and an answer is recorded as `paired-computer`. What
   an answer remembers means the same as at the desk. A request that belongs to no
-  conversation, such as a change of the permission mode, asks at the opened computer;
+  conversation, such as a change of the permission mode, asks at the opened computer,
+  and so does the start of an extension without isolation. The tile that waits for
+  such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
   changes of rules, extensions, pairing and isolation are not among the calls.
 - **One screen at a time.** Opening a conversation there that is open here moves it: the
   tile's loop, running turn, waiting messages and cards change their place
