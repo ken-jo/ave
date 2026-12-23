@@ -199,6 +199,17 @@ describe("native publisher verifier simulations", () => {
     await expect(authenticateClaudeCodeExecutable(executable, SOURCE, CONTENT_HASH, "darwin", "arm64", releaseFetch as unknown as typeof fetch)).rejects.toBeInstanceOf(ClaudeCodeAuthenticityError);
   });
 
+  it.each(["before", "during"] as const)("refuses an app bundle whose sealed resource changes %s platform verification", async (when) => {
+    const executable = await artifact();
+    const { writeFileSync } = await import("node:fs");
+    const resource = `${executable}-Info.plist`;
+    writeFileSync(resource, when === "before" ? "replacement" : CONTENT);
+    processReply = () => { writeFileSync(resource, "replacement"); return ""; };
+    await expect(authenticateClaudeCodeExecutable(executable, SOURCE, CONTENT_HASH, "darwin", "arm64", releaseFetch as unknown as typeof fetch,
+      [{ executable: resource, contentHash: CONTENT_HASH }])).rejects.toBeInstanceOf(ClaudeCodeAuthenticityError);
+    expect(calls).toHaveLength(when === "before" ? 0 : 1);
+  });
+
   it("refuses unsupported platforms before any verifier executes", async () => {
     await expect(authenticate("freebsd")).rejects.toBeInstanceOf(ClaudeCodeAuthenticityError);
     expect(calls).toEqual([]);

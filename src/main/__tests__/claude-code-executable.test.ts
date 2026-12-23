@@ -198,7 +198,7 @@ describe("subscription executable admission", () => {
   ] as const)("admits authenticated default cask layout %s/%s on %s with 0775 package directories", async (prefix, cask, platform) => {
     const f = await caskFixture(prefix, cask, platform);
     const proof = await pinClaudeCodeExecutable(f.launcher, f.runtime, f.discovery, RELEASE_FETCH);
-    expect(authenticity.authenticateClaudeCodeExecutable).toHaveBeenCalledWith(proof.executable, f.source, expect.any(String), platform, process.arch, RELEASE_FETCH);
+    expect(authenticity.authenticateClaudeCodeExecutable).toHaveBeenCalledWith(proof.executable, f.source, expect.any(String), platform, process.arch, RELEASE_FETCH, []);
     await expect(proof.verify()).resolves.toBeUndefined();
     await proof.discard();
   });
@@ -405,7 +405,7 @@ describe("subscription runtime copies across starts", () => {
       expect(copies(f.runtime)).toEqual([`executable-${sha256(f.source)}`]);
       expect(authenticity.authenticateClaudeCodeExecutable).toHaveBeenCalledTimes(2);
       expect(authenticity.authenticateClaudeCodeExecutable).toHaveBeenLastCalledWith(second.executable, f.source, sha256(f.source),
-        f.discovery.platform, process.arch, RELEASE_FETCH);
+        f.discovery.platform, process.arch, RELEASE_FETCH, []);
       await expect(second.verify()).resolves.toBeUndefined();
     } finally { await second.discard(); }
   });
@@ -572,6 +572,118 @@ describe("subscription runtime copies across starts", () => {
       expect(readdirSync(extra).sort()).toEqual([`lease-${pid}`, "notes.txt", runtimeFile].sort());
       expect(readdirSync(nested).sort()).toEqual(["data", `lease-${pid}`, runtimeFile].sort());
     } finally { await proof.discard(); }
+  });
+});
+
+describe.skipIf(process.platform === "win32")("macOS app bundle installations", () => {
+  const RESOURCES = ["CodeResources", "Info.plist", "_CodeSignature/CodeResources"];
+  const BUNDLE_FILES = ["MacOS/claude", ...RESOURCES];
+  const copies = (runtime: string): string[] => readdirSync(runtime).filter((name) => name.startsWith("executable-")).sort();
+
+  // The native installer's layout: launcher -> versions/<v> -> versions/bundles/<v>@<hash>/claude.app/Contents/MacOS/claude.
+  async function bundleFixture() {
+    const f = await fixture("darwin");
+    const versions = join(f.root, "versions");
+    const contents = join(versions, "bundles", "2.1.357@72a7498efce8.cde11c0b", "claude.app", "Contents");
+    const source = writeNativeExecutable(join(contents, "MacOS", "claude"), nativeExecutableBytes("darwin"));
+    mkdirSync(join(contents, "_CodeSignature"), { mode: 0o755 });
+    for (const name of RESOURCES) writeFileSync(join(contents, name), `fixture ${name}`, { mode: 0o644 });
+    for (const name of BUNDLE_FILES) utimesSync(join(contents, name), fixtureTimestamp, fixtureTimestamp);
+    symlinkSync(source, join(versions, "2.1.357"));
+    rmSync(f.source);
+    symlinkSync(join(versions, "2.1.357"), f.source);
+    return { ...f, launcher: f.source, source, contents };
+  }
+  const pin = (f: Awaited<ReturnType<typeof bundleFixture>>) => pinClaudeCodeExecutable(f.launcher, f.runtime, f.discovery, RELEASE_FETCH);
+  const copiedContents = (executable: string): string => dirname(dirname(executable));
+
+  it("seals the whole bundle in its layout, authenticates it there and starts from it", async () => {
+    const f = await bundleFixture();
+    const proof = await pin(f);
+    try {
+      expect(copies(f.runtime).map((directory) => join(f.runtime, directory, "claude.app", "Contents", "MacOS", "claude"))).toEqual([proof.executable]);
+      for (const name of BUNDLE_FILES) {
+        const copy = join(copiedContents(proof.executable), name);
+        expect(readFileSync(copy)).toEqual(readFileSync(join(f.contents, name)));
+        expect(statSync(copy).mode & 0o777).toBe(0o500);
+      }
+      expect(authenticity.authenticateClaudeCodeExecutable).toHaveBeenCalledWith(proof.executable, f.source, expect.any(String), "darwin", process.arch,
+        RELEASE_FETCH, RESOURCES.map((name) => expect.objectContaining({ executable: join(copiedContents(proof.executable), name) })));
+      await expect(proof.verify()).resolves.toBeUndefined();
+    } finally { await proof.discard(); }
+  });
+
+  it("reuses the copy while the bundle is unchanged", async () => {
+    const f = await bundleFixture();
+    const first = await pin(f);
+    const inode = fileInode(first.executable);
+    await first.discard();
+    const second = await pin(f);
+    try {
+      expect(second.executable).toBe(first.executable);
+      expect(fileInode(second.executable)).toBe(inode);
+      expect(second.identity).toBe(first.identity);
+      expect(copies(f.runtime)).toHaveLength(1);
+    } finally { await second.discard(); }
+  });
+
+  it.each(BUNDLE_FILES)("refuses the next verification after %s changes in the copy, and replaces that copy", async (name) => {
+    const f = await bundleFixture();
+    const first = await pin(f);
+    const changed = join(copiedContents(first.executable), name);
+    utimesSync(changed, fixtureTimestamp, fixtureTimestamp);
+    changeBytesKeepingMetadata(changed);
+    await expect(first.verify()).rejects.toThrow();
+    await first.discard();
+    const second = await pin(f);
+    try {
+      expect(readFileSync(changed)).toEqual(readFileSync(join(f.contents, name)));
+      expect(copies(f.runtime)).toHaveLength(1);
+    } finally { await second.discard(); }
+  });
+
+  it.each(BUNDLE_FILES)("refuses the next verification after %s changes in the installation", async (name) => {
+    const f = await bundleFixture();
+    const proof = await pin(f);
+    try {
+      changeBytesKeepingMetadata(join(f.contents, name));
+      await expect(proof.verify()).rejects.toThrow("Subscription executable changed");
+    } finally { await proof.discard(); }
+  });
+
+  it("refuses a link inside the bundle and leaves no copy", async () => {
+    const f = await bundleFixture();
+    symlinkSync(join(f.contents, "Info.plist"), join(f.contents, "linked"));
+    await expect(pin(f)).rejects.toThrow("unsupported entry");
+    expect(copies(f.runtime)).toEqual([]);
+    expect(authenticity.authenticateClaudeCodeExecutable).not.toHaveBeenCalled();
+  });
+
+  it("removes a rejected bundle copy", async () => {
+    const f = await bundleFixture();
+    vi.mocked(authenticity.authenticateClaudeCodeExecutable).mockRejectedValue(new authenticity.ClaudeCodeAuthenticityError());
+    await expect(pin(f)).rejects.toBeInstanceOf(authenticity.ClaudeCodeAuthenticityError);
+    expect(copies(f.runtime)).toEqual([]);
+  });
+
+  it("sweeps a single-file copy after an update to a bundle, and a bundle copy after the next update", async () => {
+    const f = await bundleFixture();
+    rmSync(f.launcher);
+    writeNativeExecutable(f.launcher, nativeExecutableBytes("darwin"));
+    const single = await pin(f);
+    expect(basename(single.executable)).toBe("runtime");
+    await single.discard();
+    rmSync(f.launcher);
+    symlinkSync(f.source, f.launcher);
+    const bundle = await pin(f);
+    expect(copies(f.runtime)).toEqual([basename(join(copiedContents(bundle.executable), "..", ".."))]);
+    await bundle.discard();
+    writeFileSync(join(f.contents, "Info.plist"), "next release");
+    const next = await pin(f);
+    try {
+      expect(next.executable).not.toBe(bundle.executable);
+      expect(copies(f.runtime)).toHaveLength(1);
+    } finally { await next.discard(); }
   });
 });
 
