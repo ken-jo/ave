@@ -777,17 +777,16 @@ describe("common subscription runtime IPC", () => {
       .toEqual([{ kind: "none", reason: "no-model-selected" }]));
   });
 
-  it("asks every subscription for its status once, behind the first settings read that finds no provider", async () => {
+  it("starts no subscription runtime for a settings read that finds no provider", async () => {
     const { deps } = makeStatefulSelectionDeps({
       provider: "openai", vendors: { openai: { model: "", baseUrl: null } }, activeChatRuntime: { kind: "api" },
     });
-    runtime.getStatus.mockReturnValue(new Promise(() => {}));
     const { registerSettingsHandlers } = await import("../settings.js");
     registerSettingsHandlers(deps as never);
     await expect(invoke(CHANNELS.settings.get)).resolves.toMatchObject({ activeChatModel: { reason: "no-connected-provider" } });
-    await invoke(CHANNELS.settings.get);
-    await vi.waitFor(() => expect(runtime.getStatus.mock.calls.map(([provider]) => provider).sort())
-      .toEqual(["chatgpt-plan", "claude-code", "codex", "grok-build", "kimi-code"]));
+    // Longer than the lazy load of the runtime service takes.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(runtime.getStatus).not.toHaveBeenCalled();
   });
 
   it("serves settings status and catalog reads from the runtime cache unless the user asks to check again", async () => {
