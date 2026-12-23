@@ -1112,6 +1112,71 @@ describe("LLM model list sync", () => {
     expect((result as { message: string }).message).toContain("SELF_SIGNED_CERT_IN_CHAIN");
   });
 
+  describe("model kinds stated outside the chat list", () => {
+    const CASES = [
+      {
+        vendor: "openrouter", baseUrl: "https://openrouter.ai/api/v1", kindUrl: "https://openrouter.ai/api/v1/models?output_modalities=embeddings%2Cdecisions",
+        kinds: { data: [
+          { id: "a/embedder", architecture: { output_modalities: ["embeddings"] } },
+          { id: "a/judge", architecture: { output_modalities: ["decisions"] } },
+        ] },
+        entries: [["chat-model", undefined], ["a/embedder", ["embeddings"]], ["a/judge", ["decisions"]]],
+      },
+      {
+        vendor: "ollama", baseUrl: "http://localhost:11434/v1", kindUrl: "http://localhost:11434/api/tags",
+        kinds: { models: [
+          { name: "chat-model", capabilities: ["completion", "tools"] },
+          { name: "embedder:latest", capabilities: ["embedding"] },
+          { name: "judge:4b", capabilities: ["decision"] },
+          { name: "unstated:latest" },
+          { name: "painter:latest", capabilities: ["image"] },
+        ] },
+        entries: [["chat-model", ["text"]], ["embedder:latest", ["embedding"]], ["judge:4b", ["decision"]]],
+      },
+      {
+        vendor: "lmstudio", baseUrl: "http://localhost:1234/v1", kindUrl: "http://localhost:1234/api/v1/models",
+        kinds: { models: [{ key: "chat-model", type: "llm" }, { key: "embedder", type: "embedding" }] },
+        entries: [["chat-model", ["text"]], ["embedder", ["embedding"]]],
+      },
+    ] as const;
+    const list = (vendor: string, baseUrl: string, fetchImpl: typeof fetch) => listLlmModelsFromSettings(
+      makeSettingsService({ provider: vendor, baseUrl }) as never, { vendor }, guardedFetchOptions(fetchImpl));
+
+    it.each(CASES)("adds the kinds $vendor states without changing its chat list", async ({ vendor, baseUrl, kindUrl, kinds, entries }) => {
+      const fetchImpl = vi.fn<typeof fetch>(async (input) => Response.json(String(input) === kindUrl ? kinds : { data: [{ id: "chat-model" }] }));
+      const result = await list(vendor, baseUrl, fetchImpl);
+      expect(result).toMatchObject({ ok: true, models: ["chat-model"], complete: true });
+      expect(result.ok && result.modelEntries?.map((entry) => [entry.id, entry.outputModalities])).toEqual(entries);
+      expect(fetchImpl.mock.calls.map(([url]) => String(url))).toEqual([`${baseUrl}/models`, kindUrl]);
+    });
+
+    it("keeps the host a local server passes a model on to, with or without a stated kind", async () => {
+      const [, ollama] = CASES;
+      const result = await list(ollama.vendor, ollama.baseUrl, async (input) => Response.json(String(input) === ollama.kindUrl
+        ? { models: [
+          { name: "far-embedder", capabilities: ["embedding"], remote_host: "https://models.example:443" },
+          { name: "far-untagged", remote_host: "https://models.example" },
+        ] }
+        : { data: [{ id: "far-embedder" }, { id: "far-untagged" }, { id: "near" }] }));
+      expect(result.ok && result.modelEntries).toEqual([
+        { id: "far-embedder", outputModalities: ["embedding"], remoteHost: "models.example" },
+        { id: "far-untagged", remoteHost: "models.example" },
+        { id: "near" },
+      ]);
+    });
+
+    it.each([
+      ["is missing", async () => new Response("", { status: 404 })],
+      ["is not a list", async () => new Response("<html>")],
+      ["cannot be reached", async () => { throw new TypeError("fetch failed"); }],
+    ])("keeps the chat list when the second list %s", async (_how, second) => {
+      for (const { vendor, baseUrl, kindUrl } of CASES) {
+        const result = await list(vendor, baseUrl, async (input) => String(input) === kindUrl ? await second() : Response.json({ data: [{ id: "chat-model" }] }));
+        expect(result).toMatchObject({ ok: true, models: ["chat-model"], modelEntries: [{ id: "chat-model" }], complete: true });
+      }
+    });
+  });
+
   it("uses the injected transport rather than the ambient fetch", async () => {
     const ambient = vi.fn(async () => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", ambient);
@@ -1126,7 +1191,7 @@ describe("LLM model list sync", () => {
         guardedFetchOptions(fetchImpl),
       );
       expect(result).toMatchObject({ ok: true, models: ["m-1"] });
-      expect(fetchImpl).toHaveBeenCalledOnce();
+      expect(fetchImpl).toHaveBeenCalled();
       expect(ambient).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
@@ -1470,6 +1535,9 @@ describe("vendor /models paged listings", () => {
       guardedFetchOptions(fetchImpl),
     );
     expect(result).toMatchObject({ ok: true, models: ["gemini-3.8-flash", "gemini-3.5-flash-lite"], complete: true });
+    expect(result.ok && result.modelEntries?.filter((entry) => entry.outputModalities)).toEqual([
+      expect.objectContaining({ id: "text-embedding-005", outputModalities: ["embedding"] }),
+    ]);
     expect(fetchImpl.mock.calls.map(([url]) => String(url))).toEqual([
       "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
       "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000&pageToken=page-2",

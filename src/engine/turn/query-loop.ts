@@ -53,7 +53,7 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
-import { contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
+import { compactRearmGrowth, contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
@@ -75,10 +75,8 @@ import {
   resolveModelPricing,
   type ModelPricingRoute,
   type ResolvedModelPricing,
-  type ServedPricingRoute,
-  type ServedRouteEvidence,
 } from "../../shared/model-pricing.js";
-import { configuredEndpointId } from "../llm/pricing.js";
+import { servedPricingRoute } from "../llm/pricing.js";
 import { resolvePricingOverrides, type PricingOverride } from "../../shared/pricing-overrides.js";
 import { isA2AQuestionInputRequiredControl } from "../../tools/agent-send.js";
 import {
@@ -123,7 +121,6 @@ const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
 // A few recoverable tool failures do not justify an early progress notification.
 const PROGRESS_NUDGE_TOOL_ERROR_THRESHOLD = 3;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
-const ROUND_COMPACT_REARM_GROWTH_FACTOR = 0.25;
 // Images from earlier turns become a placeholder at the turn boundary; inside a turn they stay, so a long screenshot
 // turn compacts before it reaches the smallest documented per-request image limit (Claude: 100 images on models with
 // a 200k-token window, platform.claude.com/docs/en/build-with-claude/vision), at the same 0.8 fill as the token preflight.
@@ -524,10 +521,7 @@ export async function queryLoop(
       self.deps.settingsService.get("chat").progressNudgeRounds;
     // Re-arm only after sufficient growth following an ineffective in-turn compaction.
     let roundCompactArmedAbove = 0;
-    const roundCompactRearmGrowth = Math.max(
-      1_000,
-      Math.floor(runtimeContextBudget.preflight * ROUND_COMPACT_REARM_GROWTH_FACTOR),
-    );
+    const roundCompactRearmGrowth = compactRearmGrowth(runtimeContextBudget.preflight);
     // Accumulate raw continuation text and reasoning; append and notify once for the final merged answer.
     let continuationsRun = 0;
     let continuationCarryText = "";
@@ -1108,6 +1102,17 @@ export async function queryLoop(
         content: storedText(carryTextAtStreamStart + streamedText, true),
         thought: carryThoughtAtStreamStart + streamedThought,
       });
+      // A failed round's shown text stays above the notice that ends the turn. Not marked interrupted: nobody stopped it.
+      const keepShownText = () => {
+        const { content } = renderPartial();
+        if (content.trim() === "") return;
+        self.history.append({
+          role: "assistant",
+          content,
+          // Reuse the snapshot row ID to prevent recovery from displaying both copies.
+          ...(roundJournal ? { meta: { messageId: roundJournal.currentRoundRowId() } } : {}),
+        });
+      };
       // The rows this request carries; a row appended after assembly was not sent with it.
       const requestRows = requestForRound.messages;
       // The request as sent, kept for compaction's cached prefix once the provider reports prompt-cache use for it.
@@ -1156,6 +1161,11 @@ export async function queryLoop(
             streamedText += text;
             roundJournal?.notePartial(renderPartial);
             callbacks?.onTextDelta?.(text);
+          },
+          onTextReplaced: (text: string) => {
+            streamedText = text;
+            roundJournal?.notePartial(renderPartial);
+            callbacks?.onTextReplaced?.(carryTextAtStreamStart + text);
           },
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: (request) => {
@@ -1233,6 +1243,7 @@ export async function queryLoop(
         const userMsg =
           t("be_conversationLoop.contextErrorUserMessage");
         callbacks?.onError?.(userMsg, "context-error");
+        keepShownText();
         // Host error notices need systemNotice metadata so they cannot impersonate assistant replies.
         self.history.append({
           role: "assistant",
@@ -1344,10 +1355,12 @@ export async function queryLoop(
           );
           if (compacted) {
             const recoveredMessage = self.rateLimitCompactMessage(stream);
-            callbacks?.onTextDelta?.(recoveredMessage);
+            const { content: shownText } = renderPartial();
+            const addedText = shownText.trim() === "" ? recoveredMessage : `\n\n${recoveredMessage}`;
+            callbacks?.onTextDelta?.(addedText);
             self.history.append({
               role: "assistant",
-              content: recoveredMessage,
+              content: shownText + addedText,
             });
             return withServingIdentity({
               text: recoveredMessage,
@@ -1358,6 +1371,8 @@ export async function queryLoop(
           }
         }
         callbacks?.onError?.(stream.userMessage, "stream-error", stream.classification);
+        // A declined answer stays out: later requests keep being declined while its text is in them.
+        if (stream.classification !== "refusal") keepShownText();
         self.history.append({
           role: "assistant",
           content: stream.userMessage,
@@ -2401,22 +2416,6 @@ function toolResultMeta(
   };
 }
 
-/**
- * A request answered from under a configured endpoint can use the primary route's report
- * only when that endpoint is the primary's own setting. A fallback that keeps the vendor
- * and model but is configured elsewhere, even on the same host or under the vendor's own
- * API path, does not qualify. A request on a vendor's default route names its canonical base.
- */
-function servedPricingRoute(evidence: ServedRouteEvidence, primaryBaseUrl: string | undefined): ServedPricingRoute {
-  if (evidence.kind === "unknown") return { kind: "unknown" };
-  const servedByPrimarySetting = primaryBaseUrl !== undefined && evidence.configuredBaseId === configuredEndpointId(primaryBaseUrl);
-  if (evidence.kind === "vendor-native") {
-    if (evidence.configuredBaseId === undefined) return { kind: "vendor-native", base: evidence.base };
-    return servedByPrimarySetting ? { kind: "vendor-native", base: primaryBaseUrl } : { kind: "vendor-native" };
-  }
-  return servedByPrimarySetting ? { kind: "report-endpoint", base: primaryBaseUrl } : { kind: "unknown" };
-}
-
 // Record API usage only with a verified serving identity.
 function appendUsageForServingModel(
   usageByModel: TokenUsageByModel[],
@@ -2491,6 +2490,7 @@ export async function finalizeAfterRoundCap(
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     })) {
       if (event.type === "text_delta") text += event.text;
+      else if (event.type === "text_replaced") text = event.text;
       else if (event.type === "message_complete") {
         completed = true;
         usage = event.usage;

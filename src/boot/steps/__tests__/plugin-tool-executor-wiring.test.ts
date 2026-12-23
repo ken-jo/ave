@@ -662,7 +662,6 @@ it.each(["host-shutdown", "scope-before-quit", "refusal-before-quit"] as const)(
     disposeRefreshActiveLlmWildcard: stop,
     memoryMaintenanceCoordinator: { stop },
     memoryCaptureService: { stop },
-    preferenceRefreshService: { stop },
     routinesScheduler: { stop },
     alertsService: { stop },
     conversationLoop: { abortCurrentTurn: stop },

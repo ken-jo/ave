@@ -52,6 +52,7 @@ async function seedE2ePlugins(
           "Minimal plugin used by plugin active/inactive E2E coverage.",
         entry: "dist/hostPlugin.js",
         requires: { minAppVersion: "0.12.0", hostProtocol: "5" },
+        configSchema: { properties: { notify: { type: "boolean", default: false }, note: { type: "string" } } },
         tools: [
           {
             name: "e2e_toggle_ping",
