@@ -47,11 +47,13 @@ function pairedId(req: IncomingMessage, receiver: OwnComputerReceiver, actorId: 
 export async function routeOwnComputer(
   req: IncomingMessage,
   res: ServerResponse,
-  { path, body, actorId, receiver, assertIdentity, sendJson }: {
+  { path, body, actorId, receiver, environmentTicket, assertIdentity, sendJson }: {
     readonly path: string;
     readonly body: unknown;
     readonly actorId: TailnetShareActorId;
     readonly receiver: OwnComputerReceiver;
+    /** Absent while this computer cannot be opened as a work environment. */
+    readonly environmentTicket?: (pairingId: string) => string;
     readonly assertIdentity: () => void;
     readonly sendJson: (res: ServerResponse, status: number, payload: unknown) => void;
   },
@@ -77,6 +79,7 @@ export async function routeOwnComputer(
   if (pairingId === null) return refuse();
   switch (action) {
     case "self": return accept({});
+    case "open": return environmentTicket ? accept({ ticket: environmentTicket(pairingId) }) : answer({ ok: false, error: "unavailable" });
     case "leave": await receiver.cut(pairingId, "there"); return accept({});
     default: return sendJson(res, 404, { ok: false, error: "not-found" });
   }

@@ -1,6 +1,7 @@
 /** Both sides of the person's own computers, as the settings page and the listener use them. */
 import { createHostSecretStore } from "../lib/host-secret-store.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
+import type { RemoteEnvironmentIngress } from "../api/tailnet-remote-environment.js";
 import type { OwnComputersSnapshot } from "../shared/own-computers.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { createOwnComputerJobAgent } from "./own-computer-job-agent.js";
@@ -12,6 +13,7 @@ import { readOwnComputers } from "./own-computer-list.js";
 import { createOwnComputerReceiver, type OwnComputerReceiver } from "./own-computer-receiver.js";
 import { openOwnComputerRecords } from "./own-computer-records.js";
 import { createOwnComputerSender } from "./own-computer-sender.js";
+import { createRemoteEnvironmentAdmission } from "./remote-environment-admission.js";
 import { openWorkPermissions, type WorkPermissions } from "./work-permissions.js";
 import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runtime.js";
 
@@ -26,6 +28,8 @@ export interface OwnComputers {
   readonly work: WorkPermissions;
   /** Answers what a paired computer asks about jobs. */
   readonly answerJobs: AnswerPaired;
+  /** Lets paired computers open this one as a work environment; absent while nothing answers them. */
+  readonly remoteEnvironment?: RemoteEnvironmentIngress;
   /** Jobs this computer handed over. */
   readonly sent: OwnComputerJobClient;
   /** Either direction: ids are unique across both lists. */
@@ -33,10 +37,11 @@ export interface OwnComputers {
   subscribe(listener: () => void): () => void;
 }
 
-export async function createOwnComputers({ authorizer, encryption, jobRunner }: {
+export async function createOwnComputers({ authorizer, encryption, jobRunner, answerEnvironment }: {
   readonly authorizer: TailnetPairedSharingRuntime["authorizer"];
   readonly encryption: SecretEncryption;
   readonly jobRunner: () => JobRunner | undefined;
+  readonly answerEnvironment?: RemoteEnvironmentIngress["answer"];
 }): Promise<OwnComputers> {
   const records = await openOwnComputerRecords();
   const receiver = createOwnComputerReceiver({
@@ -71,11 +76,14 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner }: 
   way.receive(createOwnComputerJobAgent(jobs, way.address));
   work.refresh();
   jobs.refresh();
+  const admission = createRemoteEnvironmentAdmission({ receiver });
+  records.subscribe(admission.refresh);
 
   return {
     receiver,
     work,
     answerJobs: way.answer,
+    ...(answerEnvironment ? { remoteEnvironment: { admission, origin: way.address, answer: answerEnvironment } } : {}),
     sent: createOwnComputerJobClient(way),
     async snapshot() {
       await authorizer.probeOwnerIdentity();

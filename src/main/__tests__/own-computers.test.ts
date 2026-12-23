@@ -1,5 +1,5 @@
 import { mkdtempSync, readFileSync, readdirSync } from "node:fs";
-import { Agent, request as httpRequest } from "node:http";
+import { Agent, request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
@@ -19,6 +19,8 @@ import { openWorkPermissions } from "../work-permissions.js";
 import { ownComputersFromStatus } from "../own-computer-list.js";
 import { createOwnComputerReceiver, OWN_COMPUTER_UNUSED_LIMIT_MS } from "../own-computer-receiver.js";
 import { openOwnComputerRecords } from "../own-computer-records.js";
+import { createRemoteEnvironmentAdmission } from "../remote-environment-admission.js";
+import type { RemoteEnvironmentIngress } from "../../api/tailnet-remote-environment.js";
 import { createOwnComputerSender, type SendToOwnComputer } from "../own-computer-sender.js";
 import { openFeatureNamespace } from "../storage/feature-namespace.js";
 import { createTailnetPairedSharingRuntime } from "../tailnet-paired-sharing-runtime.js";
@@ -62,7 +64,7 @@ function tailnet() {
   });
   return {
     clock, call, proxy, originOf, statusFor, nodes, ports,
-    async host(name: string, { route = proxy }: { route?: SendToOwnComputer } = {}) {
+    async host(name: string, { route = proxy, environment = true }: { route?: SendToOwnComputer; environment?: boolean } = {}) {
       const root = mkdtempSync(join(tmpdir(), "ave-own-computer-"));
       cleanups.push(() => cleanupTmpDir(root));
       const nodeId = `n${name}CNTRL`;
@@ -106,6 +108,11 @@ function tailnet() {
         const target = await sender.access(id);
         return target && call(new URL(target.origin).hostname.split(".")[0] ?? "", request.path, request.body, { authorization: `Bearer ${target.key}`, "a2a-version": "1.0" }).catch(() => null);
       } });
+      const admission = createRemoteEnvironmentAdmission({ receiver, now });
+      records.subscribe(admission.refresh);
+      const answer: RemoteEnvironmentIngress["answer"] = async (_req, res, { path, session }) => {
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ path, pageToken: session.pageToken }));
+      };
       const timeline = createSharedConversationProjectionStore(createPlatformConversationTimeline());
       const reservation = await reserveTailnetFixturePort();
       await reservation.release();
@@ -114,6 +121,7 @@ function tailnet() {
         getCurrentConversationId: () => "private-conversation", isConversationBusy: () => false,
         probeOwnerIdentity: runtime.authorizer.probeOwnerIdentity, ownerIdentityError: runtime.authorizer.ownerIdentityError,
         pairedSharing: runtime.authorizer, ownComputers: receiver, ownComputerJobs: way.answer,
+        ...(environment ? { remoteEnvironment: { admission, origin: way.address, answer } } : {}),
       });
       ports.set(originOf(name), server.port);
       cleanups.push(async () => { sender.cancel(); await server.close(); timeline.stop(); await records.change({}).catch(() => undefined); });
@@ -636,5 +644,89 @@ describe("the list of own computers", () => {
       { nodeId: "office", name: "office", online: true, origin: "https://office.example.ts.net" },
     ]);
     expect(ownComputersFromStatus({ ...status, BackendState: "Stopped" })).toBeNull();
+  });
+});
+
+describe("opening a paired computer", () => {
+  /** What a browser view of the laptop sends, through the proxy that adds the login. */
+  const browse = (port: number, path: string, headers: Record<string, string> = {}, method = "GET") =>
+    new Promise<{ status: number; headers: IncomingHttpHeaders; body: string }>((resolve, reject) => {
+      const sent = httpRequest({ port, host: "127.0.0.1", path, method, headers: { "tailscale-user-login": OWNER, ...headers } }, (res) => {
+        let body = "";
+        res.setEncoding("utf8").on("data", (part) => { body += part; }).on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body }));
+      });
+      sent.on("error", reject).end();
+    });
+  const navigation = { "sec-fetch-site": "none", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+  const fromPage = { "sec-fetch-site": "same-origin", "sec-fetch-mode": "cors", "sec-fetch-dest": "empty" };
+
+  async function opened() {
+    const pair = await paired();
+    const id = pair.laptop.records.current().outgoing[0]?.id ?? "";
+    const open = async () => {
+      const result = await pair.laptop.sender.open(id);
+      assert(result.ok);
+      return new URL(result.url);
+    };
+    const enter = async () => {
+      const url = await open();
+      const entered = await browse(pair.office.port, `${url.pathname}${url.search}`, navigation);
+      return { entered, cookie: entered.headers["set-cookie"]?.[0]?.split(";")[0] ?? "" };
+    };
+    return { ...pair, id, open, enter };
+  }
+
+  it("gives a session for a ticket, once, and keeps the pairing key out of the address", async () => {
+    const { net, laptop, office, open } = await opened();
+    const url = await open();
+    expect(url.origin).toBe(net.originOf("office"));
+    expect(url.href).not.toContain(laptop.key());
+    const entered = await browse(office.port, `${url.pathname}${url.search}`, navigation);
+    expect(entered).toMatchObject({ status: 303, headers: { location: "/environment/" } });
+    expect(entered.headers["set-cookie"]?.[0]).toMatch(/^__Host-ave_environment=[\w-]{43}; Path=\/; Secure; HttpOnly; SameSite=Strict$/);
+    expect((await browse(office.port, `${url.pathname}${url.search}`, navigation)).status).toBe(401);
+
+    const cookie = entered.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
+    expect((await browse(office.port, "/environment/", { ...navigation, cookie })).status).toBe(200);
+    expect((await browse(office.port, "/environment/", navigation)).status).toBe(401);
+  });
+
+  it("refuses a wrong key, another account, another origin and a call without the page token", async () => {
+    const { ask, office, open, enter } = await opened();
+    expect((await ask("A".repeat(43), "/tailnet/v4/peers/open")).status).toBe(401);
+    const url = await open();
+    const address = `${url.pathname}${url.search}`;
+    expect((await browse(office.port, address, { ...navigation, "tailscale-user-login": "someone@example.test" })).status).toBe(403);
+    expect((await browse(office.port, address, { ...navigation, "sec-fetch-site": "cross-site" })).status).toBe(403);
+
+    const { cookie } = await enter();
+    const page = await browse(office.port, "/environment/", { ...navigation, cookie });
+    const { pageToken } = JSON.parse(page.body) as { pageToken: string };
+    const call = (headers: Record<string, string>) => browse(office.port, "/environment/call", { cookie, ...headers }, "POST").then(({ status }) => status);
+    expect(await call({ ...fromPage, "x-ave-page": pageToken })).toBe(200);
+    expect(await call(fromPage)).toBe(403);
+    expect(await call({ ...fromPage, "sec-fetch-site": "cross-site", "x-ave-page": pageToken })).toBe(403);
+    expect(await call({ ...fromPage, origin: "https://elsewhere.example", "x-ave-page": pageToken })).toBe(403);
+  });
+
+  it.each(["here", "there"])("ends with the pairing, cut off %s", async (side) => {
+    const { laptop, office, id, enter } = await opened();
+    const { cookie } = await enter();
+    if (side === "here") await office.receiver.cut(office.records.current().incoming[0]?.id ?? "", "here");
+    else await laptop.sender.cut(id);
+    await vi.waitFor(() => expect(office.records.current().incoming).toEqual([]));
+    expect((await browse(office.port, "/environment/", { ...navigation, cookie })).status).toBe(401);
+    await expect(laptop.sender.open(id)).resolves.toEqual({ ok: false, error: "not-paired" });
+  });
+
+  it("is not available while nothing answers there", async () => {
+    const net = tailnet();
+    const laptop = await net.host("laptop");
+    const office = await net.host("office", { environment: false });
+    const { done, waiting } = await bothScreens(laptop, office);
+    await office.receiver.allow(waiting.id);
+    await done;
+    await expect(laptop.sender.open(laptop.records.current().outgoing[0]?.id ?? "")).resolves.toEqual({ ok: false, error: "not-available" });
+    expect((await browse(office.port, "/environment/")).status).toBe(404);
   });
 });

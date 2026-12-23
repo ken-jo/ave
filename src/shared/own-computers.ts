@@ -31,6 +31,9 @@ export type SentJobAnswer = { readonly ok: true; readonly job: SentJob }
 
 export type OwnComputerPairingFailure = "offline" | "no-answer" | "not-ready" | "busy" | "declined" | "expired" | "not-saved";
 
+/** Why a paired computer could not be opened as a work environment. */
+export type OwnComputerOpenFailure = "offline" | "no-answer" | "not-paired" | "not-available";
+
 type OwnComputersSnapshotResult = { readonly ok: true; readonly snapshot: OwnComputersSnapshot } | { readonly ok: false; readonly error: string };
 export type OwnComputersMutationResult = { readonly ok: true } | { readonly ok: false; readonly error: string };
 
