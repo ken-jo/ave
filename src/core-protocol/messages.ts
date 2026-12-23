@@ -395,6 +395,7 @@ export interface DialogPickResult {
 }
 
 export interface DialogSaveParams extends CoreRequestParams {
+  readonly parentWindowId?: number;
   readonly options: JsonObject;
 }
 
@@ -530,8 +531,17 @@ export interface UiOpenExternalParams extends CoreRequestParams {
 
 // ── State the user keeps ────────────────────────────────────────────────────
 
-/** Only "read it again": pairing codes, bot names and conversations stay out of notices. */
-export type StateChangedParams = { change: "telegram" | "tailnetSharing" };
+export interface MemoryProgressParams {
+  /** The number main gave the request; main knows the page behind it. */
+  readonly request: number;
+  readonly of: "build" | "model";
+  readonly progress: JsonObject;
+}
+
+export type StateChangedParams =
+  /** Only "read it again": pairing codes, bot names and conversations stay out of notices. */
+  | { readonly change: "telegram" | "tailnetSharing" | "prompts" }
+  | { readonly change: "sessionTasks" | "sessionGoal"; readonly payload: JsonObject };
 
 // ── MCP, terminal, app state ────────────────────────────────────────────────
 

@@ -22,7 +22,7 @@ import type { ComponentConsent, HookComponentConsent, McpComponentConsent } from
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { broadcastSettingsSnapshot, mutateMarketplaceProviderPresets } from "./settings.js";
-import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
+import { announceStateChange } from "../state-changes.js";
 import { createCoreCommands } from "../core-command.js";
 import { announceExtensionChange } from "../extension-changes.js";
 import { agentPluginStorageName } from "../../plugins/agent-plugin-manifest.js";
@@ -362,7 +362,7 @@ async function reloadContent(deps: IpcDeps, root: string, service: InstalledCont
       registerInstalledCredentialSource(deps, service, store, mcpRuntime);
     });
   });
-  broadcastPromptsUpdated(deps);
+  announceStateChange(deps, { change: "prompts" });
 }
 
 // An unreadable ledger leaves packages unapplied and logs the failure without stopping the app.

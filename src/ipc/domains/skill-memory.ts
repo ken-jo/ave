@@ -5,8 +5,10 @@ import { SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { mainWindowForContents } from "../../main/app-state.js";
 import { isAuthorizedWorkspaceProjectRoot } from "../../main/project-root-authorization.js";
 import { isSkillMemoryProposalCurrent } from "../../memory/skill-memory-service.js";
-import { securitySettingsGestures } from "../security-settings-gesture.js";
+import { createCoreCommands } from "../core-command.js";
+import { type SecuritySettingsDecision, securitySettingsGestures } from "../security-settings-gesture.js";
 import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
+import { InputAttestationError } from "../../shared/chat-origin.js";
 import type { SkillMemoryApi } from "../../shared/skill-memory-types.js";
 import type { IpcDeps } from "../types.js";
 
@@ -28,13 +30,10 @@ export function isAttendedSkillMemoryOwner(event: IpcMainInvokeEvent): boolean {
 
 export function registerSkillMemoryHandlers(deps: IpcDeps): void {
   const { list, decide } = CHANNELS.skillMemory;
+  const { command } = createCoreCommands();
   const skillMemory = () => deps.conversationLoop.deps?.skillMemory;
-  ipcMain.handle(list, async (event, ...args: unknown[]): Promise<Awaited<ReturnType<SkillMemoryApi["list"]>> | typeof UNAUTHORIZED_FRAME> => {
-    if (!isSkillMemoryOwnerFrame(event)) {
-      auditUnauthorized(list);
-      return UNAUTHORIZED_FRAME;
-    }
-    if (args.length > 0) return { ok: false };
+
+  const readGroups = command(list, async (): Promise<Awaited<ReturnType<SkillMemoryApi["list"]>>> => {
     try {
       const service = skillMemory();
       if (!service) return { ok: false };
@@ -45,19 +44,19 @@ export function registerSkillMemoryHandlers(deps: IpcDeps): void {
       return { ok: true, groups, review };
     } catch { return { ok: false }; }
   });
-  ipcMain.handle(decide, async (event, raw: unknown, ...extra: unknown[]) => {
-    if (!isAttendedSkillMemoryOwner(event)) {
-      auditUnauthorized(decide);
+  ipcMain.handle(list, (event, ...args: unknown[]) => {
+    if (!isSkillMemoryOwnerFrame(event)) {
+      auditUnauthorized(list);
       return UNAUTHORIZED_FRAME;
     }
-    const parsed = Decision.safeParse(raw);
+    return args.length > 0 ? { ok: false } : readGroups({});
+  });
+
+  const commit = command(decide, async ({ decision, record }: { decision: z.infer<typeof Decision>; record: SecuritySettingsDecision }) => {
     const current = skillMemory()?.store;
-    if (!parsed.success || extra.length || !current) return { ok: false };
-    const operation = { channel: decide, payload: parsed.data };
-    const proof = securitySettingsGestures.consume(event.sender, operation);
-    if (!proof) return { ok: false };
+    if (!current) return { ok: false };
+    const operation = { channel: decide, payload: decision };
     try {
-      const decision = parsed.data;
       const group = decision.action === "apply" || decision.action === "delete"
         ? current.list().find(group => group.scope.id === decision.scopeId) : undefined;
       const stagedDeletion = decision.action === "delete" && group?.staged.some(lesson =>
@@ -66,16 +65,27 @@ export function registerSkillMemoryHandlers(deps: IpcDeps): void {
         ? await deps.skillStore?.load(group.scope.skill) : undefined;
       let redeemed = false;
       return { ok: await current.decide(decision, (scope, lesson, deletingStaged) => {
-        if (!isAttendedSkillMemoryOwner(event)) return false;
+        // Asked at every write: a transient rename retry stays within this decision, and the window must still stand behind it.
+        if (!securitySettingsGestures.stands(record, operation)) return false;
         if (decision.action === "apply" && (!isAuthorizedWorkspaceProjectRoot(scope.projectRoot)
           || !isSkillMemoryProposalCurrent(scope, lesson.fingerprint, skill))) return false;
         if (deletingStaged && (!stagedDeletion || (isAuthorizedWorkspaceProjectRoot(scope.projectRoot)
           && isSkillMemoryProposalCurrent(scope, lesson.fingerprint, skill)))) return false;
-        // A transient rename retry stays within this decision and must still have the same live receipt.
-        if (redeemed) return securitySettingsGestures.matches(event.sender, proof, operation);
-        redeemed = securitySettingsGestures.redeem({ surface: event.sender, proof }, operation) === event.sender;
+        redeemed ||= !(securitySettingsGestures.redeemSurface(record, operation) instanceof InputAttestationError);
         return redeemed;
       }) };
     } catch { return { ok: false }; }
+  });
+  ipcMain.handle(decide, (event, raw: unknown, ...extra: unknown[]) => {
+    if (!isAttendedSkillMemoryOwner(event)) {
+      auditUnauthorized(decide);
+      return UNAUTHORIZED_FRAME;
+    }
+    const parsed = Decision.safeParse(raw);
+    if (!parsed.success || extra.length) return { ok: false };
+    const operation = { channel: decide, payload: parsed.data };
+    const proof = securitySettingsGestures.consume(event.sender, operation);
+    const record = proof && securitySettingsGestures.attest({ surface: event.sender, proof }, operation);
+    return record ? commit({ decision: parsed.data, record }) : { ok: false };
   });
 }

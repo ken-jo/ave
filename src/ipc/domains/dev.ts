@@ -1,7 +1,3 @@
-
-
-
-
 import { ipcMain } from "electron";
 import {
   setRuntimePreflightOverride,
@@ -10,6 +6,7 @@ import {
 } from "../../engine/auto-compact.js";
 import { getIsPackaged, isE2eTestRuntime } from "../../boot/dev-flags.js";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
+import { createCoreChannels } from "../core-command.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { createLogger } from "../../lib/logger.js";
@@ -18,12 +15,13 @@ import { resolveContextWindowForRoute } from "../../shared/context-budget.js";
 const log = createLogger("ipc-dev");
 
 export function registerDevHandlers(deps: IpcDeps): void {
+  const { handleCall } = createCoreChannels();
 
-  ipcMain.handle(CHANNELS.dev.setPreflightOverride, (e, raw: unknown) => {
+  // The override lives in the engine, so it is set and read where the engine runs.
+  handleCall(CHANNELS.dev.setPreflightOverride, ["raw"], ({ raw }: { raw?: unknown }) => {
     if (getIsPackaged()) {
       return { ok: false, error: "production-disabled" } as const;
     }
-    if (!admitHostRendererSender(e, CHANNELS.dev.setPreflightOverride)) return UNAUTHORIZED_FRAME;
     const n: number | null = raw === null ? null : Number(raw);
     if (n !== null && (!Number.isFinite(n) || n <= 0)) {
       return { ok: false, error: "invalid-value" } as const;
@@ -33,11 +31,10 @@ export function registerDevHandlers(deps: IpcDeps): void {
     return { ok: true, value: getRuntimePreflightOverride() } as const;
   });
 
-  ipcMain.handle(CHANNELS.dev.getPreflightStatus, (e) => {
+  handleCall(CHANNELS.dev.getPreflightStatus, [], () => {
     if (getIsPackaged()) {
       return { ok: false, error: "production-disabled" } as const;
     }
-    if (!admitHostRendererSender(e, CHANNELS.dev.getPreflightStatus)) return UNAUTHORIZED_FRAME;
     const llm = deps.settingsService.get("llm");
     const provider = llm.provider;
     // Resolve thresholds through the engine's budget path so the panel reports the value compaction actually uses.

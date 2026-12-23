@@ -1,9 +1,9 @@
 // Require a session id; goal controls must not resolve an ambiguous default conversation.
-import { ipcMain } from "electron";
-import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
+import { wireObject } from "../../boot/desktop-loopback.js";
+import { createCoreChannels } from "../core-command.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
-import { fanOutToAllWindows } from "../window-fanout.js";
+import { announceStateChange } from "../state-changes.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import {
   SessionGoalMissingError,
@@ -17,10 +17,10 @@ function namedSession(sessionId: unknown): string | null {
 }
 
 export function registerSessionGoalHandlers(deps: IpcDeps): void {
-  const { sessionGoalStore, getMainWindow } = deps;
+  const { sessionGoalStore } = deps;
+  const { handleCall } = createCoreChannels();
 
-  ipcMain.handle(CHANNELS.sessionGoal.get, (e, sessionId: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.sessionGoal.get)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.sessionGoal.get, ["sessionId"], ({ sessionId }: { sessionId?: unknown }) => {
     const sid = namedSession(sessionId);
     if (sid === null) {
       log.warn("session-goal get without a session id");
@@ -34,8 +34,7 @@ export function registerSessionGoalHandlers(deps: IpcDeps): void {
     channel: string,
     apply: (store: SessionGoalStore, sessionId: string) => Promise<unknown>,
   ): void => {
-    ipcMain.handle(channel, async (e, sessionId: unknown) => {
-      if (!admitHostRendererSender(e, channel)) return UNAUTHORIZED_FRAME;
+    handleCall(channel, ["sessionId"], async ({ sessionId }: { sessionId?: unknown }) => {
       const sid = namedSession(sessionId);
       if (sid === null) return { ok: false, error: "session-id-required" };
       if (!sessionGoalStore) return { ok: false, error: "no-session-goal-store" };
@@ -54,13 +53,5 @@ export function registerSessionGoalHandlers(deps: IpcDeps): void {
   mutate(CHANNELS.sessionGoal.resume, (store, sid) => store.resume(sid));
   mutate(CHANNELS.sessionGoal.clear, (store, sid) => store.clear(sid));
 
-  if (sessionGoalStore) {
-    sessionGoalStore.onChange((sessionId, goal) => {
-      try {
-        fanOutToAllWindows(deps.getAppWindows?.() ?? [getMainWindow()], CHANNELS.sessionGoal.changed, { sessionId, goal });
-      } catch (err) {
-        log.warn("session-goal emit failed: %s", (err as Error).message);
-      }
-    });
-  }
+  sessionGoalStore?.onChange((sessionId, goal) => announceStateChange(deps, { change: "sessionGoal", payload: wireObject({ sessionId, goal }) }));
 }

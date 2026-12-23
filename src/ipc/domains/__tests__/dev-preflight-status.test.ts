@@ -20,7 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); setRuntimePreflightOverride(null); });
 
-it.each(["catalog", "endpoint-report", "small-endpoint-report"] as const)("includes the active route's prompt cap with %s capacity in developer status", (source) => {
+it.each(["catalog", "endpoint-report", "small-endpoint-report"] as const)("includes the active route's prompt cap with %s capacity in developer status", async (source) => {
   const vendors = freshAllVendorBlocks();
   vendors.openai.model = "gpt-5.2";
   const modelListCache: LlmModelListCache = source !== "catalog" ? {
@@ -33,7 +33,7 @@ it.each(["catalog", "endpoint-report", "small-endpoint-report"] as const)("inclu
   registerDevHandlers({
     settingsService: { get: (key: string) => key === "llm" ? llm : { installedProviderPresets: [] } },
   } as never);
-  expect(state.handlers.get(CHANNELS.dev.getPreflightStatus)!({})).toMatchObject({
+  expect(await state.handlers.get(CHANNELS.dev.getPreflightStatus)!({})).toMatchObject({
     ok: true, provider: "openai", model: "gpt-5.2", effective: source === "small-endpoint-report" ? 29_600 : 217_600,
   });
 });

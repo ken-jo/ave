@@ -195,6 +195,8 @@ export interface CoreToMainNotifications {
   "extension/changed": M.ExtensionChangedParams;
   /** Something the user keeps in Ave changed; windows read it again or take the payload. */
   "state/changed": M.StateChangedParams;
+  /** How far a memory map or model request is. */
+  "memory/progress": M.MemoryProgressParams;
   /** Cancels a request the core sent earlier. */
   "$/cancelRequest": M.CancelRequestParams;
   /** One fragment on a dedicated loopback call. */
@@ -306,6 +308,7 @@ const CORE_TO_MAIN_NOTIFICATIONS = {
   "mcp/serverDisconnected": true,
   "extension/changed": true,
   "state/changed": true,
+  "memory/progress": true,
   "$/cancelRequest": true,
   "$/chunk": true,
 } as const satisfies NameTable<CoreToMainNotifications>;
