@@ -48,6 +48,11 @@ vi.mock("node:child_process", async original => ({
     if (typeof callback === "function") callback(new Error("execFile is not faked in mcp-client tests"));
   },
 }));
+// These tests fake the plain start; the Windows job start has its own.
+vi.mock("../../shared/host-program-path.js", async original => ({
+  ...await original<typeof import("../../shared/host-program-path.js")>(),
+  findWindowsImage: () => undefined,
+}));
 vi.mock("../../main/uv-runtime.js", () => ({
   resolveBundledUvBinaryPath: vi.fn(() => (process.platform === "win32" ? "C:\\test-runtime\\uv.exe" : "/test-runtime/uv")),
 }));
@@ -894,13 +899,14 @@ describe("StdioTransport — regression", () => {
     const projection = projections[0];
     if (!projection) throw new Error("Missing portable stdio projection");
     const { spawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    spawnMock.mockImplementationOnce((command, args, options) => spawn(command, [...(args ?? [])], options as import("node:child_process").SpawnOptions));
+    // The server and the watcher that ends its group with the app.
+    spawnMock.mockImplementation((command, args, options) => spawn(command, [...(args ?? [])], options as import("node:child_process").SpawnOptions));
     const client = new McpClient({ ...projection.config, apiKey: "fixture-token" },
       governanceWithPolicy(buildPolicy([projection.approval])), new ToolRegistry(), stubbedGlobalNetworkFetch,
       undefined, undefined, undefined, projection.assertLaunchCurrent);
     try {
       await client.connect();
-      expect(spawnMock).toHaveBeenCalledOnce();
+      expect(spawnMock.mock.calls.filter(([, args]) => args?.some((arg) => arg.endsWith("server.cjs")))).toHaveLength(1);
       expect(JSON.parse(readFileSync(join(dataRoot, "launch.json"), "utf8"))).toEqual({
         cwd: packageRoot, PLUGIN_ROOT: packageRoot, args: ["./literal", `--value=${dataRoot}`, "", `\${UNKNOWN}`],
         CONFIG: `root=${packageRoot}`, TOKEN: "fixture-token",
