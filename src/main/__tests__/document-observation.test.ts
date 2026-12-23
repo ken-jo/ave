@@ -22,6 +22,7 @@ vi.mock("../../permissions/permission-settings-store.js", () => ({ readPermissio
   return { permissions: { additionalDirectories: [state.root] } };
 } }));
 import { DocumentObservationRuntime } from "../document-observation.js";
+import * as documentInput from "../../tools/preview-document-input.js";
 
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 
@@ -254,6 +255,45 @@ describe("document observation desktop ownership", () => {
     expect(runtime.acknowledge(subframe, { action: "rendered", ...binding })).toEqual({ ok: false, error: "unauthorized" });
     expect(runtime.acknowledge(event, { action: "rendered", ...binding, sessionId: "other-session" })).toEqual({ ok: false, error: "unauthorized" });
     expect(runtime.acknowledge(event, { action: "rendered", ...binding, path: "/outside/other.csv" })).toEqual({ ok: false, error: "bad-request" });
+  });
+
+  it("frees the view and the engine session when the page closes it after its conversation changed", () => {
+    runtime.dispose();
+    const releaseSession = vi.fn();
+    runtime = new DocumentObservationRuntime(deps, { ...engine, releaseSession });
+    const binding = baseline();
+    state.holder = null;
+    expect(runtime.acknowledge(event, { action: "release", ...binding })).toEqual({ ok: false, error: "unauthorized" });
+    expect(releaseSession).toHaveBeenCalledExactlyOnceWith("session-one");
+    expect(sender.listenerCount("destroyed")).toBe(0);
+  });
+
+  it.each(["the wait before the read", "a busy parse"])("reads and parses nothing more when the permission is lost during %s", async (moment) => {
+    const allowedRoot = state.root;
+    const lose = (): void => { state.root = join(allowedRoot, "elsewhere"); };
+    runtime.dispose();
+    const parse = vi.fn(async (bytes: Buffer) => {
+      if (parse.mock.calls.length > 1) return table(bytes.toString("utf8"));
+      lose();
+      throw Object.assign(new Error("busy"), { code: "busy" });
+    });
+    runtime = new DocumentObservationRuntime(deps, { ...engine, parse });
+    baseline();
+    const read = vi.spyOn(documentInput, "readPreviewDocumentInput");
+    try {
+      await runWithAgentObservationTurn(identity, () => runWithAgentObservationInvocation({ ...identity, commandRoute: undefined }, () =>
+        observeAgentDocumentMutation([{ path, content: "new" }], async () => {
+          writeFileSync(path, "new");
+          read.mockClear();
+          if (moment !== "a busy parse") setImmediate(lose);
+        })));
+      const inBusyParse = moment === "a busy parse" ? 1 : 0;
+      expect(read).toHaveBeenCalledTimes(inBusyParse);
+      expect(parse).toHaveBeenCalledTimes(inBusyParse);
+    } finally {
+      state.root = allowedRoot;
+      read.mockRestore();
+    }
   });
 
   it("re-evaluates the read policy once the reused verdict's microtask has run", async () => {
