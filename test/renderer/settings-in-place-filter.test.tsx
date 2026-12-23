@@ -134,7 +134,7 @@ describe("settings in-place editor", () => {
     expect(view.ns.permission.dirDispatch).toHaveBeenCalledTimes(before);
   });
   it("shows only the changed actual setting rows inside a mixed section", async () => {
-    const settings = structuredClone(DEFAULT_SETTINGS); requiredFixture(settings.features).idlePreferenceRefresh = true;
+    const settings = structuredClone(DEFAULT_SETTINGS); requiredFixture(settings.features).idlePreferenceRefresh = false;
     const view = await renderSettings(settings);
     fireEvent.click(view.getByRole("button", { name: "Modified settings" }));
     const row = (id: string) => requiredFixture(view.container.querySelector<HTMLElement>(`[data-setting-row="${id}"]`));

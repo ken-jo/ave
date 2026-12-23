@@ -34,6 +34,7 @@ import { isRecord } from "../shared/is-record.js";
 import { escapeRegExp } from "../shared/escape-reg-exp.js";
 import { isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
+import { IdleWorkLog } from "./idle-work-log.js";
 import { MemoryHistory, historyText, type MemoryHistoryActor, type MemoryHistoryRead } from "./memory-history.js";
 import { SHA256_HEX } from "../lib/hex-digest-equal.js";
 import {
@@ -558,6 +559,8 @@ export class MemoryManager implements PromptMemorySource {
   private readonly memoryDir: string;
   private readonly files: ReturnType<typeof bindAveHomeFilesSync>;
   readonly sessions: SessionRepository;
+  /** What idle maintenance changed, and which sources it already handled. */
+  readonly idleWork: IdleWorkLog;
   private readonly history: MemoryHistory;
   private readonly retrieval: MemoryRetrievalIndex;
   private persistentContextWatchers: FSWatcher[] = [];
@@ -576,6 +579,7 @@ export class MemoryManager implements PromptMemorySource {
     this.aveDir = resolve(options?.aveDir ?? aveHome());
     this.memoryDir = join(this.aveDir, "memories");
     this.history = new MemoryHistory(this.memoryDir);
+    this.idleWork = new IdleWorkLog(this.memoryDir);
     this.files = bindAveHomeFilesSync(this.aveDir);
     this.retrieval = new MemoryRetrievalIndex({
       dbPath: join(this.aveDir, "search", "memory-index.db"),
@@ -797,6 +801,23 @@ export class MemoryManager implements PromptMemorySource {
     this.memoryIndex = this.readMemoryIndex();
     if (written !== undefined) this.memoryNoteChanged(written);
     return result;
+  }
+
+  /** Take back one generated overview. "changed" when a newer one replaced it; the source notes are never touched. */
+  async discardConsolidatedOverview(options: ProjectScopedMemoryOptions, generatedAt: string): Promise<"discarded" | "changed"> {
+    const indexPath = join(this.memoryDir, "MEMORY.md");
+    let removed: string | undefined;
+    await withAveHomeAuthorityLock(indexPath, async () => {
+      const overview = this.findConsolidatedMemoryOverview(this.consolidationScopeFromOptions(options));
+      if (overview?.derivation?.generatedAt !== generatedAt) return;
+      this.removeNote(join(this.memoryDir, overview.filename));
+      removed = overview.filename;
+    });
+    if (removed === undefined) return "changed";
+    // Open conversations hold the overview they started with; this makes them read it again.
+    this.promptMemoryRemovalGeneration += 1;
+    this.memoryNoteChanged(removed);
+    return "discarded";
   }
 
   listMemoryEntries(options: MemoryReadOptions = {}): NoteEntry[] {
@@ -1252,10 +1273,13 @@ export class MemoryManager implements PromptMemorySource {
     return result;
   }
 
-  /** Mark one memory as time-bound: after `expiresAt` it leaves selection, and the lifecycle pass retires it. */
-  async setMemoryExpiresAt(id: string, expiresAt: string, options: ProjectScopedMemoryOptions): Promise<NoteEntry> {
+  /**
+   * Mark one memory as time-bound: after `expiresAt` it leaves selection, and the lifecycle pass retires it. `undefined` takes the
+   * mark off. With `expected`, the mark changes only while it still reads that.
+   */
+  async setMemoryExpiresAt(id: string, expiresAt: string | undefined, options: ProjectScopedMemoryOptions, expected?: string): Promise<NoteEntry> {
     const safeId = this.validateManagedMemoryId(id, "setMemoryExpiresAt");
-    if (!isValidMemoryTimestamp(expiresAt)) throw new Error("setMemoryExpiresAt: invalid expiresAt timestamp");
+    if (expiresAt !== undefined && !isValidMemoryTimestamp(expiresAt)) throw new Error("setMemoryExpiresAt: invalid expiresAt timestamp");
     const indexPath = join(this.memoryDir, "MEMORY.md");
     let updated: NoteEntry | undefined;
     await withAveHomeAuthorityLock(indexPath, async () => {
@@ -1264,7 +1288,9 @@ export class MemoryManager implements PromptMemorySource {
         throw new Error("setMemoryExpiresAt: memory not found");
       }
       if (found.metadata.pinned) throw new Error("setMemoryExpiresAt: pinned memory");
-      const metadata: MemoryMetadataV1 = { ...found.metadata, expiresAt };
+      if (expected !== undefined && found.metadata.expiresAt !== expected) throw new Error("setMemoryExpiresAt: expiry changed");
+      const { expiresAt: _previous, ...unbound } = found.metadata;
+      const metadata: MemoryMetadataV1 = expiresAt === undefined ? unbound : { ...unbound, expiresAt };
       const visibleContent = found.content;
       this.writeNote(join(this.memoryDir, found.filename), [
         MEMORY_MARKER,
@@ -1350,7 +1376,8 @@ export class MemoryManager implements PromptMemorySource {
   }
 
   /**
-   * Put a retired memory back as it was: same id, text and metadata, under its original file name. Refused when the copy is not one
+   * Put a retired memory back as it was: same id, text and metadata (but for an end date that has passed), under its original file
+   * name. A memory the user puts back is not offered to the lifecycle pass again. Refused when the copy is not one
    * Ave retired (its digest does not match), is outside the caller's scope, or its id, file name or title is active again.
    */
   async restoreRetiredMemory(retiredFile: string, options: ProjectScopedMemoryOptions, actor: MemoryHistoryActor): Promise<{ entry: NoteEntry }> {
@@ -1364,7 +1391,11 @@ export class MemoryManager implements PromptMemorySource {
       const target = join(this.memoryDir, copy.originalFilename);
       const sameTitle = this.findExistingManagedMemory(copy.title, copy.metadata.scope);
       if (existsSync(target) || sameTitle) throw new RetiredMemoryConflictError();
-      this.writeNote(target, copy.raw);
+      // A memory brought back after its end date would be hidden and retired again at once, so the passed date goes.
+      const { expiresAt: _passed, ...unbound } = copy.metadata;
+      this.writeNote(target, noteIsExpired(copy.entry)
+        ? [MEMORY_MARKER, `${MEMORY_METADATA_PREFIX}${encodeMemoryMetadata(unbound)}${MEMORY_METADATA_SUFFIX}`, copy.visible].join("\n")
+        : copy.raw);
       this.removeNote(join(this.memoryDir, RETIRED_MEMORY_DIR, retiredFile));
       unlinkIfPresent(join(this.memoryDir, RETIRED_MEMORY_DIR, `${retiredFile}.json`));
       const body = copy.visible.replace(/^#\s+[^\r\n]+(?:\r?\n)*/, "").trim();
@@ -1379,6 +1410,8 @@ export class MemoryManager implements PromptMemorySource {
     });
     this.memoryIndex = this.readMemoryIndex();
     if (!restored) throw new Error("restoreRetiredMemory: memory not found");
+    // Otherwise the next lifecycle pass would undo the person's decision.
+    if (actor === "user" && restored.id) await this.idleWork.keep(restored.id);
     this.memoryNoteChanged(restored.filename);
     return { entry: restored };
   }

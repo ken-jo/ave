@@ -457,12 +457,12 @@ export async function wireConversation(
   const preferenceRefreshService = new PreferenceRefreshService({
     memoryManager,
     memoryReviewer,
-    isIdleRefreshEnabled: () => settingsService.get("features")?.idlePreferenceRefresh ?? false,
+    isIdleRefreshEnabled: () => settingsService.get("features")?.idlePreferenceRefresh === true,
   });
   const memoryConsolidationService = new MemoryConsolidationService({
     memoryManager,
     memoryReviewer,
-    isIdleConsolidationEnabled: () => settingsService.get("features")?.idleMemoryConsolidation ?? false,
+    isIdleConsolidationEnabled: () => settingsService.get("features")?.idleMemoryConsolidation === true,
   });
   // Automatic forgetting (owner decision 2026-12-21): on by default, soft (retired area), pinned memories untouched.
   const memoryLifecycleService = new MemoryLifecycleService({
@@ -479,6 +479,9 @@ export async function wireConversation(
     memoryConsolidationService,
     memoryLifecycleService,
     getCurrentProject: () => sessionMemoryProject(conversationLoop),
+    isWorkRunning: () => subAgentRunnerRef.fn?.hasRunningChild() === true
+      || [conversationLoop, ...heldGroupLoops(), sideChatConversationLoop, ...(ctx.paneChatLoops?.all() ?? []), ...routineEngine.liveLoops()]
+        .some((loop) => loop.hasActiveTurn()),
   });
   memoryMaintenanceCoordinator.start();
 

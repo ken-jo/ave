@@ -129,7 +129,6 @@ export function assembleAppServices(
         attempt(() => ctx.pluginTelemetry?.stop());
         attempt(() => ctx.memoryMaintenanceCoordinator.stop());
         attempt(() => ctx.memoryCaptureService.stop());
-        attempt(() => ctx.preferenceRefreshService.stop());
         attempt(() => ctx.idleScheduler?.stop());
         attempt(() => ctx.a2aRemoteRuntime?.dispose());
         const stopRoutines = attemptAsync(() => ctx.routinesScheduler.stop());

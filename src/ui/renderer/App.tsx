@@ -20,6 +20,7 @@ import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
 import { Sidebar, type SidebarLaunchKind } from "./components/Sidebar.js";
 import { MarketplaceAnnouncementBanner } from "./components/MarketplaceAnnouncementBanner.js";
+import { IdleMemoryNotice } from "./components/IdleMemoryNotice.js";
 import { DeprecatedModelNotice, RetiredProviderNotice } from "./components/RetiredProviderNotice.js";
 import { NoticeLiveRegion, NoticeToast } from "./components/StatusBar.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "./components/FloatingRightLane.js";
@@ -1487,6 +1488,8 @@ export function App() {
     retiredLlmProvider,
     deprecatedLlmModel,
     dismissDeprecatedLlmModel,
+    idleMemoryNoticeVisible,
+    markIdleMemoryNoticeSeen,
     subscriptionRuntimePolicy,
     refresh: refreshLlmSettings,
     settingsLoaded,
@@ -1503,6 +1506,13 @@ export function App() {
     : llmReadyWithoutApiKey;
   // Hide billing/context projections until the authoritative runtime snapshot loads.
   const apiUsageProjectionAvailable = settingsLoaded && !subscriptionRuntimeSelected;
+  const handleIdleMemoryNoticeSeen = useCallback(() => {
+    void markIdleMemoryNoticeSeen().catch(() => {
+      statusPushToast({ severity: "error", message: t("useSettingsOrchestration.saveFailed") });
+    });
+  }, [markIdleMemoryNoticeSeen, statusPushToast, t]);
+  const openIdleMemorySettings = useCallback(() => navigateToSettingsPath({ tab: "chat", section: "chat-experimental" }), [navigateToSettingsPath]);
+  const openMemoryView = useCallback(() => setActiveView("memory"), [setActiveView]);
   const effectiveLlmReady = useMemo(
     () => {
       // Subscription readiness alone authorizes sending; pending or failed selections must not fall back to stale API keys.
@@ -2895,6 +2905,8 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
+          <IdleMemoryNotice visible={idleMemoryNoticeVisible} onSeen={handleIdleMemoryNoticeSeen}
+            onOpenSettings={openIdleMemorySettings} onOpenMemory={openMemoryView} />
           <GettingStartedContext.Provider value={gettingStarted}>
           <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest
             ? onboarding.autoTip : null}>

@@ -1006,6 +1006,7 @@ export function normalizeSystem(input: unknown): SystemSettings {
   }
   const rawLaunchAtStartup = obj.launchAtStartup;
   acceptField(result, "launchAtStartup", rawLaunchAtStartup, isBooleanValue, "system", STORED_FIELD);
+  acceptField(result, "idleMemoryNoticeSeen", obj.idleMemoryNoticeSeen, isBooleanValue, "system", STORED_FIELD);
   const rawLaunchMinimized = obj.launchMinimized;
   acceptField(result, "launchMinimized", rawLaunchMinimized, isBooleanValue, "system", STORED_FIELD);
   acceptNormalizedField(

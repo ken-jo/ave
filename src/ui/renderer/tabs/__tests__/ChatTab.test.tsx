@@ -121,13 +121,13 @@ describe("ChatTab autonomous sub-agent wake", () => {
 });
 
 describe("ChatTab idle long-term-memory consolidation", () => {
-  it("defaults off and makes the idle-only, manual-Roles behavior explicit", () => {
+  it("makes what is sent, the undo and the manual-Roles behavior explicit", () => {
     const { setIdleMemoryConsolidation } = renderChatTab();
     const toggle = screen.getByTestId("idle-memory-consolidation-toggle");
 
     expect(toggle.getAttribute("data-state")).toBe("unchecked");
-    expect(screen.getByText("유휴 상태에서 장기 기억 통합")).toBeTruthy();
-    expect(screen.getByText(/현재 프로젝트 기억을 설정한 모델에 보내/)).toBeTruthy();
+    expect(screen.getByText("자리를 비운 동안 메모리 요약 정리")).toBeTruthy();
+    expect(screen.getByText(/메모리 관리 모델에 보내 요약을/)).toBeTruthy();
     expect(screen.getByText(/Roles의 수동 통합은 계속 사용할 수 있습니다/)).toBeTruthy();
 
     fireEvent.click(toggle);

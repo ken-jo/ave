@@ -27,7 +27,6 @@ describe("assembleAppServices rationale shutdown", () => {
     const ctx = {
       host: createBootHostFixture(),
       disposeRefreshActiveLlmWildcard: mark("active-llm-wildcard"),
-      preferenceRefreshService: { stop: mark("preference") },
       memoryMaintenanceCoordinator: { stop: mark("memory-maintenance") },
       memoryCaptureService: { stop: mark("memory-capture") },
       alertsService: { stop: mark("alerts") },
@@ -69,7 +68,6 @@ describe("assembleAppServices rationale shutdown", () => {
       "active-llm-wildcard",
       "memory-maintenance",
       "memory-capture",
-      "preference",
       "idle",
       "routines",
       "alerts",

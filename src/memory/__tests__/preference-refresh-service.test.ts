@@ -1,7 +1,10 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { PreferenceRefreshService } from "../preference-refresh-service.js";
 import type { MemoryManager } from "../memory-manager.js";
-import type { IdleStateChangeListener } from "../../main/idle-scheduler.js";
+import { IdleWorkLog } from "../idle-work-log.js";
 import { createMemoryReviewer } from "./memory-reviewer-test-helpers.js";
 
 
@@ -21,20 +24,12 @@ function makeMemoryManager() {
     updateUserPreferences: vi.fn(async () => undefined),
     updateUserPreferencesIfUnchanged: vi.fn(async () => true),
     saveMemory: vi.fn(),
+    idleWork: new IdleWorkLog(mkdtempSync(join(tmpdir(), "ave-idle-work-"))),
   } as unknown as MemoryManager & {
     updateUserPreferences: ReturnType<typeof vi.fn>;
     updateUserPreferencesIfUnchanged: ReturnType<typeof vi.fn>;
     listGlobalMemoryEntries: ReturnType<typeof vi.fn>;
     saveMemory: ReturnType<typeof vi.fn>;
-  };
-}
-
-function makeIdleScheduler(listenerRef: { current?: IdleStateChangeListener }) {
-  return {
-    addStateChangeListener: vi.fn((handler: IdleStateChangeListener) => {
-      listenerRef.current = handler;
-      return () => undefined;
-    }),
   };
 }
 
@@ -170,28 +165,21 @@ describe("PreferenceRefreshService", () => {
     expect(result.sources).not.toContain("~/.ave/memories/import.md");
   });
 
-  it("does not run idle refresh unless the user opted in", async () => {
-    const listenerRef: { current?: IdleStateChangeListener } = {};
-    const idleScheduler = makeIdleScheduler(listenerRef);
+  it("does not run idle refresh when the setting is off", async () => {
     const memoryManager = makeMemoryManager();
     const memoryReviewer = createMemoryReviewer(async () => "# User Preferences");
 
     const service = new PreferenceRefreshService({
       memoryManager,
       memoryReviewer,
-      idleScheduler: idleScheduler as never,
       minIdleRefreshIntervalMs: 0,
     });
-    service.start();
-    listenerRef.current?.("IDLE_SCAN", "RUNNING", "test");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await service.runOnIdle();
 
     expect(memoryReviewer.review).not.toHaveBeenCalled();
   });
 
-  it("runs refresh when the opted-in idle scheduler enters IDLE_SCAN", async () => {
-    const listenerRef: { current?: IdleStateChangeListener } = {};
-    const idleScheduler = makeIdleScheduler(listenerRef);
+  it("runs a refresh on idle when the setting is on", async () => {
     const memoryManager = makeMemoryManager();
     const memoryReviewer = createMemoryReviewer(async () => `# User Preferences
 ## Summary
@@ -202,20 +190,15 @@ describe("PreferenceRefreshService", () => {
     const service = new PreferenceRefreshService({
       memoryManager,
       memoryReviewer,
-      idleScheduler: idleScheduler as never,
       isIdleRefreshEnabled: () => true,
       minIdleRefreshIntervalMs: 0,
     });
-    service.start();
-    listenerRef.current?.("IDLE_SCAN", "RUNNING", "test");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await service.runOnIdle();
 
     expect(memoryReviewer.review).toHaveBeenCalledOnce();
   });
 
   it("does not spend the success idle budget when an idle refresh fails", async () => {
-    const listenerRef: { current?: IdleStateChangeListener } = {};
-    const idleScheduler = makeIdleScheduler(listenerRef);
     const memoryManager = makeMemoryManager();
     const memoryReviewer = { review: vi.fn<MemoryReviewer["review"]>()
       .mockRejectedValueOnce(new Error("provider down"))
@@ -228,16 +211,12 @@ describe("PreferenceRefreshService", () => {
     const service = new PreferenceRefreshService({
       memoryManager,
       memoryReviewer,
-      idleScheduler: idleScheduler as never,
       isIdleRefreshEnabled: () => true,
       minIdleRefreshIntervalMs: 60 * 60 * 1000,
       minIdleFailureBackoffMs: 0,
     });
-    service.start();
-    listenerRef.current?.("IDLE_SCAN", "RUNNING", "first");
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    listenerRef.current?.("IDLE_SCAN", "RUNNING", "second");
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await service.runOnIdle();
+    await service.runOnIdle();
 
     expect(memoryReviewer.review).toHaveBeenCalledTimes(2);
   });
