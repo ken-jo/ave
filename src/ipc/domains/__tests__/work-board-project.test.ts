@@ -162,6 +162,8 @@ describe("work-board project authorization", () => {
 
   it("does not expose or mutate items from unauthorized stored project roots", async () => {
     const item = deniedItem(join(root, "denied-project"));
+    const frame = {};
+    const board = { isDestroyed: () => false, mainFrame: frame };
     const store = {
       get: vi.fn(async () => ({ status: "found", itemId: item.id, item })),
       update: vi.fn(async () => ({ status: "updated", itemId: item.id, item })),
@@ -176,7 +178,7 @@ describe("work-board project authorization", () => {
       workBoardStore: store,
       workBoardEngine: engine,
       getMainWindow: () => null,
-      getAppWindows: () => [],
+      getAppWindows: () => [{ isDestroyed: () => false, webContents: board }],
     } as unknown as IpcDeps);
 
     await expect(registeredHandler(WORK_BOARD.get)({}, item.id)).resolves.toEqual({
@@ -191,7 +193,8 @@ describe("work-board project authorization", () => {
       status: "not_found",
       itemId: item.id,
     });
-    await expect(registeredHandler(WORK_BOARD.run)({}, item.id)).resolves.toEqual({
+    await expect(registeredHandler(WORK_BOARD.run)({}, item.id)).resolves.toEqual({ ok: false, error: "unauthorized-frame" });
+    await expect(registeredHandler(WORK_BOARD.run)({ sender: board, senderFrame: frame }, item.id)).resolves.toEqual({
       status: "not_found",
     });
     await expect(registeredHandler(WORK_BOARD.runTranscript)({}, item.id, "run-1")).resolves.toEqual({
