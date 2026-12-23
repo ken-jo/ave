@@ -307,4 +307,22 @@ describe("the safety filter on the page", () => {
     fireEvent.click(screen.getByTestId("agent-setup-confirm"));
     await waitFor(() => { expect(filter()).toMatchObject({ on: true, judge: { model: "far-judge" } }); });
   });
+
+  it("names no bill for a filter model on this computer, and keeps it for one elsewhere", async () => {
+    const billed = () => within(document.querySelector('[data-setting-id="safetyFilter.judge"]') as HTMLElement).queryByTestId("llm-tab:model-billing");
+    for (const [name, answer] of [["near-judge", t("agentSetup.runsHere")], ["far-judge", null]] as const) {
+      const { api, filter } = filterHost();
+      Object.assign(api, { hasApiKey: async () => true });
+      const { unmount } = await openPage(api);
+      fireEvent.click(await screen.findByTestId("safety-filter-on"));
+      await pickModel(name);
+      await waitFor(() => { expect(billed()).not.toBeNull(); });
+      fireEvent.click(answer ? await screen.findByRole("radio", { name: answer }) : await screen.findByRole("checkbox", { name: /api\.example\.test/ }));
+      fireEvent.click(screen.getByTestId("agent-setup-confirm"));
+      await waitFor(() => { expect(filter().on).toBe(true); });
+      await screen.findByTestId("safety-filter-check");
+      expect(billed() === null).toBe(answer !== null);
+      unmount();
+    }
+  });
 });

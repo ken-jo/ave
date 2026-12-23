@@ -22,7 +22,10 @@ const TAB_SOURCES: Record<SettingsTab, readonly string[]> = {
     "tabs/SubscriptionProvidersSection.tsx",
     "tabs/SubscriptionProvidersController.tsx",
   ],
-  "agent-setup": ["tabs/AgentSetupTab.tsx", "components/AgentPresetsSection.tsx", "components/BackgroundModelSection.tsx", "components/MemoryEmbeddingsSection.tsx", "components/LocalModelsSection.tsx"],
+  "agent-setup": [
+    "tabs/AgentSetupTab.tsx", "components/AgentPresetsSection.tsx", "components/SafetyFilterSection.tsx", "components/BackgroundModelSection.tsx",
+    "components/MemoryEmbeddingsSection.tsx", "components/LocalModelsSection.tsx",
+  ],
   appearance: ["tabs/AppearanceTab.tsx"],
   chat: ["tabs/ChatTab.tsx", "tabs/PrivacyTab.tsx", "components/SessionIndexingSection.tsx"],
   notifications: ["tabs/NotificationsTab.tsx", "tabs/AccessibilitySignalsSettings.tsx"],

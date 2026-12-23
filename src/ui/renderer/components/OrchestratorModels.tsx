@@ -169,6 +169,7 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
             job="decision"
             triggerId={`${baseId}-judge`}
             testId="agent-setup-judge"
+            runsOnThisComputer={!draft && judge?.runsOnThisComputer === true}
             options={judgeChoices.options}
             tabs={judgeChoices.tabs}
             value={draft?.option.value ?? judgeOption?.value ?? ""}
