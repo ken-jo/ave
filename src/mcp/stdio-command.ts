@@ -1,6 +1,6 @@
 import { statSync } from "node:fs";
 import { dirname, join, win32 } from "node:path";
-import { findHostProgram, HostProgramNotFoundError, isWindowsBatchFile, resolveHostProgram } from "../shared/host-program-path.js";
+import { findHostProgram, findWindowsImage, HostProgramNotFoundError, isWindowsBatchFile, resolveHostProgram } from "../shared/host-program-path.js";
 import { routeLocality } from "../shared/local-path-io.js";
 import { MCP_COMMAND_BATCH_FILE } from "../shared/mcp-error-code.js";
 import { resolveBundledUvBinaryPath, type BundledUvRuntimeOptions } from "../main/uv-runtime.js";
@@ -34,10 +34,19 @@ function parseUvxCommand(command: string): string[] | null {
   return parts.slice(1);
 }
 
+function windowsNpxShim(command: string, env: NodeJS.ProcessEnv): string | undefined {
+  if (command.toLowerCase() === "npx") return resolveHostProgram("npx.cmd", env);
+  const name = win32.basename(command).toLowerCase();
+  if (name === "npx.cmd") return resolveHostProgram(command, env);
+  // `where npx` lists npm's shell script first; Windows can run only the npx.cmd beside it.
+  const beside = `${command}.cmd`;
+  return name === "npx" && win32.isAbsolute(command) && routeLocality(command) === "local"
+    && findWindowsImage(command) === undefined && statSync(beside, { throwIfNoEntry: false })?.isFile() ? beside : undefined;
+}
+
 export function resolveWindowsNpx(spawn: StdioSpawnCommand, env: NodeJS.ProcessEnv): StdioLaunch {
-  const name = win32.basename(spawn.command).toLowerCase();
-  if (spawn.command.toLowerCase() !== "npx" && name !== "npx.cmd") return spawn;
-  const shim = resolveHostProgram(spawn.command.toLowerCase() === "npx" ? "npx.cmd" : spawn.command, env);
+  const shim = windowsNpxShim(spawn.command, env);
+  if (shim === undefined) return spawn;
   const directory = dirname(shim);
   const command = join(directory, "node.exe");
   const script = join(directory, "node_modules", "npm", "bin", "npx-cli.js");
@@ -62,7 +71,7 @@ export function resolveHostLaunch(spawn: StdioSpawnCommand, env: NodeJS.ProcessE
     if (process.platform !== "win32" || !(error instanceof HostProgramNotFoundError)) throw error;
     missing = error;
   }
-  if (process.platform === "win32" && (program === undefined || isWindowsBatchFile(program))) {
+  if (process.platform === "win32" && (program === undefined || program === spawn.command || isWindowsBatchFile(program))) {
     const npx = resolveWindowsNpx(spawn, env);
     if (npx !== spawn) return npx;
   }
