@@ -73,6 +73,17 @@ export function assertReadableFilePath(
   return withLocalityDecision(() => assertReadableInDecision(inputPath, cwd, extraAllowed, audience));
 }
 
+/** `assertReadableFilePath` for each of `paths` in one decision, with one resolution of the policy anchors and one lookup launch. */
+export function assertReadableFilePaths(paths: readonly string[], cwd: string, extraAllowed: readonly string[]): AssertReadableResult[] {
+  return withLocalityDecision(() => {
+    const sensitiveOf = createSensitivePathMatcher("read", undefined, canonicalizePathForMatch);
+    const files = paths.filter(path => !isGlobPattern(path));
+    if (files.length > 0) pinSandboxLookups([...files, cwd, ...extraAllowed]);
+    return paths.map(path => isGlobPattern(path) ? { ok: false, error: "not-a-file" }
+      : assertReadableInDecision(path, cwd, extraAllowed, "agent", sensitiveOf));
+  });
+}
+
 /** The runtime floor covering either spelling of one read, with the floor resolved once for both. */
 function runtimeAreaOf(lexical: string, resolved: string): string | null {
   const runtimeArea = createAveRuntimeAreaMatcher();
@@ -84,6 +95,7 @@ function assertReadableInDecision(
   cwd: string,
   extraAllowed: readonly string[],
   audience: KeyMaterialAudience,
+  sensitiveOf = (path: string): string | null => isSensitivePath(path, "read", audience),
 ): AssertReadableResult {
   const expanded = expandLeadingTilde(inputPath);
   const lexical = isAbsolute(expanded) ? pathResolve(expanded) : pathResolve(cwd, expanded);
@@ -104,8 +116,7 @@ function assertReadableInDecision(
   if (resolved === undefined) return { ok: false, error: "path-not-allowed" };
   const canonical = canonicalizePathForMatch(resolved);
   // Every Ave process's runtime root is Ave's own state: a preview, workspace or document read opens nothing there.
-  const sensitive = isSensitivePath(lexical, "read", audience)
-    ?? isSensitivePath(resolved, "read", audience) ?? runtimeAreaOf(lexical, resolved);
+  const sensitive = sensitiveOf(lexical) ?? sensitiveOf(resolved) ?? runtimeAreaOf(lexical, resolved);
   if (sensitive) return { ok: false, error: "sensitive-path" };
   if (isConfiguredSessionReadPath(canonical)) return { ok: true, resolved };
   const check = validateSandboxPath(resolved, cwd, [...extraAllowed]);

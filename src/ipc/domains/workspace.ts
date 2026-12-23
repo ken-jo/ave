@@ -1168,6 +1168,7 @@ export function registerWorkspaceHandlers(
           roots: roots.map((root) => root.path),
           cwd: scope.cwd,
           extraAllowed: scope.extraAllowed,
+          requester: e.sender.id,
           ...(folder ? { folder } : {}),
         });
         return { ok: true, ...result };
@@ -1202,6 +1203,7 @@ export function registerWorkspaceHandlers(
         nativeRoots,
         cwd: scope.cwd,
         extraAllowed: scope.extraAllowed,
+        requester: e.sender.id,
         ...(folder ? { folder } : {}),
       }, withDrive);
       return { ok: true, ...result };

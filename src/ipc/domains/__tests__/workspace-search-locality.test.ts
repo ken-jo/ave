@@ -86,13 +86,13 @@ vi.mock("../../../tools/file-tools.js", async (original) => {
   const actual = await original<typeof import("../../../tools/file-tools.js")>();
   return {
     ...actual,
-    collectFiles: vi.fn(async (...args: Parameters<typeof actual.collectFiles>) => {
+    listFileNames: vi.fn(async (...args: Parameters<typeof actual.listFileNames>) => {
       fixture.atCollect = (fixture.query?.mock.calls ?? []).map(([drive]) => String(drive).toUpperCase());
       if (fixture.redirectedFile !== undefined) {
-        return { ok: true, value: { files: [{ path: fixture.redirectedFile, relativePath: "Redirected.txt", type: "file", size: 3 }], truncated: false } };
+        return { files: [{ path: fixture.redirectedFile, relativePath: "Redirected.txt" }], truncated: false };
       }
-      if (fixture.collectRealFiles) return actual.collectFiles(...args);
-      return { ok: true, value: { files: [], truncated: false } };
+      if (fixture.collectRealFiles) return actual.listFileNames(...args);
+      return { files: [], truncated: false };
     }),
   };
 });

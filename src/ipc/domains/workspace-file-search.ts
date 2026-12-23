@@ -1,8 +1,9 @@
-// Search current workspace roots and recheck every result with the read guard.
+// Search current workspace roots by file name and judge every result right before it is returned.
+import { stat } from "node:fs/promises";
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { createWindowsDriveOperation } from "../../shared/windows-boot-path-facts.js";
-import { collectFiles } from "../../tools/file-tools.js";
-import { assertReadableFilePath } from "../../tools/file-read-core.js";
+import { createWalkJudge, listFileNames } from "../../tools/file-tools.js";
+import { assertReadableFilePaths } from "../../tools/file-read-core.js";
 import { resolvePathForPolicy } from "../../permissions/sensitive-paths.js";
 
 export const WORKSPACE_FILE_QUERY_MAX_CHARS = 200;
@@ -21,43 +22,33 @@ export interface WorkspaceFileMatch {
   bytes: number;
 }
 
-interface CachedListing {
-  at: number;
-  files: Array<{ path: string; relativePath: string; bytes: number }>;
-  truncated: boolean;
-}
+/** A listed name that no permission check has seen yet. */
+type Candidate = Omit<WorkspaceFileMatch, "bytes">;
+
+type Listing = Awaited<ReturnType<typeof listFileNames>>;
+type CachedListing = Listing & { at: number };
 
 const listingCache = new Map<string, CachedListing>();
 // Share one cold-cache walk per root across concurrent keystrokes.
 const listingsInFlight = new Map<string, Promise<CachedListing>>();
+// The search each search box is waiting for; the box's next one cancels it.
+const running = new Map<string, AbortController>();
 
-async function listRoot(nativeRoot: string, now: number, withDrive: ReturnType<typeof createWindowsDriveOperation>): Promise<CachedListing> {
-  if (process.platform === "win32") return walkRoot(nativeRoot, now, withDrive);
+async function listRoot(nativeRoot: string, now: number, options: NonNullable<Parameters<typeof listFileNames>[2]>): Promise<Listing> {
+  if (process.platform === "win32") return listFileNames(nativeRoot, MAX_FILES_PER_ROOT, options);
   // Cache resolved native roots: policy folding can merge separate stored names.
   const cached = listingCache.get(nativeRoot);
   if (cached && now - cached.at < LISTING_TTL_MS) return cached;
   const inFlight = listingsInFlight.get(nativeRoot);
   if (inFlight) return inFlight;
-  const walk = walkRoot(nativeRoot, now).then((entry) => {
+  // Not cancelled with the search that started it: the next keystroke's search uses the same walk.
+  const walk = listFileNames(nativeRoot, MAX_FILES_PER_ROOT).then((listing) => {
+    const entry = { ...listing, at: now };
     listingCache.set(nativeRoot, entry);
     return entry;
   }).finally(() => listingsInFlight.delete(nativeRoot));
   listingsInFlight.set(nativeRoot, walk);
   return walk;
-}
-
-async function walkRoot(root: string, now: number, withDrive?: ReturnType<typeof createWindowsDriveOperation>): Promise<CachedListing> {
-  const listed = await (withDrive
-    ? collectFiles(root, MAX_FILES_PER_ROOT, undefined, withDrive)
-    : collectFiles(root, MAX_FILES_PER_ROOT));
-  const entry: CachedListing = listed.ok
-    ? {
-        at: now,
-        files: listed.value.files.map((f) => ({ path: f.path, relativePath: f.relativePath, bytes: f.size ?? 0 })),
-        truncated: listed.value.truncated,
-      }
-    : { at: now, files: [], truncated: false };
-  return entry;
 }
 
 function isSubsequence(needle: string, hay: string): boolean {
@@ -91,7 +82,7 @@ function rank(query: string, relativePath: string): number | null {
   return null;
 }
 
-export async function searchWorkspaceFiles(args: {
+type SearchArgs = {
   query: string;
   cwd: string;
   extraAllowed: readonly string[];
@@ -101,28 +92,42 @@ export async function searchWorkspaceFiles(args: {
    * them up), a file created a moment ago is found, and only file names are matched.
    */
   folder?: { path: string; root: string };
+  /** The window that asks. Its next search of the same folder (or of all roots) cancels this one, which then finds nothing. */
+  requester?: number;
   now?: number;
-} & ({ roots: readonly string[]; nativeRoots?: never } | { nativeRoots: readonly string[]; roots?: never }),
-withDrive = createWindowsDriveOperation()):
+} & ({ roots: readonly string[]; nativeRoots?: never } | { nativeRoots: readonly string[]; roots?: never });
+
+export async function searchWorkspaceFiles(args: SearchArgs, withDrive = createWindowsDriveOperation()):
+Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
+  if (args.requester === undefined) return search(args, withDrive);
+  const box = `${args.requester}:${args.folder?.path ?? ""}`;
+  running.get(box)?.abort();
+  const controller = new AbortController();
+  running.set(box, controller);
+  try {
+    return await search(args, withDrive, controller.signal);
+  } finally {
+    if (running.get(box) === controller) running.delete(box);
+  }
+}
+
+async function search(args: SearchArgs, withDrive: ReturnType<typeof createWindowsDriveOperation>, signal?: AbortSignal):
 Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
   const query = args.query.trim().toLowerCase();
   const now = args.now ?? Date.now();
-  const scored: Array<{ score: number; match: WorkspaceFileMatch }> = [];
+  const scored: Array<{ score: number; match: Candidate }> = [];
   let truncated = false;
   const isWindows = process.platform === "win32";
   const folder = args.folder;
+  let walked: string | undefined;
   if (folder) {
     const root = isWindows ? folder.root : resolvePathForPolicy(folder.root);
-    const listed = await (isWindows
-      ? collectFiles(folder.path, MAX_FILES_PER_ROOT, undefined, withDrive)
-      : collectFiles(resolvePathForPolicy(folder.path), MAX_FILES_PER_ROOT));
-    if (listed.ok) {
-      truncated = listed.value.truncated;
-      for (const file of listed.value.files) {
-        const score = rankByName(query, file.relativePath);
-        if (score === null) continue;
-        scored.push({ score, match: { path: file.path, relativePath: file.relativePath, root, bytes: file.size ?? 0 } });
-      }
+    walked = isWindows ? folder.path : resolvePathForPolicy(folder.path);
+    const listing = await listFileNames(walked, MAX_FILES_PER_ROOT, { withDrive, signal });
+    truncated = listing.truncated;
+    for (const file of listing.files) {
+      const score = rankByName(query, file.relativePath);
+      if (score !== null) scored.push({ score, match: { ...file, root } });
     }
   } else {
     const roots = args.nativeRoots ?? (isWindows
@@ -130,12 +135,11 @@ Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
       : args.roots);
     for (const inputRoot of roots) {
       const root = isWindows ? inputRoot : resolvePathForPolicy(inputRoot);
-      const listing = await listRoot(root, now, withDrive);
+      const listing = await listRoot(root, now, { withDrive, signal });
       truncated ||= listing.truncated;
       for (const file of listing.files) {
         const score = rank(query, file.relativePath);
-        if (score === null) continue;
-        scored.push({ score, match: { path: file.path, relativePath: file.relativePath, root, bytes: file.bytes } });
+        if (score !== null) scored.push({ score, match: { ...file, root } });
       }
     }
   }
@@ -143,33 +147,53 @@ Promise<{ matches: WorkspaceFileMatch[]; truncated: boolean }> {
     a.score - b.score
     || a.match.relativePath.length - b.match.relativePath.length
     || a.match.relativePath.localeCompare(b.match.relativePath));
-  return withDrive(() => withLocalityDecision(() => {
-    const matches: WorkspaceFileMatch[] = [];
-    const seen = new Set<string>();
-    for (const { match } of scored) {
-      if (matches.length >= MAX_MATCHES) {
-        truncated = true;
-        break;
+  // One more than is shown, so the hint that there is more rests on a file the user may see.
+  const readable = await readableMatches(scored.map(({ match }) => match), MAX_MATCHES + 1, walked, args, withDrive, signal);
+  return { matches: readable.slice(0, MAX_MATCHES), truncated: truncated || readable.length > MAX_MATCHES };
+}
+
+/**
+ * The best `count` matches that a listing would not leave out and the read guard admits: the same answer read_file would
+ * give. The listing holds unjudged names, so a file is judged here, both before its stat and after it.
+ */
+async function readableMatches(
+  ranked: Candidate[],
+  count: number,
+  walked: string | undefined,
+  args: { cwd: string; extraAllowed: readonly string[] },
+  withDrive: ReturnType<typeof createWindowsDriveOperation>,
+  signal: AbortSignal | undefined,
+): Promise<WorkspaceFileMatch[]> {
+  const isWindows = process.platform === "win32";
+  const sizes = new Map<string, number>();
+  let candidates = ranked;
+  while (!signal?.aborted) {
+    const picked = withDrive(() => withLocalityDecision(() => {
+      const found = new Map<string, { candidate: Candidate; path: string }>();
+      const judges = new Map([...new Set(candidates.map(({ root }) => root))].map(root => [root, createWalkJudge(walked ?? root)]));
+      for (let next = 0; next < candidates.length && found.size < count; next += count) {
+        const listed = candidates.slice(next, next + count).filter(({ path, root }) => judges.get(root)?.(path) === false);
+        const verdicts = listed.length === 0 ? [] : assertReadableFilePaths(listed.map(({ path }) => path), args.cwd, args.extraAllowed);
+        for (const [index, candidate] of listed.entries()) {
+          const verdict = verdicts[index];
+          if (found.size === count) break;
+          if (!verdict?.ok) continue;
+          const key = isWindows ? nativeMatchPath(verdict.resolved) : resolvePathForPolicy(candidate.path);
+          if (found.has(key) || (isWindows && key !== nativeMatchPath(candidate.path))) continue;
+          found.set(key, { candidate, path: isWindows ? verdict.resolved : candidate.path });
+        }
       }
-      if (isWindows) {
-        const verdict = assertReadableFilePath(match.path, args.cwd, args.extraAllowed);
-        if (!verdict.ok) continue;
-        const key = nativeMatchPath(verdict.resolved);
-        if (key !== nativeMatchPath(match.path) || seen.has(key)) continue;
-        seen.add(key);
-        matches.push({ ...match, path: verdict.resolved });
-      } else {
-        const key = resolvePathForPolicy(match.path);
-        if (seen.has(key)) continue;
-        // The read guard decides, not the walk: same answer read_file would give.
-        const verdict = assertReadableFilePath(match.path, args.cwd, args.extraAllowed);
-        if (!verdict.ok) continue;
-        seen.add(key);
-        matches.push(match);
-      }
-    }
-    return { matches, truncated };
-  }));
+      return [...found.values()];
+    }));
+    const unknown = picked.filter(({ candidate }) => !sizes.has(candidate.path));
+    if (unknown.length === 0) return picked.map(({ candidate, path }) => ({ ...candidate, path, bytes: sizes.get(candidate.path) ?? 0 }));
+    // A file that is gone or cannot be statted leaves the list, and the next best one takes its place.
+    const gone = new Set<Candidate>();
+    await Promise.all(unknown.map(({ candidate }) =>
+      stat(candidate.path).then(value => { sizes.set(candidate.path, value.size); }, () => { gone.add(candidate); })));
+    if (gone.size > 0) candidates = candidates.filter(candidate => !gone.has(candidate));
+  }
+  return [];
 }
 
 export function clearWorkspaceFileSearchCache(): void {

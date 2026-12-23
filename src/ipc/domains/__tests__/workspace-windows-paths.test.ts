@@ -24,11 +24,9 @@ const fixture = vi.hoisted(() => {
     beginRemoval: vi.fn(),
     completeRemoval: vi.fn(),
     handlers: new Map<string, (...args: unknown[]) => unknown>(),
-    collectFiles: vi.fn(async (path: string) => ({
-      ok: true,
-      value: { files: path.toLowerCase().startsWith("d:")
-        ? [{ path: `${nativePath(path)}\\notes.md`, relativePath: "notes.md", size: 1 }]
-        : [], truncated: false },
+    listFileNames: vi.fn(async (path: string) => ({
+      files: path.toLowerCase().startsWith("d:") ? [{ path: `${nativePath(path)}\\notes.md`, relativePath: "notes.md" }] : [],
+      truncated: false,
     })),
     assertReadableFilePath: vi.fn((path: string): { ok: true; resolved: string } | { ok: false; error: "sensitive-path" } => ({ ok: true, resolved: nativePath(path) })),
   };
@@ -42,6 +40,10 @@ vi.mock("node:fs", async original => {
     : Reflect.apply(actual.realpathSync.native, undefined, [path, ...args]);
   const realpathSync = (...args: Parameters<typeof actual.realpathSync>) => Reflect.apply(actual.realpathSync, undefined, args);
   return { ...actual, realpathSync: Object.assign(realpathSync, { native }) };
+});
+vi.mock("node:fs/promises", async original => {
+  const actual = await original<typeof import("node:fs/promises")>();
+  return { ...actual, stat: async (path: string, ...args: unknown[]) => /^[a-z]:[\\/]/iu.test(path) ? { size: 1 } : Reflect.apply(actual.stat, undefined, [path, ...args]) };
 });
 vi.mock("electron", () => ({
   ipcMain: { handle: (channel: string, handler: (...args: unknown[]) => unknown) => fixture.handlers.set(channel, handler) },
@@ -66,10 +68,11 @@ vi.mock("../../../permissions/workspace-root-reconciler.js", async original => (
   ...await original<typeof import("../../../permissions/workspace-root-reconciler.js")>(),
   reconcileWorkspaceRoots: vi.fn(async () => ({ pending: [] })),
 }));
-vi.mock("../../../tools/file-tools.js", () => ({ collectFiles: fixture.collectFiles }));
+vi.mock("../../../tools/file-tools.js", () => ({ listFileNames: fixture.listFileNames, createWalkJudge: () => () => false }));
 vi.mock("../../../tools/file-read-core.js", async original => ({
   ...await original<typeof import("../../../tools/file-read-core.js")>(),
   assertReadableFilePath: fixture.assertReadableFilePath,
+  assertReadableFilePaths: (paths: string[]) => paths.map(path => fixture.assertReadableFilePath(path)),
 }));
 
 import { CHANNELS } from "../../../contract/app-contract.js";
@@ -105,8 +108,8 @@ beforeEach(() => {
     fixture.pendingRemovals = fixture.pendingRemovals.filter(intent => intent.operationId !== operationId);
     return true;
   });
-  fixture.collectFiles.mockClear();
-  fixture.assertReadableFilePath.mockClear();
+  fixture.listFileNames.mockClear();
+  fixture.assertReadableFilePath.mockReset().mockImplementation(path => ({ ok: true, resolved: fixture.nativePath(path) }));
   clearWorkspaceFileSearchCache();
   registerWorkspaceHandlers({  } as never);
 });
@@ -136,14 +139,14 @@ describe("workspace roots with native drive spelling", () => {
     expect(result).toEqual({ ok: true, truncated: false, matches: [{
       path: `${fixture.root}\\src\\notes.md`, relativePath: "notes.md", root: fixture.root, bytes: 1,
     }] });
-    expect(fixture.collectFiles).toHaveBeenCalledWith(`${fixture.root}\\src`, 20_000, undefined, expect.any(Function));
+    expect(fixture.listFileNames).toHaveBeenCalledWith(`${fixture.root}\\src`, 20_000, expect.objectContaining({ withDrive: expect.any(Function) }));
   });
 
   it("walks native roots and returns them from an unscoped search", async () => {
     expect(await invoke(CHANNELS.workspace.searchFiles, "notes")).toEqual({ ok: true, truncated: false, matches: [{
       path: `${fixture.root}\\notes.md`, relativePath: "notes.md", root: fixture.root, bytes: 1,
     }] });
-    expect(fixture.collectFiles.mock.calls.map(([path]) => path)).toEqual([fixture.cwd, fixture.root]);
+    expect(fixture.listFileNames.mock.calls.map(([path]) => path)).toEqual([fixture.cwd, fixture.root]);
   });
 
   it("removes a parent using a match spelling while preserving the native child and its scopes", async () => {
@@ -190,7 +193,7 @@ describe("workspace roots with native drive spelling", () => {
 describe("workspace search path identities", () => {
   it("resolves a matching-form root before the native walk and response", async () => {
     const result = await searchWorkspaceFiles({ query: "notes", roots: [FOLDED_ROOT], cwd: fixture.cwd, extraAllowed: [fixture.root] });
-    expect(fixture.collectFiles).toHaveBeenCalledWith(fixture.root, 20_000, undefined, expect.any(Function));
+    expect(fixture.listFileNames).toHaveBeenCalledWith(fixture.root, 20_000, expect.objectContaining({ withDrive: expect.any(Function) }));
     expect(result.matches).toEqual([{ path: `${fixture.root}\\notes.md`, relativePath: "notes.md", root: fixture.root, bytes: 1 }]);
   });
 
@@ -208,8 +211,8 @@ describe("workspace search path identities", () => {
     expect(resolvePathForPolicy(FOLDED_ROOT)).toBe(fixture.root);
     expect(resolvePathForPolicy(alias)).toBe(fixture.root);
     await searchWorkspaceFiles({ ...args, roots: [FOLDED_ROOT, alias] });
-    expect(fixture.collectFiles).toHaveBeenCalledTimes(1);
-    expect(fixture.collectFiles).toHaveBeenCalledWith(fixture.root, 20_000, undefined, expect.any(Function));
+    expect(fixture.listFileNames).toHaveBeenCalledTimes(1);
+    expect(fixture.listFileNames).toHaveBeenCalledWith(fixture.root, 20_000, expect.objectContaining({ withDrive: expect.any(Function) }));
   });
 
   it("walks equivalent Windows roots independently across searches", async () => {
@@ -219,29 +222,30 @@ describe("workspace search path identities", () => {
       searchWorkspaceFiles({ ...args, roots: [FOLDED_ROOT] }),
       searchWorkspaceFiles({ ...args, roots: [alias] }),
     ]);
-    expect(fixture.collectFiles).toHaveBeenCalledTimes(2);
+    expect(fixture.listFileNames).toHaveBeenCalledTimes(2);
     expect(left?.matches[0]?.root).toBe(fixture.root);
     expect(right).toEqual(left);
   });
 
   it("deduplicates returned file identities across different native spellings", async () => {
-    fixture.collectFiles
-      .mockResolvedValueOnce({ ok: true, value: { files: [{ path: `${fixture.root}\\notes.md`, relativePath: "notes.md", size: 1 }], truncated: false } })
-      .mockResolvedValueOnce({ ok: true, value: { files: [{ path: "d:/projects/mixed/notes.md", relativePath: "notes.md", size: 1 }], truncated: false } });
+    fixture.listFileNames
+      .mockResolvedValueOnce({ files: [{ path: `${fixture.root}\\notes.md`, relativePath: "notes.md" }], truncated: false })
+      .mockResolvedValueOnce({ files: [{ path: "d:/projects/mixed/notes.md", relativePath: "notes.md" }], truncated: false });
     const result = await searchWorkspaceFiles({ query: "notes", roots: [fixture.root, fixture.cwd], cwd: fixture.cwd, extraAllowed: [fixture.root] });
     expect(result.matches).toEqual([{ path: `${fixture.root}\\notes.md`, relativePath: "notes.md", root: fixture.root, bytes: 1 }]);
-    // Both spellings are checked so the final guard supplies the native identity of each candidate.
-    expect(fixture.assertReadableFilePath).toHaveBeenCalledTimes(2);
+    // Both spellings are checked, before the stat and after it, so the final guard supplies the native identity of each candidate.
+    expect(fixture.assertReadableFilePath).toHaveBeenCalledTimes(4);
   });
 
   it("still checks a candidate when an equivalent spelling was refused", async () => {
-    fixture.collectFiles
-      .mockResolvedValueOnce({ ok: true, value: { files: [{ path: "d:/projects/mixed/notes.md", relativePath: "notes.md", size: 1 }], truncated: false } })
-      .mockResolvedValueOnce({ ok: true, value: { files: [{ path: `${fixture.root}\\notes.md`, relativePath: "MiXeD/notes.md", size: 1 }], truncated: false } });
-    fixture.assertReadableFilePath.mockReturnValueOnce({ ok: false, error: "sensitive-path" });
+    fixture.listFileNames
+      .mockResolvedValueOnce({ files: [{ path: "d:/projects/mixed/notes.md", relativePath: "notes.md" }], truncated: false })
+      .mockResolvedValueOnce({ files: [{ path: `${fixture.root}\\notes.md`, relativePath: "MiXeD/notes.md" }], truncated: false });
+    const refused = { ok: false, error: "sensitive-path" } as const;
+    fixture.assertReadableFilePath.mockImplementation(path => path.startsWith("d:") ? refused : { ok: true, resolved: fixture.nativePath(path) });
     const result = await searchWorkspaceFiles({ query: "notes", roots: [fixture.root, "D:\\Projects"], cwd: fixture.cwd, extraAllowed: [fixture.root] });
     expect(result.matches).toEqual([{ path: `${fixture.root}\\notes.md`, relativePath: "MiXeD/notes.md", root: "D:\\Projects", bytes: 1 }]);
-    expect(fixture.assertReadableFilePath).toHaveBeenCalledTimes(2);
+    expect(fixture.assertReadableFilePath).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -256,7 +260,7 @@ describe("workspace search physical identities", () => {
     const second = await searchWorkspaceFiles({ ...args, roots: [right] });
     expect(first.matches).toEqual([{ path: `${left}\\notes.md`, relativePath: "notes.md", root: left, bytes: 1 }]);
     expect(second.matches).toEqual([{ path: `${right}\\notes.md`, relativePath: "notes.md", root: right, bytes: 1 }]);
-    expect(fixture.collectFiles.mock.calls.map(([path]) => path)).toEqual([left, right]);
+    expect(fixture.listFileNames.mock.calls.map(([path]) => path)).toEqual([left, right]);
   });
 
   it.each(SIBLING_ROOTS)("keeps in-flight listings separate for %s siblings", async (_kind, left, right) => {
@@ -267,16 +271,16 @@ describe("workspace search physical identities", () => {
     ]);
     expect(first.matches).toEqual([{ path: `${left}\\notes.md`, relativePath: "notes.md", root: left, bytes: 1 }]);
     expect(second.matches).toEqual([{ path: `${right}\\notes.md`, relativePath: "notes.md", root: right, bytes: 1 }]);
-    expect(fixture.collectFiles.mock.calls.map(([path]) => path)).toEqual([left, right]);
+    expect(fixture.listFileNames.mock.calls.map(([path]) => path)).toEqual([left, right]);
   });
 
   it.each(SIBLING_ROOTS)("keeps results from distinct %s siblings", async (_kind, left, right) => {
     const parent = String.raw`D:\Projects`;
-    const file = (root: string) => ({ path: `${root}\\notes.md`, relativePath: `${root.slice(parent.length + 1)}/notes.md`, size: 1 });
-    fixture.collectFiles.mockResolvedValueOnce({ ok: true, value: { files: [file(left), file(right)], truncated: false } });
+    const file = (root: string) => ({ path: `${root}\\notes.md`, relativePath: `${root.slice(parent.length + 1)}/notes.md` });
+    fixture.listFileNames.mockResolvedValueOnce({ files: [file(left), file(right)], truncated: false });
     const result = await searchWorkspaceFiles({ query: "notes", roots: [parent], cwd: fixture.cwd, extraAllowed: [parent] });
     expect(result.matches.map(({ path }) => path).sort()).toEqual([`${left}\\notes.md`, `${right}\\notes.md`].sort());
     expect(result.matches.map(({ root }) => root)).toEqual([parent, parent]);
-    expect(fixture.assertReadableFilePath).toHaveBeenCalledTimes(2);
+    expect(fixture.assertReadableFilePath).toHaveBeenCalledTimes(4);
   });
 });
