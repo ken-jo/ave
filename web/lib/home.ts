@@ -37,7 +37,7 @@ export interface Section {
 
 export interface HomeCopy {
   meta: { title: string; description: string };
-  hero: { title: string; sub: string; download: string; docs: string; note: string; demo: HelloDemo };
+  hero: { title: string; sub: string; download: string; docs: string; version: (v: string) => string; note: string; demo: HelloDemo };
   sections: Section[];
   /** Section 5's names, from the catalog snapshot through pkg(): connectors, then plugins. */
   connectors: { mcp: string[]; plugins: string[]; label: string };
@@ -60,7 +60,8 @@ const ko: HomeCopy = {
     sub: "Ave는 라틴어로 ‘안녕하세요’라는 뜻입니다. 모델을 연결하고 첫인사를 건네 보세요.",
     download: "Ave 내려받기",
     docs: "문서 읽기",
-    note: "Apple Silicon Mac, Windows 10 이상(x64), x86_64 Linux.",
+    version: (v) => `버전 ${v}`,
+    note: "Apple Silicon Mac(macOS 15 이상), Windows 10 이상(x64), x86_64 Linux.",
     demo: {
       label:
         "Ave 작업 화면을 다시 그린 장면. 인사를 나눈 뒤 에이전트가 트레일 목록을 확인하고 JSON 내보내기를 추가합니다. 이어서 테스트를 실행해 6개가 모두 통과합니다.",
@@ -127,7 +128,8 @@ const en: HomeCopy = {
     sub: "Ave is Latin for hello. Connect a model and say hello to your agent.",
     download: "Download Ave",
     docs: "Read the docs",
-    note: "Apple Silicon Macs, Windows 10 or later (x64), x86_64 Linux.",
+    version: (v) => `Version ${v}`,
+    note: "Apple Silicon Macs (macOS 15 or later), Windows 10 or later (x64), x86_64 Linux.",
     demo: {
       label:
         "A recreated Ave workspace. After saying hello, the agent checks the trail list, adds JSON export and runs the tests. All six pass.",
