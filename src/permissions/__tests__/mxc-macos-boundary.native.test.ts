@@ -49,6 +49,8 @@ const NATIVE = process.platform === "darwin" && process.arch === "arm64";
 // One CLI start of the thirty-grant profile takes about 10 s on an M-series Mac and more than 12 s on the macos-15
 // runner, almost all of it libsandbox compiling the profile. The bound leaves room for the slower runner.
 const LAUNCHER_START_TIMEOUT_MS = 60_000;
+// Thirty nested grants take 25 to 45 seconds per start on the macOS runners, and close to a minute on a slow one.
+const NESTED_GRANTS_START_TIMEOUT_MS = 2 * LAUNCHER_START_TIMEOUT_MS;
 // The macOS permission job requires its cases: a macOS runner this suite cannot use fails here instead of skipping all of them.
 if (process.platform === "darwin" && !NATIVE && process.env.AVE_REQUIRE_SANDBOX_CASES === "1") {
   throw new Error(`AVE_REQUIRE_SANDBOX_CASES=1 but this macOS host is ${process.arch}: the container boundary suite runs only on arm64`);
@@ -803,20 +805,20 @@ print scalar <$peer>;
     return pid;
   }
 
-  async function compareLauncher(command: string, sealed: string, allowed: string[]) {
+  async function compareLauncher(command: string, sealed: string, allowed: string[], timeoutMs = LAUNCHER_START_TIMEOUT_MS) {
     const sdkRoot = resolve("node_modules", pins.sdk.packages["@microsoft/mxc-sdk"]);
     const pin = pins.targets["darwin-arm64"].launcher;
     const cli = join(sdkRoot, pin.member);
     expect(createHash("sha256").update(readFileSync(cli)).digest("hex")).toBe(pin.sha256);
 
     const previous = new Set(readdirSync(runtime));
-    const admitted = await prepare(command, { denyRead: [sealed], allowRead: allowed, timeoutMs: LAUNCHER_START_TIMEOUT_MS });
+    const admitted = await prepare(command, { denyRead: [sealed], allowRead: allowed, timeoutMs });
     const staged = readdirSync(runtime).filter(name => name.startsWith("shell-") && !previous.has(name));
     expect(staged).toHaveLength(1);
     const requestPath = join(runtime, ...staged, "request.json");
     const cliStarted = performance.now();
     const baseline = spawnSync(cli, ["--config", requestPath], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: LAUNCHER_START_TIMEOUT_MS,
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: timeoutMs,
     });
     console.info("Launcher CLI start with %d explicit read grants: %s ms", allowed.length, (performance.now() - cliStarted).toFixed(0));
     expect(baseline.error).toBeUndefined();
@@ -981,8 +983,8 @@ print scalar <$peer>;
       writeFileSync(offered, "new access");
       return offered;
     });
-    await compareLauncher(`cat ${quote(allowed.at(-1) ?? "")}`, sealed, allowed);
-  }, 4 * LAUNCHER_START_TIMEOUT_MS);
+    await compareLauncher(`cat ${quote(allowed.at(-1) ?? "")}`, sealed, allowed, NESTED_GRANTS_START_TIMEOUT_MS);
+  }, 3 * NESTED_GRANTS_START_TIMEOUT_MS);
 
   it("tunnels verified TLS from curl, git, node and python through its own live proxy only", async () => {
     const hostname = "shell-boundary.example";
