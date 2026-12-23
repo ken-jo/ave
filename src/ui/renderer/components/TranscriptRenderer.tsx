@@ -30,6 +30,7 @@ import { entryRenderRevision } from "../utils/chat-entry-revision.js";
 import { TerminalObservationCommands, useTerminalObservation } from "./TerminalObservationContent.js";
 import { BrowserToolPageLines, browserPageTrail } from "./BrowserToolPageLine.js";
 import { AssistantCard } from "./AssistantCard.js";
+import { transcriptCopy } from "./TranscriptCopy.js";
 import { SentMessageBody } from "./SentMessageBody.js";
 import { sentMessageControls } from "../utils/sent-message.js";
 import { KeptDetails } from "./KeptDetails.js";
@@ -46,7 +47,7 @@ import {
   type ProcessingDisplayLevel,
 } from "../../../shared/processing-display-level.js";
 import { shouldShowAssistantEntry } from "../utils/processing-display-policy.js";
-import { assistantCopyText, transcriptText } from "../state/transcript-text.js";
+import { assistantCopyText, transcriptMessages } from "../state/transcript-text.js";
 import { fileMentionReferenceLabel, parseFileMentionReferences } from "../../../shared/file-mention-reference.js";
 import { fileMentionPreviewTarget, type ChatPreviewTarget } from "../preview/preview-targets.js";
 import { EnterScope, useEntersLive } from "../../../components/ui/motion/enter-scope.js";
@@ -261,7 +262,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const records = onOpenRoutine ? scheduleRunRecords : undefined;
   const range = useTranscriptWindow(windowing, turns, currentSessionId,
     [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records,
-    () => transcriptText(turns, processingDisplayLevel, view));
+    () => transcriptCopy(transcriptMessages(turns, processingDisplayLevel, view)));
   const windowed = !!range;
   const detached = useRef<HTMLDivElement>(null);
   const editBusy = edit?.editBusy ?? false;

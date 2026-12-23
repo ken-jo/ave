@@ -29,15 +29,18 @@ function folded(view: TranscriptView, { identity, entries, classes }: Transcript
   return view.mask(childControl(view, identity, "work", first, undefined, prompt), true) > 0n;
 }
 
-/** The sent messages and the answers, each as its own Copy gives it, with the one being written as far as it is shown. The
- * steps of the work, error notices, times and labels are not part of it. */
-export function transcriptText(turns: TranscriptTurn[], level: ProcessingDisplayLevel, view: TranscriptView): string {
-  return turns.flatMap(turn => turn.entries.map((entry, i) => {
-    if (entry.kind === "user") return entry.text;
-    if (entry.kind !== "assistant" || entry.systemNotice) return undefined;
+type Message = Extract<ChatEntry, { kind: "user" | "assistant" }>;
+
+/** The sent messages and the answers, each with the text that its own Copy gives, with the one being written as far as it is
+ * shown. The steps of the work, error notices, times and labels are not part of it. */
+export function transcriptMessages(turns: TranscriptTurn[], level: ProcessingDisplayLevel, view: TranscriptView) {
+  return turns.flatMap(turn => turn.entries.flatMap((entry, i): { entry: Message; text: string }[] => {
+    if (entry.kind === "user") return entry.text ? [{ entry, text: entry.text }] : [];
+    if (entry.kind !== "assistant" || entry.systemNotice) return [];
     const shown = turn.classes.get(i);
-    if (!shouldShowAssistantEntry(entry, shown, level)) return undefined;
+    if (!shouldShowAssistantEntry(entry, shown, level)) return [];
     const written = turn.active && i === turn.entries.length - 1 && entry.phase !== "work" && entry.phase !== "status";
-    return shown !== "intermediate" || (written && !folded(view, turn)) ? assistantCopyText(entry) : undefined;
-  })).filter(Boolean).join("\n\n");
+    const text = shown !== "intermediate" || (written && !folded(view, turn)) ? assistantCopyText(entry) : undefined;
+    return text ? [{ entry, text }] : [];
+  }));
 }

@@ -16,7 +16,7 @@ import { locateStar } from "../hooks/use-starred.js";
 import { contentMatch, searchBlockEnd, transcriptFinder } from "../state/transcript-find.js";
 import { TranscriptHeights } from "../state/transcript-heights.js";
 import { LocalTranscriptRange, locateTurn, windowNavigation } from "../state/transcript-range.js";
-import { transcriptText } from "../state/transcript-text.js";
+import { transcriptMessages } from "../state/transcript-text.js";
 import { childControl, TranscriptView } from "../state/transcript-view.js";
 import { bindTranscriptSelection, holdsSelection, selectedText, TranscriptSelection } from "../state/transcript-selection.js";
 import { classifyTurnEntries } from "../utils/classify-turn-entries.js";
@@ -37,7 +37,7 @@ function retainedCopy(entry: ChatEntry, before?: (host: HTMLElement) => void) {
   const turns = [makeTurn(0, [entry])];
   const selection = new TranscriptSelection();
   selection.anchor = selection.focus = { turn: 0, offset: 0 };
-  const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn(), vi.fn(), () => "");
+  const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn(), vi.fn(), () => ({ text: "", html: "" }));
   try {
     const end = selection.rows.get(0)?.text.length ?? 0;
     return selectedText(turns, selection.rows, selection.anchor, { turn: 0, offset: end });
@@ -344,7 +344,7 @@ describe("transcript window", () => {
     const mounted = render(<TooltipProvider><span data-window-turn="0" /><p>before</p>
       <ToolPayloadBlock value={text} result /><p>after</p></TooltipProvider>, { container: host });
     const selection = new TranscriptSelection();
-    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn(), vi.fn(), () => "");
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, vi.fn(), vi.fn(), () => ({ text: "", html: "" }));
     try {
       const first = mounted.getByText("before").firstChild;
       const last = mounted.getByText("after").firstChild;
@@ -398,7 +398,7 @@ describe("transcript window", () => {
     };
     const row = display(0);
     const state = new TranscriptSelection();
-    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), state, display, vi.fn(), () => "");
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), state, display, vi.fn(), () => ({ text: "", html: "" }));
     try {
       document.getSelection()?.setBaseAndExtent(row, 3, row, 1);
       document.dispatchEvent(new Event("selectionchange"));
@@ -448,7 +448,7 @@ describe("transcript window", () => {
     selection.dragging = true;
     expect(selection.limit(100, 2000, 200)).toBe(200);
     selection.dragging = false;
-    const release = bindTranscriptSelection(root, () => rows, "s", undefined, vi.fn(), selection, display, vi.fn(), () => "");
+    const release = bindTranscriptSelection(root, () => rows, "s", undefined, vi.fn(), selection, display, vi.fn(), () => ({ text: "", html: "" }));
     const right = (isComposing: boolean) => document.dispatchEvent(new KeyboardEvent("keydown",
       { key: "ArrowRight", shiftKey: true, isComposing, cancelable: true }));
     try {
@@ -494,11 +494,12 @@ describe("transcript window", () => {
     const failed: ChatEntry[] = [{ kind: "user", text: "Again" }, { kind: "assistant", text: "raw failure", systemNotice: "stream-error" }];
     const turns = [makeTurn(0, work), makeTurn(6, failed), makeTurn(8, live, true)];
     const view = new TranscriptView(document, { tile: "tile", scope: "main", lineage: "s" });
-    expect(transcriptText(turns, "full", view)).toBe("Question\n\n**Answer**\n\nAgain\n\nNext\n\nso far");
+    const text = (level: "full" | "tools") => transcriptMessages(turns, level, view).map(({ text }) => text).join("\n\n");
+    expect(text("full")).toBe("Question\n\n**Answer**\n\nAgain\n\nNext\n\nso far");
     // This level does not show an answer that may still turn out to be a step.
-    expect(transcriptText(turns, "tools", view)).toBe("Question\n\n**Answer**\n\nAgain\n\nNext");
+    expect(text("tools")).toBe("Question\n\n**Answer**\n\nAgain\n\nNext");
     view.toggle(childControl(view, turns[2].identity, "work", 1, undefined, "Next"), true);
-    expect(transcriptText(turns, "full", view)).toBe("Question\n\n**Answer**\n\nAgain\n\nNext");
+    expect(text("full")).toBe("Question\n\n**Answer**\n\nAgain\n\nNext");
   });
 
   it("uses complete scalar and line boundaries in both views", () => {
@@ -528,7 +529,7 @@ describe("transcript window", () => {
       return body;
     };
     show(0);
-    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, show, vi.fn(), () => "");
+    const release = bindTranscriptSelection(host, () => turns, "s", undefined, vi.fn(), selection, show, vi.fn(), () => ({ text: "", html: "" }));
     try {
       let top = 0;
       for (let i = 0; i < 8; i++) top = selection.limit(top, 1200, 200);
@@ -987,10 +988,23 @@ describe("transcript window", () => {
       expect(copy()).toBe(all);
       const data = { types: ["text/html", "text/plain"], clearData: vi.fn(), setData: vi.fn() };
       send("dragstart", { dataTransfer: data });
-      expect(data.setData).toHaveBeenCalledExactlyOnceWith("text/plain", all);
+      expect(data.setData.mock.calls[0]).toEqual(["text/plain", all]);
       expect(data.clearData).toHaveBeenCalledWith();
       expect(mounted()).toBe(few);
       expect(host.querySelector("[data-window-rows]")).not.toHaveStyle({ visibility: "hidden" });
+    });
+
+    it("copies everything with the formatting of the answers beside the plain text", () => {
+      const { everything, send } = selectable(300, [...rows(600), { kind: "assistant",
+        text: "**Bold** [ok](https://example.com) [no](javascript:x) ![pic](https://example.com/p.png)\n\n| a |\n|---|\n| 1 |\n\n```js\nconst n = 0;\n```" }]);
+      everything();
+      const setData = vi.fn();
+      send("copy", { clipboardData: { setData } });
+      const { body } = new DOMParser().parseFromString(setData.mock.calls.find(([type]) => type === "text/html")?.[1], "text/html");
+      expect([...body.querySelectorAll("strong, td, pre")].map(node => node.textContent)).toEqual(["Bold", "1", "const n = 0;\n"]);
+      expect([...body.querySelectorAll("a")].map(link => link.getAttribute("href"))).toEqual(["https://example.com", ""]);
+      expect(body.querySelector("img, button")).toBeNull();
+      expect([body.firstElementChild?.textContent, body.children[1].textContent, body.lastElementChild?.textContent]).toEqual(["before", "0", "after"]);
     });
 
     it("gives the browser every row to copy a part that ends in a turn, without announcing them, and drops them again", () => {

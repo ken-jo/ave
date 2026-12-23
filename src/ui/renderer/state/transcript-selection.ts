@@ -2,6 +2,8 @@ import { COPY_FILE_BYTES, type Transfer, type TransferResult } from "../../../sh
 import type { TranscriptTurn } from "../hooks/use-transcript-turns.js";
 
 interface Point { turn: number; offset: number }
+/** One content for the clipboard, plain and formatted. */
+export interface CopyText { text: string; html: string }
 interface Projection { revision: TranscriptTurn; text: string; changed?: boolean }
 // Keep the logical selection in memory with its view, independent of the
 // lifetime of a mounted viewport or of the browser's native selection.
@@ -117,7 +119,7 @@ function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, P
   return runs;
 }
 
-const bound = new Map<HTMLElement, { state: TranscriptSelection; text: () => string }>();
+const bound = new Map<HTMLElement, { state: TranscriptSelection; copy: () => CopyText }>();
 
 /** Whether a transcript in view holds a selection that the browser no longer has, because rows of it left the page. */
 export function holdsSelection() {
@@ -133,31 +135,38 @@ function gapsOf(root: HTMLElement) {
     .filter(gap => gap.getBoundingClientRect().height > 0 && range.intersectsNode(gap));
 }
 
-/** The text of a selection that covers whole transcripts. Theirs comes from their messages, and the text around them from the
+/** The content of a selection that covers whole transcripts. Theirs comes from their messages, and the text around them from the
  * page: it is read once with a mark in the place of each transcript. */
-function wholeText(selection: Selection) {
-  const parts = [...bound].flatMap(([root, { text }], index) => {
+function wholeCopy(selection: Selection): CopyText | undefined {
+  const parts = [...bound].flatMap(([root, { copy }], index) => {
     const [gap] = gapsOf(root);
-    return gap ? [{ root, text, gap, rows: root.querySelector<HTMLElement>("[data-window-rows]"), mark: `\uE000${index}\uE000` }] : [];
+    return gap ? [{ root, copy, gap, rows: root.querySelector<HTMLElement>("[data-window-rows]"), mark: `\uE000${index}\uE000` }] : [];
   });
   if (parts.some(({ root }) => root.contains(selection.anchorNode) || root.contains(selection.focusNode))) return;
   for (const { gap, rows, mark } of parts) {
     if (rows) rows.style.visibility = "hidden";
     gap.textContent = mark;
   }
-  let all = selection.toString();
+  const all = selection.toString();
   for (const { gap, rows } of parts) {
     if (rows) rows.style.visibility = "";
     gap.textContent = "";
   }
-  for (const { mark, text } of parts) all = all.replace(new RegExp(`\\s*${mark}\\s*`), () => `\n\n${text()}\n\n`);
-  return all.trim();
+  // Every second piece is the number of a mark.
+  const pieces = all.trim().split(/\s*\uE000(\d+)\uE000\s*/).map((text, i) => {
+    if (i % 2) return parts.find(({ mark }) => mark === `\uE000${text}\uE000`)?.copy();
+    const around = document.createElement("p");
+    around.style.whiteSpace = "pre-wrap";
+    around.textContent = text;
+    return { text, html: text && around.outerHTML };
+  }).filter(piece => !!piece?.text) as CopyText[];
+  return { text: pieces.map(({ text }) => text).join("\n\n"), html: pieces.map(({ html }) => html).join("") };
 }
 
 export function bindTranscriptSelection(
   root: HTMLElement, turns: () => TranscriptTurn[], sessionId: string, transfer: Transfer | undefined,
   notify: (result: TransferResult) => void, state: TranscriptSelection, around: (entry: number) => void,
-  mount: (first?: number, last?: number) => void, whole: () => string,
+  mount: (first?: number, last?: number) => void, copy: () => CopyText,
 ) {
   const doc = root.ownerDocument;
   const win = doc.defaultView;
@@ -165,7 +174,7 @@ export function bindTranscriptSelection(
   const events = new win.AbortController();
   const options = { capture: true, signal: events.signal };
   const { rows } = state;
-  bound.set(root, { state, text: whole });
+  bound.set(root, { state, copy });
   let pending: { turn: number; forward: boolean } | undefined;
   let pointer: PointerEvent | undefined;
   let frame = 0;
@@ -185,8 +194,10 @@ export function bindTranscriptSelection(
   };
   const mounted = (turn: number) => !!root.querySelector(`[data-window-turn="${turn}"]`);
   // The browser writes the line ends of the system. It leaves those of a text that a page sets.
-  const write = (data: DataTransfer, text: string) =>
+  const write = (data: DataTransfer, { text, html }: { text: string; html?: string }) => {
     data.setData("text/plain", win.navigator.platform.startsWith("Win") ? text.replace(/\r?\n/g, "\r\n") : text);
+    if (html) data.setData("text/html", html);
+  };
   const fail = () => notify({ ok: false, error: "transfer-failed" });
   const detach = () => {
     if (highlight && win.CSS.highlights.get("transcript-selection") === highlight) win.CSS.highlights.delete("transcript-selection");
@@ -426,10 +437,10 @@ export function bindTranscriptSelection(
     const selection = doc.getSelection();
     if (!retained && (!selection || selection.isCollapsed || !selection.containsNode(root, true))) return;
     if (covers && selection && event.clipboardData) {
-      const text = wholeText(selection);
-      if (text !== undefined) {
+      const all = wholeCopy(selection);
+      if (all) {
         event.preventDefault();
-        write(event.clipboardData, text);
+        write(event.clipboardData, all);
         return;
       }
     }
@@ -463,7 +474,7 @@ export function bindTranscriptSelection(
     if (new Blob([text]).size <= COPY_FILE_BYTES) {
       if (!retained) return;
       event.preventDefault();
-      if (event.clipboardData) write(event.clipboardData, text);
+      if (event.clipboardData) write(event.clipboardData, { text });
       else fail();
       return;
     }
@@ -478,13 +489,13 @@ export function bindTranscriptSelection(
     const selection = doc.getSelection();
     // A link, an image or a draggable control brings its own data.
     if (!selection || !dataTransfer?.types.includes("text/html") || dataTransfer.types.includes("text/uri-list") || !gapsOf(root).length) return;
-    let text = wholeText(selection);
-    if (text === undefined) {
+    let content: { text: string; html?: string } | undefined = wholeCopy(selection);
+    if (!content) {
       mount(0, Infinity);
-      text = selection.toString();
+      content = { text: selection.toString() };
     }
     dataTransfer.clearData();
-    write(dataTransfer, text);
+    write(dataTransfer, content);
   }, options);
   const observer = new win.MutationObserver(refresh);
   observer.observe(root, { childList: true, characterData: true, subtree: true });
