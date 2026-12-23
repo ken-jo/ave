@@ -110,6 +110,14 @@ function normalizeSubscriptionModel(value: unknown): string | undefined | null {
     : null;
 }
 
+/** Whether a settings patch says which provider or model the chat uses; a subscription selection still on its way then gives way. */
+function choosesChatModel(patch: Record<string, unknown> | undefined, saved: LLMSettings | undefined): boolean {
+  if (!patch || typeof patch !== "object") return false;
+  if (Object.hasOwn(patch, "provider") || Object.hasOwn(patch, "marketplaceProviderPresetId")) return true;
+  const block = saved && (patch.vendors as Record<string, unknown> | undefined)?.[saved.provider];
+  return typeof block === "object" && block !== null && (Object.hasOwn(block, "model") || Object.hasOwn(block, "presetModels"));
+}
+
 /** The settings shape the renderer sees. Authoritative remote route lineage (`a2aRemote`) is main-only and never projected to the renderer. The upstream proxy (`upstreamProxy`) crosses only through its own permissions channels; the validated local model location stays in main. The session indexing switch is projected only when applicable.
  * Main resolves the active model from the saved route and its connection. */
 export type RendererSettingsSnapshot = Omit<AppSettings, "a2aRemote" | "upstreamProxy" | "memoryEmbedding"> & {
@@ -875,6 +883,7 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
     );
     if (partial?.system?.mainLayout !== undefined) return { ok: false, error: "bad-request" };
     if (mainLayout) partial = { ...partial, system: { ...partial.system, mainLayout } };
+    if (choosesChatModel(llmPatch, prevLlm)) ++activeChatRuntimeSelectionIntentRevision;
     let switchRefused = false;
     const persistSettings = switchAdmission === undefined
       ? settingsService.patch(partial)

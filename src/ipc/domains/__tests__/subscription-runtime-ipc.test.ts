@@ -1073,6 +1073,31 @@ describe("common subscription runtime IPC", () => {
     });
   });
 
+  it.each([
+    ["names the chat provider", { provider: "openai", vendors: { openai: { model: "gpt-5" } } }, false],
+    ["names the chat provider's model", { vendors: { openai: { model: "gpt-5-mini" } } }, false],
+    ["selects an installed gateway", { marketplaceProviderPresetId: "example-gateway" }, false],
+    ["only stars a model", { pinnedModels: ["gpt-5"] }, true],
+    ["only turns reasoning on", { vendors: { openai: { enableThinking: true } } }, true],
+    ["names a model of a provider that does not serve the chat", { vendors: { claude: { model: "example-model" } } }, true],
+  ])("a settings update made during a subscription selection: %s", async (_what, llm, subscriptionWins) => {
+    const state = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "gpt-5", baseUrl: null } }, activeChatRuntime: { kind: "api" },
+    });
+    const delayedVerify = deferred<SubscriptionRuntimeStatus>();
+    runtime.verify.mockImplementationOnce(() => delayedVerify.promise);
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(state.deps as never);
+
+    const selection = invoke(CHANNELS.settings.subscriptionUseForChat, "kimi-code");
+    await vi.waitFor(() => expect(runtime.verify).toHaveBeenCalledWith("kimi-code"));
+    await invoke(CHANNELS.settings.update, { llm });
+    delayedVerify.resolve(readyStatus("kimi-code"));
+
+    await expect(selection).resolves.toMatchObject({ ok: subscriptionWins });
+    expect(state.currentLlm().activeChatRuntime).toEqual(subscriptionWins ? { kind: "subscription", provider: "kimi-code" } : { kind: "api" });
+  });
+
   it("does not apply a stale locale, settings snapshot, or status after delayed selection broadcast", async () => {
     const state = makeStatefulSelectionDeps({
       provider: "openai",
