@@ -186,7 +186,7 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
             model={draft.option.modelId}
             mayBeLocal={hasLoopbackAddress({ ...draft.route, wire: "chat" })}
             busy={busy}
-            offersFilter={orchestrator.offersFilter && !compact}
+            offersFilter={!orchestrator.filterJudge && !compact}
             onCancel={() => { setDraft(null); setRefusal(null); }}
             onConfirm={(given) => {
               void run(() => orchestrator.addJudge(draft, given, completed({}, true))).then((added) => { if (added) setDraft(null); });
