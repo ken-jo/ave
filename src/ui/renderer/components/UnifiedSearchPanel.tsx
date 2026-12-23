@@ -9,6 +9,7 @@ import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { RoutineRecord } from "../../../shared/routines-types.js";
 import type { StarredItem } from "../hooks/use-starred.js";
 import type { SessionSummary } from "../hooks/use-sessions.js";
+import { contentMatch, matchingResult } from "../state/transcript-find.js";
 import { useMemorySearch } from "../hooks/use-memory-search.js";
 import type { AveApi } from "../types.js";
 import type { ProjectIdentity } from "../../../shared/project-identity.js";
@@ -31,6 +32,9 @@ export interface UnifiedSearchPanelProps {
   open: boolean;
   query: string;
   caseSensitive: boolean;
+  extended?: boolean;
+  onToggleExtended?: () => void;
+  progress?: number;
   entries: ChatEntry[];
   conversationMatches: number[];
   currentConversationMatch: number;
@@ -44,7 +48,7 @@ export interface UnifiedSearchPanelProps {
   onJumpToConversationMatch: (matchIndex: number) => void;
   onOpen: () => void;
   onClose: () => void;
-  onLoadSession: (sessionId: string) => void | boolean | Promise<void | boolean>;
+  onLoadSession: (sessionId: string, starRank?: number) => void | boolean | Promise<void | boolean>;
   onOpenMemoryView: () => void;
   onOpenRoutinesView: () => void;
 }
@@ -59,6 +63,18 @@ function includesQuery(text: string, query: string, caseSensitive: boolean): boo
 function previewText(text: string, max = 180): string {
   const compact = text.replace(/\s+/g, " ").trim();
   return compact.length > max ? `${compact.slice(0, max - 1)}…` : compact;
+}
+
+function conversationPreview(text: string, query: string, sensitive: boolean) {
+  const hit = contentMatch(text, query, sensitive);
+  if (!hit) return previewText(text);
+  let start = Math.max(0, hit.start - 60);
+  if (text.charCodeAt(start) >= 0xdc00 && text.charCodeAt(start) <= 0xdfff) start--;
+  let end = Math.min(text.length, start + 180);
+  if (text.charCodeAt(end) >= 0xdc00 && text.charCodeAt(end) <= 0xdfff) end++;
+  return <>{start > 0 && "…"}{text.slice(start, hit.start)}
+    <mark className="bg-emphasis/(--opacity-strong) text-foreground">{text.slice(hit.start, Math.min(end, hit.end))}</mark>
+    {text.slice(hit.end, end)}{end < text.length && "…"}</>;
 }
 
 function routineTitle(routine: RoutineRecord): string {
@@ -84,6 +100,7 @@ export function UnifiedSearchPanel({
   open,
   query,
   caseSensitive,
+  extended, onToggleExtended, progress,
   entries,
   conversationMatches,
   currentConversationMatch,
@@ -139,9 +156,12 @@ export function UnifiedSearchPanel({
 
   const conversationResults = useMemo<ConversationMatch[]>(
     () =>
-      conversationMatches
+      (onToggleExtended ? conversationMatches.slice(0, 8) : conversationMatches)
         .map((entryIndex, matchIndex) => {
           const entry = entries[entryIndex];
+          if (entry?.kind === "tool_group" && extended) {
+            return { entryIndex, matchIndex, role: t("toolGroupCard.result"), text: matchingResult(entry, query, caseSensitive) ?? "" };
+          }
           if (
             !entry
             || (entry.kind !== "user" && entry.kind !== "assistant" && entry.kind !== "reasoning")
@@ -161,7 +181,7 @@ export function UnifiedSearchPanel({
         })
         .filter((item): item is ConversationMatch => item !== null)
         .slice(0, 8),
-    [conversationMatches, entries],
+    [conversationMatches, entries, extended, onToggleExtended, query, caseSensitive, t],
   );
 
   const sessionResultsByTitle = useMemo(
@@ -197,6 +217,7 @@ export function UnifiedSearchPanel({
   );
 
   const noResults =
+    progress === undefined &&
     !memoryLoading &&
     !routinesLoading &&
     conversationResults.length === 0 &&
@@ -211,9 +232,9 @@ export function UnifiedSearchPanel({
     onClose();
   };
 
-  const handleLoadSession = (sessionId: string) => {
+  const handleLoadSession = (sessionId: string, starRank?: number) => {
     void (async () => {
-      const loaded = await onLoadSession(sessionId);
+      const loaded = await (starRank === undefined ? onLoadSession(sessionId) : onLoadSession(sessionId, starRank));
       if (loaded !== false) handleClose();
     })();
   };
@@ -235,6 +256,7 @@ export function UnifiedSearchPanel({
             onFocus={onOpen}
             onChange={(event) => onChangeQuery(event.target.value)}
             onKeyDown={(event) => {
+              if (onToggleExtended && (event.nativeEvent.isComposing || event.keyCode === 229)) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 if (event.shiftKey) onPrevConversationMatch();
@@ -277,9 +299,17 @@ export function UnifiedSearchPanel({
             className="max-h-[min(48dvh,380px)] overflow-y-auto rounded-md border bg-background/(--opacity-solid)"
             data-testid="unified-search-results"
           >
+            {onToggleExtended && (
+              <label className="flex items-center gap-2 px-3 py-2 text-dense">
+                <input type="checkbox" checked={!!extended} onChange={onToggleExtended} />
+                {t("unifiedSearchPanel.extended")}
+                {progress !== undefined && <progress aria-label={t("unifiedSearchPanel.searching")} max={100} value={progress} />}
+              </label>
+            )}
             <SearchSection
               title={t("unifiedSearchPanel.sectionCurrentConversation")}
-              count={conversationResults.length}
+              count={onToggleExtended ? conversationMatches.length : conversationResults.length}
+              loading={progress !== undefined}
               icon={<Search className="h-3.5 w-3.5" />}
             >
               {conversationResults.map((result) => (
@@ -289,7 +319,8 @@ export function UnifiedSearchPanel({
                   meta={t("unifiedSearchPanel.metaCurrentSession")}
                   onClick={() => onJumpToConversationMatch(result.matchIndex)}
                 >
-                  {highlightText(previewText(result.text), trimmedQuery, { caseSensitive }) ?? previewText(result.text)}
+                  {onToggleExtended ? conversationPreview(result.text, trimmedQuery, caseSensitive)
+                    : highlightText(previewText(result.text), trimmedQuery, { caseSensitive }) ?? previewText(result.text)}
                 </SearchResultButton>
               ))}
             </SearchSection>
@@ -331,7 +362,7 @@ export function UnifiedSearchPanel({
                   key={`starred:${item.id}`}
                   label={item.messageIndex === -1 ? t("unifiedSearchPanel.labelSessionStarred") : t("unifiedSearchPanel.labelMessageStarred")}
                   meta={formatMediumDateTime(item.starredAt, locale)}
-                  onClick={() => handleLoadSession(item.sessionId)}
+                  onClick={() => handleLoadSession(item.sessionId, onToggleExtended && item.messageIndex >= 0 ? item.messageIndex : undefined)}
                 >
                   {highlightText(previewText(item.text), trimmedQuery, { caseSensitive }) ?? previewText(item.text)}
                 </SearchResultButton>

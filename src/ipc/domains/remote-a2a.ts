@@ -92,7 +92,8 @@ export function registerRemoteA2AHandlers(deps: IpcDeps): void {
   type Action = { taskHandle: string; action: "resume"; userIntent: string } | { taskHandle: string; action: "cancel" | "replay" };
   const act = commands.gestureCommand(action, (request: Action) => withController(async controller => {
     const { taskHandle } = request;
-    return { status: await (request.action === "resume" ? controller.resume({ taskHandle, intent: request.userIntent }) : controller[request.action]({ taskHandle })) };
+    if (request.action === "resume") return { status: await controller.resume({ taskHandle, intent: request.userIntent }) };
+    return { status: await (request.action === "cancel" ? controller.cancel({ taskHandle }) : controller.replay({ taskHandle })) };
   }));
   ipcMain.handle(action, (event, payload: unknown) => {
     if (!admitHostRendererSender(event, action)) return UNAUTHORIZED_FRAME;
