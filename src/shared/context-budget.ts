@@ -266,11 +266,14 @@ export interface ResolvedInputModalities {
   readonly catalogEntry?: string;
 }
 
-/** Input precedence: user image choice or named entry, endpoint report, then catalog. Missing or empty reports never imply vision support. */
+/** Input precedence: user image choice or named entry, endpoint report, catalog, then the list's bare image statement. Missing or empty
+ * reports never imply vision support. */
 export function resolveInputModalities(params: {
   vendor: string;
   model: string;
   reported?: readonly string[];
+  /** The endpoint's list states only that the model takes images; it speaks for a model the catalog does not know. */
+  reportedImageInput?: boolean;
   catalogModel?: string;
   /** Implicit model matches require endpoint identity. */
   baseUrl?: string;
@@ -283,7 +286,9 @@ export function resolveInputModalities(params: {
     ? { input, source: "model-catalog", catalogEntry: `${hit.provider}/${hit.id}` }
     : reported && reported.length > 0
       ? { input: reported, source: "provider-reported" }
-      : hit && input ? { input, source: "model-catalog", catalogEntry: `${hit.provider}/${hit.id}` } : undefined;
+      : hit && input
+        ? { input, source: "model-catalog", catalogEntry: `${hit.provider}/${hit.id}` }
+        : params.reportedImageInput ? { input: ["text", "image"], source: "provider-reported" } : undefined;
   if (params.imageInput !== undefined) {
     const otherInputs = (resolved?.input ?? []).filter((modality) => modality !== "image");
     return { input: params.imageInput ? [...otherInputs, "image"] : otherInputs, source: "vendor-setting" };
@@ -523,6 +528,7 @@ export function resolveContextWindowForRoute(
     model,
     imageInput: llmRouteImageInput(block, model, address.credentialScope),
     ...(entry?.inputModalities !== undefined ? { reported: entry.inputModalities } : {}),
+    ...(entry?.imageInput ? { reportedImageInput: true } : {}),
     ...(catalogModel !== undefined ? { catalogModel } : {}),
     ...(address.baseUrl !== undefined ? { baseUrl: address.baseUrl } : {}),
   });

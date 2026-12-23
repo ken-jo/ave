@@ -601,6 +601,7 @@ function modelEntryFromRow(row: unknown): LlmModelListEntry | null {
     ?? optionalStringArray(record.supported_output_modalities);
   const supportedParameters = optionalStringArray(record.supported_parameters);
   const reasoningEfforts = anthropicReasoningEfforts(record);
+  const imageInput = optionalRecord(optionalRecord(record.capabilities)?.image_input)?.supported === true;
   const entry: LlmModelListEntry = {
     id,
     ...(name && name !== id ? { name } : {}),
@@ -613,6 +614,7 @@ function modelEntryFromRow(row: unknown): LlmModelListEntry | null {
     ...(outputModalities ? { outputModalities } : {}),
     ...(supportedParameters ? { supportedParameters } : {}),
     ...(reasoningEfforts ? { reasoningEfforts } : {}),
+    ...(imageInput ? { imageInput } : {}),
     ...(pricing ? { pricing } : {}),
   };
   const tags = modelEntryTags(id, record, pricing);

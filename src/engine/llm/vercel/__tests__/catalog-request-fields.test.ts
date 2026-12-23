@@ -15,6 +15,7 @@ import { getReasoningDepths } from "../../../../ui/renderer/constants.js";
 import { collectRoundStream } from "../../../turn/stream-collector.js";
 import { apiRoundLlmSettings } from "../../../turn/round-llm-settings.js";
 import { noRetirementEvidence } from "../../model-wire-gate.js";
+import { supportsVision } from "../../vendor-capabilities.js";
 import { parseStandardModelListEntries } from "../../model-list.js";
 import anthropicModelsList from "../../__tests__/fixtures/anthropic-models-list.json" with { type: "json" };
 
@@ -487,6 +488,18 @@ describe("effort levels Anthropic's own model list states (design §5.1)", () =>
       expect(body).not.toHaveProperty("thinking");
       expect(body).not.toHaveProperty("output_config");
     }
+  });
+
+  it("takes images for a model only the list describes when the list states them, and leaves known models to the catalog", () => {
+    const text: Capabilities = { ...listed.capabilities, image_input: { supported: false } };
+    const accepts = (model: string, capabilities?: Capabilities) => supportsVision("claude", model, route(model, capabilities));
+    expect(accepts("claude-opus-99", listed.capabilities)).toBe(true);
+    expect(accepts("claude-opus-99", text)).toBe(false);
+    expect(accepts("claude-opus-99")).toBe(false);
+    for (const capabilities of [listed.capabilities, text]) {
+      expect(route("claude-opus-5-5", capabilities).inputModalities).toEqual(route("claude-opus-5-5").inputModalities);
+    }
+    expect(route("claude-opus-5-5", text).inputModalities).toMatchObject({ source: "model-catalog" });
   });
 
   it("leaves a model the catalog knows to the catalog", async () => {

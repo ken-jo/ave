@@ -2150,6 +2150,7 @@ describe("SettingsService LLM per-vendor patching", () => {
                 pricing: { prompt: "0", completion: "0" },
                 tags: { free: true, router: true },
                 reasoningEfforts: ["low", "high"],
+                imageInput: true,
               },
               {
                 id: "not-in-models",
@@ -2198,6 +2199,7 @@ describe("SettingsService LLM per-vendor patching", () => {
             pricing: { prompt: "0", completion: "0" },
             tags: { free: true, router: true },
             reasoningEfforts: ["low", "high"],
+            imageInput: true,
           },
         ],
         fetchedAt: "2026-07-06T00:00:00.000Z",

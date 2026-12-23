@@ -49,6 +49,8 @@ export type LlmModelListEntry = {
   supportedParameters?: string[];
   /** The effort levels the provider's own list states for a model it also states accepts adaptive thinking. */
   reasoningEfforts?: string[];
+  /** The provider's own list states that the model takes images. Kept apart from `inputModalities`, which outranks the catalog. */
+  imageInput?: true;
   pricing?: LlmModelListPricing;
   tags?: {
     free?: boolean;

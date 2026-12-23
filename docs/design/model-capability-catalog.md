@@ -423,7 +423,9 @@ Slice 4 is implemented.
   2. the endpoint's `/models` report (`inputModalities`; an empty list states nothing);
   3. the catalog entry's `modalities.input` for the model id, matched by name only
      where the endpoint establishes the model's identity (§4);
-  4. nobody states the modalities: the turn may not carry images. Until slice 7 regex
+  4. the image statement of Anthropic's list (`capabilities.image_input.supported`), kept
+     in its own entry field so that it speaks only for a model the catalog does not know;
+  5. nobody states the modalities: the turn may not carry images. Until slice 7 regex
      lists over model names (`supportsVisionByName`) guessed here.
 
   **Image input** defaults to **Automatic**, which applies that order. **Supported**

@@ -1384,7 +1384,7 @@ describe("LlmTab provider cards", () => {
     const { api } = profileApi({ vendors: { claude: { model } }, modelListCache: {
       [llmModelListCacheKey("claude")]: {
         vendor: "claude", models: [model], endpoint: "https://api.anthropic.com/v1/models",
-        modelEntries: [{ id: model, ...(reasoningEfforts ? { reasoningEfforts } : {}) }], fetchedAt: new Date(0).toISOString(),
+        modelEntries: [{ id: model, ...(reasoningEfforts ? { reasoningEfforts, imageInput: true } : {}) }], fetchedAt: new Date(0).toISOString(),
       },
     } }, {
       hasApiKey: storedKeysFor("claude"),
@@ -1395,6 +1395,7 @@ describe("LlmTab provider cards", () => {
     const row = within(chooserOption(model));
     expect(Boolean(row.queryByTestId(`llm-tab:model-reasoning-unstated:${model}`))).toBe(unstated);
     expect(Boolean(row.queryByTestId(`llm-tab:model-reasoning:${model}`))).toBe(!unstated);
+    expect(Boolean(row.queryByTestId(`llm-tab:model-vision:${model}`))).toBe(!unstated);
   });
 
   it("does not mark an OpenAI-compatible route, which plans no effort of its own", async () => {

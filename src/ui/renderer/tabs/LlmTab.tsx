@@ -2367,6 +2367,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
               baseUrl: reportedBaseUrl || undefined,
               imageInput: llmRouteImageInput(savedVendorBlocks[row.apiVendorId] ?? {}, modelId, row.presetId),
               reported: savedEntry?.inputModalities,
+              reportedImageInput: savedEntry?.imageInput,
               catalogModel: row.presetId ? undefined : savedVendorBlocks[row.apiVendorId]?.catalogModel,
             }),
           }) ? { vision: true } : {}),

@@ -383,6 +383,7 @@ function normalizeCachedModelListEntries(
     if (outputModalities) entry.outputModalities = outputModalities;
     if (supportedParameters) entry.supportedParameters = supportedParameters;
     if (reasoningEfforts) entry.reasoningEfforts = reasoningEfforts;
+    if (record.imageInput === true) entry.imageInput = true;
     if (pricing) entry.pricing = pricing;
     if (tags) entry.tags = tags;
     entries.push(entry);
