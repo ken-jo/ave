@@ -3766,29 +3766,25 @@ rule scope while editing. A forced one-shot request never offers remembered allo
 
 The [builtin shell sandbox policy](permission-policy-design.md#os-shell-sandbox-policy)
 defines writes within project and temporary roots, mandatory control-file
-write denies for repository configuration, hooks and pointers, bounded nested
-repository discovery, broad reads subject to existing protections, domain approval
+write denies for repository configuration, hooks and pointers, protection of
+each write root's own repository without walking the project, broad reads subject to existing protections, domain approval
 through the local egress proxy, and denied Unix sockets. Inactive shell
 confinement remains visible in the chat header and Settings through a
 persistent reason-bearing status. Workspace terminals, plugin network and
 worker control channels retain their own contracts.
 
-Write-policy preparation can remove a broad root's grant when bounded
-repository discovery cannot complete. Independently scanned narrower roots,
-including the working directory and private temporary directory, keep their
-own grants; removing an ambient temporary-root grant does not deny those
-children. The linked policy owns discovery and serialized-policy limits.
-The command result reports why access was narrowed,
-which roots lost their grants and which roots remain writable.
+Write-policy preparation removes a root's grant when its route is not proven
+local or, on Linux, when a writable link could replace a protected path. A `.git`
+that cannot be read refuses the command. Narrower roots keep their own grants. The linked policy owns the
+serialized-policy limits. The command result names each withheld root.
 
 Existing repository metadata permits index/ref updates, commits, branches and
 stashes. macOS blocks new `.git` entries and requires the existing approved
 host route. Linux deny-mounts existing Git controls only, preserving missing
-routing records as absent, and re-scans nested controls before each command.
-After confirmed exit it atomically quarantines newly appeared controls,
-new or replaced marker entries, new submodule/private-worktree stores,
-newly materialized pre-resolved stores and reserved bare-layout entries within
-discovery coverage and the final effective write grants. Inaccessible control
+routing records as absent, and reads the write root's own controls before each
+command. After confirmed exit it atomically quarantines newly appeared controls,
+new or replaced marker entries, newly materialized pre-resolved stores and
+reserved bare-layout entries within the final effective write grants. Inaccessible control
 subtrees are excluded; a whole-entry move that would include protected state
 fails visibly instead. New routing or directory links cannot authorize cleanup
 targets. The entries remain recoverable, and existing result and terminal

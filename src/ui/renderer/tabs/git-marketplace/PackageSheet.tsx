@@ -24,6 +24,7 @@ import type {
   SourceWarning,
   UpdatePlanView,
 } from "../../../../shared/git-marketplace.js";
+import { ComponentStartNotice } from "./ComponentStartNotice.js";
 import { MarketplaceProblem } from "./MarketplaceProblem.js";
 import { actionLabel, allowableWarning, exclusionLabel, kindLabel, originLabel, OTHER_SUBJECT, relativeTime, shortSha, sourceSubject, stateLabel } from "./labels.js";
 import { McpRuntimeSummary } from "./McpRuntimeSummary.js";
@@ -572,6 +573,9 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                   <ComponentsList components={reviewPlan.components} />
                 </Section>
               )}
+              {reviewPlan.key.kind === "agent-plugin" && reviewPlan.components && (
+                <ComponentStartNotice confinement={reviewPlan.startConfinement} servers={Object.values(reviewPlan.components.mcpServers)} hooks={reviewPlan.components.hooks} />
+              )}
               {!isUpdatePlan(reviewPlan) && reviewPlan.key.kind === "agent-plugin" && reviewPlan.components && Object.keys(reviewPlan.components.mcpServers).length > 0 && (
                 <Section title={t("gitMarketplace.review.mcpConsentTitle")}>
                   <p className="text-micro text-muted-foreground">{t("gitMarketplace.review.mcpConsentHelp")}</p>
@@ -595,7 +599,6 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
               {!isUpdatePlan(reviewPlan) && reviewPlan.key.kind === "agent-plugin" && reviewPlan.components && reviewPlan.components.hooks.length > 0 && (
                 <Section title={t("gitMarketplace.review.hookConsentTitle")}>
                   <p className="text-micro text-muted-foreground">{t("gitMarketplace.review.hookConsentHelp")}</p>
-                  <p className="text-micro text-muted-foreground">{t(`gitMarketplace.review.hookConfinement.${reviewPlan.hookConfinement}`)}</p>
                   <div className="space-y-2 pt-2">
                     {reviewPlan.components.hooks.map((hook, index) => (
                       <label key={index} className="flex items-start gap-2 text-micro" data-testid={`git-marketplace:hook-consent:${index}`}>
