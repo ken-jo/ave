@@ -1,6 +1,6 @@
 /** Give each test file its own home within the per-run root, removed at teardown. */
 import { mkdtempSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { getBuiltinModule } from "node:process";
 import { afterAll, afterEach, beforeEach, expect, vi } from "vitest";
 import { installWindowsNativeTripwire } from "./support/windows-native-tripwire.js";
@@ -37,5 +37,3 @@ if (runHome === undefined) {
   );
 }
 process.env.AVE_HOME = mkdtempSync(join(runHome, "f-"));
-// The read guard (scripts/lib/document-consumer-guard.mjs) names the suite, here and in its child processes.
-process.env.AVE_TEST_SUITE = relative(process.cwd(), expect.getState().testPath ?? "").replaceAll("\\", "/");

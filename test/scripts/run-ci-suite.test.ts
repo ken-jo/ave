@@ -10,7 +10,6 @@ import { CiVitestSequencer } from "../../config/ci-vitest-sequencer.js";
 import {
   AFFECTED_TEST_LIMIT,
   BENCHMARK_DIRECTORY,
-  benchmarkChangesRun,
   expandMustRunTests,
   loadsComputedImport,
   isCategoryMergeToMain,
@@ -707,6 +706,13 @@ describe("benchmark changes", () => {
     expect(plan.tests).toEqual([...new Set([...select([source]).tests, ...readers])].sort());
   });
 
+  it("keeps the wider selection of a test edit beside a benchmark", () => {
+    const test = modified("src/shared/__tests__/escape-html.test.ts");
+    const alone = select([test], () => []);
+    expect(alone.reason).toContain("test-only diff");
+    expect(select([test, added], () => []).tests).toEqual([...new Set([...alone.tests, ...readers])].sort());
+  });
+
   it("keeps the full suite for a deleted benchmark and for any other script beside one", () => {
     expect(select([{ ...modified(benchmark), status: "D", newMode: "000000" }], noDiscovery).mode).toBe("full");
     expect(select([added, modified("scripts/run-ci-suite.mjs")], noDiscovery))
@@ -724,19 +730,11 @@ describe("benchmark changes", () => {
       .toEqual(["src/a/__tests__/helper-reader.test.ts", "src/a/__tests__/walker.test.ts"]);
   });
 
-  it("lets the suites every pull request runs read a benchmark unnamed", () => {
-    expect(benchmarkChangesRun("test/scripts/pre-push-markdown-policy.test.ts", readText)).toBe(true);
-    expect(benchmarkChangesRun("test/perf/usage-report.test.ts", readText)).toBe(true);
-    // The permissions group runs only for its trigger paths.
-    expect(mustRunTests).toContain("src/permissions/__tests__/runner-decisions.test.ts");
-    expect(benchmarkChangesRun("src/permissions/__tests__/runner-decisions.test.ts", readText)).toBe(false);
-  });
-
   it("holds because no product code, build input or other script loads a benchmark", () => {
     const files = spawnSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout.split("\0")
-      .filter((path) => /^(?:package\.json|[^/]+\.[cm]?[jt]s|(?:src|scripts|tools|resources|\.github)\/.+\.(?:[cm]?[jt]sx?|ya?ml|sh|ps1))$/u.test(path))
-      .filter((path) => !path.startsWith(BENCHMARK_DIRECTORY) && !path.includes("/__tests__/"));
-    expect(files).toEqual(expect.arrayContaining(["package.json", "webpack.config.cjs", "src/main.ts", "scripts/build-main-esbuild.mjs"]));
+      .filter((path) => /^(?:[^/]+|(?:src|scripts|tools|resources|config|test|build|native|\.github)\/.+)\.(?:[cm]?[jt]sx?|jsonc?|ya?ml|toml|rs|sh|ps1)$/u.test(path))
+      .filter((path) => !path.startsWith(BENCHMARK_DIRECTORY) && !path.includes("/__tests__/") && !isCollectedVitestFile(path));
+    expect(files).toEqual(expect.arrayContaining(["package.json", "webpack.config.cjs", "config/vitest.analysis.config.ts", "src/main.ts", "scripts/build-main-esbuild.mjs"]));
     const loadsBenchmark = (path: string, text: string) => {
       const code = text.replace(/^\s*(?:\*|\/\/|\/\*).*$/gmu, "");
       return code.includes(BENCHMARK_DIRECTORY) || namedRepositoryPaths(path, code).some((name) => `${name}/`.startsWith(BENCHMARK_DIRECTORY));
@@ -744,9 +742,9 @@ describe("benchmark changes", () => {
     expect(loadsBenchmark("src/lib/a.ts", 'import { a } from "../../scripts/perf/usage-report.js";')).toBe(true);
     expect(loadsBenchmark("scripts/a.mjs", 'await import("./perf/usage-report.js");')).toBe(true);
     expect(loadsBenchmark("src/lib/a.ts", " * `scripts/perf/bench-a.ts` uses the same trace")).toBe(false);
-    // The guard and the planner hold the directory name itself.
+    // The unused-code check lists the benchmarks as entry points, and the planner holds the directory name itself.
     expect(files.filter((path) => loadsBenchmark(path, readText(path) ?? "")))
-      .toEqual(["scripts/lib/document-consumer-guard.mjs", "scripts/run-ci-suite.mjs"]);
+      .toEqual(["config/knip.jsonc", "scripts/run-ci-suite.mjs"]);
   });
 });
 

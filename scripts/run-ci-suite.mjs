@@ -174,8 +174,7 @@ function testNamesChangedPath(test, changedPaths, readText) {
 
 /**
  * Benchmarks run by hand. Nothing outside the directory imports them except the suites that name it, so a pull request
- * runs those suites for a benchmark instead of the full suite. scripts/lib/document-consumer-guard.mjs fails a suite that
- * opens a benchmark without naming the directory, and test/scripts/run-ci-suite.test.ts fails on any other importer.
+ * runs those suites for a benchmark instead of the full suite. test/scripts/run-ci-suite.test.ts fails on any other importer.
  */
 export const BENCHMARK_DIRECTORY = "scripts/perf/";
 
@@ -188,20 +187,13 @@ export function testNamesBenchmarks(test, readText) {
     named.some((name) => namesChangedPath(name, BENCHMARK_DIRECTORY)));
 }
 
-// Every pull request that changes a benchmark runs this suite: it names the directory, or no path trigger limits its must-run group.
-export function benchmarkChangesRun(test, readText) {
-  const { groups, triggers = {} } = JSON.parse(readText(MUST_RUN_TESTS_PATH));
-  return testNamesBenchmarks(test, readText) || Object.entries(groups).some(([group, entries]) => !Object.hasOwn(triggers, group) &&
-    entries.some((entry) => entry === test || (entry.endsWith("/") && test.startsWith(entry))));
-}
-
 // Related-test discovery returns null on failure, not an empty successful result.
 // Integration bases retain the best traced selection when coverage is uncertain.
 export function selectCiTests({ changes: allChanges, trackedTests, mustRunTests, readText, discoverRelated, selectCatalog, baseRef }) {
   const changes = allChanges.filter((change) => !isBenchmarkEdit(change));
   const benchmarks = allChanges.length - changes.length;
   const integrationBase = typeof baseRef === "string" && baseRef.startsWith("integration/");
-  const testOnly = isTestOnlyDiff(allChanges);
+  const testOnly = isTestOnlyDiff(changes);
   const scoped = integrationBase || testOnly;
   const fullReasons = [];
   let fast = changes.length === 0 && benchmarks > 0
