@@ -11,9 +11,12 @@ import type { LLMProvider, StreamEvent, StreamTurnParams } from "../../types.js"
 import { freshAllVendorBlocks, getLlmVendorSettings, requestedLlmOutputTokenLimit } from "../../../../shared/llm-vendor-defaults.js";
 import { resolveContextWindowForRoute, resolveOutputTokenLimit } from "../../../../shared/context-budget.js";
 import { llmModelListCacheKey } from "../../../../shared/llm-model-list.js";
+import { getReasoningDepths } from "../../../../ui/renderer/constants.js";
 import { collectRoundStream } from "../../../turn/stream-collector.js";
 import { apiRoundLlmSettings } from "../../../turn/round-llm-settings.js";
 import { noRetirementEvidence } from "../../model-wire-gate.js";
+import { parseStandardModelListEntries } from "../../model-list.js";
+import anthropicModelsList from "../../__tests__/fixtures/anthropic-models-list.json" with { type: "json" };
 
 // Capture the request before synthetic refusal terminates the stream.
 async function sentBody(
@@ -432,6 +435,65 @@ describe("reasoning an endpoint's /models report states (design §5.1)", () => {
       vendor: "openai", model: "chat-alias-fixture", baseUrl: "https://proxy.invalid/v1", enableThinking: true, budgetTokens: 16_000,
       reasoning: reported().reasoning, request: { hasTools: false },
     })).toEqual({ kind: "none", requestedEffort: "high", source: "endpoint-report" });
+  });
+});
+
+describe("effort levels Anthropic's own model list states (design §5.1)", () => {
+  const bundled = activeModelCatalog();
+  beforeEach(forbidAmbientFetch);
+  afterEach(() => { installModelCatalog(bundled); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+  // The example reply of https://platform.claude.com/docs/en/api/models/list, under an id no catalog lists.
+  type Capabilities = Partial<(typeof anthropicModelsList)["data"][number]["capabilities"]>;
+  const [listed] = anthropicModelsList.data as [(typeof anthropicModelsList)["data"][number]];
+  const route = (model: string, capabilities?: Capabilities) => {
+    const vendors = freshAllVendorBlocks();
+    vendors.claude.model = model;
+    return resolveContextWindowForRoute({ provider: "claude", vendors, modelListCache: {
+      [llmModelListCacheKey("claude")]: {
+        vendor: "claude", models: [model], endpoint: "https://api.anthropic.com/v1/models", fetchedAt: new Date(0).toISOString(),
+        modelEntries: parseStandardModelListEntries({ data: [{ ...listed, id: model, capabilities }] }),
+      },
+    } });
+  };
+  const without = (level: "max" | "xhigh"): Capabilities => ({
+    ...listed.capabilities, effort: { ...listed.capabilities.effort, [level]: { supported: false } },
+  });
+  const sent = (model: string, capabilities: Capabilities | undefined, thinkingBudgetTokens: number) =>
+    sentBody("claude", model, { thinkingBudgetTokens, modelCapabilities: route(model, capabilities) });
+
+  it.each([[4_000, "low"], [16_000, "high"], [64_000, "max"]] as const)("sends the chosen level for a model only the list describes: %s", async (budget, effort) => {
+    const body = await sent("claude-opus-99", listed.capabilities, budget);
+    expect(body.thinking).toEqual({ type: "adaptive", display: "summarized" });
+    expect(body.output_config).toMatchObject({ effort });
+  });
+
+  it("lowers the choice to a level the list states", async () => {
+    expect((await sent("claude-opus-99", without("max"), 64_000)).output_config).toMatchObject({ effort: "xhigh" });
+  });
+
+  it("offers the levels the list states, the highest one only when it is stated", () => {
+    const keys = (capabilities: Capabilities) => getReasoningDepths(undefined, {
+      vendor: "claude", model: "claude-opus-99", reasoning: route("claude-opus-99", capabilities).reasoning,
+    }).map((depth) => depth.key);
+    expect(keys(listed.capabilities)).toEqual(["low", "medium", "high", "xhigh", "max"]);
+    expect(keys(without("max"))).toEqual(["low", "medium", "high", "xhigh"]);
+  });
+
+  it("sends no thinking when the list states no levels, or no adaptive thinking to send them with", async () => {
+    const thinking = listed.capabilities.thinking;
+    const fixedBudgetOnly = { ...listed.capabilities, thinking: { ...thinking, types: { ...thinking.types, adaptive: { supported: false } } } };
+    for (const capabilities of [undefined, fixedBudgetOnly]) {
+      const body = await sent("claude-opus-99", capabilities, 16_000);
+      expect(body).not.toHaveProperty("thinking");
+      expect(body).not.toHaveProperty("output_config");
+    }
+  });
+
+  it("leaves a model the catalog knows to the catalog", async () => {
+    expect(route("claude-haiku-4-5", listed.capabilities).reasoning).toMatchObject({ source: "model-catalog" });
+    const body = await sent("claude-haiku-4-5", listed.capabilities, 4_000);
+    expect(body.thinking).toMatchObject({ type: "enabled", budget_tokens: 4_000 });
+    expect(body).not.toHaveProperty("output_config");
   });
 });
 

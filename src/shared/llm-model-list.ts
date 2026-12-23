@@ -47,6 +47,8 @@ export type LlmModelListEntry = {
   inputModalities?: string[];
   outputModalities?: string[];
   supportedParameters?: string[];
+  /** The effort levels the provider's own list states for a model it also states accepts adaptive thinking. */
+  reasoningEfforts?: string[];
   pricing?: LlmModelListPricing;
   tags?: {
     free?: boolean;

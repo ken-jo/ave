@@ -33,6 +33,7 @@ import {
 } from "./marketplace-provider-fetch.js";
 import { secretKeyFor } from "./provider-factory.js";
 import { trimmedString } from "../../shared/trimmed-string.js";
+import { REASONING_EFFORT_ORDER } from "../../shared/reasoning-effort.js";
 import { errorMessageWithCauseCode } from "../../shared/error-message.js";
 import { llmModelListCacheKey, MAX_CACHED_LLM_MODEL_IDS } from "../../shared/llm-model-list.js";
 import type { LlmRouteCatalogAddress } from "../../shared/context-budget.js";
@@ -558,6 +559,19 @@ function modelEntryTags(
   return Object.keys(tags).length > 0 ? tags : undefined;
 }
 
+/** Effort levels an Anthropic Models API row states (`capabilities.effort.<level>.supported`), only where the row also
+ * states adaptive thinking, the control they are sent with.
+ * https://platform.claude.com/docs/en/api/models/list */
+function anthropicReasoningEfforts(record: Record<string, unknown>): string[] | undefined {
+  const supported = (value: unknown): boolean => optionalRecord(value)?.supported === true;
+  const capabilities = optionalRecord(record.capabilities);
+  const effort = optionalRecord(capabilities?.effort);
+  const thinkingTypes = optionalRecord(optionalRecord(capabilities?.thinking)?.types);
+  if (!effort || !supported(effort) || !supported(thinkingTypes?.adaptive)) return undefined;
+  const levels = REASONING_EFFORT_ORDER.filter((level) => supported(effort[level]));
+  return levels.length > 0 ? levels : undefined;
+}
+
 function modelEntryFromRow(row: unknown): LlmModelListEntry | null {
   const id = candidateId(row);
   if (!id) return null;
@@ -586,6 +600,7 @@ function modelEntryFromRow(row: unknown): LlmModelListEntry | null {
   const outputModalities = optionalStringArray(architecture?.output_modalities)
     ?? optionalStringArray(record.supported_output_modalities);
   const supportedParameters = optionalStringArray(record.supported_parameters);
+  const reasoningEfforts = anthropicReasoningEfforts(record);
   const entry: LlmModelListEntry = {
     id,
     ...(name && name !== id ? { name } : {}),
@@ -597,6 +612,7 @@ function modelEntryFromRow(row: unknown): LlmModelListEntry | null {
     ...(inputModalities ? { inputModalities } : {}),
     ...(outputModalities ? { outputModalities } : {}),
     ...(supportedParameters ? { supportedParameters } : {}),
+    ...(reasoningEfforts ? { reasoningEfforts } : {}),
     ...(pricing ? { pricing } : {}),
   };
   const tags = modelEntryTags(id, record, pricing);

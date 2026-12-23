@@ -1376,6 +1376,27 @@ describe("LlmTab provider cards", () => {
     expect(Boolean(row.queryByTestId(`llm-tab:model-reasoning:${model}`))).toBe(reasoning);
   });
 
+  it.each([
+    { reasoningEfforts: undefined, unstated: true },
+    { reasoningEfforts: ["low", "medium", "high"], unstated: false },
+  ])("marks a Claude model the catalog does not know only while its list states no levels: $reasoningEfforts", async ({ reasoningEfforts, unstated }) => {
+    const model = "claude-opus-99";
+    const { api } = profileApi({ vendors: { claude: { model } }, modelListCache: {
+      [llmModelListCacheKey("claude")]: {
+        vendor: "claude", models: [model], endpoint: "https://api.anthropic.com/v1/models",
+        modelEntries: [{ id: model, ...(reasoningEfforts ? { reasoningEfforts } : {}) }], fetchedAt: new Date(0).toISOString(),
+      },
+    } }, {
+      hasApiKey: storedKeysFor("claude"),
+      listLlmModels: vi.fn(() => new Promise<LlmModelListResult>(() => {})),
+    });
+    await renderTab(api, { vendor: "claude", model });
+    expect(await chooserModelIds()).toContain(model);
+    const row = within(chooserOption(model));
+    expect(Boolean(row.queryByTestId(`llm-tab:model-reasoning-unstated:${model}`))).toBe(unstated);
+    expect(Boolean(row.queryByTestId(`llm-tab:model-reasoning:${model}`))).toBe(!unstated);
+  });
+
   it("does not mark an OpenAI-compatible route, which plans no effort of its own", async () => {
     const model = "lab/unlisted-model";
     const { api } = profileApi({ vendors: { openrouter: { model } } }, {
