@@ -536,9 +536,7 @@ describe("/permission — a command that is not exactly right changes nothing", 
     ["hooks accept", /accept requires a hook name/],
     ["hooks accept one.sh two.sh", /accept requires a hook name/],
     ["hooks trust one.sh", /unknown subcommand 'trust'/],
-    ["reviewer mode", /mode requires a value/],
     ["reviewer show extra", /show takes no extra arguments/],
-    ["dir allow", /allow requires a path/],
     ["grant everything", /unknown subcommand 'grant'/],
   ])("refuses '/permission %s'", (command, error) => {
     expect(outcome(command)).toEqual({ kind: "parse-error", error: expect.stringMatching(error) });

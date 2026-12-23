@@ -3,6 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildIssuedHostShellExecutionPlan } from "../../__tests__/support/issued-host-shell-plan.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { saveApprovalCardRule } from "../approval-rule-save.js";
 import { PermissionManager } from "../permission-manager.js";
@@ -55,6 +56,14 @@ describe("saving a host rule from a card", () => {
     expect(await saveApprovalCardRule(snapshot, rule, answer, manager)).toMatchObject({ ok: false, error });
     expect(await manager.listPersistedRules()).toEqual([]);
     expect(await connection()).toBe("ask");
+  });
+
+  it("refuses a rule whose host name holds a credential", async () => {
+    const host = "akiaiosfodnn7example.example.com";
+    const pattern = `Network(${host}:443)`;
+    const edit = { action: "allow", scope: "always", pattern };
+    expect(await saveApprovalCardRule(networkCard({ host, rule: pattern }), edit, ALWAYS, manager)).toMatchObject({ ok: false, error: "rule-does-not-match" });
+    expect(await manager.listPersistedRules()).toEqual([]);
   });
 
   it("saves an offered permanent allow, and warns when the edit covers every subdomain", async () => {
@@ -148,5 +157,21 @@ describe("saving a rule from a shell card", () => {
     const floorSessionGrant = { code: "sandbox-unavailable", policyEpoch: manager.getPolicyEpoch(), plan: {} };
     expect(await saveApprovalCardRule(card({}, { floorSessionGrant, ...rest }), rule, answer, manager)).toMatchObject({ ok: false, error });
     expect(add).not.toHaveBeenCalled();
+  });
+
+  it("lets commands run without a sandbox for the conversation only while the rules the card was shown under still hold", async () => {
+    const add = vi.spyOn(manager, "addFloorSessionGrant").mockImplementation(() => {});
+    const plan = buildIssuedHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, activeCapability: {
+      kind: "none", confidence: "verified", platform: "linux", reason: "sandbox unavailable",
+      confines: { filesystem: false, process: false, network: false },
+    } });
+    const floorSessionGrant = { code: "sandbox-unavailable", policyEpoch: manager.getPolicyEpoch(), plan };
+    const save = () => saveApprovalCardRule(card({}, { floorSessionGrant }), { action: "allow", scope: "session" }, SESSION, manager);
+    expect(await save()).toMatchObject({ ok: true, pattern: "sandbox-unavailable" });
+    expect(add).toHaveBeenCalledExactlyOnceWith("chat", floorSessionGrant);
+
+    await manager.addAlwaysDeniedPersist("bash");
+    expect(await save()).toMatchObject({ ok: false, error: "rule-save-failed" });
+    expect(add).toHaveBeenCalledOnce();
   });
 });
