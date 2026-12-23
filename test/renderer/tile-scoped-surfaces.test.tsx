@@ -738,6 +738,33 @@ describe("a turn parked on an approval, with two tiles", () => {
     await waitFor(() => expect(dock(container)).toHaveLength(0));
   });
 
+  it("closes the covered tile's menu and holds its provider notice until the answer; the other tile keeps both", async () => {
+    const { container, emitApproval, emitChatFallback } = await renderApp({ hasApiKey: true });
+    const [primary, second] = await splitIntoTwoTiles(container);
+    const field = (tile: HTMLElement) => tile.querySelector<HTMLTextAreaElement>('[data-testid="composer-textarea"]')!;
+    const toast = (tile: HTMLElement) => tile.querySelector('[data-testid="status-toast-message"]');
+    fireEvent.change(field(second!.element), { target: { value: "/se" } });
+    await waitFor(() => expect(document.querySelector('[data-testid="inline-slash-menu"]')).not.toBeNull());
+
+    await act(async () => { emitApproval(request({ sessionId: `session-${second!.chatGroupId}` })); });
+    await waitFor(() => expect(dock(second!.element)).toHaveLength(1));
+    expect(document.querySelector('[data-testid="inline-slash-menu"]')).toBeNull();
+    expect(field(second!.element).value).toBe("/se");
+
+    await act(async () => {
+      for (const tile of [primary, second]) emitChatFallback(tile!.chatGroupId, { from: "primary-provider", to: "standby-provider" });
+    });
+    await waitFor(() => expect(toast(primary!.element)?.textContent).toContain("standby-provider"));
+    expect(toast(second!.element)).toBeNull();
+    fireEvent.change(field(primary!.element), { target: { value: "/se" } });
+    await waitFor(() => expect(document.querySelector('[data-testid="inline-slash-menu"]')).not.toBeNull());
+
+    await act(async () => { fireEvent.click(second!.element.querySelector('[data-testid="deny-button"]')!); });
+    await waitFor(() => expect(dock(container)).toHaveLength(0));
+    await waitFor(() => expect(toast(second!.element)?.textContent).toContain("standby-provider"));
+    expect(field(second!.element).value).toBe("/se");
+  });
+
   it("calls the conversation by its title on the card, and keeps the id for the review details", async () => {
     const { container, emitApproval } = await renderApp({ hasApiKey: true });
     const [, second] = await splitIntoTwoTiles(container);

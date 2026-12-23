@@ -513,6 +513,7 @@ export function ChatComposerDock({
           inlinePlugins={plugins}
           onSelectPlugin={onSelectPlugin}
           disabled={composerInputDisabled}
+          covered={pendingApprovals.length > 0}
           textareaDisabled={sessionChangePending && !departurePending && !currentSessionId && !acceptsPendingDraft}
           readOnly={composerReadOnly}
           isInputLocked={isInputLocked}

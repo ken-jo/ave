@@ -131,6 +131,8 @@ export function focusIsFreeFor(root: HTMLElement | null): boolean {
 
 /** The composers a scope can hold: the main dock's, or a side chat's. */
 const COMPOSER_SELECTOR = '[data-composer-placement], [data-testid="side-chat-composer-dock"]';
+/** What waits hidden behind the card: the composer, and a question card drawn outside it (a side chat's, a routed pane's). */
+const COVERED_SELECTOR = `${COMPOSER_SELECTOR}, ${testIdSelector(TEST_IDS.questionOverlay)}`;
 /** The card's gap, in rem, to the pane's bottom edge: the composer box's own, so the two bottoms line up. */
 const CARD_BOTTOM_REM = 0.75;
 const CARD_BOTTOM = `max(${CARD_BOTTOM_REM}rem, env(safe-area-inset-bottom, 0px))`;
@@ -449,41 +451,42 @@ export const ApprovalDock = memo(function ApprovalDock({
     if (revealed && (active === null || active === document.body)) focusApprovalCard();
   }, [covered, focusApprovalCard]);
 
-  // The composer behind the card is hidden and disabled until every dock in the scope is answered; its draft stays mounted.
+  // The composer and any question behind the card are hidden and disabled until every dock in the scope is answered; a draft
+  // stays mounted.
   useEffect(() => {
     if (requestId === null) return;
     const root = rootRef.current;
     const scope = approvalScopeOf(root);
     if (!root || !scope) return;
 
-    const obscureComposer = () => {
-      for (const composer of scope.querySelectorAll<HTMLElement>(COMPOSER_SELECTOR)) {
+    const obscure = () => {
+      for (const behind of scope.querySelectorAll<HTMLElement>(COVERED_SELECTOR)) {
         // Someone typing goes to the dock, not to the panel that owns the decision keys, so the rest of their sentence can
         // neither land in the hidden draft nor answer the card. Tab or a click enters the card.
         const active = document.activeElement;
-        if (composer.contains(active)) {
+        if (behind.contains(active)) {
           if (focusedTextField()) root.focus();
           else focusApprovalCard();
         }
-        composer.inert = true;
-        composer.setAttribute("inert", "");
-        composer.setAttribute("aria-hidden", "true");
-        composer.style.visibility = "hidden";
+        behind.inert = true;
+        behind.setAttribute("inert", "");
+        behind.setAttribute("aria-hidden", "true");
+        behind.style.visibility = "hidden";
       }
     };
 
-    obscureComposer();
-    const observer = new MutationObserver(obscureComposer);
+    obscure();
+    const observer = new MutationObserver(obscure);
     observer.observe(scope, { childList: true, subtree: true });
 
     return () => {
       observer.disconnect();
       if (scope.querySelector(DOCK_SELECTOR) !== null) return;
-      for (const composer of scope.querySelectorAll<HTMLElement>(COMPOSER_SELECTOR)) {
-        composer.inert = false;
-        composer.removeAttribute("inert");
-        composer.removeAttribute("aria-hidden");
-        composer.style.removeProperty("visibility");
+      for (const behind of scope.querySelectorAll<HTMLElement>(COVERED_SELECTOR)) {
+        behind.inert = false;
+        behind.removeAttribute("inert");
+        behind.removeAttribute("aria-hidden");
+        behind.style.removeProperty("visibility");
       }
     };
   }, [focusApprovalCard, requestId]);

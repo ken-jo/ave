@@ -224,7 +224,7 @@ function SideChatSession({
     const current = claimRef.current!;
     onSessionClaimRef.current?.(() => current.claims.isClaimCurrent(`side-chat:${next}`, current.ownsSession));
   }, [approvals.claims, hasCurrentClaim]);
-  const { persistent, visibleToast, pendingCount, pushToast, upsertToast, removeToast } = useStatusNotices();
+  const { persistent, visibleToast, pendingCount, pushToast, upsertToast, removeToast, setCovered: setNoticesCovered } = useStatusNotices();
   const handleToastDismiss = useCallback((toast: ToastItem) => removeToast(toast.id), [removeToast]);
   const announceProviderFallback = useCallback((message: string) => {
     upsertToast("provider-fallback", { severity: "warning", message, ttlMs: DEFAULT_TOAST_TTL_MS });
@@ -309,6 +309,7 @@ function SideChatSession({
     [approvals.queue, sessionId, sessionOwned],
   );
   const approvalHead = pendingApprovals[0] ?? null;
+  setNoticesCovered(approvalHead !== null);
   // The questions the side loop's turn parks, kept and drawn here for the same reason the approvals are. The predicate reads
   // the session through a ref so the channel subscription survives a new or loaded session.
   const ownsSession = useCallback(
@@ -716,6 +717,7 @@ function SideChatSession({
             inlinePlugins={NO_INLINE_PLUGINS}
             onSelectPlugin={NOOP_SELECT_PLUGIN}
             disabled={composerInputDisabled}
+            covered={approvalHead !== null}
             sendDisabled={composerSendDisabled}
             onWarning={showComposerWarning}
             onImageAttachmentUnavailable={emitAttachmentUnavailable}

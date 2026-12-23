@@ -366,6 +366,7 @@ export function ChatGroupSession({
     persistent: tileNoticePersistent, visibleToast: tileNoticeVisible, pendingCount: tileNoticePending,
     pushToast: pushTileNotice, upsertToast: upsertTileNotice, removeToast: removeTileNotice,
     upsertPersistent: upsertTilePersistent, removePersistent: removeTilePersistent,
+    setCovered: setTileNoticesCovered,
   } = useStatusNotices();
   const announceProviderFallback = useCallback((message: string) => {
     // One stable id: a second swap in the same turn replaces the notice instead of queueing behind the first.
@@ -1053,6 +1054,7 @@ export function ChatGroupSession({
   // settle slot while a view covers it. Never both — one card, one place.
   const routed = hidden && !paneHidden;
   const pendingApprovals = useMemo(() => routed ? [] : drawnApprovals, [routed, drawnApprovals]);
+  setTileNoticesCovered(pendingApprovals.length > 0);
   const composerAskQuestions = routed ? [] : drawnAskQuestions;
   const settleApprovalHead = routed ? drawnApprovals[0] ?? null : null;
   // Both cards sit at the same z-index, so DOM order is the stacking order: the question first, the approval after it — the
