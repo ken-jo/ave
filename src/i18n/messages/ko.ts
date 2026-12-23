@@ -4316,6 +4316,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "overlayCard.pluginPrimaryAction": "확인하기",
   "overlayCard.proposalLaterButton": "다음에 다시 보기",
   "overlayCard.proposalNeverButton": "그만 보기",
+  "overlayCard.proposalSendLabel": "보낼 메시지:",
   "overlayCard.routinePrimaryAction": "결과 보기",
   "overlayCard.justNow": "방금",
   "overlayCard.secondsAgo": "{count}초 전",

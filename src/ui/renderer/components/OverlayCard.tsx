@@ -65,6 +65,8 @@ export interface OverlayCardProps {
     onLater: () => void;
     onNever: () => void;
   };
+  /** The exact message accepting sends, shown in full above the dispositions. */
+  sendText?: string;
 }
 
 function relativeTimeLabels(t: (key: string, vars?: Record<string, string | number>) => string): RelativeTimeLabels {
@@ -96,6 +98,7 @@ export function OverlayCard({
   pluginId,
   pluginDisplayName,
   dispositions,
+  sendText,
 }: OverlayCardProps) {
   const { t, locale } = useTranslation();
   const [isOverflowing, setIsOverflowing] = useState(false);
@@ -278,6 +281,12 @@ export function OverlayCard({
           </>
         ) : (
           <p className="text-micro text-muted-foreground/(--opacity-half)">{t("overlayCard.noSummary")}</p>
+        )}
+        {!running && dispositions && sendText && (
+          <p className="mt-2 whitespace-pre-wrap break-words text-micro text-muted-foreground">
+            {t("overlayCard.proposalSendLabel")}{" "}
+            <span className="text-foreground" data-testid="overlay-card-send-text">{sendText}</span>
+          </p>
         )}
         {!running && dispositions && (
           <div

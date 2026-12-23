@@ -7,6 +7,9 @@ import { DEFAULT_TOUR_STATE, type TourStateReadResult } from "../../src/shared/t
 import type { OverlayItem } from "../../src/ui/renderer/context/OverlayContext.js";
 import { deferred, splitIntoTwoTiles, toggleTileMaximized } from "./helpers.js";
 import { makeMockAveApi, makeMockAveNamespace } from "./mock-ave-api.js";
+import { renderApp } from "./render-app.js";
+import { MAIN_CHAT_GROUP_ID } from "../../src/contract/app-contract.js";
+import { TEST_IDS } from "../../src/shared/test-ids.js";
 
 const returning = {
   ok: true,
@@ -102,5 +105,84 @@ describe("onboarding proposals with split-pane Settings", () => {
     expect(screen.queryByText(later.title)).toBeNull();
     await toggleTileMaximized(other);
     expect(await within(other.element).findByText(later.title)).toBeVisible();
+  });
+});
+
+describe("a first-task proposal's message", () => {
+  const SENTENCE = "Set up document search for this folder,\nthen tell me what it covers.";
+  const firstTask: OverlayItem = {
+    ...nextProposal,
+    id: "proposal:example:first-task",
+    source: { kind: "proposal", pluginId: "example", proposalId: "first-task", action: { kind: "composer", prompt: `  ${SENTENCE}\n` } },
+    primaryActionLabel: "Set it up",
+  };
+
+  async function showFirstTask(hasApiKey = true) {
+    const app = await renderApp({ hasApiKey });
+    const answer = vi.fn(async () => ({ ok: true as const, pending: [] }));
+    Object.assign(app.api.onboarding, { answer });
+    const composer = await screen.findByTestId<HTMLTextAreaElement>(TEST_IDS.composerTextarea);
+    fireEvent.change(composer, { target: { value: "my own draft" } });
+    act(() => app.emitOverlayShow(firstTask));
+    const shown = (await screen.findByTestId("overlay-card-send-text")).textContent;
+    const press = () => act(async () => { fireEvent.click(screen.getByRole("button", { name: "Set it up" })); });
+    return { ...app, answer, composer, shown, press };
+  }
+
+  it("sends the shown sentence, keeps the draft, and closes the card once the host took it", async () => {
+    const app = await showFirstTask();
+    app.api.chatSend.mockImplementation(() => new Promise(() => {}));
+    expect(app.shown).toBe(SENTENCE);
+    await app.press();
+    await app.press();
+
+    expect(app.api.chatSend).toHaveBeenCalledOnce();
+    const [text, attachments, origin, , , options] = app.api.chatSend.mock.calls[0] as unknown[];
+    expect([text, attachments, origin]).toEqual([app.shown, [], "user-keyboard"]);
+    expect(screen.getByTestId("overlay-card-send-text")).toBeVisible();
+    expect(app.answer).not.toHaveBeenCalled();
+
+    const { sendRequestId } = options as { sendRequestId: string };
+    await act(async () => { app.emitChatStream({ type: "user_message", streamId: 1, text: SENTENCE, sendRequestId }); });
+    expect(screen.queryByTestId("overlay-card-send-text")).toBeNull();
+    expect(app.answer).toHaveBeenCalledExactlyOnceWith("example:first-task", "accepted", expect.any(String));
+    expect(app.composer.value).toBe("my own draft");
+  });
+
+  it("joins the queue while an answer runs", async () => {
+    const app = await showFirstTask();
+    await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
+    await app.press();
+
+    expect(app.api.chatQueueInput).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: "add", mode: "steer", text: app.shown }), undefined);
+    expect(app.api.chatSend).not.toHaveBeenCalled();
+    expect(app.answer).toHaveBeenCalledExactlyOnceWith("example:first-task", "accepted", expect.any(String));
+    expect(app.composer.value).toBe("my own draft");
+  });
+
+  it.each([
+    ["the queue refuses it", async (app: Awaited<ReturnType<typeof showFirstTask>>) => {
+      await act(async () => { app.emitChatQueueRunning(MAIN_CHAT_GROUP_ID, true); });
+      app.api.chatQueueInput.mockResolvedValueOnce({ ok: false, error: "queue-full" });
+    }],
+    ["the host refuses it", async (app: Awaited<ReturnType<typeof showFirstTask>>) => {
+      app.api.chatSend.mockResolvedValueOnce({ ok: false, error: "session-mismatch" } as never);
+    }],
+  ])("keeps the card unanswered when %s", async (_case, refuse) => {
+    const app = await showFirstTask();
+    await refuse(app);
+    await app.press();
+    expect(screen.getByTestId("overlay-card-send-text")).toBeVisible();
+    expect(app.answer).not.toHaveBeenCalled();
+    expect(app.composer.value).toBe("my own draft");
+  });
+
+  it("keeps the card and opens provider setup when no model is set", async () => {
+    const app = await showFirstTask(false);
+    await app.press();
+    expect(app.api.chatSend).not.toHaveBeenCalled();
+    expect(app.answer).not.toHaveBeenCalled();
+    expect(screen.getAllByTestId("main-pane-shell").map(pane => pane.dataset.view)).toContain("settings");
   });
 });

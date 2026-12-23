@@ -4314,6 +4314,7 @@ export const en = {
   "overlayCard.pluginPrimaryAction": "View details",
   "overlayCard.proposalLaterButton": "Show me later",
   "overlayCard.proposalNeverButton": "Stop showing this",
+  "overlayCard.proposalSendLabel": "Message to send:",
   "overlayCard.routinePrimaryAction": "View result",
   "overlayCard.justNow": "Just now",
   "overlayCard.secondsAgo": "{count}s ago",
