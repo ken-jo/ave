@@ -1,9 +1,9 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { foreignFrameEvent, hostFrameEvent } from "../../../__tests__/test-helpers.js";
-import { keepForPerson, takeShownResults } from "../../../memory/held-results.js";
+import { deleteHeldResults, keepForPerson, readHeldResult, takeShownResults } from "../../../memory/held-results.js";
 import { isSensitivePath } from "../../../permissions/sensitive-paths.js";
 import type { DecisionModelEntry, DecisionModelRef } from "../../../shared/decision-model.js";
 import { SETTINGS } from "../../../shared/ipc-channels.js";
@@ -82,5 +82,35 @@ describe("a result that was held back", () => {
   it("lies in a protected folder, which the agent's file tools read only after the person allows it on a card", () => {
     expect(isSensitivePath(join(home, "safety-filter", "abc", `${ID}.json`), "read")).toBeTruthy();
     expect(isSensitivePath(join(home, "safety-filter", "abc", `${ID}.json`), "write")).toBeTruthy();
+  });
+
+  it("makes room for the newest: fifty are kept for a conversation", async () => {
+    const ids = Array.from({ length: 52 }, (_, index) => `22222222-2222-4222-8222-${String(index).padStart(12, "0")}`);
+    for (const id of ids) {
+      keepForPerson(SESSION, id, { toolName: "web_fetch", source: "https://hotel.example" }, async () => undefined);
+      await readHeldResult(SESSION, id);
+    }
+    expect(await readHeldResult(SESSION, ids[51] ?? "")).toBeDefined();
+    const [folder = ""] = readdirSync(join(home, "safety-filter"));
+    expect(readdirSync(join(home, "safety-filter", folder))).toHaveLength(50);
+  });
+
+  it.skipIf(process.platform === "win32")("is deleted without following a link", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "ave-held-outside-"));
+    const notes = join(outside, "notes.json");
+    writeFileSync(notes, "{}");
+    await readHeldResult(SESSION, ID);
+    const [folder = ""] = readdirSync(join(home, "safety-filter"));
+    const path = join(home, "safety-filter", folder);
+    symlinkSync(outside, join(path, "link"));
+    await deleteHeldResults(SESSION);
+    expect(existsSync(path)).toBe(false);
+    symlinkSync(outside, path);
+    keepForPerson(SESSION, ID, { toolName: "web_fetch", source: "https://hotel.example", content: "planted" }, async () => undefined);
+    expect(await readHeldResult(SESSION, ID)).toBeUndefined();
+    await deleteHeldResults(SESSION);
+    expect(existsSync(path)).toBe(false);
+    expect(readdirSync(outside)).toEqual(["notes.json"]);
+    rmSync(outside, { recursive: true });
   });
 });

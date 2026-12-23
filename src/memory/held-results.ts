@@ -2,10 +2,11 @@
 // finds only the mark there. The agent's shell cannot read the folder, its file tools only after the person allows it on a card
 // (src/permissions/sensitive-paths.ts).
 import { createHash } from "node:crypto";
-import { readdir, rm, stat } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "../lib/logger.js";
 import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
+import { bindAveHomeFiles } from "../shared/ave-home-authority.js";
 import type { HeldResultDetail } from "../shared/safety-filter.js";
 
 const log = createLogger("held-results");
@@ -28,17 +29,25 @@ const open = new Map<string, Promise<void>>();
 /** Results the person chose to show and no request carried yet, per conversation. Read from disk once per run of the app. */
 const shown = new Map<string, Promise<Set<string>>>();
 
+/** The conversation's folder to write in. A link in its place is refused, not followed. */
+async function ownFolder(sessionId: string): Promise<string> {
+  const folder = await namespace.childDir(folderOf(sessionId));
+  if (!(await lstat(folder)).isDirectory()) throw new Error("The folder of held results is not a plain directory");
+  return folder;
+}
+
 async function write(sessionId: string, id: string, record: HeldRecord): Promise<void> {
-  await namespace.childDir(folderOf(sessionId));
+  await ownFolder(sessionId);
   await namespace.writeJson(fileOf(sessionId, id), record);
 }
 
 async function dropOldest(sessionId: string): Promise<void> {
-  const folder = join(namespace.dir, folderOf(sessionId));
+  const folder = await ownFolder(sessionId);
   const names = await readdir(folder);
   if (names.length <= MAX_RECORDS) return;
   const aged = await Promise.all(names.map(async (name) => ({ name, at: (await stat(join(folder, name))).mtimeMs })));
-  for (const { name } of aged.sort((a, b) => a.at - b.at).slice(0, names.length - MAX_RECORDS)) await rm(join(folder, name), { force: true });
+  const files = bindAveHomeFiles(folder);
+  for (const { name } of aged.sort((a, b) => a.at - b.at).slice(0, names.length - MAX_RECORDS)) await files.remove(join(folder, name), { force: true });
 }
 
 /** Keeps a result for the person beside the turn, which waits for neither the file nor the passage. */
@@ -114,5 +123,6 @@ export async function takeShownResults(sessionId: string): Promise<{ results: He
 /** Goes with the conversation. */
 export async function deleteHeldResults(sessionId: string): Promise<void> {
   shown.delete(sessionId);
-  await rm(join(namespace.dir, folderOf(sessionId)), { recursive: true, force: true });
+  const folder = join(namespace.dir, folderOf(sessionId));
+  await bindAveHomeFiles(folder).remove(folder, { recursive: true, force: true });
 }
