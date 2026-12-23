@@ -17,7 +17,7 @@ export class SubscriptionAnswerText {
 
   // A complete record decides the text of its blocks. Partial text that it does not begin with was written for an answer the CLI gave up;
   // an empty text drops a block that will not be finished.
-  confirm(text: string): SubscriptionAnswerEvent | null {
+  settle(text: string): SubscriptionAnswerEvent | null {
     const shown = this.partialText;
     this.partialText = "";
     this.confirmedText += text;

@@ -839,7 +839,7 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
         onTextDelta: (event) => {
           if (finishedItems.has(event.itemId)) return;
           // Codex does not announce every retry. A new message means that the open one will not be finished.
-          if (event.itemId !== openItem) pushAnswer(answer.confirm(""));
+          if (event.itemId !== openItem) pushAnswer(answer.settle(""));
           openItem = event.itemId;
           pushAnswer(answer.append(event.delta));
         },
@@ -847,9 +847,9 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
           if (finishedItems.has(event.itemId)) return;
           finishedItems.add(event.itemId);
           openItem = null;
-          pushAnswer(answer.confirm(event.text));
+          pushAnswer(answer.settle(event.text));
         },
-        onRequestRetried: () => pushAnswer(answer.confirm("")),
+        onRequestRetried: () => pushAnswer(answer.settle("")),
         onReasoningDelta: (event) => {
           if (!toolBoundary && !aborted) queue.push({ type: "reasoning_delta", text: event.delta });
         },
