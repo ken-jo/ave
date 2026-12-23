@@ -1311,7 +1311,8 @@ export function genericToModelMessages(
       if (msg.meta?.systemNotice !== undefined && previous?.role === "assistant" && Array.isArray(previous.content)) {
         out[out.length - 1] = {
           role: "assistant",
-          content: [...previous.content, { type: "text", text: "\n\n" }, ...parts],
+          // The separator is part of the notice: Anthropic rejects a request with a blank text block.
+          content: [...previous.content, { type: "text", text: `\n\n${msg.content}` }],
         } as ModelMessage;
         continue;
       }
