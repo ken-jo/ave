@@ -26,7 +26,7 @@ import * as subscriptionClient from "../claude-code-subscription-client.js";
 import * as executableLocation from "../codex-executable-location.js";
 import { CodexExecutableLocationError } from "../codex-executable-location.js";
 import type { FeatureNamespaceHandle } from "../storage/feature-namespace.js";
-import { SubscriptionRuntimeService, type AcpSubscriptionRuntimeRegistry } from "../subscription-runtime-service.js";
+import { onSubscriptionRuntimeStatusChanged, SubscriptionRuntimeService, type AcpSubscriptionRuntimeRegistry } from "../subscription-runtime-service.js";
 import { SubscriptionToolBridge } from "../subscription-tool-bridge.js";
 import { CLAUDE_CODE_CLI_MINIMUM_VERSION, claudeCodeSubscriptionStatus } from "../../shared/claude-code-subscription.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
@@ -1055,5 +1055,92 @@ describe("Claude service integration", () => {
     expect((await service.getStatus("claude-code")).capabilities.chat).toBe(false);
     await service.openTextSession({ kind: "subscription", provider: "claude-code" });
     expect(verify).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Claude chat after a restart", () => {
+  const SELECTION = { kind: "subscription", provider: "claude-code" } as const;
+
+  // A new service over a new client holds no proof, exactly as after an app restart; only the CLI's own sign-in survives.
+  async function restarted(authAnswers: () => unknown = () => auth) {
+    const h = await clientHarness((child, args) => {
+      if (args[0] === "auth") {
+        const answer = authAnswers() as { loggedIn: boolean };
+        child.send(answer); child.close(answer.loggedIn ? 0 : 1);
+      } else { child.send(init()); child.send(result()); child.close(); }
+    });
+    const service = await SubscriptionRuntimeService.create(async () => undefined, {
+      namespace: {
+        dir: h.runtimeHome,
+        async childDir(name) { const path = join(h.runtimeHome, name); mkdirSync(path, { recursive: true }); return path; },
+        async readJson(_name, fallback) { return fallback; }, async writeJson() {},
+        createFile: refuseNamespaceFileCreation,
+      },
+      claimRuntimeDirectories: async () => undefined,
+      claudeCodeClient: h.client,
+      codexClient: { stop: vi.fn() } as unknown as CodexAppServerClient,
+      acpRegistry: { stopAll: vi.fn() } as unknown as AcpSubscriptionRuntimeRegistry,
+      createClaudeCodeConversationRuntime: (options) => new ClaudeCodeConversationRuntime({ ...options, spawn: h.spawn }),
+    });
+    owners.push(service);
+    const announced: string[] = [];
+    owners.push({ stop: async () => unsubscribe() });
+    const unsubscribe = onSubscriptionRuntimeStatusChanged((provider) => announced.push(provider));
+    return { service, announced, verify: vi.spyOn(h.client, "verify"), commands: () => h.calls.map(({ args }) => args[0] === "auth" ? "auth" : "prompt") };
+  }
+
+  it("proves a signed-in runtime on the first turn, before the prompt is sent", async () => {
+    const h = await restarted();
+    const status = await h.service.getStatus("claude-code");
+    expect(status).toMatchObject({ runtime: "unverified", connection: "connected" });
+    expect(status.capabilities.chat).toBe(false);
+    expect(h.commands()).toEqual(["auth"]);
+
+    const session = await h.service.openTextSession(SELECTION);
+    expect(h.verify).toHaveBeenCalledTimes(1);
+    expect(h.commands()).not.toContain("prompt");
+    expect(await collect(session.streamTurn("hello"))).toContainEqual({ type: "text_delta", text: "hello" });
+    expect(h.commands().at(-1)).toBe("prompt");
+    expect(h.announced).toEqual(["claude-code"]);
+    expect((await h.service.getStatus("claude-code")).capabilities.chat).toBe(true);
+  });
+
+  it("shares one proof between turns that start together, and a status read beside them does not revoke it", async () => {
+    const h = await restarted();
+    const [first, , second] = await Promise.all([
+      h.service.openTextSession(SELECTION), h.service.getStatus("claude-code"), h.service.openTextSession(SELECTION),
+    ]);
+    expect(h.verify).toHaveBeenCalledTimes(1);
+    for (const session of [first, second]) {
+      expect(await collect(session.streamTurn("hello"))).toContainEqual({ type: "text_delta", text: "hello" });
+    }
+  });
+
+  it("refuses the turn when the proof fails, sends nothing, and tries again only on the next turn", async () => {
+    const h = await restarted();
+    h.verify.mockRejectedValueOnce(new subscriptionClient.ClaudeCodeSubscriptionError("claude-code-runtime-unauthenticated"));
+    await expect(h.service.openTextSession(SELECTION)).rejects.toMatchObject({ code: "subscription-runtime-unauthenticated" });
+    expect((await h.service.getStatus("claude-code")).capabilities.chat).toBe(false);
+    expect(h.verify).toHaveBeenCalledTimes(1);
+    expect(h.announced).toEqual([]);
+    expect(h.commands()).not.toContain("prompt");
+    await h.service.openTextSession(SELECTION);
+    expect(h.verify).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses the turn when the account signs out before the proof reads it", async () => {
+    let reads = 0;
+    const h = await restarted(() => ++reads === 1 ? auth : { loggedIn: false });
+    await expect(h.service.openTextSession(SELECTION)).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
+    expect(h.verify).toHaveBeenCalledTimes(1);
+    expect(h.announced).toEqual(["claude-code"]);
+    expect(h.commands()).not.toContain("prompt");
+  });
+
+  it("does not attempt a proof for a signed-out account", async () => {
+    const h = await restarted(() => ({ loggedIn: false }));
+    await expect(h.service.openTextSession(SELECTION)).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
+    expect(h.verify).not.toHaveBeenCalled();
+    expect(h.commands()).toEqual(["auth"]);
   });
 });

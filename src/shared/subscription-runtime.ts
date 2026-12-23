@@ -513,6 +513,17 @@ export interface SubscriptionRuntimeStatus {
   notice?: SubscriptionRuntimeNotice | null;
 }
 
+/**
+ * True when a signed-in runtime may be offered for chat before it is proven: main proves it on the first turn and
+ * refuses the turn if that fails. The proof lives in memory, so after a restart the Claude runtime reads as unverified.
+ */
+export function isSubscriptionRuntimeProvableOnUse(
+  status: Pick<SubscriptionRuntimeStatus, "provider" | "runtime" | "connection">,
+): boolean {
+  return status.connection === "connected"
+    && (status.runtime === "ready" || (status.provider === "claude-code" && status.runtime === "unverified"));
+}
+
 export interface SubscriptionRuntimeModel {
   id: string;
   displayName: string;

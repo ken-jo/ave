@@ -523,15 +523,18 @@ describe("useSettings", () => {
     expect(api.subscriptionRuntimeStatus).toHaveBeenCalledWith("codex");
   });
 
-  it("lets a connected, ready runtime not yet proven this launch send its first turn, without attachments", async () => {
+  it.each([
+    ["codex", "ready"],
+    ["claude-code", "unverified"],
+  ] as const)("lets a signed-in runtime not yet proven this launch send its first turn, without attachments (%s, %s)", async (provider, runtime) => {
     const settings = makeSettings();
-    settings.llm.activeChatRuntime = { kind: "subscription", provider: "codex" };
+    settings.llm.activeChatRuntime = { kind: "subscription", provider };
     const { api } = makeMockAveApi({ settings, hasApiKey: false });
     api.subscriptionRuntimeStatus = vi.fn(async () => ({
       ok: true,
       status: {
-        provider: "codex",
-        runtime: "ready",
+        provider,
+        runtime,
         connection: "connected",
         planType: "subscription",
         pendingLogin: null,
