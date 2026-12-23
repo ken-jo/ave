@@ -6,7 +6,7 @@ import { aveHome } from "../shared/ave-home.js";
 
 const log = createLogger("ave");
 
-type StartStep = "native modules" | "instance lock" | "system language" | "first drive query" | "host boot";
+type StartStep = "browser download policy" | "main window" | "splash page" | "native modules" | "instance lock" | "system language" | "first drive query" | "host boot";
 
 /** Name a step before it runs. The file sink attaches later in boot and writes asynchronously, so a call that never returns would leave no record. */
 export function logStartStep(step: StartStep): void {

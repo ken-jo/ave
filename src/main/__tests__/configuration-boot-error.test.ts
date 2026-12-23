@@ -205,6 +205,20 @@ describe("deferred desktop startup", () => {
     expect(boot.quit).toHaveBeenCalledOnce();
   });
 
+  it("names the window, splash and module steps before each of them runs", async () => {
+    const splash = deferred<void>();
+    const boot = startDesktopStartup({ splash: splash.promise });
+    const createWindow = vi.spyOn(boot.context, "createWindow");
+    await afterQueuedCallbacks();
+    expect(boot.context.logStartStep.mock.calls).toEqual([["browser download policy"], ["main window"], ["splash page"]]);
+    expect(createWindow).toHaveBeenCalledOnce();
+    expect(boot.context.loadModule).not.toHaveBeenCalled();
+    splash.resolve();
+    await afterQueuedCallbacks();
+    expect(boot.context.logStartStep).toHaveBeenLastCalledWith("native modules");
+    await boot.settle(new Error("end of the test"));
+  });
+
   it.each(["quit", "unavailable home"])("stays on the splash during %s", async (reason) => {
     const splash = deferred<void>();
     const boot = startDesktopStartup({ splash: splash.promise, preLockHomeUnavailable: reason === "unavailable home" });

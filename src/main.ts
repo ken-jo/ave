@@ -134,6 +134,7 @@ const resourceStartupController = new AbortController();
 
 async function main() {
   try {
+    logStartStep("browser download policy");
     await installSideBrowserPartitionPolicy(desktopResourcePath(projectRoot));
   } catch (error) {
     if (!(error instanceof SideBrowserPolicyInstallError)) throw error;
@@ -176,7 +177,9 @@ async function main() {
     });
     const headless = bootLaunch === "headless";
     const launchHidden = !headless && !preLockHomeUnavailable && readStartupLaunchState().wasOpenedAsHidden;
+    logStartStep("main window");
     const win = createWindow({ headless, launchHidden });
+    if (win) logStartStep("splash page");
     if (win) await showStartupSplash(win);
     // A missing protected home cannot hold the host lock or store service state. Keep the window available for the restart notice.
     if (preLockHomeUnavailable) {
