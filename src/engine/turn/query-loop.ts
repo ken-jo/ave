@@ -1102,6 +1102,17 @@ export async function queryLoop(
         content: storedText(carryTextAtStreamStart + streamedText, true),
         thought: carryThoughtAtStreamStart + streamedThought,
       });
+      // A failed round's shown text stays above the notice that ends the turn. Not marked interrupted: nobody stopped it.
+      const keepShownText = () => {
+        const { content } = renderPartial();
+        if (content.trim() === "") return;
+        self.history.append({
+          role: "assistant",
+          content,
+          // Reuse the snapshot row ID to prevent recovery from displaying both copies.
+          ...(roundJournal ? { meta: { messageId: roundJournal.currentRoundRowId() } } : {}),
+        });
+      };
       // The rows this request carries; a row appended after assembly was not sent with it.
       const requestRows = requestForRound.messages;
       // The request as sent, kept for compaction's cached prefix once the provider reports prompt-cache use for it.
@@ -1232,6 +1243,7 @@ export async function queryLoop(
         const userMsg =
           t("be_conversationLoop.contextErrorUserMessage");
         callbacks?.onError?.(userMsg, "context-error");
+        keepShownText();
         // Host error notices need systemNotice metadata so they cannot impersonate assistant replies.
         self.history.append({
           role: "assistant",
@@ -1343,10 +1355,12 @@ export async function queryLoop(
           );
           if (compacted) {
             const recoveredMessage = self.rateLimitCompactMessage(stream);
-            callbacks?.onTextDelta?.(recoveredMessage);
+            const { content: shownText } = renderPartial();
+            const addedText = shownText.trim() === "" ? recoveredMessage : `\n\n${recoveredMessage}`;
+            callbacks?.onTextDelta?.(addedText);
             self.history.append({
               role: "assistant",
-              content: recoveredMessage,
+              content: shownText + addedText,
             });
             return withServingIdentity({
               text: recoveredMessage,
@@ -1357,6 +1371,7 @@ export async function queryLoop(
           }
         }
         callbacks?.onError?.(stream.userMessage, "stream-error", stream.classification);
+        keepShownText();
         self.history.append({
           role: "assistant",
           content: stream.userMessage,

@@ -308,4 +308,20 @@ describe("genericToModelMessages — tool-call input never leaves as a non-objec
     const input = { command: "ls" };
     expect(toolCallPart(input).input).toBe(input);
   });
+
+  it("joins the kept text of a failed round with its error notice so roles alternate", () => {
+    expect(genericToModelMessages([
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "half" },
+      { role: "assistant", content: "connection lost", meta: { systemNotice: "stream-error" } },
+      { role: "user", content: "go on" },
+    ])).toEqual([
+      { role: "user", content: [{ type: "text", text: "hi" }] },
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "half" }, { type: "text", text: "\n\n" }, { type: "text", text: "connection lost" }],
+      },
+      { role: "user", content: [{ type: "text", text: "go on" }] },
+    ]);
+  });
 });

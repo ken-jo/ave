@@ -1306,6 +1306,15 @@ export function genericToModelMessages(
       // boundary, so an image result followed by an omitted reasoning-only row
       // still combines with the next user/progress instruction.
       flushDerivedImages();
+      // The kept text of a failed round and its error notice are adjacent rows; strict chat templates need alternating roles.
+      const previous = out[out.length - 1];
+      if (msg.meta?.systemNotice !== undefined && previous?.role === "assistant" && Array.isArray(previous.content)) {
+        out[out.length - 1] = {
+          role: "assistant",
+          content: [...previous.content, { type: "text", text: "\n\n" }, ...parts],
+        } as ModelMessage;
+        continue;
+      }
       out.push({
         role: "assistant",
         content: parts,
