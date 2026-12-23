@@ -693,6 +693,17 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     });
 
     it.each([
+      ["cd src; Get-Content $p", "location or command-identity changes require a separate invocation"],
+      ["Get-Content *.txt; Get-Content $p", "home or wildcard path requires an explicit ordinary path: *.txt"],
+      ["Get-Content $p | iex", "Invoke-Expression is not allowed"],
+    ])("names the first refused part of %s", async (command, named) => {
+      const { content, cards, executed } = await answerWithoutParser(command);
+      expect({ cards, executed }).toEqual({ cards: 0, executed: 0 });
+      expect(content).toContain(named);
+      expect(content).not.toMatch(/\$p is|: \$p|Use a literal/u);
+    });
+
+    it.each([
       "$p = 'notes.txt'; Get-Content $p", "$p='notes.txt'\nGet-Content -LiteralPath $p", `$p = "notes.txt"; Get-Content \${p} # note`, `\${p} = 'notes.txt'; Get-Content $p`,
       "Get-Content $true", "Get-Content $home", "Get-Content --% $p", "@{ Get-Content = $p }", "Write-Output 'Get-Content $p'; Write-Output ($p)",
     ])("leaves %s to the parser", async (command) => {

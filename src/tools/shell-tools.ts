@@ -5864,6 +5864,8 @@ export function containedPreCardParseWanted(command: string, cwd: string): boole
   return powerShellTextMayHoldExpression(command) && inspectPowerShellPermissionPaths(command, cwd, {}).unproven;
 }
 
+/** The reader leaves a wildcard or home path without a literal value; the path check names those itself. */
+const plainWildcardOrHomePath = (text: string) => /^[\w.~*?\\/-]+$/u.test(text) ? text : undefined;
 const PLAIN_POWERSHELL_VARIABLE = /^\$(?:(\w+)|\{(\w+)\})$/u;
 
 /**
@@ -5885,22 +5887,24 @@ export function containedVariableOperandViolation(
       && assigned.every((name) => operands.has(name))
       && [...operands].every((name) => assigned.includes(name))) return undefined;
   }
-  for (const words of commands) {
-    const name = words[0]?.literal;
-    if (name === undefined || !gatedPowerShellCommandNames(name).some((leaf) => FILESYSTEM_COMMANDS.has(leaf))) continue;
-    // An array operand and text after the stop-parsing token bind differently.
-    if (words.some(({ text }) => text === "," || text === "--%")) continue;
+  // An array operand and text after the stop-parsing token bind differently.
+  const readable = commands.filter((words) => words[0]?.literal !== undefined && !words.some(({ text }) => text === "," || text === "--%"));
+  const violationOf = (part: typeof commands) => withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
+    { errors: [], redirections: [], unsupported: [], commands: part.map((words) => ({
+      name: words[0]?.literal ?? null, text: words.map(({ text }) => text).join(" "), arguments: words.map(({ text, literal = plainWildcardOrHomePath(text) }): PowerShellArgument =>
+        /^-[a-z]\w*$/iu.test(text) ? { kind: "parameter", text, name: text.slice(1) }
+          : literal === undefined ? { kind: "dynamic", text, ...(text.startsWith("{") ? { scriptBlock: true as const } : {}) } : { kind: "literal", text, value: literal }),
+    })) }, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, command));
+  for (const words of readable) {
+    if (!gatedPowerShellCommandNames(words[0]?.literal ?? "").some((leaf) => FILESYSTEM_COMMANDS.has(leaf))) continue;
     const operand = words.slice(1).find(({ text, literal }) => literal === undefined && !/^-[a-z]\w*$/iu.test(text));
     const variable = operand && variableOf(operand.text);
     if (variable === undefined || variable === "true" || variable === "false") continue;
-    const ast: PowerShellAstSummary = { errors: [], redirections: [], unsupported: [], commands: [{
-      name, text: words.map(({ text }) => text).join(" "), arguments: words.map(({ text, literal }): PowerShellArgument =>
-        /^-[a-z]\w*$/iu.test(text) ? { kind: "parameter", text, name: text.slice(1) }
-          : literal === undefined ? { kind: "dynamic", text } : { kind: "literal", text, value: literal }),
-    }] };
-    const violation = withLocalityDecision(() => findPowerShellAstPathViolationInDecision(
-      ast, cwd, sandboxRoot, extraAllowedDirectories, blockReadsOutsideWorkingDirectories, command));
-    if (violation?.unresolvedOperand === true) return violation;
+    const violation = violationOf([words]);
+    if (violation?.unresolvedOperand !== true) continue;
+    // The tool names another refused part of the command before the operand.
+    const first = violationOf(readable);
+    return first?.kind === "dynamic-path" ? first : violation;
   }
   return undefined;
 }
