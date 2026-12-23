@@ -131,7 +131,8 @@ without blocking status reads (`verifying-installation`):
   in the app's `Info.plist` can come from outside the sealed bundle. Ave captures
   that file and its route before verification, and compares the captured identities
   synchronously after it. This full check takes seconds, so it runs once per run of
-  Ave, at admission (owner decision 21, 2026-12-24). Publishing ready state and
+  Ave, at admission (owner decision 21, 2026-12-24), with the seal and the execution
+  assessment side by side: both must pass, and the first refusal ends the other. Publishing ready state and
   starting a document rely on it while the captured paths are unchanged. A change
   inside the bundle that leaves those paths alone, or a change of the execution
   assessment policy, is seen at the next admission. When publishing ready state,

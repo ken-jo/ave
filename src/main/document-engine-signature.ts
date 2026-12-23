@@ -23,6 +23,18 @@ export async function verifyDocumentEngineAppSignature(path: string, signal: Abo
     if (timing) timing.publisherMs = performance.now() - started;
   }
   if (purpose === "launch") return;
-  await runDocumentEngineSystemCommand("/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=4", path], signal);
-  await runDocumentEngineSystemCommand("/usr/bin/codesign", ["--verify", "--deep", "--strict", path], signal);
+  // Both must pass. They run side by side because each reads the whole app; the first refusal ends the other one.
+  const refused = new AbortController();
+  const checking = AbortSignal.any([signal, refused.signal]);
+  let refusal: unknown;
+  const check = (command: string, args: readonly string[]): Promise<unknown> =>
+    runDocumentEngineSystemCommand(command, args, checking).catch((error: unknown) => {
+      refusal ??= error;
+      refused.abort(error);
+    });
+  await Promise.all([
+    check("/usr/sbin/spctl", ["--assess", "--type", "execute", "--verbose=4", path]),
+    check("/usr/bin/codesign", ["--verify", "--deep", "--strict", path]),
+  ]);
+  if (refusal !== undefined) throw refusal;
 }
