@@ -1,8 +1,9 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, vi } from "vitest";
 import * as policyHome from "../../shared/policy-home.js";
+import { cleanupTmpDir } from "./tmp-dir-teardown.js";
 
 /**
  * Anchors the path policy at an empty home for every test of the file on Windows, where the policy lists `.ave` under each home of the account.
@@ -12,6 +13,6 @@ export function withTemporaryPolicyHome(): string {
   if (process.platform !== "win32") return homedir();
   const home = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-policy-home-")));
   beforeEach(() => { vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([home]); });
-  afterAll(() => rmSync(home, { recursive: true, force: true }));
+  afterAll(() => cleanupTmpDir(home));
   return home;
 }

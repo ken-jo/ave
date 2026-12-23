@@ -12,8 +12,9 @@ import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-polic
 import { configureHostResources } from "../../main/host-resources.js";
 import { setLocale } from "../../i18n/index.js";
 import { _resetAveHomePrivacyForTest, aveHome, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
+import * as policyHome from "../../shared/policy-home.js";
 import { rankMxcFilesystem } from "../mxc-windows.js";
-import { admitMxcExtensionFilesystem, initializeOsSandbox, resetOsSandbox, userDenyInsidePierceNotices } from "../os-sandbox.js";
+import { admitMxcExtensionFilesystem, getDefaultSensitiveReadDenyPaths, initializeOsSandbox, resetOsSandbox, userDenyInsidePierceNotices } from "../os-sandbox.js";
 
 // Seed session policy through a stub manager before ranking the container launch.
 vi.mock("node:child_process", async original => ({
@@ -44,7 +45,7 @@ afterEach(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
-withTemporaryPolicyHome();
+const emptyPolicyHome = withTemporaryPolicyHome();
 
 describe("a user's read deny in the container launch", () => {
   registerLinuxWrapperProgramFixtures();
@@ -101,8 +102,13 @@ describe("a user's read deny in the container launch", () => {
       const hook = join(hooks, "fixture-hook");
       mkdirSync(hooks, { recursive: true });
       writeFileSync(hook, "");
+      // The default denies cover the hook only while its home is the policy's home; the profile names the hook directory.
+      const defaultHookDenies = () => getDefaultSensitiveReadDenyPaths().filter((path) => path === `${hooks}\\`);
+      expect(defaultHookDenies()).toHaveLength(0);
+      const anchors = vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([scratch]);
       vi.stubEnv("USERPROFILE", scratch);
       try {
+        expect(defaultHookDenies()).toHaveLength(1);
         await initializeWith([corp(), hook]);
         setProcessPlatform("win32");
         expect(() => rankMxcFilesystem(admitMxcExtensionFilesystem({
@@ -116,6 +122,7 @@ describe("a user's read deny in the container launch", () => {
         expect(userDenyInsidePierceNotices([certs()])).toEqual([]);
       } finally {
         vi.unstubAllEnvs();
+        anchors.mockReturnValue([emptyPolicyHome]);
       }
     });
   });

@@ -213,8 +213,6 @@ describe.skipIf(process.platform !== "win32")("Windows administrative policy tru
   });
 
   it("retains a present explicit machine deny, with or without a read grant over it, and never stamps an absent one", async () => {
-    // Keep the fixture's ProgramData outside the profile, whose rows the disjoint-profile rule may omit.
-    vi.stubEnv("USERPROFILE", join(root, "profile"));
     await writeFile(admin, "{}");
     const absent = join(dirname(admin), "absent.json");
     for (const allowRead of [undefined, [process.env.ProgramData!], [root]]) {

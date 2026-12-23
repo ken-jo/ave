@@ -62,7 +62,7 @@ import { aveHome, aveHomeBoundaryFailure } from "../../shared/ave-home.js";
 import { windowsPathKindHelperUnavailable } from "../../main/windows-path-kind-launcher.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 import { initializeRequiredPosixShell, runNativePosixShell } from "../../__tests__/support/native-sandbox.js";
-import { removeLinksUnder } from "../../__tests__/support/tmp-dir-teardown.js";
+import { cleanupTmpDir, removeLinksUnder } from "../../__tests__/support/tmp-dir-teardown.js";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
 import { AVE_HOME_READ_REALLOWS, isAveHomeReadReallowed } from "../ave-home-read-boundary.js";
 import {
@@ -85,7 +85,7 @@ installVerifiedAveHomePrivacy();
 if (process.platform === "win32") {
   const emptyHome = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-boundary-home-")));
   beforeEach(() => { fakeHome.value = emptyHome; });
-  afterAll(() => rmSync(emptyHome, { recursive: true, force: true }));
+  afterAll(() => cleanupTmpDir(emptyHome));
 }
 
 const HOST_PLATFORM = process.platform;
