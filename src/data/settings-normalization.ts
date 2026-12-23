@@ -370,6 +370,7 @@ function normalizeCachedModelListEntries(
     const inputModalities = normalizeCachedModelListStringArray(record.inputModalities);
     const outputModalities = normalizeCachedModelListStringArray(record.outputModalities);
     const supportedParameters = normalizeCachedModelListStringArray(record.supportedParameters);
+    const reasoningEfforts = normalizeCachedModelListStringArray(record.reasoningEfforts);
     const pricing = normalizeCachedModelListPricing(record.pricing);
     const tags = normalizeCachedModelListTags(record.tags);
     if (name && name !== id) entry.name = name;
@@ -381,6 +382,8 @@ function normalizeCachedModelListEntries(
     if (inputModalities) entry.inputModalities = inputModalities;
     if (outputModalities) entry.outputModalities = outputModalities;
     if (supportedParameters) entry.supportedParameters = supportedParameters;
+    if (reasoningEfforts) entry.reasoningEfforts = reasoningEfforts;
+    if (record.imageInput === true) entry.imageInput = true;
     if (pricing) entry.pricing = pricing;
     if (tags) entry.tags = tags;
     entries.push(entry);

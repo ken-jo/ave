@@ -72,7 +72,6 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
     isReadOnly: () => true,
     jsonSchema: {
       type: "object",
-      anyOf: [{ required: ["skillName"] }, { required: ["serverId", "uri"] }],
       properties: {
         serverId: { type: "string", description: t("be_skillLoad.serverIdDescription") },
         uri: { type: "string", description: t("be_skillLoad.uriDescription") },

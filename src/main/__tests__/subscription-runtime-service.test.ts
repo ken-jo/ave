@@ -1087,11 +1087,12 @@ describe("SubscriptionRuntimeService", () => {
         throw new Error("test-bridge-handler-missing");
       }
 
-      bridgeHandler({
+      const answered = vi.fn();
+      void Promise.resolve(bridgeHandler({
         id: "subscription_test_tool",
         name: HOST_TOOL.name,
         input: { path: "README.md" },
-      });
+      })).then(answered, answered);
       callbacks.onTextDelta?.({ delta: "late text" });
       callbacks.onReasoningDelta?.({ delta: "late reasoning" });
       resolveTurn({ threadId: "thread-1", turnId: "turn-1", status: "interrupted" });
@@ -1111,6 +1112,8 @@ describe("SubscriptionRuntimeService", () => {
         { type: "message_complete", stopReason: "tool_use" },
       ]);
       await expect(iterator.next()).resolves.toEqual({ value: undefined, done: true });
+      // An answer could let the runtime start another model request.
+      expect(answered).not.toHaveBeenCalled();
     } finally {
       await service.stop();
       setHandler.mockRestore();

@@ -1,13 +1,15 @@
-// Qualify the installed CLI in an empty probe home; real turns validate its print protocol and isolation. Credentials stay in the isolated CLI home;
-// this module reads no token files and sends no model prompts.
+// Qualify the installed CLI in an empty probe home; real turns validate its print protocol and isolation. Credentials stay with the CLI: in the login
+// keychain on macOS, in the isolated CLI home elsewhere. This module reads no credentials and sends no model prompts.
 import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { OAuthLoginAttempt, type OpenOAuthLogin } from "./oauth-login.js";
 import { constants as fsConstants, promises as fs } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { isAbsolute, join, posix, win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { TextDecoder } from "node:util";
+import { isPackagedElectronProcess } from "../boot/dev-flags.js";
+import { AVE_HOME_ISOLATION_GUARD_ACTIVE } from "../shared/ave-home-test-guard.js";
 import { isRecord } from "../shared/is-record.js";
 import {
   CLAUDE_CODE_CLI_MINIMUM_VERSION,
@@ -44,7 +46,8 @@ type SpawnClaude = (
 ) => ChildProcess;
 
 export class ClaudeCodeSubscriptionError extends Error {
-  constructor(readonly code: ClaudeCodeSubscriptionErrorCode) {
+  // `reason` is a fixed code for the log; it never carries CLI output.
+  constructor(readonly code: ClaudeCodeSubscriptionErrorCode, readonly reason?: string) {
     super(code);
     this.name = "ClaudeCodeSubscriptionError";
   }
@@ -241,11 +244,26 @@ export function missingClaudeCodeAuthCommands(help: string): string[] {
     !new RegExp(`^\\s{2}${command}(?=\\s|$)`, "m").test(help));
 }
 
+interface ClaudeCodeAccount {
+  readonly home: string;
+  readonly username: string;
+}
+
+// The macOS CLI keeps its sign-in in the login keychain, which the system finds only below the account's own home. Both values come from the account
+// database, because an inherited HOME can name another folder. Tests and isolated development runs keep the isolated home.
+export function claudeCodeAccount(platform: NodeJS.Platform = process.platform): ClaudeCodeAccount | undefined {
+  const isolatedRun = AVE_HOME_ISOLATION_GUARD_ACTIVE || process.env.AVE_HOME_ISOLATION_GUARD_ACTIVE === "1";
+  if (platform !== "darwin" || (isolatedRun && !isPackagedElectronProcess())) return undefined;
+  const { homedir: home, username } = userInfo();
+  return { home, username };
+}
+
 export function sanitizedClaudeCodeEnvironment(
   runtimeHome: string,
   parentEnv: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform,
   runtimeTempDir = join(runtimeHome, "tmp"),
+  account?: ClaudeCodeAccount,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(parentEnv)) {
@@ -263,14 +281,21 @@ export function sanitizedClaudeCodeEnvironment(
     env.LOCALAPPDATA = win32.join(isolatedHome, "localappdata");
   } else {
     env.HOME = isolatedHome;
+    // With the account's home and without this, the CLI would use an API profile from the user's own ~/.config for Ave's conversations.
     env.XDG_CONFIG_HOME = join(isolatedHome, "config");
     env.XDG_DATA_HOME = join(isolatedHome, "data");
     env.XDG_CACHE_HOME = join(isolatedHome, "cache");
   }
+  if (account) {
+    env.HOME = account.home;
+    env.USER = account.username;
+    // Without it the CLI keeps lock files below the account's home.
+    env.XDG_STATE_HOME = join(isolatedHome, "state");
+  }
   env.TEMP = isolatedTemp;
   env.TMP = isolatedTemp;
   env.TMPDIR = isolatedTemp;
-  // The official CLI stores auth and session transcripts under this directory.
+  // The official CLI stores settings, session transcripts and file-based auth under this directory, and names its keychain item after it.
   env.CLAUDE_CONFIG_DIR = isolatedHome;
   // The host supplies the complete MCP catalog and owns tool discovery.
   env.ENABLE_TOOL_SEARCH = "false";
@@ -445,7 +470,7 @@ export class ClaudeCodeSubscriptionClient {
       await this.prepareExecutable(executable, epoch);
       const child = this.spawn(executable, ["auth", "login"], {
         cwd: this.workspaceDir,
-        env: { ...sanitizedClaudeCodeEnvironment(this.runtimeHome, process.env, this.platform, this.runtimeTempDir), ...proxy },
+        env: { ...sanitizedClaudeCodeEnvironment(this.runtimeHome, process.env, this.platform, this.runtimeTempDir, claudeCodeAccount(this.platform)), ...proxy },
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         windowsHide: true,
@@ -745,7 +770,8 @@ export class ClaudeCodeSubscriptionClient {
       const stdoutDecoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
       const child = this.spawn(executable, args, {
         cwd: this.workspaceDir,
-        env: { ...sanitizedClaudeCodeEnvironment(options.probeHome ?? this.runtimeHome, process.env, this.platform, this.runtimeTempDir), ...proxy },
+        env: { ...sanitizedClaudeCodeEnvironment(options.probeHome ?? this.runtimeHome, process.env, this.platform, this.runtimeTempDir,
+          options.probeHome ? undefined : claudeCodeAccount(this.platform)), ...proxy },
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         windowsHide: true,

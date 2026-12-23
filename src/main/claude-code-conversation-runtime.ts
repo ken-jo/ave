@@ -7,11 +7,11 @@ import { join } from "node:path";
 import { TextDecoder } from "node:util";
 import type { StreamEvent, ToolSchema } from "../engine/llm/types.js";
 import { JsonLineReader } from "../lib/json-line-reader.js";
-import { isRecord } from "../shared/is-record.js";
-import { CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID } from "../shared/claude-code-subscription.js";
+import { CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID, type ClaudeCodeSubscriptionErrorCode } from "../shared/claude-code-subscription.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   ClaudeCodeSubscriptionError,
+  claudeCodeAccount,
   claudeCodeLocationError,
   sanitizedClaudeCodeEnvironment,
   validateClaudeCodeRuntimeDirectories,
@@ -22,6 +22,7 @@ import {
   CLAUDE_CODE_MCP_SERVER_NAME,
   claudeCodePrintArgs,
   ClaudeCodeStream,
+  ClaudeCodeStreamError,
 } from "./claude-code-stream.js";
 import { forceKillManagedChildProcess, spawnManaged } from "./managed-child-processes.js";
 import { writeFileAtomicAtPath } from "./storage/feature-namespace.js";
@@ -33,7 +34,6 @@ import type { ClaudeCodeExecutable } from "./claude-code-executable.js";
 import type { SubscriptionPlanUsageWindow } from "../shared/subscription-plan-usage.js";
 
 const MAX_QUEUED_EVENTS = 256;
-const HOST_TOOL_ACCEPTED = "Ave accepted the host tool request and will provide its result in the next model round.";
 const ARGUMENT_ERROR_MARKERS = ["error: unknown option ", "error: unknown argument ", "error: too many arguments"] as const;
 
 export interface ClaudeCodeConversationRuntimeOptions {
@@ -49,8 +49,26 @@ export interface ClaudeCodeConversationRuntimeOptions {
   readonly platform?: NodeJS.Platform;
 }
 
-function operationFailed(): ClaudeCodeSubscriptionError {
-  return new ClaudeCodeSubscriptionError("claude-code-operation-failed");
+function operationFailed(reason = "runtime"): ClaudeCodeSubscriptionError {
+  return new ClaudeCodeSubscriptionError("claude-code-operation-failed", reason);
+}
+
+const STREAM_FAILURE_CODES = Object.freeze({
+  refused: "claude-code-runtime-incompatible",
+  unfinished: "claude-code-operation-failed",
+  "sign-in": "claude-code-sign-in-rejected",
+  "usage-limit": "claude-code-usage-limit",
+  model: "claude-code-model-unavailable",
+  "model-change": "claude-code-model-changed",
+  declined: "claude-code-request-declined",
+  "too-long": "claude-code-input-too-long",
+  request: "claude-code-request-rejected",
+  service: "claude-code-operation-failed",
+} as const satisfies Record<ClaudeCodeStreamError["failure"], ClaudeCodeSubscriptionErrorCode>);
+
+function streamFailure(error: unknown): ClaudeCodeSubscriptionError {
+  return error instanceof ClaudeCodeStreamError
+    ? new ClaudeCodeSubscriptionError(STREAM_FAILURE_CODES[error.failure], error.reason) : operationFailed("output");
 }
 
 function abortError(): Error {
@@ -154,7 +172,8 @@ export class ClaudeCodeConversationRuntime {
           notify();
           kill();
         });
-        return HOST_TOOL_ACCEPTED;
+        // An answer would let the CLI start another paid model request before it ends. The call stays open until its connection closes.
+        return new Promise<never>(() => undefined);
       });
       const proxy = await subscriptionProxyEnvironment("claude");
       await validateClaudeCodeRuntimeDirectories([runtimeHome, workspaceDir, runtimeTempDir]);
@@ -162,7 +181,8 @@ export class ClaudeCodeConversationRuntime {
       assertActive();
       const spawned = this.spawn(runtime.executable, claudeCodePrintArgs(configPath, toolNames, this.options.model), {
         cwd: workspaceDir,
-        env: { ...sanitizedClaudeCodeEnvironment(runtimeHome, process.env, this.options.platform, runtimeTempDir), ...proxy },
+        env: { ...sanitizedClaudeCodeEnvironment(runtimeHome, process.env, this.options.platform, runtimeTempDir,
+          claudeCodeAccount(this.options.platform)), ...proxy },
         stdio: ["pipe", "pipe", "pipe"], shell: false, windowsHide: true,
         detached: (this.options.platform ?? process.platform) !== "win32",
       });
@@ -181,12 +201,9 @@ export class ClaudeCodeConversationRuntime {
             for (const value of stream.accept(message)) {
               if (!toolBoundary && value) push({ type: "text_delta", text: value });
             }
-          } catch {
-            fail(isRecord(message) && message.type === "system" && message.subtype === "init" && !stream.initialized
-              ? new ClaudeCodeSubscriptionError("claude-code-runtime-incompatible") : operationFailed());
-          }
+          } catch (error) { fail(streamFailure(error)); }
         },
-        onError: () => fail(operationFailed()),
+        onError: () => fail(operationFailed("output")),
       });
       const consume = (chunk: Buffer | string) => {
         if (failure || ended) return;
@@ -195,7 +212,7 @@ export class ClaudeCodeConversationRuntime {
           if (outputBytes > CLAUDE_CODE_MAX_OUTPUT_BYTES) throw operationFailed();
           decoder.decode(typeof chunk === "string" ? Buffer.from(chunk) : chunk, { stream: true });
           reader.write(chunk);
-        } catch { fail(operationFailed()); }
+        } catch { fail(operationFailed("output")); }
       };
       spawned.on("error", () => fail(new ClaudeCodeSubscriptionError("claude-code-runtime-unavailable")));
       spawned.stdout?.on("error", () => fail(operationFailed()));
@@ -229,17 +246,17 @@ export class ClaudeCodeConversationRuntime {
           reader.write("\n");
           reader.close();
           if (failure) return;
-          if (exitSignal) throw operationFailed();
+          if (exitSignal) throw operationFailed("exit-signal");
           if (code !== 0) {
             throw !stream.initialized && code !== null && rejectedArguments
-              ? new ClaudeCodeSubscriptionError("claude-code-runtime-incompatible") : operationFailed();
+              ? new ClaudeCodeSubscriptionError("claude-code-runtime-incompatible", "arguments") : operationFailed("exit-code");
           }
           if (toolBoundary) return;
           stream.assertComplete();
           push({ type: "message_complete", stopReason: stream.stopReason });
           ended = true;
           notify();
-        } catch (error) { fail(error instanceof ClaudeCodeSubscriptionError ? error : operationFailed()); }
+        } catch (error) { fail(error instanceof ClaudeCodeSubscriptionError ? error : streamFailure(error)); }
       });
       if (!spawned.stdin || !spawned.stdout || !spawned.stderr) fail(operationFailed());
       assertActive();

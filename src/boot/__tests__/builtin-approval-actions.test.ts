@@ -94,6 +94,17 @@ describe("builtin approval action coverage", () => {
     }
   });
 
+  // The Anthropic API refuses the whole request, not only the tool, when one input schema breaks this.
+  it("registers no tool whose input schema the Anthropic API refuses", async () => {
+    const tools = (await registeredBuiltins()).listAll().filter(tool => tool.source === "builtin");
+    expect(tools.length).toBeGreaterThan(40);
+    const refused = tools.filter(tool => {
+      const schema = tool.toJsonSchema();
+      return !isRecord(schema) || schema.type !== "object" || ["oneOf", "allOf", "anyOf"].some(keyword => Object.hasOwn(schema, keyword));
+    });
+    expect(refused.map(tool => tool.name)).toEqual([]);
+  });
+
   it.each(["en", "ko"] as const)("keeps a card for every browser action browser_execute can call in %s", (locale) => {
     setLocale(locale);
     for (const name of Object.values(BROWSER_CODE_METHODS)) {
