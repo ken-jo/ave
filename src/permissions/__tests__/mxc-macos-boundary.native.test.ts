@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { authorizeNativeFixtureGrant, authorizeNativeFixtureRelease, buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
 import { recoverBackgroundShellTranscripts } from "../../boot/steps/sandbox-init.js";
 import { setAppShutdownStarted } from "../../main/app-state.js";
@@ -794,23 +794,29 @@ print scalar <$peer>;
   }, LAUNCHER_START_TIMEOUT_MS);
 
   it.each(["beside", "inside"])("holds the shell of a job from another computer to its folder %s the home folder, whatever program reads", async (place) => {
-    if (place === "inside") {
-      project = join(home, "repo", "reports");
-      mkdirSync(project, { recursive: true });
-    }
     startEgressRelayService({ ask: async () => false });
-    const other = join(root, "other");
-    mkdirSync(other);
-    for (const folder of [other, home, root, dirname(project)]) writeFileSync(join(folder, "secret.txt"), "OUTSIDE");
+    // Not in a temporary folder: those are closed anyway, which would hide that something else is open.
+    const outside = realpathSync.native(mkdtempSync("/var/tmp/ave-job-"));
+    onTestFinished(() => { rmSync(outside, { recursive: true, force: true }); });
+    home = join(outside, "home");
+    project = place === "inside" ? join(home, "repo", "reports") : join(outside, "work");
+    const other = join(outside, "other");
+    const node = join(home, ".nvm", "versions", "node", "v22");
+    for (const folder of [home, project, other, join(node, "bin"), join(node, "lib", "node_modules", "npm", "bin")]) mkdirSync(folder, { recursive: true });
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PATH", `${join(node, "bin")}:/usr/bin:/bin`);
+    for (const folder of [other, home, dirname(project), node, join(node, "lib")]) writeFileSync(join(folder, "secret.txt"), "OUTSIDE");
     writeFileSync(join(project, "own.txt"), "INSIDE");
     symlinkSync(join(other, "secret.txt"), join(project, "link.txt"));
+    writeFileSync(join(node, "lib", "node_modules", "npm", "bin", "npm-cli.js"), "#!/bin/sh\necho started\n", { mode: 0o755 });
+    symlinkSync("../lib/node_modules/npm/bin/npm-cli.js", join(node, "bin", "npm"));
     const command = [
-      `cat ${quote(join(other, "secret.txt"))} ${quote(join(home, "secret.txt"))} ../secret.txt link.txt 2>/dev/null`,
-      `/usr/bin/perl -e 'open(F, "<", $ARGV[0]) and print <F>' ${quote(join(other, "secret.txt"))}`,
+      `cat ${[other, home, node, join(node, "lib")].map((folder) => quote(join(folder, "secret.txt"))).join(" ")} ../secret.txt link.txt 2>/dev/null`,
+      `/usr/bin/perl -e 'open(F, "<", $ARGV[0]) and print <F>' ${quote(join(home, "secret.txt"))}`,
       // A second name for a file elsewhere would bring it into the folder.
-      `ln ${quote(join(other, "secret.txt"))} linked.txt 2>/dev/null; cat linked.txt 2>/dev/null`,
-      `ls ${quote(other)} ${quote(home)} .. 2>/dev/null`,
-      "cat own.txt; /usr/bin/perl -e 'print 6*7'; echo written > new.txt; cat new.txt",
+      `ln ${quote(join(home, "secret.txt"))} linked.txt 2>/dev/null; cat linked.txt 2>/dev/null; rm -f linked.txt`,
+      `ls ${quote(other)} ${quote(home)} ${quote(node)} .. 2>/dev/null`,
+      "npm; cat own.txt; /usr/bin/perl -e 'print 6*7'; echo written > new.txt; cat new.txt",
     ].join("\n");
     const launch = async (sessionId: string) => run(await createAveHomeBoundarySnapshot(sessionId).run(() => {
       const { allowRead, denyRead } = getBuiltinShellReadPolicy([project], home, undefined, undefined, "mxc");
@@ -822,7 +828,7 @@ print scalar <$peer>;
       const held = await launch("job");
       expect(held).toMatchObject({ code: 0, rejected: false });
       // A listing outside gives at most the heading `ls` itself writes, and no name.
-      expect(held.stdout.split("\n").filter((line) => line && !line.endsWith(":"))).toEqual(["INSIDE42written"]);
+      expect(held.stdout.split("\n").filter((line) => line && !line.endsWith(":"))).toEqual(["started", "INSIDE42written"]);
     } finally {
       release();
     }

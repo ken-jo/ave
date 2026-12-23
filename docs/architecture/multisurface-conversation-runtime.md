@@ -435,7 +435,9 @@ the home folder, other projects, temporary folders and added disks and leaves th
 system's own files and the tools on `PATH`; where there is no container, a job has
 no shell. A job never reads more than an ordinary conversation's shell in the same
 folder: on Windows that one cannot start programs installed inside the home
-folder, so neither can a job. The container closes the content of files: a program that lists open
+folder, so neither can a job. Elsewhere the `PATH` folders inside the home folder
+stay readable, with the `lib/node_modules` beside one; a program there that links
+to any other place in the home folder does not start. The container closes the content of files: a program that lists open
 files or running processes still names some elsewhere. What Ave itself reads for
 the job keeps to the folder too: the project instructions and their `@` imports
 come from the folder alone, also when a repository lies around it. Tools that read by rules of their own are not offered: extensions, MCP
