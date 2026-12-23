@@ -47,6 +47,7 @@ interface SessionMetadata {
   checkpoints?: Checkpoint[];
   title?: string;
   chatRoute?: ChatRouteRef;
+  modelPick?: ModelPick;
 }
 ```
 
@@ -64,6 +65,9 @@ Rules:
 - `chatRoute` is the model this conversation runs on: a provider model with the
   destination it was chosen for, or a subscription plan. Without it the
   conversation follows Settings. A reopened, forked or branched conversation keeps it.
+- `modelPick` is why it runs there: what the orchestrator judged for the first
+  message, its one move up, or that the person chose. `pinned` keeps the orchestrator
+  out for good. It is a record for the window; the engine takes the model from `chatRoute`.
 
 The engine reads a conversation's model only through `conversationLlmSettings`
 (`src/engine/conversation-route.ts`), which lays that route over Settings and
@@ -73,6 +77,11 @@ is no longer the one the route was chosen for, no request is sent. A route that
 cannot be used ends the turn with a message naming its model, never with the
 Settings model or a fallback entry in its place. Permission review, sub-agents and
 work outside the conversation keep reading Settings.
+
+With the orchestrator on (`src/engine/orchestrator.ts`), the first message a person
+sends is judged beside the turn steps that need no model, and the turn waits for the
+verdict, one second at most, before it reads its model. This is the only change of
+route inside a turn, and it happens before the turn's first request.
 
 UI state may expose a generic `currentSessionTitle` for the currently loaded
 conversation. It must not expose a routine-specific current-title state. Routine

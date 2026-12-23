@@ -36,7 +36,7 @@ function planModelLabel(provider: SubscriptionRuntimeId, model: string | null): 
 
 /** The composer names the model the next message goes to, after its provider, and says when the orchestrator chose it. */
 function conversationModelLabel({ own, pick, automatic }: ConversationModelView, settingsLabel: string): string {
-  if (automatic && !pick) return t("modelPick.automatic");
+  if (automatic && !pick && !own) return t("modelPick.automatic");
   const label = !own ? settingsLabel
     : own.active.kind === "subscription" ? planModelLabel(own.active.provider, own.active.model)
       : `${shortVendorLabel(own.active.vendor)} · ${own.active.model}`;

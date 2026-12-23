@@ -140,13 +140,13 @@ function host(options: { orchestrator?: Partial<OrchestratorSettings>; judges?: 
     await loop.whenProviderReady();
     return loop;
   };
-  const useTool = (id: string): void => {
+  const callTool = (id: string): void => {
     script.push([
       { type: "tool_call", id: `call-${script.length}`, name: "read_item", input: { id } },
       { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 40, outputTokens: 4 } },
     ]);
   };
-  return { llm, saved, secrets, models, entry, easy, tool, openLoop, useTool, script, sections };
+  return { llm, saved, secrets, models, entry, easy, tool, openLoop, callTool, script, sections };
 }
 
 const send = (loop: ConversationLoop, text: string, callbacks?: TurnCallbacks, options: Partial<RunTurnOptions> = {}) =>
@@ -177,7 +177,7 @@ describe("a new conversation gets its model by its task", () => {
     const { openLoop } = host();
     const loop = await openLoop();
     await send(loop, "Fix [File #1 — path: /Users/someone/secret folder/report.txt] please", undefined, {
-      rolePrompt: { id: "p", name: "Writer", systemPromptAddition: "Private instructions" } as RunTurnOptions["rolePrompt"],
+      rolePrompt: { id: "p", name: "Writer", systemPromptAdd: "Private instructions" },
     });
     expect(asked).toHaveLength(1);
     expect(JSON.parse(asked[0]?.state ?? "")).toEqual({
@@ -349,8 +349,8 @@ describe("a conversation on the easy model moves up, once", () => {
   });
 
   it("from the next turn on after three failed tool calls in a row", async () => {
-    const { loop, models, useTool } = await started();
-    for (const id of ["a", "b", "c"]) useTool(id);
+    const { loop, models, callTool } = await started();
+    for (const id of ["a", "b", "c"]) callTool(id);
     const onFallback = vi.fn();
     await send(loop, "Look.", { onFallback });
     expect(models).toEqual([EASY, EASY, EASY, EASY]);
@@ -361,13 +361,13 @@ describe("a conversation on the easy model moves up, once", () => {
   });
 
   it("after the same input failed again, but not after different failures with a success between", async () => {
-    const { loop, models, useTool, tool } = await started();
+    const { loop, models, callTool, tool } = await started();
     let calls = 0;
     tool.run = async () => { tool.fails = ++calls !== 2; };
-    for (const id of ["a", "b", "c", "d"]) useTool(id);
+    for (const id of ["a", "b", "c", "d"]) callTool(id);
     await send(loop, "Look.");
     expect(loop.modelPick?.raised).toBeUndefined();
-    for (const id of ["a", "a"]) useTool(id);
+    for (const id of ["a", "a"]) callTool(id);
     await send(loop, "Look again.");
     await vi.waitFor(() => { expect(loop.modelPick?.raised?.reason).toBe("same-input-failed"); });
     await send(loop, "Go on.");
@@ -375,20 +375,20 @@ describe("a conversation on the easy model moves up, once", () => {
   });
 
   it("after the second progress note of one turn", async () => {
-    const { loop, useTool, tool, sections } = await started();
+    const { loop, callTool, tool, sections } = await started();
     sections.chat = { autoCompact: false, progressNudgeRounds: 1 };
     tool.fails = false;
-    useTool("a");
+    callTool("a");
     await send(loop, "Look.");
     expect(loop.modelPick?.raised).toBeUndefined();
-    for (const id of ["b", "c"]) useTool(id);
+    for (const id of ["b", "c"]) callTool(id);
     await send(loop, "Look on.");
     await vi.waitFor(() => { expect(loop.modelPick?.raised?.reason).toBe("long-turn"); });
   });
 
   it("not when moving up is off", async () => {
-    const { loop, models, useTool } = await started({ orchestrator: { raise: false } });
-    for (const id of ["a", "a", "a"]) useTool(id);
+    const { loop, models, callTool } = await started({ orchestrator: { raise: false } });
+    for (const id of ["a", "a", "a"]) callTool(id);
     await send(loop, "Look.");
     await send(loop, "That was wrong.");
     expect(new Set(models)).toEqual(new Set([EASY]));
@@ -409,8 +409,8 @@ describe("a conversation on the easy model moves up, once", () => {
   });
 
   it("not when the person keeps the easy model before the next turn", async () => {
-    const { loop, models, useTool, easy } = await started();
-    for (const id of ["a", "b", "c"]) useTool(id);
+    const { loop, models, callTool, easy } = await started();
+    for (const id of ["a", "b", "c"]) callTool(id);
     await send(loop, "Look.");
     await vi.waitFor(() => { expect(loop.modelPick?.raised).toBeDefined(); });
     await loop.setConversationRoute(easy);

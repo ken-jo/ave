@@ -60,7 +60,7 @@ describe("orchestrator settings", () => {
 
   it("refuses a change without the person's click, from another frame, or with a judge nobody added", async () => {
     await call(SETTINGS.orchestratorSet, { ...byTask });
-    await call(SETTINGS.orchestratorSet, { ...byTask, intent }, foreignFrameEvent());
+    await call(SETTINGS.orchestratorSet, { ...byTask, intent }, foreignFrameEvent("https://example.com/"));
     await expect(call(SETTINGS.orchestratorSet, { ...byTask, judge: { ...judge.ref, model: "other" }, intent }))
       .resolves.toEqual({ ok: false, error: "invalid-orchestrator" });
     await expect(call(SETTINGS.orchestratorSet, { ...byTask, easy: { kind: "api" }, intent })).resolves.toMatchObject({ ok: false });
@@ -119,11 +119,7 @@ describe("the model of one conversation", () => {
     await installNativeChatWindow(deps.getMainWindow());
     const { registerChatHandlers } = await import("../chat.js");
     registerChatHandlers(deps as never);
-    const set = (payload: object) => {
-      const handler = handlers.get(CHANNELS.chat.conversationModelSet);
-      if (!handler) throw new Error("handler missing");
-      return invokeNativeChatHandler(handler, payload, "main");
-    };
+    const set = (payload: object) => invokeNativeChatHandler(handlers, CHANNELS.chat.conversationModelSet, payload, "main");
     await set({ sessionId: "session-1", choice: { kind: "easy" } });
     await expect(set({ sessionId: "another", choice: { kind: "easy" }, intent })).resolves.toMatchObject({ ok: false, error: "session-mismatch" });
     expect(loop.setConversationRoute).not.toHaveBeenCalled();

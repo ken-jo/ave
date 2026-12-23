@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ConversationModelView } from "../../../../shared/conversation-model.js";
 import type { ModelPick } from "../../../../shared/orchestrator.js";
 import type { ChatGroupEnvironment } from "../../components/ChatGroupSession.js";
@@ -9,6 +9,8 @@ import type { AveApi } from "../../types.js";
 import { selectSubscriptionRuntimeUiPolicy } from "../../utils/subscription-runtime-ui-policy.js";
 import { choiceOfRow, useConversationEnvironment, useConversationModel } from "../use-conversation-model.js";
 import { useInputStatusRow } from "../use-input-status-row.js";
+
+afterEach(cleanup);
 
 const EASY = "claude-sonnet-4-5";
 const HARD = "gpt-5.4";
