@@ -1,7 +1,7 @@
 import { configureSubscriptionProxy } from "../subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
@@ -14,7 +14,7 @@ import { CODEX_APP_SERVER_ARGV, CODEX_RPC_REQUEST_TIMEOUT_MS, type CodexConversa
 import { SubscriptionRuntimeService, type AcpSubscriptionRuntimeRegistry } from "../subscription-runtime-service.js";
 import { claimFakeRuntimeDirectories, createSubscriptionRuntimeNamespace } from "../../__tests__/support/subscription-runtime-namespace.js";
 import { CodexUserRuntimeError, type CodexResolvedRuntime } from "../codex-user-runtime.js";
-import { codexExecutableArtifactFixture, NATIVE_LOCATION_WAIT, normalizeFixtureAncestorPermissions } from "../../__tests__/support/native-executable.js";
+import { codexExecutableFixture, NATIVE_LOCATION_WAIT, normalizeFixtureAncestorPermissions } from "../../__tests__/support/native-executable.js";
 import { createPrivateDirectory } from "../codex-executable-location.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -133,7 +133,7 @@ async function createHarness(
   await createPrivateDirectory(sqliteHome);
   await createPrivateDirectory(workspaceDir);
   await createPrivateDirectory(runtimeTempDir);
-  const artifact = { ...await codexExecutableArtifactFixture(runtimeHome), version: "0.153.4" };
+  const artifact = { ...await codexExecutableFixture(runtimeHome), version: "0.153.4" };
   const spawnCalls: Harness["spawnCalls"] = [];
   const spawn: Spawn = (command, args, options) => {
     spawnCalls.push({ command, args, options });
@@ -407,20 +407,6 @@ describe("CodexAppServerClient", () => {
     });
     await expect(harness.client.getStatus()).resolves.toMatchObject({ runtime: "ready", version: "0.160.1" });
     expect(harness.spawnCalls[0]?.command).toBe(harness.artifact.executable);
-  });
-
-  it("rechecks the qualified copy immediately before spawn and refuses a replacement", async () => {
-    const harness = await createHarness(standardInitialize, {
-      resolveRuntime: async (artifact) => {
-        chmodSync(artifact.executable, 0o700);
-        writeFileSync(artifact.executable, "#!/bin/sh\necho substituted\n");
-        chmodSync(artifact.executable, 0o500);
-        return artifact;
-      },
-    });
-    await expect(harness.client.getStatus()).rejects.toMatchObject({ code: "codex-runtime-invalid-executable" });
-    expect(harness.spawnCalls).toEqual([]);
-    expect(harness.client.getCachedStatus().runtime).toBe("unavailable");
   });
 
   it("rejects a non-string method envelope before it can consume a pending response", async () => {

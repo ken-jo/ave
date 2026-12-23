@@ -27,6 +27,7 @@ afterEach(() => { vi.unstubAllEnvs(); });
 
 interface LoginHarness {
   client: AcpSubscriptionRuntimeClient;
+  executable: string;
   child: FakeRuntimeProcess;
   runtimeRoot: string;
   spawnCalls: Array<{ command: string; args: ReadonlyArray<string>; options: SpawnOptions }>;
@@ -35,6 +36,13 @@ interface LoginHarness {
 
 const harnesses: LoginHarness[] = [];
 const TEST_RUNTIME_PARENT = tmpdir();
+
+// The file the person picked; what it does when started is the spawn fake's part.
+function pickedProgram(root: string, provider: "kimi-code" | "grok-build"): string {
+  const path = join(realpathSync(root), `${provider}.exe`);
+  writeFileSync(path, "fixture program", { mode: 0o755 });
+  return path;
+}
 
 function runtimeDirectories(prefix: string) {
   const runtimeRoot = mkdtempSync(join(TEST_RUNTIME_PARENT, prefix));
@@ -65,10 +73,10 @@ function probeSpawn(versionChild: FakeRuntimeProcess, probeChild: FakeRuntimePro
 
 function createLoginHarness(
   provider: "kimi-code" | "grok-build" = "kimi-code",
-  resolveExecutable?: AcpSubscriptionRuntimeClientOptions["resolveExecutable"],
 ): LoginHarness {
   const { runtimeRoot, runtimeHome, workspaceDir, runtimeTempDir } = runtimeDirectories("ave-acp-subscription-client-");
 
+  const executable = pickedProgram(runtimeRoot, provider);
   const child = new FakeRuntimeProcess();
   const spawnCalls: LoginHarness["spawnCalls"] = [];
   const spawn: Spawn = makeRecordedSpawn(child as unknown as ChildProcess, spawnCalls);
@@ -76,14 +84,13 @@ function createLoginHarness(
     provider,
     runtimeHome,
     workspaceDir,
-    executablePath: `C:\\approved\\${provider}.exe`,
+    executablePath: executable,
     runtimeTempDir,
-    resolveExecutable: resolveExecutable ?? (async () => `C:\\approved\\${provider}.exe`),
     spawn,
     platform: "win32",
     clientVersion: "test-version",
   });
-  const harness = { client, child, runtimeRoot, runtimeTempDir, spawnCalls };
+  const harness = { client, executable, child, runtimeRoot, runtimeTempDir, spawnCalls };
   harnesses.push(harness);
   return harness;
 }
@@ -100,18 +107,15 @@ afterEach(async () => {
 });
 
 describe("AcpSubscriptionRuntimeClient security boundary", () => {
-  it.each(["kimi-code", "grok-build"] as const)("revalidates the executable before starting sign-in (%s)", async (provider) => {
-    const resolveExecutable = vi.fn(async (path: string) => path);
-    const { client, spawnCalls } = createLoginHarness(provider, resolveExecutable);
+  it.each(["kimi-code", "grok-build"] as const)("looks for the program again before starting sign-in (%s)", async (provider) => {
+    const { client, executable, spawnCalls } = createLoginHarness(provider);
     await client.getStatus();
-    resolveExecutable.mockClear();
-    resolveExecutable.mockRejectedValueOnce(new Error("Executable rejected"));
+    renameSync(executable, `${executable}.away`);
     await expect(client.startDeviceCodeLogin()).rejects.toMatchObject({ code: "acp-runtime-invalid-executable" });
     expect(spawnCalls).toHaveLength(0);
-    expect(resolveExecutable).toHaveBeenCalledOnce();
+    renameSync(`${executable}.away`, executable);
     expect((await client.startDeviceCodeLogin()).connection).toBe("pending");
     expect(spawnCalls).toHaveLength(1);
-    expect(resolveExecutable).toHaveBeenCalledTimes(2);
   });
 
   it("rejects missing runtime directories before starting sign-in", async () => {
@@ -153,7 +157,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
 
     expect(spawnCalls).toHaveLength(1);
     expect(spawnCalls[0]).toMatchObject({
-      command: "C:\\approved\\kimi-code.exe",
+      command: expect.stringMatching(/kimi-code\.exe$/),
       args: ["login"],
       options: { shell: false, windowsHide: true },
     });
@@ -213,8 +217,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
       runtimeHome,
       workspaceDir,
       runtimeTempDir,
-      executablePath: "C:\\approved\\kimi-code.exe",
-      resolveExecutable: async () => "C:\\approved\\kimi-code.exe",
+      executablePath: pickedProgram(runtimeRoot, "kimi-code"),
       spawn,
       platform: "win32",
       clientVersion: "test-version",
@@ -224,7 +227,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
       await expect(client.verify()).resolves.toMatchObject({ runtime: "ready", connection: "connected" });
       expect(spawnCalls).toHaveLength(2);
       expect(spawnCalls[1]).toMatchObject({
-        command: "C:\\approved\\kimi-code.exe",
+        command: expect.stringMatching(/kimi-code\.exe$/),
         args: ["acp"],
         options: { stdio: ["pipe", "pipe", "pipe"] },
       });
@@ -279,8 +282,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
       runtimeHome,
       workspaceDir,
       runtimeTempDir,
-      executablePath: "C:\\approved\\kimi-code.exe",
-      resolveExecutable: async () => "C:\\approved\\kimi-code.exe",
+      executablePath: pickedProgram(runtimeRoot, "kimi-code"),
       spawn,
       platform: "win32",
       clientVersion: "test-version",
@@ -347,8 +349,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
       runtimeHome,
       workspaceDir,
       runtimeTempDir,
-      executablePath: "C:\\approved\\grok-build.exe",
-      resolveExecutable: async () => "C:\\approved\\grok-build.exe",
+      executablePath: pickedProgram(runtimeRoot, "grok-build"),
       spawn,
       platform: "win32",
       clientVersion: "test-version",
@@ -364,7 +365,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
       await expect(verification).resolves.toMatchObject({ runtime: "ready", connection: "connected" });
       expect(spawnCalls).toHaveLength(2);
       expect(spawnCalls[0]).toMatchObject({
-        command: "C:\\approved\\grok-build.exe",
+        command: expect.stringMatching(/grok-build\.exe$/),
         args: ["--version"],
       });
       expect(spawnCalls[0]?.options.env).toMatchObject({
@@ -372,7 +373,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
         GROK_REQUIRED_MINIMUM_VERSION: GROK_BUILD_REQUIRED_MINIMUM_VERSION,
       });
       expect(spawnCalls[1]).toMatchObject({
-        command: "C:\\approved\\grok-build.exe",
+        command: expect.stringMatching(/grok-build\.exe$/),
         args: ["--no-auto-update", "agent", "stdio"],
         options: { stdio: ["pipe", "pipe", "pipe"] },
       });
@@ -423,8 +424,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
       runtimeHome,
       workspaceDir,
       runtimeTempDir,
-      executablePath: "C:\\approved\\grok-build.exe",
-      resolveExecutable: async () => "C:\\approved\\grok-build.exe",
+      executablePath: pickedProgram(runtimeRoot, "grok-build"),
       spawn,
       platform: "win32",
     });
@@ -519,7 +519,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
     await new Promise<void>((resolveTurn) => setImmediate(resolveTurn));
     const status = client.getCachedStatus();
     expect(spawnCalls[0]).toMatchObject({
-      command: "C:\\approved\\grok-build.exe",
+      command: expect.stringMatching(/grok-build\.exe$/),
       args: ["login", "--device-auth"],
     });
     expect(status).toMatchObject({

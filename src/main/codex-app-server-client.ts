@@ -30,7 +30,6 @@ import {
 import { JsonLineReader } from "../lib/json-line-reader.js";
 import { JsonRpcPendingRequests } from "../lib/json-rpc-pending-request.js";
 import { CodexUserRuntimeError, type CodexResolvedRuntime } from "./codex-user-runtime.js";
-import { verifyCodexExecutableArtifact } from "./codex-executable-artifact.js";
 import { parseCodexPlanUsage } from "./subscription-plan-usage-parsers.js";
 import type { SubscriptionPlanUsageUpdate } from "../shared/subscription-plan-usage.js";
 
@@ -394,12 +393,6 @@ export class CodexAppServerClient {
     const workspaceDir = validateRuntimeDirectory(this.workspaceDir);
     const runtimeTempDir = validateRuntimeDirectory(this.runtimeTempDir);
     let child: ChildProcess;
-    try {
-      await verifyCodexExecutableArtifact(runtime);
-    } catch {
-      this.accountStatus = blankStatus("unavailable");
-      throw new CodexAppServerError("codex-runtime-invalid-executable");
-    }
     try {
       child = this.spawn(
         runtime.executable,

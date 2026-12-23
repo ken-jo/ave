@@ -42,9 +42,10 @@ starts it:
    `/opt/homebrew/bin` and `/usr/local/bin`; Windows also checks
    `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin` and `%APPDATA%\npm`. Windows
    paths must name a drive root or a UNC share. Drive-relative, root-relative
-   and device-namespace paths are rejected. The first existing `codex`
-   decides; an unsafe or invalid candidate and filesystem inspection errors
-   are reported instead of continuing discovery.
+   and device-namespace paths are rejected. As in a shell, a dangling link, a
+   folder or a file without execute permission is passed over; the first file
+   that can run decides. An unsafe or invalid one and filesystem inspection
+   errors are reported instead of continuing discovery.
 2. **Trusted source.** The selected file, its symlink route, canonical route
    and every ancestor must prevent writes by other accounts. POSIX owners
    must be root or the current account; Windows checks ownership against the
@@ -53,16 +54,11 @@ starts it:
    shell or interpreter, and its route receives the same checks. An unsafe
    location reports `codex-runtime-unsafe-location`; recovery is to install
    the CLI where its file and path meet these ownership and write rules.
-3. **Private artifact.** Ave copies the admitted executable into a random
-   private directory under its isolated runtime home. Exclusive creation,
-   no-follow opens where supported, pinned source handles and source
-   rechecks detect replacements during copying. Ave hashes the copied bytes
-   with SHA-256 and makes the file owner-readable and executable. Structural
-   validation runs on the copy and requires a complete Mach-O, ELF or PE
-   header for the current platform and architecture; a magic prefix alone
-   is insufficient. This does not prove the operating system's loader will
-   accept the file. Every compatibility probe also runs against the copy.
-4. **Version gate.** The copied `codex --version` must report
+3. **Native program.** The file must carry a complete Mach-O, ELF or PE header
+   for the current platform and architecture; a magic prefix alone is
+   insufficient. This does not prove the operating system's loader will
+   accept the file.
+4. **Version gate.** `codex --version` must report
    `CODEX_CLI_MINIMUM_VERSION` (0.152.0) or later.
 5. **Protocol check.** `codex features list` must name every feature Ave
    disables at launch, and `codex app-server generate-json-schema
@@ -71,10 +67,13 @@ starts it:
    (`src/main/codex-protocol-requirements.ts`). Required fields and their
    types must coexist in the applicable union branch; fields from different
    alternatives cannot collectively satisfy a request contract.
-6. **Launch identity.** Both account and conversation clients receive the
-   qualified artifact, including its digest and version. Its private
-   location, regular-file status, permissions and content hash are checked
-   immediately before every probe and app-server spawn.
+6. **Start in place.** Ave starts the installed file where it is; it makes no
+   copy and keeps no hash. The full check above runs once per file: its path,
+   real path, size and modification time stand for its content, and a change to
+   any of them, an update for example, means a new check before the next start.
+
+`src/main/installed-cli.ts` holds this for every subscription CLI. Codex adds
+only the npm launcher, the native helper and the protocol check.
 
 Capability probes use an empty private temporary home, database and output
 directory, removed on success or failure. They run only the three local commands
@@ -87,8 +86,8 @@ failure. Linux subscription startup requires a host runtime exposing
 `process.execve`; the [native host guide](../guides/native-server.md#build-the-artifact)
 states the feature-specific runtime prerequisite. Ave trusts its host installation
 as the source of the bootstrap runtime; CLI candidate admission rules apply to
-discovered CLI paths and their private copies.
-On Linux, Ave starts a new host runtime process with a static bootstrap, passes the private
+discovered CLI paths.
+On Linux, Ave starts a new host runtime process with a static bootstrap, passes the
 CLI path and arguments as data, and replaces that process through `process.execve`.
 The bootstrap removes its launch-only environment before replacement. A missing API or
 catchable bootstrap failure exits with status 126. A rejected syscall can
@@ -96,21 +95,20 @@ instead terminate the child with another nonzero status or signal; both are
 start failures.
 
 The desktop's [minimum macOS version](../../package.json#L456) is 15. On that
-supported system range, Ave starts the absolute artifact path directly through
+supported system range, Ave starts the absolute CLI path directly through
 `posix_spawn`, avoiding replacement of an extra host runtime process. The current
 embedded runtime uses libuv 1.52.1; its [explicit-path spawn route](https://github.com/libuv/libuv/blob/v1.52.1/src/unix/process.c#L704-L712)
 returns loader errors directly. The [legacy fork route](https://github.com/libuv/libuv/blob/v1.52.1/src/unix/process.c#L872-L898)
 requires an unavailable spawn operation; working-directory changes are supported
 on the minimum system version. Account changes and detached sessions are
 rejected because they can select that legacy route. Every production caller uses
-the current account and session. Windows starts the artifact directly through
+the current account and session. Windows starts the CLI directly through
 `CreateProcess`. These supported CLI launch routes never pass a CLI candidate to
 `execvp`, so `ENOEXEC` cannot trigger a shell fallback.
 
-The in-memory compatibility cache identifies the CLI and copied helper by
-their SHA-256 content hashes. Changed bytes are checked again even if file
-size and timestamps are preserved. A probe that cannot run is a start failure
-and is retried; it is never read as a compatibility verdict. Settings shows
+A probe that cannot run is a start failure and
+is retried, and so is a refused location, which can be put right without the
+file changing; it is never read as a compatibility verdict. Settings shows
 one OpenAI provider whose card first asks for the sign-in method ("ChatGPT
 subscription" or "API key"). Under the subscription it shows the install
 methods and a "Check again" action while no CLI is found, the same with
@@ -118,28 +116,18 @@ methods and a "Check again" action while no CLI is found, the same with
 and the found CLI's version otherwise. "Check again" is a status read, which
 runs discovery again. These checks do not
 defend against root or an arbitrary malicious process already running as the
-same user. The final digest check and spawn are not atomic: a same-UID or root
-attacker able to modify the private artifact directory can swap its executable
-after that check for one invocation. The content proof assumes that ownership
-boundary holds; it is not an unconditional exact-binary guarantee.
+same user. A same-size change that also restores the
+modification time is not noticed until Ave restarts.
 
-Rejected snapshots are discarded even when their negative verdict is cached.
-After a failed qualification, a cleanup failure evicts its verdict and retains
-ownership of the copy. Future snapshot requests retry pending removals first,
-keeping repeated removal failures from accumulating copies. Disposal can also
-retry those removals.
-Successful copies remain owned by their locator until its transports stop;
-disposal then removes only that locator's copies. A failed integrity check
-evicts the cached artifact, so the next request qualifies a fresh snapshot.
-Abrupt host termination can leave private copies, which a later host does not
-automatically reuse or remove across sessions.
+Copies that earlier Ave versions left in the runtime home are removed after a
+passed check, except one that another running Ave still holds. A copy that is in
+use or locked stays for a later check.
 
-An installed `codex-code-mode-host` (`.exe` on Windows) receives the same
-source admission, native-header validation, private copy and digest checks.
+An installed `codex-code-mode-host` (`.exe` on Windows) must lie in an
+equally trusted location; the CLI finds and starts it itself.
 For a `CodexCLI.app/Contents/MacOS/codex` entry point, `codex-resources/` sits
 beside the application bundle. Package resources take precedence over the legacy
-sibling location; the qualified helper is placed beside the copied CLI under its
-expected name.
+sibling location.
 The CLI alone can run the version, features and schema probes. The helper
 remains necessary for models whose metadata selects `code_mode_only`, which
 takes precedence over `--disable code_mode` in both
@@ -150,7 +138,7 @@ code-mode-only execution without it fails closed. Probe success does not
 establish support for those models. The package's `rg` serves thread search,
 and shell, sandbox and voice resources serve native execution or realtime
 paths outside Ave's governed request set.
-Startup's built-in command aliases point back to the private CLI rather
+Startup's built-in command aliases point back to that CLI rather
 than requiring another installed helper. Native execution denials and the
 host's dynamic-tool permission gates remain authoritative.
 

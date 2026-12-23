@@ -2,28 +2,12 @@ import { createHash } from "node:crypto";
 import { constants, promises as fs, type BigIntStats } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import {
-  assertCodexExecutableLocation,
-  assertCodexLocations,
-  type CodexLocationRequest,
-} from "./codex-executable-location.js";
-import { isNativeExecutableFile } from "./native-executable-format.js";
+import { assertCodexExecutableLocation, type CodexLocationTrustInputs } from "./codex-executable-location.js";
 import { sameFileIdentity } from "../lib/file-identity.js";
-import { hostPlatform } from "../shared/platform.js";
 
 const HASH_BUFFER_BYTES = 1024 * 1024;
-const COPY_BUFFER_BYTES = 64 * 1024;
 
-export interface ExecutableArtifactFile {
-  readonly executable: string;
-  readonly contentHash: string;
-}
-
-export interface CodexExecutableArtifact extends ExecutableArtifactFile {
-  readonly companion: ExecutableArtifactFile | null;
-}
-
-export class CodexExecutableArtifactError extends Error {
+class CodexExecutableArtifactError extends Error {
   constructor(message = "Invalid native executable artifact") {
     super(message);
     this.name = "CodexExecutableArtifactError";
@@ -74,61 +58,8 @@ export async function hashExecutableFile(handle: FileHandle): Promise<string> {
   return hash.digest("hex");
 }
 
-// Copy a source whose location the caller already admitted, for example in one batch.
-async function copyAdmittedExecutableFile(
-  source: string,
-  executable: string,
-): Promise<ExecutableArtifactFile> {
-  const input = await openExecutableFile(source);
-  try {
-    const before = await input.stat({ bigint: true });
-    const output = await fs.open(executable, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow(), 0o600);
-    const hash = createHash("sha256");
-    const buffer = Buffer.alloc(COPY_BUFFER_BYTES);
-    let position = 0;
-    try {
-      for (;;) {
-        const { bytesRead } = await input.read(buffer, 0, buffer.length, position);
-        if (!bytesRead) break;
-        const chunk = buffer.subarray(0, bytesRead);
-        await output.writeFile(chunk);
-        hash.update(chunk);
-        position += bytesRead;
-      }
-      if (BigInt(position) !== before.size || !unchanged(before, await input.stat({ bigint: true }))) {
-        throw new CodexExecutableArtifactError("Executable changed while copying");
-      }
-      await output.sync();
-      await output.chmod(0o500);
-    } finally {
-      await output.close();
-    }
-    return Object.freeze({ executable, contentHash: hash.digest("hex") });
-  } finally {
-    await input.close();
-  }
-}
-
-export async function copyNativeExecutableFile(
-  source: string,
-  executable: string,
-  platform: NodeJS.Platform,
-  arch: NodeJS.Architecture,
-  routeKind: CodexLocationRequest["routeKind"] = "native",
-): Promise<ExecutableArtifactFile> {
-  await assertCodexExecutableLocation(source, routeKind);
-  const artifact = await copyAdmittedExecutableFile(source, executable);
-  const copied = await openExecutableFile(executable);
-  try {
-    if (!await isNativeExecutableFile(copied, platform, arch)) throw new CodexExecutableArtifactError();
-  } finally {
-    await copied.close();
-  }
-  return artifact;
-}
-
-// The native companion the Codex CLI loads beside itself, admitted and resolved, or null when it has none.
-export async function codexCompanionSource(source: string, platform: NodeJS.Platform): Promise<string | null> {
+// Admit the location of the native companion the CLI starts from its own folder, if it has one.
+export async function assertCodexCompanionLocation(source: string, platform: NodeJS.Platform, trust: CodexLocationTrustInputs = {}): Promise<void> {
   const name = platform === "win32" ? "codex-code-mode-host.exe" : "codex-code-mode-host";
   const directory = dirname(source);
   const packageDirectory = basename(directory) === "bin" ? dirname(directory)
@@ -146,45 +77,7 @@ export async function codexCompanionSource(source: string, platform: NodeJS.Plat
       if (code === "ENOENT" || code === "ENOTDIR") continue;
       throw error;
     }
-    await assertCodexExecutableLocation(candidate, "native");
-    return fs.realpath(candidate);
-  }
-  return null;
-}
-
-// Recheck the private copy immediately before each probe or app-server spawn.
-export async function verifyCodexExecutableArtifact(
-  artifact: CodexExecutableArtifact,
-  routeKind: CodexLocationRequest["routeKind"] = "native",
-): Promise<void> {
-  const directory = dirname(artifact.executable);
-  const files = [artifact, ...(artifact.companion ? [artifact.companion] : [])];
-  for (const file of files) {
-    if (dirname(file.executable) !== directory) throw new CodexExecutableArtifactError();
-  }
-  await verifySealedFiles(directory, files, routeKind);
-}
-
-// The files of one private copy, at any depth below its directory: private location, sealed mode, single link and expected bytes.
-export async function verifySealedFiles(
-  directory: string,
-  files: readonly ExecutableArtifactFile[],
-  routeKind: CodexLocationRequest["routeKind"] = "native",
-): Promise<void> {
-  await assertCodexLocations([
-    { path: directory, kind: "private-directory", routeKind },
-    ...files.map((file) => ({ path: file.executable, kind: "executable" as const, routeKind })),
-  ]);
-  for (const file of files) {
-    const input = await openExecutableFile(file.executable);
-    try {
-      const stat = await input.stat({ bigint: true });
-      if (stat.nlink !== 1n || !hostPlatform.mode.is(stat.mode, 0o777, 0o500n)
-        || await hashExecutableFile(input) !== file.contentHash) {
-        throw new CodexExecutableArtifactError("Executable artifact changed");
-      }
-    } finally {
-      await input.close();
-    }
+    await assertCodexExecutableLocation(candidate, "native", trust);
+    return;
   }
 }

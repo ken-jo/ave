@@ -38,6 +38,7 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "../shared/subscription-runtime.js": ["meetsMinimumCliVersion"],
     "./managed-child-processes.js": ["forceKillManagedChildProcess", "spawnManaged"],
     "./user-cli-discovery.js": ["cliEnvironmentValue", "cliExecutableCandidates", "cliPathApi", "usableCliDirectory", "CliDiscoveryEnvironment"],
+    "./installed-cli.js": ["InstalledCliCheck", "InstalledCliUnsettledError", "resolveRunnableFile", "InstalledCli"],
     "./claude-code-executable.js": ["admitClaudeCodeExecutable", "ClaudeCodeNativeRequiredError"],
     "./claude-code-authenticity.js": ["ClaudeCodeAuthenticityError", "ClaudeCodeVersionUnsupportedError"],
     "./codex-executable-location.js": ["assertCodexLocations", "CodexExecutableLocationError", "createPrivateTempDirectory"],
@@ -74,20 +75,16 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "./claude-code-authenticity.js": ["authenticateClaudeCodeExecutable"],
     "./native-executable-format.js": ["isNativeExecutableFile"],
   },
+  "installed-cli.ts": {
+    "node:fs": ["constants", "promises"],
+    "node:path": ["isAbsolute", "win32"],
+    "./user-cli-discovery.js": ["fullyQualifiedCliPath", "isPlainCliPath"],
+  },
   "subscription-runtime-copies.ts": {
-    "node:crypto": ["createHash"],
     "node:fs": ["promises"],
     "node:path": ["basename", "join"],
     "../lib/logger.js": ["createLogger"],
     "../lib/transient-fs-lock-retry.js": ["renameDirectoryOnce"],
-    "./codex-executable-artifact.js": [
-      "CodexExecutableArtifactError", "codexCompanionSource", "copyNativeExecutableFile", "hashExecutableFile", "openExecutableFile",
-      "verifyCodexExecutableArtifact", "verifySealedFiles", "CodexExecutableArtifact", "ExecutableArtifactFile",
-    ],
-    "./codex-executable-location.js": [
-      "assertCodexLocations", "assertCodexPrivateRuntimeDirectory", "createPrivateObjects", "createPrivateTempDirectory",
-    ],
-    "./native-executable-format.js": ["isNativeExecutableFile"],
     "./process-liveness.js": ["currentProcessId", "processAlive"],
   },
 };
@@ -96,27 +93,27 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
 // rather than accepting the same variable name after retargeting it. This deliberately freezes direct source, not transitive behavior.
 const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   "claude-code-subscription-client.ts": {
-    "resolveClaudeCodeSubscriptionExecutable": "36bc9fe7fcd9e3e16e2c6ed000dc51c93ecc2607d95bdb612e6475e493cd82a9",
-    "find": "423114f24c195722d763a4ca8f22b5ff077414ef21e21c5a4ef50787eee7a231",
     "qualify": "b6c4458eb5ee86f099d9c2656804140dc0a8049ac0c3e93df8a8abfbb531728a"
   },
   "claude-code-conversation-runtime.ts": {
     "streamTurn": "e7363c9018cae37bbf1b4e861bb9cddd828277639cc1d2dc487252376ec94c82"
   },
+  "installed-cli.ts": {
+    "resolveRunnableFile": "8e822384d88223a443ebfe298673187ab355dab2e83ac98e38660b22d6f1ff3f",
+    "find": "7ada4c8447f09429f9fdf0109ca6edf0287572218f39e83435ad85166f1b9575"
+  },
   "subscription-runtime-copies.ts": {
-    "writeLease": "ff4554896f772b7ef476fca14281ec3007e47a87cf43fce6b3d3aa70bb063ce5",
-    "removeLease": "b0224d17c54ec399d52f420de83280f04bfc6fd8c2a7c0825201d9b34c2e1834",
     "bundleFiles": "ef003eaa6e4a5f70aaf5fd107b945b5ece4d1a83c529da55719d40c65fd8b367",
     "removeEmptyDirectories": "9f6a417ddc78398b6883e7cfe184415bf56e89a0b11faa6b97b4ddf8beade547",
     "copyContents": "0bdb42e91c57d631ff91ed16077d14debe79cee14393839ca50e187cac10d958",
-    "removeCopy": "4e64b9845ffe46e1cbf3b0c71ebb752268c5a6dd13a4782bae247a2e3ed112df",
-    "sweepStaleCopies": "55bb939dcc0f4dbd528677ba46294cf92fb1a366f09cb5bf4adb6ec60cd4fa7d",
-    "discardStaging": "d6a92bf49d3b0c6c7cbbf39f620d25b8216e1579a975b7e07cc9d9f34645a5cd"
+    "removeCopy": "e0f0527dba87a39f5c2fd9a414114598c1df6eda56a15a4d744a67054b7333e2",
+    "sweepStaleCopies": "f661d38dcf570e95f2448f0dfe6f7cf1397f148b153d25bd4e03f757d8ae47c7"
   }
 };
 
 const TRANSPORT_FS_OPERANDS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
-  "claude-code-subscription-client.ts": { realpath: ["candidate"], stat: ["executable"], access: ["executable"], lstat: ["candidate"], rm: ["probeHome"] },
+  "claude-code-subscription-client.ts": { rm: ["probeHome"] },
+  "installed-cli.ts": { realpath: ["candidate"], stat: ["executable"], access: ["executable"], lstat: ["candidate"] },
   "claude-code-conversation-runtime.ts": { rm: ["configPath"] },
   "claude-code-stream.ts": {},
   "claude-code-executable.ts": {},

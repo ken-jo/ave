@@ -5,7 +5,7 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 import { RuntimeProcessFixture as FakeAppServerProcess } from "./support/runtime-process.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { configureHostResources } from "../host-resources.js";
@@ -45,10 +45,8 @@ import { ConversationLoop } from "../../engine/conversation-loop.js";
 import { makeConversationLoopDeps } from "../../engine/__tests__/conversation-loop-test-helpers.js";
 import { createStepTracer } from "../../engine/telemetry/tracing.js";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
-import { codexExecutableArtifactFixture, NATIVE_LOCATION_WAIT, NATIVE_PROBE_HEAVY_TIMEOUT_MS, normalizeFixtureAncestorPermissions } from "../../__tests__/support/native-executable.js";
+import { codexExecutableFixture, NATIVE_LOCATION_WAIT, NATIVE_PROBE_HEAVY_TIMEOUT_MS, normalizeFixtureAncestorPermissions } from "../../__tests__/support/native-executable.js";
 import { createPrivateDirectory } from "../codex-executable-location.js";
-import * as executableArtifacts from "../codex-executable-artifact.js";
-import type { CodexExecutableArtifact } from "../codex-executable-artifact.js";
 import type { LLMProvider } from "../../engine/llm/types.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
@@ -75,7 +73,7 @@ interface Harness {
   workspaceDir: string;
   spawnCalls: Array<{ command: string; args: ReadonlyArray<string>; options: SpawnOptions }>;
   messages: JsonRecord[];
-  artifact: CodexExecutableArtifact;
+  executable: string;
 }
 
 const harnesses: Harness[] = [];
@@ -91,7 +89,7 @@ async function createHarness(onMessage?: (message: JsonRecord, harness: Harness)
   await createPrivateDirectory(runtimeHome);
   await createPrivateDirectory(sqliteHome);
   await createPrivateDirectory(workspaceDir);
-  const artifact = await codexExecutableArtifactFixture(runtimeHome);
+  const { executable } = await codexExecutableFixture(runtimeHome);
 
   const child = new FakeAppServerProcess();
   const spawnCalls: Harness["spawnCalls"] = [];
@@ -101,12 +99,15 @@ async function createHarness(onMessage?: (message: JsonRecord, harness: Harness)
     runtimeHome,
     sqliteHome,
     workspaceDir,
-    resolveRuntime: async () => artifact,
+    resolveRuntime: async () => {
+      await programCheck?.();
+      return { executable };
+    },
     spawn,
     clientVersion: "test-version",
     onPlanUsage,
   });
-  const harness = { runtime, child, runtimeRoot, workspaceDir, spawnCalls, messages, artifact };
+  const harness = { runtime, child, runtimeRoot, workspaceDir, spawnCalls, messages, executable };
   child.stdin.on("data", (chunk: Buffer | string) => {
     for (const line of String(chunk).split("\n")) {
       if (!line.trim()) continue;
@@ -168,15 +169,17 @@ function requestId(message: JsonRecord): number {
   return message.id as number;
 }
 
+// What the next start of the program waits for, in place of a real check.
+let programCheck: (() => Promise<void>) | null = null;
+afterEach(() => { programCheck = null; });
+
 function holdExecutableVerification() {
   const entered = deferred<void>();
   const released = deferred<void>();
-  const verify = executableArtifacts.verifyCodexExecutableArtifact;
-  vi.spyOn(executableArtifacts, "verifyCodexExecutableArtifact").mockImplementation(async (...args) => {
+  programCheck = async () => {
     entered.resolve();
     await released.promise;
-    return verify(...args);
-  });
+  };
   return {
     async advancePastPollingDeadline(completion: Promise<unknown>, signal: AbortSignal, checkWhileHeld?: () => void) {
       try {
@@ -295,7 +298,7 @@ describe("native RPC timeout context", () => {
     const home = mkdtempSync(join(TEST_RUNTIME_PARENT, "ave-codex-native-admission-"));
     try {
       if (process.platform !== "win32") normalizeFixtureAncestorPermissions(home);
-      await executableArtifacts.verifyCodexExecutableArtifact(await codexExecutableArtifactFixture(home));
+      await codexExecutableFixture(home);
     } finally {
       await cleanupTmpDir(home);
     }
@@ -477,14 +480,6 @@ describe("CodexConversationRuntime", () => {
     expect(harness.spawnCalls).toHaveLength(1);
   });
 
-  it("refuses a qualified executable replaced before app-server spawn", async () => {
-    const harness = await createHarness();
-    chmodSync(harness.artifact.executable, 0o700);
-    writeFileSync(harness.artifact.executable, "#!/bin/sh\necho substituted\n");
-    chmodSync(harness.artifact.executable, 0o500);
-    await expect(harness.runtime.verifyIsolation()).rejects.toMatchObject({ code: "codex-runtime-unavailable" });
-    expect(harness.spawnCalls).toEqual([]);
-  });
   it("rejects a non-string method envelope before it can consume a pending response", async () => {
     const harness = await createHarness((message, current) => {
       if (message.method !== "initialize") return;
@@ -795,7 +790,7 @@ describe("CodexConversationRuntime", () => {
     expect(harness.spawnCalls).toHaveLength(1);
     expect(harness.spawnCalls[0]?.args).toBe(CODEX_APP_SERVER_ARGV);
     expect(harness.spawnCalls[0]).toMatchObject({
-      command: harness.artifact.executable,
+      command: harness.executable,
       options: {
         cwd: harness.workspaceDir,
         shell: false,

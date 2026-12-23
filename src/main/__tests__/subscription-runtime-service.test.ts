@@ -1131,7 +1131,6 @@ describe("SubscriptionRuntimeService", () => {
       const locator = {
         resolve: vi.fn(),
         lastKnownVersion: vi.fn(() => "0.153.4"),
-        dispose: vi.fn(async () => undefined),
       };
       const codexClient = fakeCodexClient();
       const service = await SubscriptionRuntimeService.create(async () => undefined, { claudeCodeReleaseFetch: RELEASE_FETCH,

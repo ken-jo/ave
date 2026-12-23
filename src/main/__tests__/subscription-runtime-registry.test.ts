@@ -43,7 +43,6 @@ function configuredClient(provider: AcpSubscriptionProviderId, root: string): Ac
     workspaceDir: join(root, `client-${provider}-workspace`),
     runtimeTempDir: join(root, `client-${provider}-tmp`),
     executablePath: `C:\\approved\\${provider}.exe`,
-    resolveExecutable: async (path) => path,
     platform: "win32",
   });
 }
@@ -106,7 +105,7 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
     expect(sessions[0]?.start).toHaveBeenCalledOnce();
     expect(receivedOptions[0]).toMatchObject({
       provider: "grok-build",
-      executablePath: "C:\\approved\\grok-build.exe",
+      resolveExecutable: expect.any(Function),
       runtimeHome: join(root, "acp-v8-grok-build-home"),
       workspaceDir: join(root, "acp-v8-grok-build-workspace"),
       runtimeTempDir: join(root, "acp-v8-grok-build-tmp"),

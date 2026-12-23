@@ -1,7 +1,6 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import { randomUUID } from "node:crypto";
-import { verifyCodexExecutableArtifact, type CodexExecutableArtifact } from "./codex-executable-artifact.js";
 import { spawnCodexNative } from "./codex-native-spawn.js";
 import { lstatSync, promises as fs } from "node:fs";
 import { isAbsolute, join, resolve, win32 } from "node:path";
@@ -227,7 +226,7 @@ export interface CodexConversationRuntimeOptions {
   // Optional existing isolated temporary directory; defaults to runtimeHome.
   runtimeTempDir?: string;
   // Resolves the user's verified `codex` executable (see `CodexUserRuntimeLocator`). There is no default: Ave ships no runtime.
-  resolveRuntime: () => Promise<CodexExecutableArtifact>;
+  resolveRuntime: () => Promise<{ readonly executable: string }>;
   // Test seam; production uses managed-child-processes.
   spawn?: CodexSpawnAppServer;
   clientVersion?: string;
@@ -659,7 +658,7 @@ function projectTurnTokenUsage(
 // project-native tools, approval grants, raw reverse-RPC payloads, or arbitrary App Server methods.
 export class CodexConversationRuntime {
   private readonly onPlanUsage: CodexConversationRuntimeOptions["onPlanUsage"];
-  private readonly resolveRuntime: () => Promise<CodexExecutableArtifact>;
+  private readonly resolveRuntime: () => Promise<{ readonly executable: string }>;
   private readonly spawn: CodexSpawnAppServer;
   private readonly clientVersion: string;
   private readonly runtimeHome: string;
@@ -944,7 +943,7 @@ export class CodexConversationRuntime {
   }
 
   private async start(): Promise<void> {
-    let runtime: CodexExecutableArtifact;
+    let runtime: { readonly executable: string };
     try {
       runtime = await this.resolveRuntime();
     } catch (error) {
@@ -960,11 +959,6 @@ export class CodexConversationRuntime {
       ? validateRuntimeDirectory(this.runtimeTempDir)
       : runtimeHome;
     let child: ChildProcess;
-    try {
-      await verifyCodexExecutableArtifact(runtime);
-    } catch {
-      throw new CodexConversationRuntimeError("codex-runtime-unavailable");
-    }
     try {
       child = this.spawn(
         runtime.executable,

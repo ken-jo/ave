@@ -247,12 +247,12 @@ export class AcpSubscriptionRuntimeRegistry {
   ): Promise<AcpSubscriptionTextSession> {
     const mcpServers = validateAcpSubscriptionMcpServerConfigs(options.mcpServers);
     const directories = await this.prepareRuntime(provider);
-    const executablePath = this.clients[provider].getConfiguredExecutable();
-    if (!executablePath) throw new AcpSubscriptionRuntimeError("acp-runtime-not-configured");
+    const client = this.clients[provider];
+    if (!client.getConfiguredExecutable()) throw new AcpSubscriptionRuntimeError("acp-runtime-not-configured");
 
     const session = this.sessionClientFactory({
       provider,
-      executablePath,
+      resolveExecutable: () => client.checkedExecutable(),
       runtimeHome: directories.runtimeHome,
       workspaceDir: directories.workspaceDir,
       runtimeTempDir: directories.runtimeTempDir,
@@ -403,7 +403,7 @@ interface CodexTextRuntimePaths {
 }
 
 // The part of the user-CLI locator the service drives; a seam for tests.
-type CodexRuntimeLocator = Pick<CodexUserRuntimeLocator, "resolve" | "lastKnownVersion" | "dispose">;
+type CodexRuntimeLocator = Pick<CodexUserRuntimeLocator, "resolve" | "lastKnownVersion">;
 
 export interface SubscriptionRuntimeServiceCreateOptions {
   readonly namespace?: FeatureNamespaceHandle;
@@ -1123,7 +1123,6 @@ export class SubscriptionRuntimeService {
 
   private constructor(
     private readonly codexClient: CodexAppServerClient,
-    private readonly codexRuntimeLocator: CodexRuntimeLocator,
     private readonly acpRegistry: AcpSubscriptionRuntimeRegistry,
     private readonly claudeCodeClient: ClaudeCodeSubscriptionClient,
     private readonly codexTextRuntimePaths: CodexTextRuntimePaths,
@@ -1210,7 +1209,6 @@ export class SubscriptionRuntimeService {
     });
     created = new SubscriptionRuntimeService(
       codexClient,
-      codexRuntimeLocator,
       registry,
       claudeCodeClient,
       Object.freeze({
@@ -1651,7 +1649,6 @@ export class SubscriptionRuntimeService {
         this.acpRegistry.stopAll(),
         this.claudeCodeClient.stop(),
       ]);
-      await this.codexRuntimeLocator.dispose();
     })();
     return this.stopPromise;
   }
