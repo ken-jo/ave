@@ -80,6 +80,24 @@ describe("conversation app draft suggestions", () => {
     expect(container.querySelector('[data-testid="app-draft-banner"]')).toBeNull();
   });
 
+  it("keeps an app draft that arrives while the conversation is still loading", async () => {
+    const published = vi.spyOn(ChatGroupSessionRegistry.prototype, "publish");
+    let load = (_history: { sessionId: string; messages: never[] }): void => {};
+    const history = new Promise<{ sessionId: string; messages: never[] }>((resolve) => { load = resolve; });
+    const { container, api, emitOverlayShow } = await renderApp({ hasApiKey: true, currentSession: "previous", history });
+    const composer = () => container.querySelector<HTMLTextAreaElement>(testIdSelector(TEST_IDS.composerTextarea));
+    await waitFor(() => expect(api.chatGetHistory).toHaveBeenCalled());
+    await waitFor(() => expect(composer()).not.toBeNull());
+    await act(async () => emitOverlayShow(suggestion("Review this")));
+    expect(composer()).toHaveValue("Review this");
+    expect(published.mock.calls.some(([, handle]) => handle.currentSessionId !== "")).toBe(false);
+    await act(async () => load({ sessionId: "previous", messages: [] }));
+    await waitFor(() => expect(published.mock.calls.some(([group, handle]) =>
+      group === MAIN_CHAT_GROUP_ID && handle.currentSessionId === "previous")).toBe(true));
+    expect(composer()).toHaveValue("Review this");
+    expect(api.chatNew).not.toHaveBeenCalled();
+  });
+
   it("refuses a tile-targeted opening with unsent input and preserves app provenance in an eligible tile", async () => {
     const published = vi.spyOn(ChatGroupSessionRegistry.prototype, "publish");
     const { container, api } = await renderApp({ hasApiKey: true,
