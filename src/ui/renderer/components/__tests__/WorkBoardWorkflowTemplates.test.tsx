@@ -316,6 +316,7 @@ it("reviews the result and conflict shown on the desktop before sending their ex
   expect(api.decideWorkStage).not.toHaveBeenCalled();
   fireEvent.click(view.getByRole("button", { name: t("workflowTemplates.approveStage") }));
   expect(api.decideWorkStage).toHaveBeenCalledExactlyOnceWith(item.id, { ...stage, decision: "approve" });
+  expect(view.getByText(t("workflowTemplates.joinResolveHint"))).toBeVisible();
   fireEvent.click(view.getByRole("button", { name: t("workflowTemplates.openJoinFolder") }));
   expect(api.openWorkBoardJoin).toHaveBeenCalledExactlyOnceWith(item.id, join);
   const retry = view.getByRole("button", { name: t("workflowTemplates.retryJoin") });
@@ -604,6 +605,8 @@ it("presents enabled controls for a reissued join conflict of the same files", a
   fireEvent.click(await screen.findByRole("button", { name: t("workflowTemplates.openRun") }));
   const view = within(await screen.findByRole("dialog", { name: item.title }));
   const retry = await view.findByRole("button", { name: t("workflowTemplates.retryJoin") });
+  // Two files under one path are no git merge.
+  expect(view.queryByText(t("workflowTemplates.joinResolveHint"))).not.toBeInTheDocument();
   fireEvent.click(retry);
   await vi.waitFor(() => expect(retry).not.toBeInTheDocument());
   expect(view.getByRole("button", { name: t("workflowTemplates.retryJoin") })).toBeEnabled();

@@ -316,7 +316,11 @@ describe("git stage workspaces", () => {
 
     // The user resolves in the integration folder. While they are in the middle, a retry touches nothing of theirs.
     const joinDir = join(open.workspace.runRoot, JOIN_DIR);
-    expect(() => userGit(joinDir, "merge", "--no-edit", secondSeal)).toThrow();
+    // As the card says: the folder has no conflict marks, and the worktree list names the commit to merge.
+    expect(userGit(joinDir, "status", "--porcelain")).toBe("");
+    const listed = userGit(joinDir, "worktree", "list").split("\n").find(line => line.includes("/s2 "))?.trim().split(/\s+/u)[1] as string;
+    expect(secondSeal.startsWith(listed)).toBe(true);
+    expect(() => userGit(joinDir, "merge", "--no-edit", listed)).toThrow();
     write(joinDir, "a.txt", "resolved by the user\n");
     const midway = await handle.provider.integrate(handle.run, "j1", ["s1", "s2"]);
     expect(midway).toMatchObject({ ok: false, conflict: { reason: "merge-conflict" } });
