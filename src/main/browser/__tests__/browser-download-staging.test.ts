@@ -216,9 +216,9 @@ const countingStamps = (root: Root, fail = false) => {
   const stamps: string[] = [];
   const pending: Promise<unknown>[] = [];
   return { stamps, stamped: () => Promise.allSettled(pending), root: withFiles(root, (files) => ({
-    stamp: (folder, name) => {
+    stamp: (folder, name, written) => {
       stamps.push(name);
-      const stamping = fail ? Promise.reject(Object.assign(new Error("EIO: simulated"), { code: "EIO" })) : files.stamp(folder, name);
+      const stamping = fail ? Promise.reject(Object.assign(new Error("EIO: simulated"), { code: "EIO" })) : files.stamp(folder, name, written);
       pending.push(stamping);
       return stamping;
     },
@@ -1092,6 +1092,62 @@ describe("what `done` reports when the staged file cannot be removed", () => {
     expect(await done).toEqual({ state: "completed", cleanup: "removed" });
     expect(readFileSync(join(home, "chosen", "report.pdf"), "utf8")).toBe("whole");
   });
+
+  // The browser may first reserve the staged name with an empty file and then rename the file it is writing over it.
+  const replacePlaceholder = (path: string, content: string) => {
+    writeFileSync(`${path}.partial`, content);
+    moveAside(`${path}.partial`, path);
+  };
+  const answered = async (root: Root, item: ReturnType<typeof fakeItem>) => {
+    const { asked, askSavePath } = dialogs();
+    const staged = stageBrowserDownload(item, { root, askSavePath }, Promise.resolve());
+    await settled();
+    mkdirSync(join(home, "chosen"));
+    asked[0]?.answer(join(home, "chosen", "report.pdf"));
+    await settled();
+    return doneOutcome(staged.download);
+  };
+
+  it("saves a download whose staged name first held the browser's empty placeholder", async () => {
+    const { root, stamped } = countingStamps(prepare());
+    const item = fakeItem();
+    const staged = answered(root, item);
+    await settled();
+    await settled();
+    item.write("");
+    await settled();
+    await stamped();
+    replacePlaceholder(item.path, "whole");
+    item.end("completed");
+    expect(await staged).toEqual({ state: "completed", cleanup: "removed" });
+    expect(readFileSync(join(home, "chosen", "report.pdf"), "utf8")).toBe("whole");
+  });
+
+  it("saves a download that really is empty", async () => {
+    const item = fakeItem();
+    const staged = answered(prepare(), item);
+    await settled();
+    await settled();
+    item.complete("");
+    expect(await staged).toEqual({ state: "completed", cleanup: "removed" });
+    expect(readFileSync(join(home, "chosen", "report.pdf"), "utf8")).toBe("");
+  });
+
+  it("still refuses a completed download whose staged file was replaced after its content was first seen", async () => {
+    const { root, stamped } = countingStamps(prepare());
+    const item = fakeItem();
+    const staged = answered(root, item);
+    await settled();
+    await settled();
+    item.write("part");
+    await settled();
+    await stamped();
+    replacePlaceholder(item.path, "another file");
+    item.end("completed");
+    expect(await staged).toEqual({ state: "interrupted", cleanup: "remove-failed" });
+    expect(existsSync(join(home, "chosen", "report.pdf"))).toBe(false);
+    expect(readFileSync(item.path, "utf8")).toBe("another file");
+  });
 });
 
 // A cross-volume copy whose helper stalled and was not seen to end (browser-download-files.test.ts drives that helper): the native helper
@@ -1807,7 +1863,9 @@ describe.runIf(process.platform === "darwin" && process.arch === "arm64")("recov
     for (const recoveryHelper of [oracle, macHelper()]) {
       vi.stubEnv("AVE_HOME", mkdtempSync(join(home, "oracle-staging-")));
       const prepared = prepare();
-      const root = acrossVolumes({ ...prepared, files: _helperFileOperationsForTest(interruptedOracle) });
+      const oracleFiles = _helperFileOperationsForTest(interruptedOracle);
+      // The C helper predates `--written`.
+      const root = acrossVolumes({ ...prepared, files: { ...oracleFiles, stamp: (folder, name) => oracleFiles.stamp(folder, name) } });
       const chosen = mkdtempSync(join(home, "chosen-"));
       const target = join(chosen, "report.pdf");
       writeFileSync(target, "old download");
@@ -2120,6 +2178,10 @@ describe.runIf(process.platform === "darwin")("the macOS helper's tokens and opt
     const { folder, file } = staged();
     expect(run(["--dir-stamp", ...boundArgs(folder), "staged"])).toEqual({ status: 0, stdout: `ready\nstamp ${tokenOf(file)}\n` });
     expect(run(["--dir-stamp", ...boundArgs(folder), "missing"])).toEqual({ status: 0, stdout: "ready\nabsent\n" });
+    writeFileSync(join(folder, "empty"), "");
+    expect(run(["--dir-stamp", ...boundArgs(folder), "empty"])).toEqual({ status: 0, stdout: `ready\nstamp ${tokenOf(join(folder, "empty"))}\n` });
+    expect(run(["--dir-stamp", ...boundArgs(folder), "empty", "--written"])).toEqual({ status: 0, stdout: "ready\nabsent\n" });
+    expect(run(["--dir-stamp", ...boundArgs(folder), "staged", "--written"])).toEqual({ status: 0, stdout: `ready\nstamp ${tokenOf(file)}\n` });
     symlinkSync(file, join(folder, "link"));
     expect(run(["--dir-stamp", ...boundArgs(folder), "link"])).toEqual({ status: 3, stdout: "ready\nrefused source\n" });
   });

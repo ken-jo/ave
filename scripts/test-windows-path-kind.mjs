@@ -694,6 +694,10 @@ async function recoveryTests() {
     const writer = openSync(path, "r+");
     try {
       expect(["--dir-stamp", ...held(dir), "staged"], ["ready", `stamp ${tokenOf(path)}`]);
+      expect(["--dir-stamp", ...held(dir), "staged", "--written"], ["ready", `stamp ${tokenOf(path)}`]);
+      writeFileSync(join(dir, "empty"), "");
+      expect(["--dir-stamp", ...held(dir), "empty"], ["ready", `stamp ${tokenOf(join(dir, "empty"))}`]);
+      expect(["--dir-stamp", ...held(dir), "empty", "--written"], ["ready", "absent"]);
     } finally {
       closeSync(writer);
     }

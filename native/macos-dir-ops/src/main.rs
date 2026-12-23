@@ -359,7 +359,8 @@ fn run_remove(args: &Args<'_>) -> u8 {
 
 fn run_stamp(args: &Args<'_>) -> u8 {
     let name = args[3];
-    if !plain_name(name) || record_name(name) {
+    let written = args.get(4).is_some();
+    if !plain_name(name) || record_name(name) || (written && args[4] != c"--written") {
         return USAGE;
     }
     let dir = match hold_directory(args, "from") {
@@ -370,6 +371,7 @@ fn run_stamp(args: &Args<'_>) -> u8 {
         return done("cancelled");
     }
     match named_stat(dir.as_fd(), name) {
+        Ok(info) if written && info.kind() == S_IFREG && info.size == 0 => done("absent"),
         Ok(info) if info.kind() == S_IFREG && info.birth.nanos() != 0 => {
             say_token("stamp", &info);
             DONE
@@ -429,7 +431,7 @@ fn dispatch(mode: &[u8], args: &Args<'_>) -> u8 {
         b"--dir-rename" if count >= 8 => run_rename(args),
         b"--dir-copy" if count == 10 => copy::run(args),
         b"--dir-remove" if count >= 4 => run_remove(args),
-        b"--dir-stamp" if count == 4 => run_stamp(args),
+        b"--dir-stamp" if count == 4 || count == 5 => run_stamp(args),
         b"--dir-sweep" if count >= 3 => run_sweep(args),
         b"--dir-list-records" if count == 3 => run_records(args),
         b"--dir-read" if count == 5 => run_record(args, Record::Read),

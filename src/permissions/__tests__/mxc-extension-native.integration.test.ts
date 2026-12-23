@@ -60,6 +60,8 @@ import { capturePluginDirectoryReadGrants } from "../plugin-directory-read-grant
 import { runWithWindowsMxcWorkerParent, spawnWorker, waitForPluginWorkersStopped, type OutputOnlyWorker } from "../worker-spawn.js";
 import { holdPluginDirectoryReadRoot, type HeldPluginDirectoryReadRoot } from "../windows-plugin-directory-read-hold.js";
 
+vi.unmock("../../shared/windows-boot-path-facts.js");
+
 function publishVerifiedLauncher(): void {
   const identity = getHostWxcExecIdentity();
   assertHostWxcExecPin(identity);

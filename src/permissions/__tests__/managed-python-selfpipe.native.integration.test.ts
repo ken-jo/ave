@@ -32,6 +32,8 @@ import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-
 import { runWithWindowsMxcWorkerParent, spawnWorker } from "../worker-spawn.js";
 import { WORKER_CONTROL_PROTOCOL, WORKER_CONTROL_VERSION } from "../worker-stdio-control.js";
 
+vi.unmock("../../shared/windows-boot-path-facts.js");
+
 vi.mock("../mxc-extension-process.js", { spy: true });
 
 function managedPythonFixture(source: string) {

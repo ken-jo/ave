@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 import { buildSync } from "esbuild";
 import { expect, it, vi } from "vitest";
 
+vi.unmock("../windows-boot-path-facts.js");
+
 it.skipIf(process.platform !== "win32").each(["expiry", "close failures"] as const)(
   "retires the native desktop lease on %s",
   async scenario => {
