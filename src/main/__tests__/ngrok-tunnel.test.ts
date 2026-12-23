@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { ChildProcess } from "node:child_process";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { FAKE_PUBLIC_URL, fakeNgrok, independentNgrok } from "../../__tests__/support/fake-ngrok.js";
 import { processIsRunning } from "../../__tests__/support/process-is-running.js";
@@ -19,6 +20,16 @@ const HOST = `
   process.send({ ready: publicBaseUrl });
   setInterval(() => undefined, 1_000);
 `;
+
+async function hostWithTunnel(program: object): Promise<ChildProcess> {
+  const host = spawnSacrificialHost(HOST, [
+    new URL("../ngrok-tunnel.ts", import.meta.url).href, new URL("../host-resources.ts", import.meta.url).href,
+    resolve("resources"), JSON.stringify(program),
+  ]);
+  onTestFinished(() => { host.kill("SIGKILL"); });
+  expect((await awaitSacrificialHostReady(host, 60_000)).value).toBe(FAKE_PUBLIC_URL);
+  return host;
+}
 
 const request = { port: 41_234, feature: "artifact-share" } as const;
 
@@ -127,17 +138,31 @@ describe("ngrok tunnel", () => {
   it("ends when the app is killed, and leaves another ngrok alone", async () => {
     const other = await independentNgrok();
     const fake = await fakeNgrok();
-    const host = spawnSacrificialHost(HOST, [
-      new URL("../ngrok-tunnel.ts", import.meta.url).href, new URL("../host-resources.ts", import.meta.url).href,
-      resolve("resources"), JSON.stringify(fake.program),
-    ]);
-    onTestFinished(() => { host.kill("SIGKILL"); });
-    expect((await awaitSacrificialHostReady(host, 60_000)).value).toBe(FAKE_PUBLIC_URL);
+    const host = await hostWithTunnel(fake.program);
     const { pid } = fake.seen();
     expect(processIsRunning(pid)).toBe(true);
     host.kill("SIGKILL");
     await vi.waitFor(() => expect(processIsRunning(pid)).toBe(false), 15_000);
     expect(processIsRunning(other)).toBe(true);
+  }, 120_000);
+
+  it.skipIf(process.platform === "win32")("takes ngrok's own children with it when the app is killed, also one that ignores SIGTERM", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "ngrok-family-"));
+    onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
+    const pidsPath = join(directory, "pids");
+    const family = `
+      sleep 300 & plain=$!
+      (trap '' TERM; exec sleep 300) & stubborn=$!
+      echo "$$ $plain $stubborn" > "$1"
+      printf '{"msg":"started tunnel","addr":{"Host":"%s"},"url":"${FAKE_PUBLIC_URL}"}\\n' "$3"
+      wait`;
+    const host = await hostWithTunnel({ executable: "/bin/sh", leadingArgs: ["-c", family, "ngrok", pidsPath], startTimeoutMs: 15_000 });
+    const pids = readFileSync(pidsPath, "utf8").trim().split(" ").map(Number);
+    expect(pids.map(processIsRunning)).toEqual([true, true, true]);
+    await delay(1_000);
+    expect(pids.map(processIsRunning)).toEqual([true, true, true]);
+    host.kill("SIGKILL");
+    await vi.waitFor(() => expect(pids.map(processIsRunning)).toEqual([false, false, false]), 10_000);
   }, 120_000);
 
   it("gives ngrok none of the app's own keys, and its own sign-in the way it looks for it", async () => {
