@@ -173,7 +173,7 @@ for (const { mode, language, width } of [
     await shot("8-hard");
     expect(await page.evaluate(async () => (await (window as unknown as { aveApi: AveApi }).aveApi.getSettings()).llm.provider)).toBe("openai-compatible");
 
-    // Read back from disk by a renderer that knows nothing of it.
+    // A new renderer that knows nothing of it. (The way back from disk is orchestrator.test.ts.)
     await page.reload();
     await page.getByTestId(`sidebar-session-${opened.sessionId}`).click();
     await expect(lines.last()).toHaveAttribute("data-reason", "answer-was-wrong");
@@ -183,6 +183,29 @@ for (const { mode, language, width } of [
     expect(chats[4]).toMatchObject({ model: EASY });
   });
 
+  test(`the guide offers the choice by task (${mode}, ${language}, ${width})`, async ({ app, mainWindow }, testInfo) => {
+    const t = makeTestT(language);
+    await connect(mainWindow, mode, language);
+    const page = await openInlineSettings(app, mainWindow, "getting-started");
+    await setWindowSize(app, width, 860);
+    if (width < 700) await page.locator('[role="tab"][id$="trigger-getting-started"]').click();
+    const step = page.getByText(t("gettingStarted.modelByTaskTitle"));
+    await step.scrollIntoViewIfNeeded();
+    await expect(step).toBeVisible();
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: testInfo.outputPath(`guide-${mode}-${language}-${width}.png`) });
+    await page.getByRole("button", { name: t("agentSetup.openPage") }).click();
+    await expect(page.locator('[data-settings-panel="agent-setup"]')).toBeVisible();
+  });
+
+}
+
+for (const { mode, language, width } of [
+  { mode: "light", language: "ko", width: 1280 },
+  { mode: "dark", language: "ko", width: 1280 },
+  { mode: "light", language: "en", width: 620 },
+  { mode: "dark", language: "en", width: 620 },
+] as const) {
   test(`the page Agent setup (${mode}, ${language}, ${width})`, async ({ app, mainWindow }, testInfo) => {
     const t = makeTestT(language);
     await connect(mainWindow, mode, language);

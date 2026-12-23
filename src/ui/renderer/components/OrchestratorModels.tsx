@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { Button } from "../../../components/ui/button.js";
 import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Label } from "../../../components/ui/label.js";
+import { cn } from "../../../lib/utils.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ChatRouteRef } from "../../../shared/chat-route.js";
 import { hasLoopbackAddress, type DecisionModelRef } from "../../../shared/decision-model.js";
@@ -13,6 +14,7 @@ import { useChatModelCatalog, useModelCatalog } from "../hooks/use-model-catalog
 import type { JudgeDraft, Orchestrator } from "../hooks/use-orchestrator.js";
 import type { AppSettings, AveApi } from "../types.js";
 import { apiModelOption, rowModelChoices, unifiedValue, type UnifiedModelOption } from "../utils/model-options.js";
+import { SETUP_ROWS_CLASS, SetupRow } from "./SetupRow.js";
 import { UnifiedModelSelect } from "./UnifiedModelSelect.js";
 
 /** A stored route as a row of the list, also when its provider lists it no longer. */
@@ -36,29 +38,22 @@ function destinationOf(option: UnifiedModelOption, { route }: JudgeDraft["route"
   return host ? `${option.providerLabel} (${host})` : option.providerLabel;
 }
 
-function Row({ id, label, detail, children }: { id: string; label: string; detail?: string | undefined; children: ReactNode }) {
-  return (
-    <div className="min-w-0 space-y-1">
-      <Label htmlFor={id}>{label}</Label>
-      {children}
-      {detail ? <p id={`${id}-detail`} className="text-micro text-muted-foreground">{detail}</p> : null}
-    </div>
-  );
-}
-
 interface OrchestratorModelsProps {
   api: AveApi;
   settings: AppSettings;
   orchestrator: Orchestrator;
   /** The setup in the composer: the hard model is only named, and a judge is added but not managed. */
   compact?: boolean;
+  /** Whether the rows below the first one are in use, so the first is only for hard tasks. */
+  byTask?: boolean;
+  children?: ReactNode;
   /** The person asked for the choice by task before everything was picked: it turns on with the last pick. */
   turningOn?: boolean;
   onOpenProviders: (() => void) | undefined;
 }
 
 /** The three models of the choice by task: for hard tasks, for easy tasks, and the one that judges. */
-export function OrchestratorModels({ api, settings, orchestrator, compact = false, turningOn = false, onOpenProviders }: OrchestratorModelsProps) {
+export function OrchestratorModels({ api, settings, orchestrator, compact = false, byTask = true, turningOn = false, children, onOpenProviders }: OrchestratorModelsProps) {
   const { t } = useTranslation();
   const baseId = useId();
   const { options, tabs, value: hardValue, pick: pickHard } = useChatModelCatalog(settings);
@@ -88,6 +83,8 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
   const hardOption = options.find((option) => option.value === hardValue);
 
   /** One change at a time. The controls stay enabled, so the caret keeps its place. */
+  const rowClass = compact ? undefined : "px-4 py-3";
+
   const run = async (change: () => Promise<string | null>) => {
     if (busy) return false;
     setBusy(true);
@@ -125,13 +122,14 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
       : t("agentSetup.judgeSends", { destination: judge.ref.route
         ? destinationOf(judgeOption, { kind: "api", ...judge.ref, route: judge.ref.route }) : judgeOption.providerLabel });
   return (
-    <div className="space-y-4" aria-busy={busy}>
+    <div className="space-y-3" aria-busy={busy}>
+      <div className={compact ? "space-y-4" : SETUP_ROWS_CLASS}>
       {compact ? (
         <p className="text-body-sm"><span className="font-medium">{t("agentSetup.hard")}</span> · {hardOption?.modelId ?? t("agentSetup.choose")}</p>
       ) : (
         // The chat model of Settings, shown where it is the hard side. Its own page registers it as a setting.
-        <div data-settings-transient="chat-model">
-          <Row id={`${baseId}-hard`} label={t("agentSetup.hard")} detail={t("agentSetup.hardDetail")}>
+        <div data-settings-transient="chat-model" className={rowClass}>
+          <SetupRow labelFor={`${baseId}-hard`} label={t(byTask ? "agentSetup.hard" : "agentSetup.all")} detail={t(byTask ? "agentSetup.hardDetail" : "agentSetup.allDetail")} detailId={`${baseId}-hard-detail`}>
             <UnifiedModelSelect
               job="chat"
               triggerId={`${baseId}-hard`}
@@ -144,11 +142,11 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
               onValueChange={(value) => { void run(() => pickHard(value)); }}
               {...(onOpenProviders ? { onOpenProvider: onOpenProviders } : {})}
             />
-          </Row>
+          </SetupRow>
         </div>
       )}
-      <div data-setting-id="orchestrator.easy">
-        <Row id={`${baseId}-easy`} label={t("agentSetup.easy")} detail={!savedEasy && proposedEasy ? t("agentSetup.easyProposed") : undefined}>
+      <div data-setting-id="orchestrator.easy" className={rowClass}>
+        <SetupRow labelFor={`${baseId}-easy`} label={t("agentSetup.easy")} detail={!savedEasy && proposedEasy ? t("agentSetup.easyProposed") : undefined}>
           <UnifiedModelSelect
             job="chat"
             triggerId={`${baseId}-easy`}
@@ -160,10 +158,10 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
             onValueChange={(value) => { void pickEasy(value); }}
             {...(onOpenProviders ? { onOpenProvider: onOpenProviders } : {})}
           />
-        </Row>
+        </SetupRow>
       </div>
-      <div data-setting-id="orchestrator.judge" className="space-y-2">
-        <Row id={`${baseId}-judge`} label={t("agentSetup.judge")} detail={draft ? undefined : judgeDetail}>
+      <div data-setting-id="orchestrator.judge" className={cn("space-y-3", rowClass)}>
+        <SetupRow labelFor={`${baseId}-judge`} label={t("agentSetup.judge")} detail={draft ? undefined : judgeDetail}>
           <UnifiedModelSelect
             job="decision"
             triggerId={`${baseId}-judge`}
@@ -177,7 +175,7 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
             onValueChange={(value) => { void pickJudge(value); }}
             {...(onOpenProviders ? { onOpenProvider: onOpenProviders } : {})}
           />
-        </Row>
+        </SetupRow>
         {draft ? (
           <JudgeConsent
             destination={destinationOf(draft.option, draft.route)}
@@ -191,6 +189,8 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
           />
         ) : null}
         {judge && !draft && !compact ? <JudgeActions key={systemSubagentModelKey(judge.ref)} orchestrator={orchestrator} judge={judge.ref} busy={busy} run={run} /> : null}
+      </div>
+      {children}
       </div>
       {refusal === null ? null : <p role="alert" className="text-body-sm text-destructive" data-testid="agent-setup-refusal">{refusal}</p>}
     </div>

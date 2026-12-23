@@ -163,7 +163,7 @@ describe("settings in-place editor", () => {
     await waitFor(() => expect(view.container.querySelector("fieldset.contents")).not.toBeDisabled());
     expect(_unregisteredSettingsControlsForTest(view.container)).toEqual([]);
     fireEvent.click(view.getByRole("button", { name: "Modified settings" }));
-    clickSettingsTab(view.container, "chat");
+    clickSettingsTab(view.container, "agent-setup");
     await waitFor(() => expect(row("features.idleMemoryConsolidation").hidden).toBe(false));
   });
   it("mounts the panels again for a second search without re-reading what the editor already holds", async () => {

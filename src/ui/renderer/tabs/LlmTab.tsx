@@ -91,6 +91,7 @@ import {
   providerOptionFromPreset,
   providerOptionsForPresets,
   credentialCandidateKeyFor,
+  credentialPresenceCacheKey,
   modelRetirementOn,
   unlistedSavedModel,
   reasoningFallsToHost,
@@ -328,10 +329,6 @@ function ImmediateBadge() {
       {t("llmTab.immediateApply")}
     </span>
   );
-}
-
-function credentialPresenceCacheKey(candidateKey: string): string {
-  return `llm.credentialPresence\n${candidateKey}`;
 }
 
 /** Whether this provider has a model list worth asking its endpoint for. The two contract questions come FIRST, before any address is considered: may the host fetch this provider's list at all, and does this provider have an endpoint list at all. An address is not a catalogue; Azure AI Foundry's `baseUrl` names one deployment

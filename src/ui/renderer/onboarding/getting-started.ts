@@ -10,7 +10,7 @@ interface GuideMilestone {
   bodyKey: string;
   /** One or two direct links; the milestone completes from the real event, never from pressing these. */
   links: readonly { destination: GuideDestination; labelKey: string }[];
-  /** Offered in the list, but the guide counts as finished without it. */
+  /** Offered in the list, but not counted: the guide is finished without it. */
   extra?: true;
 }
 
@@ -66,8 +66,9 @@ export interface GuideProgress {
 }
 
 export function guideProgress(state: TourState): GuideProgress {
-  const completed = GUIDE_MILESTONES.filter((milestone) => isMilestoneComplete(state, milestone.id)).length;
-  return { completed, total: GUIDE_MILESTONES.length, allComplete: GUIDE_MILESTONES.every(({ id, extra }) => extra || isMilestoneComplete(state, id)) };
+  const counted = GUIDE_MILESTONES.filter(({ extra }) => !extra);
+  const completed = counted.filter(({ id }) => isMilestoneComplete(state, id)).length;
+  return { completed, total: counted.length, allComplete: completed === counted.length };
 }
 
 /** The sidebar row shows while there is something left to do and the user has not hidden it. */

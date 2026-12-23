@@ -130,6 +130,10 @@ export function credentialCandidateKeyFor(presets: readonly MarketplaceInstalled
   ])].filter(Boolean).sort().join("\n");
 }
 
+export function credentialPresenceCacheKey(candidateKey: string): string {
+  return `llm.credentialPresence\n${candidateKey}`;
+}
+
 function modelOptionsFor(
   vendorId: string,
   selectedModel: string,

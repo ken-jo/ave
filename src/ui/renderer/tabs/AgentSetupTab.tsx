@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Button } from "../../../components/ui/button.js";
 import { Segmented } from "../../../components/ui/segmented.js";
 import { Switch } from "../../../components/ui/switch.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -7,9 +8,11 @@ import { BackgroundModelSections } from "../components/BackgroundModelSection.js
 import { MemoryEmbeddingsSection } from "../components/MemoryEmbeddingsSection.js";
 import { OrchestratorModels } from "../components/OrchestratorModels.js";
 import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
+import { SETUP_ROWS_CLASS, SetupRow } from "../components/SetupRow.js";
 import { useAppSettingsControls, useSettingsControls, useSettingsEditor } from "../context/SettingsEditorContext.js";
 import { useOrchestrator, type Orchestrator } from "../hooks/use-orchestrator.js";
 import type { AppSettings, AveApi } from "../types.js";
+import { requestSettingsSection } from "../utils/app-shell-requests.js";
 
 const BACKGROUND_SWITCHES = [
   { field: "memoryRetrievalEmbeddings", testId: "memory-retrieval-embeddings-toggle", label: "chatTab.memoryRetrievalEmbeddingsLabel", hint: "chatTab.memoryRetrievalEmbeddingsHint" },
@@ -35,20 +38,31 @@ export function AgentSetupTab({ api, background, settingsLoaded, onSaved, onOpen
   return (
     <div>
       <SettingsPageHeader title={t("agentSetup.title")} description={t("agentSetup.description")} />
-      <SettingsSection data-settings-section="agent-orchestrator" title={t("agentSetup.modeTitle")} description={t("agentSetup.modeDetail")}>
-        {failed ? <p role="alert" className="text-body-sm text-destructive">{t("settingsEditor.defaultsFailed")}</p> : null}
-        {orchestrator && settings
-          ? <OrchestratorSection api={api} settings={settings} orchestrator={orchestrator} onOpenProviders={onOpenProviders} /> : null}
-      </SettingsSection>
-      <BackgroundModelSections api={api} onSaved={onSaved} onOpenProviders={onOpenProviders} />
-      <SettingsSection>
-        <MemoryEmbeddingsSection api={api.memoryMap} onOpenProviders={onOpenProviders} />
-      </SettingsSection>
-      <SettingsSection data-settings-section="agent-background" title={t("agentSetup.backgroundTitle")}>
-        {BACKGROUND_SWITCHES.map(({ field, testId, label, hint }) => (
-          <SwitchRow key={field} id={`features.${field}`} testId={testId} label={t(label)} hint={t(hint)} on={background[field].on}
-            disabled={!settingsLoaded} onChange={background[field].set} />
-        ))}
+      {orchestrator && settings
+        ? <OrchestratorSection api={api} settings={settings} orchestrator={orchestrator} onOpenProviders={onOpenProviders} />
+        : (
+          <SettingsSection data-settings-section="agent-orchestrator" title={t("agentSetup.orchestrator")} description={t("agentSetup.modeDetail")}>
+            {failed ? <p role="alert" className="text-body-sm text-destructive">{t("settingsEditor.defaultsFailed")}</p> : null}
+          </SettingsSection>
+        )}
+      <SettingsSection data-settings-section="agent-background" title={t("agentSetup.others")}>
+        <div className="space-y-4">
+          <div className={SETUP_ROWS_CLASS}>
+            <div className="px-4 py-3">
+              <SetupRow label={t("agentSetup.review")} detail={t("agentSetup.reviewDetail")} inline>
+                <Button type="button" size="sm" variant="outline" onClick={() => requestSettingsSection({ tab: "permissions" })}>{t("agentSetup.reviewOpen")}</Button>
+              </SetupRow>
+            </div>
+            <BackgroundModelSections api={api} onSaved={onSaved} onOpenProviders={onOpenProviders} />
+          </div>
+          <MemoryEmbeddingsSection api={api.memoryMap} onOpenProviders={onOpenProviders} />
+          <div className={SETUP_ROWS_CLASS}>
+            {BACKGROUND_SWITCHES.map(({ field, testId, label, hint }) => (
+              <SwitchRow key={field} id={`features.${field}`} testId={testId} label={t(label)} hint={t(hint)} on={background[field].on}
+                disabled={!settingsLoaded} onChange={background[field].set} />
+            ))}
+          </div>
+        </div>
       </SettingsSection>
     </div>
   );
@@ -86,28 +100,32 @@ function OrchestratorSection({ api, settings, orchestrator, onOpenProviders }: {
     else if (orchestrator.judge && chosenEasy) void save({ mode: "by-task", easy: chosenEasy });
     else setTurningOn(true);
   };
+  const byTask = isOn || turningOn;
   return (
-    <div className="space-y-4">
-      <div data-setting-id="orchestrator.mode" className="space-y-1">
-        <Segmented
-          aria-label={t("agentSetup.mode")}
-          value={isOn || turningOn ? "by-task" : "same"}
-          onValueChange={chooseMode}
-          wrap
-          options={[
-            { value: "same", label: t("agentSetup.same"), testId: "agent-setup-same" },
-            { value: "by-task", label: t("agentSetup.byTask"), testId: "agent-setup-by-task" },
-          ]}
-        />
-        <p role="status" className="text-micro text-muted-foreground">
-          {isOn ? t("agentSetup.isOn") : turningOn ? t(orchestrator.judge ? "agentSetup.needsEasy" : "agentSetup.needsJudge") : ""}
-        </p>
-      </div>
-      <OrchestratorModels api={api} settings={settings} orchestrator={orchestrator} turningOn={turningOn} onOpenProviders={onOpenProviders} />
-      <SwitchRow id="orchestrator.raise" testId="agent-setup-raise" label={t("agentSetup.raise")} hint={t("agentSetup.raiseDetail")} on={raise}
-        onChange={(on) => { void save({ raise: on }); }} />
+    <SettingsSection data-settings-section="agent-orchestrator" title={t("agentSetup.orchestrator")} description={t("agentSetup.modeDetail")}
+      actions={(
+        <div data-setting-id="orchestrator.mode">
+          <Segmented
+            aria-label={t("agentSetup.mode")}
+            value={byTask ? "by-task" : "same"}
+            onValueChange={chooseMode}
+            wrap
+            options={[
+              { value: "same", label: t("agentSetup.same"), testId: "agent-setup-same" },
+              { value: "by-task", label: t("agentSetup.byTask"), testId: "agent-setup-by-task" },
+            ]}
+          />
+        </div>
+      )}>
+      <OrchestratorModels api={api} settings={settings} orchestrator={orchestrator} byTask={byTask} turningOn={turningOn} onOpenProviders={onOpenProviders}>
+        <SwitchRow id="orchestrator.raise" testId="agent-setup-raise" label={t("agentSetup.raise")} hint={t("agentSetup.raiseDetail")} on={raise}
+          onChange={(on) => { void save({ raise: on }); }} />
+      </OrchestratorModels>
+      <p role="status" className="mt-2 text-micro text-muted-foreground">
+        {isOn ? t("agentSetup.isOn") : turningOn ? t(orchestrator.judge ? "agentSetup.needsEasy" : "agentSetup.needsJudge") : ""}
+      </p>
       {refusal === null ? null : <p role="alert" className="text-body-sm text-destructive">{refusal}</p>}
-    </div>
+    </SettingsSection>
   );
 }
 
@@ -115,13 +133,10 @@ function SwitchRow({ id, testId, label, hint, on, disabled = false, onChange }: 
   id: string; testId: string; label: string; hint: string; on: boolean; disabled?: boolean; onChange: (on: boolean) => void;
 }) {
   return (
-    <div className="flex items-start gap-3" data-setting-row={id}>
-      <Switch checked={on} disabled={disabled} aria-label={label} data-testid={testId} data-setting-id={id} className="mt-0.5 shrink-0"
-        onCheckedChange={(checked) => onChange(checked === true)} />
-      <div className="min-w-0 space-y-0.5">
-        <p className="text-body-sm font-medium">{label}</p>
-        <p className="text-dense text-muted-foreground">{hint}</p>
-      </div>
+    <div className="px-4 py-3" data-setting-row={id}>
+      <SetupRow label={label} detail={hint} inline>
+        <Switch checked={on} disabled={disabled} aria-label={label} data-testid={testId} data-setting-id={id} onCheckedChange={(checked) => onChange(checked === true)} />
+      </SetupRow>
     </div>
   );
 }

@@ -1,8 +1,9 @@
 import "../../../../../test/renderer/setup.js";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { handleSettingsSectionRequests } from "../../utils/app-shell-requests.js";
 import { ChatTab } from "../ChatTab.js";
-import { getLocale, setLocale } from "../../../../i18n/runtime.js";
+import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import { makeMockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 
 beforeEach(() => {
@@ -111,6 +112,17 @@ describe("ChatTab autonomous sub-agent wake", () => {
 
     fireEvent.click(toggle);
     expect(setSubAgentAutonomousWake).toHaveBeenCalledWith(true);
+  });
+});
+
+describe("the settings that moved to Agent setup", () => {
+  it("leaves a way to them", () => {
+    const opened = vi.fn();
+    const stop = handleSettingsSectionRequests(opened);
+    renderChatTab();
+    fireEvent.click(screen.getByRole("button", { name: t("agentSetup.openPage") }));
+    expect(opened).toHaveBeenCalledWith({ tab: "agent-setup" });
+    stop();
   });
 });
 
