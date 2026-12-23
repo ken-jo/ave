@@ -1314,7 +1314,7 @@ describe("ave:chat:* with chat groups", () => {
       "group-2",
     ) as Promise<unknown>;
     await resumeEntered;
-    for (const handler of events["destroyed"] ?? []) handler();
+    for (const handler of events.destroyed ?? []) handler();
     await Promise.resolve();
     expect(onLoopCleaned).not.toHaveBeenCalledWith("group-2");
     expect(group.cleanupSession).not.toHaveBeenCalled();
@@ -1659,7 +1659,7 @@ describe("ave:chat:* across several main windows", () => {
     expect(approvalSurfaceRegistry.resolve(releasedSession)).toBeNull();
     expect(main.newConversation).not.toHaveBeenCalled();
 
-    secondary.events["destroyed"]![0]!();
+    secondary.events.destroyed![0]!();
     await vi.waitFor(() => expect(onLoopCleaned).toHaveBeenCalledWith("window-20:group-2"));
     expect(onLoopCleaned).not.toHaveBeenCalledWith("group-2");
   });
