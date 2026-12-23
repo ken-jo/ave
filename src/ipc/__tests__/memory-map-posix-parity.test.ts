@@ -156,6 +156,7 @@ it.each(['darwin', 'win32'] as const)('refuses a foreign page on every chat, mem
     [chat.listShellTasks]: [], [chat.listAllShellTasks]: [], [chat.sessions]: { current: '', sessions: [] },
     // Paging is switched off in this fixture, for every page alike.
     ...Object.fromEntries(Object.values(transcript).filter(channel => state.handles.has(channel)).map(channel => [channel, 'disabled'])),
+    [transcript.transfer]: 'transfer-failed',
   });
 });
 
