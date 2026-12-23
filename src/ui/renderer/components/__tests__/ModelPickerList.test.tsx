@@ -299,6 +299,13 @@ describe("a list that picks for a job", () => {
     expect(onOpenProvider).toHaveBeenCalledWith("api:claude");
   });
 
+  it.each(["chat", undefined] as const)("leaves the reason on each blocked model to speak for a failed list where the job is %s", (job) => {
+    const blocked = { ...apiOption("claude", "talker", "Claude"), blocked: "not here" };
+    list({ job, options: [blocked], tabs: [{ id: "api:claude", label: "Claude", listFailed: true }] });
+    expect(option(blocked.value)).toHaveTextContent("not here");
+    expect(screen.queryByTestId("model-picker-problem")).toBeNull();
+  });
+
   it("does not mention a failed list while the provider still has a model to pick", () => {
     list({ tabs: [{ id: "api:openai", label: "OpenAI", listFailed: true }] });
     expect(shown()).toContain("api:openai::vectors");

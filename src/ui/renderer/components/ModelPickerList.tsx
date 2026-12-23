@@ -407,8 +407,9 @@ export function ModelPickerList({
       </OptionSection>
     );
   };
+  // A provider without any chat model already says so through its `problem`.
   const problem = openTab?.problem
-    ?? (openTab?.listFailed && !options.some((option) => option.providerId === openTab.id && pickable(option)) ? "catalogue-failed" : undefined);
+    ?? (job !== undefined && job !== "chat" && openTab?.listFailed && !options.some((option) => option.providerId === openTab.id && pickable(option)) ? "catalogue-failed" : undefined);
   const problemText = !searching && openTab && problem
     ? problem === "not-connected"
       ? t("modelPicker.notConnected", { provider: providerName(openTab) })
