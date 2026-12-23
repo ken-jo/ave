@@ -6,10 +6,9 @@
  * - Linux: AVE_CLAUDE_CODE_RELEASE_METADATA is a directory holding the release key (claude-code.asc), manifest.json and manifest.json.sig.
  */
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { promises as fs, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   authenticateClaudeCodeExecutable, ClaudeCodeAuthenticityError, verifyClaudeCodeReleaseManifest,
@@ -33,9 +32,6 @@ async function privateRoot(): Promise<string> {
   roots.push(root);
   return root;
 }
-async function sha256(path: string): Promise<string> {
-  return createHash("sha256").update(await fs.readFile(path)).digest("hex");
-}
 // macOS admission never fetches release metadata; any request is a failure of the contract under test.
 const noNetwork = (async () => { throw new Error("macOS publisher verification made a network request"); }) as unknown as typeof fetch;
 
@@ -53,13 +49,13 @@ describe.runIf(process.platform === "darwin" && RELEASE_BINARY)("real codesign a
 
   it("admits Anthropic's genuinely Developer ID-signed release", { timeout: TOOL_TIMEOUT_POLICY.globalCeilingMs }, async () => {
     const copy = await copyOfRelease();
-    await expect(authenticateClaudeCodeExecutable(copy, copy, await sha256(copy), "darwin", process.arch, noNetwork)).resolves.toBeUndefined();
+    await expect(authenticateClaudeCodeExecutable(copy, dirname(copy), "darwin", process.arch, noNetwork)).resolves.toBeUndefined();
   });
 
   it("refuses the same release after an ad-hoc re-signature", { timeout: TOOL_TIMEOUT_POLICY.globalCeilingMs }, async () => {
     const copy = await copyOfRelease();
     execFileSync("/usr/bin/codesign", ["--force", "--sign", "-", copy], { stdio: "ignore", timeout: TOOL_TIMEOUT_POLICY.globalCeilingMs });
-    await expect(authenticateClaudeCodeExecutable(copy, copy, await sha256(copy), "darwin", process.arch, noNetwork))
+    await expect(authenticateClaudeCodeExecutable(copy, dirname(copy), "darwin", process.arch, noNetwork))
       .rejects.toMatchObject({ name: "ClaudeCodeAuthenticityError", reason: "publisher-rejected" });
   });
 
@@ -73,7 +69,7 @@ describe.runIf(process.platform === "darwin" && RELEASE_BINARY)("real codesign a
       await handle.read(original, 0, 1, offset);
       await handle.write(Buffer.from([original[0]! ^ 0xff]), 0, 1, offset);
     } finally { await handle.close(); }
-    await expect(authenticateClaudeCodeExecutable(copy, copy, await sha256(copy), "darwin", process.arch, noNetwork))
+    await expect(authenticateClaudeCodeExecutable(copy, dirname(copy), "darwin", process.arch, noNetwork))
       .rejects.toBeInstanceOf(ClaudeCodeAuthenticityError);
   });
 });

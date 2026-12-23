@@ -197,12 +197,11 @@ export async function buildProvider(
           vendor: config.vendor,
           baseUrl: config.baseUrl,
           providerMetadata: config.providerMetadata,
-          llmFetch: deps.llmFetch,
-          networkFetch: deps.networkFetch,
+          providerFetch: deps.providerFetch,
         });
         return createProvider({
           ...config,
-          ...(providerFetch ? { fetch: providerFetch } : {}),
+          fetch: providerFetch,
         });
       };
 

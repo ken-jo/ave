@@ -92,6 +92,7 @@ export function assembleAppServices(
     notificationService: ctx.notificationService,
     scriptHookManager: ctx.scriptHookManager,
     singleHopNetworkFetch: ctx.singleHopNetworkFetch,
+    providerFetch: ctx.providerFetch,
     telemetry: ctx.telemetry,
     pluginTelemetry: ctx.pluginTelemetry,
     autoUpdaterStop: ctx.autoUpdaterStop,

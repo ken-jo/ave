@@ -46,8 +46,8 @@ describe.each(["en", "ko"] as const)("structured file guidance in %s", (locale) 
       },
     });
     expect(prompt).toContain(`${name}({${sourceField}, destinationPath})`);
-    expect(prompt).toContain(`**${name}**`);
-    expect(prompt).toContain(tool!.description);
+    expect(toolRegistry.getToolSchemas().map((entry) => entry.name)).toContain(name);
+    expect(prompt).not.toContain(tool!.description);
   });
 
   it("states transfer scope, unsupported operations and completion limits in the composed prompt", () => {

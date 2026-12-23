@@ -16,6 +16,7 @@ import { ApprovalGate, type ApprovalChoice, type ApprovalDecision, type Approval
 import {
   enforceMutatingEffects,
   gateMutatingEffect,
+  assertSnapshotableRequestBody,
   snapshotEffectArguments,
   runWithEffectGateContext,
   currentEffectGateContext,
@@ -1639,6 +1640,56 @@ describe("materialized data and admission evidence", () => {
     const date = new Date("2026-01-01T00:00:00.000Z");
     expect(snapshotEffectArguments([date]).identity).not.toEqual(snapshotEffectArguments([{ date: date.toISOString() }]).identity);
     expect(snapshotEffectArguments([undefined]).identity).not.toEqual(snapshotEffectArguments([null]).identity);
+  });
+
+  // A remembered approval is found again by this identity, so content the host cannot compare must never have a reusable one.
+  it.each([
+    ["a function", () => () => "x"],
+    ["a class instance", () => new (class Upload { readonly path = "x"; })()],
+    ["a blob", () => new Blob(["x"])],
+    ["a form with a file", () => { const form = new FormData(); form.append("file", new Blob(["x"]), "a.txt"); return form; }],
+  ])("%s makes the approval valid for this call only", (_label, make) => {
+    const value = make();
+    const first = snapshotEffectArguments([{ body: value }]);
+    const second = snapshotEffectArguments([{ body: value }]);
+    expect([first.reusable, second.reusable]).toEqual([false, false]);
+    expect(first.identity).not.toEqual(second.identity);
+  });
+
+  it("compares addresses, parameters and text forms by their content and copies them", () => {
+    const form = (value: string) => { const data = new FormData(); data.append("a", value); return data; };
+    for (const [make, other] of [
+      [() => new URL("https://a.example/x"), new URL("https://a.example/y")],
+      [() => new URLSearchParams("a=1"), new URLSearchParams("a=2")],
+      [() => form("1"), form("2")],
+    ] as const) {
+      const original = make();
+      const snapshot = snapshotEffectArguments([original]);
+      expect(snapshot.reusable).toBe(true);
+      expect(snapshot.args[0]).not.toBe(original);
+      expect(snapshot.identity).toEqual(snapshotEffectArguments([make()]).identity);
+      expect(snapshot.identity).not.toEqual(snapshotEffectArguments([other]).identity);
+    }
+  });
+
+  it("refuses arguments it cannot copy whole", () => {
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = { cyclic };
+    expect(() => snapshotEffectArguments([cyclic])).toThrow("Effect input cannot contain cycles");
+    let deep: unknown = "x";
+    for (let level = 0; level < 101; level += 1) deep = [deep];
+    expect(() => snapshotEffectArguments([deep])).toThrow("Effect input exceeds the supported depth");
+  });
+
+  it("refuses a network body whose content is not known yet, but only inside a tool call", async () => {
+    const stream = new ReadableStream();
+    expect(() => assertSnapshotableRequestBody(stream)).not.toThrow();
+    await runWithEffectGateContext({ headless: false, toolName: "t" }, async () => {
+      expect(() => assertSnapshotableRequestBody(stream)).toThrow("snapshotable request body");
+      for (const body of [undefined, null, "text", Uint8Array.of(1), new URLSearchParams("a=1"), new Blob(["x"]), new FormData()]) {
+        expect(() => assertSnapshotableRequestBody(body)).not.toThrow();
+      }
+    });
   });
 
   it("shared byte storage cannot change the copied payload", () => {

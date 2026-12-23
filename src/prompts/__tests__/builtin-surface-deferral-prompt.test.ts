@@ -45,7 +45,7 @@ describe("system prompt with a surface-gated builtin", () => {
     const scope = turnScope();
     builder.setToolScope(scope);
     const system = builder.build();
-    expect(system).toContain("**plain_read**");
+    expect(registry.getToolSchemasForScope(scope).map((tool) => tool.name)).toEqual(["plain_read", TOOL_SEARCH_TOOL_NAME]);
     expect(system).not.toContain("surface_act");
 
     const context = viewContextText(builder, { toolScope: scope });
@@ -63,7 +63,8 @@ describe("system prompt with a surface-gated builtin", () => {
     // The next turn's scope loads it, and its catalogue is empty.
     const next = turnScope();
     builder.setToolScope(next);
-    expect(builder.build()).toContain("**surface_act**");
+    expect(registry.getToolSchemasForScope(next).map((tool) => tool.name)).toContain("surface_act");
+    expect(builder.build()).toBe(before);
     expect(viewContextText(builder, { toolScope: next })).not.toContain("<tool-catalog>");
   });
 });

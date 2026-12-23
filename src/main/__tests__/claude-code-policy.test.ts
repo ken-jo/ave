@@ -11,7 +11,6 @@ import { parseSourceFiles, parseSourceTexts } from "../../../scripts/lib/ts7-ast
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeCodeConversationRuntime } from "../claude-code-conversation-runtime.js";
 import { ClaudeCodeSubscriptionClient } from "../claude-code-subscription-client.js";
-import type { ClaudeCodeExecutable } from "../claude-code-executable.js";
 import { nativeExecutableBytes } from "../../__tests__/support/native-executable.js";
 import * as locations from "../codex-executable-location.js";
 import * as managed from "../managed-child-processes.js";
@@ -23,6 +22,8 @@ const RELEASE_FETCH = (async () => { throw new Error("Unexpected release metadat
 // Direct dependencies are reviewed capabilities; a new helper must reopen this policy review.
 const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
   "claude-code-subscription-client.ts": {
+    // Yields the proxy address Ave resolved, never a credential.
+    "./subscription-proxy.js": ["SubscriptionProxyError", "subscriptionProxyEnvironment"],
     "node:child_process": ["ChildProcess", "SpawnOptions"],
     "./oauth-login.js": ["OAuthLoginAttempt", "OpenOAuthLogin"],
     "node:fs": ["constants", "promises"],
@@ -37,11 +38,13 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "../shared/subscription-runtime.js": ["meetsMinimumCliVersion"],
     "./managed-child-processes.js": ["forceKillManagedChildProcess", "spawnManaged"],
     "./user-cli-discovery.js": ["cliEnvironmentValue", "cliExecutableCandidates", "cliPathApi", "usableCliDirectory", "CliDiscoveryEnvironment"],
-    "./claude-code-executable.js": ["ClaudeCodeNativeRequiredError", "pinClaudeCodeExecutable", "ClaudeCodeExecutable"],
+    "./claude-code-executable.js": ["admitClaudeCodeExecutable", "ClaudeCodeNativeRequiredError"],
     "./claude-code-authenticity.js": ["ClaudeCodeAuthenticityError", "ClaudeCodeVersionUnsupportedError"],
     "./codex-executable-location.js": ["assertCodexLocations", "CodexExecutableLocationError", "createPrivateTempDirectory"],
+    "./subscription-runtime-copies.js": ["removeClaudeCodeCopies"],
   },
   "claude-code-conversation-runtime.ts": {
+    "./subscription-proxy.js": ["SubscriptionProxyError", "subscriptionProxyEnvironment"],
     "node:child_process": ["ChildProcess", "SpawnOptions"],
     "node:crypto": ["randomUUID"],
     "node:fs": ["promises"],
@@ -59,7 +62,6 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "./subscription-attachment-input.js": ["SubscriptionAttachmentTransportError"],
     "./codex-executable-location.js": ["CodexExecutableLocationError"],
     "./subscription-tool-bridge.js": ["SubscriptionToolBridge"],
-    "./claude-code-executable.js": ["ClaudeCodeExecutable"],
   },
   "claude-code-stream.ts": {
     "../shared/is-record.js": ["isRecord"],
@@ -67,13 +69,10 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "./subscription-plan-usage-parsers.js": ["parseClaudeCodePlanUsage"],
   },
   "claude-code-executable.ts": {
-    "node:fs": ["promises"],
-    "./codex-executable-artifact.js": ["openExecutableFile", "verifySealedFiles"],
-    "./codex-executable-location.js": ["assertCodexExecutableLocation", "assertCodexPrivateRuntimeDirectory", "CodexLocationTrustInputs"],
+    "./codex-executable-artifact.js": ["openExecutableFile"],
+    "./codex-executable-location.js": ["assertCodexExecutableLocation", "CodexLocationTrustInputs"],
     "./claude-code-authenticity.js": ["authenticateClaudeCodeExecutable"],
-    "./subscription-runtime-copies.js": ["openClaudeCodeRuntimeCopy", "readClaudeCodeSource"],
     "./native-executable-format.js": ["isNativeExecutableFile"],
-    "./user-cli-discovery.js": ["CliDiscoveryEnvironment"],
   },
   "subscription-runtime-copies.ts": {
     "node:crypto": ["createHash"],
@@ -82,12 +81,11 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "../lib/logger.js": ["createLogger"],
     "../lib/transient-fs-lock-retry.js": ["renameDirectoryOnce"],
     "./codex-executable-artifact.js": [
-      "CodexExecutableArtifactError", "codexCompanionSource", "copyExecutableFile", "copyNativeExecutableFile", "hashExecutableFile", "openExecutableFile",
+      "CodexExecutableArtifactError", "codexCompanionSource", "copyNativeExecutableFile", "hashExecutableFile", "openExecutableFile",
       "verifyCodexExecutableArtifact", "verifySealedFiles", "CodexExecutableArtifact", "ExecutableArtifactFile",
     ],
     "./codex-executable-location.js": [
-      "assertCodexLocations", "assertCodexPrivateRuntimeDirectory", "createPrivateDirectories", "createPrivateObjects", "createPrivateTempDirectory",
-      "CodexLocationTrustInputs",
+      "assertCodexLocations", "assertCodexPrivateRuntimeDirectory", "createPrivateObjects", "createPrivateTempDirectory",
     ],
     "./native-executable-format.js": ["isNativeExecutableFile"],
     "./process-liveness.js": ["currentProcessId", "processAlive"],
@@ -99,24 +97,21 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
 const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   "claude-code-subscription-client.ts": {
     "resolveClaudeCodeSubscriptionExecutable": "36bc9fe7fcd9e3e16e2c6ed000dc51c93ecc2607d95bdb612e6475e493cd82a9",
-    "locate": "53e5ea65aa2a88866a40f7a902bf83af0453913ddc9188b2d49abbcd1e853ec0",
-    "qualify": "81f861d5ef6826959f50114311c601673f1ffefe0e5e3d0b340f694bf0fcaffb"
+    "find": "423114f24c195722d763a4ca8f22b5ff077414ef21e21c5a4ef50787eee7a231",
+    "qualify": "b6c4458eb5ee86f099d9c2656804140dc0a8049ac0c3e93df8a8abfbb531728a"
   },
   "claude-code-conversation-runtime.ts": {
-    "streamTurn": "4ed4e1b8b2f20143d12e000122ea4b0c159334b64fae8cfea239b1a1b9358c0b"
-  },
-  "claude-code-executable.ts": {
-    "pinClaudeCodeExecutable": "386e489ecfd9482b4dd79228860f8229f8e53c356a2ceb8b286794028f47a9a4"
+    "streamTurn": "e7363c9018cae37bbf1b4e861bb9cddd828277639cc1d2dc487252376ec94c82"
   },
   "subscription-runtime-copies.ts": {
     "writeLease": "ff4554896f772b7ef476fca14281ec3007e47a87cf43fce6b3d3aa70bb063ce5",
     "removeLease": "b0224d17c54ec399d52f420de83280f04bfc6fd8c2a7c0825201d9b34c2e1834",
-    "bundleFiles": "1782a93bb19676052846ce8dc9f6ea59e437674b2e7d02053953a283e1cb2a0b",
-    "removeBundle": "83603c89b319bb971eacd19b9e35f37bd37d0b1dbf262806701facd86f504ef5",
-    "copyContents": "cb04913c0d92c1f7755347e2f02362f7ad3c7ecdca3815f3ceb86f543050ecfd",
-    "removeCopy": "060f9de887389da11a2ae03fc7e401ee2b754305e8a9d4418ec15eb87494e38a",
-    "sweepStaleCopies": "dfeceeaea0618ffb497c7ad6c824ddae77838c300638de8873258c039ed9e8de",
-    "discardStaging": "167b8671a88c0eb8e7515886b90cf6d7b284b01ef4c48b51494c492c9fd8502d"
+    "bundleFiles": "ef003eaa6e4a5f70aaf5fd107b945b5ece4d1a83c529da55719d40c65fd8b367",
+    "removeEmptyDirectories": "9f6a417ddc78398b6883e7cfe184415bf56e89a0b11faa6b97b4ddf8beade547",
+    "copyContents": "0bdb42e91c57d631ff91ed16077d14debe79cee14393839ca50e187cac10d958",
+    "removeCopy": "4e64b9845ffe46e1cbf3b0c71ebb752268c5a6dd13a4782bae247a2e3ed112df",
+    "sweepStaleCopies": "55bb939dcc0f4dbd528677ba46294cf92fb1a366f09cb5bf4adb6ec60cd4fa7d",
+    "discardStaging": "d6a92bf49d3b0c6c7cbbf39f620d25b8216e1579a975b7e07cc9d9f34645a5cd"
   }
 };
 
@@ -124,7 +119,7 @@ const TRANSPORT_FS_OPERANDS: Readonly<Record<string, Readonly<Record<string, rea
   "claude-code-subscription-client.ts": { realpath: ["candidate"], stat: ["executable"], access: ["executable"], lstat: ["candidate"], rm: ["probeHome"] },
   "claude-code-conversation-runtime.ts": { rm: ["configPath"] },
   "claude-code-stream.ts": {},
-  "claude-code-executable.ts": { realpath: ["candidate"] },
+  "claude-code-executable.ts": {},
   // Copies are found, leased and removed one entry at a time: no recursive removal and no link is followed.
   "subscription-runtime-copies.ts": {
     lstat: ["directory", "path"], readdir: ["directory", "runtimeDirectory", "claimed", "staging", "path"], writeFile: ["lease"], unlink: ["lease", "path"],
@@ -160,10 +155,6 @@ function transportPolicyViolations(source: ts.SourceFile, file: string): string[
     if (ts.isIdentifier(node) && node.text === "fs") {
       reject(!(ts.isImportSpecifier(node.parent) || (ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node)),
         "filesystem alias or computed access bypasses the credential capability guard");
-    }
-    if (ts.isInterfaceDeclaration(node) && node.name.text === "ClaudeCodeExecutable") {
-      reject(node.members.map((member) => ts.isPropertySignatureDeclaration(member) || ts.isMethodSignatureDeclaration(member) ? member.name.getText() : "unsupported-member").join(",") !== "executable,identity,verify,discard",
-        "native executable contract must not carry interpreter or loader prefix arguments");
     }
     if (ts.isPropertyAccessExpression(node) && node.name.text === "args" && ts.isIdentifier(node.expression) && node.expression.text === "runtime") {
       reject(true, "admitted native runtime must not inject interpreter or loader arguments");
@@ -298,16 +289,11 @@ async function fixture() {
   await Promise.all(Object.values(paths).map((path) => fs.mkdir(path)));
   const executable = join(root, "installed-runtime");
   await fs.writeFile(executable, "fixture-runtime", { mode: 0o700 });
-  const verify = vi.fn(async () => undefined);
-  const artifact: ClaudeCodeExecutable = {
-    executable, identity: "fixture-admitted-runtime", verify,
-    discard: async () => undefined,
-  };
-  return { ...paths, artifact, verify };
+  return { ...paths, executable };
 }
 
 function assertIsolatedSpawn(command: string, options: SpawnOptions, f: Awaited<ReturnType<typeof fixture>>, probe = false, packagedMac = false): void {
-  expect(command).toBe(f.artifact.executable);
+  expect(command).toBe(f.executable);
   expect(options.shell).toBe(false);
   expect(options.cwd).toBe(f.workspaceDir);
   const env = options.env!;
@@ -359,14 +345,14 @@ describe("subscription launch policy", () => {
       return child as unknown as ChildProcess;
     });
     const client = new ClaudeCodeSubscriptionClient({ releaseFetch: RELEASE_FETCH, ...f, spawn,
-      candidates: () => [f.artifact.executable], resolveExecutable: async (candidate) => candidate,
-      _pinExecutableForTest: async () => f.artifact, ...(packagedMac ? { platform: "darwin" as const } : {}),
+      candidates: () => [f.executable], resolveExecutable: async (candidate) => candidate,
+      _admitExecutableForTest: async () => undefined, ...(packagedMac ? { platform: "darwin" as const } : {}),
     });
     owners.push(client);
     const status = await client.verify();
     expect(status.connection).toBe("connected");
     expect(JSON.stringify(status)).not.toContain("fixture-cli-private-token");
-    expect(await client.verifiedRuntime()).toBe(f.artifact);
+    expect(await client.verifiedRuntime()).toBe(f.executable);
     await client.startBrowserLogin();
     const login = calls.find((call) => call.args[1] === "login")!;
     expect(login.args).toEqual(["auth", "login"]);
@@ -376,7 +362,6 @@ describe("subscription launch policy", () => {
       ["--bare", "--version"], ["auth", "--help"], ["auth", "status"], ["auth", "login"], ["auth", "logout"],
     ]);
     for (const call of calls) assertIsolatedSpawn(call.command, call.options, f, call.args.includes("--version") || call.args.includes("--help"), packagedMac);
-    expect(f.verify).toHaveBeenCalled();
     expect(readFile, "Account commands must not read credential files in the host").not.toHaveBeenCalled();
     expect(copyFile, "Account commands must not copy credential files in the host").not.toHaveBeenCalled();
   });
@@ -438,14 +423,13 @@ describe("subscription launch policy", () => {
       return child as unknown as ChildProcess;
     });
     const runtime = new ClaudeCodeConversationRuntime({ ...f, spawn, bridge,
-      model, resolveRuntime: async () => f.artifact, ...(packagedMac ? { platform: "darwin" as const } : {}),
+      model, resolveRuntime: async () => f.executable, ...(packagedMac ? { platform: "darwin" as const } : {}),
     });
     owners.push(runtime);
     const events = [];
     for await (const event of runtime.streamTurn("private user prompt")) events.push(event);
     expect(events).toContainEqual({ type: "text_delta", text: "done" });
     expect(spawn).toHaveBeenCalledTimes(1);
-    expect(f.verify).toHaveBeenCalledTimes(1);
     expect(await fs.readdir(f.runtimeTempDir)).toEqual([]);
   });
 
@@ -473,7 +457,7 @@ describe("subscription launch policy", () => {
     const source = readFileSync(new URL("../claude-code-authenticity.ts", import.meta.url));
     expect(createHash("sha256").update(source).digest("hex"),
       "Publisher verifier changed; review fixed origins, subprocess commands, private public-metadata paths and credential isolation before updating this source freeze")
-      .toBe("b86a818e154487e1ff4da9bc5ff5292e4a356506cd73dccbea6ab5c17458c7ba");
+      .toBe("bc05e0f64dcc1911f4b3c0e9e2988601b2cce54eb87e1e61fcbece68ea908eb0");
   });
 
   it.each([
@@ -490,7 +474,6 @@ describe("subscription launch policy", () => {
     ["approved cleanup name from another identifier", "class Client { async qualify() { const probeHome = sensitivePath; await fs.rm(probeHome); } }", "review path provenance"],
     ["approved executable name from another identifier", "async function resolveClaudeCodeSubscriptionExecutable() { const executable = sensitivePath; await fs.stat(executable); }", "review path provenance"],
     ["script helper dependency", 'import { copySubscriptionPackageArtifact } from "./subscription-package-artifact.js";', "unreviewed dependency"],
-    ["interpreter prefix contract", "interface ClaudeCodeExecutable { executable: string; args: readonly string[]; identity: string; verify(): Promise<void>; discard(): Promise<void> }", "must not carry interpreter or loader prefix"],
     ["interpreter prefix at spawn", "const arguments = [...runtime.args];", "must not inject interpreter or loader"],
     ["environment alias", "const inherited = process.env;", "parent environment may only enter"],
     ["alternate runtime environment", "const token = Bun.env.TOKEN;", "alternate runtime environment"],

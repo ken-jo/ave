@@ -94,7 +94,7 @@ describe("judge configured provider wiring", () => {
         host: createBootHostFixture(), toolRegistry: { setDenyRules: vi.fn() },
         permissionManager: new PermissionManager(join(directory, "permissions.json")),
         approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() },
-        settingsService, llmFetch: unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,
+        settingsService, providerFetch: () => unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,
         getMainWindow: () => null, subscriptionProviderFactory: vi.fn(() => provider),
       };
       const writeSettings = (judge: unknown) => writeFileSync(settingsPath, JSON.stringify({ permissions: { judge } }));
@@ -235,7 +235,7 @@ describe("judge configured provider wiring", () => {
         host: createBootHostFixture(), toolRegistry: { setDenyRules: vi.fn() },
         permissionManager: new PermissionManager(join(directory, "permissions.json")),
         approvalGate: { setOwnerAwayAutoSkipMinutes: vi.fn() },
-        settingsService, llmFetch: unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,
+        settingsService, providerFetch: () => unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,
         getMainWindow: () => null, subscriptionProviderFactory: vi.fn(() => provider),
       };
       const rewire = () => (context as unknown as { rewireReviewerAgent: () => Promise<void> }).rewireReviewerAgent();

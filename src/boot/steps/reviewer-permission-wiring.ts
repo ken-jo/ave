@@ -30,7 +30,7 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
     toolRegistry,
     permissionManager,
     settingsService,
-    llmFetch,
+    providerFetch,
     singleHopNetworkFetch,
     getMainWindow,
     subscriptionProviderFactory,
@@ -48,7 +48,7 @@ export async function wireReviewerAndPermissions(ctx: BootContext): Promise<void
   // Bind the classifier, verdict cache, and denial history; streaming providers are adapted to one-shot review calls.
   // Secrets decrypt asynchronously while reviewer wiring is synchronous, so a plan names the credential to pre-read.
   const reviewerProviderPlan = (vendor: string, selectedModel?: string, route?: SystemSubagentRouteIdentity) => createSystemSubagentProviderPlan({
-    settingsService, llmFetch, networkFetch: singleHopNetworkFetch, subscriptionProviderFactory,
+    settingsService, providerFetch, subscriptionProviderFactory,
   }, vendor, selectedModel, route);
   const readReviewerSecrets = async (
     targets: ReadonlyArray<{ vendor: string; model?: string; route?: SystemSubagentRouteIdentity }>,

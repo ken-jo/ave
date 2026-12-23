@@ -4,6 +4,7 @@ import type { getApi } from "../api-client.js";
 import type { RoutineFiredPayload } from "../../../shared/routines-types.js";
 import type { AlertCardClosedReason } from "../../../shared/alerts-types.js";
 import {
+  proposalMessage,
   routeToSuggestionsSession,
   type OverlayContextValue,
   type OverlayItem,
@@ -351,23 +352,39 @@ export function useRoutineOverlay({
     [api],
   );
 
-  // Onboarding acceptance only fills a composer or navigates settings; record every disposition and never start a turn.
+  // Accepting sends the sentence the card shows, or navigates settings. A sentence that was not sent leaves its card
+  // unanswered; every other answer is recorded.
+  const proposalSendsRef = useRef(new Map<string, Promise<boolean>>());
   const handleProposalAnswer = useCallback(
     async (
       overlayItemId: string,
       disposition: OnboardingProposalDisposition,
       chatGroupId: string,
     ) => {
+      const sending = proposalSendsRef.current.get(overlayItemId);
+      if (sending && (disposition === "accepted" || await sending)) return;
       const item = overlayItemsRef.current.get(overlayItemId);
       if (!item || item.source.kind !== "proposal") return;
       const { pluginId, proposalId, action } = item.source;
-      overlayItemsRef.current.delete(overlayItemId);
 
       if (disposition === "accepted") {
-        if (action.kind === "composer") {
+        const message = proposalMessage(action);
+        if (message !== undefined) {
           // The pane whose region showed the card — the focused one, where the user is — the same rule an insertion card inserts by.
           const tile = registry.read(chatGroupId);
-          if (tile) tile.prefillComposer(action.prompt);
+          if (!tile) {
+            console.warn("[ave] onboarding proposal not sent: its conversation is no longer open");
+            return;
+          }
+          const send = tile.sendSuggestion(message).catch((err: unknown) => {
+            console.warn("[ave] onboarding proposal send failed:", errorMessage(err));
+            return false;
+          });
+          proposalSendsRef.current.set(overlayItemId, send);
+          const sent = await send;
+          proposalSendsRef.current.delete(overlayItemId);
+          if (!sent) return;
+          dismissRef.current?.(overlayItemId);
         } else if (action.kind === "settings") {
           // Fail-closed rather than landing on the default tab: manifest
           // validation already rejected a path this build cannot reach, so a
@@ -378,6 +395,7 @@ export function useRoutineOverlay({
           if (path) flushSync(() => onNavigateToSettings(path));
         }
       }
+      overlayItemsRef.current.delete(overlayItemId);
 
       try {
         await api.onboarding.answer(`${pluginId}:${proposalId}`, disposition, locale);

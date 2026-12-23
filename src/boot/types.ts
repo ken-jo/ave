@@ -1,3 +1,4 @@
+import type { ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import type { ChatGroupLifecycle } from "./chat-group-lifecycle.js";
 /** Boot module; shared types + event bus Event handlers live here so every boot/* module
  * publishes/subscribes on the same map. Keeps boot.ts and boot/plugins.ts in sync without a circular dependency. */
@@ -223,6 +224,7 @@ export interface AppServices {
   /** Host requests use the injected system-aware transport so proxy and trust configuration are honored outside the engine.
    * Return redirects without following them so the SSRF guard can revalidate each hop. */
   singleHopNetworkFetch: HostFetchTransport;
+  providerFetch: ProviderFetch;
 }
 
 /** The pane chats' loops, one per workspace tab in a window. A loop is made on a pane's first use and dropped

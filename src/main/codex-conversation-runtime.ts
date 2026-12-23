@@ -1,4 +1,5 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
+import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import { randomUUID } from "node:crypto";
 import { verifyCodexExecutableArtifact, type CodexExecutableArtifact } from "./codex-executable-artifact.js";
 import { spawnCodexNative } from "./codex-native-spawn.js";
@@ -936,7 +937,7 @@ export class CodexConversationRuntime {
         const normalized = this.asRuntimeError(error, "codex-runtime-start-failed");
         this.startPromise = null;
         this.closeTransport(normalized);
-        throw normalized;
+        throw error instanceof SubscriptionProxyError ? error : normalized;
       });
     }
     await this.startPromise;
@@ -951,6 +952,7 @@ export class CodexConversationRuntime {
       throw new CodexConversationRuntimeError("codex-runtime-unavailable");
     }
 
+    const proxy = await subscriptionProxyEnvironment("codex");
     const runtimeHome = validateRuntimeDirectory(this.runtimeHome);
     const sqliteHome = validateRuntimeDirectory(this.sqliteHome);
     const workspaceDir = validateRuntimeDirectory(this.workspaceDir);
@@ -972,7 +974,7 @@ export class CodexConversationRuntime {
           stdio: ["pipe", "pipe", "pipe"],
           windowsHide: true,
           shell: false,
-          env: sanitizedCodexConversationEnvironment(runtimeHome, sqliteHome, runtimeTempDir),
+          env: { ...sanitizedCodexConversationEnvironment(runtimeHome, sqliteHome, runtimeTempDir), ...proxy },
         },
       );
     } catch {

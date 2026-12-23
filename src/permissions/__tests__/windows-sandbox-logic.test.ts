@@ -6,6 +6,7 @@ vi.mock("node:fs", async original => (await import("../../__tests__/support/simu
 import { resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 
@@ -29,6 +30,9 @@ afterEach(() => {
   });
   vi.unstubAllEnvs();
 });
+
+withTemporaryPolicyHome();
+
 describe("Windows filesystem access ordering", () => {
 
   // rankWindowsFsAccess ranks the Windows lists: a write grant at or beneath a denyWrite is handed over as a read grant, and a grant at or beneath a credential file entry is dropped. A change in the rank fails here instead of silently changing what a Windows workspace or plugin root under a write deny can do.

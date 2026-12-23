@@ -1,12 +1,20 @@
+import type { SubscriptionRuntimeId } from "../../../shared/subscription-runtime.js";
+
 /** Requests a view deep in the tree makes to the app shell, which owns panes and surfaces. The shell registers the one
  * handler; a request made while no shell is mounted is refused (false), never queued. */
-export type TerminalAtRequest = {
-  /** The folder the terminal starts in. */
-  dir: string;
-} & (
-  | { projectRoot: string; command?: never }
-  | { projectRoot?: never; command: string }
-);
+export type TerminalAtRequest =
+  | ({
+    /** The folder the terminal starts in. */
+    dir: string;
+    installCommand?: never;
+  } & (
+    | { projectRoot: string; command?: never }
+    /** Typed at the prompt for the user to review; never submitted. */
+    | { projectRoot?: never; command: string }
+  ))
+  /** An install command the user chose to run. It is named by its place in the shared table, so no other text can be
+   * submitted this way, and it starts in the project folder. */
+  | { installCommand: { runtimeId: SubscriptionRuntimeId; commandIndex: number }; dir?: never; projectRoot?: never; command?: never };
 
 let terminalAtHandler: ((request: TerminalAtRequest) => void) | null = null;
 
@@ -73,7 +81,7 @@ export function requestSettingsSection(request: SettingsSectionRequest): boolean
   return true;
 }
 
-/** Ask the shell to open a terminal in `dir`. False when no shell is there to do it. */
+/** Ask the shell to open a terminal, in `dir` or running an install command. False when no shell is there to do it. */
 export function requestTerminalAt(request: TerminalAtRequest): boolean {
   if (terminalAtHandler === null) return false;
   terminalAtHandler(request);

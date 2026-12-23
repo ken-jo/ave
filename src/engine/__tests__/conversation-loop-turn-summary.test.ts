@@ -185,13 +185,15 @@ it("keeps shell choice guidance current on the wire across tool rounds", async (
     expect((await loop.runTurn("Report the value.", undefined, undefined, userKeyboardTurn())).text).toBe("answer");
     expect(fetchResponse).toHaveBeenCalledTimes(2);
 
+    const systemPrompts = new Set<string>();
     for (const [index, [, init]] of fetchResponse.mock.calls.entries()) {
       const body = JSON.parse(String(init?.body)) as {
         messages: { role: string; content: string }[];
         tools: { function: { name: string; description: string } }[];
       };
-      const prompt = body.messages.find((message) => message.role === "system")?.content;
-      expect(prompt).toContain("<available-tools>");
+      const prompt = body.messages.find((message) => message.role === "system")?.content ?? "";
+      expect(prompt).not.toBe("");
+      systemPrompts.add(prompt);
       for (const [name, base, guidance] of [
         ["bash", "Run a non-interactive shell command", "Git Bash runs on the host"],
         ["powershell", "Run a non-interactive PowerShell command", "Get-Location"],
@@ -199,10 +201,11 @@ it("keeps shell choice guidance current on the wire across tool rounds", async (
         const description = body.tools.find((tool) => tool.function.name === name)?.function.description;
         expect(description).toContain(base);
         expect(description?.includes(guidance)).toBe(index === 0);
-        expect(prompt).toContain(`**${name}**: ${base}`);
+        expect.soft(prompt, `System prompt on request ${index + 1}`).not.toContain(base);
         expect.soft(prompt, `System prompt on request ${index + 1}`).not.toContain(guidance);
       }
     }
+    expect(systemPrompts.size).toBe(1);
   } finally {
     setProcessPlatform(originalPlatform);
     __resetActiveSandboxCapabilityForTest();

@@ -228,10 +228,13 @@ export function PluginConfigSchemaForm({
   // Toggle/enum auto-save — fires onSave immediately for the changed key
   // only. The previous debounced full-draft save was retired because it
   // also caused cross-field bleed (same root cause as buildSingleKeyPayload).
+  // While another save runs the control ignores input but stays enabled:
+  // disabling it would take the keyboard focus away.
   // Toggle/enum interactions are typically one click at a time, so the
   // 200ms debounce is unnecessary; remove it to keep semantics clean.
   const updateImmediate = useCallback(
     (key: string, value: unknown) => {
+      if (waiting) return;
       dirtyKeysRef.current.add(key);
       setDraft((prev) => ({ ...prev, [key]: value }));
       if (!requiredSetup && !hasMissingRequiredSecrets && !fieldError(properties[key], value, required.has(key))) {
@@ -248,7 +251,7 @@ export function PluginConfigSchemaForm({
         });
       }
     },
-    [buildSingleKeyPayload, hasMissingRequiredSecrets, persistCleartext, properties, required, requiredSetup],
+    [buildSingleKeyPayload, hasMissingRequiredSecrets, persistCleartext, properties, required, requiredSetup, waiting],
   );
 
   /** Text/number/array — set draft only; explicit per-field Save button persists. */
@@ -393,9 +396,10 @@ export function PluginConfigSchemaForm({
               <NativeSelect
                 id={fieldId}
                 data-setting-id={settingId}
-                disabled={hasMissingRequiredSecrets || waiting}
+                disabled={hasMissingRequiredSecrets}
+                aria-disabled={waiting}
                 size="sm"
-                className="w-full"
+                className="w-full has-[select[aria-disabled=true]]:opacity-50"
                 value={(value ?? prop.default ?? "") as string | number}
                 onChange={(e) => {
                   const raw = e.target.value;
@@ -422,7 +426,9 @@ export function PluginConfigSchemaForm({
                 <Checkbox
                   id={fieldId}
                   data-setting-id={settingId}
-                  disabled={hasMissingRequiredSecrets || waiting}
+                  disabled={hasMissingRequiredSecrets}
+                  aria-disabled={waiting}
+                  className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                   checked={Boolean(value ?? prop.default ?? false)}
                   onCheckedChange={(checked) => updateImmediate(key, checked === true)}
                 />

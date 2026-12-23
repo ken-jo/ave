@@ -55,10 +55,10 @@ function offeredInSession(tool: Tool, sessionId: string | undefined): boolean {
   return sessionId !== undefined && tool.offeredInSession(sessionId);
 }
 
-function schemaEntryForTool(tool: Tool, inputSchema: unknown, forSystemPrompt: boolean): ToolSchemaEntry {
+function schemaEntryForTool(tool: Tool, inputSchema: unknown): ToolSchemaEntry {
   return {
     name: tool.name,
-    get description() { return (forSystemPrompt ? tool.systemPromptDescription : undefined) ?? tool.description; },
+    get description() { return tool.description; },
     input_schema: inputSchema,
     source: tool.source,
     category: tool.category,
@@ -446,9 +446,9 @@ export class ToolRegistry {
     return this.getVisibleTools().filter((tool) => isModelExposedTool(tool) && (tool.availableInWorkspace?.(workspace) ?? true));
   }
 
-  getToolSchemas(workspace?: string, forSystemPrompt = false): ToolSchemaEntry[] {
+  getToolSchemas(workspace?: string): ToolSchemaEntry[] {
     return this.getModelVisibleTools(workspace).filter((tool) => offeredInSession(tool, undefined)).map((tool) =>
-      schemaEntryForTool(tool, tool.toJsonSchema(), forSystemPrompt),
+      schemaEntryForTool(tool, tool.toJsonSchema()),
     );
   }
 
@@ -465,7 +465,7 @@ export class ToolRegistry {
     deferral?: boolean;
     /** Builtins whose surface was absent at turn start (see {@link Tool.deferredInSession}); loaded once in activeToolNames. */
     deferredBuiltinNames?: ReadonlySet<string>;
-  }, forSystemPrompt = false): ToolSchemaEntry[] {
+  }): ToolSchemaEntry[] {
     const active = scope.activePluginIds instanceof Set
       ? scope.activePluginIds
       : new Set(scope.activePluginIds);
@@ -512,7 +512,7 @@ export class ToolRegistry {
       .map((tool) => {
         // Warn and drop malformed schemas without failing the whole turn's tool scope.
         try {
-          return schemaEntryForTool(tool, tool.toJsonSchema(), forSystemPrompt);
+          return schemaEntryForTool(tool, tool.toJsonSchema());
         } catch (err) {
           log.warn(`toJsonSchema failed for '${tool.name}': %s`, (err as Error).message);
           return null;

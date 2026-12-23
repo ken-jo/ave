@@ -1,5 +1,5 @@
 import { triggerIntersection } from "../../../../../test/renderer/setup.js";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { UnifiedSearchPanel, type UnifiedSearchPanelProps } from "../UnifiedSearchPanel.js";
 import { makeMockAveApi, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
@@ -67,7 +67,10 @@ function defaultProps(overrides: Partial<UnifiedSearchPanelProps> = {}): Unified
 }
 
 describe("UnifiedSearchPanel", () => {
+  afterEach(() => { vi.useRealTimers(); });
+
   it("combines conversation, session, starred, routine, and memory results", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     render(<UnifiedSearchPanel {...defaultProps()} />);
 
     const panel = screen.getByTestId("unified-search-panel");
@@ -81,12 +84,13 @@ describe("UnifiedSearchPanel", () => {
     expect(screen.getByText("핀")).toBeTruthy();
     expect(screen.queryByLabelText("날짜 선택")).toBeNull();
 
-    await waitFor(() => {
-      expect(screen.getByText("루틴")).toBeTruthy();
-      expect(screen.getByText("메모리")).toBeTruthy();
-      expect(screen.getAllByText(/뉴스/).length).toBeGreaterThan(0);
-      expect(screen.getByText("검색 메모리")).toBeTruthy();
-    });
+    // Loading the memory catalog restarts the typing delay, so let it finish before the delay runs out.
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(screen.getByText("루틴")).toBeTruthy();
+    expect(screen.getByText("메모리")).toBeTruthy();
+    expect(screen.getAllByText(/뉴스/).length).toBeGreaterThan(0);
+    expect(screen.getByText("검색 메모리")).toBeTruthy();
   });
 
   it("keeps Cmd/Ctrl+F conversation navigation wired through the same panel", () => {

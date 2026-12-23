@@ -797,13 +797,13 @@ export interface PluginHighlightCopy {
 }
 
 /**
- * What accepting a highlight does. Every arm is inert on its own: the host
- * performs the effect, and the two that do anything only move the user — text
- * into the visible composer, or the settings view onto a page and the section
- * within it. Nothing here runs a turn, calls a tool, or reaches the network.
+ * What accepting a proposal does. Every arm is inert on its own: the host
+ * performs the effect, and only when the user presses the card's button — it
+ * sends the sentence the card shows, or moves the settings view onto a page and
+ * the section within it.
  */
 export type PluginOnboardingAction =
-  /** Put `prompt` in the focused conversation's composer, unsent. */
+  /** Send `prompt`, shown whole on the card, as the user's message in the conversation that shows the card. */
   | { kind: "composer"; prompt: string }
   /**
    * Move the settings view to `path`: a settings tab id (`plugin-config`,

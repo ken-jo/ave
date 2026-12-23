@@ -34,6 +34,15 @@ describe("useInputStatusRow", () => {
     expect(result.current.vendorModel).toBe("");
   });
 
+  it("asks for a model instead of naming the default vendor when nothing is chosen", async () => {
+    const settings = fakeAppSettings({
+      llm: { provider: "openai", vendors: { openai: { model: "" } } },
+      activeChatModel: { kind: "none", reason: "no-model-selected" },
+    });
+    const { result } = renderHook(() => useInputStatusRow(apiWith(settings)));
+    await waitFor(() => expect(result.current.vendorModel).toBe(t("modelPicker.choose")));
+  });
+
   it("names the vendor and model when one is active (control)", async () => {
     const settings = fakeAppSettings({ llm: { provider: "openai", vendors: { openai: { model: "gpt-5.4" } } } });
     const { result } = renderHook(() => useInputStatusRow(apiWith(settings)));

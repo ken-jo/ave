@@ -4,7 +4,7 @@ import {
   mergeFinalizeUsage,
   resolveRoundCapText,
 } from "../query-loop.js";
-import type { GenericMessage, StreamEvent, TokenUsage } from "../../llm/types.js";
+import type { GenericMessage, StreamEvent, StreamTurnParams, TokenUsage } from "../../llm/types.js";
 
 function provider(events: StreamEvent[]) {
   return {
@@ -21,6 +21,17 @@ const BASE = {
 };
 
 describe("finalizeAfterRoundCap", () => {
+  it("sends no signed thinking, which is bound to the tools this request leaves out", async () => {
+    const streamTurn = vi.fn(async function* (_params: StreamTurnParams) {});
+    await finalizeAfterRoundCap({
+      ...BASE,
+      messages: [...BASE.messages, { role: "assistant", content: "reading", thinkingBlocks: [{ thinking: "plan", signature: "sig" }] }],
+      provider: { streamTurn } as never,
+    });
+    expect(streamTurn.mock.calls[0]?.[0].messages[1]).toMatchObject({ content: "reading" });
+    expect(JSON.stringify(streamTurn.mock.calls[0]?.[0].messages)).not.toContain("sig");
+  });
+
   it("returns the collected hand-off text and usage", async () => {
     const usage: TokenUsage = { inputTokens: 10, outputTokens: 4 };
     const result = await finalizeAfterRoundCap({

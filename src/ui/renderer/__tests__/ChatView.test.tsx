@@ -1985,10 +1985,10 @@ describe("ChatView", () => {
     expect(api.chatNew).toHaveBeenCalledTimes(calls);
     const sourceInput = current.getByTestId(TEST_IDS.composerTextarea);
     expect(sourceInput).toHaveFocus();
-    expect(app.getByTestId("notification-bell-count")).toHaveTextContent("1");
+    expect(app.getByTestId("notification-bell")).toHaveAccessibleName(/알림 1개$/);
     await user.keyboard(" x");
     expect(sourceInput).toHaveValue(" x");
-    expect(app.getByTestId("notification-bell-count")).toHaveTextContent("1");
+    expect(app.getByTestId("notification-bell")).toHaveAccessibleName(/알림 1개$/);
     expect(api.chatNew).toHaveBeenCalledTimes(calls);
     fireEvent.change(sourceInput, { target: { value: "" } });
     await act(async () => { fireEvent.click(current.getByTestId("status-toast-dismiss")); });
@@ -3543,14 +3543,14 @@ describe("ChatView — userApprovalHit disclosure history", () => {
       fire({ toolName: "fs_write", scope: "persistent", verdictAtApproval: "low" });
     });
     expect(container.querySelector('[data-testid="status-toast"]')).toBeNull();
-    expect(container.querySelector('[data-testid="notification-bell-count"]')?.textContent).toBe("1");
+    expect(container.querySelector('[data-testid="notification-bell"]')).toHaveAccessibleName(/알림 1개$/);
     await openBell();
     const row = hit("low");
     expect(row?.textContent).toContain("권한 메모리 적용");
     expect(row?.textContent).toContain("fs_write");
     expect(row?.textContent).toContain("영구");
     expect(row?.textContent).toContain("LOW");
-    expect(container.querySelector('[data-testid="notification-bell-count"]')).toBeNull();
+    expect(container.querySelector('[data-testid="notification-bell"]')).toHaveAccessibleName(/알림 0개$/);
   });
 
   it("session-scope hits show the session label", async () => {
@@ -3601,7 +3601,7 @@ describe("ChatView — userApprovalHit disclosure history", () => {
     await act(async () => {
       fire({ toolName: "fs_read_again", scope: "session", verdictAtApproval: "low" });
     });
-    expect(container.querySelector('[data-testid="notification-bell-count"]')?.textContent).toBe("1");
+    expect(container.querySelector('[data-testid="notification-bell"]')).toHaveAccessibleName(/알림 1개$/);
     await openBell();
     expect(hit("low")?.textContent).toContain("fs_read_again");
   });

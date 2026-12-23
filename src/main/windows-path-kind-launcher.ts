@@ -71,7 +71,11 @@ async function readWindowsOemCodePage(): Promise<number> {
   }
 }
 
-/** Dispatch synchronously while the file and its parents are held. An async child is opened before spawn returns. */
+/**
+ * Dispatch synchronously while the file and its parents are held. An async child is opened before spawn returns.
+ * Do not start child processes from a worker thread on Windows: such a child can inherit this call's pipe, and the synchronous call
+ * then waits until that child ends.
+ */
 export function withWindowsPathKindHelper<T>(launch: (helper: string, identify?: () => string) => T, resourcePath = getHostResources().resourcePath): T {
   if (!pinned()) {
     const helper = resolveWindowsPathKindHelper(resourcePath);

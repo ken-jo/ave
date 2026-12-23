@@ -9,7 +9,7 @@ import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
 import { type BackgroundCall, setBackgroundUsageRecorder } from "../background-usage.js";
 import type { LLMProvider, StructuredOutputRequest } from "../llm/types.js";
-import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 
 const { createProvider, streamTurn } = vi.hoisted(() => {
   const streamTurn = vi.fn(async function* () {
@@ -63,7 +63,7 @@ function fixture() {
     settings.llm = mergeLlmPatch(settings.llm, value, settings.marketplace.installedProviderPresets);
   };
   return { settings, secrets, getSecret, selection, storedSelection, patch,
-    deps: { settingsService, networkFetch: unusedNetworkFetch, subscriptionProviderFactory } };
+    deps: { settingsService, providerFetch: unusedProviderFetch, subscriptionProviderFactory } };
 }
 
 beforeEach(() => vi.clearAllMocks());

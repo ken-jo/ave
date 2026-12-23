@@ -407,8 +407,6 @@ vi.mock("../../main/notification-service.js", () => ({
     fire = vi.fn();
   },
 }));
-vi.mock("../../main/safe-llm-fetch.js", () => ({ createSafeLlmFetch: vi.fn(() => vi.fn()),
-}));
 vi.mock("../../main/skill-store.js", () => ({
   SkillStore: class {
     listCatalogSync = vi.fn(() => []);
@@ -888,6 +886,7 @@ describe("bootstrap() integration lock", () => {
         "pluginWindows",
         "postTurnHookChain",
         "preferenceRefreshService",
+        "providerFetch",
         "pythonPath",
         "pythonRuntime",
         "refreshActiveLlmWildcard",

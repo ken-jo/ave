@@ -37,7 +37,7 @@ type Api = ReturnType<typeof getApi>;
 type ChatState = ReturnType<typeof useChatState>;
 type Sessions = ReturnType<typeof useCurrentSession>;
 type Settings = ReturnType<typeof useSettings>;
-type ComposeOutgoingFn = (raw: string) => ReturnType<typeof composeOutgoingUtil>;
+type ComposeOutgoingFn = (raw: string, attachments: Attachment[]) => ReturnType<typeof composeOutgoingUtil>;
 
 /**
  * The host answers a refused send with a resolved value, not a rejection:
@@ -146,7 +146,7 @@ export interface ComposerSendOptions {
   appSource?: string;
   /** The host-chrome template selection behind a plugin-prompt send; main resolves and validates it. */
   pluginPromptId?: string;
-  /** A confirmed suggestion runs independently of the composer. */
+  /** A confirmed suggestion runs independently of the composer: no draft, attachment or composer shortcut is used. */
   preserveComposer?: boolean;
   /** Notify the caller after the host accepts the send. */
   onAccepted?: () => void;
@@ -219,7 +219,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // Renderer only performs UX-level shortcuts for typed composer input. Main owns the authoritative trust-origin
       // classification.
 
-      if (mode === "default") {
+      if (mode === "default" && !opts?.preserveComposer) {
         if (await handleCompactCommand(trimmed)) {
           if (debugStreamEnabled) debugLog("handleAsk", "skip:compact-command-handled");
           setQuestion("");
@@ -278,7 +278,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // provider input; normal files retain Ave's governed read-tool flow.
       // Missing/pending capability projections fail closed rather than relying
       // on an inactive API-key vendor setting.
-      const interactiveComposerSend = mode === "default";
+      const interactiveComposerSend = mode === "default" && !opts?.preserveComposer;
       const hasImageAttachment = interactiveComposerSend
         && attachments.some((attachment) => attachment.kind === "image");
       const hasFileAttachment = interactiveComposerSend
@@ -331,13 +331,13 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // left to put back. Restoring only the text would leave the draft carrying
       // `[Resource #1]` with no attachment behind it: a dangling reference that resends
       // as a marker the model cannot resolve, silently.
-      const draftAttachments = attachments;
       const clearComposer = !opts?.preserveComposer;
+      const draftAttachments = clearComposer ? attachments : [];
       if (clearComposer) setQuestion("");
       // Staged modes send the enveloped text VERBATIM — composeOutgoing's composer affordances (attachment markers, persona
       // prompt) belong to typed input only.
       const composed = mode === "default"
-        ? composeOutgoing(trimmed)
+        ? composeOutgoing(trimmed, draftAttachments)
         : composeImportedTriggerOutgoing(trimmed);
       const outgoing = composed.text;
       // The row holds the pasted text itself, as after a reload: editing it resends what the row holds.
@@ -363,6 +363,11 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         appendUserEntry(displayText, opts?.injectHint);
       }
       const pluginPromptId = mode === "plugin-prompt" ? opts?.pluginPromptId : undefined;
+      // The send resolves when its turn ends; the turn's first frame says the host took it.
+      const sendRequestId = mode === "default" && opts?.onAccepted ? crypto.randomUUID() : undefined;
+      const stopAdmissionWatch = sendRequestId === undefined ? undefined : api.onChatStream((event) => {
+        if (event.type === "user_message" && event.sendRequestId === sendRequestId) notifyAccepted();
+      });
       try {
         const result = await api.chatSend(
           outgoing,
@@ -374,6 +379,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
             expectedSessionId: currentSessionId,
             ...(interrupt ? { interrupt: true } : {}),
             ...(pluginPromptId ? { pluginPromptId } : {}),
+            ...(sendRequestId ? { sendRequestId } : {}),
           },
         );
         const refusal = chatSendRefusal(result);
@@ -390,7 +396,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         if (!ownsHostStream()) return;
         notifyRefused();
         if (activeRequestRef.current !== request) return;
-        const restoreDraft = mode === "default";
+        const restoreDraft = interactiveComposerSend;
         if (currentSessionIdRef.current !== currentSessionId) {
           if (restoreDraft) {
             const parked = takeComposerDraft(currentSessionId);
@@ -444,6 +450,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
           setQuestion((current) => (current.length > 0 ? current : q));
         }
       } finally {
+        stopAdmissionWatch?.();
         request.settled = true;
         const turnMatch = activeRequestRef.current === request;
         if (debugStreamEnabled) {

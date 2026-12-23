@@ -126,6 +126,28 @@ describe("ConversationLoop branchFromCheckpoint", () => {
     expect(hasOrphanedToolCall).toBe(false);
   });
 
+  it.each([
+    ["added", []],
+    ["written into an older boundary row", [{ role: "user" as const, content: "[Compact]", meta: { compactBoundary: true, compactNum: 1 } }]],
+  ])("drops signed thinking when the summary is %s, since it was produced without it", async (_label, boundary) => {
+    const signed = (id: string) => ({
+      role: "assistant" as const, content: "", toolCalls: [{ id, name: "foo", input: {} }], thinkingBlocks: [{ thinking: id, signature: `sig-${id}` }],
+    });
+    const result = (toolUseId: string) => ({ role: "tool_result" as const, toolUseId, toolName: "foo", content: "ok" });
+    const rows = [...boundary, { role: "user" as const, content: "go" }, signed("a"), result("a"), signed("b"), result("b")];
+    const checkpoint = { compactNum: 2, messageCountAtTrigger: rows.length };
+    const branch = async (summary?: string) => {
+      const { loop, savedSessions } = makeLoop([{ ...checkpoint, ...(summary ? { summary } : {}) }], rows);
+      return JSON.stringify(savedSessions.get((await loop.branchFromCheckpoint(2)).newSessionId));
+    };
+    const branched = await branch("what happened before");
+    expect(branched).toContain("what happened before");
+    expect(branched).toContain('"id":"b"');
+    expect(branched).not.toContain("sig-");
+    // Without a summary the rows are unchanged, and so is what each block follows.
+    expect(await branch()).toContain("sig-b");
+  });
+
   it("loads from snapshot, slices to messageCountAtTrigger, and persists branch metadata", async () => {
     const { loop, memoryManager, savedSessions, savedMetadata } = makeLoop([
       { compactNum: 1, messageCountAtTrigger: 2 },

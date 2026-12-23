@@ -22,16 +22,20 @@ this app does not serve.
 
 ## What To Declare
 
-Ave 0.16.0 serves protocol `"5"`. An extension using the device-code
-methods added in this release declares:
+Ave 0.17.0 serves protocol `"5"`. An extension that declares
+`runtimeDependencies` or calls `publishWorkerOutput`, both added in this
+release, declares:
 
 ```jsonc
 "extensions": {
   "ai.agent-connector.ave": {
-    "requires": { "hostProtocol": "5", "minAppVersion": "0.16.0" }
+    "requires": { "hostProtocol": "5", "minAppVersion": "0.17.0" }
   }
 }
 ```
+
+An extension whose newest feature is device-code authentication declares
+`minAppVersion: "0.16.0"`.
 
 **Ave 0.15.0 is the first protocol-5 release.** It requires host-issued loopback
 OAuth state and a declared worker control mode. Protocol 4 was never released;
@@ -73,8 +77,9 @@ An extension repository copies the public types from an Ave git ref into
 - `schemas/plugin-manifest.schema.json`
 - `schemas/plugin-host-protocol/5/protocol.schema.json`
 
-The public-type copy requires no signature or sha256 pin. Use the `v0.16.0` git
-tag for the contract that includes the new device-code methods. The `v0.15.0`
+The public-type copy requires no signature or sha256 pin. Use the `v0.17.0` git
+tag for the contract that includes `runtimeDependencies` and
+`publishWorkerOutput`, and `v0.16.0` for the device-code methods. The `v0.15.0`
 tag records the first protocol-5 contract. The v0.14.0 bundle remains available
 for existing consumers.
 

@@ -1,11 +1,10 @@
 /** Use the desktop network stack for OS proxy resolution and trust-store support. */
 import { net } from "electron";
 import { Readable } from "node:stream";
-import { createSafeLlmFetch } from "../../main/safe-llm-fetch.js";
 import type { BootHost } from "../host-runtime.js";
 import { REDIRECT_STATUSES, type HostFetchTransport } from "../../main/host-fetch-guard.js";
 
-export function createDesktopNetworkFetch(): Pick<BootHost, "networkFetch" | "singleHopNetworkFetch" | "llmFetch"> {
+export function createDesktopNetworkFetch(): Pick<BootHost, "networkFetch" | "singleHopNetworkFetch"> {
   const electronNetFetch = net.fetch.bind(net);
   const createElectronFetch = (fetchImpl: typeof electronNetFetch): typeof fetch =>
     (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -16,9 +15,8 @@ export function createDesktopNetworkFetch(): Pick<BootHost, "networkFetch" | "si
       });
     }) as typeof fetch;
   const networkFetch = createElectronFetch(electronNetFetch);
-  const llmFetch = createSafeLlmFetch(electronNetFetch);
 
-  return { networkFetch, singleHopNetworkFetch: createSingleHopFetch(), llmFetch };
+  return { networkFetch, singleHopNetworkFetch: createSingleHopFetch() };
 }
 
 /** Return redirects without following them, regardless of init.redirect; callers recheck policy on every hop. */

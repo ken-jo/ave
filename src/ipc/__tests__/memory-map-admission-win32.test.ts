@@ -1,3 +1,4 @@
+import { unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import * as atomicFile from '../../lib/atomic-file.js';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -137,7 +138,7 @@ describe.each(['container', 'unconfined', 'projection'] as const)('%s Cancel', r
       signal.throwIfAborted();
     });
     const note = { id: '11111111-1111-4111-8111-111111111111', filename: 'example.md', title: 'Example', content: 'Memory' };
-    registerWindowsMemoryMapHandlers({
+    registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
       settingsService: { get: (key: string) => key === 'memoryEmbedding'
         ? { localModelPath: state.root, localInferenceWithoutSandbox: true } : undefined },
       memoryManager: { readMemoryPanelCatalog: () => ({ notes: [note] }) },
@@ -249,7 +250,7 @@ it.each(['catalog scan fails', 'scope options change before takeover'] as const)
   const note = { id: randomUUID(), filename: 'example.md', title: 'Example', content: 'Memory' };
   const readCatalog = vi.fn(() => ({ notes: [note] }));
   let projectName = 'example';
-  registerWindowsMemoryMapHandlers({
+  registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
     settingsService: { get: (key: string) => key === 'memoryEmbedding' ? { localModelPath: state.root } : undefined },
     memoryManager: { readMemoryPanelCatalog: readCatalog },
   } as unknown as IpcDeps, () => ({ ok: true, options: { projectRoot: state.root, projectName } }));
@@ -310,7 +311,7 @@ it('keeps the replacement running while a superseded scope polls status and face
     signal.throwIfAborted();
     return buildGraph(task.input, { embed: async () => [], dispose: async () => {} }, () => {});
   });
-  registerWindowsMemoryMapHandlers({
+  registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
     settingsService: { get: (key: string) => key === 'memoryEmbedding' ? { localModelPath: state.root } : undefined },
     memoryManager: { readMemoryPanelCatalog: () => ({ notes: [] }) },
   } as unknown as IpcDeps, raw => ({ ok: true, options: raw as typeof a.scope }));
@@ -370,7 +371,7 @@ it('returns the graph committed before resolved scope options change', async () 
   const note = { id: randomUUID(), filename: 'example.md', title: 'Example', content: 'Original' };
   const scope = { projectRoot: 'D:/example/project' };
   let projectName = 'project';
-  registerWindowsMemoryMapHandlers({
+  registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
     settingsService: { get: (key: string) => key === 'memoryEmbedding' ? { localModelPath: state.root } : undefined },
     memoryManager: { readMemoryPanelCatalog: () => ({ notes: [note] }) },
   } as unknown as IpcDeps, () => ({ ok: true, options: { ...scope, projectName } }));
@@ -432,7 +433,7 @@ describe.each(['unconfined', 'container'] as const)('%s admission', route => {
         }, () => {});
       });
       const note = { id: '11111111-1111-4111-8111-111111111111', filename: 'example.md', title: 'Example', content: 'Memory' };
-      registerWindowsMemoryMapHandlers({
+      registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
         settingsService: { get: (key: string) => key === 'memoryEmbedding'
           ? { localModelPath: state.root, localInferenceWithoutSandbox: route === 'unconfined' } : undefined },
         memoryManager: { readMemoryPanelCatalog: () => ({ notes: [note] }) },
