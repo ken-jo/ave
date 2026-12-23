@@ -453,6 +453,19 @@ export class LibreOfficeSessionPool {
     return Promise.race([run, queueInterrupted]);
   }
 
+  isReusable(sessionId: string): boolean {
+    const session = this.sessions.get(sessionId);
+    return session?.runtime?.resident?.ended === false && !session.failure && !session.closing;
+  }
+
+  /** A failed or ended instance, or one of an installation admitted anew since, never serves the next document. */
+  async replaceStale(sessionId: string, installation: VerifiedDocumentEngineInstallation): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (session && (session.failure || session.closing || session.runtime?.resident?.ended || session.installation !== installation)) {
+      await this.releaseSession(sessionId);
+    }
+  }
+
   async releaseSession(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId);
     if (!session) return;
