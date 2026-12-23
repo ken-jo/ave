@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { realpathSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
@@ -49,6 +50,7 @@ function setup(extra: object = {}) {
     runItem: vi.fn(async () => ({ status: "completed", output: "secret output" })),
     decidePlan: vi.fn(async () => ({ result: { ok: true, status: "approved" } })),
     retryStage: vi.fn(async () => ({ ok: true })),
+    decideStageGate: vi.fn(async () => ({ ok: true, status: "approved" })),
     cancelRun: vi.fn(() => ({ ok: true })),
     steerRun: vi.fn(() => ({ ok: true, messageId: "m" })),
     openStageJoin: vi.fn(async (_id: number, _input: object, open: (path: string) => Promise<boolean>) => ({ ok: await open("/work/a/join") })),
@@ -141,6 +143,36 @@ describe("a decision on the board", () => {
     expect(engine.decidePlan).not.toHaveBeenCalled();
     expect(engine.retryStage).not.toHaveBeenCalled();
     expect(engine.openStageJoin).not.toHaveBeenCalled();
+  });
+
+  it("Create and run: is refused when the core receives another item than the person made", async () => {
+    const { event, store, engine, token } = setup();
+    // The project folder is looked up on disk.
+    const projectRoot = realpathSync(import.meta.dirname);
+    authorized.add(projectRoot);
+    const input = { title: "Plan", templateId: "weekly", projectRoot };
+    const launch = { templateId: "weekly", version: 1, graphHash: HASH, projectRoot };
+    const add = async (replace: (frame: string) => string) => {
+      const intent = await token(WORK_BOARD.add, input, launch);
+      return swapped(replace, async () => invoke(WORK_BOARD.add, event, input, launch, intent));
+    };
+    expect(await add(frame => frame.replaceAll('"title":"Plan"', '"title":"Other"'))).toEqual({ status: "invalid", reason: "user-gesture-required" });
+    expect(store.create).not.toHaveBeenCalled();
+    expect(engine.runItem).not.toHaveBeenCalled();
+    expect(await add(frame => frame)).toMatchObject({ status: "created" });
+    expect(engine.runItem).toHaveBeenCalledOnce();
+  });
+
+  it("approves an output only for a project the board shows", async () => {
+    const { event, engine, show, token } = setup();
+    const output = { runId: RUN, stageId: "a", attempt: 1, resultHash: HASH, outputHash: HASH, decision: "approve" };
+    const approve = async () => invoke(WORK_BOARD.decideStage, event, 7, output, await token(WORK_BOARD.decideStage, 7, output));
+    await show("/work/b");
+    expect(await approve()).toEqual({ ok: false, reason: "not_found" });
+    expect(engine.decideStageGate).not.toHaveBeenCalled();
+    await show("/work/a");
+    expect(await approve()).toMatchObject({ ok: true });
+    expect(engine.decideStageGate).toHaveBeenCalledOnce();
   });
 
   it("stops or steers only the run and with the words the person confirmed", async () => {
