@@ -92,6 +92,29 @@ describe("missing deny parents", () => {
     expect(rankMxcLists(marker, exists)).toEqual({ readwrite: [root], readonly: [], denied: [store] });
   });
 
+  it.runIf(process.platform === "win32")("holds an absent config.worktree read-only and watched only on a runtime proven to block creating it", () => {
+    withMxcWorkspace((workspace) => {
+      const store = join(workspace, ".git");
+      const registration = join(store, "worktrees", "linked");
+      mkdirSync(registration, { recursive: true });
+      const configs = [join(store, "config.worktree"), join(registration, "config.worktree")];
+      const orphan = join(store, "modules", "child", "config.worktree");
+      const commondir = join(store, "commondir");
+      const denyWrite = [...configs, commondir];
+      const rows = { ...policy([]), allowWrite: [workspace], denyWrite, requiredWriteDenies: denyWrite };
+      const supported = vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+      const watched = [watchedUnder(store)(configs[0]), watchedUnder(registration)(configs[1])];
+      expect(rankAdmittedMxcLists(rows)).toEqual({ readwrite: [workspace], readonly: configs, denied: [commondir], watched });
+      expect(rankMxcLists(rows, existsSync)).toEqual({ readwrite: [workspace], readonly: configs, denied: [commondir], watched: configs });
+      expect(rankAdmittedMxcLists({ ...rows, denyWrite: [orphan], requiredWriteDenies: [orphan] }).readonly).toEqual([]);
+      // A read deny on the same name still wins.
+      expect(rankAdmittedMxcLists({ ...rows, denyRead: [configs[0]] }).denied).toContain(configs[0]);
+      supported.mockReturnValue(false);
+      expect(rankAdmittedMxcLists(rows)).toEqual({ readwrite: [workspace], readonly: [], denied: denyWrite });
+      expect(rankMxcLists(rows, existsSync)).toEqual({ readwrite: [workspace], readonly: [], denied: denyWrite });
+    });
+  });
+
   it.runIf(process.platform === "win32")("ends in a quarantine violation when a run creates an alternates file the ranking held read-only", async () => {
     const workspace = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-alternates-")));
     try {

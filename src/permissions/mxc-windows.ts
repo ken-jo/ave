@@ -1139,7 +1139,7 @@ export function mxcPolicyRows(model: PolicyModel): MxcPolicyRows {
 
 // The same ranking over row spellings and caller-supplied lookups, with no admission. No launch uses it; its tests pin the ranking
 // and the pattern walk on simulated layouts.
-// Drop grants piercing protected floors except explicit history read exceptions; write denies downgrade grants to read-only. Missing write-deny targets stay denied, except the absent alternates names held read-only and watched (absentAlternatesName). Preserve nested read denies, omit redundant denied ancestors, and drop nonexistent grants.
+// Drop grants piercing protected floors except explicit history read exceptions; write denies downgrade grants to read-only. Missing write-deny targets stay denied, except the absent names held read-only and watched (absentHeldName). Preserve nested read denies, omit redundant denied ancestors, and drop nonexistent grants.
 export function rankMxcRowsBySpelling(
   model: PolicyModel,
   exists: (path: string) => boolean,
@@ -1191,7 +1191,7 @@ export function rankMxcRowsBySpelling(
   const heldAbsent: string[] = [];
   for (const deny of dedupe(denyWrite)) {
     if (!readwrite.some((grant) => strictlyUnder(deny, grant))) continue;
-    const absentHeld = !exists(deny) && absentAlternatesName(deny, exists(winPath.dirname(deny)));
+    const absentHeld = !exists(deny) && absentHeldName(deny, exists(winPath.dirname(deny)));
     if ((exists(deny) || absentHeld) && !readDenied(deny)) {
       readonlyOut.push(deny);
       if (absentHeld) heldAbsent.push(deny);
@@ -1758,7 +1758,7 @@ function rankAdmittedMxcFilesystem(
     const denyDepth = Math.max(-1, ...activeReadDenies.filter(read => within(read, deny)).map(read => read.chain.length));
     const grantDepth = Math.max(-1, ...allows.filter(grant => within(grant, deny)).map(grant => grant.chain.length));
     if (deny.kind === "missing" && denyDepth < grantDepth
-      && absentAlternatesName(deny.target, foldPath(winPath.dirname(deny.target)) === foldPath(deny.anchorTarget))) {
+      && absentHeldName(deny.target, foldPath(winPath.dirname(deny.target)) === foldPath(deny.anchorTarget))) {
       reads.push(deny);
       heldAbsent.push(deny);
     }
@@ -1889,9 +1889,14 @@ function rankAdmittedMxcFilesystem(
 // row answers reads with not-found and blocks creating the name by Set-Content, rename, copy and hard link, and the folder
 // stays writable. The row is also watched: that is the fail-closed backstop if the runtime changes, so a created name ends the
 // run in a quarantine violation.
-function absentAlternatesName(target: string, parentExists: boolean): boolean {
+// Git also stops on an unreadable config.worktree when extensions.worktreeConfig is on. That file can name programs git runs,
+// so it is held this way only on a runtime proven to block creating it; elsewhere it stays denied.
+function absentHeldName(target: string, parentExists: boolean): boolean {
+  if (!parentExists) return false;
+  const name = winPath.basename(target);
+  if (/^config\.worktree$/iu.test(name)) return hostSupportsVacantGitRows();
   const parent = winPath.dirname(target);
-  return parentExists && /^(?:http-)?alternates$/iu.test(winPath.basename(target))
+  return /^(?:http-)?alternates$/iu.test(name)
     && /^info$/iu.test(winPath.basename(parent)) && /^objects$/iu.test(winPath.basename(winPath.dirname(parent)));
 }
 
