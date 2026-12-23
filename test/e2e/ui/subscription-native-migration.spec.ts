@@ -34,8 +34,8 @@ for (const locale of ["en", "ko"] as const) {
           const error = page.getByTestId("subscription-provider:claude-code:error");
           await expect(error).toHaveText(nativeMigration
             ? locale === "en"
-              ? "This subscription runtime requires a native installation. Run claude install or use the official native installer, then remove the npm-installed copy and check again."
-              : "이 구독 실행 환경은 네이티브 설치가 필요합니다. claude install 또는 공식 네이티브 설치 프로그램으로 설치한 다음 npm으로 설치한 복사본을 제거하고 다시 확인하세요."
+              ? "This subscription needs the provider's native program, not its npm package. For Claude Code, run claude install or use its official installer; for Kimi Code, use its official installer and choose the new file. Then remove the npm copy and check again."
+              : "이 구독에는 npm 패키지가 아니라 제공사의 네이티브 프로그램이 필요합니다. Claude Code는 claude install 또는 공식 설치 프로그램으로 설치하고, Kimi Code는 공식 설치 프로그램으로 설치한 뒤 새 파일을 선택하세요. 그다음 npm으로 설치한 복사본을 제거하고 다시 확인하세요."
             : locale === "en"
               ? "The subscription runtime publisher could not be verified. Follow the official setup guide to verify or reinstall it, then check again."
               : "구독 실행 환경의 배포자를 확인할 수 없습니다. 공식 설치 안내에 따라 서명을 확인하거나 다시 설치한 뒤 다시 확인하세요.");

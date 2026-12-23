@@ -16,7 +16,6 @@ import type { SubscriptionImageAttachmentLimits } from "../shared/subscription-r
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   ACP_SUBSCRIPTION_RUNTIME_MANIFESTS,
-  resolveAcpSubscriptionExecutable,
   sanitizedAcpSubscriptionEnvironment,
   type AcpSubscriptionRuntimeManifest,
 } from "./acp-subscription-runtime-client.js";
@@ -157,8 +156,8 @@ export interface AcpSubscriptionHostRequestObservation {
 
 export interface AcpSubscriptionSessionClientOptions {
   provider: AcpSubscriptionProviderId;
-  // Previously picker-approved canonical executable; it is revalidated before spawn.
-  executablePath: string;
+  // The program to start now, after its full check.
+  resolveExecutable: () => Promise<string>;
   // Existing app-owned, isolated provider data directory.
   runtimeHome: string;
   // Existing app-owned isolated workspace. Never pass a user project directly.
@@ -175,8 +174,6 @@ export interface AcpSubscriptionSessionClientOptions {
   onPlanUsage?: (windows: readonly SubscriptionPlanUsageWindow[]) => void;
   // Test seam; production uses the managed-child registry.
   spawn?: SpawnAcpRuntime;
-  // Test seam; production reuses the executable validator from the auth client.
-  resolveExecutable?: (candidate: string) => Promise<string>;
   // Test seam for launch options and environment construction.
   platform?: NodeJS.Platform;
   clientVersion?: string;
@@ -385,7 +382,6 @@ function spawnAcpSessionRuntime(
 export class AcpSubscriptionSessionClient {
   private readonly manifest: AcpSubscriptionRuntimeManifest;
   private readonly spawn: SpawnAcpRuntime;
-  private readonly resolveExecutable: (candidate: string) => Promise<string>;
   private readonly platform: NodeJS.Platform;
   private readonly clientVersion: string;
   private readonly requestTimeoutMs: number;
@@ -408,8 +404,6 @@ export class AcpSubscriptionSessionClient {
     this.manifest = ACP_SUBSCRIPTION_RUNTIME_MANIFESTS[options.provider];
     this.spawn = options.spawn ?? spawnAcpSessionRuntime;
     this.platform = options.platform ?? process.platform;
-    this.resolveExecutable = options.resolveExecutable
-      ?? ((candidate) => resolveAcpSubscriptionExecutable(candidate, this.platform));
     this.clientVersion = options.clientVersion ?? getAveAppVersion();
     this.requestTimeoutMs = timeoutWithin(options.requestTimeoutMs, DEFAULT_REQUEST_TIMEOUT_MS);
     this.promptTimeoutMs = timeoutWithin(options.promptTimeoutMs, DEFAULT_PROMPT_TIMEOUT_MS);
@@ -523,7 +517,7 @@ export class AcpSubscriptionSessionClient {
     const proxy = await subscriptionProxyEnvironment(this.options.provider);
     let executable: string;
     try {
-      executable = await this.resolveExecutable(this.options.executablePath);
+      executable = await this.options.resolveExecutable();
       await this.requireRuntimeDirectories();
     } catch (error) {
       if (error instanceof AcpSubscriptionSessionError) throw error;

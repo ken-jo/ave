@@ -7,13 +7,17 @@ describe("isSubscriptionRuntimeProvableOnUse", () => {
     ["claude-code", "ready", "connected", true],
     ["claude-code", "unverified", "connected", true],
     ["claude-code", "unverified", "signed-out", false],
-    ["claude-code", "unverified", "unknown", false],
+    ["claude-code", "unverified", "unknown", true],
     ["claude-code", "ready", "pending", false],
     ["claude-code", "not-configured", "connected", false],
     ["claude-code", "unavailable", "connected", false],
-    ["kimi-code", "unverified", "connected", false],
-    ["grok-build", "unverified", "connected", false],
-  ] as const)("%s, %s, %s: %s", (provider, runtime, connection, provable) => {
-    expect(isSubscriptionRuntimeProvableOnUse({ provider, runtime, connection })).toBe(provable);
+    ["kimi-code", "unverified", "unknown", true],
+    ["grok-build", "unverified", "unknown", true],
+    ["kimi-code", "unverified", "signed-out", false],
+    ["kimi-code", "ready", "unknown", false],
+    ["grok-build", "not-configured", "unknown", false],
+    ["grok-build", "unavailable", "unknown", false],
+  ] as const)("%s, %s, %s: %s", (_provider, runtime, connection, provable) => {
+    expect(isSubscriptionRuntimeProvableOnUse({ runtime, connection })).toBe(provable);
   });
 });
