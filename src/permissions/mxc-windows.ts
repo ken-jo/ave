@@ -1539,7 +1539,8 @@ function scanProtectedReadRows(
       if (matched !== undefined) classes.set(path, matched);
       if (name === "head" && kind === "file") contexts.add(winPath.dirname(path));
     }
-    return kind === "directory";
+    // One deny row covers a matched folder. A readable hard link to a file below it still refuses by its link count.
+    return kind === "directory" && !classes.has(path);
   };
   for (const grant of grants) {
     spend();
