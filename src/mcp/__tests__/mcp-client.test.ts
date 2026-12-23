@@ -899,13 +899,14 @@ describe("StdioTransport — regression", () => {
     const projection = projections[0];
     if (!projection) throw new Error("Missing portable stdio projection");
     const { spawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    spawnMock.mockImplementationOnce((command, args, options) => spawn(command, [...(args ?? [])], options as import("node:child_process").SpawnOptions));
+    // The server and the watcher that ends its group with the app.
+    spawnMock.mockImplementation((command, args, options) => spawn(command, [...(args ?? [])], options as import("node:child_process").SpawnOptions));
     const client = new McpClient({ ...projection.config, apiKey: "fixture-token" },
       governanceWithPolicy(buildPolicy([projection.approval])), new ToolRegistry(), stubbedGlobalNetworkFetch,
       undefined, undefined, undefined, projection.assertLaunchCurrent);
     try {
       await client.connect();
-      expect(spawnMock).toHaveBeenCalledOnce();
+      expect(spawnMock.mock.calls.filter(([, args]) => args?.some((arg) => arg.endsWith("server.cjs")))).toHaveLength(1);
       expect(JSON.parse(readFileSync(join(dataRoot, "launch.json"), "utf8"))).toEqual({
         cwd: packageRoot, PLUGIN_ROOT: packageRoot, args: ["./literal", `--value=${dataRoot}`, "", `\${UNKNOWN}`],
         CONFIG: `root=${packageRoot}`, TOKEN: "fixture-token",
