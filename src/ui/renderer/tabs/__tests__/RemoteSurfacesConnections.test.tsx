@@ -166,7 +166,7 @@ describe("the list", () => {
     const { own, openExternalUrl } = await open({ ...EMPTY,
       outgoing: [
         { id: "o1", name: "office", state: "connected", origin: "https://office.example.ts.net" },
-        { id: "o2", name: "attic", state: "offline", origin: null },
+        { id: "o2", name: "attic", state: "offline", origin: "https://attic.example.ts.net" },
         { id: "o3", name: "cellar", state: "ended", origin: null },
       ],
       workers: [{ computerId: "o1", name: "office", folders: [{ id: "f1", name: "shop-api" }], state: "connected" }],

@@ -82,7 +82,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
           <Row key={id} name={name} kind={t("connections.kindOpensThere")} detail={t(STATE_KEYS[state])} live={state === "connected"}>
             {state === "ended" ? action(t("connections.clear"), t("connections.clearNamed", { name }), () => { void change(() => own.cut(id)); }) : (
               <>
-                {action(t("connections.open"), t("connections.openNamed", { name }), () => { void openComputer(id, name, origin); }, origin === null)}
+                {action(t("connections.open"), t("connections.openNamed", { name }), () => { void openComputer(id, name, origin); }, origin === null || state === "offline")}
                 {cut(name, t("connections.remote"), t("ownComputers.cutQuestion", { name }), [
                   t("ownComputers.cutEffect"),
                   workers.some(({ computerId }) => computerId === id) && t("connections.cutEndsWork"),
