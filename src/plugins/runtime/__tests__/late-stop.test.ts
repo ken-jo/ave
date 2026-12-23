@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { SkillStore } from "../../../main/skill-store.js";
-import { makeTestPluginRuntime, servedAgentPluginsDocument, stopTestPluginRuntimes } from "../../__tests__/test-helpers.js";
+import { makeTestPluginRuntime, makeTestTreeWritable, servedAgentPluginsDocument, stopTestPluginRuntimes } from "../../__tests__/test-helpers.js";
 import { PluginBundleLifecycle } from "../../plugin-bundle-lifecycle.js";
 import { buildInstallReceipt, writeInstallReceipt } from "../../plugin-install-receipt.js";
 
@@ -29,6 +29,7 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     vi.useRealTimers();
     const stopped = await stopTestPluginRuntimes();
     vi.restoreAllMocks();
+    await makeTestTreeWritable(testDir);
     await rm(testDir, { recursive: true, force: true });
     expect(stopped).toEqual({ unfinished: [], leftHomes: [] });
   });
