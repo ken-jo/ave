@@ -7,16 +7,22 @@ import type { TailnetShareActorId } from "../main/tailnet-pairing-share-store.js
 export const REMOTE_ENVIRONMENT_PATH = "/environment/";
 const REMOTE_ENVIRONMENT_PAGE_TOKEN_HEADER = "x-ave-page";
 const COOKIE_NAME = "__Host-ave_environment";
+/** Pictures travel inside a message. */
+const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 
 interface RemoteEnvironmentRequest {
   /** Below `/environment/`; empty for the page itself. */
   readonly path: string;
   readonly session: RemoteEnvironmentSession;
+  /** What came with a POST. */
+  readonly body: Buffer;
 }
 
 export interface RemoteEnvironmentIngress {
   readonly admission: RemoteEnvironmentAdmission;
+  /** Refused without the person's consent here, and while this computer has no address to be opened at. */
+  readonly ticket: (pairingId: string) => Promise<{ readonly ok: true; readonly ticket: string } | { readonly ok: false; readonly error: "needs-consent" | "unavailable" }>;
   /** The only origin the page may come from; null while Tailscale gives none. */
   readonly origin: () => string | null;
   readonly answer: (req: IncomingMessage, res: ServerResponse, request: RemoteEnvironmentRequest) => Promise<void>;
@@ -32,6 +38,17 @@ function cookieOf(req: IncomingMessage): string | null {
     .filter((part) => part.startsWith(`${COOKIE_NAME}=`)).map((part) => part.slice(COOKIE_NAME.length + 1));
   const [value] = values;
   return values.length === 1 && value !== undefined && SECRET.test(value) ? value : null;
+}
+
+async function readBody(req: IncomingMessage): Promise<Buffer | null> {
+  const parts: Buffer[] = [];
+  let size = 0;
+  for await (const part of req as AsyncIterable<Buffer>) {
+    size += part.length;
+    if (size > MAX_BODY_BYTES) return null;
+    parts.push(part);
+  }
+  return Buffer.concat(parts);
 }
 
 /** Typed address or link of this app: never a page of another site, never a frame. */
@@ -78,7 +95,16 @@ export async function routeRemoteEnvironment(req: IncomingMessage, res: ServerRe
   } else if (header(req, "sec-fetch-site") !== "same-origin" || ![undefined, origin].includes(header(req, "origin"))) {
     return refuse(403, "same-origin-required");
   }
-  if (req.method !== "GET" && header(req, REMOTE_ENVIRONMENT_PAGE_TOKEN_HEADER) !== session.pageToken) return refuse(403, "page-token-required");
+  if (req.method !== "GET" && req.method !== "POST") return refuse(405, "method-not-allowed");
+  if (req.method === "POST" && header(req, REMOTE_ENVIRONMENT_PAGE_TOKEN_HEADER) !== session.pageToken) return refuse(403, "page-token-required");
+  const body = await readBody(req);
+  if (body === null) return refuse(413, "too-large");
+  // The pairing may have ended, or another view taken over, while it arrived.
+  if (cookie === null || ingress.admission.session(cookie, actorId) !== session) return refuse(401, "environment-not-open");
   assertIdentity();
-  await ingress.answer(req, res, { path, session });
+  const stop = () => { res.destroy(); };
+  const { ended } = session.environment;
+  for (const signal of [ended, session.replaced]) signal.addEventListener("abort", stop, { once: true });
+  res.once("close", () => { for (const signal of [ended, session.replaced]) signal.removeEventListener("abort", stop); });
+  await ingress.answer(req, res, { path, session, body });
 }

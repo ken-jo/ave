@@ -381,18 +381,21 @@ after 30 days without use, or when the computer changes its Tailscale account.
 
 ### Opening another of the owner's computers
 
-A paired computer may open this one as a work environment. `open` answers with a
+A paired computer may open this one as a work environment once the person allowed
+it here on a card that says so; the pairing record keeps that, and `open` asks
+here when it is missing (`needs-consent`). It then answers with a
 ticket: random, kept as a digest, valid once and for 60 seconds. The browser view
 goes to `/environment/enter?ticket=…`, gets a session cookie (`__Host-`, HttpOnly,
 SameSite=Strict) and is sent on to `/environment/`. The pairing key never enters a
 page.
 
 Every request below `/environment/` needs the owner account, the session, and the
-page's own origin; everything but GET also needs the page token. A newer session
+page's own origin; a POST also needs the page token, and is checked again once its
+body arrived. A GET changes nothing. A newer session
 of the same computer replaces the older one. The environment itself outlives a
-lost connection. It ends with the pairing, which also ends its session. Without
-something to answer the requests, `open` says `unavailable` and `/environment/`
-does not exist.
+lost connection. It ends with the pairing and when sharing is switched off, which
+also ends its session and running answers. Without something to answer the
+requests, or an address of this computer, `open` says `unavailable`.
 
 ### Jobs from another of the owner's computers
 

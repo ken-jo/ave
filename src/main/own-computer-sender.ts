@@ -202,6 +202,7 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
       const answer = await send(target.origin, "open", {}, target.key);
       if (answer === null) return { ok: false, error: "no-answer" };
       if (answer.status === 401) return { ok: false, error: "not-paired" };
+      if (answer.status === 403 && answer.body.error === "needs-consent") return { ok: false, error: "needs-consent" };
       const { ticket } = answer.body;
       if (answer.status !== 200 || !isRaw32Bytes(ticket)) return { ok: false, error: "not-available" };
       return { ok: true, name: computer.name, url: `${target.origin}/environment/enter?ticket=${ticket}` };

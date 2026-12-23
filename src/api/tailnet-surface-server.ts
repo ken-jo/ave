@@ -444,6 +444,7 @@ export async function startTailnetSurfaceServer(
     const webEnabled = pairedSharingEnabled && capabilities.webEnabled && next.webEnabled;
     if (pairedSharingEnabled === capabilities.pairedSharingEnabled && controllerEnabled === capabilities.controllerEnabled && webEnabled === capabilities.webEnabled) return;
     capabilities = { pairedSharingEnabled, controllerEnabled, webEnabled };
+    if (!pairedSharingEnabled) options.remoteEnvironment?.admission.close();
     if (!webEnabled) webRuntime?.sessions.clear();
     if (!controllerEnabled) attachmentStore?.clear();
     controllerBroker?.revalidatePairedTurns();
@@ -709,7 +710,7 @@ async function route(
     const actorId = pairedSharing.actorIdFor(login);
     if (actorId === null) throw new TailnetOwnerIdentityError("tailnet-owner-identity-unavailable");
     const request = { path, body: body.value, actorId, receiver: ownComputers, assertIdentity: requestOwnerGuard(options), sendJson,
-      ...(remoteEnvironment ? { environmentTicket: remoteEnvironment.admission.ticket } : {}) };
+      ...(remoteEnvironment ? { environmentTicket: remoteEnvironment.ticket } : {}) };
     if (ownComputerJobRoute && options.ownComputerJobs) await routeOwnComputerJob(req, res, { ...request, answer: options.ownComputerJobs });
     else await routeOwnComputer(req, res, request);
     return;

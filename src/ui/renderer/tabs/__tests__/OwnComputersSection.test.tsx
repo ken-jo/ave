@@ -5,8 +5,8 @@ import type { OwnComputersApi, OwnComputersSnapshot } from "../../../../shared/o
 import type { AveApi } from "../../types.js";
 import { OwnComputersSection } from "../OwnComputersSection.js";
 
-const EMPTY: OwnComputersSnapshot = { available: [], outgoing: [], incoming: [], work: [], projects: [], asking: null, request: null };
-const REQUEST = { id: "request-1", name: "laptop", digits: "482913" };
+const EMPTY: OwnComputersSnapshot = { available: [], outgoing: [], incoming: [], work: [], projects: [], asking: null, request: null, environmentRequest: null, canOpen: false };
+const REQUEST = { id: "request-1", name: "laptop", digits: "482913", environment: false };
 
 async function open(first: OwnComputersSnapshot | null) {
   let current = first;
@@ -14,7 +14,7 @@ async function open(first: OwnComputersSnapshot | null) {
   const done = async () => ({ ok: true as const });
   const own = {
     snapshot: vi.fn(async () => current ? { ok: true as const, snapshot: current } : { ok: false as const, error: "own-computers-unavailable" }),
-    ask: vi.fn(done), cancel: vi.fn(done), allow: vi.fn(done), decline: vi.fn(done), cut: vi.fn(done),
+    ask: vi.fn(done), cancel: vi.fn(done), allow: vi.fn(done), decline: vi.fn(done), cut: vi.fn(done), open: vi.fn(done), allowEnvironment: vi.fn(done), declineEnvironment: vi.fn(done),
     allowWork: vi.fn(done), endWork: vi.fn(done), sendJob: vi.fn(), readSentJob: vi.fn(), stopSentJob: vi.fn(),
     onChanged: (handler: () => void) => { changed = handler; return () => { changed = undefined; }; },
   } satisfies OwnComputersApi;
