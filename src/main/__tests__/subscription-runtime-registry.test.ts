@@ -272,7 +272,7 @@ describe("AcpSubscriptionRuntimeRegistry text sessions", () => {
     expect([limited.prompts, answering.prompts]).toEqual([1, 1]);
   });
 
-  it("lets the conversation continue an answer that the program cut at its own request limit", async () => {
+  it("keeps an answer that the program cut at its own request limit and reports that it ended early", async () => {
     const child = new AnsweringAcpChild("after", [
       { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "first part" } },
     ], { result: { stopReason: "max_turn_requests" } });

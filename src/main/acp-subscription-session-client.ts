@@ -822,7 +822,7 @@ export class AcpSubscriptionSessionClient {
     }
     const terminalEvent: StreamEvent = {
       type: "message_complete",
-      // Both limits cut the answer, so the engine asks for the rest.
+      // Both limits cut the answer: what arrived is kept, and the person is told that it ended early.
       stopReason: stopReason === "end_turn" ? "end_turn" : "max_tokens",
     };
     // Never finish a full queue without its required terminal event. Failing closed clears partial output and retains a single unambiguous outcome.
