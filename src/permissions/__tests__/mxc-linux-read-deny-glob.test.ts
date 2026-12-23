@@ -272,7 +272,7 @@ describe.skipIf(process.platform === "win32")("Linux read-deny glob on a tree it
 
   it("refuses a pattern outside its anchor and a root pattern that would hide everything", async () => {
     await expect(expand(`${root}/a/*.key`, { anchor: join(root, "b") })).rejects.toThrow("does not lie beneath the anchor");
-    await expect(expand("/**", { walkFromRoot: true })).rejects.toThrow("Cannot resolve Linux container read deny from /");
+    await expect(expand("/**", { walkFromRoot: true })).rejects.toThrow("Cannot resolve Linux container read deny from /: /**");
     await expect(expand("/*/*.key")).resolves.toEqual({ masks: [], unlistable: [] });
   });
 

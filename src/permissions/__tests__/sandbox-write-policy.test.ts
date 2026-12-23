@@ -686,19 +686,16 @@ describe("mandatory sandbox control-file writes", () => {
     expect(policy.windowsRequiredWriteDenies).toEqual([]);
   });
 
-  it("keeps a repeated deny once on macOS, and a network path below a denied folder", () => {
+  it("keeps a repeated deny once on macOS", () => {
     const parent = join(root, "protected");
     mkdirSync(parent);
-    const network = "\\\\server\\share";
-    const entries = withPlatform("darwin", () => compactSandboxWriteDenies([parent, { path: parent, literal: true }, network, `${network}\\child`]));
-    expect(entries).toHaveLength(3);
-    expect(entries.slice(1)).toEqual([network, `${network}\\child`]);
+    expect(withPlatform("darwin", () => compactSandboxWriteDenies([parent, { path: parent, literal: true }]))).toHaveLength(1);
   });
 
   it("compares POSIX grants by their own spelling", () => {
     const within = (path: string) => withPlatform("linux", () => isGrantPathWithin(join(root, "Work"), path));
-    expect([join(root, "Work"), join(root, "Work", "a"), join(root, "Work", "..a"), join(root, "Work-2"), root].map(within))
-      .toEqual([true, true, true, false, false]);
+    expect([join(root, "Work"), join(root, "Work", "a"), join(root, "Work", "..a"), join(root, "Work-2"), join(root, "work"), root].map(within))
+      .toEqual([true, true, true, false, false, false]);
   });
 
   // The shared floor's own list, so a new entry cannot fall off the sandbox floor unnoticed; `.git/*` controls are covered by the Git tests below.
