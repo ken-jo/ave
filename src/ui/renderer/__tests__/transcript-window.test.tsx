@@ -1092,6 +1092,26 @@ describe("transcript window", () => {
       expect(mounted()).toBe(few);
     });
 
+    it("lets go of the rows of a click with Shift once the selection is saved", () => {
+      const { around, row, text, mounted, select, selection, copy } = selectable(300);
+      const target = text(300).parentElement as HTMLElement;
+      fireEvent.pointerDown(target);
+      select(text(300), 1, text(300), 1);
+      fireEvent.pointerUp(target);
+      // The browser lost its caret with a row that has come back since.
+      around(400);
+      around(300);
+      const next = text(301).parentElement as HTMLElement;
+      fireEvent.pointerDown(next, { shiftKey: true });
+      select(selection.anchorNode as Node, selection.anchorOffset, text(301), 2);
+      fireEvent.pointerUp(next, { shiftKey: true });
+      const few = mounted();
+      around(400);
+      expect(row(300)).toBeNull();
+      expect(mounted()).toBeLessThan(few * 2);
+      expect(copy()).toBe("00\n30");
+    });
+
     it("keeps the end of a selection that the browser puts between two elements", () => {
       const { around, text, row, select, copy } = selectable(300);
       const next = row(301) as HTMLElement;

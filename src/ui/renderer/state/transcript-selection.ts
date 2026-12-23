@@ -254,6 +254,8 @@ export function bindTranscriptSelection(
     if (start && end) {
       state.anchor = origin ?? start;
       state.focus = end;
+      // The selection is saved now and needs no rows.
+      if (kept.length) keep();
     }
     state.trim();
     if (origin) {
