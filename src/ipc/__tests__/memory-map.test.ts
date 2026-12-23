@@ -35,7 +35,7 @@ const { invoke, providerEndpointId } = createMemoryMapInvoker(state.handles, hos
 it('projects host egress admission and refusal without the destination', () => {
   const capture = collectPermissionEvents();
   try {
-    createMemoryMapRuntime({ settingsService: { get: vi.fn() } } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
+    createMemoryMapRuntime({ settingsService: { get: vi.fn() } } as unknown as IpcDeps, () => ({ ok: true, options: {} }), vi.fn());
     const project = vi.mocked(createMemoryProviderEgress).mock.lastCall?.[2];
     expect(project).toBeDefined();
     project?.({ allowed: true, origin: 'https://example.com', method: 'POST' });

@@ -460,6 +460,33 @@ export default async function createPlugin() {
     }
   }, 10_000);
 
+  it.skipIf(process.platform === "win32")("retires a child that outlives stdin EOF and SIGTERM instead of quarantining the extension", async () => {
+    const pluginDir = join(installedDir, "lc-slow-exit");
+    await mkdir(pluginDir, { recursive: true });
+    const manifestPath = join(pluginDir, "plugin.json");
+    await writeFile(join(pluginDir, "entry.mjs"), `export default async function createPlugin() {
+  return { handlers: { lc_slow_exit_pid: async () => process.pid } };
+}`, "utf-8");
+    await writeFile(manifestPath, JSON.stringify(servedAgentPluginsDocument({
+      id: "lc-slow-exit", name: "Slow Exit", version: "1.0.0", entry: "entry.mjs", description: "Slow exit regression.",
+      tools: [{ name: "lc_slow_exit_pid", description: "slow exit regression tool", inputSchema: { type: "object", properties: {} },
+        _meta: { ui: { visibility: ["model", "app"] } } }],
+    })), "utf-8");
+    await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [{ id: "lc-slow-exit", manifestPath, enabled: true }] }), "utf-8");
+    const runtime = makeRuntime();
+    await runtime.startAll();
+    const pid = await runtime.call("lc_slow_exit_pid") as number;
+    const stops = vi.spyOn(runtime as unknown as { stopPluginInstance(...args: unknown[]): Promise<boolean> }, "stopPluginInstance");
+    // A stopped process sees neither end of input nor SIGTERM, so only the force signal ends it, seconds into the stop.
+    process.kill(pid, "SIGSTOP");
+    await expect(runtime.restartPlugin("lc-slow-exit")).resolves.toBe("started");
+    await vi.waitFor(() => expect(stops).toHaveBeenCalledOnce());
+    await expect(stops.mock.results[0]?.value).resolves.toBe(true);
+    expect(() => process.kill(pid, 0)).toThrow(/ESRCH/);
+    await expect(runtime.restartPlugin("lc-slow-exit")).resolves.toBe("started");
+    await runtime.stopAll();
+  }, 20_000);
+
   it("restartPlugin re-imports the latest on-disk module (ESM cache-bust)", async () => {
     // ESM caches by import URL; restarts need a fresh URL to load changed module state.
     const pluginDir = join(installedDir, "lc-bust");

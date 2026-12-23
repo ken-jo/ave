@@ -1,12 +1,11 @@
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
-import { pickNativeFiles } from "../../main/desktop-approval-presentation.js";
-import type { IpcMainInvokeEvent } from 'electron';
+import { wireObject } from '../../boot/desktop-loopback.js';
+import type { MemoryProgressParams } from '../../core-protocol/messages.js';
+import { askPath } from '../core-dialogs.js';
 import { randomUUID } from 'node:crypto';
 import { watch } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import { permissionSettingsPath } from '../../permissions/permission-settings-store.js';
-import { CHANNELS } from '../../contract/app-contract.js';
-import { validateHostRendererSender } from '../gated.js';
 import type { IpcDeps } from '../types.js';
 import type { MemoryMapScope, MemoryEmbeddingSettings } from '../../shared/memory-map.js';
 import type { z } from 'zod';
@@ -29,7 +28,6 @@ import { ProviderEmbeddings } from '../../main/memory-map/provider-embeddings.js
 import { createMemoryProviderEgress } from '../../main/memory-map/provider-egress.js';
 import { getLlmVendorSettings, LLM_VENDORS } from '../../shared/llm-vendor-defaults.js';
 import { defaultWorkspaceProject } from '../../main/project-root-authorization.js';
-import { sendToWebContents } from '../safe-send.js';
 import type { NoteEntry } from '../../memory/memory-manager.js';
 import type { MemoryMapScopeResolver } from './memory-map-entry.js';
 
@@ -48,14 +46,14 @@ type MemoryEmbeddingSettingsInput = z.infer<typeof MemoryEmbeddingSettingsSchema
 
 export interface MemoryMapRuntime {
   get(scope: MemoryMapScope | undefined): unknown;
-  build(scope: MemoryMapScope | undefined, event: IpcMainInvokeEvent): unknown;
+  build(scope: MemoryMapScope | undefined, request: number): unknown;
   cancel(): null;
   facets(scope: MemoryMapScope | undefined): unknown;
   retrieve(request: MemoryRetrievalRequest): unknown;
   modelStatus(): unknown;
-  modelDownload(event: IpcMainInvokeEvent): unknown;
+  modelDownload(request: number): unknown;
   modelCancel(): null;
-  modelUseExisting(event: IpcMainInvokeEvent): unknown;
+  modelUseExisting(request: number): unknown;
   settingsGet(): Promise<MemoryEmbeddingSettings>;
   settingsSet(input: MemoryEmbeddingSettingsInput): unknown;
   errorCode(error: unknown): string | undefined;
@@ -66,7 +64,8 @@ export interface MemoryMapRuntime {
   releaseRetrieval(): void;
 }
 
-export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapScopeResolver): MemoryMapRuntime {
+/** `announce` tells the page behind a request how far its work is. */
+export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapScopeResolver, announce: (progress: MemoryProgressParams) => void): MemoryMapRuntime {
   const send = createMemoryProviderEgress(deps.singleHopNetworkFetch, MEMORY_EMBEDDING_ALLOWED_DOMAINS, entry => {
     logPermissionEvent("memory_embeddings_network_decision", {
       sessionId: permissionLogId('memory-embeddings'),
@@ -77,11 +76,11 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
   const provider = new ProviderEmbeddings(deps.settingsService, send);
   let settingsGeneration = 0;
   let settingsWrite: Promise<unknown> = Promise.resolve();
-  let buildEvent: IpcMainInvokeEvent | undefined; let modelEvent: IpcMainInvokeEvent | undefined;
+  let buildRequest: number | undefined; let modelRequest: number | undefined;
   const model = new LocalModelManager({
     readPath: () => deps.settingsService.get('memoryEmbedding')?.localModelPath,
     savePath: path => deps.settingsService.set('memoryEmbedding', { ...deps.settingsService.get('memoryEmbedding'), localModelPath: path }),
-    onProgress: status => { if (modelEvent && validateHostRendererSender(modelEvent)) sendToWebContents(modelEvent.sender, CHANNELS.memoryMap.modelProgress, status); },
+    onProgress: status => { if (modelRequest !== undefined) announce({ request: modelRequest, of: 'model', progress: wireObject(status) }); },
   });
   const watchAuthority = (cancel: () => void) => {
     const stopNotes = deps.memoryManager.watchMemoryNotes(cancel);
@@ -117,7 +116,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
     watchAuthority,
     validatedModelPath,
     onProgress: progress => {
-      if (buildEvent && validateHostRendererSender(buildEvent)) sendToWebContents(buildEvent.sender, CHANNELS.memoryMap.progress, progress);
+      if (buildRequest !== undefined) announce({ request: buildRequest, of: 'build', progress: wireObject(progress) });
     },
   });
   let sourceIndex: { scopeId: string; filenames: Map<string, string> } | undefined;
@@ -149,9 +148,9 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
   };
   return {
     get: scope => host.get(catalog(scope)),
-    build: (scope, event) => {
+    build: (scope, request) => {
       if (deps.settingsService.get('memoryEmbedding')?.source !== 'provider') assertLocalEmbeddingRuntime();
-      buildEvent = event;
+      buildRequest = request;
       return host.build(catalog(scope));
     },
     cancel: () => { host.cancel(); return null; },
@@ -161,17 +160,17 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
       assertLocalEmbeddingRuntime();
       return model.status();
     },
-    modelDownload: event => {
+    modelDownload: request => {
       assertLocalEmbeddingRuntime();
-      host.cancel(); modelEvent = event;
+      host.cancel(); modelRequest = request;
       return model.download();
     },
     modelCancel: () => { model.cancel(); return null; },
-    modelUseExisting: async event => {
+    modelUseExisting: async request => {
       assertLocalEmbeddingRuntime();
-      const selection = await pickNativeFiles({ properties: ['openDirectory'] });
-      if (selection.canceled || !selection.filePaths[0]) return null;
-      host.cancel(); modelEvent = event; return model.adoptExistingFolder(selection.filePaths[0]);
+      const folder = await askPath({ properties: ['openDirectory'] });
+      if (!folder) return null;
+      host.cancel(); modelRequest = request; return model.adoptExistingFolder(folder);
     },
     settingsGet: settings,
     settingsSet: async input => {

@@ -459,6 +459,8 @@ describe("installed content mutation admission", () => {
     await retainProvider(packages, provider.plan.name);
     const options = { userDataPath: fixture.root, encryption: unavailableSecretEncryption };
     const first = await reopenRecovery(options, packages);
+    // Opening settings starts a save. A restart leaves none running.
+    await first.settings.patch({});
     expect(first.view.marketplaceRecoveryPackages).toEqual([key]);
     expect(homeTrust.readAveHomeInputSync(recordPath, { requireRegularFile: true }).status).toBe("untrusted");
     const retained = join(fixture.root, "retained-evidence");

@@ -1,9 +1,9 @@
 // Require a session id; task reads and clears must not choose among a window's conversations.
-import { ipcMain } from "electron";
-import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
+import { wireObject } from "../../boot/desktop-loopback.js";
+import { createCoreChannels } from "../core-command.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
-import { fanOutToAllWindows } from "../window-fanout.js";
+import { announceStateChange } from "../state-changes.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import { createLogger } from "../../lib/logger.js";
 const log = createLogger("ave");
@@ -14,10 +14,10 @@ function namedSession(sessionId: unknown): string | null {
 }
 
 export function registerSessionTasksHandlers(deps: IpcDeps): void {
-  const { sessionTasksStore, getMainWindow } = deps;
+  const { sessionTasksStore } = deps;
+  const { handleCall } = createCoreChannels();
 
-  ipcMain.handle(CHANNELS.sessionTasks.list, (e, sessionId: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.sessionTasks.list)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.sessionTasks.list, ["sessionId"], ({ sessionId }: { sessionId?: unknown }) => {
     const sid = namedSession(sessionId);
     if (sid === null) {
       log.warn("session-tasks list without a session id");
@@ -26,8 +26,7 @@ export function registerSessionTasksHandlers(deps: IpcDeps): void {
     if (!sessionTasksStore) return [];
     return sessionTasksStore.list(sid);
   });
-  ipcMain.handle(CHANNELS.sessionTasks.clear, async (e, sessionId: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.sessionTasks.clear)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.sessionTasks.clear, ["sessionId"], async ({ sessionId }: { sessionId?: unknown }) => {
     const sid = namedSession(sessionId);
     if (sid === null) {
       log.warn("session-tasks clear without a session id");
@@ -37,16 +36,5 @@ export function registerSessionTasksHandlers(deps: IpcDeps): void {
     await sessionTasksStore.clear(sid);
     return { ok: true };
   });
-  if (sessionTasksStore) {
-    sessionTasksStore.onChange((sessionId, items) => {
-      try {
-        fanOutToAllWindows(deps.getAppWindows?.() ?? [getMainWindow()], CHANNELS.sessionTasks.changed, {
-          sessionId,
-          items,
-        });
-      } catch (err) {
-        log.warn("session-tasks emit failed: %s", (err as Error).message);
-      }
-    });
-  }
+  sessionTasksStore?.onChange((sessionId, items) => announceStateChange(deps, { change: "sessionTasks", payload: wireObject({ sessionId, items }) }));
 }

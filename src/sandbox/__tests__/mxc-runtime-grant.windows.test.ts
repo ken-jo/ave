@@ -26,6 +26,8 @@ import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, readWindowsDirectory
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { hostRuntimeReads, spawnMxcBundledHolder } from "../wrap-bundled-command.js";
 
+vi.unmock("../../shared/windows-boot-path-facts.js");
+
 interface RuntimeResult {
   readonly error?: string;
   readonly status: number | null;

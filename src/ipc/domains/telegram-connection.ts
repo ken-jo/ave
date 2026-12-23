@@ -1,5 +1,4 @@
-// Connection mutations require live local keyboard intent; derive the conversation in main.
-import { ipcMain } from "electron";
+// Connection mutations require live local keyboard intent; the core derives the conversation, never the page.
 import { CHANNELS } from "../../contract/app-contract.js";
 import { hasUserKeyboardIntentPayload, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 import {
@@ -12,8 +11,8 @@ import {
   parseTelegramConnectionSnapshotResult,
   parseTelegramCreatePairingCodeResult,
 } from "../../shared/telegram-connection.js";
-import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
-import { sendToWindow } from "../safe-send.js";
+import { createCoreChannels, createCoreCommands, type CommandBody } from "../core-command.js";
+import { announceStateChange } from "../state-changes.js";
 import type { IpcDeps } from "../types.js";
 
 const DISABLED = Object.freeze({
@@ -33,25 +32,18 @@ const UNAVAILABLE = Object.freeze({
   error: "telegram-connection-unavailable" as const,
 });
 
-// Broadcast only a refetch hint, never pairing codes, bot handles, or conversation values.
-function broadcastTelegramConnectionChanged(deps: IpcDeps): void {
-  const mainWindow = deps.getMainWindow?.();
-  const windows = deps.getAppWindows?.() ?? [mainWindow];
-  for (const window of windows) {
-    sendToWindow(window, CHANNELS.telegramConnection.changed, {});
-  }
-}
+type Service = NonNullable<IpcDeps["telegramConnectionService"]>;
 
 export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
   const service = deps.telegramConnectionService;
-  if (service) {
-    service.subscribe(() => {
-      broadcastTelegramConnectionChanged(deps);
-    });
-  }
+  const commands = createCoreCommands();
+  const { handleRead, handleChange } = createCoreChannels(commands);
+  /** Main refuses what it will not send. That the service is off is the core's answer, and it comes first. */
+  const off = commands.command(`${CHANNELS.telegramConnection.snapshot}:off`, () => service ? null : DISABLED);
+  const refused = async (refusal: object) => await off({}) ?? refusal;
+  service?.subscribe(() => announceStateChange(deps, { change: "telegram" }));
 
-  ipcMain.handle(CHANNELS.telegramConnection.snapshot, async (event) => {
-    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.snapshot)) return UNAUTHORIZED_FRAME;
+  handleRead(CHANNELS.telegramConnection.snapshot, async () => {
     if (!service) return DISABLED;
     try {
       return parseTelegramConnectionSnapshotResult(await service.snapshot()) ?? UNAVAILABLE;
@@ -60,120 +52,31 @@ export function registerTelegramConnectionHandlers(deps: IpcDeps): void {
     }
   });
 
-  ipcMain.handle(CHANNELS.telegramConnection.connect, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.connect)) return UNAUTHORIZED_FRAME;
+  /** The page's payload is judged in main, so a malformed one, or a token that is none, never crosses. */
+  const change = <A>(
+    channel: string, accepts: (payload: unknown) => payload is A, run: (service: Service, input: A) => Promise<unknown>,
+    parse: (reply: unknown) => object | null = parseTelegramConnectionMutationResult,
+  ) => handleChange(channel, async (body: CommandBody) => {
     if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTelegramConnectInput(payload)) return INPUT_INVALID;
     try {
-      return parseTelegramConnectionMutationResult(await service.connect(payload.botToken))
-        ?? OPERATION_REJECTED;
+      return parse(await run(service, body as A)) ?? OPERATION_REJECTED;
     } catch {
       return OPERATION_REJECTED;
     }
+  }, undefined, payload => {
+    if (!hasUserKeyboardIntentPayload(payload)) return refused(USER_KEYBOARD_REQUIRED);
+    return accepts(payload) ? undefined : refused(INPUT_INVALID);
   });
 
-  ipcMain.handle(CHANNELS.telegramConnection.setOwnerUserId, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.setOwnerUserId)) return UNAUTHORIZED_FRAME;
-    if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTelegramSetOwnerUserIdInput(payload)) return INPUT_INVALID;
-    try {
-      return parseTelegramConnectionMutationResult(await service.setOwnerUserId(payload.ownerUserId)) ?? OPERATION_REJECTED;
-    } catch {
-      return OPERATION_REJECTED;
-    }
-  });
-
-  ipcMain.handle(CHANNELS.telegramConnection.disconnect, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.disconnect)) return UNAUTHORIZED_FRAME;
-    if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTelegramIntentOnlyInput(payload)) return INPUT_INVALID;
-    try {
-      return parseTelegramConnectionMutationResult(await service.disconnect()) ?? OPERATION_REJECTED;
-    } catch {
-      return OPERATION_REJECTED;
-    }
-  });
-
-  ipcMain.handle(CHANNELS.telegramConnection.pause, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.pause)) return UNAUTHORIZED_FRAME;
-    if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTelegramIntentOnlyInput(payload)) return INPUT_INVALID;
-    try {
-      return parseTelegramConnectionMutationResult(await service.pause()) ?? OPERATION_REJECTED;
-    } catch {
-      return OPERATION_REJECTED;
-    }
-  });
-
-  ipcMain.handle(CHANNELS.telegramConnection.resume, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.resume)) return UNAUTHORIZED_FRAME;
-    if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTelegramIntentOnlyInput(payload)) return INPUT_INVALID;
-    try {
-      return parseTelegramConnectionMutationResult(await service.resume()) ?? OPERATION_REJECTED;
-    } catch {
-      return OPERATION_REJECTED;
-    }
-  });
-
-  ipcMain.handle(CHANNELS.telegramConnection.createPairingCode, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.createPairingCode)) return UNAUTHORIZED_FRAME;
-    if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTelegramIntentOnlyInput(payload)) return INPUT_INVALID;
-    try {
-      return parseTelegramCreatePairingCodeResult(await service.createPairingCode())
-        ?? OPERATION_REJECTED;
-    } catch {
-      return OPERATION_REJECTED;
-    }
-  });
-
-  ipcMain.handle(CHANNELS.telegramConnection.revokePairing, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.revokePairing)) return UNAUTHORIZED_FRAME;
-    if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTelegramRevokeInput(payload)) return INPUT_INVALID;
-    try {
-      return parseTelegramConnectionMutationResult(await service.revokePairing(payload.id))
-        ?? OPERATION_REJECTED;
-    } catch {
-      return OPERATION_REJECTED;
-    }
-  });
-
-  ipcMain.handle(
-    CHANNELS.telegramConnection.approveCurrentConversation,
-    async (event, payload: unknown) => {
-      if (!admitHostRendererSender(event, CHANNELS.telegramConnection.approveCurrentConversation,)) return UNAUTHORIZED_FRAME;
-      if (!service) return DISABLED;
-      if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-      if (!isTelegramApproveCurrentConversationInput(payload)) return INPUT_INVALID;
-      try {
-        return parseTelegramConnectionMutationResult(
-          await service.approveCurrentConversation(payload.duration),
-        ) ?? OPERATION_REJECTED;
-      } catch {
-        return OPERATION_REJECTED;
-      }
-    },
-  );
-
-  ipcMain.handle(CHANNELS.telegramConnection.revokeApproval, async (event, payload: unknown) => {
-    if (!admitHostRendererSender(event, CHANNELS.telegramConnection.revokeApproval)) return UNAUTHORIZED_FRAME;
-    if (!service) return DISABLED;
-    if (!hasUserKeyboardIntentPayload(payload)) return USER_KEYBOARD_REQUIRED;
-    if (!isTelegramRevokeInput(payload)) return INPUT_INVALID;
-    try {
-      return parseTelegramConnectionMutationResult(await service.revokeApproval(payload.id))
-        ?? OPERATION_REJECTED;
-    } catch {
-      return OPERATION_REJECTED;
-    }
-  });
+  const { connect, setOwnerUserId, disconnect, pause, resume, createPairingCode, revokePairing, approveCurrentConversation, revokeApproval } =
+    CHANNELS.telegramConnection;
+  change(connect, isTelegramConnectInput, (service, { botToken }) => service.connect(botToken));
+  change(setOwnerUserId, isTelegramSetOwnerUserIdInput, (service, { ownerUserId }) => service.setOwnerUserId(ownerUserId));
+  change(disconnect, isTelegramIntentOnlyInput, service => service.disconnect());
+  change(pause, isTelegramIntentOnlyInput, service => service.pause());
+  change(resume, isTelegramIntentOnlyInput, service => service.resume());
+  change(createPairingCode, isTelegramIntentOnlyInput, service => service.createPairingCode(), parseTelegramCreatePairingCodeResult);
+  change(revokePairing, isTelegramRevokeInput, (service, { id }) => service.revokePairing(id));
+  change(approveCurrentConversation, isTelegramApproveCurrentConversationInput, (service, { duration }) => service.approveCurrentConversation(duration));
+  change(revokeApproval, isTelegramRevokeInput, (service, { id }) => service.revokeApproval(id));
 }

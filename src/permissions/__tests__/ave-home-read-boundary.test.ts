@@ -103,6 +103,9 @@ const reallowed = (): string[] => [
 ];
 // A development build's staged holder copy is re-opened on Windows only.
 const devHolderCopy = (): string => join(aveHome(), "runtime", "mxc-dev-holder", "0123456789abcdef0123456789abcdef");
+// A local package's sealed generation: each hook or server runs from one component folder beneath it.
+const localGeneration = (id = "b".repeat(64)): string => join(aveHome(), "runtime", "local-generations", id);
+const localComponent = (): string => join(localGeneration(), "component-0");
 const withheld = (): string[] => [
   aveHome(),
   // Container staging lives outside the Ave home on every platform: what an earlier version left here is not re-opened.
@@ -124,6 +127,9 @@ const withheld = (): string[] => [
   join(aveHome(), "runtime", "plugin-deps", "sample", "media_tool", "a".repeat(64), "bin"),
   join(aveHome(), "runtime", "plugin-deps", "sample", "media_tool", "unsealed"),
   join(aveHome(), "future-child", "alice.txt"),
+  join(aveHome(), "runtime", "local-generations"),
+  join(aveHome(), "runtime", "local-generations", "unsealed"),
+  localComponent(),
   ...(process.platform === "win32" ? [] : [devHolderCopy()]),
 ];
 
@@ -153,6 +159,18 @@ describe("the Ave home re-allow table", () => {
     expect(isAveHomeReadReallowed(["mcp-data"])).toBe(false);
     expect(isAveHomeReadReallowed(["mcp-data", ".hidden"])).toBe(false);
     expect(AVE_HOME_READ_REALLOWS.every((row) => row.why.length > 0)).toBe(true);
+  });
+
+  it("re-opens one local package generation to its own processes only, never the folder that holds them", () => {
+    const generation = ["runtime", "local-generations", "b".repeat(64)];
+    const packageReads = (segments: readonly string[]) => isAveHomeReadReallowed(segments, "win32", undefined, false, true);
+    expect(packageReads(generation)).toBe(true);
+    expect(packageReads([...generation, "component-0", "hook.cjs"])).toBe(true);
+    for (const closed of [["runtime"], ["runtime", "local-generations"], ["runtime", "local-generations", "unsealed"],
+      ["runtime", "local-generations", "b".repeat(63)], ["runtime", "other", "b".repeat(64)]]) {
+      expect(packageReads(closed), closed.join("/")).toBe(false);
+    }
+    for (const platform of ["win32", "darwin", "linux"] as const) expect(isAveHomeReadReallowed(generation, platform)).toBe(false);
   });
 
   it("re-opens container staging on no platform", () => {

@@ -176,10 +176,40 @@ describe("agent browser screencast", () => {
     await vi.advanceTimersByTimeAsync(OBSERVATION_LIMITS.previewSilenceMs - 100);
     session.frame(2);
     expect(callbacks.frame).toHaveBeenCalledTimes(1);
+    // The queued frame needs no later one to go out.
     await vi.advanceTimersByTimeAsync(100);
-    session.frame(3);
     expect(callbacks.frame).toHaveBeenCalledTimes(2);
-    expect(callbacks.frame).toHaveBeenLastCalledWith(expect.objectContaining({ frame: 2, data: "real-3" }));
+    expect(callbacks.frame).toHaveBeenLastCalledWith(expect.objectContaining({ frame: 2, data: "real-2" }));
+  });
+
+  it("shows a static destination page whose only new picture arrives while another frame is in flight", async () => {
+    screencast.start();
+    session.frame(1, "old page");
+    screencast.rendered(1);
+    await vi.advanceTimersByTimeAsync(OBSERVATION_LIMITS.previewMinFrameIntervalMs);
+    screencast.navigationCommitted();
+    // The old picture is delivered once more and never reported painted.
+    session.frame(2, "old page");
+    expect(callbacks.frame).toHaveBeenCalledTimes(2);
+    session.frame(3, "destination page");
+    await vi.advanceTimersByTimeAsync(OBSERVATION_LIMITS.previewSilenceMs - 1);
+    expect(callbacks.frame).toHaveBeenCalledTimes(2);
+    // Every re-arm of a static page repeats the queued picture.
+    session.frame(4, "destination page");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(callbacks.frame).toHaveBeenCalledTimes(3);
+    expect(callbacks.frame).toHaveBeenLastCalledWith(expect.objectContaining({ frame: 3, data: "destination page" }));
+  });
+
+  it("forwards a queued frame as soon as the frame in flight is painted", async () => {
+    screencast.start();
+    session.frame(1);
+    session.frame(2);
+    await vi.advanceTimersByTimeAsync(OBSERVATION_LIMITS.previewMinFrameIntervalMs * 2);
+    expect(callbacks.frame).toHaveBeenCalledTimes(1);
+    screencast.rendered(1);
+    expect(callbacks.frame).toHaveBeenCalledTimes(2);
+    expect(callbacks.frame).toHaveBeenLastCalledWith(expect.objectContaining({ frame: 2, data: "real-2" }));
   });
 
   it("renders a blank first frame when there is no earlier real frame to keep", () => {

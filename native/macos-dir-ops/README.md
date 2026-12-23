@@ -26,7 +26,7 @@ changes nothing the mode does: it still acts in the directory it checked.
 ave-dir-ops --dir-rename <from> <dev> <ino> <name> <to> <dev> <ino> <target> --expect <token>
 ave-dir-ops --dir-copy   <from> <dev> <ino> <name> <to> <dev> <ino> <target> <part> <hidden>
 ave-dir-ops --dir-remove <dir> <dev> <ino> <name> --expect <token>
-ave-dir-ops --dir-stamp  <dir> <dev> <ino> <name>
+ave-dir-ops --dir-stamp  <dir> <dev> <ino> <name> [--written]
 ave-dir-ops --dir-sweep  <dir> <dev> <ino> [--keep-records]
 ave-dir-ops --dir-list-records <dir> <dir-dev> <dir-ino>
 ave-dir-ops --dir-read <dir> <dir-dev> <dir-ino> <name> <max>
@@ -53,7 +53,8 @@ has no token this helper can name: `--dir-stamp` answers `refused source` for
 it, and a frame about it carries `none:-`, which the host refuses. A rename on
 macOS keeps the birth time (APFS and HFS+ do not tunnel names), so
 `--renamed-writer` is matched in full, exactly as `--writer` is; the Windows
-helper matches it by file ID and volume alone.
+helper matches it by file ID and volume alone. With `--written`, `--dir-stamp`
+answers `absent` for an empty file.
 
 Names are single path components. `rename` moves the ordinary file `name` to
 a vacant `target` exclusively, only while `name` is still the file `--expect`

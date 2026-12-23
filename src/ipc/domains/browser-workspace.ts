@@ -3,6 +3,7 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import { mainWindowForContents, getMainWindows } from "../../main/app-state.js";
 import type { BrowserWorkspaceService } from "../../main/browser/browser-workspace.js";
 import { BROWSER_WORKSPACE_ERRORS, parseBrowserWorkspaceRequest, type BrowserWorkspaceError, type BrowserWorkspaceRequests, type BrowserWorkspaceResult } from "../../shared/browser-workspace.js";
+import { createCoreCommands } from "../core-command.js";
 import { admitHostRendererSender } from "../gated.js";
 import { sendToWindow } from "../safe-send.js";
 import type { IpcDeps } from "../types.js";
@@ -58,15 +59,23 @@ export function registerBrowserWorkspaceHandlers(deps: IpcDeps, service: Browser
   register("deleteHistory", (windowId, request) => service.deleteHistory(windowId, request));
   // The agent's site access lives in the permission manager's session memory. These two only read it and take it back for
   // the site a tab shows; granting stays with the approval card.
-  register("agentSiteGrant", (windowId, request) => {
-    const session = service.agentSessionForSite(windowId, request);
+  // Main finds the conversation of the tab; the core answers for its grant.
+  const { command } = createCoreCommands();
+  type SiteOf = { session: string; origin: string };
+  const granted = command(CHANNELS.browserWorkspace.agentSiteGrant, ({ session, origin }: SiteOf) =>
     // Without a permission manager nothing was ever granted.
-    return { grant: session === null ? null : deps.conversationLoop.permissionManager?.browserSites.granted(session, request.origin) ?? null };
+    deps.conversationLoop.permissionManager?.browserSites.granted(session, origin) ?? null);
+  const revoke = command(CHANNELS.browserWorkspace.revokeAgentSiteGrant, ({ session, origin }: SiteOf) => {
+    deps.conversationLoop.permissionManager?.browserSites.revoke(session, origin);
+    return null;
+  });
+  register("agentSiteGrant", async (windowId, request) => {
+    const session = service.agentSessionForSite(windowId, request);
+    return { grant: session === null ? null : await granted({ session, origin: request.origin }) };
   });
   register("revokeAgentSiteGrant", (windowId, request) => {
     const session = service.agentSessionForSite(windowId, request);
-    if (session !== null) deps.conversationLoop.permissionManager?.browserSites.revoke(session, request.origin);
-    return null;
+    return session === null ? null : revoke({ session, origin: request.origin });
   });
   register("clearData", (windowId, request) => service.clearData(windowId, request));
   register("clearSiteData", (windowId, request) => service.clearSiteData(windowId, request));

@@ -379,7 +379,6 @@ export function ChatGroupSession({
     flushStreamingText, resetStreamAccumulators, setErrorWithThought, handleCompactCommand,
     clearForNewChat, appendUserEntry, dropUserEntry, appendSystemEntry,
     applyInitialSession, applyLoadedSession, truncateToEntry,
-    insertImportedTriggerEntry,
   } = useChatState(api, announceProviderFallback);
 
   // What this tile's composer dock draws above the composer, built once per change of the queue so the memoized view below
@@ -758,8 +757,6 @@ export function ChatGroupSession({
       if (result && typeof result === "object" && "ok" in result) {
         const r = result as { ok: boolean; error?: string };
         if (r.ok) {
-          if (appSource) insertImportedTriggerEntry({ sessionId: crypto.randomUUID(), source: appSource,
-            prompt: formatAppMessageEnvelope(text, appSource), summary: text });
           return { ok: true };
         }
         return { ok: false, error: r.error ?? "unknown-error" };
@@ -768,7 +765,7 @@ export function ChatGroupSession({
     } catch (err) {
       return { ok: false, error: (err as Error)?.message ?? "ipc-error" };
     }
-  }, [api, insertImportedTriggerEntry]);
+  }, [api]);
 
   const handleFeedback = useCallback(
     async (messageIdx: number, rating: "up" | "down", reason?: string) => {

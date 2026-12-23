@@ -1,6 +1,8 @@
 import { isAttendedSkillMemoryOwner } from "./skill-memory.js";
-import { securitySettingsGestures } from "../security-settings-gesture.js";
-import { ipcMain } from "electron";
+import { createCoreChannels, createCoreCommands } from "../core-command.js";
+import { type SecuritySettingsDecision, securitySettingsGestures } from "../security-settings-gesture.js";
+import { InputAttestationError } from "../../shared/chat-origin.js";
+import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import type {
@@ -42,7 +44,7 @@ function hasValidFieldTypes(input: Record<string, unknown>, allowNullTitle: bool
 const RENDERER_ROUTINE_SOURCE = /^(?:agent-plugin|extension):[^:\s]+:[^:\s]+$/;
 
 function hasValidAddFields(input: Record<string, unknown>): boolean {
-  if (!isRoutineTrigger(input.trigger) || !isRoutineExecution(input.execution) || input.execution === "template-run" || "attachmentId" in input) return false;
+  if (!isRoutineTrigger(input.trigger) || !isRoutineExecution(input.execution) || input.execution === "template-run") return false;
   if (input.scope !== undefined && !isValidRoutineScope(input.scope)) return false;
   if (input.source === undefined) return true;
   return typeof input.source === "string" && input.source.length <= MAX_ROUTINE_SOURCE_LENGTH && RENDERER_ROUTINE_SOURCE.test(input.source);
@@ -54,7 +56,22 @@ function projectRootFilter(filter: unknown): string | undefined {
   return typeof projectRoot === "string" && projectRoot.trim() ? projectRoot : undefined;
 }
 
+/** Main's half of "the owner typed this prompt": the focused window's own fresh input on exactly this text, or nothing. */
+function ownerTypedRecord(event: IpcMainInvokeEvent, ownerTyped: unknown, operation: { channel: string; payload: unknown }): SecuritySettingsDecision | undefined {
+  if (ownerTyped !== true || !isAttendedSkillMemoryOwner(event)) return undefined;
+  const proof = securitySettingsGestures.consume(event.sender, operation);
+  return proof ? securitySettingsGestures.attest({ surface: event.sender, proof }, operation) : undefined;
+}
+
+/** The core spends the record. An item whose record does not stand is saved without the mark. */
+const ownerTypedPrompt = (record: SecuritySettingsDecision | undefined, operation: { channel: string; payload: unknown }): boolean =>
+  record !== undefined && !(securitySettingsGestures.redeemSurface(record, operation) instanceof InputAttestationError);
+
+const isPlainRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
+
 export function registerRoutineHandlers(deps: IpcDeps): void {
+  const commands = createCoreCommands();
+  const { handleCall } = createCoreChannels(commands);
   const { routinesStore, routinesScheduler, memoryManager } = deps;
 
   // 대화에 연결: the chat must exist and belong to the item's project. A chat outside any named project belongs to the default
@@ -66,8 +83,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     return projectRootEquals(metadata?.projectRoot ?? defaultRoot(), projectRoot ?? defaultRoot()) ? null : "chat-other-project";
   };
 
-  ipcMain.handle(ROUTINES.list, (e, filter?: unknown) => {
-    if (!admitHostRendererSender(e, ROUTINES.list)) return UNAUTHORIZED_FRAME;
+  handleCall(ROUTINES.list, ["filter"], ({ filter }: { filter?: unknown }) => {
     if (!routinesStore) return { routines: [], invalid: [] } satisfies RoutineListResult;
     const projectRoot = projectRootFilter(filter);
     const query = filter as { targetSessionId?: unknown; includeCompletedConnected?: unknown } | undefined;
@@ -96,8 +112,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
       : routinesStore.listScheduleDisplay(project);
   });
 
-  ipcMain.handle(ROUTINES.listChatRecords, (e, sessionId: unknown): ScheduleChatRecordsResult | typeof UNAUTHORIZED_FRAME => {
-    if (!admitHostRendererSender(e, ROUTINES.listChatRecords)) return UNAUTHORIZED_FRAME;
+  handleCall(ROUTINES.listChatRecords, ["sessionId"], ({ sessionId }: { sessionId?: unknown }): ScheduleChatRecordsResult => {
     if (!isValidSessionId(sessionId)) return { ok: false, error: "invalid-session" };
     const records = memoryManager.sessions.listScheduleRunRecords(sessionId);
     const recordedIds = new Set(records.map(({ run }) => run.routineId));
@@ -107,8 +122,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     return { ok: true, records, runnableRoutineIds };
   });
 
-  ipcMain.handle(ROUTINES.remove, async (e, id: string) => {
-    if (!admitHostRendererSender(e, ROUTINES.remove)) return UNAUTHORIZED_FRAME;
+  handleCall(ROUTINES.remove, ["id"], async ({ id }: { id?: unknown }) => {
     if (!routinesStore) return { ok: false, error: "no-store" };
     if (typeof id !== "string") return { ok: false, error: "invalid-input" };
     try {
@@ -130,8 +144,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     }
   });
 
-  ipcMain.handle(ROUTINES.triggerNow, async (e, id: unknown, expectedChatId?: unknown) => {
-    if (!admitHostRendererSender(e, ROUTINES.triggerNow)) return UNAUTHORIZED_FRAME;
+  handleCall(ROUTINES.triggerNow, ["id", "expectedChatId"], async ({ id, expectedChatId }: { id?: unknown; expectedChatId?: unknown }) => {
     if (!routinesStore) return { ok: false, error: "no-store" };
     if (!routinesScheduler) return { ok: false, error: "no-scheduler" };
     if (typeof id !== "string" || (expectedChatId !== undefined && !isValidSessionId(expectedChatId))) return { ok: false, error: "invalid-input" };
@@ -144,8 +157,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     return { ok: true };
   });
 
-  ipcMain.handle(ROUTINES.pendingResults, async (e) => {
-    if (!admitHostRendererSender(e, ROUTINES.pendingResults)) return UNAUTHORIZED_FRAME;
+  handleCall(ROUTINES.pendingResults, [], async () => {
     if (!routinesStore) return [];
     const pending = routinesStore
       .list()
@@ -178,16 +190,14 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     return results;
   });
 
-  ipcMain.handle(ROUTINES.acknowledgeResult, async (e, routineId: string, firedAt: string) => {
-    if (!admitHostRendererSender(e, ROUTINES.acknowledgeResult)) return UNAUTHORIZED_FRAME;
+  handleCall(ROUTINES.acknowledgeResult, ["routineId", "firedAt"], async ({ routineId, firedAt }: { routineId: string; firedAt: string }) => {
     if (!routinesStore) return { ok: false, error: "no-store" };
     const updated = await routinesStore.acknowledgeResult(routineId, firedAt);
     if (!updated) return { ok: false, error: "routine-not-found" };
     return { ok: true };
   });
 
-  ipcMain.handle(ROUTINES.acknowledgeFailure, async (e, routineId: unknown, failureFiredAt: unknown) => {
-    if (!admitHostRendererSender(e, ROUTINES.acknowledgeFailure)) return UNAUTHORIZED_FRAME;
+  handleCall(ROUTINES.acknowledgeFailure, ["routineId", "failureFiredAt"], async ({ routineId, failureFiredAt }: { routineId?: unknown; failureFiredAt?: unknown }) => {
     if (typeof routineId !== "string" || typeof failureFiredAt !== "string") return { ok: false, error: "invalid-input" };
     if (!routinesStore) return { ok: false, error: "no-store" };
     const outcome = await routinesStore.acknowledgeFailure(routineId, failureFiredAt);
@@ -197,65 +207,65 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     return { ok: true };
   });
 
-  ipcMain.handle(
-    ROUTINES.add,
-    async (
-      e,
-      input: Omit<AddRoutineInput, "createdBy">,
-      ownerTyped?: unknown,
-    ) => {
-      if (!admitHostRendererSender(e, ROUTINES.add)) return UNAUTHORIZED_FRAME;
-      if (!routinesStore) return { ok: false, error: "no-store" };
-      if (!input || typeof input !== "object" || Array.isArray(input)) return { ok: false, error: "invalid-input" };
-      // Every new item belongs to a project; the panel passes the active one.
-      if (typeof input.projectRoot !== "string" || !input.projectRoot.trim()) return { ok: false, error: "project-required" };
-      const fields = input as unknown as Record<string, unknown>;
-      if (!hasValidFieldTypes(fields, false) || !hasValidAddFields(fields)) return { ok: false, error: "invalid-input" };
-      // Store the authorized root's stored spelling, so a case or symlink spelling of the same folder never keys a second project.
-      const resolved = resolveAuthorizedWorkspaceProject(input.projectRoot);
-      if (!resolved.authorized || !resolved.project) return { ok: false, error: "invalid-input" };
-      const projectRoot = resolved.project.projectRoot;
-      if (input.targetSessionId !== undefined) {
-        if (!isValidSessionId(input.targetSessionId)) return { ok: false, error: "invalid-input" };
-        const linkError = chatLinkError(input.targetSessionId, projectRoot);
-        if (linkError) return { ok: false, error: linkError };
-      }
-      try {
-        // The renderer form is the user's own action; only the host's tool path may record an agent as creator.
-        const ownerTypedPrompt = ownerTyped === true && typeof input.prePrompt === "string" && isAttendedSkillMemoryOwner(e)
-          && securitySettingsGestures.consume(e.sender, { channel: ROUTINES.add, payload: input.prePrompt }) !== null;
-        const addInput = { ...input, projectRoot, createdBy: "user" as const };
-        const record = await (ownerTypedPrompt ? routinesStore.add(addInput, undefined, true) : routinesStore.add(addInput));
-        return { ok: true, routine: record };
-      } catch (err) {
-        return { ok: false, error: (err as Error).message };
-      }
-    },
-  );
-
-  ipcMain.handle(ROUTINES.update, async (e, id: unknown, patch: unknown, ownerTyped: unknown) => {
-    if (!admitHostRendererSender(e, ROUTINES.update)) return UNAUTHORIZED_FRAME;
+  // Which fields the page named is judged in main: a field sent as undefined does not cross.
+  const add = commands.command(ROUTINES.add, async ({ input, record }: { input: Omit<AddRoutineInput, "createdBy">; record?: SecuritySettingsDecision }) => {
     if (!routinesStore) return { ok: false, error: "no-store" };
-    if (typeof id !== "string" || !patch || typeof patch !== "object" || Array.isArray(patch)
-      || !hasValidFieldTypes(patch as Record<string, unknown>, true)) return { ok: false, error: "invalid-input" };
-    if ("execution" in patch || "attachmentId" in patch) return { ok: false, error: "invalid-input" };
-    const target = (patch as Record<string, unknown>).targetSessionId;
-    if (target !== undefined && target !== null && !isValidSessionId(target)) return { ok: false, error: "invalid-input" };
-    if (typeof target === "string") {
-      const record = routinesStore.list().find((r) => r.id === id);
-      if (!record) return { ok: false, error: "routine-not-found" };
-      const linkError = chatLinkError(target, record.projectRoot);
+    // Every new item belongs to a project; the panel passes the active one.
+    if (typeof input.projectRoot !== "string" || !input.projectRoot.trim()) return { ok: false, error: "project-required" };
+    const fields = input as unknown as Record<string, unknown>;
+    if (!hasValidFieldTypes(fields, false) || !hasValidAddFields(fields)) return { ok: false, error: "invalid-input" };
+    // Store the authorized root's stored spelling, so a case or symlink spelling of the same folder never keys a second project.
+    const resolved = resolveAuthorizedWorkspaceProject(input.projectRoot);
+    if (!resolved.authorized || !resolved.project) return { ok: false, error: "invalid-input" };
+    const projectRoot = resolved.project.projectRoot;
+    if (input.targetSessionId !== undefined) {
+      if (!isValidSessionId(input.targetSessionId)) return { ok: false, error: "invalid-input" };
+      const linkError = chatLinkError(input.targetSessionId, projectRoot);
       if (linkError) return { ok: false, error: linkError };
     }
     try {
-      const edit = patch as RoutineEditPatch;
-      const ownerTypedPrompt = ownerTyped === true && typeof edit.prePrompt === "string" && isAttendedSkillMemoryOwner(e)
-        && securitySettingsGestures.consume(e.sender, { channel: ROUTINES.update, payload: { id, prompt: edit.prePrompt } }) !== null;
-      const routine = await (ownerTypedPrompt ? routinesStore.edit(id, edit, undefined, true) : routinesStore.edit(id, edit));
+      // The renderer form is the user's own action; only the host's tool path may record an agent as creator.
+      const typed = ownerTypedPrompt(record, { channel: ROUTINES.add, payload: input.prePrompt });
+      const addInput = { ...input, projectRoot, createdBy: "user" as const };
+      const routine = await (typed ? routinesStore.add(addInput, undefined, true) : routinesStore.add(addInput));
+      return { ok: true, routine };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
+  });
+  ipcMain.handle(ROUTINES.add, (e, input: unknown, ownerTyped?: unknown) => {
+    if (!admitHostRendererSender(e, ROUTINES.add)) return UNAUTHORIZED_FRAME;
+    if (!isPlainRecord(input) || "attachmentId" in input) return { ok: false, error: "invalid-input" };
+    const record = typeof input.prePrompt === "string"
+      ? ownerTypedRecord(e, ownerTyped, { channel: ROUTINES.add, payload: input.prePrompt }) : undefined;
+    return add({ input: input as unknown as Omit<AddRoutineInput, "createdBy">, record });
+  });
+
+  const update = commands.command(ROUTINES.update, async ({ id, patch, record }: { id: string; patch: RoutineEditPatch; record?: SecuritySettingsDecision }) => {
+    if (!routinesStore) return { ok: false, error: "no-store" };
+    if (!hasValidFieldTypes(patch as Record<string, unknown>, true)) return { ok: false, error: "invalid-input" };
+    const target = (patch as Record<string, unknown>).targetSessionId;
+    if (target !== undefined && target !== null && !isValidSessionId(target)) return { ok: false, error: "invalid-input" };
+    if (typeof target === "string") {
+      const item = routinesStore.list().find((r) => r.id === id);
+      if (!item) return { ok: false, error: "routine-not-found" };
+      const linkError = chatLinkError(target, item.projectRoot);
+      if (linkError) return { ok: false, error: linkError };
+    }
+    try {
+      const typed = ownerTypedPrompt(record, { channel: ROUTINES.update, payload: { id, prompt: patch.prePrompt } });
+      const routine = await (typed ? routinesStore.edit(id, patch, undefined, true) : routinesStore.edit(id, patch));
       return routine ? { ok: true, routine } : { ok: false, error: "routine-not-found" };
     } catch (err) {
       return { ok: false, error: (err as Error).message };
     }
+  });
+  ipcMain.handle(ROUTINES.update, (e, id: unknown, patch: unknown, ownerTyped: unknown) => {
+    if (!admitHostRendererSender(e, ROUTINES.update)) return UNAUTHORIZED_FRAME;
+    if (typeof id !== "string" || !isPlainRecord(patch) || "execution" in patch || "attachmentId" in patch) return { ok: false, error: "invalid-input" };
+    const record = typeof patch.prePrompt === "string"
+      ? ownerTypedRecord(e, ownerTyped, { channel: ROUTINES.update, payload: { id, prompt: patch.prePrompt } }) : undefined;
+    return update({ id, patch: patch as RoutineEditPatch, record });
   });
 
   // Pause and resume from the panel are the user's own actions: they apply at once, with no confirmation.
@@ -263,8 +273,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     [ROUTINES.pause, (id: string) => routinesStore?.pause(id, "user")],
     [ROUTINES.resume, (id: string) => routinesStore?.resume(id)],
   ] as const) {
-    ipcMain.handle(channel, async (e, id: unknown) => {
-      if (!admitHostRendererSender(e, channel)) return UNAUTHORIZED_FRAME;
+    handleCall(channel, ["id"], async ({ id }: { id?: unknown }) => {
       if (!routinesStore) return { ok: false, error: "no-store" };
       if (typeof id !== "string") return { ok: false, error: "invalid-input" };
       const routine = await apply(id);
@@ -272,8 +281,7 @@ export function registerRoutineHandlers(deps: IpcDeps): void {
     });
   }
 
-  ipcMain.handle(ROUTINES.listOccurrences, async (e, query: unknown): Promise<RoutineOccurrencesResult | typeof UNAUTHORIZED_FRAME> => {
-    if (!admitHostRendererSender(e, ROUTINES.listOccurrences)) return UNAUTHORIZED_FRAME;
+  handleCall(ROUTINES.listOccurrences, ["query"], async ({ query }: { query?: unknown }): Promise<RoutineOccurrencesResult> => {
     const q = (query && typeof query === "object" ? query : {}) as Record<string, unknown>;
     const from = typeof q.from === "string" ? Date.parse(q.from) : Number.NaN;
     const to = typeof q.to === "string" ? Date.parse(q.to) : Number.NaN;

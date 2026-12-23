@@ -266,6 +266,7 @@ describe("browser tools", () => {
     headless?: boolean;
     approvalSurface?: "unavailable";
     onCard?: (card: ApprovalRequest) => void | Promise<void>;
+    onSettled?: (event: { requestId: string }) => void;
     leaveCardUnanswered?: boolean;
     approvalWaitMs?: number;
     denyAction?: boolean;
@@ -321,7 +322,10 @@ describe("browser tools", () => {
     const nativeWebContents = {
       isDestroyed: () => false,
       send: (channel: string, request: ApprovalRequest) => {
-        if (channel === "ave:approval:settled") settled.push(request);
+        if (channel === "ave:approval:settled") {
+          settled.push(request);
+          options.onSettled?.(request as unknown as { requestId: string });
+        }
         if (channel !== "ave:approval:request") return;
         cards.push(request);
         recordings.push((async () => {
@@ -4000,13 +4004,15 @@ describe("browser tools", () => {
       const denied = new Promise<void>((resolve) => { clickDenied = resolve; });
       let releaseHistory!: () => void;
       const historyHeld = new Promise<void>((resolve) => { releaseHistory = resolve; });
-      // The write's card is answered allow after the hook refused the click, while the refused click is still writing its
-      // Recently denied entry: the run must stop on the refusal as the host decides it, not when the refused call returns.
-      const h = harness({ mode: "strict", onCard: async (card) => {
+      let cardWithdrawn!: () => void;
+      const withdrawn = new Promise<void>((resolve) => { cardWithdrawn = resolve; });
+      // The refused click keeps writing its Recently denied entry until the write's card is withdrawn, and the allow comes after that:
+      // the run must stop on the refusal as the host decides it. A run that waited for the refused call to return would never end.
+      const h = harness({ mode: "strict", onSettled: () => cardWithdrawn(), onCard: async (card) => {
         if (card.toolName !== BROWSER_TOOL.type) return;
         typeCardShown();
         await denied;
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await withdrawn;
         setTimeout(releaseHistory, 100);
       } });
       const history = h.manager.getRecentlyDenied()!;
@@ -4050,13 +4056,19 @@ describe("browser tools", () => {
       const siteCard = new Promise<void>((resolve) => { siteCardShown = resolve; });
       let releasePostHooks!: () => void;
       const postHooksHeld = new Promise<void>((resolve) => { releasePostHooks = resolve; });
-      // The navigation's site card is denied; the write's card is answered allow after that, while the navigation's post
-      // hooks still run: the run must stop on the denial as the host fixes it, not once the denied call returns.
-      const h = harness({ mode: "strict", denySite: true, onCard: async (card) => {
+      // The navigation's site card is denied and its post hooks are held until the write's card is withdrawn; the allow comes after
+      // that. The run must stop on the denial as the host fixes it: one that waited for the denied call to return would never end.
+      let typeCardId: string | undefined;
+      let cardWithdrawn!: () => void;
+      const withdrawn = new Promise<void>((resolve) => { cardWithdrawn = resolve; });
+      const h = harness({ mode: "strict", denySite: true, onSettled: ({ requestId }) => {
+        if (requestId === typeCardId) cardWithdrawn();
+      }, onCard: async (card) => {
         if (card.browserSite) { siteCardShown(); return; }
         if (card.toolName !== BROWSER_TOOL.type) return;
+        typeCardId = card.id;
         await siteCard;
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await withdrawn;
         setTimeout(releasePostHooks, 100);
       } });
       const opener = await h.agentTab("https://app.example/form");

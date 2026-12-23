@@ -29,6 +29,8 @@ import { resolveDependencyCommand, type WindowsDependencyWorker } from "../seale
 import { publishWindowsExtensionBootLauncher } from "../windows-extension-start-integrity.js";
 import { runWithWindowsMxcWorkerParent, spawnWorker, waitForPluginWorkersStopped, type OutputOnlyWorker } from "../worker-spawn.js";
 
+vi.unmock("../../shared/windows-boot-path-facts.js");
+
 const PLUGIN_ID = "sealed-worker";
 const PROBE = [
   'const path = require("node:path");',
