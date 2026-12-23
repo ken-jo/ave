@@ -172,7 +172,11 @@ export function bindTranscriptSelection(
   let highlight: Highlight | undefined;
   // Where the last click put the caret. A click with Shift selects from there, however far the view has moved since.
   let caret: Point & { message: string } | undefined;
+  // Where a click with Shift starts from while that row is not mounted.
+  let origin: Point | undefined;
   let pressed = false;
+  // Every row is in the page for the length of a copy.
+  let copying = false;
   // Turns that stay mounted for the browser's selection.
   let kept: [first?: number, last?: number] = [];
   const keep = (...span: typeof kept) => {
@@ -186,7 +190,7 @@ export function bindTranscriptSelection(
   const fail = () => notify({ ok: false, error: "transfer-failed" });
   const detach = () => {
     if (highlight && win.CSS.highlights.get("transcript-selection") === highlight) win.CSS.highlights.delete("transcript-selection");
-    highlight = undefined;
+    highlight = origin = undefined;
     pending = pointer = undefined;
     state.dragging = false;
     win.cancelAnimationFrame(frame);
@@ -248,14 +252,18 @@ export function bindTranscriptSelection(
     const start = point(runs, selection.anchorNode, selection.anchorOffset, forward);
     const end = point(runs, selection.focusNode, selection.focusOffset, !forward);
     if (start && end) {
-      state.anchor = start;
+      state.anchor = origin ?? start;
       state.focus = end;
     }
     state.trim();
+    if (origin) {
+      origin = undefined;
+      refresh();
+    }
   };
   const refresh = () => {
     const { anchor, focus } = state;
-    if (!anchor || !focus || !root.clientHeight) return;
+    if (copying || !anchor || !focus || !root.clientHeight) return;
     const first = Math.min(anchor.turn, focus.turn);
     const last = Math.max(anchor.turn, focus.turn);
     const runs = project(root, turns(), rows, turn =>
@@ -300,13 +308,13 @@ export function bindTranscriptSelection(
   const secondary = (event: PointerEvent) => event.button > 0 || (event.ctrlKey && win.navigator.platform.startsWith("Mac"));
   doc.addEventListener("pointerdown", event => {
     if (secondary(event)) {
-      // The menu and its Copy act on the browser's selection.
-      const { retained, anchor, focus } = state;
-      if (!root.clientHeight || !retained || !anchor || !focus || selectedText(turns(), rows, anchor, focus) === undefined) return;
-      if (select(anchor, focus)) {
-        detach();
-        state.retained = false;
-      }
+      // The menu needs a selection of the browser. The rows of the kept one that are mounted will do: Copy takes the text kept.
+      const place = root.clientHeight && state.retained && root.contains(event.target as Node)
+        ? doc.caretRangeFromPoint?.(event.clientX, event.clientY) : undefined;
+      const painted = place && highlight ? [...highlight] as Range[] : [];
+      if (!painted.some(range => place && range.isPointInRange(place.startContainer, place.startOffset))) return;
+      const [first, last] = [painted[0], painted[painted.length - 1]];
+      doc.getSelection()?.setBaseAndExtent(first.startContainer, first.startOffset, last.endContainer, last.endOffset);
       return;
     }
     pressed = true;
@@ -318,7 +326,16 @@ export function bindTranscriptSelection(
     const selection = doc.getSelection();
     const held = selection && point(project(root, turns(), new Map()), selection.anchorNode, selection.anchorOffset);
     // The browser extends its selection from the caret, and loses the caret with its row.
-    if (turn >= 0 && (held?.turn !== turn || held.offset !== offset)) select({ turn, offset }, { turn, offset });
+    if (turn < 0 || (held?.turn === turn && held.offset === offset)) return;
+    if (mounted(turn)) {
+      select({ turn, offset }, { turn, offset });
+      return;
+    }
+    const runs = project(root, turns(), new Map());
+    const edge = turn < (runs[0]?.turn ?? 0) ? runs[0] : runs[runs.length - 1];
+    if (!edge) return;
+    origin = { turn, offset };
+    selection?.collapse(edge.node, edge === runs[0] ? 0 : edge.node.length);
   }, options);
   // The command that selects everything, from a key or a menu, starts at an element around the transcript.
   doc.addEventListener("selectstart", event => {
@@ -399,7 +416,8 @@ export function bindTranscriptSelection(
     refresh();
   }, options);
   doc.addEventListener("copy", event => {
-    const { retained, anchor, focus } = state;
+    const { anchor, focus } = state;
+    let { retained } = state;
     if (!event.isTrusted || event.defaultPrevented || !root.clientHeight || doc.hidden) return;
     const covers = !retained && gapsOf(root).length > 0;
     if (!covers && doc.querySelector('[aria-modal="true"],dialog[open]')) return;
@@ -413,17 +431,28 @@ export function bindTranscriptSelection(
         return;
       }
     }
-    if (covers) {
+    // Turns that were never in the page since they were selected have no text kept.
+    const unseen = retained && anchor && focus && !pending
+      && turns().some((_, i) => i >= Math.min(anchor.turn, focus.turn) && i <= Math.max(anchor.turn, focus.turn) && !rows.has(i));
+    if (covers || unseen) {
       // The browser copies after this event. It gets every row, and what a row hides is filled in by that row.
       const before = kept;
-      mount(0, Infinity);
+      copying = true;
+      if (unseen) select(anchor, focus);
+      else mount(0, Infinity);
       win.dispatchEvent(new win.Event("copy"));
-      win.setTimeout(() => keep(...before));
-      if (gapsOf(root).length) {
+      win.setTimeout(() => {
+        if (unseen) selection?.removeAllRanges();
+        keep(...before);
+        copying = false;
+        refresh();
+      });
+      if (gapsOf(root).length || (unseen && !(mounted(anchor.turn) && mounted(focus.turn)))) {
         event.preventDefault();
         fail();
         return;
       }
+      retained = false;
     }
     if (!retained && (!root.contains(selection?.anchorNode ?? null) || !root.contains(selection?.focusNode ?? null))) return;
     if (pending) { event.preventDefault(); fail(); return; }

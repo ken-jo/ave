@@ -1031,44 +1031,61 @@ describe("transcript window", () => {
       expect(vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.calls.length - measured).toBeLessThan(200);
     });
 
-    it("gives the browser the kept selection for a right click, with its rows", () => {
-      const { host, settle, around } = mountRows(rows(600), () => 120);
-      onTestFinished(() => document.getSelection()?.removeAllRanges());
-      const row = (index: number) => host.querySelector(`[data-chat-entry-index="${index}"]`);
-      const text = (index: number) => document.createTreeWalker(row(index) as Node, NodeFilter.SHOW_TEXT).nextNode() as Text;
-      around(300);
-      document.getSelection()?.setBaseAndExtent(text(299), 1, text(300), 2);
-      act(() => { document.dispatchEvent(new Event("selectionchange")); });
+    it("gives the browser the mounted part of a kept selection for a right click on it, and nothing for one elsewhere", () => {
+      const painted = new Map<string, Iterable<Range>>();
+      vi.stubGlobal("CSS", { ...window.CSS, highlights: painted });
+      vi.stubGlobal("Highlight", Set);
+      onTestFinished(() => { vi.unstubAllGlobals(); });
+      const { around, row, text, mounted, select, selection, copy } = selectable(300);
+      select(text(299), 1, text(301), 2);
       around(400);
-      settle();
-      expect(row(300)).toBeNull();
-      expect(holdsSelection()).toBe(true);
-      act(() => { fireEvent.pointerDown(row(400) as Element, { button: 2 }); });
-      const selection = document.getSelection();
-      expect([selection?.anchorNode, selection?.anchorOffset, selection?.focusNode, selection?.focusOffset]).toEqual([text(299), 1, text(300), 2]);
+      const few = mounted();
+      const point = (node: Node, offset: number) => {
+        const range = document.createRange();
+        range.setStart(node, offset);
+        return range;
+      };
+      const caret = vi.fn();
+      Object.defineProperty(document, "caretRangeFromPoint", { value: caret, configurable: true });
+      onTestFinished(() => { Reflect.deleteProperty(document, "caretRangeFromPoint"); });
+      const press = (index: number, offset: number) => {
+        selection.removeAllRanges();
+        caret.mockReturnValue(point(text(index), offset));
+        act(() => { fireEvent.pointerDown(row(index) as Element, { button: 2 }); });
+      };
+      press(400, 1);
+      act(() => { fireEvent.pointerDown(document.body, { button: 2 }); });
+      expect(selection.rangeCount).toBe(0);
+      expect(mounted()).toBe(few);
+      around(300);
+      press(300, 1);
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text(299), 1, text(301), 2]);
+      expect(copy()).toBe("99\n300\n30");
     });
 
-    it.each([["is still away", 400], ["came back", 301]])("puts the caret of an earlier click back for a click with Shift once its row left the page and %s", (_name, last) => {
-      const { host, settle, around } = mountRows(rows(600), () => 120);
-      onTestFinished(() => document.getSelection()?.removeAllRanges());
-      const text = (index: number) => {
-        const node = document.createTreeWalker(host.querySelector(`[data-chat-entry-index="${index}"]`) as Node, NodeFilter.SHOW_TEXT).nextNode();
-        if (node?.nodeValue !== String(index)) throw new Error(`Missing text ${index}`);
-        return node;
+    it.each([["is still away", 400], ["came back", 301]])("starts a click with Shift from an earlier click whose row left the page and %s", (_name, last) => {
+      const { around, row, text, mounted, select, selection, copy, settled } = selectable(300);
+      const click = (index: number, offset: number, shiftKey = false) => {
+        const target = text(index).parentElement as HTMLElement;
+        fireEvent.pointerDown(target, { shiftKey });
+        if (shiftKey) selection.extend(text(index), offset);
+        else selection.collapse(text(index), offset);
+        act(() => { document.dispatchEvent(new Event("selectionchange")); });
+        fireEvent.pointerUp(target, { shiftKey });
       };
-      around(300);
-      const target = text(300).parentElement as HTMLElement;
-      fireEvent.pointerDown(target);
-      document.getSelection()?.collapse(text(300), 1);
-      fireEvent.pointerUp(target);
+      select(text(300), 1, text(300), 1);
+      click(300, 1);
       around(400);
-      settle();
-      expect(host.querySelector('[data-chat-entry-index="300"]')).toBeNull();
+      expect(row(300)).toBeNull();
       around(last);
-      settle();
-      fireEvent.pointerDown(text(last).parentElement as HTMLElement, { shiftKey: true });
-      expect(document.getSelection()?.anchorNode).toBe(text(300));
-      expect(document.getSelection()?.anchorOffset).toBe(1);
+      const few = mounted();
+      click(last, 2, true);
+      expect(mounted()).toBe(few);
+      // The rows between were never shown, so the browser copies them.
+      expect(copy()).toBeUndefined();
+      expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text(300), 1, text(last), 2]);
+      settled();
+      expect(mounted()).toBe(few);
     });
 
     it("keeps the end of a selection that the browser puts between two elements", () => {
