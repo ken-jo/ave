@@ -24,6 +24,10 @@ export class TranscriptHeights {
     for (let i = (index >>> 5) + 1; i < this.sums.length; i += i & -i) this.sums[i] += delta;
   }
 
+  has(index: number) {
+    return this.corrections.has(index);
+  }
+
   forget(index: number) {
     const old = this.corrections.get(index);
     if (old !== undefined) {

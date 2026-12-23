@@ -905,6 +905,22 @@ describe("transcript window", () => {
       expect(visible().map(({ id, rect }) => [id, rect.top])).toEqual(before);
     });
 
+    it("neither draws nor measures the unchanged rows again for each update while everything is selected", () => {
+      const entries = rows(600);
+      let drawn = 0;
+      entries.splice(10, 1, { ...user("10"), get createdAt() { drawn++; return 5; } } as ChatEntry);
+      const { host, show } = mountRows(entries, () => 120);
+      act(() => { document.body.dispatchEvent(new Event("selectstart", { bubbles: true })); });
+      expect(host.querySelectorAll("[data-chat-entry-index]")).toHaveLength(600);
+      show([...entries, user("next")]);
+      const measured = vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.calls.length;
+      drawn = 0;
+      show([...entries, user("next"), user("last")]);
+      expect(host.querySelectorAll("[data-chat-entry-index]")).toHaveLength(602);
+      expect(drawn).toBe(0);
+      expect(vi.mocked(HTMLElement.prototype.getBoundingClientRect).mock.calls.length - measured).toBeLessThan(200);
+    });
+
     it("gives the browser the kept selection for a right click, with its rows", () => {
       const { host, settle, around } = mountRows(rows(600), () => 120);
       onTestFinished(() => document.getSelection()?.removeAllRanges());

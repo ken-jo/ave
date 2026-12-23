@@ -1093,8 +1093,10 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   // The turn object covers the immutable entries, their absolute positions, classification and
   // preceding answer. The render callback covers shared props. Compare the remaining per-turn
   // inputs below, including the incoming schedule cursor, and replay the original flat siblings.
-  const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn]);
-  const budget = useMemo(() => windowed ? new RenderBudget(cache) : undefined, [cache, windowed]);
+  // A budget smaller than the rows held on the page would render the rest of them again on every update.
+  const held = !!range?.held;
+  const cache = useMemo(() => new WeakMap<TranscriptTurn, RenderedTurn>(), [renderTurn, held]);
+  const budget = useMemo(() => windowed && !held ? new RenderBudget(cache) : undefined, [cache, windowed, held]);
   useLayoutEffect(() => budget?.attach(view.document), [budget, view]);
   const selected = range?.reveal ?? (searchOpen ? searchMatches?.[searchIdx] : undefined);
   let firstRecord = range?.firstRecord ?? 0;

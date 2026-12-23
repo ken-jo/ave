@@ -34,16 +34,18 @@ const WHOLE_TURNS = 30;
 
 // Read each sibling once. A scroll correction changes the viewport-relative
 // coordinates uniformly, so capturing its next anchor can reuse the batch.
-function measureRows(root: HTMLElement, shift = 0) {
+function measureRows(root: HTMLElement, shift = 0, skip?: (turn: number) => boolean) {
   return Array.from(root.querySelectorAll<HTMLElement>("[data-window-turn]"), marker => {
     const siblings: DOMRect[] = [];
+    const index = Number(marker.dataset.windowTurn);
+    if (skip?.(index)) return { index, siblings };
     for (let row = marker.nextElementSibling; row && !row.hasAttribute("data-window-turn") && !row.hasAttribute("data-window-end");
       row = row.nextElementSibling) {
       const bounds = row.getBoundingClientRect();
       bounds.y -= shift;
       if (bounds.height > 0) siblings.push(bounds);
     }
-    return { index: Number(marker.dataset.windowTurn), siblings };
+    return { index, siblings };
   });
 }
 
@@ -70,7 +72,7 @@ function stick(root: HTMLElement) {
   rows.style.bottom = inset(view.bottom - bottom + shift);
 }
 
-function capture(root: HTMLElement, turns: TranscriptTurn[], shift = stuck(root), rows = measureRows(root, shift), moved = 0): Anchor | undefined {
+function capture(root: HTMLElement, turns: TranscriptTurn[], shift = stuck(root), rows = measureRows(root, shift), moved = 0, line = true): Anchor | undefined {
   const rect = root.getBoundingClientRect();
   const top = root.scrollTop;
   let fallback: Anchor | undefined;
@@ -85,7 +87,7 @@ function capture(root: HTMLElement, turns: TranscriptTurn[], shift = stuck(root)
       if (bounds.bottom - moved > rect.top && (y <= 0 || !fallback)) fallback = anchor;
     }
   }
-  if (fallback && fallback.y <= 0 && !shift) {
+  if (line && fallback && fallback.y <= 0 && !shift) {
     const text = root.ownerDocument.caretRangeFromPoint?.(rect.left + rect.width / 2, rect.top + 12);
     if (text && root.contains(text.startContainer) && text.startContainer.nodeType === Node.TEXT_NODE) {
       fallback.text = text;
@@ -316,14 +318,17 @@ export function useTranscriptWindow(
     }
     const mounted = root.querySelector<HTMLElement>("[data-window-rows]");
     if (mounted) mounted.style.top = mounted.style.bottom = "auto"; // Measure the rows in their place.
-    const rows = measureRows(root);
+    // Rows held for a selection can be the whole conversation. Away from the view one measurement of each will do.
+    const near = state.span && state.heights.range(state.pinned ? state.heights.top(turns.length) : state.top, state.height, 0, 0,
+      state.pinned ? undefined : state.anchor?.index);
+    const rows = measureRows(root, 0, near && (turn => (turn < near.first || turn >= near.end) && state.heights.has(turn)));
     const end = root.querySelector("[data-window-end]")?.getBoundingClientRect().top;
     const positions = rows.map(row => row.siblings[0]?.top);
     let next = end;
     for (let i = rows.length - 1; i >= 0; i--) {
       const y = positions[i];
       if (next !== undefined && y !== undefined) state.heights.measure(range.first + i, next - y);
-      if (y !== undefined) next = y;
+      if (y !== undefined || near) next = y;
     }
     state.height = root.clientHeight;
     const anchor = state.anchor;
@@ -355,8 +360,10 @@ export function useTranscriptWindow(
     // corrections can shift the logical start of this window by many screens.
     // Translate through the mounted first row before locating the next range.
     state.top = state.heights.top(range.first) + root.scrollTop - range.before;
-    state.anchor = capture(root, turns, 0, rows, root.scrollTop - top) ?? (held && { ...held, top: root.scrollTop });
-    stick(root);
+    // The end needs no line of text to hold on to, and a line held in place stays the one. Looking one up lays out again.
+    state.anchor = held?.text?.startContainer.isConnected ? { ...held, top: root.scrollTop }
+      : capture(root, turns, 0, rows, root.scrollTop - top, !state.pinned) ?? (held && { ...held, top: root.scrollTop });
+    if (range.first > 0 || range.end < turns.length) stick(root);
     // Rows that a scroll mounts are not news. Rows that arrive while the end is in view are.
     state.live = state.pinned && (state.live || turns !== state.shown);
     state.shown = turns;
