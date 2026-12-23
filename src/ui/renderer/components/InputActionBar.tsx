@@ -72,6 +72,8 @@ export interface InputActionBarProps {
   isBusy: boolean;
 
   isSendDisabled: boolean;
+  /** What Send does when it is not a message to this conversation. */
+  sendLabel?: string;
   /** Why Send is unavailable mid-turn, such as the draft being over the queue limit. Disables Send and is its tooltip. */
   sendDisabledReason?: string;
   /** Whether there is draft text or an attachment to show Send alongside Stop. */
@@ -140,6 +142,7 @@ export function InputActionBar({
   onSelectPreset,
   isBusy,
   isSendDisabled,
+  sendLabel,
   sendDisabledReason,
   hasDraft,
   onSend,
@@ -189,6 +192,7 @@ export function InputActionBar({
           isBusy={isBusy}
           hasDraft={hasDraft}
           isSendDisabled={isSendDisabled}
+          {...(sendLabel === undefined ? {} : { sendLabel })}
           {...(sendDisabledReason === undefined ? {} : { sendDisabledReason })}
           onSend={onSend}
           isStopDisabled={isStopDisabled}
@@ -205,6 +209,8 @@ interface TurnControlButtonProps {
   /** See {@link InputActionBarProps.hasDraft}. */
   hasDraft: boolean;
   isSendDisabled: boolean;
+  /** See {@link InputActionBarProps.sendLabel}. */
+  sendLabel?: string;
   /** See {@link InputActionBarProps.sendDisabledReason}. */
   sendDisabledReason?: string;
   onSend: () => void;
@@ -219,6 +225,7 @@ export function TurnControlButton({
   isBusy,
   hasDraft,
   isSendDisabled,
+  sendLabel,
   sendDisabledReason,
   onSend,
   isStopDisabled = false,
@@ -228,9 +235,9 @@ export function TurnControlButton({
   const { t } = useTranslation();
   const showStop = isBusy && !hasDraft;
   const stopLabel = t("bottomActionRow.cancelButton");
-  const sendLabel = isBusy && busyEnterMode
+  const sendAction = sendLabel ?? (isBusy && busyEnterMode
     ? t(busyEnterMode === "steer" ? "composerBusyEnter.steerAction" : "composerBusyEnter.queueAction")
-    : t("bottomActionRow.sendButton");
+    : t("bottomActionRow.sendButton"));
   return (
     <>
       {isBusy && hasDraft && (
@@ -240,7 +247,7 @@ export function TurnControlButton({
         showStop={showStop}
         disabled={showStop ? isStopDisabled : isSendDisabled || sendDisabledReason !== undefined}
         onClick={showStop ? onCancel : onSend}
-        label={showStop ? stopLabel : sendLabel}
+        label={showStop ? stopLabel : sendAction}
         {...(!showStop && sendDisabledReason !== undefined ? { disabledReason: sendDisabledReason } : {})}
       />
     </>

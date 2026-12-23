@@ -350,7 +350,12 @@ async function main() {
         getCurrentConversationId,
       });
       // Its own failure must not take the phone connection down.
-      ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.() })
+      ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(), async keepConversation(id, title) {
+        const { sessions } = services.memoryManager;
+        if (sessions.hasSessionTranscript(id)) return;
+        await sessions.saveSession(id, []);
+        await sessions.saveSessionMetadata(id, { sessionKind: "main", title, ...services.findLoopBySessionId(id)?.getSessionProjectContext() });
+      } })
         .catch((err: unknown) => {
           log.error({ err }, "pairing own computers is unavailable");
           return undefined;

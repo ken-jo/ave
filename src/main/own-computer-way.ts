@@ -20,7 +20,7 @@ export interface WorkSource {
 
 export interface PeerRequest {
   readonly method: "GET" | "POST";
-  /** `/a2a/<folder id>` or its agent card. */
+  /** `/a2a/` (the folders, or giving the permission up), `/a2a/<folder id>`, or its agent card. */
   readonly path: string;
   readonly body?: unknown;
 }

@@ -9,6 +9,7 @@ test('keeps connection settings available without automatic approval grants', as
 }, testInfo) => {
   const settingsPage = await openInlineSettings(app, mainWindow, 'remote-surfaces');
 
+  await settingsPage.getByTestId("connections-tab-other").click();
   await settingsPage.getByTestId("connection:telegram:toggle").click();
 
   // Prove the connection rendered before asserting controls are absent.
@@ -60,6 +61,7 @@ test('reaches the remote surfaces tab by its current id', async ({
 
 test('Tailnet limits connections to the owner account', async ({ app, mainWindow, t }, testInfo) => {
   const settingsPage = await openInlineSettings(app, mainWindow, 'remote-surfaces');
+  await settingsPage.getByTestId('connections-tab-remote').click();
   await settingsPage.getByTestId('connection:tailnet:toggle').click();
   const content = settingsPage.getByTestId('tailnet-access-content');
   await expect(content).toBeVisible();

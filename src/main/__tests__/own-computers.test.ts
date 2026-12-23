@@ -12,11 +12,12 @@ import type { SecretStore } from "../../lib/protected-secret-store.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { agreePairing, newPairingKeyPair, newPairingNonce, pairingCommitment } from "../own-computer-keys.js";
 import { createOwnComputerJobAgent } from "../own-computer-job-agent.js";
+import { openGivenWork } from "../own-computer-given-work.js";
 import { createOwnComputerJobClient } from "../own-computer-job-client.js";
 import { fitResult, openOwnComputerJobs, type JobRunner } from "../own-computer-jobs.js";
 import { createTailscaleWay } from "../own-computer-tailscale-way.js";
 import { openWorkPermissions } from "../work-permissions.js";
-import type { WorkSource } from "../own-computer-way.js";
+import type { ComputerWay, WorkSource } from "../own-computer-way.js";
 import { ownComputersFromStatus } from "../own-computer-list.js";
 import { createOwnComputerReceiver, OWN_COMPUTER_UNUSED_LIMIT_MS } from "../own-computer-receiver.js";
 import { openOwnComputerRecords } from "../own-computer-records.js";
@@ -46,9 +47,9 @@ function tailnet() {
   const clock = { offset: 0 };
   const now = () => Date.now() + clock.offset;
   const originOf = (name: string) => `https://${name}.example.ts.net`;
-  const call = async (name: string, path: string, body: unknown, headers: Record<string, string> = {}) => {
+  const call = async (name: string, path: string, body: unknown, headers: Record<string, string> = {}, method = "POST") => {
     const response = await fetch(`http://127.0.0.1:${ports.get(originOf(name))}${path}`, {
-      method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json", "tailscale-user-login": OWNER, ...headers },
+      method, ...(method === "GET" ? {} : { body: JSON.stringify(body) }), headers: { "content-type": "application/json", "tailscale-user-login": OWNER, ...headers },
     });
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   };
@@ -101,11 +102,12 @@ function tailnet() {
       const jobs = await openJobs();
       records.subscribe(work.refresh);
       const way = createTailscaleWay({ access: sender.access, address: () => originOf(name), permitted: work.peer });
-      way.receive(createOwnComputerJobAgent(jobs, way.address));
-      const sent = createOwnComputerJobClient({ send: async (id, request) => {
+      way.receive(createOwnComputerJobAgent(jobs, way.address, work.end));
+      const sentOver: ComputerWay["send"] = async (id, request) => {
         const target = await sender.access(id);
-        return target && call(new URL(target.origin).hostname.split(".")[0] ?? "", request.path, request.body, { authorization: `Bearer ${target.key}`, "a2a-version": "1.0" }).catch(() => null);
-      } });
+        return target && call(new URL(target.origin).hostname.split(".")[0] ?? "", request.path, request.body, { authorization: `Bearer ${target.key}`, "a2a-version": "1.0" }, request.method).catch(() => null);
+      };
+      const sent = createOwnComputerJobClient({ send: sentOver });
       const timeline = createSharedConversationProjectionStore(createPlatformConversationTimeline());
       const reservation = await reserveTailnetFixturePort();
       await reservation.release();
@@ -118,7 +120,7 @@ function tailnet() {
       ports.set(originOf(name), server.port);
       cleanups.push(async () => { sender.cancel(); await server.close(); timeline.stop(); await records.change({}).catch(() => undefined); });
       return {
-        runs, jobs, openJobs, work, openWork, sent, nodeId, name, records, receiver, sender, saved, account, runtime, namespace, port: server.port,
+        runs, jobs, openJobs, work, openWork, sent, sentOver, nodeId, name, records, receiver, sender, saved, account, runtime, namespace, port: server.port,
         reopen: () => openOwnComputerRecords(namespace),
         key: () => Object.values(JSON.parse(saved.get("own-computer-keys-v1") ?? "{}") as Record<string, string>)[0] ?? "",
       };
@@ -651,7 +653,7 @@ describe("jobs from a paired computer", () => {
     await ended;
     expect(office.runs).toHaveLength(0);
     // One proven earlier by its way gets no further either.
-    const agent = createOwnComputerJobAgent(office.jobs, () => null);
+    const agent = createOwnComputerJobAgent(office.jobs, () => null, office.work.end);
     const before = office.jobs.list(computer.id).length;
     await expect(agent(peer, { method: "POST", path: `/a2a/${folder}`, body: { jsonrpc: "2.0", id: 1, method: "SendMessage", params: { message: { role: "ROLE_USER", messageId: "late", parts: [{ text: "Late" }] } } } })).resolves.toMatchObject({ status: 403 });
     expect(office.jobs.list(computer.id)).toHaveLength(before);
@@ -700,6 +702,116 @@ describe("jobs from a paired computer", () => {
       expect(size).toBeLessThan(60 * 1024);
     });
     expect(fitResult("short")).toBe("short");
+  });
+});
+
+describe("work handed to a paired computer", () => {
+  async function givingLaptop() {
+    const pair = await paired();
+    const [computer] = pair.laptop.records.current().outgoing;
+    assert(computer);
+    const [reports = ""] = folderIds(pair.office, "reports");
+    /** What the way does with the next requests: an answer lost on the way back, or nothing arriving at all. */
+    const link = { state: "up" as "up" | "answer-lost" | "down" };
+    const client = createOwnComputerJobClient({ send: async (id, request) => link.state === "down" ? null
+      : await pair.laptop.sentOver(id, request).then((answer) => link.state === "answer-lost" ? null : answer) });
+    const kept: string[] = [];
+    const open = async () => {
+      const given = await openGivenWork({
+        client, computers: () => pair.laptop.records.current().outgoing, changed: () => undefined, namespace: pair.laptop.namespace,
+        keepConversation: async (id, title) => { kept.push(`${id}: ${title}`); },
+      });
+      cleanups.push(given.dispose);
+      return given;
+    };
+    const given = await open();
+    const give = (text: string, folderId = reports) => given.give({ conversationId: "conversation", computerId: computer.id, folderId, text });
+    const run = async (index = 0) => vi.waitFor(() => { const found = pair.office.runs[index]; assert(found); return found; });
+    return { ...pair, computer, reports, link, kept, open, given, give, run };
+  }
+
+  it("knows the folders once they are permitted, and forgets the computer when the permission ends", async () => {
+    const { office, computer, given, reports, link } = await givingLaptop();
+    await given.check();
+    expect(given.workers()).toEqual([]);
+    await office.work.allow(computer.id, [reports]);
+    await given.check();
+    expect(given.workers()).toMatchObject([{ computerId: computer.id, name: "office", folders: [{ id: reports, name: "reports" }] }]);
+    link.state = "down";
+    await given.check();
+    expect(given.workers()).toHaveLength(1);
+    link.state = "up";
+    await office.work.end(computer.id);
+    await given.check();
+    expect(given.workers()).toEqual([]);
+  });
+
+  it("follows a job from its conversation to its result, over a restart here", async () => {
+    const { office, computer, given, give, reports, run, open, kept } = await givingLaptop();
+    await office.work.allow(computer.id, [reports]);
+    await given.check();
+    await expect(give("Sum up June\nand July")).resolves.toEqual({ ok: true });
+    expect(kept).toEqual(["conversation: Sum up June"]);
+    expect(given.jobs("another conversation")).toEqual([]);
+    given.dispose();
+    const later = await open();
+    expect(later.jobs("conversation")).toMatchObject([{ text: "Sum up June\nand July", computerName: "office", folder: { name: "reports" } }]);
+    (await run()).end({ summary: "June: 12" });
+    await vi.waitFor(() => expect(later.jobs("conversation")[0]?.job).toMatchObject({ phase: "done", result: "June: 12" }), 10_000);
+    const [job] = later.jobs("conversation");
+    await expect(later.close(job?.id ?? "")).resolves.toBe(true);
+    expect((await open()).jobs("conversation")).toEqual([]);
+  });
+
+  it("asks again when the answer was lost, and the job still runs once", async () => {
+    const { office, computer, given, give, reports, run, link, open } = await givingLaptop();
+    await office.work.allow(computer.id, [reports]);
+    await given.check();
+    link.state = "answer-lost";
+    await expect(give("Once")).resolves.toEqual({ ok: true });
+    expect(given.jobs("conversation")).toMatchObject([{ job: null, reached: false }]);
+    await run();
+    given.dispose();
+    link.state = "up";
+    const later = await open();
+    await vi.waitFor(() => expect(later.jobs("conversation")).toMatchObject([{ job: { phase: "running" }, reached: true }]), 20_000);
+    expect(office.runs).toHaveLength(1);
+  }, 30_000);
+
+  it("keeps no card for work that was refused, and one that ends when the permission does", async () => {
+    const { office, computer, given, give, reports, run } = await givingLaptop();
+    await expect(give("Too early")).resolves.toEqual({ ok: false, error: "not-permitted" });
+    await office.work.allow(computer.id, [reports]);
+    await given.check();
+    await expect(give("Elsewhere", "0".repeat(24))).resolves.toEqual({ ok: false, error: "not-permitted" });
+    await expect(give("x".repeat(70 * 1024))).resolves.toEqual({ ok: false, error: "too-long" });
+    expect(given.jobs("conversation")).toEqual([]);
+    await give("Sum up June");
+    await run();
+    await office.work.end(computer.id);
+    await vi.waitFor(() => expect(given.jobs("conversation")).toMatchObject([{ failure: "not-permitted" }]), 10_000);
+    await expect(give("Again")).resolves.toEqual({ ok: false, error: "not-permitted" });
+  });
+
+  it("stops a job there, and gives the permission up from here, also while the other is off", async () => {
+    const { office, computer, given, give, reports, run, link } = await givingLaptop();
+    await office.work.allow(computer.id, [reports]);
+    await given.check();
+    await give("First");
+    await run();
+    const id = () => given.jobs("conversation").at(-1)?.id ?? "";
+    await vi.waitFor(() => expect(given.jobs("conversation").at(-1)?.job?.phase).toBe("running"), 10_000);
+    await expect(given.close(id())).resolves.toBe(false);
+    await expect(given.stop(id())).resolves.toBe(true);
+    expect(given.jobs("conversation").at(-1)?.job?.phase).toBe("stopped");
+    link.state = "down";
+    await expect(given.leave(computer.id)).resolves.toBe(true);
+    expect(given.workers()).toEqual([]);
+    expect(office.work.current()).toHaveLength(1);
+    link.state = "up";
+    await given.check();
+    expect(office.work.current()).toEqual([]);
+    expect(office.records.current().incoming).toHaveLength(1);
   });
 });
 

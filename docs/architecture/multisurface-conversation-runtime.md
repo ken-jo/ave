@@ -129,7 +129,7 @@ control rather than widening the P1 controller into a general remote API.
 
 ### P2 local owner pairing and scoped sharing
 
-When `AVE_TAILNET_PAIRED_SHARING=1`, the Desktop Settings **Tailnet access**
+When `AVE_TAILNET_PAIRED_SHARING=1`, the Desktop Settings **Open this computer on a phone**
 page is the local-owner control plane. The owner can issue a one-time invitation,
 activate a claimed pairing, create an observe/control share for only the current
 main conversation, and revoke either share or pairing. The owner chooses how long
@@ -425,10 +425,27 @@ computer. Once the job has read a file, the tree's other-principal floor asks
 about every later write as it does in a chat turn, so without a person there it
 is refused.
 
+### Work handed over from a conversation
+
+The sending computer asks each paired one at `/a2a/` which folders it may work in
+(`GET`), and gives the permission up there (`POST {"leave": true}`); one that is
+off is told at the next contact. While a computer takes work, the message box
+offers it beside this one. Only the text the owner wrote goes there, never a file,
+the conversation or memory, and nothing is stored in the conversation.
+`tailnet-sharing/given-work.json` keeps each job before it is sent, with the id
+that makes a repeated request harmless, so it is found again after a restart. The
+conversation shows it as a card with its step, its result and a way to stop it.
+The result is text of the other computer: it reaches a model here only when the
+person puts it into the message box, where it is marked as pasted text.
+
+Settings › Connections has one list for everything this computer is connected to,
+in both directions, with the work it does for others, and three tabs that only
+add and set up: remote, A2A and other connections.
+
 ## Telegram private-DM adapter
 
 Telegram is independently default OFF. The owner connects it from the desktop
-(`Settings → Connections → Remote surfaces`): the bot token is stored in the
+(`Settings → Connections → Other`): the bot token is stored in the
 encrypted secret store, updates arrive over an outbound long poll
 (`getUpdates`) owned by this process, and pairing is a one-time code the owner
 DMs to their own bot. The adapter opens no listener and no public endpoint,

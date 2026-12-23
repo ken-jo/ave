@@ -120,7 +120,7 @@ describe("TailnetPairingShareStore", () => {
     const [share] = reopened.ownerSnapshot(CONVERSATION).shares;
     expect(share?.expiresAt).toBeNull();
     expect(reopened.resolveActiveShare(ACTOR, CONVERSATION, "observe")).not.toBeNull();
-    await expect(reopened.revokeShare(share!.id)).resolves.toBe(true);
+    await expect(reopened.revokeShare(share?.id ?? "")).resolves.toBe(true);
     expect(reopened.resolveActiveShare(ACTOR, CONVERSATION, "observe")).toBeNull();
   });
 

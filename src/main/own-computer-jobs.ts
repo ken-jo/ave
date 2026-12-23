@@ -28,6 +28,9 @@ export interface OwnComputerJob {
   readonly messageId: string;
   readonly computerId: string;
   readonly folderId: string;
+  /** Their names when it came, for the list after the permission ended. */
+  readonly computer: string;
+  readonly folder: string;
   readonly title: string;
   /** Kept until the job starts; afterwards it is in the job's conversation. */
   readonly text: string;
@@ -50,6 +53,8 @@ export interface OwnComputerJobs {
   start(peer: PairedPeer, folderId: string, messageId: string, text: string): Promise<OwnComputerJob | "busy">;
   /** The jobs of one computer in one folder, newest first. */
   list(computerId: string, folderId?: string): readonly OwnComputerJob[];
+  /** Every job on record, newest first. */
+  all(): readonly OwnComputerJob[];
   /** Put the files back that a finished job changed. */
   undo(id: string): Promise<CodeRestoreResult>;
   /** "ended": it was over already. */
@@ -63,7 +68,7 @@ export interface OwnComputerJobs {
 const isOver = ({ state }: OwnComputerJob) => isA2ATerminalTaskState(state);
 
 function isJob(value: unknown): value is OwnComputerJob {
-  return isRecord(value) && [value.id, value.messageId, value.computerId, value.folderId, value.title, value.text].every((entry) => typeof entry === "string")
+  return isRecord(value) && [value.id, value.messageId, value.computerId, value.folderId, value.computer, value.folder, value.title, value.text].every((entry) => typeof entry === "string")
     && isA2ATaskState(value.state) && typeof value.updatedAt === "number" && (value.undoable === undefined || typeof value.undoable === "number") && isStringArray(value.refused)
     && [value.note, value.result, value.childSessionId, value.root].every((entry) => entry === undefined || typeof entry === "string");
 }
@@ -222,7 +227,7 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
   return {
     close() { closed = true; },
     async start(from, folderId, messageId, text) {
-      const { id: computerId } = from;
+      const { id: computerId, name: computer, folders } = from;
       const known = jobs.find((job) => job.computerId === computerId && job.messageId === messageId);
       if (known) {
         await starting.get(known.id);
@@ -230,7 +235,7 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
       }
       if (jobs.filter((job) => !isOver(job)).length >= WAITING_LIMIT) return "busy";
       const job: OwnComputerJob = {
-        id: randomUUID(), messageId, computerId, folderId, title: (text.trim().split("\n", 1)[0] ?? "").slice(0, 80), text,
+        id: randomUUID(), messageId, computerId, folderId, computer, folder: folders.find(({ id }) => id === folderId)?.name ?? "", title: (text.trim().split("\n", 1)[0] ?? "").slice(0, 80), text,
         state: A2ATaskState.SUBMITTED, updatedAt: Date.now(), refused: [],
       };
       cameUnder.set(job.id, from);
@@ -253,6 +258,7 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
     },
     list: (computerId, folderId) => jobs.filter((job) => job.computerId === computerId && (folderId === undefined || job.folderId === folderId)).map((job) =>
       job.state === A2ATaskState.WORKING && runner()?.listRunStatuses(job.id)[0]?.status === "waiting" ? { ...job, note: t("ownComputerJob.asking") } : job),
+    all: () => jobs,
     stop,
     async undo(id) {
       const job = find(id);

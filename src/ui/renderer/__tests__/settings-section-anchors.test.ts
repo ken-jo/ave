@@ -31,7 +31,6 @@ const TAB_SOURCES: Record<SettingsTab, readonly string[]> = {
   permissions: ["tabs/PermissionsTab.tsx", "components/permissions/PermissionJudgeContent.tsx", "tabs/WorkBoardApprovalSettingsContent.tsx", "tabs/WorkBoardWorktreeSettingsContent.tsx"],
   "remote-surfaces": [
     "tabs/RemoteSurfacesTab.tsx",
-    "tabs/OwnComputersSection.tsx",
     "tabs/TailnetAccessContent.tsx",
     "tabs/TailnetSetupCard.tsx",
     "tabs/TailnetObserverSection.tsx",

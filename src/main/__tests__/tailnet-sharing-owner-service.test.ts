@@ -197,7 +197,7 @@ describe("TailnetSharingOwnerService", () => {
       .not.toBeNull();
     expect(f.runtime.store.resolveActiveShare(actor!, "private-conversation-b", "control"))
       .toBeNull();
-    expect(await f.owner.createCurrentConversationShare(claim!.pairingId, "observe", "until-off")).toBe(true);
+    expect(await f.owner.createCurrentConversationShare(claim?.pairingId ?? "", "observe", "until-off")).toBe(true);
     expect((await f.owner.snapshot()).shares.find((share) => share.isCurrentConversation)?.expiresAt).toBeNull();
   });
 

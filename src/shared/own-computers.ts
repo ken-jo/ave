@@ -8,6 +8,15 @@ export interface OwnComputersSnapshot {
   readonly incoming: readonly { readonly id: string; readonly name: string; readonly lastUsedAt: number }[];
   /** Computers permitted to hand work to this one, by pairing id. */
   readonly work: readonly { readonly computerId: string; readonly folders: readonly string[] }[];
+  /** Jobs from other computers that wait or run here, and those that are over and changed files that can still be put back. */
+  readonly jobs: readonly {
+    readonly id: string; readonly title: string; readonly computerId: string; readonly computer: string; readonly folder: string;
+    readonly state: "waiting" | "running" | "over";
+    /** Files that can be put back. */
+    readonly undoable: number;
+  }[];
+  /** Computers that take work from this one, with their folders as last heard. */
+  readonly workers: readonly { readonly computerId: string; readonly name: string; readonly folders: readonly WorkFolder[]; readonly state: "connected" | "offline" | "ended" }[];
   /** What the person can choose from when permitting work. */
   readonly projects: readonly { readonly id: string; readonly name: string; readonly path: string }[];
   /** The pairing this computer asks for. */
@@ -27,7 +36,28 @@ export interface SentJob {
   readonly result: string | null;
 }
 export type SentJobAnswer = { readonly ok: true; readonly job: SentJob }
-  | { readonly ok: false; readonly error: "no-answer" | "not-paired" | "not-permitted" | "folder-gone" | "job-gone" | "refused" | "too-long" };
+  | { readonly ok: false; readonly error: "no-answer" | SentJobFailure };
+
+export interface WorkFolder { readonly id: string; readonly name: string }
+
+/** A job handed to another computer from a conversation here. */
+export interface GivenJob {
+  readonly id: string;
+  readonly conversationId: string;
+  readonly computerId: string;
+  readonly computerName: string;
+  readonly folder: WorkFolder;
+  readonly text: string;
+  readonly createdAt: number;
+  /** Null until the other computer has confirmed it. */
+  readonly job: SentJob | null;
+  /** Whether the last question was answered. */
+  readonly reached: boolean;
+  /** Why nothing more will come. */
+  readonly failure?: SentJobFailure;
+}
+type SentJobFailure = "not-paired" | "not-permitted" | "folder-gone" | "job-gone" | "refused" | "too-long";
+export type GiveWorkResult = { readonly ok: true } | { readonly ok: false; readonly error: SentJobFailure | "own-computers-rejected" };
 
 export type OwnComputerPairingFailure = "offline" | "no-answer" | "not-ready" | "busy" | "declined" | "expired" | "not-saved";
 
@@ -44,8 +74,15 @@ export interface OwnComputersApi {
   cut(id: string): Promise<OwnComputersMutationResult>;
   allowWork(computerId: string, folderIds: readonly string[]): Promise<OwnComputersMutationResult>;
   endWork(computerId: string): Promise<OwnComputersMutationResult>;
-  sendJob(computerId: string, folderId: string, messageId: string, text: string): Promise<SentJobAnswer>;
-  readSentJob(computerId: string, folderId: string, jobId: string): Promise<SentJobAnswer>;
-  stopSentJob(computerId: string, folderId: string, jobId: string): Promise<SentJobAnswer>;
+  /** Stop a job another computer handed over. */
+  stopJob(id: string): Promise<OwnComputersMutationResult>;
+  /** Put back the files such a job changed. "changed": they were changed again since. */
+  undoJob(id: string): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: "changed" | "own-computers-rejected" }>;
+  giveWork(conversationId: string, computerId: string, folderId: string, text: string): Promise<GiveWorkResult>;
+  givenJobs(conversationId: string): Promise<readonly GivenJob[]>;
+  stopGivenJob(id: string): Promise<OwnComputersMutationResult>;
+  closeGivenJob(id: string): Promise<OwnComputersMutationResult>;
+  /** Give up handing work to that computer. */
+  leaveWork(computerId: string): Promise<OwnComputersMutationResult>;
   onChanged(handler: () => void): () => void;
 }
