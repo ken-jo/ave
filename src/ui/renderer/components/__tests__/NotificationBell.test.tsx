@@ -3,6 +3,7 @@
 import "../../../../../test/renderer/setup.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
 import { NotificationBell } from "../NotificationBell.js";
 import { createNotificationHistory } from "../../notification-history.js";
 import type { WorkApprovalsProps } from "../work-approvals/WorkApprovalsList.js";
@@ -269,4 +270,18 @@ describe("ApprovalsBell", () => {
     expect(bell).toHaveFocus();
   });
 
+
+  it("focuses the inbox and not its clear button when the keyboard opens it", async () => {
+    const history = createNotificationHistory();
+    history.push({ severity: "info", message: "Ready" });
+    const user = userEvent.setup();
+    render(<NotificationBell history={history} />);
+    screen.getByTestId("notification-bell").focus();
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("dialog")).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(screen.getAllByTestId("notification-history-row")).toHaveLength(1);
+    await user.tab();
+    expect(screen.getByTestId("notification-history-clear-all")).toHaveFocus();
+  });
 });
