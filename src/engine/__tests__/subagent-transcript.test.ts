@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as dlpFilter from "../../audit/dlp-filter.js";
 import { SubAgentTranscriptAccumulator } from "../subagent-transcript.js";
 import type { ChatEntry } from "../../lib/chat-stream-state.js";
 import type { ToolCallMeta } from "../../tools/executor.js";
@@ -259,6 +260,28 @@ describe("SubAgentTranscriptAccumulator", () => {
       expect(answers(acc)).toEqual([expect.objectContaining({ text: "mail leak", streaming: true })]);
       acc.onTextDelta("@example.com now");
       expect(answers(acc)).toEqual([expect.objectContaining({ text: expect.stringContaining("***@example.com"), streaming: true })]);
+    });
+
+    it("masks once for each snapshot, not for each delta", () => {
+      const mask = vi.spyOn(dlpFilter, "maskSensitiveData");
+      try {
+        const acc = new SubAgentTranscriptAccumulator();
+        for (let index = 0; index < 50; index += 1) { acc.onReasoningDelta("plan "); acc.onTextDelta("word "); }
+        expect(mask).not.toHaveBeenCalled();
+        expect(acc.snapshot().map((entry) => (entry.kind === "reasoning" || entry.kind === "assistant" ? entry.text.length : 0))).toEqual([250, 250]);
+        acc.snapshot();
+        expect(mask).toHaveBeenCalledTimes(2);
+      } finally {
+        mask.mockRestore();
+      }
+    });
+
+    it("names a finished answer by its message", () => {
+      const acc = new SubAgentTranscriptAccumulator();
+      acc.onTextDelta("Do");
+      expect(answers(acc)[0]).not.toHaveProperty("messageId");
+      acc.onAssistantRound("", "Done.", "end_turn", false, "round-1");
+      expect(answers(acc)).toEqual([expect.objectContaining({ text: "Done.", messageId: "round-1" })]);
     });
 
     it("follows a replacement, also to nothing", () => {

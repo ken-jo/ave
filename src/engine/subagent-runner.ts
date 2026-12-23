@@ -2875,6 +2875,7 @@ export class SubAgentRunner {
           round.text,
           round.stopReason,
           round.hasToolCalls,
+          round.messageId,
         );
         emitActivity();
       },
