@@ -5238,6 +5238,8 @@ function checkPowerShellAstPaths(
   // Every literal operand is still checked, so a conclusive violation outranks an unresolved one.
   let unresolved: ShellPathPolicyViolation | null = refusal
     ? { kind: "dynamic-path", reason: `PowerShell command blocked: ${refusal.reason}`, unresolvedOperand: true } : null;
+  // The effect below is "write" for every command not known to read; only a redirection or a cmdlet that writes each path it names is a certain write.
+  let writesOperands = true;
   const inspect = (argument: PowerShellArgument, effect: "read" | "write", literalPath = false, networkUrls = false, providerPath = true): ShellPathPolicyViolation | null => {
     if (argument.kind === "parameter") return argument.argument ? inspect(argument.argument, effect, literalPath, networkUrls, providerPath) : null;
     // Each constant element of an array literal is checked as its own literal operand; any other element stays unresolved.
@@ -5275,7 +5277,7 @@ function checkPowerShellAstPaths(
       }
       if (effect === "read") onReadPath?.(absolute);
       const violation = findResolvedShellPathViolation(absolute, argument.text, sandboxRoot, extraAllowedDirectories, effect, blockReadsOutsideWorkingDirectories, canonicalize, undefined, enclosingReadRoot);
-      if (violation) return violation;
+      if (violation) return writesOperands && effect === "write" && violation.kind === "sandbox-boundary" ? { ...violation, outsideWrite: true } : violation;
     }
     return null;
   };
@@ -5283,6 +5285,7 @@ function checkPowerShellAstPaths(
   for (const redirect of ast.redirections) { const violation = inspect(redirect, "write"); if (violation) return violation; }
   for (const command of ast.commands) {
     const name = effectPowerShellCommandName(command.name!);
+    writesOperands = FILESYSTEM_COMMANDS.has(name) && name !== "copy-item" && name !== "copy-itemproperty";
     const runtimeReads = powerShellHostScriptReadPaths(ast, source);
     if (isPowerShellWindowsWorkbook(command) && runtimeReads.length === 0) {
       return { kind: "dynamic-path", reason: WINDOWS_WORKBOOK_LITERAL_REQUIRED };
