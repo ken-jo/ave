@@ -1,6 +1,6 @@
 import { Loader } from "../../../components/ui/loader.js";
-import { useId } from "react";
-import { RefreshCw } from "lucide-react";
+import { useId, useState } from "react";
+import { Check, Copy, RefreshCw, SquareTerminal } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog.js";
 import { Label } from "../../../components/ui/label.js";
@@ -8,7 +8,11 @@ import { RadioGroup, RadioGroupItem } from "../../../components/ui/radio-group.j
 import { useTranslation } from "../../../i18n/react.js";
 import type { SubscriptionPlanUsage } from "../../../shared/subscription-plan-usage.js";
 import { SubscriptionPlanUsageView } from "./SubscriptionPlanUsageView.js";
+import { terminalPlatform } from "../components/terminal-keys.js";
+import { useCopyFlash } from "../hooks/use-copy-flash.js";
+import { requestTerminalAt } from "../utils/app-shell-requests.js";
 import {
+  installCommandsForPlatform,
   isSubscriptionRuntimeId,
   subscriptionRuntimeDescriptor,
   type SubscriptionConnectionState,
@@ -168,6 +172,7 @@ export const ERROR_MESSAGE_KEYS: Record<SubscriptionProviderErrorCode, string> =
   "subscription-runtime-native-required": "formatIpcError.subscriptionRuntimeNativeRequired",
   "subscription-runtime-unauthenticated": "formatIpcError.subscriptionRuntimeUnauthenticated",
   "subscription-runtime-release-metadata-unavailable": "formatIpcError.subscriptionRuntimeReleaseMetadataUnavailable",
+  "subscription-proxy-unusable": "formatIpcError.subscriptionProxyUnusable",
   "subscription-runtime-version-unsupported": "subscriptionProvidersSection.errorRuntimeVersionUnsupported",
   "subscription-runtime-incompatible": "subscriptionProvidersSection.errorRuntimeIncompatible",
   "subscription-login-in-progress": "subscriptionProvidersSection.errorLoginInProgress",
@@ -208,6 +213,54 @@ function errorMessageKey(
     return "subscriptionProvidersSection.chatgptPlanNotConfigured";
   }
   return ERROR_MESSAGE_KEYS[errorCode];
+}
+
+/** One install command, with a way to copy it and a way to run it in a new terminal tab. */
+function InstallCommandRow({ runtimeId, commandIndex, command }: {
+  runtimeId: SubscriptionProviderId;
+  commandIndex: number;
+  command: string;
+}) {
+  const { t } = useTranslation();
+  const { copied, copy } = useCopyFlash();
+  const [openFailed, setOpenFailed] = useState(false);
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <code className="min-w-0 flex-[1_1_16rem] select-all break-all rounded bg-background px-2 py-1 font-mono text-foreground">
+        {command}
+      </code>
+      <div className="flex gap-1.5">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-7 gap-1.5 text-micro"
+          aria-label={t(copied ? "subscriptionProvidersSection.commandCopiedLabel" : "subscriptionProvidersSection.copyCommandLabel", { command })}
+          onClick={() => copy(command)}
+          data-testid={`subscription-provider:${runtimeId}:copy-command:${commandIndex}`}
+        >
+          {copied ? <Check className="size-3" aria-hidden={true} /> : <Copy className="size-3" aria-hidden={true} />}
+          {t(copied ? "subscriptionProvidersSection.commandCopied" : "subscriptionProvidersSection.copyCommand")}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="h-7 gap-1.5 text-micro"
+          aria-label={t("subscriptionProvidersSection.runInTerminalLabel", { command })}
+          onClick={(event) => {
+            // The press is the user's whole confirmation, so only a real one counts, and a double-click counts once (a key press has detail 0).
+            if (event.nativeEvent.isTrusted && event.detail <= 1) setOpenFailed(!requestTerminalAt({ installCommand: { runtimeId, commandIndex } }));
+          }}
+          data-testid={`subscription-provider:${runtimeId}:run-command:${commandIndex}`}
+        >
+          <SquareTerminal className="size-3" aria-hidden={true} />
+          {t("subscriptionProvidersSection.runInTerminal")}
+        </Button>
+      </div>
+      {openFailed ? <p role="alert" className="basis-full text-destructive">{t("folderView.openTerminalFailed")}</p> : null}
+    </div>
+  );
 }
 
 /** Discovered runtimes expose install/update guidance, never a file picker; user-selected runtimes retain their picker.
@@ -260,6 +313,7 @@ export function SubscriptionAuthControls({
   const cliFound = discovered && hasRuntimeSelection && !cliNeedsUpdate && runtime !== "unavailable";
   const showGuidance = Boolean(descriptor.installGuidance)
     && (cliMissing || cliNeedsUpdate || cliNeedsNativeInstall || cliUnauthenticated || (!discovered && needsRuntimeSelection));
+  const installCommands = descriptor.installGuidance ? installCommandsForPlatform(descriptor.installGuidance, terminalPlatform()) : [];
   const checking = provider.refreshPending === true || provider.busyAction === "refresh";
   // A found CLI that could not be used for another reason (a probe that failed to run, an auth status it could not read)
   // gets the same way back.
@@ -429,18 +483,17 @@ export function SubscriptionAuthControls({
           ) : null}
           {cliNeedsNativeInstall ? (
             <div className="space-y-1" data-testid={`subscription-provider:${descriptor.id}:migration-commands`}>
-              <code className="block select-all break-all rounded bg-background px-2 py-1 font-mono text-foreground">claude install</code>
-              <code className="block select-all break-all rounded bg-background px-2 py-1 font-mono text-foreground">npm uninstall -g @anthropic-ai/claude-code</code>
+              {installCommands.filter((entry) => entry.migration).map((entry) => (
+                <InstallCommandRow key={entry.commandIndex} runtimeId={descriptor.id} commandIndex={entry.commandIndex} command={entry.command} />
+              ))}
             </div>
           ) : null}
           <dl className="space-y-1">
-            {descriptor.installGuidance.commands.map((entry) => (
-              <div key={entry.label}>
-                <dt className="font-medium text-foreground">{entry.label}</dt>
+            {installCommands.filter((entry) => !entry.migration).map((entry) => (
+              <div key={entry.commandIndex}>
+                <dt className="font-medium text-foreground">{entry.label ?? t("subscriptionProvidersSection.installScript")}</dt>
                 <dd>
-                  <code className="block select-all break-all rounded bg-background px-2 py-1 font-mono text-foreground">
-                    {entry.command}
-                  </code>
+                  <InstallCommandRow runtimeId={descriptor.id} commandIndex={entry.commandIndex} command={entry.command} />
                 </dd>
               </div>
             ))}

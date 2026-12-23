@@ -231,6 +231,21 @@ describe("the boot pass", () => {
     });
   });
 
+  it("scrubs credentials from the failure texts the title band can show and copy", async () => {
+    const message = "fetch https://someone:hunter2secret@example.com/pack failed";
+    const failing = harness({ service: { discover: vi.fn(async () => { throw new Error(message); }) } });
+    await startMarketplaceBackground(failing.input).started;
+    const partial = harness({ service: { applyBootInstalls: vi.fn(async () => ({
+      report: { ...EMPTY_REPORT, failed: [{ key: { kind: "plugin" as const, name: "notes", source: "ave" }, message }] }, notice: null,
+    })) } });
+    await startMarketplaceBackground(partial.input).started;
+    for (const h of [failing, partial]) {
+      const shown = JSON.stringify(vi.mocked(h.input.publishStatus).mock.lastCall);
+      expect(shown).toContain("example.com/pack failed");
+      expect(shown).not.toContain("hunter2secret");
+    }
+  });
+
   it("reports a discovery that throws as the boot pass failing, skips the boot installs, and records the attempt", async () => {
     const h = harness({
       service: {

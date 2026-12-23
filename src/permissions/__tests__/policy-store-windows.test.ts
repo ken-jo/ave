@@ -27,6 +27,9 @@ import { createServiceClient } from "../../boot/steps/service-endpoint.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import * as pathFacts from "../../shared/windows-path-facts.js";
 import { entryPaths, writeDenyPaths } from "../../__tests__/support/filesystem-policy-paths.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
+
+withTemporaryPolicyHome();
 
 describe.skipIf(process.platform !== "win32")("Windows administrative policy trust", () => {
   let root: string;
@@ -210,8 +213,6 @@ describe.skipIf(process.platform !== "win32")("Windows administrative policy tru
   });
 
   it("retains a present explicit machine deny, with or without a read grant over it, and never stamps an absent one", async () => {
-    // Keep the fixture's ProgramData outside the profile, whose rows the disjoint-profile rule may omit.
-    vi.stubEnv("USERPROFILE", join(root, "profile"));
     await writeFile(admin, "{}");
     const absent = join(dirname(admin), "absent.json");
     for (const allowRead of [undefined, [process.env.ProgramData!], [root]]) {

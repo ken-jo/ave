@@ -1,10 +1,8 @@
-import { Copy, Check, RefreshCw, GitBranch, Pin, ThumbsUp, ThumbsDown } from "lucide-react";
-import { useMemo, useState } from "react";
+import { Copy, Check, RefreshCw, GitBranch, Pin } from "lucide-react";
+import { useMemo } from "react";
 import { CONFIRM_CLASS, useToggleConfirm } from "../../../components/ui/motion/use-toggle-confirm.js";
 import { Button } from "../../../components/ui/button.js";
-import { Input } from "../../../components/ui/input.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
-import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
 import { TokenCostBadge, type TokenCostBadgePricing, type TokenCostBadgeProps } from "./TokenCostBadge.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
 import { formatHhMm } from "../../../shared/format-time.js";
@@ -24,7 +22,6 @@ export function TurnActionBar({
   isStarred,
   copyText,
   actions,
-  onFeedback,
 }: {
   /**
    * Wall-clock epoch ms when this turn's assistant message was created.
@@ -44,17 +41,11 @@ export function TurnActionBar({
    * Copy button writes it to the clipboard. Omitted in view-mode / when there is nothing to copy. */
   copyText?: string;
   actions?: { onRetry?: () => void; onFork?: () => void; onToggleStar?: () => void };
-  onFeedback?: (rating: "up" | "down", reason?: string) => void | Promise<void>;
 }) {
   const { t, locale } = useTranslation();
-  const [feedbackRating, setFeedbackRating] = useState<"up" | "down" | null>(null);
-  const [showReasonBox, setShowReasonBox] = useState(false);
-  const [reasonDraft, setReasonDraft] = useState("");
   const { copied, copy } = useCopyFlash();
   const copyConfirm = useToggleConfirm(copied);
   const starConfirm = useToggleConfirm(isStarred === true);
-  const upConfirm = useToggleConfirm(feedbackRating === "up");
-  const downConfirm = useToggleConfirm(feedbackRating === "down");
   const handleCopy = () => copy(copyText ?? "");
 
   // The shared formatter, so this label reads the same clock as every other time in the transcript.
@@ -137,98 +128,6 @@ export function TurnActionBar({
           <TooltipContent>{t("turnActionBar.starButton")}</TooltipContent>
         </Tooltip>
       )}
-      {onFeedback ? (
-        <>
-          <span className="text-muted-foreground/(--opacity-muted)">|</span>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                className={`h-5 w-5 ${feedbackRating === "up" ? "text-success" : "text-muted-foreground hover:text-foreground"}`}
-                onClick={() => {
-                  if (feedbackRating === "up") return;
-                  setFeedbackRating("up");
-                  setShowReasonBox(false);
-                  void onFeedback("up");
-                }}
-                aria-label={t("turnActionBar.feedbackUp")}
-              >
-                <ThumbsUp className={`h-3 w-3 ${feedbackRating === "up" ? "fill-success" : ""} ${upConfirm ? CONFIRM_CLASS : ""}`} />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t("turnActionBar.feedbackUp")}</TooltipContent>
-          </Tooltip>
-          {/* Dislike + reason POPOVER: the reason input floats ABOVE the 👎
-              button (side="top", Radix collision-aware) instead of appending
-              inline to the row, so it never overflows off-screen. */}
-          <Popover
-            open={showReasonBox && feedbackRating !== "down"}
-            onOpenChange={(open) => {
-              if (open && feedbackRating === "down") return;
-              setShowReasonBox(open);
-              if (!open) setReasonDraft("");
-            }}
-          >
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <PopoverTrigger asChild>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className={`h-5 w-5 ${feedbackRating === "down" ? "text-destructive" : "text-muted-foreground hover:text-foreground"}`}
-                    aria-label={t("turnActionBar.feedbackDown")}
-                  >
-                    <ThumbsDown className={`h-3 w-3 ${feedbackRating === "down" ? "fill-destructive" : ""} ${downConfirm ? CONFIRM_CLASS : ""}`} />
-                  </Button>
-                </PopoverTrigger>
-              </TooltipTrigger>
-              <TooltipContent>{t("turnActionBar.feedbackDown")}</TooltipContent>
-            </Tooltip>
-            <PopoverContent
-              side="top"
-              align="end"
-              className="flex w-auto items-center gap-1 p-2"
-              data-testid="turn-feedback-reason-popover"
-            >
-              <Input
-                type="text"
-                maxLength={200}
-                placeholder={t("turnActionBar.reasonPlaceholder")}
-                value={reasonDraft}
-                onChange={(e) => setReasonDraft(e.target.value)}
-                className="h-6 w-36 px-2 text-micro"
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    setFeedbackRating("down");
-                    setShowReasonBox(false);
-                    void onFeedback("down", reasonDraft.trim() || undefined);
-                  } else if (e.key === "Escape") {
-                    setShowReasonBox(false);
-                    setReasonDraft("");
-                  }
-                }}
-              />
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                className="h-6 px-2 text-micro"
-                onClick={() => {
-                  setFeedbackRating("down");
-                  setShowReasonBox(false);
-                  void onFeedback("down", reasonDraft.trim() || undefined);
-                }}
-              >
-                {t("turnActionBar.sendButton")}
-              </Button>
-            </PopoverContent>
-          </Popover>
-        </>
-      ) : null}
     </div>
   );
 }

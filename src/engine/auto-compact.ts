@@ -328,8 +328,9 @@ export function withholdOldestImages(
 
 /** Apply the request image bound to a live history. A user row records its withheld count in place, as a metadata-only
  * patch, so it keeps its identity and with it any user quotation evidence; only tool results are rewritten, through the
- * declared `image-placeholder` restore. Returns how many images are withheld. */
-export function applyRequestImageBound(history: ConversationHistory, excess: number): number {
+ * declared `image-placeholder` restore. Signed thinking after the first rewritten row no longer matches what came before
+ * it and stops being sent. Returns how many images are withheld. */
+export function applyRequestImageBound(history: ConversationHistory, excess: number, thinking: { keepOpenToolRound: boolean }): number {
   const rows = history.getMessages();
   const { messages, withheld } = withholdOldestImages(rows, excess);
   const next = messages.map((row, index) => {
@@ -342,6 +343,8 @@ export function applyRequestImageBound(history: ConversationHistory, excess: num
     history.clear();
     history.restore(next, "image-placeholder");
   }
+  const firstChanged = history.getMessages()[messages.findIndex((row, index) => row !== rows[index])];
+  if (firstChanged) history.withholdReplayedThinkingAfter(firstChanged, thinking);
   return withheld;
 }
 

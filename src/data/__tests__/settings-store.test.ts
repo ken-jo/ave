@@ -56,6 +56,7 @@ import {
 import { modelDeprecationForRoute } from "../../shared/model-deprecation.js";
 import { llmModelListCacheKey, MAX_CACHED_LLM_MODEL_IDS } from "../../shared/llm-model-list.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
+import { MAX_PINNED_MODELS, parseSubscriptionModelPin, subscriptionModelPin } from "../../shared/pinned-models.js";
 import { MAX_SUBSCRIPTION_RUNTIME_MODEL_ID_LENGTH } from "../../shared/subscription-runtime.js";
 import { routeExternalUrl } from "../../boot/steps/plugin-runtime/external-url.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -3978,6 +3979,26 @@ describe("retired vendor profile migration", () => {
     await service.patch({ llm: { provider: "claude" } });
     expect(service.get("llm").provider).toBe("claude");
     expect(service.get("llm").retiredProvider).toBeUndefined();
+  });
+
+  it("loads the pinned models of an older settings file and keeps them beside a pinned subscription model", async () => {
+    writeFileSync(settingsPath, JSON.stringify({ llm: { provider: "openai", pinnedModels: ["gpt-5.4", " gpt-5.4 ", 7, "Plan Large"] } }));
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect(service.get("llm").pinnedModels).toEqual(["gpt-5.4", "Plan Large"]);
+    const pinned = ["gpt-5.4", "Plan Large", subscriptionModelPin("codex", "plan-mini"), subscriptionModelPin("claude-code", "")];
+    await service.patch({ llm: { pinnedModels: pinned } });
+    const reloaded = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect(reloaded.get("llm").pinnedModels).toEqual(pinned);
+    expect(pinned.map(parseSubscriptionModelPin)).toEqual([
+      null, null, { provider: "codex", modelId: "plan-mini" }, { provider: "claude-code", modelId: "" },
+    ]);
+  });
+
+  it("keeps favorites beyond what a list shows, so ones of a provider that is gone do not push out new ones", async () => {
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    const pinnedModels = Array.from({ length: MAX_PINNED_MODELS + 1 }, (_, index) => `model-${index}`);
+    await service.patch({ llm: { pinnedModels } });
+    expect(service.get("llm").pinnedModels).toEqual(pinnedModels);
   });
 
   it("does not let a patch set the marker", async () => {

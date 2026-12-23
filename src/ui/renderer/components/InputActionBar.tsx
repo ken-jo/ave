@@ -1,5 +1,5 @@
 /** Main composer actions and session controls share one line. */
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Kbd } from "../../../components/ui/kbd.js";
 import { ArrowUp, Brain, Check, ChevronRight, HelpCircle, Lightbulb, Paperclip, Square } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
@@ -10,8 +10,6 @@ import { SandboxRestartDialog } from "./SandboxRestartDialog.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { t } from "../../../i18n/runtime.js";
 import { useTranslation } from "../../../i18n/react.js";
-import { resolveActiveChatModel } from "../../../shared/active-chat-model.js";
-import { isSubscriptionRuntimeId, subscriptionRuntimeDescriptor } from "../../../shared/subscription-runtime.js";
 import type { PluginEntry } from "../types.js";
 import { SandboxStatusBadge } from "./SandboxStatusBadge.js";
 import { SlashPicker } from "./SlashPicker.js";
@@ -20,7 +18,6 @@ import type { ReasoningLevel } from "./ReasoningSlider.js";
 import { getApi } from "../api-client.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { isIpcErrorResult } from "../types.js";
-import { modelCardChoices, type ModelCardChoice } from "../hooks/use-settings.js";
 import type { AppSettings } from "../types.js";
 import type { RolePreset } from "../../../data/role-presets.js";
 import type { McpPromptEntry } from "./slash-picker-data.js";
@@ -33,6 +30,7 @@ import type {
   ShellSandboxStatusInfo,
   ShellSandboxUnavailableCause,
 } from "../../../shared/sandbox-capability-info.js";
+import { ModelPickerCard } from "./ModelPickerCard.js";
 import { EnvForcedNotice } from "./EnvForcedNotice.js";
 import { PlanUsageComposerControls } from "./PlanUsageComposerControls.js";
 import { errorMessage } from "../../../shared/error-message.js";
@@ -41,6 +39,8 @@ import type { ShortcutId } from "../../../shared/shortcuts.js";
 import { useConversationShellRoute } from "../hooks/use-conversation-shell-route.js";
 import { ShellTaskCommands, ShellTasksScope, useShellTasks } from "./ShellTasksPanel.js";
 import { MODEL_CHOOSER_SECTION, MODEL_PROVIDERS_SECTION, requestSettingsSection } from "../utils/app-shell-requests.js";
+import { handleModelPickerRequests, modelPickerPresenceKey } from "../utils/model-picker-request.js";
+import { OnboardingSurfaceVisibilityContext, useOnboardingBlocker } from "../../../components/ui/modal-presence.js";
 
 export interface InputActionBarProps {
   helpSlot?: ReactNode;
@@ -456,6 +456,7 @@ export function ComposerStatusRow({
         <>
           <PlanUsageComposerControls />
           <ModelQuickPicker
+            sessionId={sessionId}
             vendorModel={vendorModel}
             displayModel={displayModel}
             enableThinking={enableThinkingChat}
@@ -823,6 +824,7 @@ function ReasoningGauge({ level }: { level: ReasoningLevel }): React.JSX.Element
 }
 
 function ModelQuickPicker({
+  sessionId,
   vendorModel,
   displayModel,
   enableThinking,
@@ -830,6 +832,7 @@ function ModelQuickPicker({
   onToggleThinking,
   onOpenModelSettings,
 }: {
+  sessionId: string | undefined;
   vendorModel: string;
   displayModel: string;
   enableThinking: boolean;
@@ -839,93 +842,66 @@ function ModelQuickPicker({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const openingRef = useRef(0);
+  const [pendingPick, setPendingPick] = useState<string | null>(null);
+  // A refusal that arrives after the card closed is shown beside the model until a card has shown it.
+  const [refusal, setRefusal] = useState<string | null>(null);
+  const changeOpen = useCallback((next: boolean) => {
+    if (next) openingRef.current += 1;
+    else setRefusal(null);
+    setOpen(next);
+  }, []);
+  const handlePick = async (picked: string, save: () => Promise<string | null>) => {
+    const opening = openingRef.current;
+    setRefusal(null);
+    setPendingPick(picked);
+    const refused = await save();
+    setPendingPick(null);
+    if (refused !== null) setRefusal(refused);
+    // A card opened since then is not this pick's to close.
+    else if (opening === openingRef.current) changeOpen(false);
+  };
   // The chip sits outside the card, so Radix would treat a click on it as "outside"; dismiss, then the click reopens: a flicker. The card is
   // told the chip is not outside, and the chip toggles like the trigger does. Whichever of the two opened the card gets focus back when it closes.
   const chipRef = useRef<HTMLButtonElement>(null);
   const openedByChipRef = useRef(false);
-  const [choices, setChoices] = useState<ModelCardChoice[]>([]);
-  const [anyPinned, setAnyPinned] = useState(true);
-  const runtimeRef = useRef<string>("api");
-  const setPickerOpen = (next: boolean) => {
-    if (!next) setChoices([]);
-    setOpen(next);
-  };
+  const drawn = useContext(OnboardingSurfaceVisibilityContext);
+  useOnboardingBlocker(open, "settings", modelPickerPresenceKey(sessionId));
+  useEffect(() => {
+    if (!drawn) return;
+    return handleModelPickerRequests(sessionId, () => {
+      openedByChipRef.current = false;
+      changeOpen(true);
+    });
+  }, [changeOpen, drawn, sessionId]);
+  // Held from mount, so opening never waits for a read that checks a subscription's connection.
+  const [settings, setSettings] = useState<AppSettings | null>(null);
+  useEffect(() => {
+    const api = getApi();
+    let cancelled = false;
+    let updated = false;
+    const unsubscribe = api.onSettingsUpdated((next) => {
+      updated = true;
+      setSettings(next);
+    });
+    void api.getSettings().then((initial) => {
+      if (!cancelled && !updated) setSettings(initial);
+    }).catch(() => undefined);
+    return () => { cancelled = true; unsubscribe(); };
+  }, []);
   const { level, levelLabels, currentLabel, custom, apply } = useReasoningLevel({ enabled: enableThinking, onToggle: onToggleThinking });
 
-  // Read on open and follow the broadcast while open: a pin added in Settings, or a pick made in another tile, shows up without reopening.
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    let opening = true;
-    let latestUpdate: AppSettings | undefined;
-    const take = (settings: AppSettings, activeChatModel = settings.activeChatModel) => {
-      if (cancelled) return;
-      const nextChoices = modelCardChoices(settings.llm, activeChatModel);
-      setChoices(nextChoices);
-      setAnyPinned((settings.llm.pinnedModels ?? []).length > 0);
-      runtimeRef.current = settings.llm.activeChatRuntime?.kind ?? "api";
-    };
-    const api = getApi();
-    const unsubscribe = api.onSettingsUpdated((settings) => {
-      latestUpdate = settings;
-      if (opening && settings.llm.activeChatRuntime?.kind === "subscription") {
-        take(settings, resolveActiveChatModel(settings.llm, false));
-      } else {
-        take(settings);
-      }
-    });
-    void api.getSettings().catch(() => undefined).then(async (initial) => {
-      const settings = latestUpdate ?? initial;
-      if (cancelled) return;
-      const route = settings?.llm.activeChatRuntime;
-      if (!settings || route?.kind !== "subscription") {
-        opening = false;
-        if (settings && !latestUpdate) take(settings);
-        return;
-      }
-      take(settings, resolveActiveChatModel(settings.llm, false));
-      const result = await api.subscriptionRuntimeStatus(route.provider, { refresh: true }).catch(() => null);
-      opening = false;
-      const latest = latestUpdate ?? settings;
-      if (result?.superseded) {
-        take(latest);
-        return;
-      }
-      const current = latest.llm.activeChatRuntime;
-      const connected = result?.ok === true && result.status.provider === route.provider && result.status.connection === "connected";
-      take(latest, current?.kind === "subscription" && current.provider === route.provider
-        ? resolveActiveChatModel(latest.llm, connected)
-        : latest.activeChatModel);
-    }).catch(() => {});
-    return () => { cancelled = true; unsubscribe(); };
-  }, [open]);
-
-  const pick = async (choice: Extract<ModelCardChoice, { kind: "api" }>) => {
-    if (choice.current) {
-      setPickerOpen(false);
-      return;
-    }
-    const api = getApi();
-    // The card closes only once the pick took. A refused or failed save leaves it open with the current mark unmoved; the honest state.
-    const saved = await api.updateSettings({
-      llm: {
-        provider: choice.vendor,
-        vendors: { [choice.vendor]: { model: choice.modelId } },
-      },
-    });
-    if (isIpcErrorResult(saved)) {
-      console.warn("[ave] model pick was refused: %s", saved.error);
-      return;
-    }
-    // A pinned model is an API model, so picking one is also choosing the API path when a subscription runtime was in use. That switch
-    // has its own request; the settings patch refuses a runtime change on its own; and it is the same one the settings chooser sends.
-    if (runtimeRef.current !== "api") await api.subscriptionUseApiForChat();
-    setPickerOpen(false);
+  const openSettings = (section: string) => {
+    changeOpen(false);
+    if (!requestSettingsSection({ tab: "llm", section })) onOpenModelSettings();
   };
 
   const reasoningLabel = t("bottomActionRow.reasoning");
   return (
-    <Popover open={open} onOpenChange={setPickerOpen}>
+    <Popover open={open} onOpenChange={changeOpen}>
+      {refusal === null || open ? null : (
+        <span role="alert" className="shrink-0 text-destructive" data-testid="iab-status-model-refusal">{refusal}</span>
+      )}
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -953,7 +929,7 @@ function ModelQuickPicker({
           title={`${reasoningLabel}: ${currentLabel}`}
           onClick={() => {
             openedByChipRef.current = !open;
-            setPickerOpen(!open);
+            changeOpen(!open);
           }}
           className={`flex shrink-0 cursor-pointer items-center transition-colors duration-(--motion-fast) ease-standard hover:text-input-bar-action focus:outline-none focus-visible:ring-1 focus-visible:ring-input-bar-focus motion-reduce:transition-none ${level > 0 ? "text-input-bar-action" : "text-input-bar-placeholder"}`}
         >
@@ -964,7 +940,8 @@ function ModelQuickPicker({
         align="end"
         side="top"
         sideOffset={6}
-        className="w-72 p-0"
+        aria-label={t("modelPicker.models")}
+        className="flex max-h-(--radix-popover-content-available-height) w-[min(37.5rem,var(--radix-popover-content-available-width))] flex-col overflow-y-auto p-0"
         data-testid="model-quick-picker"
         onInteractOutside={(event) => {
           if (chipRef.current?.contains(event.target as Node)) event.preventDefault();
@@ -975,66 +952,28 @@ function ModelQuickPicker({
           chipRef.current?.focus();
         }}
       >
-        <div className="px-3 pt-3 text-caption font-medium text-muted-foreground">
-          {t("bottomActionRow.modelPickerModels")}
-        </div>
-        <ul className="max-h-56 overflow-y-auto px-1 py-1" role="listbox" aria-label={t("bottomActionRow.modelPickerModels")}>
-          {choices.map((choice) => {
-            const apiChoice = choice.kind === "api" ? choice : null;
-            const subscriptionChoice = choice.kind === "subscription" ? choice : null;
-            const key = apiChoice
-              ? `${apiChoice.vendor}::${apiChoice.modelId}`
-              : `subscription::${subscriptionChoice?.provider}`;
-            const testId = apiChoice
-              ? `model-quick-picker-option:${apiChoice.vendor}:${apiChoice.modelId}`
-              : `model-quick-picker-option:${subscriptionChoice?.provider}`;
-            // A subscription runtime with no model of its own (kimi-code, grok-build; `modelId` null) has nothing to put in the primary column, so the
-            // provider label moves there instead of leaving it empty; the muted vendor column is then blank rather than repeating the same label twice.
-            const modelLessSubscription = subscriptionChoice !== null && subscriptionChoice.modelId === null;
-            // A CLI that runs its own default when nothing is chosen says so instead of leaving the model column to the label.
-            const cliDefault = modelLessSubscription && isSubscriptionRuntimeId(subscriptionChoice.provider)
-              && subscriptionRuntimeDescriptor(subscriptionChoice.provider).offersCliDefaultModel;
-            const vendorText = modelLessSubscription && !cliDefault ? "" : choice.vendorLabel;
-            const primaryText = cliDefault
-              ? t("llmTab.cliDefaultModel")
-              : modelLessSubscription ? choice.vendorLabel : (choice.modelId ?? "");
-            return (
-            <li key={key} role="option" aria-selected={choice.current}>
-              <button
-                type="button"
-                onClick={apiChoice ? () => void pick(apiChoice) : undefined}
-                disabled={!apiChoice}
-                data-testid={testId}
-                className="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-body-sm hover:bg-accent focus:outline-none focus-visible:bg-accent disabled:cursor-default"
-              >
-                <span className="max-w-[7rem] shrink-0 truncate text-caption text-muted-foreground">{vendorText}</span>
-                <span className="min-w-0 flex-1 truncate">{primaryText}</span>
-                {choice.current ? <Check className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" /> : null}
-              </button>
-            </li>
-            );
-          })}
-        </ul>
-        {anyPinned ? null : (
-          <p className="px-3 pb-2 text-caption text-muted-foreground" data-testid="model-quick-picker-no-pins">
-            {t("bottomActionRow.modelPickerNoPins")}
-          </p>
-        )}
+        {settings ? (
+          <ModelPickerCard
+            settings={settings}
+            pendingValue={pendingPick}
+            refusal={refusal}
+            onPick={(picked, save) => { void handlePick(picked, save); }}
+            onRefusal={setRefusal}
+            onPicked={() => changeOpen(false)}
+            onOpenProvider={() => openSettings(MODEL_PROVIDERS_SECTION)}
+          />
+        ) : null}
         {reasoningAvailable ? (
-          <div className="border-t border-border/(--opacity-medium) px-3 py-3" data-testid="model-quick-picker-reasoning">
+          <div className="shrink-0 border-t border-border/(--opacity-medium) px-3 py-3" data-testid="model-quick-picker-reasoning">
             <div className="mb-2 text-caption font-medium text-muted-foreground">{reasoningLabel}</div>
             <ReasoningLevelControl level={level} levelLabels={levelLabels} currentLabel={currentLabel} custom={custom} apply={apply} label={reasoningLabel} />
           </div>
         ) : null}
         <button
           type="button"
-          onClick={() => {
-            setPickerOpen(false);
-            // The full list is the Model settings chooser, opened; without a shell to route it, the page itself.
-            if (!requestSettingsSection({ tab: "llm", section: MODEL_CHOOSER_SECTION })) onOpenModelSettings();
-          }}
+          onClick={() => openSettings(MODEL_CHOOSER_SECTION)}
           data-testid="model-quick-picker-more"
-          className="flex w-full items-center justify-between border-t border-border/(--opacity-medium) px-3 py-2 text-body-sm hover:bg-accent focus:outline-none focus-visible:bg-accent"
+          className="flex w-full shrink-0 items-center justify-between gap-2 border-t border-border/(--opacity-medium) px-3 py-2 text-body-sm hover:bg-accent focus:outline-none focus-visible:bg-accent"
         >
           <span>{t("bottomActionRow.modelPickerMore")}</span>
           <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />

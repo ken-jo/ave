@@ -101,16 +101,22 @@ function isIsolatedAveHome(env: NodeJS.ProcessEnv, defaultAveHome: string, platf
     : resolved !== real;
 }
 
+/** Why a start does not run on the user's real profile, or null when it does. */
+export function isolatedStartReason(
+  input: Pick<AveProtocolClientRegistrationInput, "env" | "defaultAveHome" | "platform" | "hasUserDataDirSwitch">,
+): "e2e-runtime" | "isolated-ave-home" | "isolated-user-data-dir" | null {
+  if (isE2eTestRuntime(input.env)) return "e2e-runtime";
+  if (isIsolatedAveHome(input.env, input.defaultAveHome, input.platform)) return "isolated-ave-home";
+  return input.hasUserDataDirSwitch ? "isolated-user-data-dir" : null;
+}
+
 // Only a packaged production app on its real profile may register as the OS protocol handler.
 export function decideAveProtocolClientRegistration(
   input: AveProtocolClientRegistrationInput,
 ): AveProtocolClientRegistrationDecision {
   if (!input.isPackaged) return { register: false, reason: "unpackaged" };
-  if (isE2eTestRuntime(input.env)) return { register: false, reason: "e2e-runtime" };
-  if (isIsolatedAveHome(input.env, input.defaultAveHome, input.platform)) {
-    return { register: false, reason: "isolated-ave-home" };
-  }
-  if (input.hasUserDataDirSwitch) return { register: false, reason: "isolated-user-data-dir" };
+  const isolated = isolatedStartReason(input);
+  if (isolated) return { register: false, reason: isolated };
   if (input.platform === "win32") {
     const marker = input.probeWindowsMarker();
     if (marker === "present") return { register: false, reason: "nsis-per-machine-install" };

@@ -3,7 +3,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ALERT_HOST_PLUGIN_ID } from "../../../shared/alerts-types.js";
-import { routineThumbnailOwner, useOverlayContext } from "../context/OverlayContext.js";
+import { proposalMessage, routineThumbnailOwner, useOverlayContext } from "../context/OverlayContext.js";
 import { OverlayCard } from "./OverlayCard.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "./FloatingRightLane.js";
@@ -32,8 +32,8 @@ export interface OverlayCardRegionProps {
   /** Called when the user closes an alert card without accepting it. */
   onAlertDismiss?: (overlayItemId: string) => void;
   onRoutineAcknowledge?: (routineId: string, firedAt: string) => void;
-  /** The user's answer to an onboarding proposal, with the tile that showed the card — an accepted composer action prefills
-   * THAT conversation, the same rule the insertion cards follow. */
+  /** The user's answer to an onboarding proposal, with the tile that showed the card — an accepted composer action sends
+   * its message in THAT conversation, and the card leaves the queue only once the message was accepted. */
   onProposalAnswer?: (
     overlayItemId: string,
     disposition: OnboardingProposalDisposition,
@@ -134,12 +134,12 @@ export function OverlayCardRegion({
   }
 
   // Onboarding proposal — the card ASKS, and the three buttons are the answer.
-  // No `pendingPrompt` and no turn: what accepting does lives in
-  // `source.action` and is performed by the host, so an unanswerable card
-  // cannot exist here the way an orphaned insertion card can.
+  // What accepting does lives in `source.action` and is performed by the host.
   if (active.source.kind === "proposal") {
+    const sendText = proposalMessage(active.source.action);
     const answer = (disposition: OnboardingProposalDisposition) => () => {
-      dismiss(active.id);
+      // A message that cannot be sent leaves its card; the answer's owner dismisses it after the send.
+      if (disposition !== "accepted" || sendText === undefined) dismiss(active.id);
       onProposalAnswer?.(active.id, disposition, actionChatGroupId);
     };
     return (
@@ -169,6 +169,7 @@ export function OverlayCardRegion({
               onLater: answer("later"),
               onNever: answer("never"),
             }}
+            sendText={sendText}
             kind="plugin"
             pluginId={pluginId}
             pluginDisplayName={active.pluginDisplayName}

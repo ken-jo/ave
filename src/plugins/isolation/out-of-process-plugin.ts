@@ -553,11 +553,23 @@ export async function spawnConfinedPluginChild(
     const terminateChild = (): void => {
       if (terminated) return;
       terminated = true;
+      const startedAt = performance.now();
+      const elapsedMs = () => Math.round(performance.now() - startedAt);
+      const running = () => child.exitCode === null && child.signalCode === null;
+      const logEnd = (code: number | null, signal: NodeJS.Signals | null) =>
+        log.info({ pluginId: spec.pluginId, code, signal, elapsedMs: elapsedMs() }, "plugin process ended");
+      if (running()) child.once("exit", logEnd);
+      else logEnd(child.exitCode, child.signalCode);
       if (processGroup) {
         terminateManagedProcessGroup(child, TOOL_TIMEOUT_POLICY.pluginChildForceKillMs);
         return;
       }
-      const forceTimer = terminateChildProcess(child, TOOL_TIMEOUT_POLICY.pluginChildForceKillMs);
+      const forceTimer = terminateChildProcess(child, TOOL_TIMEOUT_POLICY.pluginChildForceKillMs, {
+        onSignal: (signal, delivered) => {
+          if (delivered || !running()) return;
+          log.warn({ pluginId: spec.pluginId, signal, elapsedMs: elapsedMs() }, "plugin process did not accept the signal");
+        },
+      });
       child.once("exit", () => clearTimeout(forceTimer));
     };
     // Clean stdin EOF can end the leader before the transport would signal it.

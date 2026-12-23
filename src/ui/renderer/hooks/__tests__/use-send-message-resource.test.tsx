@@ -129,9 +129,9 @@ function setup(options?: {
     checkApiKey: options?.checkApiKey ?? (async () => true),
     // The real composer output for "summarize [Resource #1]" plus one resource: the marker stays in the body, the fence rides
     // as its own part.
-    composeOutgoing: (raw: string) => ({
+    composeOutgoing: (raw: string, sent: Attachment[]) => ({
       text: raw,
-      attachments: attachments.flatMap((attachment): UserContentPart[] => {
+      attachments: sent.flatMap((attachment): UserContentPart[] => {
         if (attachment.kind === "resource") {
           return [{ type: "text", text: attachment.text }];
         }
@@ -769,6 +769,50 @@ describe("handleAsk — images on a model that cannot read them", () => {
 
     expect(setErrorWithThought).not.toHaveBeenCalled();
     expect(chatSend).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("handleAsk — a suggestion sent beside the composer", () => {
+  it("sends the text alone, reports the host's admission before the turn ends, and leaves the draft", async () => {
+    let endTurn: (value: unknown) => void = () => undefined;
+    const chatSend = vi.fn((..._args: unknown[]) => new Promise(resolve => { endTurn = resolve; }));
+    const { result, setQuestion, setAttachments, emitChatStream } = setup({ attachments: RAW_LOCAL_ATTACHMENTS, chatSend });
+    const onAccepted = vi.fn();
+    const onRefused = vi.fn();
+    let turn: Promise<void> | undefined;
+    await act(async () => {
+      turn = result.current.handleAsk("Set up search", "default", undefined, { preserveComposer: true, onAccepted, onRefused });
+    });
+
+    const [text, parts, origin, , , options] = chatSend.mock.calls[0] ?? [];
+    expect([text, parts, origin]).toEqual(["Set up search", [], "user-keyboard"]);
+    const { sendRequestId } = options as { sendRequestId: string };
+    act(() => emitChatStream({ type: "user_message", streamId: 1, text: "other", sendRequestId: "another-send" }));
+    expect(onAccepted).not.toHaveBeenCalled();
+    act(() => emitChatStream({ type: "user_message", streamId: 2, text: "Set up search", sendRequestId }));
+    expect(onAccepted).toHaveBeenCalledOnce();
+
+    await act(async () => { endTurn({ ok: true }); await turn; });
+    expect(onRefused).not.toHaveBeenCalled();
+    expect(setQuestion).not.toHaveBeenCalled();
+    expect(setAttachments).not.toHaveBeenCalled();
+  });
+
+  it("reports a refusal without putting the text in the composer", async () => {
+    const { result, setQuestion, setAttachments, dropUserEntry, setErrorWithThought } = setup({
+      chatSend: vi.fn(async () => ({ ok: false, error: "session-mismatch" })),
+    });
+    const onAccepted = vi.fn();
+    const onRefused = vi.fn();
+    await act(async () => {
+      await result.current.handleAsk("Set up search", "default", undefined, { preserveComposer: true, onAccepted, onRefused });
+    });
+    expect(onRefused).toHaveBeenCalledOnce();
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(dropUserEntry).toHaveBeenCalledWith("Set up search");
+    expect(setErrorWithThought).toHaveBeenCalledOnce();
+    expect(setQuestion).not.toHaveBeenCalled();
+    expect(setAttachments).not.toHaveBeenCalled();
   });
 });
 

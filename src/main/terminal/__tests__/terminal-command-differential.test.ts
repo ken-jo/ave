@@ -439,10 +439,13 @@ async function openSession(shellPath: string, rig: Rig, promptTokens?: string): 
     tracedIntegration = instrument(tracedIntegration, tokenSource, '  if ! IFS= read -r ave_token <&8; then printf "Prompt token fixture exhausted\\n" >&2; exit 98; fi');
     promptFixture = `exec 8<'${promptTokens}'\n`;
     // Query the actual bindings on every prompt using native builtins and a per-session file instead of forking to capture their standard output.
+    // Both descriptors stay open and the file only grows, so each read returns the latest answer. Truncating it at every prompt instead makes ext4
+    // write it out on close, which on a busy disk holds the shell's prompt for seconds.
     const bindings = join(rig.root, "prompt-bindings");
+    promptFixture += `exec 5>>'${bindings}' 6<'${bindings}'\n`;
     if (name === "zsh") {
       tracedIntegration = instrument(tracedIntegration, '  [[ "$(bindkey -lL main)" == *vi* ]]',
-        `  local ave_keymap\n  bindkey -lL main >'${bindings}'\n  IFS= read -r ave_keymap <'${bindings}'\n  [[ "$ave_keymap" == *vi* ]]`);
+        `  local ave_keymap\n  bindkey -lL main >&5\n  IFS= read -r ave_keymap <&6\n  [[ "$ave_keymap" == *vi* ]]`);
       if (process.platform === "darwin") {
         // Query current traps with the native builtin as well. The focused default-prompt case retains the production pipe and its child wait.
         const traps = join(rig.root, "prompt-traps");
@@ -455,7 +458,7 @@ async function openSession(shellPath: string, rig: Rig, promptTokens?: string): 
       }
     } else {
       tracedIntegration = instrument(tracedIntegration, '  [[ "$__ave_paste" = 1 && "$(bind -v)" == *"enable-bracketed-paste on"* ]]',
-        `  local -a ave_binding_options\n  bind -v >'${bindings}'\n  mapfile -t ave_binding_options <'${bindings}'\n  [[ "$__ave_paste" = 1 && "${"${ave_binding_options[*]}"}" == *"enable-bracketed-paste on"* ]]`);
+        `  local -a ave_binding_options\n  bind -v >&5\n  mapfile -t ave_binding_options <&6\n  [[ "$__ave_paste" = 1 && "${"${ave_binding_options[*]}"}" == *"enable-bracketed-paste on"* ]]`);
     }
   }
   const fencePath = join(rig.root, "descendants-finished");

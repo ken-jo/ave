@@ -5,6 +5,7 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useVerifiedAveHomePrivacy as installVerifiedAveHomePrivacy } from "../../__tests__/support/ave-home-privacy.js";
+import { withTemporaryPolicyHome } from "../../__tests__/support/temporary-policy-home.js";
 import { aveHome } from "../../shared/ave-home.js";
 import { GlobFilesTool, GrepFilesTool, ListFilesTool } from "../../tools/file-tools.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
@@ -91,6 +92,8 @@ beforeEach(() => {
 afterEach(() => {
   for (const sessionId of [STAGE, GRANDCHILD, OTHER]) unbindStageWorkspace(sessionId);
 });
+
+withTemporaryPolicyHome();
 
 describe("stage workspace binding", () => {
   it.each(["project-scoped", "board-only"] as const)("binds a %s stage at the workspace layout's run root", scope => {

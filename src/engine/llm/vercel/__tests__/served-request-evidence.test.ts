@@ -90,10 +90,8 @@ describe("served route evidence", () => {
     ["ANTHROPIC_BASE_URL", "claude", () => messages(TURN.model), "https://proxy.invalid/v1/messages"],
   ] as const)("places nothing when an %s override sends an unconfigured route to a proxy", async (variable, vendor, respond, sentTo) => {
     vi.stubEnv(variable, "https://proxy.invalid/v1");
-    // No transport is supplied either: the request goes to the runtime's fetch, as it does without the observer.
     const runtimeFetch = vi.fn<typeof fetch>(async () => respond());
-    vi.stubGlobal("fetch", runtimeFetch);
-    const events = await collect(new VercelUnifiedProvider(vendor, "fixture-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence }).streamTurn(TURN));
+    const events = await collect(new VercelUnifiedProvider(vendor, "fixture-key", undefined, runtimeFetch, { getRetiredModelId: noRetirementEvidence }).streamTurn(TURN));
     expect(runtimeFetch).toHaveBeenCalledOnce();
     expect(requestUrl(runtimeFetch.mock.calls[0]?.[0]).href).toBe(sentTo);
     expect(servedRoute(events)).toEqual({ kind: "unknown", origin: "https://proxy.invalid" });
@@ -197,7 +195,6 @@ describe("served route evidence", () => {
   it.each(["OPENAI_BASE_URL", "ANTHROPIC_BASE_URL"] as const)("sends nothing when %s is set but empty", async (variable) => {
     vi.stubEnv(variable, "");
     const runtimeFetch = vi.fn<typeof fetch>(async () => chat(TURN.model));
-    vi.stubGlobal("fetch", runtimeFetch);
     const vendor = variable === "OPENAI_BASE_URL" ? "openai" : "claude";
     const events = await collect(new VercelUnifiedProvider(vendor, "fixture-key", undefined, undefined, { getRetiredModelId: noRetirementEvidence }).streamTurn(TURN));
     // The SDK rejects the empty override itself; the host never substitutes a default address for it.

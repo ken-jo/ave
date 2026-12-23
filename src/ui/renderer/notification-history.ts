@@ -16,6 +16,8 @@ export interface NoticeInput {
   action?: NoticeAction;
   actions?: NoticeAction[];
   source?: NoticeSource;
+  /** The user cleared the row; for a producer that remembers it. */
+  onClear?: () => void;
 }
 export interface NoticeRecord extends ToastItem {
   action?: NoticeAction;
@@ -23,6 +25,7 @@ export interface NoticeRecord extends ToastItem {
   read: boolean;
   source: NoticeSource;
   actions?: NoticeAction[];
+  onClear?: () => void;
 }
 
 function compareNoticeArrival(left: NoticeRecord, right: NoticeRecord): number {
@@ -31,7 +34,7 @@ function compareNoticeArrival(left: NoticeRecord, right: NoticeRecord): number {
     || (left.id < right.id ? 1 : left.id > right.id ? -1 : 0);
 }
 
-/** Window lifetime only: clearing a record never changes its producer's state. */
+/** Window lifetime only: clearing a record changes its producer's state only through the record's own `onClear`. */
 export function createNotificationHistory() {
   let records: NoticeRecord[] = [];
   let latest: NoticeRecord | null = null;
@@ -135,15 +138,23 @@ export function createNotificationHistory() {
       emit();
     },
     clear: (id: string) => {
-      records = records.filter((item) => item.id !== id);
+      const cleared = records.find((item) => item.id === id);
+      if (!cleared) return;
+      records = records.filter((item) => item !== cleared);
       emit();
+      cleared.onClear?.();
     },
-    clearAll: () => { records = []; emit(); },
+    clearAll: () => {
+      const cleared = records;
+      records = [];
+      emit();
+      for (const item of cleared) item.onClear?.();
+    },
   };
 }
 export type NotificationHistory = ReturnType<typeof createNotificationHistory>;
 
-export function notificationCounts(records: readonly NoticeRecord[], approvals: number) {
+export function notificationCounts(records: readonly NoticeRecord[]) {
   const unread = records.filter((item) => !item.read);
-  return { unread: unread.length, total: approvals + unread.length, error: unread.some((item) => item.severity === "error") };
+  return { unread: unread.length, error: unread.some((item) => item.severity === "error") };
 }

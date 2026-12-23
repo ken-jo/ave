@@ -1071,7 +1071,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
 /**
  * The input box every composer sits in: the one recessed well (docs/DESIGN.md,
- * Depth), whose 2px foreground outline follows focus inside it, and whose
+ * Depth), whose transparent border turns into a quiet line while focus is
+ * inside it (an outline in forced colours, which paint every border), and whose
  * `input-bar-*` tokens the borderless textarea inherits. The main dock and the
  * side chat both draw this frame around `<Composer>` plus their action row —
  * it lives here so the two cannot drift into different chrome.
@@ -1082,7 +1083,7 @@ export function ComposerFrame({ children }: { children: React.ReactNode }): Reac
       data-testid="composer-frame"
       data-depth="sink"
       data-depth-role="composer"
-      className={`${chatSurface({ elevation: "well", shape: "composer" })} relative z-10 overflow-hidden text-input-bar-foreground focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-ring`}
+      className={`${chatSurface({ elevation: "well", shape: "composer" })} relative z-10 overflow-hidden text-input-bar-foreground focus-within:border-ui-line focus-within:transition-none forced-colors:focus-within:outline-2 forced-colors:focus-within:-outline-offset-2 forced-colors:focus-within:outline-[Highlight]`}
     >
       {children}
     </div>

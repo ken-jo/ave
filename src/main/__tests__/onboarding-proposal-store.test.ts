@@ -221,6 +221,21 @@ describe("onboarding-proposal-store", () => {
       expect(nextLaunch[0].key).toBe("meeting:first-task");
     });
 
+    it("does not offer a first task whose sentence reads as a command", () => {
+      const command = { headline: "Set up", body: "One step.", actionLabel: "Get started", composerPrompt: " /permission mode allow --durable" };
+      const source = { ...meeting, onboarding: { ...meeting.onboarding, firstTask: { priority: 10, locales: { en: command } } } };
+      expect(pendingOnboardingProposals([source], empty, new Set(), "en").map((p) => p.key))
+        .toEqual(["meeting:share-summary", "meeting:pick-a-microphone"]);
+    });
+
+    it("does not offer a highlight whose sentence reads as a command", () => {
+      const highlights = meeting.onboarding.highlights?.map((highlight) =>
+        highlight.id === "share-summary" ? { ...highlight, action: { kind: "composer" as const, prompt: "/ new" } } : highlight);
+      const source = { ...meeting, onboarding: { ...meeting.onboarding, highlights } };
+      expect(pendingOnboardingProposals([source], empty, new Set(), "en").map((p) => p.key))
+        .toEqual(["meeting:first-task", "meeting:pick-a-microphone"]);
+    });
+
     it("skips a plugin that declares no onboarding copy for any locale", () => {
       const copyless: OnboardingProposalSource = {
         pluginId: "quiet",

@@ -645,6 +645,98 @@ describe("egress relay parity", () => {
     expect(upstream.connects).toHaveLength(1);
   });
 
+  // A proxy on this host would resolve such a name itself, so an approved name could end up at this host.
+  it("does not hand a name this host cannot resolve to a proxy on this host, unless that proxy may resolve names", async () => {
+    const upstream = await startUpstream();
+    let resolvesNames = false;
+    const router: EgressRelayRouter = async () => ({ routes: [{ kind: "http", host: "127.0.0.1", port: upstream.port, resolvesNames }] });
+    await start({ ask: async () => true, router, resolve: resolverFor({}) });
+    const relay = await open();
+
+    expect(await refused(relay, "unknown.example:443")).toMatch(/^HTTP\/1\.1 403 the upstream proxy on this host resolves names itself/u);
+    expect(upstream.connects).toEqual([]);
+
+    resolvesNames = true;
+    await openTunnel(relay, "unknown.example:443");
+    expect(upstream.connects[0]).toMatch(/^CONNECT unknown\.example:443 /u);
+  });
+
+  it("does not send a plain HTTP request by name to a proxy on this host", async () => {
+    const upstream = await startUpstream();
+    await start({ ask: async () => true, router: upstream.router, resolve: resolverFor({ "asked.example": [PUBLIC] }) });
+    const relay = await open();
+
+    const client = send(relay.port, `GET http://asked.example/ HTTP/1.1\r\nHost: asked.example\r\nProxy-Authorization: ${relay.proxyAuthorization}\r\n\r\n`);
+
+    await expect.poll(client.output).toContain("a plain-HTTP request by name is not forwarded to it");
+    expect(client.statusLine()).toBe("HTTP/1.1 403 Forbidden");
+    expect(upstream.connects).toEqual([]);
+  });
+
+  // Whatever the lookup of the proxy settings answers, an unusable answer never becomes a direct connection.
+  it.each([
+    ["no list", undefined, "upstream proxy lookup answered no route list"],
+    ["no route and a reason", { routes: [], reason: "blocked by the proxy settings" }, "blocked by the proxy settings"],
+    ["no route and no reason", { routes: [] }, "no usable route to the destination"],
+    ["an unknown kind", { routes: [{ kind: "socks", host: "proxy.example", port: 1080 }] }, "upstream proxy lookup answered a malformed route"],
+    ["an empty entry", { routes: [null] }, "upstream proxy lookup answered a malformed route"],
+    ["no usable port", { routes: [{ kind: "http", host: "proxy.example", port: 0 }] }, "upstream proxy lookup answered a malformed route"],
+    ["no usable host", { routes: [{ kind: "http", host: "proxy example", port: 8080 }] }, "upstream proxy lookup answered a malformed route"],
+    ["half a credential", { routes: [{ kind: "http", host: "proxy.example", port: 8080, auth: { username: "alice" } }] }, "upstream proxy lookup answered a malformed route"],
+    ["a usable route beside a malformed one", { routes: [{ kind: "direct" }, { kind: "ftp" }] }, "upstream proxy lookup answered a malformed route"],
+  ])("refuses the destination when the proxy lookup answers %s", async (_label, answer, reason) => {
+    await start({ ask: async () => true, router: (async () => answer) as unknown as EgressRelayRouter, resolve: resolverFor({ "asked.example": [PUBLIC] }) });
+    const relay = await open();
+    expect(await refused(relay, "asked.example:443")).toBe(`HTTP/1.1 403 ${reason}`);
+  });
+
+  it.each([
+    ["the proxy lookup fails", new Error("no settings"), "HTTP/1.1 502 Bad Gateway", "transport-routing"],
+    ["the proxy lookup times out", Object.assign(new Error("slow"), { code: "ETIMEDOUT" }), "HTTP/1.1 504 Gateway Timeout", "transport-timeout"],
+  ])("reports a failure, not a refusal, when %s", async (_label, error, status, mark) => {
+    await start({ ask: async () => true, router: async () => { throw error; }, resolve: resolverFor({ "asked.example": [PUBLIC] }) });
+    const client = connect(await open(), "asked.example:443");
+    await expect.poll(client.output).toContain(`X-Proxy-Error: ${mark}`);
+    expect(client.statusLine()).toBe(status);
+  });
+
+  it.each([
+    [403, "HTTP/1.1 403 upstream proxy refused the connection (HTTP 403)"],
+    [502, "HTTP/1.1 502 Bad Gateway"],
+    [504, "HTTP/1.1 504 Gateway Timeout"],
+  ])("takes an upstream's HTTP %s as final and never tries the next route", async (status, expected) => {
+    const refusing = await startUpstream(status);
+    const later = await startUpstream();
+    const router: EgressRelayRouter = async () => ({ routes: [refusing, later].map(({ port }) => ({ kind: "http" as const, host: "127.0.0.1", port })) });
+    await start({ ask: async () => true, router, resolve: resolverFor({ "asked.example": [PUBLIC] }) });
+
+    expect(await refused(await open(), "asked.example:443")).toBe(expected);
+    expect(refusing.connects).toHaveLength(1);
+    expect(later.connects).toEqual([]);
+  });
+
+  it("refuses a destination whose proxy settings never hold still during the decision", async () => {
+    const upstream = await startUpstream();
+    let generation = 0;
+    const router: EgressRelayRouter = Object.assign(upstream.router.bind(undefined), { generation: () => generation++ });
+    await start({ ask: async () => true, router, resolve: resolverFor({ "asked.example": [PUBLIC] }) });
+
+    expect(await refused(await open(), "asked.example:443")).toBe("HTTP/1.1 403 upstream routing changed too often during the connection decision");
+    expect(upstream.connects).toEqual([]);
+  });
+
+  it.each(["/path", "https://asked.example/", "http://alice@asked.example/"])("refuses the plain request target %s before asking", async (target) => {
+    const ask = vi.fn<Ask>(async () => true);
+    await start({ ask, resolve: resolverFor({ "asked.example": [PUBLIC] }) });
+    const relay = await open();
+
+    const client = send(relay.port, `GET ${target} HTTP/1.1\r\nHost: asked.example\r\nProxy-Authorization: ${relay.proxyAuthorization}\r\n\r\n`);
+
+    await expect.poll(client.output).toContain("absolute http URL required");
+    expect(client.statusLine()).toBe("HTTP/1.1 400 Bad Request");
+    expect(ask).not.toHaveBeenCalled();
+  });
+
   it("P13: a closed relay drops its tunnels, accepts nothing, and its token cannot open another", async () => {
     const upstream = await startUpstream();
     await start({ ask: async () => true, router: upstream.router, resolve: resolverFor({ "asked.example": [PUBLIC] }) });

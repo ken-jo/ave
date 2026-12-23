@@ -51,10 +51,13 @@ describe("shell surfaces are shadow-only planes", () => {
     }
   });
 
-  it("frames the composer as the well, with a 2px foreground outline inset to its edges while focus is inside it", () => {
+  it("frames the composer as the well, with a 1px line at once in its own border slot while focus is inside it", () => {
     const frame = render(<ComposerFrame><textarea /></ComposerFrame>).getByTestId("composer-frame");
     const cls = classes(frame.className);
-    expect(cls).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)", "focus-within:outline-2", "focus-within:-outline-offset-2", "focus-within:outline-ring"]));
+    expect(cls).toEqual(expect.arrayContaining(["bg-sink", "shadow-(--depth-sink)", "border", "border-transparent", "focus-within:border-ui-line", "focus-within:transition-none"]));
+    // A system palette paints the resting slot too, so only there an outline marks the focus.
+    expect(cls.filter((token) => /outline/.test(token) && !token.startsWith("forced-colors:"))).toEqual([]);
+    expect(cls).toEqual(expect.arrayContaining(["forced-colors:focus-within:outline-2", "forced-colors:focus-within:outline-[Highlight]"]));
     expect(cls.filter((token) => /ring-|border-input-bar-focus/.test(token))).toEqual([]);
     expect(frame.getAttribute("data-depth")).toBe("sink");
     expect(frame.getAttribute("data-depth-role")).toBe("composer");

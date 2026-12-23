@@ -320,7 +320,7 @@ describe("stored built-in default model migration", () => {
     const service = load({ llm: { provider: "openai", vendors: { openai: { model: "gpt-5.4-mini" } },
       fallbackChain: [{ provider: "claude", model: "claude-sonnet-4-6" }],
     } });
-    const deps = { settingsService: { get: service.get.bind(service), getSecret: () => "test-key" } } as unknown as ConversationLoopDeps;
+    const deps = { settingsService: { get: service.get.bind(service), getSecret: () => "test-key" }, providerFetch: () => fetch } as unknown as ConversationLoopDeps;
     const provider = await buildProvider(deps);
     expect(provider).toBeNull();
     await expect(generateText(provider, service, "hello")).rejects.toThrow("not configured");
