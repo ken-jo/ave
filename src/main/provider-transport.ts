@@ -160,7 +160,11 @@ export function createProviderTransport(options: ProviderTransportOptions = {}):
       ...(endpoint === "configured" ? { redirect: "error" } : {}),
       ...init,
       dispatcher,
-    } as Parameters<typeof undiciFetch>[1]) as unknown as Promise<Response>) as HostFetchTransport;
+    } as Parameters<typeof undiciFetch>[1]).catch((error: unknown) => {
+      // The model SDK repeats every "fetch failed"; a proxy that can never work is thrown bare, so it is tried once.
+      const cause = error instanceof Error ? error.cause as { code?: unknown } | undefined : undefined;
+      throw cause?.code === "AVE_PROXY_AUTH" || cause?.code === "AVE_PROXY_UNUSABLE" ? cause : error;
+    }) as unknown as Promise<Response>) as HostFetchTransport;
     send.sendWithHandoff = (input, init, beforeSend) => sendWithDispatcherHandoff(dispatcher, input, init, beforeSend);
     return { dispatcher, send };
   };

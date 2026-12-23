@@ -52,7 +52,8 @@ function transport(options: ProviderTransportOptions = {}): ProviderTransport {
 
 async function failureOf(pending: Promise<unknown>): Promise<string> {
   const error = await pending.then(() => undefined, (reason: unknown) => reason);
-  return error instanceof Error && error.cause instanceof Error ? error.cause.message : String(error);
+  if (!(error instanceof Error)) return String(error);
+  return error.cause instanceof Error ? error.cause.message : error.message;
 }
 
 describe("provider transport", () => {
@@ -133,6 +134,22 @@ describe("provider transport", () => {
     expect(message).toContain("asks for a password");
     expect(message).not.toMatch(/someone|s3cret/u);
     expect(classifyProviderError(message).userMessage).toBe(t("be_errorClassifier.proxyPassword"));
+  });
+
+  it("asks a proxy that needs a password once per model call", async () => {
+    const proxy = await recordingProxy(407);
+    const { providerFetch } = transport({ resolveProxy: async () => `PROXY 127.0.0.1:${proxy.port}` });
+    const provider = createProvider({
+      vendor: "openai", apiKey: "fixture-key", model: "gpt-5.4-mini", getRetiredModelId: noRetirementEvidence, fetch: providerFetch("vendor"),
+    });
+
+    const events = [];
+    for await (const event of provider.streamTurn({ model: "gpt-5.4-mini", systemPrompt: "", messages: [{ role: "user", content: "hi" }], tools: [] })) {
+      events.push(event);
+    }
+
+    expect(proxy.connects).toEqual(["api.openai.com:443"]);
+    expect(events.at(-1)).toMatchObject({ type: "error", error: expect.stringContaining("asks for a password") });
   });
 
   it("refuses a proxy kind it cannot use instead of going direct", async () => {

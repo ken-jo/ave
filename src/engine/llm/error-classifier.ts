@@ -25,11 +25,19 @@ export function isDeterministicProviderRequestRejection(raw: string): boolean {
   return DETERMINISTIC_REQUEST_REJECTION_RE.test(raw);
 }
 
+const CONFIGURED_PROXY_RE = /the configured proxy .*?(could not be reached|asks for a password|refused the connection|cannot be used)/;
+
+/** A proxy that needs a password or is of an unsupported kind answers every attempt alike. */
+export function isPermanentProxyFailure(raw: string): boolean {
+  const cause = CONFIGURED_PROXY_RE.exec(raw.toLowerCase())?.[1];
+  return cause === "asks for a password" || cause === "cannot be used";
+}
+
 export function classifyProviderError(raw: string): ClassifiedError {
   const lower = raw.toLowerCase();
 
   // First, because a proxy's own status code would otherwise read as the provider's.
-  const proxy = /the configured proxy .*?(could not be reached|asks for a password|refused the connection|cannot be used)/.exec(lower)?.[1];
+  const proxy = CONFIGURED_PROXY_RE.exec(lower)?.[1];
   if (proxy !== undefined) {
     return {
       category: "network",
