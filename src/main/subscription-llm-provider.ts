@@ -95,6 +95,7 @@ const SUBSCRIPTION_STOPS: ReadonlyMap<string, string> = new Map([
   ["subscription-chat-unavailable", "subscription runtime chat unavailable"],
   ["subscription-model-not-supported", "subscription model not supported"],
   ["subscription-runtime-native-required", "native subscription runtime installation required"],
+  ["subscription-runtime-version-unsupported", "subscription runtime version unsupported"],
   ["subscription-runtime-unauthenticated", "subscription runtime publisher could not be authenticated"],
   ["subscription-runtime-release-metadata-unavailable", "subscription runtime release metadata unavailable"],
   ["subscription-proxy-unusable", "configured proxy cannot be used by the subscription runtime"],

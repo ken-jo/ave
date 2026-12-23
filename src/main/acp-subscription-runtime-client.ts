@@ -21,7 +21,9 @@ import {
   GROK_BUILD_REQUIRED_MINIMUM_VERSION,
   grokBuildGovernedAgentDefinitionPath,
 } from "./acp-subscription-runtime-config.js";
+import { openExecutableFile } from "./codex-executable-artifact.js";
 import { InstalledCliCheck, resolveRunnableFile } from "./installed-cli.js";
+import { isNativeExecutableFile } from "./native-executable-format.js";
 import { isRecord } from "../shared/is-record.js";
 import { JsonLineReader } from "../lib/json-line-reader.js";
 import { JsonRpcPendingRequests } from "../lib/json-rpc-pending-request.js";
@@ -117,6 +119,7 @@ export interface AcpSubscriptionRuntimeClientOptions {
 
 interface PendingLogin {
   window: OAuthLoginAttempt;
+  executable: string;
   child: ChildProcess;
   timer: NodeJS.Timeout;
   outputBytes: number;
@@ -276,6 +279,8 @@ export function sanitizedAcpSubscriptionEnvironment(
   env.TMP = isolatedTemp;
   env.TMPDIR = isolatedTemp;
   env[ACP_SUBSCRIPTION_RUNTIME_MANIFESTS[provider].homeEnv] = isolatedHome;
+  // A program that replaced itself while a session runs would miss its full check.
+  if (provider === "kimi-code") env.KIMI_CODE_NO_AUTO_UPDATE = "1";
   if (provider === "grok-build") {
     for (const key of GROK_DISABLED_FEATURE_ENV_NAMES) env[key] = "false";
     env.GROK_AGENT = grokBuildGovernedAgentDefinitionPath(isolatedHome, platform);
@@ -468,8 +473,7 @@ export class AcpSubscriptionRuntimeClient {
       candidates: () => (this.executablePath ? [this.executablePath] : []),
       resolve: (candidate) => resolveRunnableFile(candidate, this.platform, { names: /\.exe$/iu }),
       qualify: (cli) => this.qualify(cli.executable),
-      // Its one question is cheap, and a timeout and a refusal look the same.
-      isVerdict: () => false,
+      isVerdict: (error) => error instanceof AcpSubscriptionRuntimeError && error.code === "acp-runtime-version-unsupported",
     });
     this.clientVersion = options.clientVersion ?? getAveAppVersion();
     this.executablePath = options.executablePath ?? null;
@@ -583,6 +587,7 @@ export class AcpSubscriptionRuntimeClient {
       }
       const pending = {
         window: new OAuthLoginAttempt(),
+        executable,
         child,
         timer: undefined as unknown as NodeJS.Timeout,
         outputBytes: 0,
@@ -709,11 +714,31 @@ export class AcpSubscriptionRuntimeClient {
     return (await this.requireChecked()).executable;
   }
 
+  // Asked only about a program that failed: a script runs when the system folders hold its interpreter.
+  private async isNative(executable: string): Promise<boolean> {
+    try {
+      const input = await openExecutableFile(executable);
+      try {
+        return await isNativeExecutableFile(input, this.platform, process.arch);
+      } finally {
+        await input.close();
+      }
+    } catch {
+      return true;
+    }
+  }
+
   private async qualify(executable: string): Promise<{ readonly version: string | null }> {
-    const version = safeVersion(await this.runCommand(executable, this.manifest.probeArgs, true));
+    let version: string | null;
+    try {
+      version = safeVersion(await this.runCommand(executable, this.manifest.probeArgs, true));
+    } catch (error) {
+      if (!await this.isNative(executable)) throw new AcpSubscriptionRuntimeError("acp-runtime-native-required");
+      throw error;
+    }
     // Ave's tool limits need this version of the program; older ones ignore them.
     if (this.options.provider === "grok-build" && (!version || !versionAtLeast(version, GROK_BUILD_REQUIRED_MINIMUM_VERSION))) {
-      throw new AcpSubscriptionRuntimeError("acp-runtime-unavailable");
+      throw new AcpSubscriptionRuntimeError("acp-runtime-version-unsupported");
     }
     return { version };
   }
@@ -961,7 +986,9 @@ export class AcpSubscriptionRuntimeClient {
       "unverified",
       outcome === "succeeded" ? "unknown" : "signed-out",
     );
-    if (outcome === "failed") this.completedLoginError = "acp-login-failed";
+    if (outcome === "failed") {
+      this.completedLoginError = await this.isNative(pending.executable) ? "acp-login-failed" : "acp-runtime-native-required";
+    }
   }
 
   private async stopUnsafe(): Promise<void> {

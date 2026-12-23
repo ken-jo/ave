@@ -623,6 +623,10 @@ export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntim
       case "acp-runtime-unavailable":
       case "acp-runtime-invalid-executable":
         return "subscription-runtime-unavailable";
+      case "acp-runtime-version-unsupported":
+        return "subscription-runtime-version-unsupported";
+      case "acp-runtime-native-required":
+        return "subscription-runtime-native-required";
       case "acp-login-in-progress":
         return "subscription-login-in-progress";
       case "acp-login-failed":
@@ -1488,13 +1492,15 @@ export class SubscriptionRuntimeService {
     let safetyEpoch = this.safetyEpoch(provider);
     let status = await this.getStatus(provider);
     if (status.connection !== "connected") notifyStatusChanged(provider);
-    this.assertSafetyEpochCurrent(provider, safetyEpoch);
     // A persisted selection survives app restart, while the in-memory safety proof intentionally does not. Re-prove only for an explicit model turn.
     if (!status.capabilities.chat && isSubscriptionRuntimeProvableOnUse(status)) {
       status = await this.verify(provider);
       this.assertRunning();
       safetyEpoch = this.safetyEpoch(provider);
       if (status.capabilities.chat || status.connection !== "connected") notifyStatusChanged(provider);
+    } else {
+      // Only an older proof has to have outlived the read; the read itself drops one when the program's file changed.
+      this.assertSafetyEpochCurrent(provider, safetyEpoch);
     }
     return { status, safetyEpoch };
   }

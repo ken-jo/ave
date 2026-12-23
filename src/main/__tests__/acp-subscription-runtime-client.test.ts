@@ -16,6 +16,7 @@ import {
   GROK_BUILD_REQUIRED_MINIMUM_VERSION,
   grokBuildGovernedAgentDefinitionPath,
 } from "../acp-subscription-runtime-config.js";
+import { nativeExecutableBytes } from "../../__tests__/support/native-executable.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 
@@ -430,7 +431,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
     });
 
     try {
-      await expect(client.verify()).rejects.toMatchObject({ code: "acp-runtime-unavailable" });
+      await expect(client.verify()).rejects.toMatchObject({ code: "acp-runtime-version-unsupported" });
       expect(spawnCalls).toHaveLength(1);
       expect(spawnCalls[0]).toMatchObject({ args: ["--version"] });
       expect(client.getCachedStatus()).toMatchObject({ runtime: "unverified", connection: "unknown" });
@@ -442,8 +443,23 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
       await cleanupTmpDir(runtimeRoot);
     }
   });
+  it.each([
+    ["a script", "#!/usr/bin/env node\n", "acp-runtime-native-required"],
+    ["a native program", nativeExecutableBytes("win32"), "acp-operation-failed"],
+  ] as const)("says what to do when %s cannot run, for the check and for the sign-in", async (_what, content, code) => {
+    const { client, child, executable, spawnCalls } = createLoginHarness("kimi-code");
+    writeFileSync(executable, content);
+    const verification = expect(client.verify()).rejects.toMatchObject({ code });
+    await vi.waitFor(() => expect(spawnCalls).toHaveLength(1));
+    child.emit("close", 127);
+    await verification;
+    await client.startDeviceCodeLogin();
+    child.emit("close", 127);
+    await expect(client.getStatus()).rejects.toMatchObject({ code: code === "acp-operation-failed" ? "acp-login-failed" : code });
+  });
+
   it("rejects a Grok Build prerelease at the governed minimum", async () => {
-    // The version probe's own timeout rejects with the same code. With setTimeout faked it cannot fire, so only the version check can reject.
+    // With setTimeout faked the version probe's own timeout cannot fire, so only the version check can reject.
     vi.useFakeTimers({ toFake: ["setTimeout"] });
     try {
       const { client, child, spawnCalls } = createLoginHarness("grok-build");
@@ -454,7 +470,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
       child.stdout.write("grok-build 0.2.116-alpha.1\n");
       child.emit("close", 0);
 
-      await expect(verification).rejects.toMatchObject({ code: "acp-runtime-unavailable" });
+      await expect(verification).rejects.toMatchObject({ code: "acp-runtime-version-unsupported" });
       expect(spawnCalls).toHaveLength(1);
       expect(spawnCalls[0]).toMatchObject({ args: ["--version"] });
       expect(client.getCachedStatus()).toMatchObject({ runtime: "unverified", connection: "unknown" });
@@ -614,6 +630,7 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
       TMP: win32.normalize(tempDir),
       TMPDIR: win32.normalize(tempDir),
       RUST_LOG: "error",
+      KIMI_CODE_NO_AUTO_UPDATE: "1",
     });
     expect(environment.PATH ?? "").not.toContain("attacker");
     expect(environment.COMSPEC ?? "").not.toContain("attacker");

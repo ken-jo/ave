@@ -23,6 +23,7 @@ import { RetiredModelError } from "../llm/retired-model-error.js";
 // Subscription results that another attempt cannot change, with the text that says what to do.
 const SUBSCRIPTION_STOP_TEXT = {
   "subscription-runtime-incompatible": "be_streamCollector.subscriptionOutputRefused",
+  "subscription-runtime-version-unsupported": "subscriptionProvidersSection.errorRuntimeVersionUnsupported",
   "subscription-sign-in-rejected": "be_streamCollector.subscriptionSignInRejected",
   "subscription-usage-limit": "be_streamCollector.subscriptionUsageLimit",
   "subscription-model-changed": "be_streamCollector.subscriptionModelChanged",
