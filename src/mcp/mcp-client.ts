@@ -385,6 +385,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = TOOL_TIMEOUT_POLICY.mcpRequestDefaultMs;
 const MAX_REQUEST_TIMEOUT_MS = TOOL_TIMEOUT_POLICY.mcpRequestMaxMs;
 
 const HANDSHAKE_TIMEOUT_MS = 10_000;
+/** A start the user asked for leaves time for a first download or a sign-in: one minute with the probe before it. */
+const REQUESTED_INITIALIZE_TIMEOUT_MS = 50_000;
 const HEALTH_CHECK_INTERVAL_MS = 30_000;
 const MAX_BUFFERED_RESPONSES = 128;
 /** MRTR runaway guard (§8): a server that returns `input_required` forever would loop the client indefinitely. Bound the rounds; exceeding it is a typed error. */
@@ -508,7 +510,7 @@ export class McpClient {
     };
   }
 
-  async connect(signal?: AbortSignal, options?: { requireVerifiedCleanup?: boolean; hostChoice?: { owner: () => boolean; image: string } }): Promise<void> {
+  async connect(signal?: AbortSignal, options?: { requireVerifiedCleanup?: boolean; requested?: boolean; hostChoice?: { owner: () => boolean; image: string } }): Promise<void> {
     signal?.throwIfAborted();
     const verifyCleanup = signal !== undefined || options?.requireVerifiedCleanup === true;
 
@@ -604,10 +606,12 @@ export class McpClient {
             capabilities: { ...this.clientCapabilities(), elicitation: undefined },
             clientInfo: CLIENT_INFO,
           },
-          HANDSHAKE_TIMEOUT_MS,
+          options?.requested && this.config.transport === "stdio" && !this.stdioAccess?.access ? REQUESTED_INITIALIZE_TIMEOUT_MS : HANDSHAKE_TIMEOUT_MS,
         ).catch(refusal => {
           // A server that was only slow to start refuses `initialize`; the user needs to see the timeout.
-          throw err instanceof McpRequestTimeoutError ? err : refusal;
+          // One that exited meanwhile says so itself.
+          const stillStarting = err instanceof McpRequestTimeoutError && (refusal instanceof McpRequestTimeoutError || refusal instanceof McpRpcError);
+          throw stillStarting ? new Error(t("be_mcpClient.startTimeout", { detail: `${errorMessage(err)}; ${errorMessage(refusal)}` }), { cause: err }) : refusal;
         });
         assertHandshakeAnswer("initialize", initResult);
         offersTools = initResult.capabilities.tools != null;
@@ -2166,7 +2170,8 @@ class StdioTransport implements McpTransport {
       this.attachContained(windowsExtensionJobHolder(job));
       return;
     }
-    const processGroup = !start && process.platform !== "win32";
+    // Killing a launcher such as npx or uv leaves the server it started. Their own process group ends them together.
+    const processGroup = process.platform !== "win32";
     this.process = this.attempt.createChild("legacy", () => {
       assertCreate();
       return spawn(executable, args, {
@@ -2372,7 +2377,7 @@ class StdioTransport implements McpTransport {
     }
     if (proc.exitCode === null && proc.signalCode === null) {
       // A descendant can keep the pipes open after the server exits. A signal alone proves nothing.
-      const processGroup = this.config.sandboxEnabled === false && process.platform !== "win32";
+      const processGroup = process.platform !== "win32";
       const stop = () => terminateChildProcess(proc, TOOL_TIMEOUT_POLICY.pluginChildForceKillMs, { processGroup });
       if (proc.pid !== undefined) {
         const exited = new Promise<void>((resolve, reject) => {
