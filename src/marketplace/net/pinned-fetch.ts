@@ -92,13 +92,13 @@ function abortError(): Error {
   return new DOMException("This operation was aborted", "AbortError");
 }
 
-/** Consume only proxy-handshake bytes, leaving subsequent response bytes in the socket. */
 /** A connection can end while it waits for its turn, and that is not announced again. */
 function endedWhileWaiting(socket: Socket, signal: AbortSignal | undefined): Error | undefined {
   if (signal?.aborted) return abortError();
   return socket.destroyed ? new Error("the proxy closed the connection before the request") : undefined;
 }
 
+/** Consume only proxy-handshake bytes, leaving subsequent response bytes in the socket. */
 function readBytes(socket: Socket, count: number | "head", signal: AbortSignal | undefined): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
     const over = endedWhileWaiting(socket, signal);

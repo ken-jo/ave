@@ -184,7 +184,7 @@ describe("desktop host resource startup", () => {
     Object.defineProperty(app, "isPackaged", { value: true });
     const { createDesktopBootHost } = await import("../../boot/desktop-host-runtime.js");
     const { NotificationService } = await import("../notification-service.js");
-    const host = createDesktopBootHost(PROJECT_ROOT);
+    const host = createDesktopBootHost(PROJECT_ROOT, new DesktopProxy(() => { throw new Error("no session here"); }, () => undefined));
     try {
       const { desktop } = host;
       if (!desktop) throw new Error("Missing desktop host");
