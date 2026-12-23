@@ -9,6 +9,7 @@ import {
   upsertStreamingReasoning,
   finalizeStreamingReasoning,
   upsertPermissionReview,
+  replaceStreamingAssistantText,
   upsertStreamingAssistant,
   finalizeStreamingAssistant,
   type ChatEntry,
@@ -24,9 +25,10 @@ type AssistantRound = Parameters<NonNullable<TurnCallbacks["onAssistantRound"]>>
 
 export class SubAgentTranscriptAccumulator {
   private entries: ChatEntry[] = [];
-  // Mask accumulated reasoning, never individual deltas: secrets can span chunk boundaries.
+  // Mask accumulated reasoning and text, never individual deltas: secrets can span chunk boundaries.
   // Reset raw accumulation at each round boundary.
   private roundReasoning = "";
+  private roundText = "";
 
   snapshot(): ChatEntry[] {
     return this.entries;
@@ -106,6 +108,16 @@ export class SubAgentTranscriptAccumulator {
     this.entries = applyReasoningDelta(this.entries, masked);
   }
 
+  /** Show the answer while the child writes it; the completed round replaces it. */
+  onTextDelta(delta: string): void {
+    if (delta) this.onTextReplaced(this.roundText + delta);
+  }
+
+  onTextReplaced(text: string): void {
+    this.roundText = text;
+    this.entries = replaceStreamingAssistantText(dropPendingLlmStatusAssistant(this.entries), text ? maskSensitiveData(text).masked : "");
+  }
+
   // Retry status yields to real reasoning, text, tool, or permission-review content.
   onLlmStatus(status: FallbackStatus): boolean {
     const message = formatLlmStatusMessage(status);
@@ -117,8 +129,9 @@ export class SubAgentTranscriptAccumulator {
   }
 
   // Terminal snapshots must clear status-only entries because no later stream frame will replace them.
+  // Text of a round that never completed was live only; the stored transcript holds completed rounds.
   finish(): boolean {
-    const next = dropPendingLlmStatusAssistant(this.entries);
+    const next = replaceStreamingAssistantText(dropPendingLlmStatusAssistant(this.entries), "");
     if (next === this.entries) return false;
     this.entries = next;
     return true;
@@ -132,6 +145,7 @@ export class SubAgentTranscriptAccumulator {
     hasToolCalls: AssistantRound["hasToolCalls"],
   ): void {
     this.roundReasoning = "";
+    this.roundText = "";
     this.entries = dropPendingLlmStatusAssistant(this.entries);
     const maskedThought = thought ? maskSensitiveData(thought).masked : "";
     if (maskedThought) {
@@ -140,7 +154,8 @@ export class SubAgentTranscriptAccumulator {
     // Clear live reasoning even when final thought is empty, or its spinner never stops.
     this.entries = finalizeStreamingReasoning(this.entries, maskedThought);
     const maskedText = text ? maskSensitiveData(text).masked : "";
-    if (maskedText) {
+    if (!maskedText) this.entries = replaceStreamingAssistantText(this.entries, "");
+    else {
       this.entries = upsertStreamingAssistant(this.entries, maskedText);
       // Preserve round completion boundaries; child transcripts have no turn_summary carrier.
       const phase = stopReason === "end_turn" && !hasToolCalls ? "final" : "work";
