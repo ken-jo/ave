@@ -179,9 +179,6 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
 
   it("keeps a project read to the project", async () => {
     const discover = vi.spyOn(discovery, "discoverEnclosingRepository");
-    git("init", "-q", "--", join(project, "nested"));
-    writeFileSync(join(project, "nested", ".git", "objects", "one"), "");
-    linkSync(join(project, "nested", ".git", "objects", "one"), join(project, "nested", ".git", "objects", "two"));
     const read = await run("$p='notes.txt'; Get-Content $p");
     expect(read).toMatchObject({ isError: false, launches: 1 });
     expect(granted(read)).toEqual([project]);
@@ -231,6 +228,31 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     git("init", "-q", "--", join(root, "docs", "nested"));
     fill(join(root, "docs", "nested", ".git"));
     expect(await run("$p='..\\docs'; Get-ChildItem $p")).toMatchObject({ isError: false, launches: 1 });
+  });
+
+  it("walks a denied store in the project for a project read only", async () => {
+    git("init", "-q", "--", join(project, "nested"));
+    const objects = join(project, "nested", ".git", "objects");
+    writeFileSync(join(objects, "one"), "");
+    linkSync(join(objects, "one"), join(objects, "two"));
+    expect(await run("$p='notes.txt'; Get-Content $p")).toMatchObject(incomplete);
+    const read = await run("$p='..\\docs\\a.md'; Get-Content $p");
+    expect(read).toMatchObject({ isError: false, launches: 1 });
+    expect(read.filesystem?.deniedPaths).toContain(join(project, "nested", ".git"));
+  });
+
+  it("keeps a denied store unreadable by name, through a link and below a listed folder", async () => {
+    const store = join(root, "docs", "nested", ".git");
+    git("init", "-q", "--", join(root, "docs", "nested"));
+    symlinkSync(store, join(root, "alias"), "junction");
+    for (const path of ["..\\docs\\nested\\.git", "..\\docs\\nested\\.git\\config", "..\\alias", "..\\alias\\config"]) {
+      expect(await run(`$p='${path}'; Get-Item $p`), path).toMatchObject({ ...refused, cards: 0, content: expect.stringMatching(/sensitive path/iu) });
+    }
+    expect(await run("$p='..\\docs'; Get-ChildItem $p -Recurse")).toMatchObject(refused);
+    const listed = await run("$p='..\\docs'; Get-ChildItem $p");
+    expect(listed).toMatchObject({ isError: false, launches: 1 });
+    expect(listed.filesystem?.deniedPaths).toContain(store);
+    expect(granted(listed).filter(path => mxc.isWindowsPathAtOrUnder(path, store))).toEqual([]);
   });
 
   it("refuses a hard link from a denied store to a readable name", async () => {

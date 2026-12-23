@@ -1508,6 +1508,7 @@ export class MxcProtectedReadCoverageError extends Error {
 function scanProtectedReadRows(
   grants: readonly AdmittedObligation[], masks: readonly AdmittedObligation[], spend: () => void,
   gitLayouts: NonNullable<MxcProtectedReadScan["gitLayouts"]>, list: (directory: string) => Iterable<MxcDirectoryEntry>,
+  skipDenied: boolean,
 ): { readonly denies: readonly AdmittedObligation[]; readonly classes: ReadonlyMap<string, string> } {
   const matchSensitive = createSensitivePathMatcher("read", undefined, path => path, { inspectKeyMaterial: false });
   const controls = [...SANDBOX_LOADER_ENTRIES, ...SANDBOX_NAMED_ENTRIES];
@@ -1543,8 +1544,8 @@ function scanProtectedReadRows(
       if (matched !== undefined) classes.set(path, matched);
       if (name === "head" && kind === "file") contexts.add(winPath.dirname(path));
     }
-    // One deny row covers a matched folder. A readable hard link to a file below it still refuses by its link count.
-    return kind === "directory" && !classes.has(path);
+    // Only a read with named targets skips a folder that one deny row covers; a project read walks it. A readable hard link to a file below it still refuses by its link count.
+    return kind === "directory" && !(skipDenied && classes.has(path));
   };
   for (const grant of grants) {
     spend();
@@ -1787,7 +1788,7 @@ function rankAdmittedMxcFilesystem(
   // absent alternates names: there is no content to scan, and a name that appears is found through its folder, stays under the deny on `.git`, or meets its watch.
   const protectedReads = spend === undefined ? undefined : scanProtectedReadRows(
     [...writes, ...reads].filter(entry => (entry.origin.source !== "git-discovery" || entry.kind !== "missing") && !heldAbsent.includes(entry)),
-    denied, spend, gitLayouts, strictLister(),
+    denied, spend, gitLayouts, strictLister(), namedReads.length > 0,
   );
   const coveredVacantMarkers = new Set<AdmittedObligation>();
   if (protectedReads !== undefined) {

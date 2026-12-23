@@ -533,7 +533,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
     }
   });
 
-  it.for(["file", "folder"] as const)("reads a named %s outside the project when only that target is granted", {
+  it.for(["file", "folder", "folder with a denied store"] as const)("reads a named %s outside the project when only that target is granted", {
     timeout: TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs,
   }, async (kind, { skip }) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
@@ -550,6 +550,15 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
       mkdirSync(join(docs, "nested"), { recursive: true });
       const marker = randomUUID();
       for (const path of [join(docs, "a.md"), join(docs, "nested", "b.md"), join(parent, "beside.md")]) writeFileSync(path, marker);
+      const store = join(docs, "nested", ".git");
+      if (kind === "folder with a denied store") {
+        execFileSync("git", ["init", "-q", "--", dirname(store)], {
+          cwd: directory, stdio: "ignore", env: { ...process.env, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "NUL" },
+        });
+        writeFileSync(join(store, "objects", "one"), marker);
+        linkSync(join(store, "objects", "one"), join(store, "objects", "two"));
+        symlinkSync(store, join(parent, "alias"), "junction");
+      }
       const target = kind === "file" ? join(docs, "a.md") : docs;
       const relative = kind === "file" ? "..\\docs\\a.md" : "..\\docs";
       const reads: Record<string, readonly [path: string, read: string, expected: string]> = {
@@ -565,6 +574,14 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         // Controls: the ancestors and their other content are not granted.
         "sibling Get-Content": [join(parent, "beside.md"), "Get-Content $p", "refused"],
         "parent Get-ChildItem": [parent, "(Get-ChildItem $p).Name -join ','", "refused"],
+        ...(kind === "folder with a denied store" ? {
+          "store Get-ChildItem": [store, "(Get-ChildItem $p -Force).Name -join ','", "refused"] as const,
+          "store Get-Content": [join(store, "config"), "Get-Content $p", "refused"] as const,
+          "store hard link": [join(store, "objects", "two"), "Get-Content $p", "refused"] as const,
+          "store through a link": [join(parent, "alias", "config"), "Get-Content $p", "refused"] as const,
+          "store in a recursive listing": [docs, "$($n = (Get-ChildItem $p -Recurse -Force -ErrorAction SilentlyContinue).Name; "
+            + "($n -contains 'b.md') -and -not ($n -contains 'config' -or $n -contains 'objects' -or $n -contains 'two'))", "True"] as const,
+        } : {}),
         ...(kind === "file" ? { "beside the file": [join(docs, "nested", "b.md"), "Get-Content $p", "refused"] as const } : {}),
       };
       const script = ["$ErrorActionPreference = 'Stop'", ...Object.entries(reads).map(([name, [path, read]]) =>
@@ -578,7 +595,7 @@ describe.runIf(process.platform === "win32")("native scoped read protection", ()
         filesystem: { allowWrite: [project], allowRead: [target], denyRead: [], denyWrite: [] },
         env: { SYSTEMROOT: systemRoot, LOCALAPPDATA: project, HOME: project, USERPROFILE: project },
         timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs, exists: existsSync,
-        protectedReadScan: { deadline: performance.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs },
+        protectedReadScan: { deadline: performance.now() + TOOL_TIMEOUT_POLICY.shellDefaultMs, namedReads: [target] },
       });
       launch = prepared;
       const [launcher, ...args] = prepared.argv;
