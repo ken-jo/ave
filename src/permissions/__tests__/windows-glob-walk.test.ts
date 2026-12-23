@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toForwardSlashes } from "../sandbox-path-spelling.js";
 import { expandGlobPattern, literalReadings } from "../windows-glob-walk.js";
 
 vi.mock("node:fs", async original => {
@@ -11,11 +12,10 @@ vi.mock("node:fs", async original => {
 
 let root: string;
 let realFs: typeof import("node:fs");
-const slashes = (path: string) => path.replaceAll("\\", "/");
 
 beforeEach(async () => {
   realFs = await vi.importActual<typeof import("node:fs")>("node:fs");
-  root = slashes(mkdtempSync(join(realpathSync.native(tmpdir()), "ave-glob-walk-")));
+  root = toForwardSlashes(mkdtempSync(join(realpathSync.native(tmpdir()), "ave-glob-walk-")));
 });
 afterEach(() => {
   vi.mocked(readdirSync).mockImplementation(realFs.readdirSync);
@@ -26,9 +26,9 @@ function file(...parts: string[]) {
   const path = join(root, ...parts);
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, "");
-  return slashes(path);
+  return toForwardSlashes(path);
 }
-const expand = (pattern: string, anchor?: string) => expandGlobPattern(pattern, { anchor }).map(slashes).sort();
+const expand = (pattern: string, anchor?: string) => expandGlobPattern(pattern, { anchor }).map(toForwardSlashes).sort();
 
 describe("Windows glob walk", () => {
   it("matches below a folder whose own name holds brackets and refuses another anchor", () => {
@@ -43,7 +43,7 @@ describe("Windows glob walk", () => {
     const key = file("open", "a.key");
     file("closed", "b.key");
     vi.mocked(readdirSync).mockImplementation(((dir: string, opts: { withFileTypes: true }) => {
-      if (slashes(dir) === `${root}/closed`) throw Object.assign(new Error("Unreadable"), { code: "EACCES" });
+      if (toForwardSlashes(dir) === `${root}/closed`) throw Object.assign(new Error("Unreadable"), { code: "EACCES" });
       return realFs.readdirSync(dir, opts);
     }) as typeof readdirSync);
     expect(expand(`${root}/**/*.key`)).toEqual([key]);
@@ -66,7 +66,7 @@ describe("Windows glob walk", () => {
 
 describe("literal readings of a pattern", () => {
   const readings = (spelling: string, kind: "allow" | "deny") => literalReadings(spelling, kind, { isPattern: path => /[*?[\]]/.test(path) })
-    .map(reading => reading.glob ? { ...reading, anchor: slashes(reading.anchor), path: slashes(reading.path) } : { ...reading, path: slashes(reading.path) });
+    .map(reading => reading.glob ? { ...reading, anchor: toForwardSlashes(reading.anchor), path: toForwardSlashes(reading.path) } : { ...reading, path: toForwardSlashes(reading.path) });
 
   it("reads an existing name with brackets as that name, for the whole path or as the start of a pattern", () => {
     file("app[1]", "src[2]", "a");
