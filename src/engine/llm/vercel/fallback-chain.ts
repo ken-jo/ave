@@ -184,23 +184,28 @@ async function* attemptStreamWithRetries(
       // The wire refused a retired model: another attempt on this route can only be refused again.
       if (err instanceof RetiredModelError || isNonRetryable(err)) throw err;
       lastErr = err;
-      // The SDK has already waited a named time for a key provider; the program behind a sign-in is not on that wire.
-      const namedWaitMs = provider.subscriptionRuntime && attempt < MAX_ATTEMPTS_PER_PROVIDER ? namedRateLimitWaitMs(err) : 0;
+      const lastAttempt = attempt >= MAX_ATTEMPTS_PER_PROVIDER;
+      // Only a program behind a sign-in leaves a named time to Ave. The SDK has already waited it on Ave's own wires, and the
+      // ChatGPT plan reports no time.
+      const namedWaitMs = !lastAttempt && provider.subscriptionRuntime ? namedRateLimitWaitMs(err) : 0;
       if (namedWaitMs >= MAX_NAMED_WAIT_MS) break;
+      if (!lastAttempt && getRetiredModelId?.() === undefined) {
+        // Audit retries so slow or unstable gateways remain diagnosable.
+        log.warn(`retry: ${label} attempt=${attempt + 1}/${MAX_ATTEMPTS_PER_PROVIDER} reason=${errorMessage(err)}`);
+        // Before the wait, so that the person sees why nothing arrives.
+        callbacks?.onStatus?.({
+          phase: "retry",
+          label,
+          provider: identity.provider,
+          model: identity.model,
+          attempt: attempt + 1,
+          maxAttempts: MAX_ATTEMPTS_PER_PROVIDER,
+          reason: errorMessage(err),
+        });
+      }
       await waitForAttemptWindow(attemptStartedAt, namedWaitMs, params.abortSignal);
-      // Check before announcing a retry or handing off to the next route.
-      if (getRetiredModelId?.() !== undefined || attempt >= MAX_ATTEMPTS_PER_PROVIDER) break;
-      // Audit retries so slow or unstable gateways remain diagnosable.
-      log.warn(`retry: ${label} attempt=${attempt + 1}/${MAX_ATTEMPTS_PER_PROVIDER} reason=${errorMessage(err)}`);
-      callbacks?.onStatus?.({
-        phase: "retry",
-        label,
-        provider: identity.provider,
-        model: identity.model,
-        attempt: attempt + 1,
-        maxAttempts: MAX_ATTEMPTS_PER_PROVIDER,
-        reason: errorMessage(err),
-      });
+      // Check again before the next attempt or the next route.
+      if (lastAttempt || getRetiredModelId?.() !== undefined) break;
     }
   }
   throw lastErr;
