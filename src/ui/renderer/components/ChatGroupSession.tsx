@@ -767,18 +767,6 @@ export function ChatGroupSession({
     }
   }, [api]);
 
-  const handleFeedback = useCallback(
-    async (messageIdx: number, rating: "up" | "down", reason?: string) => {
-      if (!api.submitFeedback) return;
-      try {
-        await api.submitFeedback({
-          sessionId: currentSessionId, messageIndex: messageIdx, rating, reason,
-        });
-      } catch { /* no-op */ }
-    },
-    [api, currentSessionId],
-  );
-
   const handleImportAndLoad = useCallback(async () => {
     const sessionId = await env.onImport();
     if (!sessionId) return;
@@ -1335,7 +1323,6 @@ export function ChatGroupSession({
         onAbort={handleAbort}
         onQueueInterrupt={handleQueueInterrupt}
         onGuide={handleGuide}
-        onFeedback={handleFeedback}
         subAgentSpawns={subAgentSpawns}
         loadedSkills={loadedSkills}
         hasAskQuestions={composerAskQuestions.length > 0}

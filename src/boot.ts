@@ -21,7 +21,7 @@ import { configureHostExecutable, configureHostResources, getConfiguredHostResou
  * The remaining inline glue here is the earliest bring-up (core services,
  * approval gate, permission manager, routines store, plugin runtime) plus the
  * tail lifecycle hooks (watcher telemetry, shutdown-hook diff-cache cleanup,
- * starred/feedback stores, release prep). Everything with real weight lives in
+ * starred store, release prep). Everything with real weight lives in
  * a focused step module:
  *
  *   steps/network-fetch-setup     Electron fetch surface (net + private + plugin

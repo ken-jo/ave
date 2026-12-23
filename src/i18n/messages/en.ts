@@ -7312,10 +7312,6 @@ export const en = {
   "turnActionBar.retryButton": "Retry (depth: high)",
   "turnActionBar.forkButton": "Fork",
   "turnActionBar.starButton": "Pin",
-  "turnActionBar.feedbackUp": "This was helpful",
-  "turnActionBar.feedbackDown": "Needs improvement",
-  "turnActionBar.reasonPlaceholder": "Reason (optional)",
-  "turnActionBar.sendButton": "Send",
 
   // unifiedSearchPanel
   "unifiedSearchPanel.executionLlmSession": "LLM Session",

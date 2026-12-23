@@ -356,7 +356,7 @@
 @keyframes ave-fade-out {
   to { opacity: 0; }
 }
-/* A toggle that took (star, pin, thumbs, copy check): one restrained pulse on
+/* A toggle that took (star, pin, copy check): one restrained pulse on
    the glyph, never above 1.06, and never on mount. */
 @keyframes ave-confirm {
   45% { transform: scale(1.06); }

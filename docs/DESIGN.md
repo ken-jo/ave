@@ -168,7 +168,7 @@
     | Selection plate (`useSelectionPlate`, `SelectionPlate`) | one convex plate per list (the rail, the sidebar's home row, tree, footer and nav flyout) slides to the new row; text colour changes at once; a resized list moves it with its row, without a slide | `base` (`slow` past 240px) | `spring`; a crossfade when it cannot slide |
     | Number (`useAnimatedNumber`, `<CountSwap>`) | tweens from the shown value; a small count swaps up or down | `slow` / `fast` | `standard` |
     | Determinate progress (`.ave-track-fill`) | `scaleX` from the track's start | `base` | `standard` |
-    | Toggle confirm (star, pin, thumbs, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
+    | Toggle confirm (star, pin, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
     | Expand / collapse (`.ave-anim-expand`) | named exception: `max-height` with an opacity fade | `slow` | `standard` |
     | Composer grow (`.ave-composer-grow`) | named exception: the field's `height` follows its text, up to its cap; the first height is set at once | `fast` | `standard` |
     | Focus ring | never animated | `instant` | — |

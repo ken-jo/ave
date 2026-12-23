@@ -7314,10 +7314,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "turnActionBar.retryButton": "다시 시도 (깊이: high)",
   "turnActionBar.forkButton": "분기",
   "turnActionBar.starButton": "핀 고정",
-  "turnActionBar.feedbackUp": "도움이 됐어요",
-  "turnActionBar.feedbackDown": "개선이 필요해요",
-  "turnActionBar.reasonPlaceholder": "이유 (선택)",
-  "turnActionBar.sendButton": "전송",
 
   // unifiedSearchPanel
   "unifiedSearchPanel.executionLlmSession": "LLM 세션",
