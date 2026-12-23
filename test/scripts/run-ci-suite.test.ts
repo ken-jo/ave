@@ -821,10 +821,27 @@ describe("paths a test names", () => {
     ['listSourceFiles("src")', ["src/"]],
     ['const roots = ["src", "test", "scripts"];', ["scripts/", "src/", "test/"]],
     ['join(REPO, "src")', ["src/"]],
+    ['join(__dirname, "..", "..")', ["src"]],
+    ['resolve(dirname(fileURLToPath(import.meta.url)), "..", "..")', ["src"]],
+    ['resolve(import.meta.dirname, "..", "b.ts")', ["src/a/b.ts"]],
+    ['mkdirSync(join(target, ".."))', []],
     ['provider.getTracer("test")', []],
     ['git(["config", "--list"])', []],
-  ])("takes a bare top-level directory as a tree scan only where it is walked: %s", (text, expected) => {
+  ])("names the directory a test walks, bare or above its own, and no unrelated word: %s", (text, expected) => {
     expect(namedRepositoryPaths("src/a/__tests__/x.test.ts", text).sort()).toEqual(expected);
+  });
+
+  it.each([
+    "src/__tests__/host-program-source-guard.test.ts",
+    "src/__tests__/model-call-function-id-guard.test.ts",
+    "src/main/__tests__/managed-child-exit-source.test.ts",
+    "src/permissions/__tests__/sandbox-scope-gates.test.ts",
+  ])("selects %s, which walks src from its own folder, for a module it does not import", (guard) => {
+    const plan = selectCiTests({
+      changes: [modified("src/main/routines-store.ts")], trackedTests, mustRunTests: [], readText,
+      discoverRelated: (paths) => paths.map((source) => ({ source, tests: ["src/main/__tests__/routines-store.test.ts"] })),
+    });
+    expect(plan).toMatchObject({ mode: "affected", tests: expect.arrayContaining([guard]) });
   });
 
   it("matches the file, the same module under another extension, or a directory holding it", () => {

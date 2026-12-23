@@ -46,6 +46,8 @@ const ROOTED_DIRECTORY_LITERAL = /\b(?:resolve|join)\(\s*[\w.]*(?:root|ROOT|Root
 const WALKED_DIRECTORY_LITERAL = /\b\w*(?:walk|readdir|glob|files)\w*\(\s*["'`](src|test|scripts|config|resources|docs)\/?["'`]/giu;
 const STRING_LIST = /\[(?:\s*["'`][^"'`\s$]+["'`]\s*,?)+\s*\]/gu;
 const DIRECTORY_ITEM = /["'`](src|test|scripts|config|resources|docs)\/?["'`]/gu;
+// Going up from the test's own directory reaches a tree too: join(__dirname, "..", "..").
+const PARENT_DIRECTORY_JOIN = /(?:\b__dirname|\bimport\.meta\.dirname|\bimport\.meta\.url\s*\)\s*\))((?:\s*,\s*["'`]\.\.["'`])+(?:\s*,\s*["'`][^"'`\s$]+["'`])*)/gu;
 const MODULE_EXTENSION = /\.(?:tsx?|mts|cts|mjs|cjs|jsx?)$/u;
 
 // Literal file reads and tree scans reach inputs outside the import graph.
@@ -57,6 +59,9 @@ export function namedRepositoryPaths(testPath, text) {
   for (const [list] of text.matchAll(STRING_LIST)) {
     const directories = [...list.matchAll(DIRECTORY_ITEM)];
     if (directories.length > 1) for (const [, directory] of directories) paths.add(`${directory}/`);
+  }
+  for (const [, segments] of text.matchAll(PARENT_DIRECTORY_JOIN)) {
+    paths.add(posix.join(posix.dirname(testPath), ...[...segments.matchAll(/[^"'`\s,]+/gu)].map(([segment]) => segment)));
   }
   for (const [, literal] of text.matchAll(RELATIVE_PATH_LITERAL)) {
     paths.add(posix.normalize(posix.join(posix.dirname(testPath), literal)));
