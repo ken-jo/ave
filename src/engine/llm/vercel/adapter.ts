@@ -807,6 +807,7 @@ export class VercelUnifiedProvider implements LLMProvider {
           ...(transform ? { experimental_transform: transform } : {}),
           ...(outputTokenLimit === undefined ? {} : { maxOutputTokens: outputTokenLimit }),
           abortSignal,
+          ...(params.singleTry ? { maxRetries: 0 } : {}),
           ...(providerOptions
             ? {
                 providerOptions: providerOptions as Parameters<

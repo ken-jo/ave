@@ -69,8 +69,9 @@ export interface FallbackCallbacks {
   onFallback?: (from: string, to: string) => void;
   onStatus?: (status: FallbackStatus) => void;
   onAttempt?: (provider: LLMProvider, params: StreamTurnParams) => void;
-  /** The caller has another way to answer after this failure, so the route is neither tried again nor replaced from the chain. */
-  givesUpOn?: (error: unknown) => boolean;
+  /** Set while the caller has another way to answer after such a failure: the route is then neither tried again nor replaced from
+   * the chain. Read before each try. */
+  readonly givesUpOn?: ((error: unknown) => boolean) | undefined;
 }
 
 export interface FallbackStatus {
@@ -177,7 +178,7 @@ async function* attemptStreamWithRetries(
     });
     try {
       callbacks?.onAttempt?.(provider, params);
-      yield* attemptStream(provider, params);
+      yield* attemptStream(provider, callbacks?.givesUpOn ? { ...params, singleTry: true } : params);
       return;
     } catch (err) {
       throwIfAborted(params.abortSignal);

@@ -1,6 +1,6 @@
 // The choice of a model by task in the real app: set up from the composer, judged, moved up, changed by a click and reopened.
-// One loopback server plays two chat vendors and the judge; no real provider is asked.
-import { createServer, type Server } from "node:http";
+// Loopback servers play two chat vendors and the judge; no real provider is asked.
+import { createServer, type RequestListener, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Page } from "@playwright/test";
 import { isRefusedChatHistory } from "../../../src/shared/chat-history-types.js";
@@ -20,12 +20,15 @@ test.use({ seedApiKey: false, seedLlmProvider: "openai-compatible", seedLlmVendo
 
 type ChatRequest = { path: string; model: string };
 let server: Server;
+/** The easy vendor alone, so it can be closed. */
+let easyServer: Server;
 let origin = "";
+let easyOrigin = "";
 const chats: ChatRequest[] = [];
 const judged: string[] = [];
 
 test.beforeAll(async () => {
-  server = createServer(async (request, response) => {
+  const answer: RequestListener = async (request, response) => {
     const json = (body: unknown) => { response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify(body)); };
     const path = request.url?.split("?")[0] ?? "";
     if (request.method === "GET") {
@@ -51,27 +54,34 @@ test.beforeAll(async () => {
     response.writeHead(200, { "content-type": "text/event-stream" });
     for (const part of [chunk({ role: "assistant", content }, null), chunk({}, "stop")]) response.write(`data: ${JSON.stringify(part)}\n\n`);
     response.end("data: [DONE]\n\n");
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  };
+  const open = async (opened: Server) => {
+    await new Promise<void>((resolve) => opened.listen(0, "127.0.0.1", resolve));
+    return `http://127.0.0.1:${(opened.address() as AddressInfo).port}`;
+  };
+  server = createServer(answer);
+  easyServer = createServer(answer);
+  origin = await open(server);
+  easyOrigin = await open(easyServer);
 });
-test.afterAll(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
+const close = async (opened: Server) => { opened.closeAllConnections(); await new Promise((resolve) => opened.close(resolve)); };
+test.afterAll(async () => { await close(server); if (easyServer.listening) await close(easyServer); });
 test.beforeEach(() => { chats.length = 0; judged.length = 0; });
 
 async function connect(page: Page, mode: "light" | "dark", language: "ko" | "en") {
-  await page.evaluate(async ({ mode, language, origin }) => {
+  await page.evaluate(async ({ mode, language, origin, easyOrigin }) => {
     const api = (window as unknown as { aveApi: AveApi }).aveApi;
     const saved = await api.updateSettings({
       appearance: { mode, language },
-      llm: { vendors: { "openai-compatible": { baseUrl: `${origin}/v1` }, lmstudio: { baseUrl: `${origin}/easy/v1` } } },
+      llm: { vendors: { "openai-compatible": { baseUrl: `${origin}/v1` }, lmstudio: { baseUrl: `${easyOrigin}/easy/v1` } } },
     } as never);
     if ("ok" in saved && saved.ok === false) throw new Error(saved.error);
     await api.setApiKey("openai-compatible", "sk-e2e-not-a-real-key");
-    for (const local of [{ vendor: "openai-compatible", baseUrl: `${origin}/v1` }, { vendor: "lmstudio", baseUrl: `${origin}/easy/v1` }] as const) {
+    for (const local of [{ vendor: "openai-compatible", baseUrl: `${origin}/v1` }, { vendor: "lmstudio", baseUrl: `${easyOrigin}/easy/v1` }] as const) {
       const listed = await api.listLlmModels(local);
       if (!listed.ok) throw new Error(listed.error);
     }
-  }, { mode, language, origin });
+  }, { mode, language, origin, easyOrigin });
 }
 
 for (const { mode, language, width } of [
@@ -171,6 +181,19 @@ for (const { mode, language, width } of [
     expect(chats[3]).toMatchObject({ model: HARD });
     await expect(lines).toHaveAttribute("data-reason", "hard");
     await shot("8-hard");
+
+    // The easy vendor's server is closed: the hard model answers at once, and the line alone says so.
+    await page.getByTestId("sidebar-new-chat").click();
+    await expect(lines).toHaveCount(0);
+    await close(easyServer);
+    const sentAt = Date.now();
+    await send("Rename that file.", 5);
+    expect(Date.now() - sentAt).toBeLessThan(4_000);
+    expect(chats[4]).toMatchObject({ model: HARD });
+    await expect(lines).toHaveCount(2);
+    await expect(lines.last()).toHaveAttribute("data-reason", "easy-unavailable");
+    await shot("9-easy-closed");
+    await new Promise<void>((resolve) => easyServer.listen(Number(new URL(easyOrigin).port), "127.0.0.1", resolve));
     expect(await page.evaluate(async () => (await (window as unknown as { aveApi: AveApi }).aveApi.getSettings()).llm.provider)).toBe("openai-compatible");
 
     // A new renderer that knows nothing of it. (The way back from disk is orchestrator.test.ts.)
@@ -178,9 +201,9 @@ for (const { mode, language, width } of [
     await page.getByTestId(`sidebar-session-${opened.sessionId}`).click();
     await expect(lines.last()).toHaveAttribute("data-reason", "answer-was-wrong");
     await expect(trigger).toContainText(EASY);
-    await shot("9-reopened");
-    await send("One more.", 5);
-    expect(chats[4]).toMatchObject({ model: EASY });
+    await shot("10-reopened");
+    await send("One more.", 6);
+    expect(chats[5]).toMatchObject({ model: EASY });
   });
 
   test(`the guide offers the choice by task (${mode}, ${language}, ${width})`, async ({ app, mainWindow }, testInfo) => {

@@ -438,6 +438,27 @@ describe("an easy model that cannot be reached", () => {
     expect(models.at(-1)).toBe(HARD);
   });
 
+  it("recognises a server that is closed by what the real transport says", async () => {
+    const { llm, sections, easy, models, openLoop } = host();
+    const { createProvider: real } = await vi.importActual<typeof import("../llm/provider-factory.js")>("../llm/provider-factory.js");
+    const fake = vi.mocked(createProvider).getMockImplementation();
+    vi.mocked(createProvider).mockImplementation((config) => config.vendor === "lmstudio" ? real(config) : fake?.(config) ?? real(config));
+    const closed = createServer();
+    await new Promise<void>((resolve) => { closed.listen(0, "127.0.0.1", resolve); });
+    const { port } = closed.address() as AddressInfo;
+    await new Promise((resolve) => closed.close(resolve));
+    llm.vendors.lmstudio = { ...getLlmVendorSettings(llm.vendors, "lmstudio"), model: "small", baseUrl: `http://127.0.0.1:${port}/v1` };
+    const route = systemSubagentRouteIdentity(llm, "lmstudio");
+    assert(route);
+    sections.orchestrator = { mode: "by-task", raise: true, easy: { ...easy, vendor: "lmstudio", model: "small", route } };
+    const loop = await openLoop();
+    const startedAt = performance.now();
+    await send(loop, "Do it.");
+    expect(performance.now() - startedAt).toBeLessThan(900);
+    expect(models).toEqual([HARD]);
+    expect(loop.modelPick).toMatchObject({ first: { reason: "easy" }, raised: { reason: "easy-unavailable" } });
+  });
+
   it("keeps the usual tries for a model the person chose, and once the turn has an answer", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true, advanceTimeDelta: 100 });
     try {

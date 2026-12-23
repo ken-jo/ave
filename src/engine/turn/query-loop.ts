@@ -352,9 +352,10 @@ export async function queryLoop(
           provider, model: params.model, catalogModel: params.catalogModel,
         }),
         onFallback: callbacks?.onFallback,
-        ...(bounds.leaveEasy ? {
-          givesUpOn: (error: unknown) => !answered && classifyProviderError(errorMessage(error)).category === "network",
-        } : {}),
+        get givesUpOn() {
+          return bounds.leaveEasy && !answered
+            ? (error: unknown) => classifyProviderError(errorMessage(error)).category === "network" : undefined;
+        },
         onStatus: (status) => {
           if (status.phase === "fallback") {
             turnModelSettings = undefined;
