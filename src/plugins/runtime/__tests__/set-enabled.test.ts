@@ -836,11 +836,9 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
         expect(enableError).toBeInstanceOf(Error);
         expect(enableError).toMatchObject({ code: "plugin-enable-deferred" });
         // A later switch-off takes the kept switch-on back.
-        const off = expect(runtime.setPluginEnabled("se-plugin", false)).rejects.toThrow("generation retirement failed");
-        await vi.advanceTimersByTimeAsync(STOP_RETRY_WINDOW_MS);
-        await off;
+        await runtime.setPluginEnabled("se-plugin", false);
         expect(lifecycleQueue).toHaveBeenCalledTimes(2);
-        expect(retirement).toHaveBeenCalledTimes(2);
+        expect(retirement).toHaveBeenCalledTimes(1);
         lifecycleQueue.mockRestore();
         retirement.mockRestore();
         await withPluginInstallLock("se-plugin", async () => undefined);

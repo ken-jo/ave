@@ -177,6 +177,8 @@ export type PluginCardSummary = {
   loadStatus?: "loaded" | "preparing" | "failed" | "disabled";
   /** Retirement is in progress; a failed attempt clears this flag. */
   stopping?: boolean;
+  /** Present while the process of a switched-off plugin has not ended; true when a switch-on is kept until it has. */
+  enableKept?: boolean;
   /** Whether the plugin's tools are currently exposed to the model. */
   active?: boolean;
   /** Whether an active immutable plugin generation is currently instantiated. */

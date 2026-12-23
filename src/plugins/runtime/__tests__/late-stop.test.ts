@@ -1,4 +1,5 @@
 /** A predecessor that ends after the stop limit no longer blocks its running successor until host restart. */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -330,7 +331,8 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     expect(updated).not.toHaveBeenCalled();
   });
 
-  it("keeps a switch-on made while the switched-off process is still ending, and carries it out at the end", async () => {
+  /** Switched off, then on, while the old process outlives every stop attempt: the switch-on is kept. */
+  async function keepSwitchOn() {
     const { runtime } = await start();
     const { inStop, confirm } = holdStop(runtime);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -338,16 +340,63 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     await inStop;
     await vi.advanceTimersByTimeAsync(RETIREMENT_WINDOW_MS);
     await off;
+    expect(card(runtime)).toMatchObject({ loadStatus: "failed", enableKept: false });
+    updated.mockClear();
     const on = expect(runtime.setPluginEnabled(ID, true)).rejects.toMatchObject({ code: "plugin-enable-deferred" });
     await vi.advanceTimersByTimeAsync(RETIREMENT_WINDOW_MS);
     await on;
     vi.useRealTimers();
-    expect(card(runtime)?.active).toBe(false);
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false, enableKept: true });
+    expect(updated).toHaveBeenCalledExactlyOnceWith(ID);
     expect(await storedEnabled()).toBe(false);
+    return { runtime, confirm };
+  }
+
+  it("keeps a switch-on made while the switched-off process is still ending, and carries it out at the end", async () => {
+    const { runtime, confirm } = await keepSwitchOn();
     confirm();
     await vi.waitFor(() => expect(card(runtime)).toMatchObject({ loadStatus: "loaded", active: true }), { timeout: 10_000 });
     await expect(runtime.call("late_stop_pid")).resolves.toEqual(expect.any(Number));
     expect(await storedEnabled()).toBe(true);
+    expect(card(runtime)?.enableKept).toBeUndefined();
+  }, 20_000);
+
+  it("takes a kept switch-on back at once, and starts nothing at the end", async () => {
+    const { runtime, confirm } = await keepSwitchOn();
+    updated.mockClear();
+    await runtime.setPluginEnabled(ID, false);
+    expect(card(runtime)).toMatchObject({ loadStatus: "failed", active: false, enableKept: false });
+    expect(updated).toHaveBeenCalledExactlyOnceWith(ID);
+    const stateChanges = vi.fn<(pluginId: string, enabled: boolean) => void>();
+    runtime.subscribePluginStateChange(stateChanges);
+    confirm();
+    await vi.waitFor(() => expect(stateChanges).toHaveBeenCalledOnce(), { timeout: 10_000 });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // Queued behind anything the end of the process has started.
+    await runtime.setPluginEnabled(ID, false);
+    expect(stateChanges).toHaveBeenCalledExactlyOnceWith(ID, false);
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false });
+    expect(await storedEnabled()).toBe(false);
+  }, 20_000);
+
+  it("stays off when the kept switch-on is taken back while the end is being handled", async () => {
+    const { runtime, confirm } = await keepSwitchOn();
+    const stateChanges = vi.fn<(pluginId: string, enabled: boolean) => void>();
+    const asUser = AsyncLocalStorage.snapshot();
+    let off: Promise<void> | undefined;
+    // The end of the old process reports the finished switch-off before it carries out the kept switch-on.
+    runtime.subscribePluginStateChange((pluginId, enabled) => {
+      stateChanges(pluginId, enabled);
+      off ??= asUser(() => runtime.setPluginEnabled(ID, false));
+    });
+    confirm();
+    await vi.waitFor(() => expect(off).toBeDefined(), { timeout: 10_000 });
+    await off;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await runtime.setPluginEnabled(ID, false);
+    expect(stateChanges).toHaveBeenCalledExactlyOnceWith(ID, false);
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false });
+    expect(await storedEnabled()).toBe(false);
   }, 20_000);
 
   it("stays off when switched off before the old process ends, and can be switched on afterwards", async () => {

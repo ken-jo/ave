@@ -104,6 +104,8 @@ export interface PluginCard {
   loadStatus: "loaded" | "preparing" | "failed" | "disabled";
   /** Retirement is in progress; a failed attempt clears this flag. */
   stopping?: boolean;
+  /** Present while the process of a switched-off plugin has not ended; true when a switch-on is kept until it has. */
+  enableKept?: boolean;
   /** Model exposure is independent of whether the runtime is loaded. */
   active: boolean;
   /** Inactive plugins can remain loaded and callable. */
@@ -7882,9 +7884,6 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
 
   /** Disable drains predecessor leases; enable verifies immutable receipt bytes before atomic registry and generation publication. */
   async setPluginEnabled(pluginId: string, enabled: boolean): Promise<void> {
-    if (this.plugins.get(this.resolveKnownPluginId(pluginId))?.localCapture) {
-      throw new Error("Stop using the local build before changing the installed extension");
-    }
     return this.changePluginEnabled(pluginId, enabled);
   }
 
@@ -7905,7 +7904,12 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     }
   }
 
-  private async changePluginEnabled(pluginId: string, enabled: boolean, retirementOnly = false): Promise<void> {
+  private async changePluginEnabled(
+    pluginId: string, enabled: boolean, retirementOnly = false, kept?: { readonly enable: boolean },
+  ): Promise<void> {
+    if (!retirementOnly && this.plugins.get(this.resolveKnownPluginId(pluginId))?.localCapture) {
+      throw new Error("Stop using the local build before changing the installed extension");
+    }
     // Cancel dependency-held restart work before admission to its canonical lifecycle lock.
     if (!retirementOnly) this.cancelPendingRestart(this.resolveKnownPluginId(pluginId));
     const transition = withResolvedPluginInstallLocks(
@@ -7939,8 +7943,15 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
           "plugin enabled-state change",
         );
         await generationLifecycle.runInLifecycleQueue(canonicalPluginId, async () => {
+          // A change queued before this kept switch-on took it back.
+          if (kept && !kept.enable) return;
           const awaited = retirementOnly ? undefined : this.awaitedDisabledStops.get(canonicalPluginId);
+          const takenBack = !enabled && awaited?.enable;
           if (awaited) awaited.enable = false;
+          if (takenBack && this.pendingDisabledRetirements.has(canonicalPluginId)) {
+            this.onRuntimeUpdated?.(canonicalPluginId);
+            return;
+          }
           if (enabled && this.pendingDisabledRetirements.has(canonicalPluginId)
             && this.isPluginLifecycleQuarantined(canonicalPluginId)) {
             this.assertPluginDisableShutdownConfirmed(canonicalPluginId);
@@ -7957,6 +7968,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
               if (enabled && awaited && this.awaitedDisabledStops.get(canonicalPluginId) === awaited
                 && !this.isShuttingDown() && !this.isPluginLifecycleQuarantined(canonicalPluginId)) {
                 awaited.enable = true;
+                this.onRuntimeUpdated?.(canonicalPluginId);
                 throw new PluginEnableDeferredError(canonicalPluginId, { cause: error });
               }
               if (enabled) this.assertPluginDisableShutdownConfirmed(canonicalPluginId);
@@ -8202,13 +8214,14 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
       if (!stop || !this.pendingDisabledRetirements.has(canonicalPluginId)) return;
       const awaited = { enable: false };
       this.awaitedDisabledStops.set(canonicalPluginId, awaited);
-      void stop.then(() => this.changePluginEnabled(canonicalPluginId, false, true)).finally(() => {
-        if (this.awaitedDisabledStops.get(canonicalPluginId) === awaited) this.awaitedDisabledStops.delete(canonicalPluginId);
-      }).then(() => {
+      void stop.then(() => this.changePluginEnabled(canonicalPluginId, false, true)).then(() => {
         if (!awaited.enable || this.isShuttingDown()) return;
-        return this.setPluginEnabled(canonicalPluginId, true);
+        return this.changePluginEnabled(canonicalPluginId, true, false, awaited);
+      }).finally(() => {
+        if (this.awaitedDisabledStops.get(canonicalPluginId) === awaited) this.awaitedDisabledStops.delete(canonicalPluginId);
       }).catch(error => {
         log.error(`the plugin change that waited for the previous process of ${canonicalPluginId} failed: %s`, errorMessage(error));
+        this.onRuntimeUpdated?.(canonicalPluginId);
       });
     });
     return transition;
@@ -8262,11 +8275,13 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
       // Loaded candidates remain inactive until their generation publishes.
       const active = !stopping && enabled && this.isPluginGenerationActive(pluginId);
       const restarting = this.restartingPluginIds.has(pluginId) && !runtimeLoaded;
+      const enableKept = this.pendingDisabledRetirements.has(pluginId) && !this.isPluginLifecycleQuarantined(pluginId)
+        ? this.awaitedDisabledStops.get(pluginId)?.enable : undefined;
       const loadStatus = stopping ? "disabled" : restarting || this.preparation.isPreparing(pluginId)
         || this.capabilityBlockedPluginIds.has(pluginId)
         ? "preparing"
         // Disabled cards report runtimeLoaded false while retaining the settings switch needed to re-enable them.
-        : this.pendingDisabledRetirements.has(pluginId)
+        : this.pendingDisabledRetirements.has(pluginId) && !enableKept
           ? "failed"
           : !enabled
           ? "disabled"
@@ -8287,6 +8302,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
         installAliases: this.getPluginInstallAliases(pluginId),
       });
       if (stopping) card.stopping = true;
+      else if (enableKept !== undefined) card.enableKept = enableKept;
       if (restarting) card.restarting = true;
       if (loadStatus === "failed" && this.isConfinedRetryAvailable(pluginId)) card.retryStartAvailable = true;
       // Retain later-phase load classification so the settings UI can offer the appropriate repair.

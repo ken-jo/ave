@@ -1622,6 +1622,43 @@ describe("PluginConfigTab — auth UI", () => {
     });
   });
 
+  it("shows a kept switch-on as on and waiting, and a click takes it back", async () => {
+    const pending = (enableKept: boolean) => makePluginCard({
+      active: false, runtimeLoaded: false, loadStatus: enableKept ? "disabled" : "failed", enableKept,
+    });
+    const cards = vi.fn(async (): Promise<PluginCardSummary[]> => [pending(false)]);
+    let refresh!: () => void;
+    const setPluginEnabled = vi.fn(async (_pluginId: string, enabled: boolean) => {
+      cards.mockResolvedValue([pending(enabled)]);
+      refresh();
+      return enabled ? { ok: false, error: "enable-deferred", message: t("mainDialog.pluginEnableDeferred") } : { ok: true };
+    });
+    setRendererApi({
+      listPluginCards: cards,
+      setPluginEnabled,
+      onPluginRuntimeUpdated: (listener: () => void) => {
+        refresh = listener;
+        return () => undefined;
+      },
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+    render(<PluginConfigTab />);
+    const toggle = () => screen.getByTestId("plugin-config:enabled-toggle:meeting");
+    expect(await screen.findByTestId("plugin-config:enabled-toggle:meeting")).toHaveAttribute("data-state", "unchecked");
+
+    fireEvent.click(toggle());
+    expect(await screen.findByTestId("plugin-config:enable-kept:meeting")).toHaveTextContent(t("mainDialog.pluginEnableDeferred"));
+    await waitFor(() => expect(toggle()).not.toBeDisabled());
+    expect(toggle()).toHaveAttribute("data-state", "checked");
+    expect(screen.getByTestId("plugin-config:row-status:meeting")).toHaveTextContent(t("pluginConfigTab.statusStopping"));
+    expect(screen.getByTestId("plugin-config:detail-status:meeting")).toHaveTextContent(t("pluginConfigTab.statusStopping"));
+
+    fireEvent.click(toggle());
+    await waitFor(() => expect(screen.queryByTestId("plugin-config:enable-kept:meeting")).toBeNull());
+    expect(toggle()).toHaveAttribute("data-state", "unchecked");
+    expect(setPluginEnabled.mock.calls).toEqual([["meeting", true], ["meeting", false]]);
+  });
+
   it("does not render an active-state switch for failed plugins", async () => {
     const cards = vi.fn(async () => [
       makePluginCard({
