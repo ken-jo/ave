@@ -9,6 +9,8 @@ const loggerSource = readFileSync(resolve(process.cwd(), "src/lib/logger.ts"), "
   .replace(/\r\n/g, "\n");
 const execModeSource = readFileSync(resolve(process.cwd(), "src/main/exec-mode.ts"), "utf-8")
   .replace(/\r\n/g, "\n");
+const runCoreExecSource = readFileSync(resolve(process.cwd(), "src/main/run-core-exec.ts"), "utf-8")
+  .replace(/\r\n/g, "\n");
 const windowSource = readFileSync(resolve(process.cwd(), "src/main/main-window.ts"), "utf-8")
   .replace(/\r\n/g, "\n");
 const bootSource = readFileSync(resolve(process.cwd(), "src/boot.ts"), "utf-8")
@@ -42,8 +44,9 @@ const BOOT_FAILURE_EXIT_GUARD = "if (process.exitCode === undefined || (ipcLoadF
 describe("main.ts — headless exec branch", () => {
   it("imports the runner from the unit-testable module", () => {
     expect(mainSource).toMatch(
-      /import\s*\{[^}]*\brunExecTurn\b[^}]*\}\s*from\s*"\.\/main\/exec-mode\.js"/,
+      /import\s*\{[^}]*\bparseExecFlags\b[^}]*\}\s*from\s*"\.\/main\/exec-mode\.js"/,
     );
+    expect(mainSource).toContain('await import("./main/run-core-exec.js")');
     expect(mainSource).toContain("parseExecFlags(process.argv, launchCwd)");
   });
 
@@ -53,17 +56,17 @@ describe("main.ts — headless exec branch", () => {
     expect(capture).toBeGreaterThanOrEqual(0);
     expect(anchor).toBeGreaterThan(capture);
     expect(mainSource.indexOf("app.requestSingleInstanceLock(")).toBeGreaterThan(anchor);
-    expect(mainSource.indexOf("await runExecTurn(")).toBeGreaterThan(anchor);
+    expect(mainSource.indexOf("await runCoreExec(")).toBeGreaterThan(anchor);
   });
 
   it("hands every run the one workspace authorization resolver, which owns the broker cwd rule", () => {
     // CLI prechecks and session authorization must agree on broker-bound guest roots.
-    expect(mainSource).toMatch(
+    expect(runCoreExecSource).toMatch(
       /isAuthorizedProjectRoot:\s*isAuthorizedWorkspaceProjectRoot,/,
     );
     expect(mainSource).not.toContain("isWorkloadBrokerActive()");
-    expect(mainSource).toContain("waitForRelease: waitForExecRelease,");
-    expect(mainSource).toContain("flushTelemetry: services.flushTracing,");
+    expect(runCoreExecSource).toContain("waitForRelease: () => Promise<void> = waitForExecRelease,");
+    expect(runCoreExecSource).toContain("flushTelemetry: services.flushTracing,");
   });
 
   it("exits non-zero when bootstrap fails before the turn, keeping a more specific code", () => {
@@ -94,7 +97,7 @@ describe("main.ts — headless exec branch", () => {
   it("runs after setServices and before the workspace is opened", () => {
     const setServices = mainSource.indexOf("setServices(initialized)");
     const execBranch = mainSource.indexOf("if (execRequest !== null)");
-    const openSurface = mainSource.indexOf("const conversationSurfaceRuntime = createConversationSurfaceRuntime();");
+    const openSurface = mainSource.indexOf("const core = startCore(");
 
     expect(setServices).toBeGreaterThanOrEqual(0);
     const cancellation = mainSource.indexOf("resourceStartupController.signal.throwIfAborted();");
