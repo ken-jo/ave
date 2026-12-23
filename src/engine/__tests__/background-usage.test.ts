@@ -177,6 +177,20 @@ describe.each(["api", "subscription"] as const)("background calls on the usage p
   });
 });
 
+it("estimates the answer that replaced a streamed one", async () => {
+  const estimated = async (events: readonly StreamEvent[]) => {
+    const s = await setup("subscription", fakeProvider("subscription", async function* () {
+      yield* events;
+      yield { type: "message_complete", stopReason: "end_turn" };
+    }));
+    await s.oneShot(MODEL_CALL_FUNCTION_IDS.plugin)("p");
+    return (await s.recorded())[0]?.subscription?.outputTokens;
+  };
+  const final = "The final answer has a few more words than the first one.";
+  expect(await estimated([{ type: "text_delta", text: "Draft." }, { type: "text_replaced", text: final }]))
+    .toBe(await estimated([{ type: "text_delta", text: final }]));
+});
+
 it("estimates the images of an unreported subscription call on the model's own tier", async () => {
   const s = await setup("subscription", fakeProvider("subscription", async function* () {
     yield { type: "text_delta", text: "summary" };
