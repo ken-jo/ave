@@ -65,7 +65,7 @@ function tailnet() {
   });
   return {
     clock, call, proxy, originOf, statusFor, nodes, ports,
-    async host(name: string, { route = proxy, environment = true }: { route?: SendToOwnComputer; environment?: boolean } = {}) {
+    async host(name: string, { route = proxy, environment = true, offered = true }: { route?: SendToOwnComputer; environment?: boolean; offered?: boolean } = {}) {
       const root = mkdtempSync(join(tmpdir(), "ave-own-computer-"));
       cleanups.push(() => cleanupTmpDir(root));
       const nodeId = `n${name}CNTRL`;
@@ -81,7 +81,7 @@ function tailnet() {
       const records = await openOwnComputerRecords(namespace);
       const computers = async () => ownComputersFromStatus(statusFor(nodeId));
       const receiver = createOwnComputerReceiver({
-        records, computers, now,
+        records, computers, now, offersEnvironment: environment && offered,
         ownerActorId: () => { const login = runtime.authorizer.currentOwnerLogin(); return login === null ? null : runtime.authorizer.actorIdFor(login); },
       });
       const sender = createOwnComputerSender({ records, computers, secrets, send: route, now, wait: () => new Promise((done) => setTimeout(done, 5)) });
@@ -127,7 +127,10 @@ function tailnet() {
         getCurrentConversationId: () => "private-conversation", isConversationBusy: () => false,
         probeOwnerIdentity: runtime.authorizer.probeOwnerIdentity, ownerIdentityError: runtime.authorizer.ownerIdentityError,
         pairedSharing: runtime.authorizer, ownComputers: receiver, ownComputerJobs: way.answer,
-        ...(environment ? { remoteEnvironment: { admission, origin: () => address.origin, answer, ticket: async (id: string) => address.origin === null ? null : admission.ticket(id) } } : {}),
+        ...(environment ? { remoteEnvironment: { admission, origin: () => address.origin, answer, async ticket(id: string) {
+          if (!receiver.mayOpenEnvironment(id)) return { ok: false, error: "needs-consent" };
+          return address.origin === null ? { ok: false, error: "unavailable" } : { ok: true, ticket: admission.ticket(id) };
+        } } } : {}),
       });
       ports.set(originOf(name), server.port);
       cleanups.push(async () => { sender.cancel(); await server.close(); timeline.stop(); await records.change({}).catch(() => undefined); });
@@ -695,6 +698,32 @@ describe("opening a paired computer", () => {
     const cookie = entered.headers["set-cookie"]?.[0]?.split(";")[0] ?? "";
     expect((await browse(office.port, "/environment/", { ...navigation, cookie })).status).toBe(200);
     expect((await browse(office.port, "/environment/", navigation)).status).toBe(401);
+  });
+
+  it("asks once on the opened computer when it was paired before a card said what opening means", async () => {
+    const net = tailnet();
+    const laptop = await net.host("laptop");
+    const office = await net.host("office", { offered: false });
+    const { done, waiting } = await bothScreens(laptop, office);
+    expect(waiting.environment).toBe(false);
+    await office.receiver.allow(waiting.id);
+    await done;
+    const id = laptop.records.current().outgoing[0]?.id ?? "";
+    const pairingId = office.records.current().incoming[0]?.id ?? "";
+    expect(office.records.current().incoming[0]).not.toHaveProperty("environment");
+    expect(office.receiver.environmentRequest()).toBeNull();
+    await expect(office.receiver.allowEnvironment(pairingId)).resolves.toBe(false);
+
+    await expect(laptop.sender.open(id)).resolves.toEqual({ ok: false, error: "needs-consent" });
+    expect(office.receiver.environmentRequest()).toEqual({ id: pairingId, name: "laptop" });
+    expect(office.receiver.declineEnvironment(pairingId)).toBe(true);
+    expect(office.receiver.environmentRequest()).toBeNull();
+
+    await laptop.sender.open(id);
+    await expect(office.receiver.allowEnvironment(pairingId)).resolves.toBe(true);
+    expect(office.receiver.environmentRequest()).toBeNull();
+    await expect(laptop.sender.open(id)).resolves.toMatchObject({ ok: true });
+    expect((await office.reopen()).current().incoming).toMatchObject([{ id: pairingId, environment: true }]);
   });
 
   it("refuses a wrong key, another account, another origin and a call without the page token", async () => {

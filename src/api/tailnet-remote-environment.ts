@@ -21,8 +21,8 @@ interface RemoteEnvironmentRequest {
 
 export interface RemoteEnvironmentIngress {
   readonly admission: RemoteEnvironmentAdmission;
-  /** Null while this computer has no address of its own to be opened at. */
-  readonly ticket: (pairingId: string) => Promise<string | null>;
+  /** Refused without the person's consent here, and while this computer has no address to be opened at. */
+  readonly ticket: (pairingId: string) => Promise<{ readonly ok: true; readonly ticket: string } | { readonly ok: false; readonly error: "needs-consent" | "unavailable" }>;
   /** The only origin the page may come from; null while Tailscale gives none. */
   readonly origin: () => string | null;
   readonly answer: (req: IncomingMessage, res: ServerResponse, request: RemoteEnvironmentRequest) => Promise<void>;

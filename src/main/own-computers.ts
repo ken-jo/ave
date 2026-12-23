@@ -2,7 +2,7 @@
 import { createHostSecretStore } from "../lib/host-secret-store.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { RemoteEnvironmentIngress } from "../api/tailnet-remote-environment.js";
-import type { OwnComputersSnapshot } from "../shared/own-computers.js";
+import type { OwnComputerOpened, OwnComputersSnapshot } from "../shared/own-computers.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { createOwnComputerJobAgent } from "./own-computer-job-agent.js";
 import { createOwnComputerJobClient, type OwnComputerJobClient } from "./own-computer-job-client.js";
@@ -13,12 +13,18 @@ import { createOwnComputerAddress } from "./own-computer-address.js";
 import { readOwnComputers } from "./own-computer-list.js";
 import { createOwnComputerReceiver, type OwnComputerReceiver } from "./own-computer-receiver.js";
 import { openOwnComputerRecords } from "./own-computer-records.js";
-import { createOwnComputerSender } from "./own-computer-sender.js";
+import { createOwnComputerSender, type OwnComputerSender } from "./own-computer-sender.js";
 import { createRemoteEnvironmentAdmission } from "./remote-environment-admission.js";
 import { openWorkPermissions, type WorkPermissions } from "./work-permissions.js";
 import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runtime.js";
 
 const CHECK_AGAIN_MS = 15_000;
+
+interface RemoteEnvironmentViews {
+  open(pairingId: string): Promise<OwnComputerOpened>;
+  /** Closes the views of computers that are no longer paired. */
+  keep(pairingIds: readonly string[]): void;
+}
 
 export interface OwnComputers {
   readonly receiver: OwnComputerReceiver;
@@ -29,6 +35,8 @@ export interface OwnComputers {
   readonly work: WorkPermissions;
   /** Answers what a paired computer asks about jobs. */
   readonly answerJobs: AnswerPaired;
+  /** Shows other computers here. */
+  readonly views?: RemoteEnvironmentViews;
   /** Lets paired computers open this one as a work environment; absent while nothing answers them. */
   readonly remoteEnvironment?: RemoteEnvironmentIngress;
   /** Jobs this computer handed over. */
@@ -38,16 +46,19 @@ export interface OwnComputers {
   subscribe(listener: () => void): () => void;
 }
 
-export async function createOwnComputers({ authorizer, encryption, jobRunner, answerEnvironment }: {
+export async function createOwnComputers({ authorizer, encryption, jobRunner, answerEnvironment, createViews }: {
   readonly authorizer: TailnetPairedSharingRuntime["authorizer"];
   readonly encryption: SecretEncryption;
   readonly jobRunner: () => JobRunner | undefined;
+  /** Both absent: no computer opens another one. */
   readonly answerEnvironment?: RemoteEnvironmentIngress["answer"];
+  readonly createViews?: (sender: Pick<OwnComputerSender, "open">) => RemoteEnvironmentViews;
 }): Promise<OwnComputers> {
   const records = await openOwnComputerRecords();
   const receiver = createOwnComputerReceiver({
     records,
     computers: readOwnComputers,
+    offersEnvironment: answerEnvironment !== undefined,
     ownerActorId: () => {
       const login = authorizer.currentOwnerLogin();
       return login === null ? null : authorizer.actorIdFor(login);
@@ -79,14 +90,20 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, an
   jobs.refresh();
   const admission = createRemoteEnvironmentAdmission({ receiver });
   records.subscribe(admission.refresh);
+  const views = createViews?.(sender);
+  records.subscribe(() => views?.keep(records.current().outgoing.map(({ id }) => id)));
 
   return {
     receiver,
     work,
     answerJobs: way.answer,
+    ...(views ? { views } : {}),
     ...(answerEnvironment ? { remoteEnvironment: {
         admission, origin: ownAddress.known, answer: answerEnvironment,
-        ticket: async (id: string) => await ownAddress.read() === null ? null : admission.ticket(id),
+        async ticket(id: string) {
+          if (!receiver.mayOpenEnvironment(id)) return { ok: false, error: "needs-consent" };
+          return await ownAddress.read() === null ? { ok: false, error: "unavailable" } : { ok: true, ticket: admission.ticket(id) };
+        },
       } } : {}),
     sent: createOwnComputerJobClient(way),
     async snapshot() {
@@ -111,6 +128,8 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, an
         })),
         work: work.current().map(({ computerId }) => ({ computerId, folders: work.peer(computerId)?.folders.map(({ name }) => name) ?? [] })),
         projects: work.projects(),
+        canOpen: views !== undefined,
+        environmentRequest: receiver.environmentRequest(),
         asking: asking && { name: asking.name, digits: asking.digits, failure: asking.failure },
         request,
       };

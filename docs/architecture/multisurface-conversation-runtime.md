@@ -381,7 +381,9 @@ after 30 days without use, or when the computer changes its Tailscale account.
 
 ### Opening another of the owner's computers
 
-A paired computer may open this one as a work environment. `open` answers with a
+A paired computer may open this one as a work environment once the person allowed
+it here on a card that says so; the pairing record keeps that, and `open` asks
+here when it is missing (`needs-consent`). It then answers with a
 ticket: random, kept as a digest, valid once and for 60 seconds. The browser view
 goes to `/environment/enter?ticket=…`, gets a session cookie (`__Host-`, HttpOnly,
 SameSite=Strict) and is sent on to `/environment/`. The pairing key never enters a
