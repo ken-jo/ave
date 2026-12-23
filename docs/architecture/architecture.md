@@ -2988,11 +2988,13 @@ Key boundaries:
   state receives a 4xx without consuming the waiter, and rejection logs omit
   query values. A matching provider error is returned as validated error fields.
   Plugins must use PKCE S256 together with that state. Protocol 4 was never
-  released. Ave 0.15.0 introduced protocol 5, and Ave 0.16.0 continues to
+  released. Ave 0.15.0 introduced protocol 5, and Ave 0.17.0 continues to
   serve it exclusively. Protocol negotiation rejects older contracts before
   activation. Extensions that call the device-code methods introduced in
   0.16.0 declare `requires.hostProtocol: "5"` and
-  `requires.minAppVersion: "0.16.0"`.
+  `requires.minAppVersion: "0.16.0"`. Extensions that declare
+  `runtimeDependencies` or call `publishWorkerOutput` declare
+  `requires.minAppVersion: "0.17.0"`.
   The [protocol contract](../design/plugin-hostapi-protocol.md#331-host-validated-loopback-oauth)
   and [author guide](../guides/plugin-development.md#loopback-oauth-with-pkce) own
   the wire and migration details.
