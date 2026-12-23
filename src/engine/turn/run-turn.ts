@@ -55,7 +55,6 @@ import { BUILTIN_SLASH_COMMANDS } from "./commands.js";
 import { chatRouteUnavailableMessage, conversationLlmSettings } from "../conversation-route.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
 import type { LeaveReason } from "../../shared/orchestrator.js";
-import { judgeTask, leaveEasy, mayMoveUp, watchForStuck } from "../orchestrator.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -344,7 +343,7 @@ async function runTurnInSpan(
       // `/model` is the way off a conversation route that cannot be used, so it must not need that route.
       const leavesRoute = self.conversationRoute !== undefined && routeResult.route === "command" && routeResult.command === "model";
       if (!leavesRoute && !providerMatchesActiveChatRuntime(self.provider, activeLlm)
-        && !await leaveEasy(self, userMessageId, "easy-unavailable", turnSignal)) {
+        && !await (await import("../orchestrator.js")).leaveEasy(self, userMessageId, "easy-unavailable", turnSignal)) {
         const err = chatRouteUnavailableMessage(self, self.providerBuildError);
         callbacks?.onError?.(err);
         throw new Error(err);
@@ -664,7 +663,7 @@ async function runTurnInSpan(
     const resolveScope = () => self.resolveToolScope(input,
       inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined, effectiveSessionId, options.approvalReasonPrefix);
     // Runs beside the steps below that do not depend on the model; the first one that does waits for it.
-    const picking = judged ? judgeTask(self, isFirstMessage, {
+    const picking = judged ? (await import("../orchestrator.js")).judgeTask(self, isFirstMessage, {
       messageId: turnUserMessage.meta.messageId, text: input, profile: options.rolePrompt?.name, signal: turnSignal,
       hasImages: attachmentParts.some((part) => part.type === "image"),
       requestTokens: () => {
@@ -726,6 +725,7 @@ async function runTurnInSpan(
     });
     // Lazy-load the round loop on first turn; load failures reject through normal cleanup.
     const { queryLoop } = await import("./query-loop.js");
+    const { leaveEasy, mayMoveUp, watchForStuck } = await import("../orchestrator.js");
     let result: Awaited<ReturnType<typeof QueryLoopModule.queryLoop>>;
     // Clean root turns dispatch Stop; child runs dispatch SubagentStop; other nested turns observe only.
     let stopHookDispatched = false;

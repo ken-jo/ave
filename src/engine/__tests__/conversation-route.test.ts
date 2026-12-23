@@ -2,6 +2,8 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolveConfigurationFile } from "../../shared/ave-home-configuration-access.js";
+import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -433,13 +435,15 @@ describe("a conversation route that cannot be used", () => {
   });
 
   describe("with the real settings store", () => {
+    setupCommittedAveHome("ave-conversation-route-home-");
     const store = (settings: object) => {
-      writeFileSync(join(dir, "ave-settings.json"), JSON.stringify(settings));
+      const home = process.env.AVE_HOME as string;
+      writeFileSync(resolveConfigurationFile(join(home, "ave-settings.json")), JSON.stringify(settings));
       const plain = (value: string) => ({ encoding: "plain-development", value });
-      writeFileSync(join(dir, "ave-secrets.json"), JSON.stringify({
+      writeFileSync(resolveConfigurationFile(join(home, "ave-secrets.json")), JSON.stringify({
         version: 1, entries: { "llm.apiKey.claude": plain("claude-key"), "llm.apiKey.openai": plain("openai-key") },
       }), { mode: 0o600 });
-      return new SettingsService({ userDataPath: dir, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+      return new SettingsService({ userDataPath: home, encryption: unavailableSecretEncryption, secretPolicy: "development" });
     };
     const routed = async (settingsService: SettingsService) => {
       const { requests, deps } = host();
