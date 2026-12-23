@@ -1371,7 +1371,8 @@ export async function queryLoop(
           }
         }
         callbacks?.onError?.(stream.userMessage, "stream-error", stream.classification);
-        keepShownText();
+        // A declined answer stays out: later requests keep being declined while its text is in them.
+        if (stream.classification !== "refusal") keepShownText();
         self.history.append({
           role: "assistant",
           content: stream.userMessage,
