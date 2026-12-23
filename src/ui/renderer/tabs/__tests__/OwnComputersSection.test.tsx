@@ -5,7 +5,7 @@ import type { OwnComputersApi, OwnComputersSnapshot } from "../../../../shared/o
 import type { AveApi } from "../../types.js";
 import { OwnComputersSection } from "../OwnComputersSection.js";
 
-const EMPTY: OwnComputersSnapshot = { available: [], outgoing: [], incoming: [], asking: null, request: null };
+const EMPTY: OwnComputersSnapshot = { available: [], outgoing: [], incoming: [], work: [], projects: [], asking: null, request: null };
 const REQUEST = { id: "request-1", name: "laptop", digits: "482913" };
 
 async function open(first: OwnComputersSnapshot | null) {
@@ -15,6 +15,7 @@ async function open(first: OwnComputersSnapshot | null) {
   const own = {
     snapshot: vi.fn(async () => current ? { ok: true as const, snapshot: current } : { ok: false as const, error: "own-computers-unavailable" }),
     ask: vi.fn(done), cancel: vi.fn(done), allow: vi.fn(done), decline: vi.fn(done), cut: vi.fn(done),
+    allowWork: vi.fn(done), endWork: vi.fn(done), sendJob: vi.fn(), readSentJob: vi.fn(), stopSentJob: vi.fn(),
     onChanged: (handler: () => void) => { changed = handler; return () => { changed = undefined; }; },
   } satisfies OwnComputersApi;
   const openExternalUrl = vi.fn(async () => ({ ok: true }));

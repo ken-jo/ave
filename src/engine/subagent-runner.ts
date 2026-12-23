@@ -1,3 +1,4 @@
+import { bindRemoteControllerToSession, type OwnComputerAuthority } from "../shared/chat-origin.js";
 import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../lib/permission-log.js";
 /** Spawn isolated child history with scoped tools, a host-assigned round budget, labeled approval prompts, and streamed status.
  * Only an opted-in workflow stage can expose agent_spawn inside a child loop. */
@@ -238,6 +239,8 @@ export interface SubAgentSpawnInput {
   stageOutputTool?: Tool;
   /** Host-only run-failure report tool bound to this stage. Offered only to an unattended stage whose linked envelope lists it. */
   stageFailureTool?: Tool;
+  /** Host-only: a job the owner wrote on another of their computers. The run acts as that remote user, not as an agent's child. */
+  ownComputer?: OwnComputerAuthority;
   /** Host-only lifetime and policy binding for descendants of an opted-in stage. */
   stageSubAgents?: { stageName: string; runKey: string; max: number };
 }
@@ -320,6 +323,7 @@ export interface SubAgentSpawnCallbacks {
    * assistant round). Carries the full `ChatEntry[]` snapshot so the consumer swaps the whole child transcript. */
   onActivity?: (update: SubAgentActivityUpdate) => void;
   onError?: (message: string) => void;
+  onToolRefused?: (toolName: string) => void;
   /** Finalize synchronously publishes result and terminal notification at most once.
    * Interrupt requests may mark cancellation earlier but must not publish an outcome before the child unwinds. */
   onTerminal?: (result: SubAgentSpawnResult) => void;
@@ -690,6 +694,11 @@ const SUB_AGENT_TOOL_BLOCKLIST = new Set<string>([
   "memory_write",
   // Changing the parent's memory is not a child's job (a sub-agent turn is never keyboard-attributed); reads stay available.
   "memory_delete",
+]);
+/** Not from another computer (docs/architecture/multisurface-conversation-runtime.md): settings, schedules, and what Ave remembers or
+ * shows elsewhere. A question to the person cannot travel back yet, so none is offered. */
+const OWN_COMPUTER_JOB_BLOCKLIST = new Set<string>([
+  "ask_user_question", "memory_read", "memory_search", "plugin_studio_draft", "request_plugin", "routine_schedule", "session_goal", "terminal_read",
 ]);
 
 /** Refuse before running a turn when resume count or cumulative rounds reach their ceiling; repeated resumes must not bypass the per-turn budget. */
@@ -2541,6 +2550,7 @@ export class SubAgentRunner {
     stageFailureTool?: Tool;
     stageSpawnEnabled?: boolean;
     parentStage?: { registry: ToolRegistry; activePluginIds: ReadonlySet<string> };
+    ownComputer?: boolean;
   }): {
     childDeps: ConversationLoopDeps;
     grantedScope: PersistedSubAgentToolScope;
@@ -2570,7 +2580,7 @@ export class SubAgentRunner {
             !SUB_AGENT_TOOL_BLOCKLIST.has(name) && name !== "agent_send");
     const scopedRegistry = registry.createScopedView(baseToolNames.filter(name => {
       const tool = registry.findByName(name);
-      if (!tool || !allowedByLane(tool)) return false;
+      if (!tool || !allowedByLane(tool) || (args.ownComputer && OWN_COMPUTER_JOB_BLOCKLIST.has(name))) return false;
       return args.parentStage === undefined || tool.source !== "plugin"
         || (tool.pluginId !== undefined && args.parentStage.activePluginIds.has(tool.pluginId));
     }));
@@ -2745,6 +2755,22 @@ export class SubAgentRunner {
     return await run;
   }
 
+  /** A job from another of the owner's computers, in a conversation of its own that belongs to no other one here. */
+  async runOwnComputerJob(
+    /** `id` is a UUID: it stands where a child names the conversation that started it. */
+    job: { readonly id: string; readonly title: string; readonly text: string; readonly projectRoot: string; readonly authority: OwnComputerAuthority },
+    callbacks: SubAgentSpawnCallbacks,
+  ): Promise<SubAgentSpawnResult> {
+    return await this.runSpawn({
+      title: job.title, instructions: job.text, toolScope: { kind: "parent-all" }, originSessionId: job.id,
+      projectRoot: job.projectRoot, background: true, ownComputer: job.authority,
+    }, callbacks);
+  }
+
+  stopOwnComputerJob(jobId: string, childSessionId: string): void {
+    this.interruptRun(childSessionId, jobId);
+  }
+
   /** Host-only A2A ingress. The remote-controlled request is intentionally limited to message text; profile,
    * tools, project, handler, origin, and execution provenance all come from the host binding or are minted here. */
   async spawnFromA2AWire(
@@ -2865,6 +2891,7 @@ export class SubAgentRunner {
         );
         emitActivity();
       },
+      onToolRefused: (name) => args.callbacks?.onToolRefused?.(name),
       onError: (message) => {
         args.callbacks?.onError?.(maskSubAgentText(message));
       },
@@ -3023,7 +3050,8 @@ export class SubAgentRunner {
           toolScope: linkedLane && !linkedLane.readOnly && !linkedLane.isolation.proven ? DENY_ALL_TOOL_SCOPE : input.toolScope,
           title: input.title,
           profileModel: input.profileModel,
-          includeAgentSend: true,
+          includeAgentSend: input.ownComputer === undefined,
+          ownComputer: input.ownComputer !== undefined,
           unattendedStage: input.unattendedStage !== undefined,
           unattendedEnvelope: linkedLane && (linkedLane.readOnly || linkedLane.isolation.proven) ? linkedLane.envelope : undefined,
           unattendedReadOnly: linkedLane?.readOnly,
@@ -3070,7 +3098,7 @@ export class SubAgentRunner {
             : childDeps.getDefaultProject?.(),
         );
         if (
-          executionPolicy
+          (executionPolicy || input.ownComputer)
           && !projectRootEquals(child.getSessionProjectRoot(), input.projectRoot)
         ) {
           throw new Error(
@@ -3080,7 +3108,9 @@ export class SubAgentRunner {
         // Bind persistence and tracing to the addressable child id before work.
         child.replaceSessionIdentity(childSessionId);
         // Inherit the parent route. A workflow route names the run project and resolves its window when a card is asked.
-        updateApprovalSurface({ kind: "inherit", sessionId: childSessionId, parentSessionId: input.originSessionId });
+        updateApprovalSurface(input.ownComputer
+          ? { kind: "attach-focused", sessionId: childSessionId }
+          : { kind: "inherit", sessionId: childSessionId, parentSessionId: input.originSessionId });
         child.sessionKind = "subagent";
         child.rebindTracer();
         return { ok: true as const, modeResult, cappedRounds, grantedScope, child };
@@ -3405,7 +3435,8 @@ export class SubAgentRunner {
             ? { approvalReasonPrefix: executionPolicy.approvalReasonPrefix }
             : {}),
           // A host caller that quoted file data into the instructions starts the child at that origin; nothing else replaces the default.
-          inputOrigin: executionPolicy?.inputOrigin ?? input.hostInputTaint ?? "llm-tool-arg",
+          inputOrigin: executionPolicy?.inputOrigin ?? (input.ownComputer ? "own-computer" : input.hostInputTaint ?? "llm-tool-arg"),
+          ...(input.ownComputer ? { remoteControllerAuthority: bindRemoteControllerToSession(input.ownComputer, childSessionId) } : {}),
           // A clean end dispatches SubagentStop inside the run, where a deliberate block continues the child; the finally then skips it.
           subagentStop: {
             ...(input.spawnId !== undefined ? { agentId: input.spawnId } : {}),

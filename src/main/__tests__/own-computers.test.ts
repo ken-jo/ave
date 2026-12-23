@@ -11,6 +11,11 @@ import { createPlatformConversationTimeline } from "../../engine/conversation-pl
 import type { SecretStore } from "../../lib/protected-secret-store.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { agreePairing, newPairingKeyPair, newPairingNonce, pairingCommitment } from "../own-computer-keys.js";
+import { createOwnComputerJobAgent } from "../own-computer-job-agent.js";
+import { createOwnComputerJobClient } from "../own-computer-job-client.js";
+import { fitResult, openOwnComputerJobs, type JobRunner } from "../own-computer-jobs.js";
+import { createTailscaleWay } from "../own-computer-tailscale-way.js";
+import { openWorkPermissions } from "../work-permissions.js";
 import { ownComputersFromStatus } from "../own-computer-list.js";
 import { createOwnComputerReceiver, OWN_COMPUTER_UNUSED_LIMIT_MS } from "../own-computer-receiver.js";
 import { openOwnComputerRecords } from "../own-computer-records.js";
@@ -18,6 +23,7 @@ import { createOwnComputerSender, type SendToOwnComputer } from "../own-computer
 import { openFeatureNamespace } from "../storage/feature-namespace.js";
 import { createTailnetPairedSharingRuntime } from "../tailnet-paired-sharing-runtime.js";
 
+const PROJECTS = ["/work/shop-api", "/work/reports"];
 const OWNER = "owner@example.test";
 const cleanups: Array<() => unknown> = [];
 
@@ -25,6 +31,11 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
+interface Run {
+  readonly job: Parameters<JobRunner["runOwnComputerJob"]>[0];
+  readonly callbacks: Parameters<JobRunner["runOwnComputerJob"]>[1];
+  readonly end: (result: Partial<Awaited<ReturnType<JobRunner["runOwnComputerJob"]>>>) => void;
+}
 type Host = Awaited<ReturnType<ReturnType<typeof tailnet>["host"]>>;
 
 /** A pretend Tailscale: the computers of one account, and a proxy that adds the caller's login, as Serve does. */
@@ -71,6 +82,30 @@ function tailnet() {
         ownerActorId: () => { const login = runtime.authorizer.currentOwnerLogin(); return login === null ? null : runtime.authorizer.actorIdFor(login); },
       });
       const sender = createOwnComputerSender({ records, computers, secrets, send: route, now, wait: () => new Promise((done) => setTimeout(done, 5)) });
+      const runs: Run[] = [];
+      const runner: JobRunner = {
+        runOwnComputerJob: (job, callbacks) => new Promise((resolve) => {
+          const child = `child-${job.id}`;
+          runs.push({ job, callbacks, end: (result) => resolve({ summary: "", toolCallCount: 0, turnCount: 1, childSessionId: child, entries: [], ok: true, ...result }) });
+          callbacks.onLinked?.({ childSessionId: child });
+        }),
+        stopOwnComputerJob: (id) => { runs.find(({ job }) => job.id === id)?.end({ ok: false, error: "stopped" }); },
+        listRunStatuses: () => [],
+      };
+      const openJobs = () => openOwnComputerJobs({ runner: () => runner, peer: work.peer, changed: () => undefined, namespace });
+      const openWork = (changed: () => void) => openWorkPermissions({
+        connectedName: ({ computerId }) => receiver.pairedName(computerId), folderPaths: () => PROJECTS, changed, namespace, now,
+      });
+      const work = await openWork(() => { jobs?.refresh(); });
+      let jobs: Awaited<ReturnType<typeof openJobs>> | undefined;
+      jobs = await openJobs();
+      records.subscribe(work.refresh);
+      const way = createTailscaleWay({ access: sender.access, address: () => originOf(name), permitted: work.peer });
+      way.receive(createOwnComputerJobAgent(jobs, way.address));
+      const sent = createOwnComputerJobClient({ send: async (id, request) => {
+        const target = await sender.access(id);
+        return target && call(new URL(target.origin).hostname.split(".")[0] ?? "", request.path, request.body, { authorization: `Bearer ${target.key}`, "a2a-version": "1.0" }).catch(() => null);
+      } });
       const timeline = createSharedConversationProjectionStore(createPlatformConversationTimeline());
       const reservation = await reserveTailnetFixturePort();
       await reservation.release();
@@ -78,18 +113,20 @@ function tailnet() {
         port: reservation.port, authorization: { kind: "tailnet-identity" }, projectionStore: timeline,
         getCurrentConversationId: () => "private-conversation", isConversationBusy: () => false,
         probeOwnerIdentity: runtime.authorizer.probeOwnerIdentity, ownerIdentityError: runtime.authorizer.ownerIdentityError,
-        pairedSharing: runtime.authorizer, ownComputers: receiver,
+        pairedSharing: runtime.authorizer, ownComputers: receiver, ownComputerJobs: way.answer,
       });
       ports.set(originOf(name), server.port);
       cleanups.push(async () => { sender.cancel(); await server.close(); timeline.stop(); await records.change({}).catch(() => undefined); });
       return {
-        nodeId, name, records, receiver, sender, saved, account, runtime, namespace, port: server.port,
+        runs, jobs, openJobs, work, openWork, sent, nodeId, name, records, receiver, sender, saved, account, runtime, namespace, port: server.port,
         reopen: () => openOwnComputerRecords(namespace),
         key: () => Object.values(JSON.parse(saved.get("own-computer-keys-v1") ?? "{}") as Record<string, string>)[0] ?? "",
       };
     },
   };
 }
+
+const folderIds = (host: Host, ...names: string[]) => host.work.projects().filter(({ name }) => names.includes(name)).map(({ id }) => id);
 
 /** Until both screens show digits. */
 async function bothScreens(laptop: Host, office: Host) {
@@ -399,6 +436,188 @@ describe("ending a pairing", () => {
     await expect(ask(earlier)).resolves.toMatchObject({ status: 401 });
     await expect(ask()).resolves.toMatchObject({ status: 200 });
     expect(laptop.records.current().outgoing).toHaveLength(1);
+  });
+});
+
+describe("jobs from a paired computer", () => {
+  async function withFolder() {
+    const pair = await paired();
+    const [computer] = pair.laptop.records.current().outgoing;
+    const [folder = ""] = folderIds(pair.office, "reports");
+    assert(computer);
+    await expect(pair.office.work.allow(computer.id, folderIds(pair.office, "reports"))).resolves.toBe(true);
+    const send = async (text: string, messageId: string = crypto.randomUUID()) => {
+      const answer = await pair.laptop.sent.send(computer.id, folder, messageId, text);
+      assert(answer.ok, JSON.stringify(answer));
+      return answer.job;
+    };
+    const read = async (id: string) => {
+      const answer = await pair.laptop.sent.read(computer.id, folder, id);
+      assert(answer.ok, JSON.stringify(answer));
+      return answer.job;
+    };
+    const run = async (index = 0) => vi.waitFor(() => { const found = pair.office.runs[index]; assert(found); return found; });
+    return { ...pair, computer, folder, send, read, run };
+  }
+
+  it("runs in the released folder and reports its step, what was refused, and the result", async () => {
+    const { send, read, run } = await withFolder();
+    const job = await send("Sum up June.\nIn a table.");
+    const { job: started, callbacks, end } = await run();
+    expect(started).toMatchObject({ projectRoot: "/work/reports", text: "Sum up June.\nIn a table.", title: "laptop: Sum up June." });
+    expect(started.authority.isCurrent()).toBe(true);
+    callbacks.onActivity?.({ toolCallCount: 1, entries: [{ kind: "tool_group", groupId: "g", groupIds: ["g"], status: "running", tools: [{ toolUseId: "u", name: "read_file", displayOrder: 0, status: "running" }] }] });
+    await expect(read(job.id)).resolves.toMatchObject({ phase: "running", note: "read_file", refused: [] });
+    callbacks.onToolRefused?.("web_fetch");
+    end({ summary: "June: 12" });
+    await vi.waitFor(async () => expect(await read(job.id)).toEqual({ id: job.id, phase: "done", note: null, refused: ["web_fetch"], result: "June: 12" }));
+    expect(started.authority.isCurrent()).toBe(false);
+  });
+
+  it("starts a repeated message once, also when both arrive together and after a restart", async () => {
+    const { office, laptop, computer, folder, send, run } = await withFolder();
+    const messageId = crypto.randomUUID();
+    const [first, second] = await Promise.all([send("Once", messageId), send("Once", messageId)]);
+    expect(second.id).toBe(first.id);
+    (await run()).end({ summary: "done" });
+    await vi.waitFor(() => expect(office.jobs.list(computer.id)[0]?.state).toBe("TASK_STATE_COMPLETED"));
+    const peer = office.work.peer(computer.id);
+    assert(peer);
+    await expect((await office.openJobs()).start(peer, folder, messageId, "Once")).resolves.toMatchObject({ id: first.id, result: "done" });
+    const other = folderIds(office, "shop-api")[0] ?? "";
+    await expect(laptop.sent.send(computer.id, other, messageId, "Once")).resolves.toEqual({ ok: false, error: "folder-gone" });
+    expect(office.runs).toHaveLength(1);
+  });
+
+  it("runs two at a time and stops one on request, also one that waits", async () => {
+    const { laptop, office, computer, folder, send, read, run } = await withFolder();
+    const jobs = [await send("a"), await send("b"), await send("c"), await send("d")];
+    await run(1);
+    expect(office.runs).toHaveLength(2);
+    const [a, , c, d] = jobs;
+    assert(a && c && d);
+    await expect(laptop.sent.stop(computer.id, folder, c.id)).resolves.toMatchObject({ ok: true, job: { phase: "stopped" } });
+    await expect(laptop.sent.stop(computer.id, folder, a.id)).resolves.toMatchObject({ ok: true, job: { phase: "stopped" } });
+    // Stopping twice is no error for the person.
+    await expect(laptop.sent.stop(computer.id, folder, a.id)).resolves.toMatchObject({ ok: true, job: { phase: "stopped" } });
+    expect((await run(2)).job.id).toBe(d.id);
+    await expect(read(a.id)).resolves.toMatchObject({ phase: "stopped", result: null });
+  });
+
+  it("keeps jobs over a restart, starts the waiting ones and never repeats one that ran", async () => {
+    const { office, computer, send, run } = await withFolder();
+    const ran = await send("a");
+    await send("b");
+    const waiting = await send("c");
+    await run(1);
+    const reopened = await office.openJobs();
+    expect(reopened.list(computer.id).find(({ id }) => id === ran.id)).toMatchObject({ state: "TASK_STATE_FAILED" });
+    reopened.refresh();
+    expect((await run(2)).job).toMatchObject({ id: waiting.id, text: "c" });
+    expect(office.runs.filter(({ job }) => job.id === ran.id)).toHaveLength(1);
+  });
+
+  it("stops the jobs of a pairing that is cut off and takes their authority away", async () => {
+    const { office, laptop, computer, folder, send, run } = await withFolder();
+    const job = await send("a");
+    await send("b");
+    await send("c");
+    const { job: started } = await run();
+    await office.receiver.cut(computer.id, "here");
+    expect(started.authority.isCurrent()).toBe(false);
+    await vi.waitFor(() => expect(office.jobs.list(computer.id).map(({ state }) => state)).toEqual(Array(3).fill("TASK_STATE_CANCELED")));
+    expect(office.runs).toHaveLength(2);
+    await expect(laptop.sent.read(computer.id, folder, job.id)).resolves.toEqual({ ok: false, error: "not-paired" });
+  });
+
+  it("permits no work by pairing alone, and only in projects chosen here", async () => {
+    const { office, laptop } = await paired();
+    const [computer] = laptop.records.current().outgoing;
+    assert(computer);
+    const [folder = ""] = folderIds(office, "reports");
+    const send = () => laptop.sent.send(computer.id, folder, "m1", "x");
+    await expect(send()).resolves.toEqual({ ok: false, error: "not-permitted" });
+    await expect(office.work.allow(computer.id, [])).resolves.toBe(false);
+    await expect(office.work.allow(computer.id, ["0".repeat(24)])).resolves.toBe(false);
+    await expect(office.work.allow(crypto.randomUUID(), [folder])).resolves.toBe(false);
+    await expect(send()).resolves.toEqual({ ok: false, error: "not-permitted" });
+    await office.work.allow(computer.id, [folder]);
+    await expect(send()).resolves.toMatchObject({ ok: true });
+    expect((await office.openWork(() => undefined)).current()).toEqual([{ computerId: computer.id, way: "tailscale", folders: ["/work/reports"], allowedAt: expect.any(Number) }]);
+  });
+
+  it("stops the jobs when the permission ends or loses their folder, and keeps the pairing", async () => {
+    const { office, laptop, computer, send, read, run, ask } = await withFolder();
+    const first = await send("a");
+    const { job: started } = await run();
+    await office.work.allow(computer.id, folderIds(office, "shop-api"));
+    expect(started.authority.isCurrent()).toBe(false);
+    await vi.waitFor(() => expect(office.jobs.list(computer.id).find(({ id }) => id === first.id)?.state).toBe("TASK_STATE_CANCELED"));
+    await office.work.allow(computer.id, folderIds(office, "reports"));
+    const second = await send("b");
+    await run(1);
+    await office.work.end(computer.id);
+    await vi.waitFor(() => expect(office.jobs.list(computer.id).find(({ id }) => id === second.id)?.state).toBe("TASK_STATE_CANCELED"));
+    await expect(laptop.sent.read(computer.id, folderIds(office, "reports")[0] ?? "", second.id)).resolves.toEqual({ ok: false, error: "not-permitted" });
+    await expect(ask()).resolves.toMatchObject({ status: 200 });
+    await office.work.allow(computer.id, folderIds(office, "reports"));
+    await expect(read(second.id)).resolves.toMatchObject({ phase: "stopped" });
+  });
+
+  it("does not start a message again after the permission was given anew or the connection was opened again", async () => {
+    const { office, computer, folder, laptop, send, run } = await withFolder();
+    const job = await send("Once", "message-1");
+    (await run()).end({ summary: "done" });
+    await vi.waitFor(() => expect(office.jobs.list(computer.id)[0]?.state).toBe("TASK_STATE_COMPLETED"));
+    await office.work.end(computer.id);
+    await office.work.allow(computer.id, [folder]);
+    await expect(laptop.sent.send(computer.id, folder, "message-1", "Once")).resolves.toMatchObject({ ok: true, job: { id: job.id, result: "done" } });
+    expect(office.runs).toHaveLength(1);
+  });
+
+  it("ends the permission with the pairing it travels over, also on disk", async () => {
+    const { office, computer } = await withFolder();
+    await office.receiver.cut(computer.id, "here");
+    expect(office.work.peer(computer.id)).toBeNull();
+    await vi.waitFor(async () => expect((await office.openWork(() => undefined)).current()).toEqual([]));
+  });
+
+  it("answers only for released folders and the sender's own jobs", async () => {
+    const { net, office, laptop, computer, folder, send, run } = await withFolder();
+    const job = await send("a");
+    await run();
+    const studio = await net.host("studio");
+    const { done, waiting } = await bothScreens(studio, office);
+    await office.receiver.allow(waiting.id);
+    await done;
+    const [second] = studio.records.current().outgoing;
+    assert(second);
+    await office.work.allow(second.id, folderIds(office, "reports"));
+    await expect(studio.sent.read(second.id, folder, job.id)).resolves.toEqual({ ok: false, error: "job-gone" });
+    await expect(studio.sent.stop(second.id, folder, job.id)).resolves.toEqual({ ok: false, error: "job-gone" });
+    await expect(laptop.sent.send(computer.id, "0".repeat(24), "m1", "x")).resolves.toEqual({ ok: false, error: "folder-gone" });
+    await expect(net.call("office", `/a2a/${folder}`, {}, { "a2a-version": "1.0" })).resolves.toMatchObject({ status: 401 });
+    const card = () => fetch(`http://127.0.0.1:${office.port}/a2a/${folder}/.well-known/agent-card.json`, { headers: { "tailscale-user-login": OWNER, "a2a-version": "1.0", authorization: `Bearer ${laptop.key()}` } });
+    await expect((await card()).json()).resolves.toMatchObject({ name: "reports", supportedInterfaces: [{ url: `https://office.example.ts.net/a2a/${folder}` }] });
+    const listed = await net.call("office", `/a2a/${folder}`, { jsonrpc: "2.0", id: 1, method: "ListTasks" }, { authorization: `Bearer ${laptop.key()}`, "a2a-version": "1.0" });
+    expect(listed.body).toMatchObject({ result: { tasks: [{ id: job.id }] } });
+    expect(JSON.stringify(listed.body)).not.toContain("/work/");
+  });
+
+  it("keeps an answer under 60 KiB, whatever the result is", async () => {
+    const { net, laptop, folder, send, run } = await withFolder();
+    const job = await send("a");
+    const { callbacks, end } = await run();
+    for (let count = 0; count < 200; count += 1) callbacks.onToolRefused?.("a_tool_with_quite_a_long_name_for_a_refusal");
+    end({ summary: "가\u0001\"😀".repeat(20_000) });
+    await vi.waitFor(async () => {
+      const { body } = await net.call("office", `/a2a/${folder}`, { jsonrpc: "2.0", id: 1, method: "GetTask", params: { id: job.id } }, { authorization: `Bearer ${laptop.key()}`, "a2a-version": "1.0" });
+      expect(body).toMatchObject({ result: { status: { state: "TASK_STATE_COMPLETED" } } });
+      const size = Buffer.byteLength(JSON.stringify(body));
+      expect(size).toBeGreaterThan(40 * 1024);
+      expect(size).toBeLessThan(60 * 1024);
+    });
+    expect(fitResult("short")).toBe("short");
   });
 });
 

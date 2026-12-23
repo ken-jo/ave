@@ -48,6 +48,8 @@ export interface OwnComputerReceiver {
   withdraw(id: unknown, actorId: TailnetShareActorId): void;
   /** The pairing id. Nothing keeps it: each request is checked again once it arrived whole. */
   authenticate(key: string, actorId: TailnetShareActorId): string | null;
+  /** Null once cut off or expired. Asking does not count as a use. */
+  pairedName(id: string): string | null;
   cut(id: string, reason: "here" | "there" | "expired" | "account-changed"): Promise<boolean>;
   waiting(): WaitingPairingRequest | null;
   /** Pairs, and permits nothing further. */
@@ -171,6 +173,11 @@ export function createOwnComputerReceiver({ records, computers, ownerActorId, no
       }
       used(computer.id);
       return computer.id;
+    },
+
+    pairedName(id) {
+      const computer = incoming(id);
+      return computer && !expired(computer) ? computer.name : null;
     },
 
     cut,

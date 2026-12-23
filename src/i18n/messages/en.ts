@@ -3795,6 +3795,15 @@ export const en = {
   "llmTab.addEntry": "+ Add",
 
   // localApiSurfaces
+  "ownComputerJob.interrupted": "Ave was closed on that computer while the job ran. It was not started again.",
+  "ownComputerJob.unfinished": "Stopped before it was finished.",
+  "ownComputerJob.folderGone": "The folder is no longer released.",
+  "ownComputerJob.failed": "The job could not be run.",
+  "ownComputerJob.cut": "Stopped because this work is no longer permitted.",
+  "ownComputerJob.stoppedHere": "Stopped on that computer.",
+  "ownComputerJob.stopped": "Stopped.",
+  "ownComputerJob.asking": "Waits for an answer on that computer.",
+  "ownComputerJob.shortened": "(Shortened. The whole text is in the conversation on that computer.)",
   "ownComputers.title": "My computers",
   "ownComputers.add": "Add computer",
   "ownComputers.none": "None yet",
@@ -7387,6 +7396,7 @@ export const en = {
   "trustOriginLabel.surfaceUser": "External surface input",
   "trustOriginLabel.tailnetSurface": "Tailnet controller input",
   "trustOriginLabel.platformBridge": "External chat platform input",
+  "trustOriginLabel.ownComputer": "your other computer",
 
   // turnActionBar
   "turnActionBar.copyButton": "Copy",

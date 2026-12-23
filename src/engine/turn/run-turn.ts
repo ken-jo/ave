@@ -26,7 +26,7 @@ import {
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
-import { isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
+import { isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
 import { continuedTurnTookExternalContent, initialToolTrustOrigin, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
@@ -157,7 +157,7 @@ async function runTurnInSpan(
     }
     const inputOrigin: ChatInputOrigin = options.inputOrigin;
     const isRemoteControllerTurn = options.remoteControllerAuthority !== undefined;
-    if (!isRemoteControllerBoundToSession(options.remoteControllerAuthority, effectiveSessionId) || ((inputOrigin === "tailnet-surface" || inputOrigin === "platform-bridge") && !isRemoteControllerTurn)) {
+    if (!isRemoteControllerBoundToSession(options.remoteControllerAuthority, effectiveSessionId) || (isRemoteUserOrigin(inputOrigin) && !isRemoteControllerTurn)) {
       throw new Error("Remote controller authentication or session binding is unavailable");
     }
     // Spend only host-minted unattended authority once; lookalikes and replay fail closed.

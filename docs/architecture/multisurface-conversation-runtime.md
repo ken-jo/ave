@@ -378,6 +378,35 @@ secret store. Each request is checked after its body arrived, so an ended key is
 refused on an open connection too. A pairing ends when either side cuts it off,
 after 30 days without use, or when the computer changes its Tailscale account.
 
+### Jobs from another of the owner's computers
+
+Being paired permits nothing. The owner permits a computer to hand over work on
+the receiving computer, for chosen folders; `tailnet-sharing/work-permissions.json`
+keeps who, which folders and the way it travels. The permission ends when the
+owner ends it or when the pairing it travels over ends.
+
+A permitted computer hands over text the owner wrote; it runs in one of these
+folders as a background conversation of its own. The format is A2A 1.0, one agent per
+folder at `/a2a/<folder id>` (its card needs the key too): `SendMessage`,
+`GetTask`, `ListTasks`, `CancelTask`. Answers stay under 60 KiB; a longer result is
+shortened and stays whole in the job's conversation.
+
+`ComputerWay` (`src/main/own-computer-way.ts`) is all that jobs know about the
+way between two computers: an address for the card, a request to a paired
+computer, and proven requests from one. Tailscale Serve is the only way now.
+
+A job is on disk before it starts and is found again by its `messageId`, so a
+repeated request starts nothing twice. Two run at a time. After a restart waiting
+jobs start; one that was running is reported as failed and never repeated.
+
+The run carries an `own-computer` authority bound to its own session and valid
+only while the permission covers its folder and the job runs; every action checks it again. The
+permission tree judges it as the remote user in the default mode, whatever mode
+this computer is set to. Questions go to the window used last here; without a
+window, or without an answer in time, they are refused and listed in the result.
+Settings, schedules, stored memory, open terminals and handing on to further
+agents are not offered. Ending the permission or the pairing stops its jobs.
+
 ## Telegram private-DM adapter
 
 Telegram is independently default OFF. The owner connects it from the desktop

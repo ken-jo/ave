@@ -3797,6 +3797,15 @@ export const ko: Record<MessageCatalogKey, string> = {
   "llmTab.addEntry": "+ 추가",
 
   // localApiSurfaces
+  "ownComputerJob.interrupted": "일하는 중에 그 컴퓨터의 Ave가 종료되었습니다. 다시 시작하지 않았습니다.",
+  "ownComputerJob.unfinished": "끝내지 못하고 멈췄습니다.",
+  "ownComputerJob.folderGone": "더 이상 허용된 폴더가 아닙니다.",
+  "ownComputerJob.failed": "일을 실행하지 못했습니다.",
+  "ownComputerJob.cut": "더 이상 허용되지 않아 중단했습니다.",
+  "ownComputerJob.stoppedHere": "그 컴퓨터에서 중단했습니다.",
+  "ownComputerJob.stopped": "중단했습니다.",
+  "ownComputerJob.asking": "그 컴퓨터에서 답을 기다립니다.",
+  "ownComputerJob.shortened": "(줄였습니다. 전체 내용은 그 컴퓨터의 대화에 있습니다.)",
   "ownComputers.title": "내 컴퓨터",
   "ownComputers.add": "컴퓨터 추가",
   "ownComputers.none": "아직 없습니다",
@@ -7389,6 +7398,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "trustOriginLabel.surfaceUser": "이 기기 밖에서 들어온 입력",
   "trustOriginLabel.tailnetSurface": "Tailnet 컨트롤러 입력",
   "trustOriginLabel.platformBridge": "외부 채팅 플랫폼 입력",
+  "trustOriginLabel.ownComputer": "내 다른 컴퓨터",
 
   // turnActionBar
   "turnActionBar.copyButton": "복사",

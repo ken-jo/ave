@@ -1,7 +1,7 @@
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
-import { isUserKeyboardOrigin } from "../../shared/chat-origin.js";
+import { isRemoteUserOrigin, isUserKeyboardOrigin } from "../../shared/chat-origin.js";
 import { stagedOriginForInput } from "../../shared/staged-origins.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -31,7 +31,7 @@ export function initialToolTrustOrigin(inputOrigin: ChatInputOrigin, turnInput: 
     return "agent-message";
   }
   // Preserve staged-origin provenance through tools; it never becomes keyboard-authored input.
-  if (inputOrigin === "surface-user" || inputOrigin === "tailnet-surface" || inputOrigin === "platform-bridge") {
+  if (inputOrigin === "surface-user" || isRemoteUserOrigin(inputOrigin)) {
     return inputOrigin;
   }
   // Resolve registered origins centrally so newly added kinds cannot default to untainted arguments.

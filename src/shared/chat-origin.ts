@@ -23,6 +23,8 @@ export type ChatInputOrigin =
   | "tailnet-surface"
   /** Verified paired webhooks carry separate controller authority and cannot inherit grants from another transport. */
   | "platform-bridge"
+  /** A job the owner wrote on another of their paired computers; carries that pairing as its authority. */
+  | "own-computer"
   | "queue-auto";
 
 /** Only the command port mints authority; actor ids are digests rather than raw remote logins. */
@@ -81,7 +83,20 @@ export interface PlatformBridgeAuthority {
   readonly bridgeGuard: PlatformBridgeGuard;
 }
 
-export type RemoteControllerAuthority = TailnetControllerAuthority | PlatformBridgeAuthority;
+/** The owner at another of their computers, for one job. In force only as long as the pairing is. */
+export interface OwnComputerAuthority {
+  readonly kind: "own-computer";
+  readonly actorId: `own-computer:${string}`;
+  /** The pairing is neither cut off nor expired. */
+  readonly isCurrent: () => boolean;
+}
+
+export type RemoteControllerAuthority = TailnetControllerAuthority | PlatformBridgeAuthority | OwnComputerAuthority;
+
+/** Input origins of a remote user; none of them counts without its bound authority. */
+export function isRemoteUserOrigin(origin: string | undefined): boolean {
+  return origin === "tailnet-surface" || origin === "platform-bridge" || origin === "own-computer";
+}
 
 /** Malformed, partial, revoked, or failing paired authority denies; missing guards never imply a durable share. */
 function isTailnetPairedShareCurrent(
@@ -108,6 +123,7 @@ export function isRemoteControllerAuthorityCurrent(
     return isTailnetPairedShareCurrent(authority);
   }
   try {
+    if (authority.kind === "own-computer") return authority.isCurrent() === true;
     return authority.bridgeGuard.isCurrent(authority.bridgeBinding) === true;
   } catch {
     return false;

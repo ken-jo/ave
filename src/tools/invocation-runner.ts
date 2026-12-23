@@ -94,6 +94,7 @@ import { PermissionManager, requiredTier, type PermissionCheckResult } from "../
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
   isRemoteControllerBoundToSession,
+  isRemoteUserOrigin,
   remoteControllerOriginOf,
 } from "../shared/chat-origin.js";
 import {
@@ -962,7 +963,7 @@ async function runToolInvocationAttempt(
     // connection. Recheck before any pre-hook, path prompt, or approval can
     // retain authority after the owner has removed that specific share.
     // Direct ToolExecutor.execute calls bypass runTurn normalization; a transport-origin label never authenticates its caller.
-    if (!isRemoteControllerBoundToSession(permissionContext.remoteControllerAuthority, sessionId) || ((permissionContext.trustOrigin === "tailnet-surface" || permissionContext.trustOrigin === "platform-bridge") && permissionContext.remoteControllerAuthority === undefined)) {
+    if (!isRemoteControllerBoundToSession(permissionContext.remoteControllerAuthority, sessionId) || (isRemoteUserOrigin(permissionContext.trustOrigin) && permissionContext.remoteControllerAuthority === undefined)) {
       const reason = "remote-controller-revoked";
       const msg = t("be_executor.permBlockDeny", {
         name: toolUse.name,

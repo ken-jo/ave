@@ -35,6 +35,8 @@ export interface OwnComputerSender {
   /** Ask each paired computer whether it still takes this one. */
   check(): Promise<void>;
   state(id: string): OutgoingState;
+  /** Where a paired computer answers now, and the key it knows this one by. */
+  access(id: string): Promise<{ readonly origin: string; readonly key: string } | null>;
   cut(id: string): Promise<boolean>;
 }
 
@@ -180,6 +182,13 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
     },
 
     state: (id) => states.get(id) ?? "offline",
+
+    async access(id) {
+      const computer = records.current().outgoing.find((entry) => entry.id === id);
+      const key = keys()[id];
+      const target = computer && key ? (await computers())?.others.find(({ nodeId }) => nodeId === computer.nodeId) : undefined;
+      return target?.online && key ? { origin: target.origin, key } : null;
+    },
 
     async cut(id) {
       const computer = records.current().outgoing.find((entry) => entry.id === id);
