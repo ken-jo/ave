@@ -241,11 +241,12 @@ vi.mock("../../permissions/mxc-windows.js", async (importOriginal) => {
     }),
   };
 });
-// Stands for the warm path-facts session: notes which pins run inside it, and can end it as a dead session would.
-const warm = vi.hoisted(() => ({ depth: 0, dead: false }));
+// Stands for the warm path-facts session: notes which pins run inside it, and can leave it out or end it as a closed one would.
+const warm = vi.hoisted(() => ({ depth: 0, absent: false, dead: false }));
 vi.mock("../../shared/windows-boot-path-facts.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../shared/windows-boot-path-facts.js")>(),
   withWindowsRuntimePathFacts: <T>(check: () => T): T => {
+    if (warm.absent) return check();
     warm.depth += 1;
     try { return check(); } finally { warm.depth -= 1; }
   },
@@ -740,12 +741,13 @@ describe("prepareMxcShellLaunch", () => {
     }
   });
 
-  describe("a parser launch's warm path-facts session", () => {
+  describe("a launch's warm path-facts session", () => {
     const read = String.raw`C:\work\reading`;
     type PolicyOptions = Parameters<typeof policyPipe.openMxcPolicyPipe>[2];
     // Every pin the launch makes, in order, and whether it ran inside the warm session.
-    const launchPins = async (holdPathFactsSession: boolean, afterPrepare?: () => void, assertCommand?: () => void, assertSpawnDirectory?: () => void) => {
+    const launchPins = async (session: boolean, afterPrepare?: () => void, assertCommand?: () => void, assertSpawnDirectory?: () => void) => {
       relay();
+      warm.absent = !session;
       let policy: PolicyOptions;
       const pipe = vi.spyOn(policyPipe, "openMxcPolicyPipe").mockImplementation(async (_bytes, _pipe, options) => {
         policy = options;
@@ -768,7 +770,6 @@ describe("prepareMxcShellLaunch", () => {
           ...INPUT,
           commandLine: "x".repeat(25_000),
           filesystem: { ...INPUT.filesystem, allowRead: [read] },
-          ...(holdPathFactsSession ? { holdPathFactsSession } : {}),
           ...(assertCommand ? { assertCommand } : {}),
         }, lifecycle);
         expect(launch.argv[1]).toBe("--config");
@@ -785,6 +786,7 @@ describe("prepareMxcShellLaunch", () => {
       }
     };
     afterEach(() => {
+      warm.absent = false;
       warm.dead = false;
       h.replaced.clear();
     });
@@ -836,7 +838,39 @@ describe("prepareMxcShellLaunch", () => {
       expect(held.pins.filter(pin => !pin.warm)).toEqual([]);
     });
 
-    it.runIf(process.platform === "win32")("fails closed when the session dies before a verify, with no pin outside it", async () => {
+    it.runIf(process.platform === "win32")("asks for the watched folders at activation inside the session", async () => {
+      relay();
+      configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false });
+      const root = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-shell-watch-")));
+      const cwd = join(root, "project");
+      const home = join(root, "home");
+      mkdirSync(cwd);
+      mkdirSync(home);
+      vi.stubEnv("AVE_HOME", home);
+      const children = [join(cwd, ".ave", "commands"), join(cwd, ".ave", "hooks")];
+      const lifecycle = createContainedShellLifecycle();
+      try {
+        const launch = await prepareMxcShellLaunch({ ...INPUT, cwd,
+          filesystem: { ...INPUT.filesystem, allowWrite: [cwd], denyWrite: children, requiredWriteDenies: children },
+          exists: (path) => existsSync(path) || path.endsWith("wxc-exec.exe"),
+        }, lifecycle);
+        const realPin = windowsPathFacts.pinWindowsPaths;
+        const inSession: boolean[] = [];
+        vi.spyOn(windowsPathFacts, "pinWindowsPaths").mockImplementation((paths, options) => {
+          inSession.push(warm.depth > 0);
+          return realPin(paths, options);
+        });
+        launch.activate();
+        expect(watchedProtectedRows()).toEqual(expect.arrayContaining(children));
+        expect(inSession.length).toBeGreaterThan(children.length);
+        expect(inSession).not.toContain(false);
+      } finally {
+        await lifecycle.dispose();
+        rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it.runIf(process.platform === "win32")("fails closed when the session is closed before a verify, with no pin outside it", async () => {
       const held = await launchPins(true, () => { warm.dead = true; });
       expect(held.release).toMatch(/ObligationRefusedError|session is closed/u);
       expect(held.pins.filter(pin => !pin.warm)).toEqual([]);
