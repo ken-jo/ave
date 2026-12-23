@@ -225,8 +225,9 @@ export interface HeldFileOperations {
    * `stop` aborting before the removal is let go ends it `cancelled`.
    */
   remove(directory: HeldDirectory, name: string, proceed: Proceed, stop: AbortSignal, staged: FileIdentity): Promise<"removed" | "absent" | "cancelled">;
-  /** The identity of the file `name` in `directory`, or null when nothing is there; anything but a file is refused as `source`. */
-  stamp(directory: HeldDirectory, name: string): Promise<FileIdentity | null>;
+  /** The identity of the file `name` in `directory`, or null when nothing is there; anything but a file is refused as `source`. With
+   * `written`, an empty file counts as not there. */
+  stamp(directory: HeldDirectory, name: string, written?: boolean): Promise<FileIdentity | null>;
   /** Remove files and links directly in `directory`. The boot sweep preserves records for held recovery. */
   sweep(directory: HeldDirectory, keepRecords?: boolean): Promise<number>;
   listRecords(directory: HeldDirectory): Promise<string[]>;
@@ -825,11 +826,11 @@ function descriptorFileOperations(beforeRename?: (from: string, to: string) => v
       if (RECORD_NAME.test(name)) throw new Error("cleanup records require a verified stamp");
       return purgeStaged(fd, name, staged);
     }),
-    stamp: async (directory, name) => holdingSync(directory, (fd) => {
+    stamp: async (directory, name, written = false) => holdingSync(directory, (fd) => {
       const info = lstatSync(inHeld(fd, name), { bigint: true, throwIfNoEntry: false });
       if (info === undefined) return null;
       if (!info.isFile()) throw new HeldDirectoryRefusedError("source");
-      return identityOf(info);
+      return written && info.size === 0n ? null : identityOf(info);
     }),
     recover: async (directory, name, original, identity) => {
       try {
@@ -1505,8 +1506,8 @@ function helperFileOperations(withHelper: <T>(launch: (helper: string) => T) => 
       return oneOf(helper, await run(["--dir-remove", ...directoryArguments(directory), name, "--expect", expect], proceed, stop),
         ["removed", "absent", "cancelled"] as const);
     },
-    stamp: async (directory, name) => {
-      const answer = await run(["--dir-stamp", ...directoryArguments(directory), name], go, UNSTOPPED);
+    stamp: async (directory, name, written = false) => {
+      const answer = await run(["--dir-stamp", ...directoryArguments(directory), name, ...(written ? ["--written"] : [])], go, UNSTOPPED);
       if (answer === "absent") return null;
       const file = parseRecordFile(STAMP_LINE.exec(answer)?.[1] ?? "", parseInode);
       if (file === null) throw new HeldFileHelperUnavailableError(helper, `it answered ${JSON.stringify(answer)}, not a stamp`);
