@@ -9,7 +9,9 @@ import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
 import { removeLinksUnder } from "../../__tests__/support/tmp-dir-teardown.js";
 import { admitMxcLists, rankAdmittedMxcLists, rankMxcLists } from "../../__tests__/support/mxc-policy-rows.js";
 import type { MxcShellPolicyLists } from "../../tools/mxc-shell-launch.js";
-import { shellPolicyModel } from "../../tools/mxc-shell-launch.js";
+import { observeMxcShellFilesystem, shellPolicyModel } from "../../tools/mxc-shell-launch.js";
+import { _powerShellMxcFilesystemForTest } from "../../tools/shell-tools.js";
+import { enclosingGitMetadataRows } from "../enclosing-repository-policy.js";
 import * as gitDiscovery from "../mxc-git-discovery.js";
 import { t } from "../../i18n/index.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -101,7 +103,7 @@ describe("missing deny parents", () => {
       const orphan = join(store, "modules", "child", "config.worktree");
       const commondir = join(store, "commondir");
       const denyWrite = [...configs, commondir];
-      const rows = { ...policy([]), allowWrite: [workspace], denyWrite, requiredWriteDenies: denyWrite };
+      const rows = { ...policy([]), allowWrite: [workspace], denyWrite, requiredWriteDenies: denyWrite, ownWorktreeConfigs: [...configs, orphan] };
       const supported = vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
       const watched = [watchedUnder(store)(configs[0]), watchedUnder(registration)(configs[1])];
       expect(rankAdmittedMxcLists(rows)).toEqual({ readwrite: [workspace], readonly: configs, denied: [commondir], watched });
@@ -1159,6 +1161,111 @@ describe("excepted deny outcomes", () => {
         .toThrow(`Windows sandbox policy left a deny without an outcome: ${certs}`);
     });
   });
+});
+
+describe.runIf(process.platform === "win32")("absent config.worktree names of a repository with linked worktrees", () => {
+  const config = (store: string): string => join(store, "config.worktree");
+  const worktreeConfigs = (paths: readonly string[] = []): string[] => paths.filter(path => win32.basename(path) === "config.worktree").sort();
+
+  // A repository with its linked worktrees, as git lays them out.
+  function repository(parent: string, names: readonly string[]) {
+    const main = join(parent, "main");
+    const common = join(main, ".git");
+    mkdirSync(join(common, "objects", "info"), { recursive: true });
+    mkdirSync(join(common, "refs"));
+    writeFileSync(join(common, "HEAD"), "ref: refs/heads/main\n");
+    writeFileSync(join(common, "config"), "[extensions]\n\tworktreeConfig = true\n");
+    const linked = names.map((name) => {
+      const root = join(parent, name);
+      const store = join(common, "worktrees", name);
+      mkdirSync(root);
+      mkdirSync(store, { recursive: true });
+      writeFileSync(join(root, ".git"), `gitdir: ${store}\n`);
+      writeFileSync(join(store, "gitdir"), `${join(root, ".git")}\n`);
+      writeFileSync(join(store, "commondir"), "../..\n");
+      writeFileSync(join(store, "HEAD"), "ref: refs/heads/main\n");
+      return { root, store };
+    });
+    return { main, common, linked };
+  }
+
+  function shellLists(roots: readonly string[]): MxcShellPolicyLists {
+    const read = { allowRead: [], denyRead: [], floorPierces: [] } as unknown as ReturnType<typeof getBuiltinShellReadPolicy>;
+    return { ..._powerShellMxcFilesystemForTest(roots, read, []).filesystem, protectedFloor: [] };
+  }
+
+  const holderGrants = (roots: string[]) => rankMxcFilesystem(admitMxcExtensionFilesystem({ allowRead: [], allowWrite: roots },
+    { readRoots: [], writeRoots: roots, hostStorageRoots: [] }).model);
+
+  // Every other name is refused as a whole, as on a runtime that cannot hold it.
+  function expectHeld(roots: string[], own: readonly string[], others: readonly string[]) {
+    const lists = shellLists(roots);
+    const shell = rankAdmittedMxcLists(lists);
+    for (const grants of [shell, holderGrants(roots), rankMxcLists(lists, existsSync)]) {
+      expect(worktreeConfigs(grants.readonly)).toEqual(own.map(config).sort());
+      expect(worktreeConfigs(grants.watched?.map(row => typeof row === "string" ? row : row.path))).toEqual(own.map(config).sort());
+      expect(worktreeConfigs(grants.denied)).toEqual(others.map(config).sort());
+    }
+    return shell;
+  }
+
+  it("holds them in the launch's own Git directory and common directory only", () => withMxcWorkspace((parent) => {
+    vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+    const { main, common, linked: [first, second] } = repository(parent, ["first", "second"]);
+    if (first === undefined || second === undefined) throw new Error("The fixture has no linked worktrees");
+    expectHeld([main], [common], [first.store, second.store]);
+    expectHeld([first.root, common], [common, first.store], [second.store]);
+    // Two write roots: each one's own.
+    expectHeld([main, second.root], [common, second.store], [first.store]);
+    // A repository beneath a write root is no write root: nothing is stated for it.
+    const nested = join(main, "vendor", "nested", ".git");
+    mkdirSync(nested, { recursive: true });
+    writeFileSync(join(nested, "HEAD"), "ref: refs/heads/main\n");
+    expectHeld([main], [common], [first.store, second.store]);
+  }));
+
+  it("adds no watched row for 25 linked worktrees", () => withMxcWorkspace((parent) => {
+    vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+    const { main, common, linked } = repository(parent, Array.from({ length: 25 }, (_, index) => `linked-${index}`));
+    const supported = expectHeld([main], [common], linked.map(({ store }) => store));
+    const stores = join(common, "worktrees");
+    expect((supported.watched ?? []).filter(row => isWindowsPathAtOrUnder(row.path, stores))).toEqual([]);
+  }));
+
+  it("releases silently when another linked worktree is removed during the run", async () => {
+    const parent = realpathSync.native(mkdtempSync(join(tmpdir(), "mxc-worktree-removed-")));
+    try {
+      configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+      vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+      const { main, common, linked: [, second] } = repository(parent, ["first", "second"]);
+      if (second === undefined) throw new Error("The fixture has no second linked worktree");
+      const grants = rankAdmittedMxcLists(shellLists([main]));
+      const claim = claimMxcWatchedRows(grants.watched ?? [], { commandId: "worktree-removed" });
+      claim.start();
+      rmSync(second.store, { recursive: true });
+      rmSync(second.root, { recursive: true });
+      await expect(claim.release()).resolves.toBeUndefined();
+      expect(worktreeConfigs(grants.watched?.map(({ path }) => path))).toEqual([config(common)]);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  it("holds both names of an enclosing repository and no other worktree's", () => withMxcWorkspace((parent) => {
+    vi.spyOn(gitDiscovery, "hostSupportsVacantGitRows").mockReturnValue(true);
+    const { common, linked: [first] } = repository(parent, ["first", "second"]);
+    if (first === undefined) throw new Error("The fixture has no linked worktree");
+    const project = join(first.root, "project");
+    mkdirSync(project);
+    const marker = join(first.root, ".git");
+    const { observation: { grants } } = observeMxcShellFilesystem({ cwd: project, filesystem: shellLists([project]),
+      gitDiscovery: { project, vacantWriteDenies: [join(project, ".git")] },
+      enclosingRepository: { root: first.root, marker, markerFile: true, gitdir: first.store, common,
+        rows: enclosingGitMetadataRows(first.store, common, []), movementPins: [marker, first.store, common], verify: () => {} } });
+    const own = [config(common), config(first.store)].sort();
+    expect(worktreeConfigs(grants.readonly)).toEqual(own);
+    expect(worktreeConfigs(grants.watched?.map(({ path }) => path))).toEqual(own);
+  }));
 });
 
 describe.runIf(process.platform === "win32")("contained Git discovery rows", () => {

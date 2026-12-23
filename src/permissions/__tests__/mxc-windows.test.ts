@@ -394,7 +394,7 @@ describe("rankMxcFilesystem", () => {
       const store = join(project, "store");
       const file = join(store, "config.worktree");
       mkdirSync(store);
-      const model = shellPolicyModel({ allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [file], protectedFloor: [] });
+      const model = shellPolicyModel({ allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [file], ownWorktreeConfigs: [file], protectedFloor: [] });
       const scan = { deadline: Number.POSITIVE_INFINITY };
       const scanned = rankMxcFilesystem(model, undefined, scan);
       expect(scanned).toEqual(rankMxcFilesystem(model));
@@ -407,7 +407,8 @@ describe("rankMxcFilesystem", () => {
       rmSync(file);
       const marker = join(project, ".git");
       mkdirSync(marker);
-      const local = shellPolicyModel({ allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [join(marker, "config.worktree")], protectedFloor: [] });
+      const local = shellPolicyModel({ allowWrite: [project], allowRead: [], denyRead: [], denyWrite: [join(marker, "config.worktree")],
+        ownWorktreeConfigs: [join(marker, "config.worktree")], protectedFloor: [] });
       expect(rankMxcFilesystem(local, undefined, scan)).toEqual({ readwrite: [project], readonly: [], denied: [marker] });
     } finally {
       supported.mockRestore();

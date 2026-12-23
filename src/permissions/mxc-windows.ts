@@ -1098,6 +1098,7 @@ export interface MxcPolicyRows {
   // The write floor.
   readonly writeFloor: readonly string[];
   readonly requiredWriteDenies: readonly string[];
+  readonly ownWorktreeConfigs: readonly string[];
   // The protected read floor (`secrets` rows). A grant at or beneath one is dropped.
   readonly protectedFloor: readonly string[];
   // Host-minted pierces. A grant at or beneath one is not dropped by the floor.
@@ -1131,6 +1132,7 @@ export function mxcPolicyRows(model: PolicyModel): MxcPolicyRows {
     readDenies: paths((row) => isPolicyFloorRow(row) && row.access === "denied" && row.reason !== "secrets" && row.reason !== "user-deny"),
     writeFloor: paths((row) => isPolicyFloorRow(row) && row.access === "ro"),
     requiredWriteDenies: paths((row) => row.reason === "required-write-deny"),
+    ownWorktreeConfigs: paths((row) => isPolicyFloorRow(row) && row.ownWorktreeConfig === true),
     protectedFloor: paths((row) => row.reason === "secrets"),
     floorPierces: paths((row) => row.reason === "floor-pierce"),
     userDenies: paths((row) => row.reason === "user-deny"),
@@ -1151,6 +1153,7 @@ export function rankMxcRowsBySpelling(
   const protectedFloor = windowsPaths(rows.protectedFloor);
   const denyWrite = windowsPaths(rows.writeFloor);
   const requiredWriteDenies = new Set(rows.requiredWriteDenies.map(foldPath));
+  const ownWorktreeConfigs = new Set(rows.ownWorktreeConfigs.map(foldPath));
   const pierces = rows.floorPierces;
   const userDenies = windowsPaths(rows.userDenies);
   // A relative row is unanchored, as a pattern is: it applies wherever the shell reads, so it is expanded rather than dropped.
@@ -1191,7 +1194,7 @@ export function rankMxcRowsBySpelling(
   const heldAbsent: string[] = [];
   for (const deny of dedupe(denyWrite)) {
     if (!readwrite.some((grant) => strictlyUnder(deny, grant))) continue;
-    const absentHeld = !exists(deny) && absentHeldName(deny, exists(winPath.dirname(deny)));
+    const absentHeld = !exists(deny) && absentHeldName(deny, exists(winPath.dirname(deny)), ownWorktreeConfigs.has(foldPath(deny)));
     if ((exists(deny) || absentHeld) && !readDenied(deny)) {
       readonlyOut.push(deny);
       if (absentHeld) heldAbsent.push(deny);
@@ -1305,10 +1308,12 @@ function obligationRowsOf(model: PolicyModel): {
   readonly rows: readonly ObligationRow[]; readonly patterns: readonly string[]; readonly userPatterns: readonly string[];
   readonly required: ReadonlySet<string>;
   readonly otherWriteDenies: ReadonlySet<string>;
+  readonly ownWorktreeConfigs: ReadonlySet<string>;
 } {
   const rows: ObligationRow[] = [];
   const required = new Set<string>();
   const otherWriteDenies = new Set<string>();
+  const ownWorktreeConfigs = new Set<string>();
   const patterns = new Set<string>();
   const userPatterns = new Set<string>();
   let sessionRoot: string | undefined;
@@ -1319,6 +1324,7 @@ function obligationRowsOf(model: PolicyModel): {
         rows.push({ spelling, polarity: { effect: "deny", access: "write" }, source: "per-command" });
         if (row.reason === "required-write-deny") required.add(spelling.path);
         else otherWriteDenies.add(foldPath(spelling.path));
+        if (row.ownWorktreeConfig === true) ownWorktreeConfigs.add(foldPath(spelling.path));
       }
       else if (isMxcReadPattern(row.path)) {
         patterns.add(stripExtendedPathPrefix(spelling.path));
@@ -1335,7 +1341,7 @@ function obligationRowsOf(model: PolicyModel): {
       rows.push({ spelling, polarity: { effect: "allow", access: row.access === "rw" ? "write" : "read" }, source: row.reason === "user-grant" ? "settings" : "per-command" });
     }
   }
-  return { rows, patterns: [...patterns], userPatterns: [...userPatterns], required, otherWriteDenies };
+  return { rows, patterns: [...patterns], userPatterns: [...userPatterns], required, otherWriteDenies, ownWorktreeConfigs };
 }
 
 interface CanonicalPatternDeny extends SpelledPatternDeny {
@@ -1589,7 +1595,7 @@ export function rankMxcFilesystem(
   const gitDiscovery = discoveryOrScan !== undefined && "project" in discoveryOrScan ? discoveryOrScan : undefined;
   const scan = discoveryOrScan !== undefined && "deadline" in discoveryOrScan ? discoveryOrScan : protectedReadScan;
   return withLocalityDecision(() => {
-    const { patterns, userPatterns, required, otherWriteDenies, rows } = obligationRowsOf(model);
+    const { patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs, rows } = obligationRowsOf(model);
     const measured = gitDiscovery === undefined ? undefined : measureMxcGitMarkers(gitDiscovery);
     const markers = measured?.markers ?? [];
     const discoveryRows = markers.map(({ path }): ObligationRow => ({
@@ -1608,7 +1614,7 @@ export function rankMxcFilesystem(
         || marker.vacant !== (entry.kind === "missing")) throw gitDiscoveryParentRefused(marker.path);
     }
     if (scan === undefined) {
-      return rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, retainPaths, gitDiscovery);
+      return rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs, retainPaths, gitDiscovery);
     }
     try {
       scan.signal?.throwIfAborted();
@@ -1621,7 +1627,7 @@ export function rankMxcFilesystem(
         if (++visited > MXC_PATTERN_WALK_LIMIT) throw new Error("Protected read walk exceeds the entry ceiling");
         assertWithinDeadline();
       };
-      const ranked = rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies,
+      const ranked = rankAdmittedMxcFilesystem(admitted, patterns, userPatterns, required, otherWriteDenies, ownWorktreeConfigs,
         retainPaths, gitDiscovery, spend, scan.gitLayouts, scan.requiredPaths, scan.ordinaryReadRoot);
       assertWithinDeadline();
       return ranked;
@@ -1643,6 +1649,7 @@ function admitMxcObligationRows(rows: readonly ObligationRow[]): ObligationSet {
 function rankAdmittedMxcFilesystem(
   set: ObligationSet, requestedPatterns: readonly string[], userPatterns: readonly string[], required: ReadonlySet<string>,
   otherWriteDenies: ReadonlySet<string>,
+  ownWorktreeConfigs: ReadonlySet<string>,
   retainPaths?: (paths: readonly MxcRankedPath[]) => void,
   gitDiscovery?: MxcGitDiscoveryScope,
   spend?: () => void,
@@ -1752,13 +1759,16 @@ function rankAdmittedMxcFilesystem(
   const denied = [...activeReadDenies];
   const heldAbsent = heldMarkers.filter(entry => entry.kind === "missing" && writes.some(grant => inside(grant, entry)));
   const markerKeys = new Set(heldMarkers.map(entry => windowsPathKey(entry.target)));
+  // By object: another row may spell the same name through a link.
+  const ownConfigs = new Set(writeDenies.filter(entry => ownWorktreeConfigs.has(foldPath(entry.origin.row))).map(entry => windowsPathKey(entry.target)));
   for (const deny of writeDenies) {
     if (markerKeys.has(windowsPathKey(deny.target))) continue;
     if (!writes.some(grant => inside(grant, deny))) continue;
     const denyDepth = Math.max(-1, ...activeReadDenies.filter(read => within(read, deny)).map(read => read.chain.length));
     const grantDepth = Math.max(-1, ...allows.filter(grant => within(grant, deny)).map(grant => grant.chain.length));
     if (deny.kind === "missing" && denyDepth < grantDepth
-      && absentHeldName(deny.target, foldPath(winPath.dirname(deny.target)) === foldPath(deny.anchorTarget))) {
+      && absentHeldName(deny.target, foldPath(winPath.dirname(deny.target)) === foldPath(deny.anchorTarget),
+        ownConfigs.has(windowsPathKey(deny.target)))) {
       reads.push(deny);
       heldAbsent.push(deny);
     }
@@ -1892,16 +1902,14 @@ function rankAdmittedMxcFilesystem(
 // run in a quarantine violation.
 // Git also stops on an unreadable config.worktree when extensions.worktreeConfig is on. That file can name programs git runs,
 // so it is held this way only on a runtime proven to block creating it; elsewhere it stays denied.
-function absentHeldName(target: string, parentExists: boolean): boolean {
+// Only the launch's own: git run in its checkouts does not read another worktree's file, and each watched row costs an identity
+// read per command and ends the run when its folder is removed meanwhile.
+function absentHeldName(target: string, parentExists: boolean, ownWorktreeConfig: boolean): boolean {
   if (!parentExists) return false;
-  if (isWorktreeConfig(target)) return hostSupportsVacantGitRows();
+  if (ownWorktreeConfig && /^config\.worktree$/iu.test(winPath.basename(target))) return hostSupportsVacantGitRows();
   const parent = winPath.dirname(target);
   return /^(?:http-)?alternates$/iu.test(winPath.basename(target))
     && /^info$/iu.test(winPath.basename(parent)) && /^objects$/iu.test(winPath.basename(winPath.dirname(parent)));
-}
-
-function isWorktreeConfig(path: string): boolean {
-  return /^config\.worktree$/iu.test(winPath.basename(path));
 }
 
 // The MXC 1.1.0 one-shot request Ave launches. Only the fields Ave sets.
