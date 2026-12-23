@@ -444,17 +444,18 @@ describe("AcpSubscriptionRuntimeClient security boundary", () => {
     }
   });
   it.each([
-    ["a script", "#!/usr/bin/env node\n", "acp-runtime-native-required"],
-    ["a native program", nativeExecutableBytes("win32"), "acp-operation-failed"],
-  ] as const)("says what to do when %s cannot run, for the check and for the sign-in", async (_what, content, code) => {
+    ["a script that finds no interpreter", "#!/usr/bin/env node\n", 127, "acp-runtime-native-required"],
+    ["a script that ran and failed", "#!/usr/bin/env node\n", 1, "acp-operation-failed"],
+    ["a native program", nativeExecutableBytes("win32"), 127, "acp-operation-failed"],
+  ] as const)("says what to do about %s, for the check and for the sign-in", async (_what, content, exit, code) => {
     const { client, child, executable, spawnCalls } = createLoginHarness("kimi-code");
     writeFileSync(executable, content);
     const verification = expect(client.verify()).rejects.toMatchObject({ code });
     await vi.waitFor(() => expect(spawnCalls).toHaveLength(1));
-    child.emit("close", 127);
+    child.emit("close", exit);
     await verification;
     await client.startDeviceCodeLogin();
-    child.emit("close", 127);
+    child.emit("close", exit);
     await expect(client.getStatus()).rejects.toMatchObject({ code: code === "acp-operation-failed" ? "acp-login-failed" : code });
   });
 

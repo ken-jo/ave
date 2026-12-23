@@ -100,6 +100,11 @@ export class AcpSubscriptionRuntimeError extends Error {
   }
 }
 
+/** The program never ran: the system could not start it, or its script's launcher found no interpreter. */
+class AcpProgramNotStartedError extends AcpSubscriptionRuntimeError {}
+
+const isNotStartedExit = (code: number | null): boolean => code === 126 || code === 127;
+
 export interface AcpSubscriptionRuntimeClientOptions {
   provider: AcpSubscriptionProviderId;
   // Existing, app-owned isolated data root for exactly one provider.
@@ -120,6 +125,7 @@ export interface AcpSubscriptionRuntimeClientOptions {
 interface PendingLogin {
   window: OAuthLoginAttempt;
   executable: string;
+  notStarted: boolean;
   child: ChildProcess;
   timer: NodeJS.Timeout;
   outputBytes: number;
@@ -505,6 +511,8 @@ export class AcpSubscriptionRuntimeClient {
         this.status = { ...this.status, version: found.checked.version };
         return this.currentStatus();
       }
+      // A sign-out is known until the person signs in again or the file changes.
+      if (found?.checked && this.status.connection === "signed-out") return this.currentStatus();
       this.verified = false;
       this.status = found ? unverifiedStatus(this.options.provider) : unavailableStatus(this.options.provider);
     } catch {
@@ -588,6 +596,7 @@ export class AcpSubscriptionRuntimeClient {
       const pending = {
         window: new OAuthLoginAttempt(),
         executable,
+        notStarted: false as boolean,
         child,
         timer: undefined as unknown as NodeJS.Timeout,
         outputBytes: 0,
@@ -617,8 +626,12 @@ export class AcpSubscriptionRuntimeClient {
       );
       child.stdout.on("data", (chunk: Buffer | string) => this.consumeLoginOutput(pending, "stdout", chunk));
       child.stderr.on("data", (chunk: Buffer | string) => this.consumeLoginOutput(pending, "stderr", chunk));
-      child.once("error", () => this.queueFinishPendingLogin(pending, "failed"));
+      child.once("error", () => {
+        pending.notStarted = true;
+        this.queueFinishPendingLogin(pending, "failed");
+      });
       child.once("close", (code: number | null) => {
+        if (isNotStartedExit(code)) pending.notStarted = true;
         this.queueFinishPendingLogin(pending, code === 0 ? "succeeded" : "failed");
       });
       return this.currentStatus();
@@ -714,7 +727,7 @@ export class AcpSubscriptionRuntimeClient {
     return (await this.requireChecked()).executable;
   }
 
-  // Asked only about a program that failed: a script runs when the system folders hold its interpreter.
+  // Asked only about a program that did not start: a script runs when the system folders hold its interpreter.
   private async isNative(executable: string): Promise<boolean> {
     try {
       const input = await openExecutableFile(executable);
@@ -733,7 +746,7 @@ export class AcpSubscriptionRuntimeClient {
     try {
       version = safeVersion(await this.runCommand(executable, this.manifest.probeArgs, true));
     } catch (error) {
-      if (!await this.isNative(executable)) throw new AcpSubscriptionRuntimeError("acp-runtime-native-required");
+      if (error instanceof AcpProgramNotStartedError && !await this.isNative(executable)) throw new AcpSubscriptionRuntimeError("acp-runtime-native-required");
       throw error;
     }
     // Ave's tool limits need this version of the program; older ones ignore them.
@@ -820,11 +833,11 @@ export class AcpSubscriptionRuntimeClient {
       stderrStream.on("data", () => {});
       child.once("error", () => {
         termination = forceKillManagedChildProcess(child, "acp subscription command error");
-        finish(new AcpSubscriptionRuntimeError("acp-runtime-unavailable"));
+        finish(new AcpProgramNotStartedError("acp-runtime-unavailable"));
       });
       child.once("close", (code: number | null) => {
         if (code === 0) finish();
-        else finish(new AcpSubscriptionRuntimeError("acp-operation-failed"));
+        else finish(new (isNotStartedExit(code) ? AcpProgramNotStartedError : AcpSubscriptionRuntimeError)("acp-operation-failed"));
       });
     });
   }
@@ -987,7 +1000,7 @@ export class AcpSubscriptionRuntimeClient {
       outcome === "succeeded" ? "unknown" : "signed-out",
     );
     if (outcome === "failed") {
-      this.completedLoginError = await this.isNative(pending.executable) ? "acp-login-failed" : "acp-runtime-native-required";
+      this.completedLoginError = pending.notStarted && !await this.isNative(pending.executable) ? "acp-runtime-native-required" : "acp-login-failed";
     }
   }
 

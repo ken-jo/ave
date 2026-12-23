@@ -163,6 +163,7 @@ describe.each(["kimi-code", "grok-build"] as const)("a %s program the person upd
             checks.push("version");
             setImmediate(() => { child.stdout.write("cli 1.0.0\n"); setImmediate(() => child.emit("close", 0)); });
           }
+          if (args[0] === "logout") setImmediate(() => child.emit("close", 0));
           child.stdin.on("data", (chunk: Buffer) => {
             for (const line of String(chunk).split("\n").filter(Boolean)) {
               const { id, method } = JSON.parse(line) as { id: number; method: string };
@@ -188,7 +189,7 @@ describe.each(["kimi-code", "grok-build"] as const)("a %s program the person upd
       codexClient: { stop: () => undefined } as unknown as CodexAppServerClient, acpRegistry: registry,
     });
     const turn = async () => { await (await created.openTextSession({ kind: "subscription", provider })).stop(); };
-    return { program, checks, turn, status: () => created.getStatus(provider), signOut: () => { signedIn = false; } };
+    return { program, checks, turn, status: () => created.getStatus(provider), logout: () => created.logout(provider), signOut: () => { signedIn = false; } };
   }
 
   it("answers the first turn after a restart, and the next one without a new check", async () => {
@@ -206,6 +207,16 @@ describe.each(["kimi-code", "grok-build"] as const)("a %s program the person upd
     await turn();
     expect(checks).toHaveLength(2);
     await expect(status()).resolves.toMatchObject({ runtime: "ready", connection: "connected" });
+  });
+
+  it.runIf(provider === "grok-build")("is not offered as merely unproven after a sign-out, until its file changes", async () => {
+    const { turn, logout, program, status } = await service();
+    await turn();
+    await logout();
+    await expect(status()).resolves.toMatchObject({ connection: "signed-out" });
+    await expect(turn()).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
+    installed(program, 1_700_000_100);
+    await expect(status()).resolves.toMatchObject({ runtime: "unverified", connection: "unknown" });
   });
 
   it("refuses the turn when the new program finds no sign-in", async () => {
