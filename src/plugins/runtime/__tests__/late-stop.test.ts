@@ -34,14 +34,14 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     expect(stopped).toEqual({ unfinished: [], leftHomes: [] });
   });
 
-  async function start(stopMs = 0) {
+  async function start(stopMs = 0, stop = `new Promise((done) => setTimeout(done, ${stopMs}))`) {
     const pluginsRoot = join(testDir, "plugins");
     const pluginDir = join(pluginsRoot, ID);
     const registryPath = join(pluginsRoot, "registry.json");
     const manifestPath = join(pluginDir, "plugin.json");
     await mkdir(pluginDir, { recursive: true });
     await writeFile(join(pluginDir, "entry.mjs"), `export default async function createPlugin(context) {
-  return { handlers: { late_stop_pid: async () => process.pid, late_stop_note: async () => context.config?.note ?? null }, stop: () => new Promise((done) => setTimeout(done, ${stopMs})) };
+  return { handlers: { late_stop_pid: async () => process.pid, late_stop_note: async () => context.config?.note ?? null }, stop: () => ${stop} };
 }`);
     await writeFile(manifestPath, JSON.stringify(servedAgentPluginsDocument({
       id: ID, name: "Late Stop", version: "1.0.0", entry: "entry.mjs", description: "Late stop fixture.",
@@ -144,6 +144,16 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     await expect(runtime.call("late_stop_pid")).resolves.toEqual(expect.any(Number));
     expect(await storedEnabled()).toBe(true);
   }, 30_000);
+
+  it("logs how and when a process that had to be killed ended", async () => {
+    const { runtime } = await start(0, "void setImmediate(() => { for (;;); })");
+    const logged = vi.spyOn(console, "log");
+    await runtime.restartPlugin(ID);
+    const ended = () => logged.mock.calls.find(([message]) => String(message).includes("plugin process ended"));
+    await vi.waitFor(() => expect(ended()).toBeDefined(), { timeout: 10_000 });
+    expect(ended()?.[1]).toEqual({ pluginId: ID, code: null, signal: expect.stringMatching(/^SIG(TERM|KILL)$/u), elapsedMs: expect.any(Number) });
+    await vi.waitFor(() => expect(card(runtime)?.loadStatus).toBe("loaded"), { timeout: 10_000 });
+  }, 20_000);
 
   it("takes the failure back when the end of the old process is confirmed late", async () => {
     const { runtime, confirm } = await startWithLateStop();
