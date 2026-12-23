@@ -504,7 +504,7 @@ it.each(["failed", "refused"] as const)("keeps progress and other reads responsi
         get: (key: keyof typeof DEFAULT_SETTINGS) => DEFAULT_SETTINGS[key],
         hasStoredSecret: async () => false,
       };
-      const memoryMap = createMemoryMapRuntime({ settingsService, singleHopNetworkFetch: vi.fn() } as unknown as IpcDeps, vi.fn());
+      const memoryMap = createMemoryMapRuntime({ settingsService, providerFetch: () => vi.fn() } as unknown as IpcDeps, vi.fn());
       const inventories = h.detectMxc.mock.calls.length + h.checkDeps.mock.calls.length;
       expect((await rendererSettingsSnapshot(settingsService as unknown as IpcDeps["settingsService"])).features ?? {})
         .not.toHaveProperty("sessionIndexingWithoutContainment");
@@ -957,7 +957,7 @@ it.each([
       hasStoredSecret: async () => false,
     };
     const resolveScope = vi.fn(() => { throw new Error("unexpected local build"); });
-    const memoryMap = createMemoryMapRuntime({ settingsService, singleHopNetworkFetch: vi.fn() } as unknown as IpcDeps, resolveScope);
+    const memoryMap = createMemoryMapRuntime({ settingsService, providerFetch: () => vi.fn() } as unknown as IpcDeps, resolveScope);
     const generalSettings = await rendererSettingsSnapshot(settingsService as unknown as IpcDeps["settingsService"]);
     const embeddingSettings = await memoryMap.settingsGet();
     expect.soft(Object.hasOwn(generalSettings.features ?? {}, "sessionIndexingWithoutContainment")).toBe(Boolean(available));

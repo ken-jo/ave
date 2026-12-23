@@ -1009,6 +1009,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_errorClassifier.contextLengthExceeded": "대화 컨텍스트가 모델의 최대 입력 한도를 넘었습니다 — 자동 압축 또는 새 대화가 필요합니다.",
   "be_errorClassifier.modelNotFound": "선택한 모델을 찾을 수 없습니다. 설정에서 모델을 확인해주세요.",
   "be_errorClassifier.networkError": "네트워크 연결 문제입니다.",
+  "be_errorClassifier.proxyUnreachable": "설정된 프록시가 연결을 받지 않습니다. 시스템 설정이나 HTTPS_PROXY 의 프록시를 확인하세요.",
+  "be_errorClassifier.proxyPassword": "설정된 프록시가 비밀번호를 요구하지만 Ave 에 비밀번호가 없습니다.",
+  "be_errorClassifier.proxyUnusable": "설정된 프록시를 사용할 수 없습니다. HTTP·HTTPS 프록시만 지원하며 SOCKS 는 지원하지 않습니다.",
   "be_errorClassifier.rateLimitWithReason": "프로바이더가 요청 한도로 거절했습니다 — 잠시 후 다시 시도하세요. 프로바이더 메시지: {reason}",
   "be_errorClassifier.unknownError": "오류가 발생했습니다: {raw}",
 

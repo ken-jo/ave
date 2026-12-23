@@ -509,6 +509,11 @@ export function isSelfHostedTrustedNetworkVendor(v: LLMVendor): boolean {
   return SELF_HOSTED_TRUSTED_NETWORK_VENDOR_IDS.has(v);
 }
 
+/** Vendors without a shared public service: the person always enters the address of their own server or resource. */
+export function hasNoOwnEndpoint(v: LLMVendor): boolean {
+  return v === "azure-foundry" || isSelfHostedTrustedNetworkVendor(v);
+}
+
 /** Include vendor endpoints and only the active preset so confinement does not admit unselected hosts. */
 export function llmRouteBaseUrls(input: {
   readonly vendors?: Readonly<Record<string, { readonly baseUrl?: string } | undefined>> | undefined;

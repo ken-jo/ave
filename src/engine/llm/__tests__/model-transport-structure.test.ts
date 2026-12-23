@@ -321,9 +321,9 @@ describe("model transport structure", () => {
     });
 
     it("rejects a chain fetch that starts to wait before its send without declaring it", () => {
-      const file = "src/main/safe-llm-fetch.ts";
+      const file = "src/main/chatgpt-plan/egress.ts";
       expect(mutate({
-        [file]: (source) => replaceOnce(source, "    const normalizedInput =", "    await Promise.resolve();\n    const normalizedInput ="),
+        [file]: (source) => replaceOnce(source, "    const method = requestMethod(input, init);", "    await Promise.resolve();\n    const method = requestMethod(input, init);"),
       })).toEqual([`${file}: a fetch that waits before its send is not declared with declareDeferredSend`]);
     });
 
@@ -331,8 +331,8 @@ describe("model transport structure", () => {
       expect(mutate({
         [CHAT_ROUTE]: (source) => replaceOnce(
           source,
-          "...(providerFetch ? { fetch: providerFetch } : {}),",
-          "fetch: async (input, init) => { await Promise.resolve(); return (providerFetch ?? fetch)(input, init); },",
+          "fetch: providerFetch,",
+          "fetch: async (input, init) => { await Promise.resolve(); return providerFetch(input, init); },",
         ),
       })).toEqual([`${CHAT_ROUTE}: a provider config carries a fetch that no reviewed constructor built`]);
     });

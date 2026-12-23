@@ -28,6 +28,18 @@ export function isDeterministicProviderRequestRejection(raw: string): boolean {
 export function classifyProviderError(raw: string): ClassifiedError {
   const lower = raw.toLowerCase();
 
+  // First, because a proxy's own status code would otherwise read as the provider's.
+  const proxy = /the configured proxy .*?(could not be reached|asks for a password|refused the connection|cannot be used)/.exec(lower)?.[1];
+  if (proxy !== undefined) {
+    return {
+      category: "network",
+      userMessage: proxy === "asks for a password"
+        ? t("be_errorClassifier.proxyPassword")
+        : proxy === "cannot be used" ? t("be_errorClassifier.proxyUnusable") : t("be_errorClassifier.proxyUnreachable"),
+      rawError: raw,
+    };
+  }
+
   if (/api_key|authentication|401|403|unauthorized/.test(lower)) {
     return {
       category: "api-key",

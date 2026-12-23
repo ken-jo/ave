@@ -29,7 +29,7 @@ export function createBootHostFixture(overrides: Partial<BootHost> = {}): BootHo
     encryption: unavailableSecretEncryption,
     networkFetch: fetchUnavailable,
     singleHopNetworkFetch: directHostFetchTransport(fetchUnavailable),
-    llmFetch: fetchUnavailable,
+    providerFetch: () => fetchUnavailable,
     exit: () => { throw new Error("test-host-exit"); },
     relaunch: () => { throw new Error("relaunch-unsupported"); },
     close: async () => {},

@@ -70,7 +70,7 @@ export interface MemoryMapRuntime {
 }
 
 export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapScopeResolver): MemoryMapRuntime {
-  const send = createMemoryProviderEgress(deps.singleHopNetworkFetch, MEMORY_EMBEDDING_ALLOWED_DOMAINS, entry => {
+  const send = createMemoryProviderEgress(deps.providerFetch("vendor"), MEMORY_EMBEDDING_ALLOWED_DOMAINS, entry => {
     logPermissionEvent('memory_provider_egress', entry.allowed
       ? { decision: 'allow', origin: entry.origin, method: permissionLogId(entry.method) }
       : { decision: 'deny', reasonCode: entry.reason }, entry.allowed ? 'info' : 'warn');

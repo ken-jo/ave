@@ -1,7 +1,7 @@
 import { afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { sseResponse } from "../../__tests__/support/sse-response.js";
-import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
+import { stubbedGlobalProviderFetch, unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { createSubscriptionRuntimeNamespace } from "../../__tests__/support/subscription-runtime-namespace.js";
 import { collectAsyncIterable as collect } from "../../__tests__/test-helpers.js";
 import { LlmReviewerProviderAdapter } from "../../boot/steps/reviewer-wiring.js";
@@ -115,7 +115,7 @@ function settingsService(llm: LLMSettings) {
 async function viaChat(wire: typeof fetch): Promise<{ text: string }> {
   vi.stubGlobal("fetch", wire);
   const provider = await buildProvider({
-    settingsService: settingsService(deepseekSettings()), networkFetch: unusedNetworkFetch,
+    settingsService: settingsService(deepseekSettings()), networkFetch: unusedNetworkFetch, providerFetch: stubbedGlobalProviderFetch,
   } as unknown as Parameters<typeof buildProvider>[0]);
   assert(provider);
   return textOf(await collect(provider.streamTurn({ ...TURN, model: "deepseek-flash" })));
@@ -124,7 +124,7 @@ async function viaChat(wire: typeof fetch): Promise<{ text: string }> {
 async function viaReviewer(wire: typeof fetch): Promise<{ text: string }> {
   vi.stubGlobal("fetch", wire);
   const plan = createSystemSubagentProviderPlan({
-    settingsService: settingsService(deepseekSettings()), networkFetch: unusedNetworkFetch,
+    settingsService: settingsService(deepseekSettings()), networkFetch: unusedNetworkFetch, providerFetch: stubbedGlobalProviderFetch,
   } as unknown as Parameters<typeof createSystemSubagentProviderPlan>[0], "deepseek");
   const provider = plan?.build("fixture-key");
   assert(provider);

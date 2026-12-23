@@ -1,3 +1,4 @@
+import { unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -71,12 +72,12 @@ beforeEach(() => {
   state.runWorker.mockReset();
   state.refreshAdmission.mockReset().mockImplementation(async () => ({ areSwitchesAvailable: () => state.releaseGateOpen }));
   state.status.mockReset().mockResolvedValue({ status: 'unconfigured' });
-  registerWindowsMemoryMapHandlers({ settingsService: { get: () => undefined, set: vi.fn(), hasStoredSecret: vi.fn(async () => false) } } as unknown as IpcDeps,
+  registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch, settingsService: { get: () => undefined, set: vi.fn(), hasStoredSecret: vi.fn(async () => false) } } as unknown as IpcDeps,
     raw => (raw as { projectRoot?: string } | undefined)?.projectRoot === '/denied' ? { ok: false, error: 'project-not-allowed' } : { ok: true, options: {} });
 });
 afterEach(() => { Object.defineProperty(process, 'platform', originalPlatform); });
 describe('memory retrieval embeddings over the memory-map runtime', () => {
-  const register = () => registerWindowsMemoryMapHandlers({
+  const register = () => registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
     settingsService: { get: (key: string) => key === 'memoryEmbedding' ? { source: 'local', localModelPath: '/example/model' } : undefined, set: vi.fn(), hasStoredSecret: vi.fn(async () => false) },
   } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
   it('embeds on the admitted inference route and keeps the result only while that route is still admitted', async () => {
@@ -168,7 +169,7 @@ describe('memory map host boundary', () => {
   const artifactDns: { lookup: (host: string, options: LookupAllOptions) => Promise<LookupAddress[]> } = dns;
 
   async function artifactDownloader(transport?: typeof fetch) {
-    registerWindowsMemoryMapHandlers({ singleHopNetworkFetch: transport, settingsService: { get: () => undefined } } as unknown as IpcDeps,
+    registerWindowsMemoryMapHandlers({ providerFetch: () => transport, settingsService: { get: () => undefined } } as unknown as IpcDeps,
       () => ({ ok: true, options: {} }));
     await invoke('modelStatus');
     assert.ok(state.downloadFile);
@@ -372,7 +373,7 @@ describe('memory map host boundary', () => {
     let live = true;
     const senderFrame = { url: 'file:///app/index.html' };
     const event = { ...hostEvent, senderFrame } as unknown as IpcMainInvokeEvent;
-    registerWindowsMemoryMapHandlers({ settingsService: { get: () => undefined } } as unknown as IpcDeps,
+    registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch, settingsService: { get: () => undefined } } as unknown as IpcDeps,
       () => ({ ok: true, options: { projectRoot: live ? '/example/first' : '/example/replacement' } }));
     if (change === 'sender') {
       state.build.mockImplementationOnce(async () => {
@@ -392,7 +393,7 @@ describe('memory map host boundary', () => {
   it('rechecks switch eligibility when a queued settings write runs', async () => {
     const firstWrite = deferred<void>();
     const set = vi.fn(async () => {}).mockImplementationOnce(() => firstWrite.promise);
-    registerWindowsMemoryMapHandlers({
+    registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
       settingsService: { get: () => undefined, hasStoredSecret: async () => false, set },
     } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
     state.releaseGateOpen = true;
@@ -414,7 +415,7 @@ describe('memory map host boundary', () => {
     const localModelPath = '/example/model';
     let config: WindowsMemoryEmbeddingConfig = { source: 'local', localModelPath };
     const set = vi.fn(async (_key: string, value: WindowsMemoryEmbeddingConfig) => { config = value; });
-    registerWindowsMemoryMapHandlers({
+    registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
       settingsService: { get: (key: string) => key === 'memoryEmbedding' ? config : undefined, hasStoredSecret: async () => false, set },
     } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
     state.localConfined = false;
@@ -460,7 +461,7 @@ describe('memory map host boundary', () => {
 
   it('takes a fresh decision before validating a configured model path', async () => {
     const config: WindowsMemoryEmbeddingConfig = { source: 'local', localModelPath: '/example/model' };
-    registerWindowsMemoryMapHandlers({
+    registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
       settingsService: { get: (key: string) => key === 'memoryEmbedding' ? config : undefined, set: vi.fn() },
     } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
     state.localConfined = false;
@@ -493,7 +494,7 @@ describe('memory map host boundary', () => {
   it('blocks a waiting host start as soon as a disable request joins the shared probe', async () => {
     let config: WindowsMemoryEmbeddingConfig = { source: 'local', localInferenceWithoutSandbox: true };
     const set = vi.fn(async (_key: string, value: WindowsMemoryEmbeddingConfig) => { config = value; });
-    registerWindowsMemoryMapHandlers({
+    registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
       settingsService: { get: (key: string) => key === 'memoryEmbedding' ? config : undefined, set, hasStoredSecret: async () => false },
     } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
     state.localConfined = false;
@@ -531,7 +532,7 @@ describe('memory map host boundary', () => {
     state.status.mockResolvedValue({ status: localModelPath ? 'ready' : 'unconfigured' });
     let config: WindowsMemoryEmbeddingConfig = { source: 'local', localModelPath };
     const set = vi.fn(async (_key: string, value: WindowsMemoryEmbeddingConfig) => { config = value; });
-    registerWindowsMemoryMapHandlers({
+    registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
       settingsService: {
         get: (key: string) => key === 'memoryEmbedding' ? config : undefined,
         hasStoredSecret: async (name: string) => name === 'llm.apiKey.openai',
@@ -564,7 +565,7 @@ describe('memory map host boundary', () => {
     const readMemoryPanelCatalog = vi.fn(() => ({ notes: [note] }));
     const options = { projectRoot: 'D:/workspace/example' };
     let authorized = true;
-    const { readSource } = registerWindowsMemoryMapHandlers({
+    const { readSource } = registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch,
       settingsService: { get: () => undefined },
       memoryManager: { readMemoryPanelCatalog, readManagedMemoryAt },
     } as unknown as IpcDeps, () => authorized ? { ok: true, options } : { ok: false, error: 'project-not-allowed' });
@@ -582,7 +583,7 @@ describe('memory map host boundary', () => {
   it('persists only host-versioned consent and clears it when returning to local', async () => {
     let config: unknown;
     const set = vi.fn(async (_key: string, value: unknown) => { config = value; });
-    registerWindowsMemoryMapHandlers({ settingsService: {
+    registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch, settingsService: {
       get: (key: string) => key === 'memoryEmbedding' ? config : key === 'llm' ? {} : {}, set,
       hasStoredSecret: async (key: string) => key === 'llm.apiKey.openai',
     } } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
@@ -599,7 +600,7 @@ describe('memory map host boundary', () => {
     let config: unknown; let release!: () => void; let started!: () => void;
     const waiting = new Promise<void>(resolve => { release = resolve; }); const entered = new Promise<void>(resolve => { started = resolve; });
     const set = vi.fn(async (_key: string, value: { source: string }) => { if (value.source === 'provider') { started(); await waiting; } config = value; });
-    registerWindowsMemoryMapHandlers({ settingsService: { get: (key: string) => key === 'memoryEmbedding' ? config : {}, set, hasStoredSecret: async (key: string) => key === 'llm.apiKey.openai' } } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
+    registerWindowsMemoryMapHandlers({ providerFetch: unusedProviderFetch, settingsService: { get: (key: string) => key === 'memoryEmbedding' ? config : {}, set, hasStoredSecret: async (key: string) => key === 'llm.apiKey.openai' } } as unknown as IpcDeps, () => ({ ok: true, options: {} }));
     const old = invoke('settingsSet', { source: 'provider', providerId: 'openai', modelId: 'text-embedding-3-small', endpointId: await providerEndpointId(), consent: true }); await entered;
     const local = invoke('settingsSet', { source: 'local' }); release();
     expect(await old).toEqual({ ok: false, error: 'request-stale' }); expect(await local).toMatchObject({ ok: true });
@@ -614,7 +615,7 @@ describe('memory map host boundary', () => {
     const entered = new Promise<void>(resolve => { started = resolve; });
     const set = vi.fn();
     const transport = vi.fn();
-    registerWindowsMemoryMapHandlers({ singleHopNetworkFetch: transport, settingsService: {
+    registerWindowsMemoryMapHandlers({ providerFetch: () => transport, settingsService: {
       get: (key: string) => key === 'llm' ? { vendors: { openai: { baseUrl } } } : undefined,
       set,
       hasStoredSecret: async (name: string) => {
@@ -637,7 +638,7 @@ describe('memory map host boundary', () => {
     const set = vi.fn();
     const transport = vi.fn();
     registerWindowsMemoryMapHandlers({
-      singleHopNetworkFetch: transport,
+      providerFetch: () => transport,
       settingsService: {
         get: (key: string) => key === 'llm' ? {
           vendors: { openai: { baseUrl } },
