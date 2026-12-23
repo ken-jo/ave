@@ -120,6 +120,12 @@ the download domain.
    protected annotated-tag validation for installer publication.
 5. Do not add a Cache Rule that caches everything on this host: the feed and
    the `latest/` aliases rely on their `no-cache` origin header.
+   Accepted for now, may change later: the zone's Browser Cache TTL of 4 hours
+   replaces `no-cache` with `max-age=14400` on some `latest/` installers, so a
+   browser that downloaded one before can reuse it for up to 4 hours after a
+   release. Feeds are not rewritten, so app updates are unaffected. To end it,
+   set Caching > Configuration > Browser Cache TTL to "Respect Existing Headers"
+   and remove `CDN_ALIAS_CACHE` from `scripts/verify-published-release.mjs`.
 
 Public-access check after setup (any small test object you upload by hand):
 
