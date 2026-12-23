@@ -37,6 +37,7 @@ function setup(overrides: Partial<WelcomeDialogProps> = {}) {
     workspaceReady: true,
     providerReady: false,
     modelMissing: false,
+    modelChosen: false,
     onOpenModelPicker: vi.fn(() => "model-picker:chat-a"),
     onShown: vi.fn(),
     onOpenProviderSettings: vi.fn(() => "settings:pane-a"),
@@ -137,6 +138,34 @@ describe("WelcomeDialog", () => {
     update({ modelMissing: false, providerReady: true });
     await act(async () => { picker.unmount(); });
     await waitFor(() => expect(screen.getByTestId("welcome-dialog:continue")).toBeTruthy());
+  });
+
+  it.each([
+    ["comes back when there is still no model", false],
+    ["finishes without coming back once a model was chosen there", true],
+  ])("stays away while the settings opened from the picker are drawn, then %s", async (_what, modelChosen) => {
+    const { props, update } = setup({ modelMissing: true });
+    update({ request: auto(1) });
+    fireEvent.click(screen.getByTestId("welcome-dialog:choose-model"));
+    const picker = render(<SettingsView paneKey="model-picker:chat-a" />);
+    const follow = vi.mocked(props.onOpenModelPicker).mock.calls[0]?.[0] ?? (() => undefined);
+    await act(async () => { follow("settings:pane-a"); picker.unmount(); });
+    expect(dialog()).toBeNull();
+    const settings = render(<SettingsView paneKey="settings:pane-a" />);
+    expect(dialog()).toBeNull();
+    expect(props.onReturnFromProviderSettings).not.toHaveBeenCalled();
+
+    if (modelChosen) update({ modelMissing: false, modelChosen: true });
+    await act(async () => { settings.unmount(); });
+    expect(props.onReturnFromProviderSettings).toHaveBeenCalledTimes(1);
+    if (modelChosen) {
+      expect(dialog()).toBeNull();
+      expect(props.onSettle).toHaveBeenCalledExactlyOnceWith("complete");
+      expect(getOnboardingBlockerCount()).toBe(0);
+    } else {
+      expect(screen.getByTestId("welcome-dialog:choose-model")).toBeTruthy();
+      expect(props.onSettle).not.toHaveBeenCalled();
+    }
   });
 
   it("does not call a connected provider without a model ready", () => {

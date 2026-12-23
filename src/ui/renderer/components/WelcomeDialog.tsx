@@ -31,6 +31,8 @@ export interface WelcomeDialogProps {
   providerReady: boolean | null;
   /** A provider is connected and no model is chosen yet: Welcome asks for the model, not for a key. */
   modelMissing: boolean;
+  /** The chat has a model to use. */
+  modelChosen: boolean;
   /** Welcome painted for this request. */
   onShown: () => void;
   /**
@@ -38,8 +40,11 @@ export interface WelcomeDialogProps {
    * aside while that view is registered (mounted and drawn in its pane), whichever pane has focus.
    */
   onOpenProviderSettings: () => string;
-  /** Opens the chat's model list and returns the registry key it holds while open; Welcome waits the same way. */
-  onOpenModelPicker: () => string;
+  /**
+   * Opens the chat's model list and returns the registry key it holds while open; Welcome waits the same way. `follow` takes
+   * the key of the settings the user opens from that list, which Welcome then waits for instead.
+   */
+  onOpenModelPicker: (follow: (key: string) => void) => string;
   /** The user came back from provider settings; readiness is probed again. */
   onReturnFromProviderSettings: () => void;
   onSettle: (outcome: WelcomeOutcome) => Promise<boolean>;
@@ -82,6 +87,7 @@ export function WelcomeDialog({
   workspaceReady,
   providerReady,
   modelMissing,
+  modelChosen,
   onShown,
   onOpenProviderSettings,
   onOpenModelPicker,
@@ -254,32 +260,24 @@ export function WelcomeDialog({
   const [awayKey, setAwayKey] = useState<string | null>(null);
   const providerSettingsPresent = useOnboardingEntryPresent(awayKey ?? "");
   const sawSettingsRef = useRef(false);
-  useEffect(() => {
-    if (phase !== "away") return;
-    if (providerSettingsPresent) {
-      sawSettingsRef.current = true;
-      return;
-    }
-    if (!sawSettingsRef.current) return;
-    sawSettingsRef.current = false;
-    setAwayKey(null);
-    onReturnFromProviderSettings();
-    setPhase("active");
-  }, [phase, providerSettingsPresent, onReturnFromProviderSettings]);
+  const leftModelPickerRef = useRef(false);
 
-  /** `then` is where the user is going next; without one, focus returns where it came from. */
-  const settle = useCallback(async (outcome: WelcomeOutcome, then?: "chat" | "getting-started") => {
+  /** `then` is where the user is going next ("stay": they are already there); without one, focus returns where it came from. */
+  const settle = useCallback(async (outcome: WelcomeOutcome, then?: "chat" | "getting-started" | "stay") => {
     if (saving) return;
     setSaving(true);
     const saved = await onSettle(outcome);
     setSaving(false);
     if (!saved) {
       setSaveFailed(true);
+      setPhase("active");
       return;
     }
     setSaveFailed(false);
     setPhase("idle");
-    if (then === "chat") {
+    if (then === "stay") {
+      returnFocusRef.current = null;
+    } else if (then === "chat") {
       returnFocusRef.current = null;
       onGoToChat();
     } else if (then === "getting-started") {
@@ -293,6 +291,21 @@ export function WelcomeDialog({
     }
   }, [onSettle, saving, onGoToChat, onOpenGettingStarted, returnFocus]);
 
+  useEffect(() => {
+    if (phase !== "away") return;
+    if (providerSettingsPresent) {
+      sawSettingsRef.current = true;
+      return;
+    }
+    if (!sawSettingsRef.current) return;
+    sawSettingsRef.current = false;
+    setAwayKey(null);
+    onReturnFromProviderSettings();
+    // Welcome asked for a model and the settings behind the list answered it.
+    if (leftModelPickerRef.current && modelChosen) void settle("complete", "stay");
+    else setPhase("active");
+  }, [phase, providerSettingsPresent, onReturnFromProviderSettings, modelChosen, settle]);
+
   const closeForNow = useCallback(() => {
     if (saving) return;
     setSaveFailed(false);
@@ -301,10 +314,16 @@ export function WelcomeDialog({
     onCloseForNow();
   }, [saving, onCloseForNow, returnFocus]);
 
-  const stepAsideFor = useCallback((openSurface: () => string) => {
+  const stepAsideFor = useCallback((openSurface: (follow: (key: string) => void) => string) => {
     sawSettingsRef.current = false;
+    leftModelPickerRef.current = false;
     setPhase("away");
-    setAwayKey(openSurface());
+    setAwayKey(openSurface((key) => {
+      if (currentRef.current.phase !== "away") return;
+      sawSettingsRef.current = false;
+      leftModelPickerRef.current = true;
+      setAwayKey(key);
+    }));
   }, []);
   const ready = providerReady === true && !modelMissing;
 

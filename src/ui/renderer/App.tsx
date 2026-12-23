@@ -1142,7 +1142,10 @@ export function App() {
     [navigateToLocation],
   );
   // A view deep in the tree (a file action whose setting is missing) asks for a setting to be shown.
+  const welcomeFollowRef = useRef<((key: string) => void) | null>(null);
   useEffect(() => handleSettingsSectionRequests((request) => {
+    // Settings opened from the model list Welcome is waiting for keep it waiting.
+    welcomeFollowRef.current?.(settingsPresenceKey(newPaneTargetRef.current ?? chatGroupsRef.current.focusedId));
     navigateToSettingsPath({ tab: normalizeSettingsTab(request.tab), ...(request.section ? { section: request.section } : {}) });
   }), [navigateToSettingsPath]);
   // Refresh the list after a Suggestions card arrives so its row receives the attention count.
@@ -1899,10 +1902,12 @@ export function App() {
   // Welcome follows the Settings view in the pane the route goes to (the focused one, or a pane being created), not focus.
   const openWelcomeProviderSettings = useCallback(() => {
     const paneId = newPaneTargetRef.current ?? chatGroupsRef.current.focusedId;
+    welcomeFollowRef.current = null;
     openProviderSettings();
     return settingsPresenceKey(paneId);
   }, [openProviderSettings]);
-  const openWelcomeModelPicker = useCallback(() => {
+  const openWelcomeModelPicker = useCallback((follow: (key: string) => void) => {
+    welcomeFollowRef.current = follow;
     setActiveView("home");
     return requestModelPicker(chatGroupSessions.read(chatGroupsRef.current.focusedId)?.currentSessionId ?? "");
   }, [chatGroupSessions, setActiveView]);
@@ -3452,6 +3457,7 @@ export function App() {
               workspaceReady={workspaceHydrated}
               providerReady={effectiveLlmReady}
               modelMissing={activeChatModel?.kind === "none" && activeChatModel.reason === "no-model-selected"}
+              modelChosen={chatModelConfigured === true}
               onShown={onboarding.markWelcomeSeen}
               onGateEvaluated={onboarding.recordWelcomeGateEvaluation}
               onOpenProviderSettings={openWelcomeProviderSettings}

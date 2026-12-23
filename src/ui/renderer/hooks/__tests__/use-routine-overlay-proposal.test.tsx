@@ -117,7 +117,7 @@ function WelcomeHarness({ api }: { api: never }) {
       request={onboarding.welcomeRequest}
       workspaceReady
       providerReady
-      modelMissing={false}
+      modelMissing={false} modelChosen
       onOpenModelPicker={() => "model-picker:chat"}
       onShown={onboarding.markWelcomeSeen}
       onOpenProviderSettings={() => "settings:pane"}
