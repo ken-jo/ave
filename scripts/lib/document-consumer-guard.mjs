@@ -56,6 +56,35 @@ export function assertAllowedDocumentRead(input, root = DOCUMENT_ROOT) {
   }
 }
 
+const readText = (path) => {
+  try {
+    return fs.readFileSync(resolve(DOCUMENT_ROOT, path), "utf8");
+  } catch {
+    return null;
+  }
+};
+const benchmarkSuites = new Map();
+
+/**
+ * A pull request that changes a benchmark runs only the suites that name scripts/perf, so a suite that opens one without
+ * naming it fails here. Vitest setup records the running suite in AVE_TEST_SUITE, which its child processes inherit.
+ */
+function assertNamedBenchmarkRead(input, root, directory = false) {
+  const suite = process.env.AVE_TEST_SUITE;
+  // Most reads name no scripts directory; skip resolving links for them.
+  if (!suite || !resolve(String(input)).includes("scripts")) return;
+  const path = repositoryPaths(input, root).find((candidate) => `${candidate}/`.startsWith("scripts/perf/") ||
+    (directory && candidate === "scripts"));
+  if (path === undefined) return;
+  if (!benchmarkSuites.has(suite)) {
+    // Loaded on the first benchmark read only: every Node child of a suite installs this guard.
+    benchmarkSuites.set(suite, require("../run-ci-suite.mjs").benchmarkChangesRun(suite, readText));
+  }
+  if (!benchmarkSuites.get(suite)) {
+    throw new Error(`[benchmark-read] ${suite} opens ${path} without naming scripts/perf, so a pull request that changes it would skip the suite`);
+  }
+}
+
 function assertAllowedDocumentCopy(input, root = DOCUMENT_ROOT) {
   for (const path of repositoryPaths(input, root)) {
     if (path === "docs" || path.startsWith("docs/")) {
@@ -71,6 +100,16 @@ function assertAllowedDocumentCopy(input, root = DOCUMENT_ROOT) {
     }
   }
   assertAllowedDocumentRead(input, root);
+}
+
+function assertAllowedRead(input, root) {
+  assertAllowedDocumentRead(input, root);
+  assertNamedBenchmarkRead(input, root);
+}
+
+function assertAllowedCopy(input, root) {
+  assertAllowedDocumentCopy(input, root);
+  assertNamedBenchmarkRead(input, root, true);
 }
 
 function sourceDocuments(root) {
@@ -245,15 +284,15 @@ function installDocumentReadGuard(root = DOCUMENT_ROOT) {
     };
   };
   for (const name of ["readFileSync", "readFile", "createReadStream", "openSync", "open"]) {
-    guard(name, assertAllowedDocumentRead);
+    guard(name, assertAllowedRead);
   }
   for (const name of ["copyFileSync", "copyFile", "cpSync", "cp"]) {
-    guard(name, assertAllowedDocumentCopy);
+    guard(name, assertAllowedCopy);
   }
   for (const name of ["readFile", "open", "copyFile", "cp"]) {
     const original = fsPromises[name];
     fsPromises[name] = async function (input, ...args) {
-      (name === "copyFile" || name === "cp" ? assertAllowedDocumentCopy : assertAllowedDocumentRead)(input, root);
+      (name === "copyFile" || name === "cp" ? assertAllowedCopy : assertAllowedRead)(input, root);
       return await original.call(this, input, ...args);
     };
   }

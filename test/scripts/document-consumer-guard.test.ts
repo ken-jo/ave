@@ -353,6 +353,24 @@ describe("documentation consumer guard", () => {
     }
   });
 
+  it("fails a suite, or a child it starts, that opens a benchmark without naming the directory", () => {
+    expect(process.env.AVE_TEST_SUITE).toBe("test/scripts/document-consumer-guard.test.ts");
+    const run = (suite: string, code: string) => spawnSync(process.execPath, ["-e", code], {
+      cwd: root, encoding: "utf8", env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", AVE_TEST_SUITE: suite },
+    });
+    const unnamed = "src/shared/__tests__/escape-html.test.ts";
+    // The path is assembled from a directory listing, as a tree walker does.
+    const walk = "const fs=require('node:fs');for(const d of fs.readdirSync('scripts').filter(d=>d==='perf'))fs.readFileSync(['scripts',d,'usage-report.ts'].join('/'))";
+    const refused = run(unnamed, walk);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toContain(`[benchmark-read] ${unnamed} opens scripts/perf/usage-report.ts without naming scripts/perf`);
+    const copied = run(unnamed, "require('node:fs').cpSync('scripts', 'unused-copy', { recursive: true })");
+    expect(copied.stderr).toContain(`[benchmark-read] ${unnamed} opens scripts without`);
+    expect(existsSync(resolve(root, "unused-copy"))).toBe(false);
+    expect(run(unnamed, "require('node:fs').readFileSync('scripts/fetch-uv.mjs')")).toMatchObject({ status: 0, stderr: "" });
+    expect(run("test/perf/usage-report.test.ts", walk)).toMatchObject({ status: 0, stderr: "" });
+  });
+
   it("records the readers that require manual inventory registration", () => {
     for (const path of ["AGENTS.md", ".github/CONTRIBUTING.md", ".github/pull_request_template.md"]) {
       const guidance = readFileSync(resolve(root, path), "utf8");

@@ -9,6 +9,8 @@ import { CiVitestSequencer } from "../../config/ci-vitest-sequencer.js";
 
 import {
   AFFECTED_TEST_LIMIT,
+  BENCHMARK_DIRECTORY,
+  benchmarkChangesRun,
   expandMustRunTests,
   loadsComputedImport,
   isCategoryMergeToMain,
@@ -22,6 +24,7 @@ import {
   readPlanFile,
   runsRepoCodeOutOfProcess,
   selectCiTests,
+  testNamesBenchmarks,
   testRunsRepoCodeOutOfProcess,
 } from "../../scripts/run-ci-suite.mjs";
 import { ciShardCount, FULL_RUN_SHARDS, runsCoverage, validateCiShardCount } from "../../scripts/verify-ci-shard-count.mjs";
@@ -58,12 +61,18 @@ const trackedTests = spawnSync("git", ["ls-files", "-z", "--", "src", "test"], {
 const mustRunDocument: unknown = JSON.parse(readFileSync(join(root, MUST_RUN_TESTS_PATH), "utf8"));
 const mustRunTests = expandMustRunTests(mustRunDocument, trackedTests);
 
+const texts = new Map<string, string | null>();
 function readText(path: string): string | null {
-  try {
-    return readFileSync(join(root, path), "utf8");
-  } catch {
-    return null;
+  let text = texts.get(path);
+  if (text === undefined) {
+    try {
+      text = readFileSync(join(root, path), "utf8");
+    } catch {
+      text = null;
+    }
+    texts.set(path, text);
   }
+  return text;
 }
 
 /** The modules the real-graph cases change. Their `vitest related` coverage is discovered once, in one process, before the cases run: discovery
@@ -669,6 +678,75 @@ describe("unresolved pull request diffs", () => {
       expect(planCiSuite("pull_request", { headRef: "ci/change", baseRef: "main" }))
         .toEqual({ mode: "full", reason, tests: [] });
     });
+  });
+});
+
+describe("benchmark changes", () => {
+  const benchmark = `${BENCHMARK_DIRECTORY}bench-usage-index.ts`;
+  const added = { ...modified(benchmark), status: "A", oldMode: "000000" };
+  const noDiscovery = () => { throw new Error("a benchmark has no related test discovery"); };
+  const readers = trackedTests.filter((test) => testNamesBenchmarks(test, readText));
+
+  it.each([["an added", added], ["a changed", modified(benchmark)]])("runs only the suites that name the benchmarks for %s one", (_label, change) => {
+    expect(readers).toEqual(expect.arrayContaining([
+      "src/permissions/__tests__/container-route-call-sites.test.ts",
+      "test/perf/usage-report.test.ts",
+      "test/scripts/bench-transcript-reader.test.ts",
+      "test/scripts/bench-transcript-scale.test.ts",
+    ]));
+    const plan = select([change], noDiscovery);
+    expect(plan.mode).toBe("affected");
+    expect(plan.tests).toEqual([...new Set([...readers, ...mustRunTests])].sort());
+    expect(plan.tests).not.toContain("test/scripts/check-color-tokens.test.ts");
+  });
+
+  it("adds those suites to the selection of the other files in a mixed change", () => {
+    const source = modified("src/core/route-input.ts");
+    const plan = select([source, added]);
+    expect(plan.mode).toBe("affected");
+    expect(plan.tests).toEqual([...new Set([...select([source]).tests, ...readers])].sort());
+  });
+
+  it("keeps the full suite for a deleted benchmark and for any other script beside one", () => {
+    expect(select([{ ...modified(benchmark), status: "D", newMode: "000000" }], noDiscovery).mode).toBe("full");
+    expect(select([added, modified("scripts/run-ci-suite.mjs")], noDiscovery))
+      .toMatchObject({ mode: "full", reason: "scripts/run-ci-suite.mjs is a global test or build input" });
+  });
+
+  it("finds a suite that reaches the benchmarks through its support file or a parent directory", () => {
+    const files: Record<string, string> = {
+      "src/a/__tests__/helper-reader.test.ts": 'import { run } from "./support/runner.js";',
+      "src/a/__tests__/support/runner.ts": 'readFileSync("scripts/perf/usage-report.ts");',
+      "src/a/__tests__/walker.test.ts": 'walk("scripts");',
+      "src/a/__tests__/other.test.ts": 'readFileSync("scripts/fetch-uv.mjs");',
+    };
+    expect(Object.keys(files).filter((path) => path.endsWith(".test.ts") && testNamesBenchmarks(path, (name) => files[name] ?? null)))
+      .toEqual(["src/a/__tests__/helper-reader.test.ts", "src/a/__tests__/walker.test.ts"]);
+  });
+
+  it("lets the suites every pull request runs read a benchmark unnamed", () => {
+    expect(benchmarkChangesRun("test/scripts/pre-push-markdown-policy.test.ts", readText)).toBe(true);
+    expect(benchmarkChangesRun("test/perf/usage-report.test.ts", readText)).toBe(true);
+    // The permissions group runs only for its trigger paths.
+    expect(mustRunTests).toContain("src/permissions/__tests__/runner-decisions.test.ts");
+    expect(benchmarkChangesRun("src/permissions/__tests__/runner-decisions.test.ts", readText)).toBe(false);
+  });
+
+  it("holds because no product code, build input or other script loads a benchmark", () => {
+    const files = spawnSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).stdout.split("\0")
+      .filter((path) => /^(?:package\.json|[^/]+\.[cm]?[jt]s|(?:src|scripts|tools|resources|\.github)\/.+\.(?:[cm]?[jt]sx?|ya?ml|sh|ps1))$/u.test(path))
+      .filter((path) => !path.startsWith(BENCHMARK_DIRECTORY) && !path.includes("/__tests__/"));
+    expect(files).toEqual(expect.arrayContaining(["package.json", "webpack.config.cjs", "src/main.ts", "scripts/build-main-esbuild.mjs"]));
+    const loadsBenchmark = (path: string, text: string) => {
+      const code = text.replace(/^\s*(?:\*|\/\/|\/\*).*$/gmu, "");
+      return code.includes(BENCHMARK_DIRECTORY) || namedRepositoryPaths(path, code).some((name) => `${name}/`.startsWith(BENCHMARK_DIRECTORY));
+    };
+    expect(loadsBenchmark("src/lib/a.ts", 'import { a } from "../../scripts/perf/usage-report.js";')).toBe(true);
+    expect(loadsBenchmark("scripts/a.mjs", 'await import("./perf/usage-report.js");')).toBe(true);
+    expect(loadsBenchmark("src/lib/a.ts", " * `scripts/perf/bench-a.ts` uses the same trace")).toBe(false);
+    // The guard and the planner hold the directory name itself.
+    expect(files.filter((path) => loadsBenchmark(path, readText(path) ?? "")))
+      .toEqual(["scripts/lib/document-consumer-guard.mjs", "scripts/run-ci-suite.mjs"]);
   });
 });
 

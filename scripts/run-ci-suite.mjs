@@ -143,8 +143,7 @@ function traceableInputs(changes, trackedTests) {
 }
 
 // Follow helper readers and match paths before opening them to retain deleted or renamed targets.
-function testNamesChangedPath(test, changedPaths, readText) {
-  const fixtureChanged = changedPaths.some((path) => path.includes("/fixtures/"));
+function testReaches(test, readText, matches) {
   const seen = new Set();
   const pending = [test];
   while (pending.length > 0) {
@@ -153,9 +152,8 @@ function testNamesChangedPath(test, changedPaths, readText) {
     seen.add(path);
     const text = readText(path);
     if (typeof text !== "string") continue;
-    if (fixtureChanged && FIXTURE_DIRECTORY_LITERAL.test(text)) return true;
     const named = namedRepositoryPaths(path, text);
-    if (changedPaths.some((changed) => named.some((name) => namesChangedPath(name, changed)))) return true;
+    if (matches(text, named)) return true;
     for (const name of named) {
       const base = name.replace(MODULE_EXTENSION, "");
       for (const candidate of [name, ...HELPER_EXTENSIONS.flatMap((ext) => [`${base}${ext}`, `${base}/index${ext}`])]) {
@@ -168,14 +166,47 @@ function testNamesChangedPath(test, changedPaths, readText) {
   return false;
 }
 
+function testNamesChangedPath(test, changedPaths, readText) {
+  const fixtureChanged = changedPaths.some((path) => path.includes("/fixtures/"));
+  return testReaches(test, readText, (text, named) => (fixtureChanged && FIXTURE_DIRECTORY_LITERAL.test(text)) ||
+    changedPaths.some((changed) => named.some((name) => namesChangedPath(name, changed))));
+}
+
+/**
+ * Benchmarks run by hand. Nothing outside the directory imports them except the suites that name it, so a pull request
+ * runs those suites for a benchmark instead of the full suite. scripts/lib/document-consumer-guard.mjs fails a suite that
+ * opens a benchmark without naming the directory, and test/scripts/run-ci-suite.test.ts fails on any other importer.
+ */
+export const BENCHMARK_DIRECTORY = "scripts/perf/";
+
+const isBenchmarkEdit = ({ path, status, oldMode, newMode }) => path.startsWith(BENCHMARK_DIRECTORY) && isCanonicalGitPath(path) &&
+  newMode === "100644" && (status === "A" || (status === "M" && oldMode === newMode));
+
+// The benchmarks import each other, so a suite that names any of them runs for all of them.
+export function testNamesBenchmarks(test, readText) {
+  return testReaches(test, readText, (text, named) => text.includes(BENCHMARK_DIRECTORY.slice(0, -1)) ||
+    named.some((name) => namesChangedPath(name, BENCHMARK_DIRECTORY)));
+}
+
+// Every pull request that changes a benchmark runs this suite: it names the directory, or no path trigger limits its must-run group.
+export function benchmarkChangesRun(test, readText) {
+  const { groups, triggers = {} } = JSON.parse(readText(MUST_RUN_TESTS_PATH));
+  return testNamesBenchmarks(test, readText) || Object.entries(groups).some(([group, entries]) => !Object.hasOwn(triggers, group) &&
+    entries.some((entry) => entry === test || (entry.endsWith("/") && test.startsWith(entry))));
+}
+
 // Related-test discovery returns null on failure, not an empty successful result.
 // Integration bases retain the best traced selection when coverage is uncertain.
-export function selectCiTests({ changes, trackedTests, mustRunTests, readText, discoverRelated, selectCatalog, baseRef }) {
+export function selectCiTests({ changes: allChanges, trackedTests, mustRunTests, readText, discoverRelated, selectCatalog, baseRef }) {
+  const changes = allChanges.filter((change) => !isBenchmarkEdit(change));
+  const benchmarks = allChanges.length - changes.length;
   const integrationBase = typeof baseRef === "string" && baseRef.startsWith("integration/");
-  const testOnly = isTestOnlyDiff(changes);
+  const testOnly = isTestOnlyDiff(allChanges);
   const scoped = integrationBase || testOnly;
   const fullReasons = [];
-  let fast = selectFastSourceChecks(changes);
+  let fast = changes.length === 0 && benchmarks > 0
+    ? { eligible: true, testFiles: [], relatedFiles: [], messageCatalogEntries: [] }
+    : selectFastSourceChecks(changes);
   if (!fast.eligible) {
     if (!scoped) return full(fast.reason);
     if (!testOnly) fullReasons.push(fast.reason);
@@ -244,7 +275,7 @@ export function selectCiTests({ changes, trackedTests, mustRunTests, readText, d
     const namesChange = testOnly || helper || spec
       ? testNamesChangedPath(test, changedPaths, readText)
       : changedPaths.some((changed) => namedRepositoryPaths(test, text).some((path) => namesChangedPath(path, changed)));
-    if (namesChange) textReaders.push(test);
+    if (namesChange || (benchmarks > 0 && testNamesBenchmarks(test, readText))) textReaders.push(test);
   }
 
   const traced = new Set([...fast.testFiles, ...related, ...textReaders]);
