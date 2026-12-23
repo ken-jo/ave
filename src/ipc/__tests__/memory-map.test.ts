@@ -171,6 +171,27 @@ describe('memory map host boundary', () => {
     expect(await invoke('settingsSet', { source: 'local' })).toMatchObject({ ok: true, value: { source: 'local' } });
     expect(config).toEqual({ source: 'local' }); expect(state.cancel).toHaveBeenCalled();
   });
+  it.each([
+    ['macOS and Linux', () => import('../domains/memory-map-runtime.js')],
+    ['Windows', () => import('../domains/memory-map-runtime-win32.js')],
+  ] as const)('keeps the saved model usable when another one fails its trial (%s)', async (_platform, load) => {
+    const { createMemoryMapRuntime: create } = await load();
+    const baseUrl = 'http://127.0.0.1:1/v1'; let config: unknown;
+    const transport = vi.fn(async () => { throw new TypeError('fetch failed'); });
+    const runtime = create({ providerFetch: () => transport, settingsService: {
+      get: (key: string) => key === 'memoryEmbedding' ? config : key === 'llm' ? {
+        vendors: { ollama: { baseUrl, model: 'chat' } },
+        modelListCache: { saved: { vendor: 'ollama', baseUrl, endpoint: `${baseUrl}/models`, models: ['embed-a', 'my-merge'], modelEntries: [{ id: 'embed-a', outputModalities: ['embedding'] }] } },
+      } : {},
+      set: async (_key: string, value: unknown) => { config = value; }, hasStoredSecret: async () => false, getSecret: async () => null,
+    } } as unknown as IpcDeps, () => ({ ok: true, options: {} }), vi.fn());
+    const endpointId = (await runtime.settingsGet()).providers.find(value => value.id === 'ollama')?.route?.endpointId ?? '';
+    const save = async (modelId: string) => runtime.settingsSet({ source: 'provider', providerId: 'ollama', modelId, endpointId, consent: true });
+    await save('embed-a');
+    await expect(save('my-merge')).rejects.toThrow('provider-model-trial-failed');
+    expect(transport).toHaveBeenCalledOnce();
+    expect(await runtime.settingsGet()).toMatchObject({ namespace: { modelId: 'embed-a' }, consent: { modelId: 'embed-a' } });
+  });
   it('orders pending settings writes so opt-out cannot be overwritten by an older provider save', async () => {
     let config: unknown; let release!: () => void; let started!: () => void;
     const waiting = new Promise<void>(resolve => { release = resolve; }); const entered = new Promise<void>(resolve => { started = resolve; });

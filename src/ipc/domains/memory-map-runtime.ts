@@ -190,7 +190,7 @@ export function createMemoryMapRuntime(deps: IpcDeps, resolveScope: MemoryMapSco
         await host.invalidate();
         if (generation !== settingsGeneration) throw new MemoryMapHostError('request-stale');
         provider.resume(); return settings();
-      });
+      }).finally(() => { if (generation === settingsGeneration) provider.resume(); });
       settingsWrite = pending;
       return pending;
     },

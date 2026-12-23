@@ -140,14 +140,14 @@ it('rejects a switch-only Memory Map setting as invalid input', async () => {
     .resolves.toEqual({ ok: false, error: 'invalid-input' });
 });
 
-it('leaves provider work suspended when model consent fails', async () => {
+it('lets provider work go on under the saved consent when a new choice fails', async () => {
   registerMemoryMapHandlers(deps, () => ({ ok: true, options: {} }));
   state.issueConsent.mockRejectedValueOnce(new MemoryMapHostError('provider-no-embedding-model'));
   await expect(invokeNativeChatHandler(state.handles, CHANNELS.memoryMap.settingsSet, {
     source: 'provider', providerId: 'openai', modelId: 'fixture-invalid', endpointId: 'a'.repeat(64), consent: true,
   })).resolves.toEqual({ ok: false, error: 'provider-no-embedding-model' });
   expect(state.suspend).toHaveBeenCalledOnce();
-  expect(state.resume).not.toHaveBeenCalled();
+  expect(state.resume).toHaveBeenCalledOnce();
 });
 
 const transcriptsOn = () => {

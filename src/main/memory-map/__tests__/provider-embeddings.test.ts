@@ -110,6 +110,12 @@ describe('provider memory embeddings', () => {
     expect(await restarted.get(() => f.catalog)).toEqual(snapshot);
     expect(JSON.stringify(f.progress)).not.toMatch(/Private|Title|memoryId/);
   });
+  it('builds an empty map before there is any memory, sending none', async () => {
+    const f = await fixture(); f.consent();
+    const snapshot = await f.host.build(() => ({ ...f.catalog, records: [] }));
+    expect(snapshot).toMatchObject({ status: 'ready', points: [], model: { namespace: { dimensions: 3 } } });
+    expect(f.requests.map(value => value.input)).toEqual([['Ave']]);
+  });
   it('requires renewed consent and discards equal-dimension vectors when the endpoint changes', async () => {
     const f = await fixture();
     f.consent();

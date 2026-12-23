@@ -19,8 +19,8 @@ import { isLoopbackHost } from '../host-allow-list.js';
 import type { ProviderEgress } from './provider-egress.js';
 
 export const EMBEDDING_BATCH_SIZE = 16;
-// Sent once to a model nobody states can embed; never the person's own text.
-const TRIAL_TEXT = 'Ave';
+// What a model is tried with; never the person's own text.
+export const TRIAL_TEXT = 'Ave';
 
 export function selectProviderEmbeddingCache(catalog: MemoryMapCatalog, namespace: EmbeddingNamespace, saved: { snapshot: { model: { namespace: EmbeddingNamespace } } | null; cache: VectorCache }) {
   const records = [...catalog.records].sort((a, b) => a.memoryId.localeCompare(b.memoryId));
@@ -225,7 +225,8 @@ export class ProviderEmbeddings {
       batch.forEach((record, index) => { cache[vectorKey(record, selected)] = vectors[index]; });
       completed += batch.length; onProgress({ jobId, phase: 'embedding', completed, total: records.length });
     }
-    if (!selected.dimensions) throw new MemoryMapHostError('provider-embedding-failed');
+    // No memory was sent, so the trial text tells how long this model's vectors are.
+    if (!selected.dimensions) selected = { ...selected, dimensions: (await this.embed(selected, [TRIAL_TEXT], signal, () => assertAuthority([])))[0].length };
     this.assertConsent(selected, signal);
     return this.runWorker<{ snapshot: GraphSnapshot; cache: VectorCache }>('', { kind: 'project', input: { ...catalog, namespace: selected, cache, jobId } }, signal, progress => { if (progress.phase !== 'embedding') onProgress(progress); });
   }

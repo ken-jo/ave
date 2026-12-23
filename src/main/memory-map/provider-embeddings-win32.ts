@@ -7,7 +7,7 @@ import type { BeginMemoryWorker } from './build-registry-win32.js';
 import { vectorKey, type VectorCache } from './graph.js';
 import { MemoryMapHostError } from './errors.js';
 import type { ProviderEgress } from './provider-egress.js';
-import { EMBEDDING_BATCH_SIZE, ProviderEmbeddings as ProviderIntegration, selectProviderEmbeddingCache } from './provider-embeddings.js';
+import { EMBEDDING_BATCH_SIZE, ProviderEmbeddings as ProviderIntegration, selectProviderEmbeddingCache, TRIAL_TEXT } from './provider-embeddings.js';
 import { commitUnderAdmission } from '../../shared/admission-commit.js';
 
 export class ProviderEmbeddings {
@@ -63,7 +63,8 @@ export class ProviderEmbeddings {
       completed += batch.length;
       commitUnderAdmission(assertBatch, () => onProgress({ jobId, phase: 'embedding', completed, total: records.length }));
     }
-    if (!selected.dimensions) throw new MemoryMapHostError('provider-embedding-failed');
+    // No memory was sent, so the trial text tells how long this model's vectors are.
+    if (!selected.dimensions) selected = { ...selected, dimensions: (await this.embed(selected, [TRIAL_TEXT], signal, () => assertAuthority([])))[0].length };
     const assertProjection = () => { assertCatalog(); assertConsent(); };
     let projecting!: Promise<{ snapshot: GraphSnapshot; cache: VectorCache }>;
     commitUnderAdmission(assertProjection, () => {
