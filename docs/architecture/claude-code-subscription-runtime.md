@@ -47,6 +47,12 @@ bytes before the first version, help, account or conversation invocation.
 There is no interpreter, package snapshot, module loader or launcher argument
 prefix. The source and sealed copy must have the same SHA256 hash.
 
+On macOS the installed executable can be the main executable of an app bundle.
+Its signature is valid only inside that bundle, so the sealed copy is then the
+whole bundle in its own layout, and the hashes cover every file in it. A bundle
+that holds a link or anything but directories and regular files is refused. A
+standalone executable is still copied alone.
+
 Publisher verification uses the platform's trust mechanism:
 
 - macOS uses `/usr/bin/codesign` with strict integrity verification and an
@@ -136,7 +142,7 @@ verification creates no transport proof. Failed identity qualification is
 `claude-code-runtime-incompatible`, shown as update guidance; verdicts are
 cached by content identity and probes that cannot run are retried. An update or
 reinstall requires fresh publisher and account verification. Authentication
-commands use a separate application-owned home and `CLAUDE_CONFIG_DIR`; Ave
+commands use a separate application-owned `CLAUDE_CONFIG_DIR`; Ave
 does not read OAuth tokens, reuse API keys, or forward auth output to the renderer.
 The status projection accepts the CLI's `claude.ai` first-party authentication
 with subscription metadata. Missing or contradictory metadata remains unavailable.
@@ -162,7 +168,7 @@ or the configured API key. Local routes without required API keys carry no
 API-key billing claim.
 The host drops every inherited `ANTHROPIC_*` and `CLAUDE_*` variable before
 spawn; its own `CLAUDE_CONFIG_DIR` points to the isolated runtime home. Login
-uses only `auth login` in that same home. Credential files and account tokens
+uses only `auth login` with that same folder. Credential files and account tokens
 remain owned by the CLI, outside the host's settings and secret stores.
 Inherited proxy variables are dropped as well. At each start the host resolves
 its own route for the subscription's hosts and passes that one address as
@@ -172,6 +178,20 @@ password, the proxy sees an encrypted tunnel, and inherited certificate
 variables stay blocked. A proxy with a password, a SOCKS proxy, or different
 proxies for one subscription's hosts stops the start with its own error. A
 running process keeps its proxy until it is started again.
+
+On macOS the CLI keeps its sign-in in the login keychain, and the system finds
+that keychain only below the account's own home. With an isolated `HOME` there is
+no default keychain, and macOS shows the user windows about a missing one. Account
+commands and conversations on macOS therefore get the `HOME` and `USER` of the
+account database, not inherited values. `CLAUDE_CONFIG_DIR`, the `XDG_*` folders
+and the temporary folder stay in Ave's folder, so settings, instructions, hooks,
+plugins and sessions of the user's own CLI take no part. The CLI names its keychain
+item after `CLAUDE_CONFIG_DIR`, so it is separate from the user's own sign-in. A
+sign-in that an earlier version of Ave left in the CLI's file is still used. The
+keychain item outlives Ave: sign out in Ave before removing the app. Probes
+of an unqualified binary keep an empty isolated home, and so do Windows and Linux,
+where the CLI keeps its sign-in in a file.
+
 Every isolated invocation also receives the documented `DISABLE_UPDATES=1`
 environment setting, which the official runtime uses to disable automatic
 and manual self-updates. This is a runtime behavior setting, not filesystem
@@ -193,15 +213,41 @@ servers are disabled. Only an authenticated bridge invocation becomes
 an Ave tool call. A stdout tool announcement cannot execute a host tool or finish
 the round. The CLI's `EndConversation` control is allowed when present because the
 CLI retains it while MCP tools exist; it is never exposed as an Ave tool call.
+The bridge does not answer an accepted call. An answer would let the CLI start
+another model request with the whole conversation before Ave has ended it. The call
+stays open until the CLI ends or the bridge stops.
 
 User and project settings sources, slash commands, Chrome integration, and hooks
 are disabled for the invocation. The runtime uses an isolated working directory.
 These controls are not an OS sandbox: administrator-managed CLI policies still
 apply and may require hooks that the CLI will not let a caller override. Unexpected
-catalog entries, plugins, or hook records fail the host stream; detecting a hook
+catalog entries, plugins, or hook records fail the host stream; the CLI's own
+built-in plugins are the exception below. Detecting a hook
 record is not proof that a managed hook did not run. `--bare` is unsuitable here
 because it excludes subscription OAuth authentication. Administratively managed
 installations need their own compatible policy; Ave does not bypass that policy.
+
+The CLI also reports plugins that are part of its own signed program. The options
+that stop installed plugins do not stop those, so the invocation settings disable
+the ones documented to add instructions, tools or a side agent or to send
+analytics, and a conversation stops when one of them still reports itself. Other
+entries are accepted only with the CLI's built-in path and source. An installed
+plugin reports its directory, also when it uses a built-in name.
+
+A release can add system records at any time. A system record is metadata and is
+ignored unless its class reports activity that Ave did not start: hooks, native
+tasks and agents, local commands, plugin installs, native permission decisions, or
+an answer continued on another model. Other unknown records, and an answer before
+the session starts or from another session, stop the conversation.
+
+The CLI continues an answer that reached the output limit or was refused once. It
+records its own prompt for that as a user record marked `isSynthetic`. Ave ignores
+the text of that record outside an agent and keeps every part of the answer.
+
+A stopped conversation writes one fixed reason code to the log, without CLI text.
+Only failures that another attempt can change are retried. A refused record, a
+rejected sign-in or request, a reached usage limit, a declined or too long request
+and an unavailable or changed model end the turn at once with a text that says why.
 
 The shared `JsonLineReader` frames stdout. The transport additionally bounds actual
 stdout/stderr bytes and queued events, validates UTF-8, and checks the native

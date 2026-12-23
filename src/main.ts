@@ -452,17 +452,25 @@ async function main() {
     stopMemoryRetrievalSettingWatch();
     services.memoryManager.stopMemoryEmbeddings();
   });
+  const modelListsReadAt = () => JSON.stringify(Object.entries(settingsService.get("llm").modelListCache ?? {}).map(([route, list]) => [route, list?.fetchedAt]));
   let publishedRetirement = JSON.stringify(settingsService.get("llm").retiredProvider);
+  let publishedModelLists = modelListsReadAt();
   registerShutdownHook("model-retirement-settings", settingsService.onChanged("llm", () => {
     const retirement = JSON.stringify(settingsService.get("llm").retiredProvider);
-    if (retirement === publishedRetirement) return;
+    const modelLists = modelListsReadAt();
+    const retirementChanged = retirement !== publishedRetirement;
+    // Open windows decide on images and effort levels from the same list the engine reads.
+    if (!retirementChanged && modelLists === publishedModelLists) return;
     publishedRetirement = retirement;
-    services.refreshActiveLlmWildcard?.();
-    void services.rewireReviewerAgent?.().catch((error: unknown) => {
-      log.warn({ error }, "could not refresh reviewer after model retirement changed");
-    });
+    publishedModelLists = modelLists;
+    if (retirementChanged) {
+      services.refreshActiveLlmWildcard?.();
+      void services.rewireReviewerAgent?.().catch((error: unknown) => {
+        log.warn({ error }, "could not refresh reviewer after model retirement changed");
+      });
+    }
     void broadcastSettingsSnapshot({ settingsService, getAppWindows, getMainWindow }).catch((error: unknown) => {
-      log.warn({ error }, "could not publish model retirement settings");
+      log.warn({ error }, "could not publish model settings");
     });
   }));
 

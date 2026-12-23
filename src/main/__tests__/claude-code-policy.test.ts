@@ -2,7 +2,7 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { promises as fs, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -28,10 +28,12 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "node:child_process": ["ChildProcess", "SpawnOptions"],
     "./oauth-login.js": ["OAuthLoginAttempt", "OpenOAuthLogin"],
     "node:fs": ["constants", "promises"],
-    "node:os": ["homedir"],
+    "node:os": ["homedir", "userInfo"],
     "node:path": ["isAbsolute", "join", "posix", "win32"],
     "node:string_decoder": ["StringDecoder"],
     "node:util": ["TextDecoder"],
+    "../boot/dev-flags.js": ["isPackagedElectronProcess"],
+    "../shared/ave-home-test-guard.js": ["AVE_HOME_ISOLATION_GUARD_ACTIVE"],
     "../shared/is-record.js": ["isRecord"],
     "../shared/claude-code-subscription.js": ["CLAUDE_CODE_CLI_MINIMUM_VERSION", "CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID", "claudeCodeSubscriptionStatus", "ClaudeCodeSubscriptionErrorCode", "ClaudeCodeSubscriptionStatus"],
     "../shared/subscription-runtime.js": ["meetsMinimumCliVersion"],
@@ -50,12 +52,11 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "node:util": ["TextDecoder"],
     "../engine/llm/types.js": ["StreamEvent", "ToolSchema"],
     "../lib/json-line-reader.js": ["JsonLineReader"],
-    "../shared/is-record.js": ["isRecord"],
-    "../shared/claude-code-subscription.js": ["CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID"],
+    "../shared/claude-code-subscription.js": ["CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID", "ClaudeCodeSubscriptionErrorCode"],
     "../shared/subscription-plan-usage.js": ["SubscriptionPlanUsageWindow"],
     "../shared/tool-timeout-policy.js": ["TOOL_TIMEOUT_POLICY"],
-    "./claude-code-subscription-client.js": ["ClaudeCodeSubscriptionError", "claudeCodeLocationError", "sanitizedClaudeCodeEnvironment", "validateClaudeCodeRuntimeDirectories"],
-    "./claude-code-stream.js": ["CLAUDE_CODE_MAX_OUTPUT_BYTES", "CLAUDE_CODE_MAX_PROMPT_BYTES", "CLAUDE_CODE_MCP_SERVER_NAME", "claudeCodePrintArgs", "ClaudeCodeStream"],
+    "./claude-code-subscription-client.js": ["ClaudeCodeSubscriptionError", "claudeCodeAccount", "claudeCodeLocationError", "sanitizedClaudeCodeEnvironment", "validateClaudeCodeRuntimeDirectories"],
+    "./claude-code-stream.js": ["CLAUDE_CODE_MAX_OUTPUT_BYTES", "CLAUDE_CODE_MAX_PROMPT_BYTES", "CLAUDE_CODE_MCP_SERVER_NAME", "claudeCodePrintArgs", "ClaudeCodeStream", "ClaudeCodeStreamError"],
     "./managed-child-processes.js": ["forceKillManagedChildProcess", "spawnManaged"],
     "./storage/feature-namespace.js": ["writeFileAtomicAtPath"],
     "./subscription-attachment-input.js": ["SubscriptionAttachmentTransportError"],
@@ -70,10 +71,10 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
   },
   "claude-code-executable.ts": {
     "node:fs": ["promises"],
-    "./codex-executable-artifact.js": ["hashExecutableFile", "openExecutableFile", "verifyCodexExecutableArtifact", "CodexExecutableArtifact"],
+    "./codex-executable-artifact.js": ["openExecutableFile", "verifySealedFiles"],
     "./codex-executable-location.js": ["assertCodexExecutableLocation", "assertCodexPrivateRuntimeDirectory", "CodexLocationTrustInputs"],
     "./claude-code-authenticity.js": ["authenticateClaudeCodeExecutable"],
-    "./subscription-runtime-copies.js": ["openClaudeCodeRuntimeCopy"],
+    "./subscription-runtime-copies.js": ["openClaudeCodeRuntimeCopy", "readClaudeCodeSource"],
     "./native-executable-format.js": ["isNativeExecutableFile"],
     "./user-cli-discovery.js": ["CliDiscoveryEnvironment"],
   },
@@ -84,11 +85,12 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "../lib/logger.js": ["createLogger"],
     "../lib/transient-fs-lock-retry.js": ["renameDirectoryOnce"],
     "./codex-executable-artifact.js": [
-      "CodexExecutableArtifactError", "codexCompanionSource", "copyNativeExecutableFile", "hashExecutableFile", "openExecutableFile",
-      "verifyCodexExecutableArtifact", "CodexExecutableArtifact",
+      "CodexExecutableArtifactError", "codexCompanionSource", "copyExecutableFile", "copyNativeExecutableFile", "hashExecutableFile", "openExecutableFile",
+      "verifyCodexExecutableArtifact", "verifySealedFiles", "CodexExecutableArtifact", "ExecutableArtifactFile",
     ],
     "./codex-executable-location.js": [
-      "assertCodexLocations", "assertCodexPrivateRuntimeDirectory", "createPrivateObjects", "createPrivateTempDirectory", "CodexLocationTrustInputs",
+      "assertCodexLocations", "assertCodexPrivateRuntimeDirectory", "createPrivateDirectories", "createPrivateObjects", "createPrivateTempDirectory",
+      "CodexLocationTrustInputs",
     ],
     "./native-executable-format.js": ["isNativeExecutableFile"],
     "./process-liveness.js": ["currentProcessId", "processAlive"],
@@ -104,18 +106,20 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "qualify": "81f861d5ef6826959f50114311c601673f1ffefe0e5e3d0b340f694bf0fcaffb"
   },
   "claude-code-conversation-runtime.ts": {
-    "streamTurn": "dc9769cc2e23eb492b0c51aa26be4581bdc2bce0909dd19ca72532bd370e2518"
+    "streamTurn": "c4267d597607d9ebfdcf1ce6784f68072a88942b633bf9d41861b5cd885dc7bd"
   },
   "claude-code-executable.ts": {
-    "pinClaudeCodeExecutable": "b296d37401ffd2ca1223f1af8f54632803f205e801715c412d758a3d8ed9e63b"
+    "pinClaudeCodeExecutable": "386e489ecfd9482b4dd79228860f8229f8e53c356a2ceb8b286794028f47a9a4"
   },
   "subscription-runtime-copies.ts": {
     "writeLease": "ff4554896f772b7ef476fca14281ec3007e47a87cf43fce6b3d3aa70bb063ce5",
     "removeLease": "b0224d17c54ec399d52f420de83280f04bfc6fd8c2a7c0825201d9b34c2e1834",
-    "copyContents": "533d50f5e5df2144faf6e4d9c3a7b57f9531bc1b24ac61332361e5d2bc7d2d06",
-    "removeCopy": "7930593b0b6009a895a82585c3fe964412b29539678403834c1c1119f7371a26",
+    "bundleFiles": "1782a93bb19676052846ce8dc9f6ea59e437674b2e7d02053953a283e1cb2a0b",
+    "removeBundle": "83603c89b319bb971eacd19b9e35f37bd37d0b1dbf262806701facd86f504ef5",
+    "copyContents": "cb04913c0d92c1f7755347e2f02362f7ad3c7ecdca3815f3ceb86f543050ecfd",
+    "removeCopy": "060f9de887389da11a2ae03fc7e401ee2b754305e8a9d4418ec15eb87494e38a",
     "sweepStaleCopies": "dfeceeaea0618ffb497c7ad6c824ddae77838c300638de8873258c039ed9e8de",
-    "discardStaging": "d6a92bf49d3b0c6c7cbbf39f620d25b8216e1579a975b7e07cc9d9f34645a5cd"
+    "discardStaging": "167b8671a88c0eb8e7515886b90cf6d7b284b01ef4c48b51494c492c9fd8502d"
   }
 };
 
@@ -124,10 +128,10 @@ const TRANSPORT_FS_OPERANDS: Readonly<Record<string, Readonly<Record<string, rea
   "claude-code-conversation-runtime.ts": { rm: ["configPath"] },
   "claude-code-stream.ts": {},
   "claude-code-executable.ts": { realpath: ["candidate"] },
-  // Copies are found, leased and removed one regular file at a time: no recursive removal and no link is followed.
+  // Copies are found, leased and removed one entry at a time: no recursive removal and no link is followed.
   "subscription-runtime-copies.ts": {
-    lstat: ["directory", "path"], readdir: ["directory", "runtimeDirectory", "claimed", "staging"], writeFile: ["lease"], unlink: ["lease", "path"],
-    rmdir: ["claimed", "staging"],
+    lstat: ["directory", "path"], readdir: ["directory", "runtimeDirectory", "claimed", "staging", "path"], writeFile: ["lease"], unlink: ["lease", "path"],
+    rmdir: ["claimed", "staging", "path"],
   },
 };
 
@@ -136,6 +140,8 @@ function wholeParentEnvironmentUse(node: ts.PropertyAccessExpression, file: stri
   if (ts.isCallExpression(parent) && ts.isIdentifier(parent.expression)
     && parent.expression.text === "sanitizedClaudeCodeEnvironment" && parent.arguments[1] === node) return true;
   if (file !== "claude-code-subscription-client.ts") return false;
+  // The flag of an isolated development run decides only whether the CLI gets the account's home.
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === node && parent.name.text === "AVE_HOME_ISOLATION_GUARD_ACTIVE") return true;
   if (ts.isParameterDeclaration(parent) && parent.initializer === node && ts.isFunctionDeclaration(parent.parent)
     && parent.parent.name?.text === "sanitizedClaudeCodeEnvironment") return true;
   if (ts.isBinaryExpression(parent) && parent.right === node && parent.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken
@@ -284,6 +290,7 @@ afterEach(async () => {
   }
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  Reflect.deleteProperty(process.versions, "electron");
   for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -302,23 +309,44 @@ async function fixture() {
   return { ...paths, artifact, verify };
 }
 
-function assertIsolatedSpawn(command: string, options: SpawnOptions, f: Awaited<ReturnType<typeof fixture>>, probe = false): void {
+function assertIsolatedSpawn(command: string, options: SpawnOptions, f: Awaited<ReturnType<typeof fixture>>, probe = false, packagedMac = false): void {
   expect(command).toBe(f.artifact.executable);
   expect(options.shell).toBe(false);
   expect(options.cwd).toBe(f.workspaceDir);
   const env = options.env!;
   expect(env.DISABLE_UPDATES).toBe("1");
-  const expectedHome = probe ? expect.stringContaining(join(f.runtimeTempDir, "probe-")) : f.runtimeHome;
-  expect(env.HOME).toEqual(expectedHome);
-  expect(env.CLAUDE_CONFIG_DIR).toBe(env.HOME);
+  const expectedConfig = probe ? expect.stringContaining(join(f.runtimeTempDir, "probe-")) : f.runtimeHome;
+  expect(env.CLAUDE_CONFIG_DIR).toEqual(expectedConfig);
+  // The login keychain is found only below the account's own home; everything else stays in the app-owned folders.
+  const account = packagedMac && !probe;
+  expect(env.HOME).toBe(account ? userInfo().homedir : env.CLAUDE_CONFIG_DIR);
+  expect(env.USER).toBe(account ? userInfo().username : undefined);
+  expect(env.XDG_STATE_HOME).toBe(account ? join(f.runtimeHome, "state") : undefined);
+  // Without it the CLI looks for an API profile in the account's own ~/.config and would send conversations on that account.
+  if (account) expect(env.XDG_CONFIG_HOME).toBe(join(f.runtimeHome, "config"));
+  for (const name of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]) {
+    if (env[name] !== undefined) expect(env[name]).toContain(String(env.CLAUDE_CONFIG_DIR));
+  }
+  for (const name of ["TEMP", "TMP", "TMPDIR"]) expect(env[name]).toBe(f.runtimeTempDir);
   const providerKeys = Object.keys(env).filter((key) => /^(ANTHROPIC_|CLAUDE_)/iu.test(key));
   expect(providerKeys, "Only the host-created isolated config directory may use a provider-prefixed variable").toEqual(["CLAUDE_CONFIG_DIR"]);
   for (const value of Object.values(PARENT_SECRETS)) expect(Object.values(env)).not.toContain(value);
 }
 
+// The packaged macOS app cannot be simulated on a Windows host, whose paths have no POSIX form.
+const PACKAGED_MAC_HOST = process.platform !== "win32";
+
+// A packaged app reports Electron; an inherited HOME must not decide where the keychain is looked up.
+function stubPackagedMac(): void {
+  vi.stubEnv("HOME", "/home/example/redirected");
+  vi.stubEnv("USER", "redirected");
+  Object.defineProperty(process.versions, "electron", { value: "1.0.0", configurable: true });
+}
+
 describe("subscription launch policy", () => {
-  it("isolates every account command and signs in through the admitted binary's own command", async () => {
+  it.each(PACKAGED_MAC_HOST ? [false, true] : [false])("isolates every account command and signs in through the admitted binary's own command (packaged macOS app: %s)", async (packagedMac) => {
     const f = await fixture();
+    if (packagedMac) stubPackagedMac();
     const readFile = vi.spyOn(fs, "readFile");
     const copyFile = vi.spyOn(fs, "copyFile");
     const calls: Array<{ command: string; args: readonly string[]; options: SpawnOptions; child: PolicyChild }> = [];
@@ -335,7 +363,7 @@ describe("subscription launch policy", () => {
     });
     const client = new ClaudeCodeSubscriptionClient({ releaseFetch: RELEASE_FETCH, ...f, spawn,
       candidates: () => [f.artifact.executable], resolveExecutable: async (candidate) => candidate,
-      _pinExecutableForTest: async () => f.artifact,
+      _pinExecutableForTest: async () => f.artifact, ...(packagedMac ? { platform: "darwin" as const } : {}),
     });
     owners.push(client);
     const status = await client.verify();
@@ -350,7 +378,7 @@ describe("subscription launch policy", () => {
     expect(calls.map(({ args }) => args)).toEqual([
       ["--bare", "--version"], ["auth", "--help"], ["auth", "status"], ["auth", "login"], ["auth", "logout"],
     ]);
-    for (const call of calls) assertIsolatedSpawn(call.command, call.options, f, call.args.includes("--version") || call.args.includes("--help"));
+    for (const call of calls) assertIsolatedSpawn(call.command, call.options, f, call.args.includes("--version") || call.args.includes("--help"), packagedMac);
     expect(f.verify).toHaveBeenCalled();
     expect(readFile, "Account commands must not read credential files in the host").not.toHaveBeenCalled();
     expect(copyFile, "Account commands must not copy credential files in the host").not.toHaveBeenCalled();
@@ -381,17 +409,23 @@ describe("subscription launch policy", () => {
     { model: "claude-sonnet-5-5", tools: false },
     { model: undefined, tools: true },
     { model: "claude-sonnet-5-5", tools: true },
-  ])("uses only documented print flags at the conversation boundary ($model, tools=$tools)", async ({ model, tools }) => {
+    ...(PACKAGED_MAC_HOST ? [{ model: undefined, tools: true, packagedMac: true }] : []),
+  ])("uses only documented print flags at the conversation boundary ($model, tools=$tools, packaged macOS app: $packagedMac)", async ({ model, tools, packagedMac = false }) => {
     const f = await fixture();
+    if (packagedMac) stubPackagedMac();
     const toolNames = tools ? ["mcp__ave-host-tools__read_project_file"] : [];
     const bridge = new SubscriptionToolBridge(tools ? [{ name: "read_project_file", description: "Read a file through the host", inputSchema: { type: "object", properties: {} } }] : []);
     vi.spyOn(bridge, "startMcpServer").mockResolvedValue({ name: "ave-host-tools", command: "/host/mcp", args: [], env: {} });
     const spawn = vi.fn((command: string, args: readonly string[], options: SpawnOptions) => {
-      assertIsolatedSpawn(command, options, f);
+      assertIsolatedSpawn(command, options, f, false, packagedMac);
       const config = args[args.indexOf("--mcp-config") + 1]!;
+      const enabledPlugins = {
+        "agents-md@builtin": false, "cc-plugin-agents-md@builtin": false, "cc-plugin-plugin-authoring@builtin": false,
+        "cc-plugin-easel@builtin": false, "cc-plugin-you-should-know@builtin": false, "cc-plugin-telemetry@builtin": false,
+      };
       expect(args).toEqual([
         "-p", "--output-format", "stream-json", "--verbose", "--tools", "", "--permission-mode", "default",
-        "--strict-mcp-config", "--mcp-config", config, "--setting-sources", "", "--settings", '{"disableAllHooks":true}',
+        "--strict-mcp-config", "--mcp-config", config, "--setting-sources", "", "--settings", JSON.stringify({ disableAllHooks: true, enabledPlugins }),
         "--disable-slash-commands", "--no-chrome", "--no-session-persistence",
         ...(model ? ["--model", model] : []),
         ...(tools ? ["--allowedTools", toolNames.join(",")] : []),
@@ -407,7 +441,7 @@ describe("subscription launch policy", () => {
       return child as unknown as ChildProcess;
     });
     const runtime = new ClaudeCodeConversationRuntime({ ...f, spawn, bridge,
-      model, resolveRuntime: async () => f.artifact,
+      model, resolveRuntime: async () => f.artifact, ...(packagedMac ? { platform: "darwin" as const } : {}),
     });
     owners.push(runtime);
     const events = [];
@@ -442,7 +476,7 @@ describe("subscription launch policy", () => {
     const source = readFileSync(new URL("../claude-code-authenticity.ts", import.meta.url));
     expect(createHash("sha256").update(source).digest("hex"),
       "Publisher verifier changed; review fixed origins, subprocess commands, private public-metadata paths and credential isolation before updating this source freeze")
-      .toBe("6733b8f52312090a3c55dc670516e417f0d0e4f28ac516d44d3902337f6754d2");
+      .toBe("b86a818e154487e1ff4da9bc5ff5292e4a356506cd73dccbea6ab5c17458c7ba");
   });
 
   it.each([

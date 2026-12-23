@@ -17,6 +17,7 @@ import {
 import {
   DEFAULT_SUBSCRIPTION_RUNTIME_CAPABILITIES,
   isSubscriptionRuntimeId,
+  isSubscriptionRuntimeProvableOnUse,
   subscriptionRuntimeDescriptor,
   type SubscriptionChatRuntimeSelection,
   type SubscriptionRuntimeCapabilities,
@@ -357,7 +358,7 @@ export function useSettings(api: AveApi): UseSettingsResult {
       if (status?.connection === "pending" || status?.pendingLogin != null) {
         poll = window.setTimeout(() => void readStatus(), 3_000);
       }
-      setSubscriptionRuntimeProvableOnUse(status?.runtime === "ready" && status.connection === "connected");
+      setSubscriptionRuntimeProvableOnUse(status !== null && isSubscriptionRuntimeProvableOnUse(status));
       setSubscriptionRuntimeCapabilities(status?.capabilities ?? DEFAULT_SUBSCRIPTION_RUNTIME_CAPABILITIES);
     };
     const handleFocus = () => void readStatus(true);

@@ -20,6 +20,15 @@ import { errorMessage } from "../../shared/error-message.js";
 import { imageInputRecoveryMessage } from "../../shared/model-capability-settings.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
 
+// Subscription results that another attempt cannot change, with the text that says what to do.
+const SUBSCRIPTION_STOP_TEXT = {
+  "subscription-runtime-incompatible": "be_streamCollector.subscriptionOutputRefused",
+  "subscription-sign-in-rejected": "be_streamCollector.subscriptionSignInRejected",
+  "subscription-usage-limit": "be_streamCollector.subscriptionUsageLimit",
+  "subscription-model-changed": "be_streamCollector.subscriptionModelChanged",
+  "subscription-input-too-long": "be_errorClassifier.contextLengthExceeded",
+} as const;
+
 export interface ActiveRuntimeStreamGuard {
   getLlm: () => Pick<LLMSettings, "activeChatRuntime" | "retiredProvider">;
   onMismatch: () => void;
@@ -245,6 +254,9 @@ export async function collectRoundStream(
             && event.providerError?.providerCode === "subscription-runtime-unauthenticated";
           const subscriptionReleaseMetadataUnavailable = provider.subscriptionRuntime !== undefined
             && event.providerError?.providerCode === "subscription-runtime-release-metadata-unavailable";
+          const subscriptionStopText = provider.subscriptionRuntime !== undefined && event.providerError?.providerCode !== undefined
+            && Object.hasOwn(SUBSCRIPTION_STOP_TEXT, event.providerError.providerCode)
+            ? SUBSCRIPTION_STOP_TEXT[event.providerError.providerCode as keyof typeof SUBSCRIPTION_STOP_TEXT] : undefined;
           const classification = providerDeclined
             ? "refusal"
             : imageInputRefused || subscriptionModelRefused
@@ -263,6 +275,8 @@ export async function collectRoundStream(
                     ? t("be_streamCollector.subscriptionProxyUnusable")
                     : subscriptionReleaseMetadataUnavailable
                       ? t("be_streamCollector.runtimeReleaseMetadataUnavailable")
+                      : subscriptionStopText
+                        ? t(subscriptionStopText)
                       : provider.subscriptionRuntime
                         ? classified.userMessage
                         : withProviderReason(classified, event.providerError?.providerReason);
