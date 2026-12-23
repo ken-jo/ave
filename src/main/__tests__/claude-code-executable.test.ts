@@ -1,11 +1,11 @@
 import { execFile, spawn, type ChildProcess, type ExecException, type ExecFileOptions } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, promises as fs, readdirSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync,
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, promises as fs, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync,
   writeFileSync, type Stats,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as authenticity from "../claude-code-authenticity.js";
 import {
@@ -353,6 +353,76 @@ describe("copies left by earlier versions", () => {
     } finally {
       for (const link of links) (process.platform === "win32" ? rmdirSync : unlinkSync)(link);
     }
+  });
+
+  // On macOS a copy could hold the whole app bundle.
+  describe("app bundle copies", () => {
+    const removeOnMac = (runtime: string) => removeClaudeCodeCopies(runtime, "darwin");
+
+    async function leftBundle(runtime: string, name: string, pid: number): Promise<{ readonly directory: string; readonly contents: string }> {
+      const directory = await locations.createPrivateDirectory(join(runtime, name));
+      const contents = join(directory, "claude.app", "Contents");
+      for (const [file, bytes] of [
+        ["MacOS/claude", nativeExecutableBytes("darwin")], ["Info.plist", "<plist/>"], ["_CodeSignature/CodeResources", "seal"], ["Resources/en.lproj/a.strings", "a"],
+      ] as const) {
+        const path = join(contents, file);
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, bytes);
+        chmodSync(path, 0o500);
+      }
+      writeFileSync(join(directory, `lease-${pid}`), "");
+      return { directory, contents };
+    }
+
+    const tree = (directory: string) => readdirSync(directory, { recursive: true }).map(String).sort();
+
+    it("removes sealed bundle copies of exited processes, also a half-removed one, and keeps one another live process holds", async () => {
+      const f = await fixture();
+      const pid = await exitedPid();
+      await leftBundle(f.runtime, keyed, pid);
+      await leftBundle(f.runtime, "executable-Ab12Cd", pid);
+      const partial = await leftBundle(f.runtime, "executable-Pa12Rt.stale", pid);
+      unlinkSync(join(partial.contents, "MacOS", "claude"));
+      const held = await leftBundle(f.runtime, "executable-Ef34Gh", process.ppid);
+      const before = tree(held.directory);
+      await removeOnMac(f.runtime);
+      expect(readdirSync(f.runtime)).toEqual([basename(held.directory)]);
+      expect(tree(held.directory)).toEqual(before);
+    });
+
+    it("keeps bundles that are not exactly a copy Ave made, and never follows a link", async () => {
+      const f = await fixture();
+      const pid = await exitedPid();
+      const outside = await leftBundle(f.root, "outside", pid);
+      const linkType = process.platform === "win32" ? "junction" : "dir";
+      const unlink = process.platform === "win32" ? rmdirSync : unlinkSync;
+      await leftBundle(f.runtime, "executable-notes", pid);
+      await leftBundle(f.runtime, "claude-Ab12Cd", pid);
+      writeFileSync(join((await leftBundle(f.runtime, "executable-Ex7raA", pid)).directory, "notes.txt"), "user file");
+      writeFileSync(join((await leftBundle(f.runtime, "executable-M1xedA", pid)).directory, "runtime"), "single-file copy");
+      unlinkSync(join((await leftBundle(f.runtime, "executable-NoMa1n", pid)).contents, "MacOS", "claude"));
+      const renamed = await leftBundle(f.runtime, "executable-0therA", pid);
+      renameSync(join(renamed.directory, "claude.app"), join(renamed.directory, "other.app"));
+      const links = [
+        join((await leftBundle(f.runtime, "executable-Lk12Ab", pid)).contents, "Frameworks"),
+        join(await locations.createPrivateDirectory(join(f.runtime, "executable-Lk34Cd")), "claude.app"),
+      ];
+      for (const link of links) symlinkSync(join(outside.directory, "claude.app"), link, linkType);
+      const before = [tree(f.runtime), tree(outside.directory)];
+      try {
+        await removeOnMac(f.runtime);
+        expect([tree(f.runtime), tree(outside.directory)]).toEqual(before);
+        for (const link of links) expect(lstatSync(link).isSymbolicLink()).toBe(true);
+      } finally { for (const link of links) unlink(link); }
+    });
+
+    it("leaves a bundle alone on a platform whose copies never held one", async () => {
+      const f = await fixture();
+      const { directory } = await leftBundle(f.runtime, keyed, await exitedPid());
+      const before = tree(directory);
+      await removeClaudeCodeCopies(f.runtime, "win32");
+      expect(tree(directory)).toEqual(before);
+    });
   });
 });
 
