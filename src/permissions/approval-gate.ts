@@ -247,6 +247,8 @@ export interface PendingApprovalSummary {
 export interface ApprovalRequest {
   /** Shown on a paired computer: a choice saves the rule as offered, and none is written there. */
   offeredRulesOnly?: true;
+  /** Shown on a paired computer for a command that runs without isolation: no allow outlives it. */
+  onceOnly?: true;
   /** Shared lossless presentation of a requested workflow output. */
   requestedOutputCard?: RequestedOutputCardContent;
   browserSite?: string;
@@ -806,6 +808,14 @@ function sameHostShellExecutionPermitBinding(
 }
 
 // The Plan-B binding is deliberately renderer-invisible, but it must describe exactly the shell action the renderer is asked to approve. Otherwise an in-process caller could present a benign request while retaining a binding for a different plain-host spawn. Normalize only the schema-relevant shell fields so an omitted default timeout has the same meaning on both sides.
+/**
+ * A command that its plan does not prove isolated, of any card kind. Isolation is turned off at this computer only (owner decision
+ * 2026-12-24), so a paired one allows no more than this command.
+ */
+function runsWithoutIsolation({ toolCategory, executionPlan }: Pick<ApprovalRequest, "toolCategory" | "executionPlan">): boolean {
+  return toolCategory === "shell" && executionPlan?.sandboxed !== true;
+}
+
 function matchesHostShellExecutionPermitBindingRequest(
   request: Omit<ApprovalRequest, "requireExplicit">,
   binding: HostShellExecutionPermitBinding,
@@ -1635,18 +1645,21 @@ export class ApprovalGate implements ApprovalPort {
     return kind === "extension-start" && isRemoteSurface(surface) ? this.liveSurfaceFor(undefined) : surface;
   }
 
-  /**
-   * From a paired computer a card saves only the rules it offers, and running without isolation is allowed one command at a time
-   * (owner decision 2026-12-24: isolation is turned off at this computer only).
-   */
+  /** From a paired computer a card saves only the rules it offers, and running without isolation is allowed one command at a time. */
   private cardFor(surface: SurfaceRef, request: ApprovalRequest): ApprovalRequest {
     if (!isRemoteSurface(surface)) return request;
-    const { shellRule } = request;
-    return { ...request, offeredRulesOnly: true, ...(shellRule?.floorSessionOnly && { shellRule: { ...shellRule, sessionAllowed: false } }) };
+    return { ...request, offeredRulesOnly: true, ...(runsWithoutIsolation(request) && { onceOnly: true }) };
   }
 
-  private async present(surface: SurfaceRef, request: ApprovalRequest, signal: AbortSignal): Promise<void> {
-    await requireApprovalCardPresenters().presentApprovalCard(surface, this.cardFor(surface, request), signal);
+  /** A sending error is thrown at once: the caller then refuses the request. */
+  private present(surface: SurfaceRef, request: ApprovalRequest, signal: AbortSignal): Promise<void> {
+    return Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, this.cardFor(surface, request), signal));
+  }
+
+  /** Whether an allow from this window counts for this one command only, whatever the card offers. */
+  allowsOnceOnly(requestId: string, surface: SurfaceRef | undefined): boolean {
+    const entry = this.pending.get(requestId);
+    return entry !== undefined && isRemoteSurface(surface ?? null) && runsWithoutIsolation(entry);
   }
 
   /** Whether a conversation open on a paired computer waits for a card that is answered at this one. */
@@ -2756,6 +2769,9 @@ export class ApprovalGate implements ApprovalPort {
       // damage the owner's pending request, even with valid signed contents.
       return null;
     }
+    // The card there offers none of these; the request stays open for the person.
+    if (this.allowsOnceOnly(requestId, responder) && (decision.choice === "allow-session" || decision.choice === "allow-always"
+      || (decision.userOwnedSurfaceChoice !== undefined && decision.userOwnedSurfaceChoice !== "ask"))) return null;
     // Tailnet answers need a fresh owner-identity probe; a synchronous answer path for them is a host contract violation, not a revoked controller.
     if (entry.remoteControllerAuthority?.kind === "tailnet-controller" && !identityRefreshed) throw new ApprovalFreshIdentityRequiredError(requestId);
     if (!isRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId)) {

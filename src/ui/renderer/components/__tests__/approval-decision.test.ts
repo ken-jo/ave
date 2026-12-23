@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   offeredRulesOnly,
+  onceOnly,
   allowMenuChoices,
   allowRefusalKey,
   defaultAllowChoice,
@@ -47,6 +48,13 @@ describe("approval decision models", () => {
     const model = offeredRulesOnly(shellDecisionModel(shell({ denyRule: null })));
     expect(model.options["allow-everywhere"]).toMatchObject({ offered: true, rule: "Bash(npm test)", editing: null });
     expect(model.options["deny-always"]).toMatchObject({ offered: false, rule: null, needsEdit: false });
+  });
+
+  it.each([
+    shell({ conversationAllowed: true }), shell({ floorSessionOnly: true }),
+    shell({ exactRule: "GitBash(git status)", gitBashPrefixRule: "GitBashPrefix(git status)", conversationAllowed: true }),
+  ])("without isolation a paired computer is offered no lasting allow", (rule) => {
+    expect(offeredChoices(onceOnly(shellDecisionModel(rule))).filter((choice) => choice !== "deny-always")).toEqual([]);
   });
 
   it("offers only the two project saves on a Git Bash rule card", () => {

@@ -1056,8 +1056,8 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     if (!capturedAuthority) return authorityUnavailable;
     const rulePayload = body.rule === undefined ? undefined : payloadRecord(body.rule);
     // The card there offers neither; see `cardFor` in the approval gate.
-    if (isRemoteSurface(surface) && rulePayload !== undefined
-      && (rulePayload.pattern !== undefined || (decision === "allow" && snapshot.floorSessionGrant !== undefined))) {
+    if (isRemoteSurface(surface) && (rulePayload?.pattern !== undefined
+      || (decision === "allow" && approvalGate.allowsOnceOnly(requestId, surface)))) {
       return { ok: false, error: "only-at-this-computer", message: "This choice is made at the computer itself" };
     }
     const isShellRuleSave = rulePayload !== undefined && snapshot.shellRule !== undefined;

@@ -1354,13 +1354,25 @@ describe("live native approval ownership", () => {
     updateApprovalSurface({ kind: "surface/attached", surface, state: "running", remote: true });
   };
 
+  /** The pending card as another system or route makes it. */
+  const shownAs = (f: Awaited<ReturnType<typeof subject>>, id: string, change: Partial<ApprovalRequest>): ApprovalRequest => {
+    const entry = (f.gate as unknown as { pending: Map<string, { rendererRequest: ApprovalRequest }> }).pending.get(id);
+    if (!entry) throw new Error("No card is pending");
+    Object.assign(entry, change, { rendererRequest: { ...entry.rendererRequest, ...change } });
+    const [card] = f.gate.listPendingRendererRequests(testSurface(f.windowA.webContents));
+    if (!card) throw new Error("No card is shown");
+    return card;
+  };
+
   it("takes from a paired computer only the rule that the card offers", async () => {
     const f = await subject("strict");
     showOnPairedComputer(f.windowA);
     const addRule = vi.spyOn(f.manager, "addRulePersist");
     const { request } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "printf ready" } });
-    const card = await f.waitForCard();
-    expect(card.offeredRulesOnly).toBe(true);
+    await f.waitForCard();
+    const card = shownAs(f, request.id, { executionPlan: { sandboxed: true } as ApprovalRequest["executionPlan"] });
+    expect(card).toMatchObject({ offeredRulesOnly: true });
+    expect(card.onceOnly).toBeUndefined();
     const save = (rule: object) => invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
       requestId: request.id, args: JSON.stringify(request.args), scope: "persistent", verdictAtApproval: "low",
       rule: { action: "allow", scope: "always", ...rule }, intent: { inputOrigin: "user-keyboard", userActivation: true },
@@ -1372,12 +1384,38 @@ describe("live native approval ownership", () => {
     invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), allowOnceCardAnswer(card));
   });
 
+  it.each([
+    ["shell", {}],
+    ["Git Bash", { exactRule: "GitBash(git status)", gitBashPrefixRule: "GitBashPrefix(git status)", conversationAllowed: true }],
+  ] as const)("takes from a paired computer no lasting allow for a %s command that runs without isolation", async (_kind, rule) => {
+    const f = await subject("strict");
+    showOnPairedComputer(f.windowA);
+    const addRule = vi.spyOn(f.manager, "addRulePersist");
+    const { request } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "git status" } });
+    await f.waitForCard();
+    const card = shownAs(f, request.id, { shellRule: { ...(await f.waitForCard()).shellRule, ...rule } as ApprovalRequest["shellRule"] });
+    expect(card.onceOnly).toBe(true);
+    for (const scope of ["session", "run", "project", "always", undefined]) {
+      await expect(invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
+        requestId: request.id, args: JSON.stringify(request.args), scope: scope === "session" || scope === "run" ? scope : "persistent",
+        verdictAtApproval: "low", ...(scope && { rule: { action: "allow", scope } }), intent: { inputOrigin: "user-keyboard", userActivation: true },
+      }), String(scope)).resolves.toMatchObject({ ok: false, error: "only-at-this-computer" });
+    }
+    for (const choice of ["allow-session", "allow-always"] as const) {
+      await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), { ...allowOnceCardAnswer(card), choice });
+      expect(f.gate.pendingCount).toBe(1);
+    }
+    expect(addRule).not.toHaveBeenCalled();
+    await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), allowOnceCardAnswer(card));
+    expect(f.gate.pendingCount).toBe(0);
+  });
+
   it("does not let a paired computer turn isolation off for a conversation", async () => {
     const f = await terminalFloorSubject();
     showOnPairedComputer(f.windowA);
     const run = runWithHostTerminalTurn({ sessionId: SESSION_ID, turnId: "from-afar" }, () => f.runTerminal("from-afar", "printf ready"));
     const card = await f.waitForCard();
-    expect(card.shellRule).toMatchObject({ floorSessionOnly: true, sessionAllowed: false });
+    expect(card).toMatchObject({ onceOnly: true, shellRule: { floorSessionOnly: true } });
     await expect(invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
       requestId: card.id, args: JSON.stringify(card.args), scope: "session", verdictAtApproval: card.reviewerVerdict?.level ?? "high",
       rule: { action: "allow", scope: "session" }, intent: { inputOrigin: "user-keyboard", userActivation: true },
