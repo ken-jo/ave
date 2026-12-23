@@ -17,7 +17,7 @@ import { asarCliPath } from "../../../test/scripts/gate-script-runner.js";
 const { runtime } = vi.hoisted(() => ({ runtime: { mainDir: "" } }));
 vi.mock("../../main/main-paths.js", () => ({ get mainDir() { return runtime.mainDir; } }));
 
-import { acquireParseSlot } from "../preview-document-process.js";
+import { acquireParseSlot, type DocumentParseSlot } from "../preview-document-process.js";
 import { DOCUMENT_PARSE_READY } from "../preview-document-protocol.js";
 import * as managedChildren from "../../main/managed-child-processes.js";
 
@@ -61,6 +61,7 @@ afterEach(async () => {
     runtime.mainDir = bundleDir;
     writeFileSync(entry, original);
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
   }
 });
 afterAll(async () => {
@@ -88,6 +89,18 @@ function answerProgram(document: unknown): string {
 async function expectChildGone(): Promise<void> {
   (await acquireParseSlot("after-answer")).release();
   expect(getManagedChildProcessCount()).toBe(0);
+}
+
+/** Deliver one answer from `owner` and hold its child back, so its slot stays taken until `letGo`. */
+async function holdAnsweredChild(owner: string, controller?: AbortController): Promise<{ slot: DocumentParseSlot; letGo: () => void }> {
+  const realKill = managedChildren.forceKillManagedChildProcess;
+  let letGo!: () => void;
+  const latch = new Promise<void>((resolve) => { letGo = resolve; });
+  vi.spyOn(managedChildren, "forceKillManagedChildProcess")
+    .mockImplementationOnce((child, reason) => latch.then(() => realKill(child, reason)));
+  const slot = await acquireParseSlot(owner, controller);
+  await slot.parse(Buffer.from("a,b"), "csv", 0);
+  return { slot, letGo };
 }
 
 async function runProbe(program: string): Promise<Record<string, number>> {
@@ -364,6 +377,63 @@ describe("isolated table parsing", () => {
     await expectChildGone();
   });
 
+  it.each(["another owner", "the same owner"])("ends a stopped request from %s at once while the answered child is still leaving", async (who) => {
+    const { slot, letGo } = await holdAnsweredChild("first-reader");
+    try {
+      slot.release();
+      const owner = who === "the same owner" ? "first-reader" : "stopped-reader";
+      const controller = new AbortController();
+      const stopped = acquireParseSlot(owner, controller);
+      controller.abort(new Error("stopped by the person"));
+      await expect(within(stopped, "the stopped request")).rejects.toThrow("stopped by the person");
+      expect(getManagedChildProcessCount()).toBe(1);
+      // The stopped request took nothing: its successor still waits, then reads.
+      const next = acquireParseSlot(owner);
+      letGo();
+      const successor = await within(next, "the request after the stopped one");
+      try {
+        expect((await successor.parse(Buffer.from("next"), "csv", 0)).sheet.rows).toEqual([["next"]]);
+      } finally { successor.release(); }
+    } finally { letGo(); }
+  });
+
+  it("keeps a successor waiting for the running read when the request between them is stopped", async () => {
+    const reading = await acquireParseSlot("replaced-reader");
+    const between = acquireParseSlot("replaced-reader");
+    const last = acquireParseSlot("replaced-reader");
+    // The first read has not unwound yet; the one in the middle is refused without waiting for it.
+    await expect(within(between, "the replaced request")).rejects.toMatchObject({ code: "superseded" });
+    reading.release();
+    (await within(last, "the last request")).release();
+  });
+
+  it("ends a stopped second read of one request at once while its first child is still leaving", async () => {
+    const controller = new AbortController();
+    const { slot, letGo } = await holdAnsweredChild("reads-twice", controller);
+    try {
+      const again = slot.parse(Buffer.from("again"), "csv", 0);
+      controller.abort(new Error("stopped by the person"));
+      await expect(within(again, "the stopped second read")).rejects.toThrow("stopped by the person");
+      expect(getManagedChildProcessCount()).toBe(1);
+    } finally {
+      slot.release();
+      letGo();
+    }
+  });
+
+  it("gives the slot to the first of two waiting requests and reports busy to the second", async () => {
+    const { slot, letGo } = await holdAnsweredChild("first-reader");
+    try {
+      slot.release();
+      const first = acquireParseSlot("first-waiter");
+      const second = acquireParseSlot("second-waiter").catch((error: unknown) => error);
+      letGo();
+      const admitted = await within(first, "the first waiting request");
+      expect(await within(second, "the second waiting request")).toMatchObject({ code: "busy" });
+      admitted.release();
+    } finally { letGo(); }
+  });
+
   it("terminates a child that exceeds its response budget", async () => {
     childProgram(`process.stdout.write('x'.repeat(${PREVIEW_DOCUMENT_LIMITS.maxResponseBytes + 1}))`);
     await expect(parseTableDocumentIsolated(Buffer.from("a"), "csv", 0)).rejects.toMatchObject({ code: "parse-limit" });
@@ -438,12 +508,12 @@ describe("isolated table parsing", () => {
     await expectChildGone();
   });
 
-  it("kills a child that never becomes ready with a startup error", async () => {
+  it("kills a child that never becomes ready and reports a time-out", async () => {
     writeFileSync(entry, "for (;;) {}");
     const started = performance.now();
     // The signal-wait bound, not a fixed slack over the deadline, caps the kill: spawn and tree-kill latency grow with host load.
     await expect(within(parseTableDocumentIsolated(Buffer.from("a"), "csv", 0), "the startup deadline kill"))
-      .rejects.toMatchObject({ code: "read-failed" });
+      .rejects.toMatchObject({ code: "parse-timeout" });
     expect(performance.now() - started).toBeGreaterThanOrEqual(PREVIEW_DOCUMENT_LIMITS.startupTimeoutMs);
     expect(getManagedChildProcessCount()).toBe(0);
   });

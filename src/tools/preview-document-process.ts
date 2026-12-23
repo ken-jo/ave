@@ -11,6 +11,7 @@ import {
   previewDocumentFormatOf,
   type PreviewTableDocument,
 } from "../shared/preview-document.js";
+import { raceWithAbort } from "../shared/abortable-deadline.js";
 import { isRecord } from "../shared/is-record.js";
 import { TableDocumentError } from "./table-document-error.js";
 import { DOCUMENT_PARSE_MESSAGES, DOCUMENT_PARSE_READY, isDocumentParseError, readDocumentResponse } from "./preview-document-protocol.js";
@@ -71,11 +72,11 @@ export async function acquireParseSlot(owner: string, controller = new AbortCont
   previous?.controller.abort(documentError("superseded"));
   const signal = request.controller.signal;
   try {
-    if (previous) await previous.finished;
+    if (previous) await raceWithAbort(previous.finished, signal);
     signal.throwIfAborted();
     while (activeParses >= PREVIEW_DOCUMENT_LIMITS.maxConcurrentParses) {
       if (!leaving) throw documentError("busy");
-      await leaving;
+      await raceWithAbort(leaving, signal);
       signal.throwIfAborted();
     }
     request.admitted = true;
@@ -91,7 +92,7 @@ export async function acquireParseSlot(owner: string, controller = new AbortCont
         if (window !== undefined && (!isPreviewTableWindow(window) || previewPageFormatOf(`input.${format}`))) throw documentError("invalid-index");
         request.running = true;
         try {
-          if (request.childGone) await request.childGone;
+          if (request.childGone) await raceWithAbort(request.childGone, signal);
           signal.throwIfAborted();
           const run = runChild(bytes, format, sheetIndex, signal, window);
           request.childGone = run.gone.then(() => { request.childGone = undefined; });
@@ -116,7 +117,9 @@ export async function acquireParseSlot(owner: string, controller = new AbortCont
     };
   } catch (error) {
     request.released = true;
-    finishRequest(request);
+    // A stopped request leaves at once, but its successor still has to wait for the read before both.
+    if (previous) void previous.finished.then(() => finishRequest(request));
+    else finishRequest(request);
     throw error;
   }
 }
@@ -156,7 +159,7 @@ function runChild(bytes: Buffer, format: PreviewAnyFormat, sheetIndex: number, s
       termination = forceKillManagedChildProcess(child, `document-preview-${code}`);
     };
     const handleAbort = (): void => stop("superseded");
-    const startupTimer = setTimeout(() => stop("read-failed"), PREVIEW_DOCUMENT_LIMITS.startupTimeoutMs);
+    const startupTimer = setTimeout(() => stop("parse-timeout"), PREVIEW_DOCUMENT_LIMITS.startupTimeoutMs);
     signal.addEventListener("abort", handleAbort, { once: true });
     const settleTimers = (): void => {
       clearTimeout(startupTimer);

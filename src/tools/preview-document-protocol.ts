@@ -30,7 +30,7 @@ export const DOCUMENT_PARSE_MESSAGES: Readonly<Record<ParseError, string>> = Obj
   busy: "Another document preview is active. Try again shortly.",
   superseded: "A newer document preview replaced this request.",
   "parse-limit": "Document parsing exceeded its resource budget.",
-  "parse-timeout": "Document parsing took too long. Try again shortly.",
+  "parse-timeout": "Document parsing took too long. Try again shortly, or try a smaller file.",
   "read-failed": "Document parser failed its internal contract.",
 });
 

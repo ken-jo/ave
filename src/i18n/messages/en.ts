@@ -1893,7 +1893,7 @@ export const en = {
   "chatPreviewRail.tablePrefixRowsTruncated": "Showing {shown} rows; at least {total} rows exist. Remaining records were not inspected.",
   "chatPreviewRail.tablePrefixColumnsTruncated": "Showing {shown} columns; at least {total} columns exist in the inspected records.",
   "chatPreviewRail.tableErrorParseLimit": "This document is too large or complex for the preview. Try a smaller file.",
-  "chatPreviewRail.tableErrorParseTimeout": "Reading this document took too long. Try again shortly.",
+  "chatPreviewRail.tableErrorParseTimeout": "Reading this document took too long. Try again shortly, or try a smaller file.",
   "chatPreviewRail.tableErrorBusy": "Another document preview is active. Try again shortly.",
   "chatPreviewRail.tableEmpty": "This sheet is empty.",
   "chatPreviewRail.tableRowsTruncated": "Showing the first {shown} of {total} rows.",

@@ -1895,7 +1895,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "chatPreviewRail.tablePrefixRowsTruncated": "{shown}행만 표시합니다. 최소 {total}행이 있으며 나머지 레코드는 검사하지 않았습니다.",
   "chatPreviewRail.tablePrefixColumnsTruncated": "{shown}열만 표시합니다. 검사한 레코드에 최소 {total}열이 있습니다.",
   "chatPreviewRail.tableErrorParseLimit": "문서가 너무 크거나 복잡해서 미리 볼 수 없습니다. 더 작은 파일을 사용해 주세요.",
-  "chatPreviewRail.tableErrorParseTimeout": "문서를 읽는 데 너무 오래 걸렸습니다. 잠시 후 다시 시도해 주세요.",
+  "chatPreviewRail.tableErrorParseTimeout": "문서를 읽는 데 너무 오래 걸렸습니다. 잠시 후 다시 시도하거나 더 작은 파일을 사용해 주세요.",
   "chatPreviewRail.tableErrorBusy": "다른 문서를 미리 보고 있습니다. 잠시 후 다시 시도해 주세요.",
   "chatPreviewRail.tableEmpty": "빈 시트입니다.",
   "chatPreviewRail.tableRowsTruncated": "전체 {total}행 중 처음 {shown}행만 표시합니다.",
