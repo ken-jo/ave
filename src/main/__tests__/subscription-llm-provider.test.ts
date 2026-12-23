@@ -329,7 +329,7 @@ describe("SubscriptionLlmProvider", () => {
       { type: "message_complete", stopReason: "end_turn", subscriptionUsage },
     ]);
     expect(events[1]).not.toHaveProperty("usage");
-    expect(service.openTextSession).toHaveBeenCalledWith(provider.subscriptionRuntime, { tools });
+    expect(service.openTextSession).toHaveBeenCalledWith(provider.subscriptionRuntime, { tools, continuation: true });
     const serialized = streamTurn.mock.calls[0]?.[0] as string;
     expect(serialized).toContain("Apply the Ave conversation and use only declared host tools.");
     expect(serialized).toContain("Please summarize this.");
@@ -368,8 +368,19 @@ describe("SubscriptionLlmProvider", () => {
 
     expect(service.openTextSession).toHaveBeenCalledWith(
       provider.subscriptionRuntime,
-      { tools, fallbackSelection: parentSelection },
+      { tools, fallbackSelection: parentSelection, continuation: true },
     );
+  });
+
+  it("marks only a round after a tool result as a continuation of the same message", async () => {
+    const { session } = sessionWith([{ type: "message_complete", stopReason: "end_turn" }]);
+    const openTextSession = vi.fn(async () => session);
+    const provider = providerWith({ openTextSession });
+    const round = params();
+    await collect(provider.streamTurn({ ...round, messages: [...round.messages, { role: "user", content: "And now?" }] }));
+    expect(openTextSession).toHaveBeenLastCalledWith(provider.subscriptionRuntime, {});
+    await collect(provider.streamTurn(round));
+    expect(openTextSession).toHaveBeenLastCalledWith(provider.subscriptionRuntime, { continuation: true });
   });
 
   it("separates original user image bytes from the text envelope", () => {
@@ -802,7 +813,7 @@ describe("SubscriptionLlmProvider", () => {
       { type: "tool_call", id: "subscription_tool_1", name: "list_directory", input: { path: "src" } },
       { type: "message_complete", stopReason: "tool_use" },
     ]);
-    expect(service.openTextSession).toHaveBeenCalledWith(provider.subscriptionRuntime, { tools });
+    expect(service.openTextSession).toHaveBeenCalledWith(provider.subscriptionRuntime, { tools, continuation: true });
     expect(stop).toHaveBeenCalledOnce();
   });
 

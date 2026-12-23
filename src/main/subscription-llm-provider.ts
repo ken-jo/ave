@@ -569,6 +569,7 @@ export class SubscriptionLlmProvider implements LLMProvider {
         {
           tools: params.tools,
           ...(this.fallbackSelection ? { fallbackSelection: this.fallbackSelection } : {}),
+          ...(params.messages.at(-1)?.role === "tool_result" ? { continuation: true } : {}),
         },
       ));
       session = openedSession;

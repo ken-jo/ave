@@ -390,6 +390,8 @@ export interface SubscriptionTextSessionOptions {
   // Settings-normalized parent selection for a transient sub-agent Codex candidate. It is considered only after the current live catalog rejects that
   // candidate; catalog lookup failures remain fail-closed.
   readonly fallbackSelection?: SubscriptionChatRuntimeSelection;
+  // A further model round of the message whose first round read the sign-in. Claude Code only: a CLI process per round must not repeat that read.
+  readonly continuation?: boolean;
 }
 
 interface CodexTextRuntimePaths {
@@ -1495,6 +1497,13 @@ export class SubscriptionRuntimeService {
     return { status, safetyEpoch };
   }
 
+  // The proof a further round of the same message relies on. A sign-out, a failed session or a failed status read leaves none.
+  private continuedProof(provider: SubscriptionRuntimeId): TurnProof | null {
+    if (!isClaudeCodeSubscriptionProviderId(provider)) return null;
+    const status = this.claudeCodeStatusProjection(this.claudeCodeClient.getCachedStatus());
+    return status.capabilities.chat ? { status, safetyEpoch: this.safetyEpoch(provider) } : null;
+  }
+
   // Opens one main-owned, Ave-governed session after rechecking availability.
   async openTextSession(
     selection: SubscriptionChatRuntimeSelection,
@@ -1520,12 +1529,18 @@ export class SubscriptionRuntimeService {
     ) {
       throw new SubscriptionRuntimeServiceError("subscription-chat-unavailable");
     }
-    const { status, safetyEpoch } = await this.proveForTurn(safeSelection.provider);
+    const { status, safetyEpoch } = (options.continuation ? this.continuedProof(safeSelection.provider) : null)
+      ?? await this.proveForTurn(safeSelection.provider);
     if (!status.capabilities.chat) throw new SubscriptionRuntimeServiceError("subscription-chat-unavailable");
 
     let effectiveSelection = safeSelection;
-    if (
-      (safeSelection.provider === "codex" || isClaudeCodeSubscriptionProviderId(safeSelection.provider))
+    if (isClaudeCodeSubscriptionProviderId(safeSelection.provider)) {
+      // Claude Code's model list is local; the status above already covers the account.
+      if (safeSelection.model !== undefined && !catalogChatModelIds("claude").includes(safeSelection.model)) {
+        throw new SubscriptionRuntimeServiceError("subscription-model-not-supported");
+      }
+    } else if (
+      safeSelection.provider === "codex"
       && (safeSelection.model !== undefined || safeFallbackSelection !== undefined)
     ) {
       // Persisted selections and transient sub-agent overrides bypass the renderer IPC. Re-enumerate against the current subscription-scoped catalog before
