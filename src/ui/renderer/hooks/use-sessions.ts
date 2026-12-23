@@ -161,12 +161,14 @@ export interface CurrentSessionDeps {
   /** A session this tile asked for is held by another chat group — one that may be folded away on a narrow canvas, so the
    * renderer's mounted tiles cannot find it. Returns whether that group was brought forward. */
   focusSessionHolder?: (chatGroupId: string) => boolean;
+  /** A session this tile asked for is open on a paired computer. */
+  onHeldElsewhere?: (sessionId: string, computer: string) => void;
 }
 
 /** Use the tile-bound API and block session loads during streaming; fork truncation uses renderer history indices because
  * backend history omits reasoning/tool rows. */
 export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
-  const { applyInitialSession, onLoadedSession, restoreSubAgents, onSessionsChanged, focusSessionHolder } = deps;
+  const { applyInitialSession, onLoadedSession, restoreSubAgents, onSessionsChanged, focusSessionHolder, onHeldElsewhere } = deps;
   const resumeWindowActiveSession = deps.resumeWindowActiveSession ?? true;
   // Read at hydration time, not a dependency of it: the window's active project changing must not re-hydrate a tile that is
   // holding a conversation.
@@ -329,6 +331,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       const resumed = await api.chatSessionResume(activeState.mainActiveSessionId);
       if (token !== sessionReadTokenRef.current) return;
       if (!resumed?.ok) {
+        if (resumed?.heldBy !== undefined) onHeldElsewhere?.(activeState.mainActiveSessionId, resumed.heldBy);
         await applyFreshMain(h);
         return;
       }
@@ -347,7 +350,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     } catch {
       if (token === sessionReadTokenRef.current) refuse("session-mismatch");
     }
-  }, [api, applyInitialSession, applySessionId, restoreSubAgents, onSessionsChanged, resumeWindowActiveSession]);
+  }, [api, applyInitialSession, applySessionId, restoreSubAgents, onSessionsChanged, resumeWindowActiveSession, onHeldElsewhere]);
 
   useEffect(() => { void hydrateInitialSession(); }, [hydrateInitialSession]);
 
@@ -370,15 +373,24 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     async (
       sessionId: string,
       applyLoadedSession: (entries: ChatEntry[]) => void,
+      take = false,
     ): Promise<boolean> => runSessionChange(async () => {
       try {
-        const res = await api.chatSessionResume(sessionId);
+        let res = await api.chatSessionResume(sessionId, { take });
+        // The tile that holds it is not in this window any more, as after the page of a paired computer loaded again.
+        if (!res?.ok && res?.holderChatGroupId !== undefined) {
+          if (focusSessionHolder?.(res.holderChatGroupId)) return true;
+          res = await api.chatSessionResume(sessionId, { take: true });
+        }
+        // The host tells the tile to read itself again.
+        if (res?.moved) return true;
         if (!res?.ok) {
+          if (res?.heldBy !== undefined) onHeldElsewhere?.(sessionId, res.heldBy);
           if (!sessionVerifiedRef.current) {
             if (appliedSessionIdRef.current) await reconcileHeldSession(applyLoadedSession);
             else await hydrateInitialSession();
           }
-          return res?.holderChatGroupId !== undefined && (focusSessionHolder?.(res.holderChatGroupId) ?? false);
+          return false;
         }
         invalidateSession();
         const h = await api.chatSessionHistory(sessionId);
@@ -400,7 +412,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       const applied = await reconcileHeldSession(applyLoadedSession);
       return applied === sessionId;
     }),
-    [api, runSessionChange, invalidateSession, reconcileHeldSession, onLoadedSession, restoreSubAgents, focusSessionHolder, applySessionId, hydrateInitialSession],
+    [api, runSessionChange, invalidateSession, reconcileHeldSession, onLoadedSession, restoreSubAgents, focusSessionHolder, applySessionId, hydrateInitialSession, onHeldElsewhere],
   );
 
   const handleFork = useCallback(

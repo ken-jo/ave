@@ -16,6 +16,7 @@ import type { MainWindow } from "./main-window-host.js";
 import type { RemoteEnvironment } from "./remote-environment-admission.js";
 import { sendScreenDocument, sendScreenFile } from "./remote-environment-files.js";
 import { settingsForRemoteScreen } from "./remote-environment-settings.js";
+import { hasConversations } from "./app-state.js";
 import { openRemoteWindow } from "./remote-environment-window.js";
 
 const log = createLogger("remote-environment");
@@ -24,6 +25,8 @@ const log = createLogger("remote-environment");
 const MAX_KEPT_BYTES = 8 * 1024 * 1024;
 const ALIVE_EVERY_MS = 15_000;
 const MAX_KEPT_MESSAGES = 200;
+/** How long the window of a closed view waits before it looks whether it is still needed. */
+const UNSEEN_MS = 10 * 60_000;
 type CallAnswer = { readonly value: unknown } | { readonly error: string };
 type WithoutPlace<T> = T extends unknown ? Omit<T, "at"> : never;
 
@@ -41,8 +44,25 @@ class OpenScreen {
   /** Messages by the id their sender gave them, with the answer once there is one. A repeated one is not sent again. */
   readonly messages = new Map<string, { asked: string[]; answer?: CallAnswer }>();
 
+  private unseen: ReturnType<typeof setTimeout> | undefined;
+
   constructor(readonly window: MainWindow, readonly environment: RemoteEnvironment) {
-    window.on("closed", () => this.endStream());
+    window.on("closed", () => {
+      this.endStream();
+      clearTimeout(this.unseen);
+    });
+    this.waitForPage();
+  }
+
+  /** Without a page this window stays only for the conversations in it; the page that comes back later opens another. */
+  private waitForPage(): void {
+    clearTimeout(this.unseen);
+    this.unseen = setTimeout(() => {
+      if (this.window.isDestroyed()) return;
+      if (hasConversations(this.window.webContents)) this.waitForPage();
+      else this.window.destroy();
+    }, UNSEEN_MS);
+    this.unseen.unref();
   }
 
   /** A new page starts here; what the one before it missed is of no use to it. */
@@ -74,13 +94,16 @@ class OpenScreen {
     if (!Number.isSafeInteger(from) || from > this.at || from < (first ? first.at - 1 : this.at)) return false;
     this.endStream();
     this.stream = res;
+    clearTimeout(this.unseen);
     res.writeHead(200, { "content-type": "application/x-ndjson", "cache-control": "no-store, no-transform", "x-content-type-options": "nosniff" });
     res.write("\n");
     for (const { at, line } of this.kept) if (at > from) res.write(line);
     const alive = setInterval(() => res.write("\n"), ALIVE_EVERY_MS);
     res.once("close", () => {
       clearInterval(alive);
-      if (this.stream === res) this.stream = null;
+      if (this.stream && this.stream !== res) return;
+      this.stream = null;
+      if (!this.window.isDestroyed()) this.waitForPage();
     });
     return true;
   }
@@ -151,7 +174,7 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
   });
 
   const openScreen = async (environment: RemoteEnvironment): Promise<OpenScreen> => {
-    const window = await openWindow(environment.remoteUser);
+    const window = await openWindow(environment);
     const contents = window.webContents;
     const screen = new OpenScreen(window, environment);
     byContents.set(contents, screen);

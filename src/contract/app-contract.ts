@@ -146,6 +146,7 @@ export const CHANNELS = {
     branchFromCheckpoint: "ave:chat:branch-from-checkpoint",
     // A closed tile lets go of its conversation. INTERNAL (mutating).
     groupRelease: "ave:chat:group-release",
+    groupMoved: "ave:chat:group-moved",
     getVerbatimToolResult: "ave:chat:get-verbatim-tool-result",
     getSubAgentTranscript: "ave:chat:get-sub-agent-transcript",
     getWriteDiff: "ave:chat:get-write-diff",

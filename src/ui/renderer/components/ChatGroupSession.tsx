@@ -185,12 +185,17 @@ export interface ChatGroupEnvironment {
   onProjectError: React.ComponentProps<typeof ChatView>["onProjectError"];
 }
 
+/** A conversation that is open on `computer`, null for the computer Ave itself runs on. */
+export interface HeldConversation { sessionId: string; computer: string | null }
+
 export interface CreatedChat {
   history: LiveChatHistory;
   opening?: NewChatOpening;
 }
 
 export interface ChatGroupSessionProps {
+  /** The conversation this tile showed until another computer took it. */
+  takenConversation?: HeldConversation;
   createdChat?: CreatedChat;
   newChatDeparturePending?: boolean;
   newChatNotice?: React.ComponentProps<typeof ChatView>["newChatNotice"];
@@ -265,7 +270,7 @@ const MID_TURN_LIST_READS = 3;
 
 export function ChatGroupSession({
   chatGroupId, api: windowApi, registry, env, children, panelOpen, focused, hidden,
-  paneHidden, createdChat, newChatDeparturePending = false, newChatNotice, isNewChatDepartureLocked, newChatFocus, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
+  paneHidden, takenConversation, createdChat, newChatDeparturePending = false, newChatNotice, isNewChatDepartureLocked, newChatFocus, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
 }: ChatGroupSessionProps) {
   const { t } = useTranslation();
 
@@ -280,6 +285,8 @@ export function ChatGroupSession({
   );
   const onProjectError = env.onProjectError;
   const [bindingNotice, setBindingNotice] = useState<ToastItem | null>(null);
+  const [heldElsewhere, setHeldElsewhere] = useState<HeldConversation | null>(takenConversation ?? null);
+  const reportHeldElsewhere = useCallback((sessionId: string, computer: string) => setHeldElsewhere({ sessionId, computer }), []);
   const reportChatNewRefused = useCallback((error: string, retry?: () => void) => {
     if (!retry) {
       onProjectError?.("new-chat", error);
@@ -420,6 +427,7 @@ export function ChatGroupSession({
     freshProject: freshTileProject,
     onChatNewRefused: reportChatNewRefused,
     focusSessionHolder: env.focusChatGroup,
+    onHeldElsewhere: reportHeldElsewhere,
   });
   // The tile's own conversation decides the project its panels read files from (plan D1): the window's selection only stands
   // in until the tile holds a conversation. A conversation without a root belongs to the 기본 프로젝트.
@@ -633,10 +641,21 @@ export function ChatGroupSession({
     statusRemovePersistent: removeTilePersistent,
   });
 
-  const handleLoadSession = useCallback(
-    (sessionId: string) => sessionLoad(sessionId, applyLoadedSession),
-    [sessionLoad, applyLoadedSession],
-  );
+  const handleLoadSession = useCallback(async (sessionId: string) => {
+    const loaded = await sessionLoad(sessionId, applyLoadedSession);
+    if (loaded) setHeldElsewhere(null);
+    return loaded;
+  }, [sessionLoad, applyLoadedSession]);
+  // Whoever goes on in this tile does not want the other conversation here.
+  useEffect(() => { if (streaming) setHeldElsewhere(null); }, [streaming]);
+  const heldNotice = useMemo((): ToastItem | null => heldElsewhere && {
+    id: `held-${heldElsewhere.sessionId}`, severity: "info", expiresAt: Infinity, sticky: true, kind: "conversation-elsewhere",
+    message: heldElsewhere.computer === null ? t("chatGroup.openAtOpenedComputer") : t("chatGroup.openElsewhere", { computer: heldElsewhere.computer }),
+    action: {
+      label: t("chatGroup.bringHere"),
+      run: () => { void sessionLoad(heldElsewhere.sessionId, applyLoadedSession, true).then((moved) => { if (!moved) setHeldElsewhere(heldElsewhere); }); },
+    },
+  }, [heldElsewhere, sessionLoad, applyLoadedSession, t]);
 
   const handleLoadSessionAndRefresh = useCallback(async (sessionId: string) => {
     const loaded = await handleLoadSession(sessionId);
@@ -1289,7 +1308,8 @@ export function ChatGroupSession({
         acceptsPendingDraft={acceptsPendingDraft}
         unsentQueueInputReader={unsentQueueInputReader}
         sendSuggestionRef={sendSuggestionRef}
-        newChatNotice={newChatNotice ?? (bindingNotice ? { visibleToast: bindingNotice, onToastDismiss: () => setBindingNotice(null) } : undefined)}
+        newChatNotice={newChatNotice ?? (bindingNotice ? { visibleToast: bindingNotice, onToastDismiss: () => setBindingNotice(null) }
+          : heldNotice ? { visibleToast: heldNotice, onToastDismiss: () => setHeldElsewhere(null) } : undefined)}
         composerRef={composerRef}
         trackStaging={trackStaging}
         chatGroupId={chatGroupId}

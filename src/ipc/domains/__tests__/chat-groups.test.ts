@@ -212,7 +212,7 @@ async function registerWithGroups(
     groups.set(id, loop);
     return loop;
   });
-  const lifecycle = createChatGroupLifecycle((id) => createGroupLoop(id) as unknown as ConversationLoop);
+  const lifecycle = createChatGroupLifecycle((id) => createGroupLoop(id === MAIN_CHAT_GROUP_ID ? "in the first tile" : id) as unknown as ConversationLoop);
   const { registerChatHandlers } = await import("../chat.js");
   const memoryManager = {
     sessions: {
@@ -1436,7 +1436,8 @@ describe("ave:chat:* across several main windows", () => {
         pairedShareGuard: { isCurrent: () => pairing.current, refreshCurrent: async () => pairing.current },
       });
       appState.registerMainWindow(desk.window as never, "primary");
-      appState.registerRemoteWindow(remote.window as never, actor);
+      const cut = new AbortController();
+      appState.registerRemoteWindow(remote.window as never, { id: "laptop", name: "Laptop", ended: cut.signal, remoteUser: actor });
       const setup = await registerWithGroups(desk.window);
       const sender = remote.window.webContents;
       const call = (channel: string, ...args: unknown[]) => handlers.get(channel)?.({ sender, senderFrame: sender.mainFrame }, ...args) as Promise<unknown>;
@@ -1446,7 +1447,11 @@ describe("ave:chat:* across several main windows", () => {
       const runTurn = vi.fn(async (..._args: unknown[]) => ({ text: "", toolCalls: [], route: "default", stopReason: "end" }));
       Object.assign(loop, { runTurn });
       const turnOptions = () => runTurn.mock.calls[0]?.find((arg) => typeof arg === "object" && arg !== null && "inputOrigin" in arg);
-      return { appState, desk, remote, pairing, actor, call, loop, runTurn, turnOptions, ...setup };
+      const deskSender = desk.window.webContents;
+      const atDesk = (channel: string, ...args: unknown[]) => handlers.get(channel)?.({ sender: deskSender, senderFrame: deskSender.mainFrame }, ...args) as Promise<unknown>;
+      const moves = (window: typeof desk) => window.window.webContents.send.mock.calls.filter(([channel]) => channel === CHANNELS.chat.groupMoved).map(([, moved]) => moved as unknown);
+      setup.main.newConversation.mockImplementation(async () => setup.main.replaceSession(crypto.randomUUID()));
+      return { appState, desk, remote, pairing, cut, actor, call, atDesk, moves, loop, runTurn, turnOptions, ...setup };
     }
 
     it("runs a message as the remote user bound to its conversation, whatever the page claims", async () => {
@@ -1495,17 +1500,97 @@ describe("ave:chat:* across several main windows", () => {
       await expect(call(CHANNELS.chat.sendRoutineRequest, "every day", true, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ ok: false });
     });
 
-    it("is no window of this computer: not in use, not primary, and its cards go to the one in use", async () => {
+    it("is no window of this computer: not in use, not primary; its cards and questions are shown by it", async () => {
       const { appState, desk, remote, loop } = await pairedComputer();
       appState.markMainWindowFocused(remote.window as never);
       expect(appState.getMainWindows()).toEqual([desk.window]);
       expect(appState.getMainWindow()).toBe(desk.window);
       expect(appState.getMainAndRemoteWindows()).toEqual([desk.window, remote.window]);
-      expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(testSurface(desk.window.webContents));
-      expect(appState.resolveQuestionSurface(loop.sessionId)).toBe(testSurface(desk.window.webContents));
+      expect(approvalSurfaceRegistry.resolve(loop.sessionId)).toBe(testSurface(remote.window.webContents));
+      expect(appState.resolveQuestionSurface(loop.sessionId)).toBe(testSurface(remote.window.webContents));
+      // What belongs to no conversation, such as a change of the permission mode, asks at this computer.
+      expect(approvalSurfaceRegistry.resolve(undefined)).toBe(testSurface(desk.window.webContents));
       appState.unregisterMainWindow(desk.window as never);
       expect(appState.getMainWindow()).toBeNull();
       expect(appState.nextMainWindowRole()).toBe("primary");
+    });
+
+    it("takes a conversation with its running turn from the office tile, and the office brings it back", async () => {
+      const { appState, desk, remote, call, atDesk, moves, main, onLoopCleaned } = await pairedComputer();
+      const sessionId = main.sessionId;
+      main.hasActiveTurn = () => true;
+      await expect(call(CHANNELS.chat.sessionResume, sessionId, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ ok: true, moved: true });
+      expect(moves(remote)).toEqual([{ chatGroupId: MAIN_CHAT_GROUP_ID, sessionId }]);
+      expect(moves(desk)).toEqual([{ chatGroupId: MAIN_CHAT_GROUP_ID, sessionId, movedTo: { computer: "Laptop" } }]);
+      expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(remote.window.webContents));
+      expect(appState.hasConversations(remote.window.webContents as never)).toBe(true);
+      expect(main.abortCurrentTurn).not.toHaveBeenCalled();
+      expect(main.sessionId).toBe(sessionId);
+      await vi.waitFor(() => expect(onLoopCleaned).toHaveBeenCalledWith("window-20:main"));
+
+      const inItsPlace = await atDesk(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID) as { sessionId: string };
+      expect(inItsPlace.sessionId).not.toBe(sessionId);
+      await expect(atDesk(CHANNELS.chat.sessionResume, sessionId, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ ok: false, heldBy: "Laptop" });
+      await expect(atDesk(CHANNELS.chat.sessionResume, sessionId, MAIN_CHAT_GROUP_ID, { take: true })).resolves.toMatchObject({ ok: true, moved: true });
+      expect(moves(remote).at(-1)).toEqual({ chatGroupId: MAIN_CHAT_GROUP_ID, sessionId, movedTo: { computer: null } });
+      expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(desk.window.webContents));
+      await expect(atDesk(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ sessionId });
+      expect(appState.hasConversations(remote.window.webContents as never)).toBe(false);
+      expect(main.abortCurrentTurn).not.toHaveBeenCalled();
+    });
+
+    it("gives its conversation to the first tile of the office, which has the main one again with its next conversation", async () => {
+      const { call, atDesk, loop, main } = await pairedComputer();
+      const sessionId = loop.sessionId;
+      await expect(atDesk(CHANNELS.chat.sessionResume, sessionId, MAIN_CHAT_GROUP_ID, { take: true })).resolves.toMatchObject({ ok: true, moved: true });
+      await expect(atDesk(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ sessionId });
+      expect(await call(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID)).not.toMatchObject({ sessionId });
+      await atDesk(CHANNELS.chat.new, undefined, MAIN_CHAT_GROUP_ID);
+      await expect(atDesk(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ sessionId: main.sessionId });
+    });
+
+    it("does not take a tile whose own turn runs", async () => {
+      const { call, loop, main } = await pairedComputer();
+      loop.hasActiveTurn = () => true;
+      await expect(call(CHANNELS.chat.sessionResume, main.sessionId, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ ok: false, error: "streaming-active" });
+    });
+
+    it("moves what waits in the queue along", async () => {
+      const { remote, call, atDesk, main } = await pairedComputer();
+      const sessionId = main.sessionId;
+      main.hasActiveTurn = () => true;
+      const { snapshot } = await atDesk(CHANNELS.chat.queueInput, { kind: "snapshot" }, MAIN_CHAT_GROUP_ID) as { snapshot: { generation: number } };
+      await atDesk(CHANNELS.chat.queueInput, { kind: "add", mode: "queue", generation: snapshot.generation, text: "next" }, MAIN_CHAT_GROUP_ID);
+      await call(CHANNELS.chat.sessionResume, sessionId, MAIN_CHAT_GROUP_ID);
+      await expect(call(CHANNELS.chat.queueInput, { kind: "snapshot" }, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ snapshot: { rows: [{ text: "next" }] } });
+      await call(CHANNELS.chat.queueInput, { kind: "add", mode: "queue", generation: snapshot.generation, text: "and then" }, MAIN_CHAT_GROUP_ID);
+      await vi.waitFor(() => expect(remote.window.webContents.send.mock.calls.filter(([channel]) => channel === CHANNELS.chat.queueUpdated).at(-1)?.[1])
+        .toMatchObject({ chatGroupId: MAIN_CHAT_GROUP_ID, snapshot: { rows: [{ text: "next" }, { text: "and then" }] } }));
+    });
+
+    it("ends the main conversation with its window, and the office tile goes on", async () => {
+      const { remote, call, atDesk, main } = await pairedComputer();
+      const sessionId = main.sessionId;
+      await call(CHANNELS.chat.sessionResume, sessionId, MAIN_CHAT_GROUP_ID);
+      for (const handler of remote.events.destroyed ?? []) handler();
+      await vi.waitFor(() => expect(main.abortCurrentTurn).toHaveBeenCalled());
+      await vi.waitFor(() => expect(main.sessionId).not.toBe(sessionId));
+      await expect(atDesk(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ sessionId: main.sessionId });
+    });
+
+    it("stops a turn it started when the pairing is cut, also after the office took the conversation", async () => {
+      const { call, atDesk, cut, loop, runTurn } = await pairedComputer();
+      const answer = deferred<{ text: string; toolCalls: never[]; route: string; stopReason: string }>();
+      runTurn.mockImplementation(() => answer.promise);
+      const sent = call(CHANNELS.chat.send, { ...KEYBOARD_GESTURE, input: "hello" }, MAIN_CHAT_GROUP_ID);
+      await vi.waitFor(() => expect(runTurn).toHaveBeenCalledOnce());
+      await expect(atDesk(CHANNELS.chat.sessionResume, loop.sessionId, MAIN_CHAT_GROUP_ID, { take: true })).resolves.toMatchObject({ moved: true });
+      const signal = runTurn.mock.calls[0]?.find((arg) => arg instanceof AbortSignal);
+      expect(signal?.aborted).toBe(false);
+      cut.abort();
+      expect(signal?.aborted).toBe(true);
+      answer.resolve({ text: "", toolCalls: [], route: "default", stopReason: "end" });
+      await sent;
     });
 
     it("stops its running turn when its window closes", async () => {

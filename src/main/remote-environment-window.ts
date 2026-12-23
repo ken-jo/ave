@@ -1,14 +1,14 @@
 /** The window without a picture that works for a computer which opened this one: handlers see an ordinary window of the app. */
-import type { TailnetConversationCommandActor } from "./conversation-command-port.js";
+import type { RemoteEnvironment } from "./remote-environment-admission.js";
 import { registerRemoteWindow, unregisterMainWindow } from "./app-state.js";
 import { createRemoteWindowHost, type MainWindow } from "./main-window-host.js";
 import { runtimeAssetPath } from "./main-paths.js";
 import { killTerminalsOwnedBy } from "./terminal/pty-manager.js";
 
-export async function openRemoteWindow(remoteUser: TailnetConversationCommandActor): Promise<MainWindow> {
+export async function openRemoteWindow(environment: RemoteEnvironment): Promise<MainWindow> {
   const win = createRemoteWindowHost({ show: false, focusable: false, skipTaskbar: true });
   const windowId = win.id;
-  registerRemoteWindow(win, remoteUser);
+  registerRemoteWindow(win, environment);
   win.on("closed", () => {
     unregisterMainWindow(win);
     killTerminalsOwnedBy(windowId);

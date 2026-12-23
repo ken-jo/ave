@@ -1,7 +1,7 @@
 import { captureKeyboardSurface, surfaceForContents } from "../../main/approval-surfaces.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
 import { SHA256_HEX } from "../../lib/hex-digest-equal.js";
-import { ChatGroupAddressError, type ChatGroupRecord } from "../../boot/chat-group-lifecycle.js";
+import { ChatGroupAddressError, type ChatGroupPlace, type ChatGroupRecord } from "../../boot/chat-group-lifecycle.js";
 import { registerConversationDeleteCore } from "../../main/conversation-delete-core.js";
 import { BrokerOwnedSessionCleanupError } from "../../engine/conversation-loop.js";
 import { redactTerminalText } from "../../observation/terminal-adapter.js";
@@ -50,7 +50,7 @@ import { parseStagedEnvelope } from "../../shared/staged-origins.js";
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
-import type { ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
+import type { ChatGroupMoved, ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
@@ -66,11 +66,12 @@ import { sendToWebContents } from "../safe-send.js";
 import { type SurfaceRef, updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
 import {
   getMainWindows,
-  remoteUserOf,
+  remoteEnvironmentOf,
   getPrimaryMainWindow,
   isSecondaryMainWindowContents,
   mainWindowForContents,
   setRoutineChatWaker,
+  setConversationsIn,
   setSessionContentsLookup,
 } from "../../main/app-state.js";
 import { createPlatformConversationEventSink, createPlatformTurnId } from "../../engine/conversation-platform-protocol.js";
@@ -81,7 +82,6 @@ import {
   createConversationCommandPort,
   DESKTOP_CONVERSATION_ACTOR,
   remoteControllerAuthorityFor,
-  type TailnetConversationCommandActor,
 } from "../../main/conversation-command-port.js";
 import { createLogger } from "../../lib/logger.js";
 import { readDiffSidecar, isSafeId } from "../../tools/write-diff-cache.js";
@@ -771,16 +771,21 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       && tail.meta.interruptedBy === "host-exit";
   };
 
+  /** `sender` is undefined for the tile that follows the primary window. */
+  interface TilePlace { readonly tileId: string; readonly label: string; readonly document?: AbortSignal; readonly sender?: WebContents }
+  const asGroupPlace = ({ document, tileId, label }: TilePlace): ChatGroupPlace => {
+    if (!document) throw new Error("A tile without a page cannot take a conversation");
+    return { document, tileId, label };
+  };
+  const HOME_PLACE: TilePlace = { tileId: MAIN_CHAT_GROUP_ID, label: MAIN_CHAT_GROUP_ID };
   interface ChatGroupContext {
     address: CoreTurnLoop;
-    rendererGroupId: string;
     loop: ConversationLoop;
     deps: IpcDeps;
     surfaceRuntime: ConversationSurfaceRuntime;
     record?: ChatGroupRecord;
-    sender?: WebContents;
-    /** The tile belongs to a paired computer: nothing in it runs as the person at this one. */
-    remoteUser?: TailnetConversationCommandActor;
+    /** The tile that shows the conversation; it changes when the conversation moves. Undefined while no tile does. */
+    place: TilePlace | undefined;
     commandPort: ConversationCommandPort;
     buildSink: (streamId?: number) => ConversationStreamEventSink;
     turns: GroupTurns;
@@ -791,8 +796,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   const runtimeOf = (record: ChatGroupRecord) => record.runtime as ChatGroupContext | undefined;
   const isGroupActive = (group: ChatGroupContext) => !group.record || lifecycle?.isActive(group.record) === true;
   const logRetirementError = (error: unknown) => log.warn({ err: error }, "chat group retirement failed");
-  const isPrimaryGroup = (group: ChatGroupContext): boolean =>
-    group.deps.chatGroupId === undefined || group.deps.chatGroupId === MAIN_CHAT_GROUP_ID;
+  const isPrimaryGroup = (group: ChatGroupContext): boolean => group.place?.label === MAIN_CHAT_GROUP_ID;
   const chatGroupRuntimes = (records: ChatGroupRecord[] | undefined) =>
     [mainGroup, ...(records?.flatMap((record) => {
       const runtime = runtimeOf(record);
@@ -809,20 +813,23 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (primary) return primary.webContents;
     return getMainWindows().length === 0 ? getMainWindow()?.webContents : undefined;
   };
+  const contentsOf = ({ place }: ChatGroupContext) => place && groupTargetContents(place.sender ?? null);
+  /** The paired computer whose tile this is: nothing in it runs as the person at this one. */
+  const environmentOf = ({ place }: ChatGroupContext) => place?.sender && remoteEnvironmentOf(place.sender);
   const registerGroupApprovalOwner = (group: ChatGroupContext): void => {
     if (!isGroupActive(group)) return;
-    const contents = groupTargetContents(group.sender ?? null);
-    // Only the host's registered app window may own this group's approvals.
+    const contents = groupTargetContents(group.place?.sender ?? null);
+    // Only the host's registered app window may own this group's approvals: the one that shows it, for a paired computer its own.
     const window = contents && mainWindowForContents(contents);
-    // Its cards are answered at this computer.
-    if (group.remoteUser) updateApprovalSurface({ kind: "attach-focused", sessionId: group.loop.getSessionId() });
-    else updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: surfaceForContents(window?.webContents) });
+    updateApprovalSurface({ kind: "attach", sessionId: group.loop.getSessionId(), surface: surfaceForContents(window?.webContents) });
     askUserQuestionGate?.refreshRecipients();
   };
   setSessionContentsLookup((sessionId) => {
     const holder = activeGroupHolding(sessionId);
-    return holder ? groupTargetContents(holder.sender ?? null) ?? null : null;
+    return (holder && contentsOf(holder)) ?? null;
   });
+  setConversationsIn((contents) => chatGroupRuntimes(lifecycle?.active()).some((group) => group.place?.sender === contents
+    && (group.surfaceRuntime.activity.isBusy() || group.loop.hasActiveTurn() || group.loop.getHistory().length > 0)));
   // A connected schedule's turn, through the host-submitted path goal revival uses. It runs only in a free tile (the main conversation
   // counts, with or without a window; an ask follows the approval gate's usual surface rules); a busy tile is skipped, never queued. The
   // routine wiring's policy context carries the withheld session authority into runStreamedTurn, and ConversationLoop.runTurn keeps it
@@ -857,17 +864,20 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     owner ? `window-${owner.id}:${rendererGroupId}` : rendererGroupId;
   const ownerOf = (sender: unknown): WebContents | null =>
     isSecondaryMainWindowContents(sender) ? sender as WebContents : null;
+  let groupCount = 0;
   const chatGroupContext = (
-    rendererGroupId: string,
+    place: TilePlace,
     record?: ChatGroupRecord,
-    sender?: WebContents,
   ): ChatGroupContext => {
-    const chatGroupId = record?.label ?? MAIN_CHAT_GROUP_ID;
     const isMain = record === undefined;
     const loop = record ? record.loop : conversationLoop;
     if (!loop) throw new Error("Chat group has no allocated loop");
-    const remoteUser = sender && remoteUserOf(sender);
-    const groupDeps: IpcDeps = isMain ? deps : { ...deps, conversationLoop: loop, chatGroupId, ...(remoteUser && { remoteUser }) };
+    // Read when asked for: the conversation can move to another tile.
+    const groupDeps: IpcDeps = isMain ? deps : {
+      ...deps, conversationLoop: loop,
+      get chatGroupId() { return context.place?.label; },
+      get remoteUser() { return environmentOf(context)?.remoteUser; },
+    };
     // Only the primary group receives the runtime shared with external transports.
     const surfaceRuntime = isMain
       ? deps.conversationSurfaceRuntime ?? createConversationSurfaceRuntime()
@@ -922,10 +932,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const commandPort = isMain
       ? deps.conversationCommandPort ?? createConversationCommandPort(groupDeps, surfaceRuntime)
       : createConversationCommandPort(groupDeps, surfaceRuntime);
-    const address: CoreTurnLoop = record ? `group:${record.label}` : "main";
+    const address: CoreTurnLoop = record ? `group:${groupCount += 1}` : "main";
     detach.push(desktopTurnStream(address, surfaceRuntime.timeline, { includeAnswerSucceeded: true }, (channel, payload) => {
       if (record && !lifecycle?.isActive(record)) return;
-      sendToWebContents(groupTargetContents(sender ?? null), channel, { ...payload, chatGroupId: rendererGroupId }, log);
+      sendToWebContents(contentsOf(context), channel, { ...payload, chatGroupId: context.place?.tileId }, log);
     }));
     const buildGroupSink = (streamId?: number): ConversationStreamEventSink =>
       createPlatformConversationEventSink(surfaceRuntime.timeline, {
@@ -936,8 +946,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     detach.push(surfaceRuntime.activity.onTurnAcquired(() => loop.cancelSuggestedReplies?.()));
     releasePublication = isMain ? undefined : deps.conversationSurfaceRuntime?.publication.add(surfaceRuntime.activity);
     const context: ChatGroupContext = {
-      address, record, sender, remoteUser,
-      rendererGroupId,
+      address, record, place,
       loop,
       deps: groupDeps,
       surfaceRuntime,
@@ -953,7 +962,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         currentSessionId: () => loop.getSessionId(),
         // Released groups cannot revive goals for conversations no longer on screen.
         isAttached: () => {
-          return isGroupActive(context) && groupTargetContents(sender ?? null) !== undefined;
+          return isGroupActive(context) && contentsOf(context) !== undefined;
         },
         isBusy: () => surfaceRuntime.activity.isBusy(),
         hasActiveTurn: () => loop.hasActiveTurn(),
@@ -1006,6 +1015,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         mainGroup.inputQueue = undefined;
         primaryInputDocument = undefined;
       }
+      if (mainGroup.place?.document === previous.signal) void endMainGroupAway().catch(logRetirementError);
       lifecycle?.invalidate(previous.signal, reason, logRetirementError);
     };
     contents.on("did-navigate", () => invalidate("renderer reloaded"));
@@ -1033,23 +1043,31 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return { id, sender, document, label, isCurrent };
   };
 
+  /** The conversation a tile shows, also one that is ending. */
+  const groupInTile = ({ document, id, label }: Pick<ReturnType<typeof captureGroupAddress>, "document" | "id" | "label">): ChatGroupContext | undefined => {
+    const { place } = mainGroup;
+    if (place === HOME_PLACE ? label === MAIN_CHAT_GROUP_ID : place?.document === document && place.tileId === id) return mainGroup;
+    const record = lifecycle?.lookup(document, id);
+    return record && runtimeOf(record);
+  };
+
   const resolveGroup = ({ id, sender, document, label, isCurrent }: ReturnType<typeof captureGroupAddress>) => {
     if (!isCurrent()) throw new ChatGroupAddressError("chat-group-closed");
-    if (label === MAIN_CHAT_GROUP_ID) {
+    const existing = groupInTile({ document, id, label });
+    if (existing) {
+      if (!isGroupActive(existing)) throw new ChatGroupAddressError("chat-group-closed");
+      registerGroupApprovalOwner(existing);
+      return existing;
+    }
+    if (label === MAIN_CHAT_GROUP_ID && !mainGroup.place) {
+      placeMainGroup(HOME_PLACE);
       registerGroupApprovalOwner(mainGroup);
       return mainGroup;
     }
     if (!lifecycle) throw new Error("chat-groups-unavailable");
-    const existing = lifecycle.lookup(document, id);
-    if (existing) {
-      const context = runtimeOf(existing);
-      if (!lifecycle.isActive(existing) || !context) throw new ChatGroupAddressError("chat-group-closed");
-      registerGroupApprovalOwner(context);
-      return context;
-    }
     const record = lifecycle.reserve(document, id, label);
     try {
-      return chatGroupContext(id, record, sender);
+      return chatGroupContext({ tileId: id, label, document, sender }, record);
     } catch (error) {
       void lifecycle.retire(record, "chat group construction failed").catch(logRetirementError);
       throw error;
@@ -1126,33 +1144,33 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   });
   ipcMain.handle(CHANNELS.chat.queueInput, async (event, command: unknown, chatGroupId: unknown, keyboard?: unknown) => {
     if (!admitHostRendererSender(event, CHANNELS.chat.queueInput)) return UNAUTHORIZED_FRAME;
-    const keyboardSurface = keyboard === true && !remoteUserOf(event.sender) ? captureKeyboardSurface(event.sender) : undefined;
+    const keyboardSurface = keyboard === true && !remoteEnvironmentOf(event.sender) ? captureKeyboardSurface(event.sender) : undefined;
     if (keyboardSurface === null) return INPUT_ATTESTATION_REFUSED;
     const address = captureGroupAddress(event, chatGroupId, CHANNELS.chat.queueInput);
     const group = resolveGroup(address);
-    if (groupTargetContents(group.sender ?? null) !== address.sender) return UNAUTHORIZED_FRAME;
+    if (contentsOf(group) !== address.sender) return UNAUTHORIZED_FRAME;
     if (!group.record && primaryInputDocument !== address.document) {
       group.inputQueue?.retire();
       group.inputQueue = undefined;
       primaryInputDocument = address.document;
     }
-    group.inputQueue ??= bindGroupInput(group, address);
+    group.inputQueue ??= bindGroupInput(group);
     const keyboardUse = keyboardSurface && { gesture: USER_GESTURE, surface: keyboardSurface };
     return (await sendWithKeyboardProof(keyboardUse, keyboardTextOfCommand(command), proof => commandInput({
       deadlineMs: TURN_DEADLINE_MS, loop: group.address, command: wireObject(command as object), ...(proof && { keyboard: proof }),
     }))).reply;
   });
 
-  const bindGroupInput = (group: ChatGroupContext, address: ReturnType<typeof captureGroupAddress>): ConversationInputBinding => {
-    const { sender: contents, isCurrent } = address;
+  /** Belongs to the conversation, not to its tile: what waits in it moves along. */
+  const bindGroupInput = (group: ChatGroupContext): ConversationInputBinding => {
     const { loop, surfaceRuntime: { activity, timeline } } = group;
     const readiness = observeQueueReadiness(loop, group.deps, () => binding.reconcile());
     const binding = new ConversationInputBinding(() => loop.getSessionEpoch(), {
       getSessionId: () => loop.getSessionId(),
-      isCurrent: () => isCurrent() && isGroupActive(group) && groupTargetContents(group.sender ?? null) === contents,
+      isCurrent: () => isGroupActive(group) && contentsOf(group) !== undefined && (group.record !== undefined || primaryInputDocument?.aborted === false),
       isHeld: () => {
         const sessionId = loop.getSessionId();
-        return deps.approvalGate?.hasConversationInputHold(surfaceForContents(contents), candidate => candidate === sessionId
+        return deps.approvalGate?.hasConversationInputHold(surfaceForContents(contentsOf(group)), candidate => candidate === sessionId
           || deps.getSubAgentRunner?.()?.resolveOriginSessionId(candidate) === sessionId) ?? false;
       },
       isReady: readiness.isReady,
@@ -1161,7 +1179,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       isTurnRunning: () => activity.activeTurn() !== null || loop.hasActiveTurn(),
       send: (claim, admission, finish, keyboardIntent) => {
         if (activity.isBusy() || loop.hasActiveTurn()) return false;
-        const remote = group.remoteUser && remoteControllerAuthorityFor(group.remoteUser);
+        const environment = environmentOf(group);
+        const remote = environment && remoteControllerAuthorityFor(environment.remoteUser);
         if (!isRemoteControllerAuthorityCurrent(remote)) return false;
         const source = queueAppSource(claim.rows);
         const text = formatQueueInject(claim.rows);
@@ -1173,7 +1192,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           sendRequestId: claim.requestId,
         }, {
           keyboardIntent,
-          ...(remote && { remoteControllerAuthority: bindRemoteControllerToSession(remote, loop.getSessionId()) }),
+          ...(environment && remote && { abortSignal: environment.ended, remoteControllerAuthority: bindRemoteControllerToSession(remote, loop.getSessionId()) }),
           createStreamEventSink: (streamId, sendRequestId) => createPlatformConversationEventSink(timeline, {
             conversationId: loop.getSessionId(),
             turnId: createPlatformTurnId(streamId),
@@ -1204,7 +1223,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         (input, target) => target === "display" ? redactOutgoingDisplayText(settingsService, input)
           : sanitizeOutgoingInput(settingsService, group.buildSink(), input), () => binding.reconcile()),
       publish: desktopTurnQueue(group.address, state => {
-        sendToWebContents(contents, CHANNELS.chat.queueUpdated, { ...state, chatGroupId: group.rendererGroupId }, log);
+        sendToWebContents(contentsOf(group), CHANNELS.chat.queueUpdated, { ...state, chatGroupId: group.place?.tileId }, log);
       }),
     });
     binding.observe(
@@ -1240,20 +1259,19 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   };
 
   // Build the primary group before exposing channels so injected runtimes are ready.
-  const mainGroup = chatGroupContext(MAIN_CHAT_GROUP_ID);
+  const mainGroup = chatGroupContext(HOME_PLACE);
   const pages = registerTranscriptHandlers((event, id, channel) => {
     const address = captureGroupAddress(event, id, channel);
     const { document, label, sender } = address;
     const lookup = () => {
-      if (label === MAIN_CHAT_GROUP_ID) return mainGroup;
-      const record = lifecycle?.lookup(document, id);
-      return record && lifecycle?.isActive(record) ? runtimeOf(record) : undefined;
+      const group = groupInTile({ document, id, label });
+      return group && isGroupActive(group) ? group : undefined;
     };
     const group = lookup();
     const window = mainWindowForContents(sender);
-    if (!group || !window || groupTargetContents(group.sender ?? null) !== sender) return;
+    if (!group || !window || contentsOf(group) !== sender) return;
     const current = () => address.isCurrent() && validateHostRendererSender(event) && isNativeGroupFrame(event)
-      && mainWindowForContents(sender) === window && lookup() === group && groupTargetContents(group.sender ?? null) === sender;
+      && mainWindowForContents(sender) === window && lookup() === group && contentsOf(group) === sender;
     return {
       document, group: id, current,
       notify(change) {
@@ -1300,6 +1318,18 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       admission.release();
     }
   });
+  const placeMainGroup = (place: TilePlace | undefined): void => {
+    mainGroup.place = place;
+    if (lifecycle) lifecycle.main.place = place === HOME_PLACE ? "home" : place ? asGroupPlace(place) : null;
+    // What waits in its queue goes where it goes.
+    if (mainGroup.inputQueue && place?.document) primaryInputDocument = place.document;
+  };
+  /** The page that showed the main conversation is gone, or its tile was closed there: the conversation ends as in any closed tile. */
+  const endMainGroupAway = async () => {
+    const released = releasePrimary(mainGroup, {});
+    placeMainGroup(undefined);
+    return released;
+  };
   // Closing a tile releases its loop and leases to prevent hidden live conversations.
   ipcMain.handle(CHANNELS.chat.groupRelease, async (e, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.groupRelease)) return UNAUTHORIZED_FRAME;
@@ -1310,14 +1340,68 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const id = scopedGroupKey(owner, rendererId);
     const pageDocument = rendererDocuments.get(e.sender);
     if (pageDocument) pages.invalidate(pageDocument.signal, rendererId);
-    if (id === MAIN_CHAT_GROUP_ID) {
-      // Keep the primary loop and stream subscription for resume, restore, and session-list consumers.
-      return releasePrimary(mainGroup, {});
-    }
     const document = watchRendererLifetime(e.sender);
+    const group = groupInTile({ document, id: rendererId, label: id });
+    if (group === mainGroup) {
+      // Keep the primary loop and stream subscription for resume, restore, and session-list consumers.
+      if (group.place === HOME_PLACE) return releasePrimary(mainGroup, {});
+      void lifecycle?.release(document, rendererId, id, "tile closed");
+      return endMainGroupAway();
+    }
     if (!lifecycle) throw new Error("chat-groups-unavailable");
+    if (id === MAIN_CHAT_GROUP_ID) {
+      // This tile opens again; the main conversation returns to it when it has no other.
+      if (group?.record) await lifecycle.evict(group.record, "tile closed");
+      if (!mainGroup.place) placeMainGroup(HOME_PLACE);
+      return { ok: true, released: group !== undefined };
+    }
     return { ok: true, released: await lifecycle.release(document, rendererId, id, "tile closed") };
   });
+
+  /** Before the primary window's first tile begins or opens a conversation: the main one takes that tile back if it has none. */
+  const bringMainGroupHome = (group: ChatGroupContext): ChatGroupContext => {
+    if (mainGroup.place || !group.record || !isPrimaryGroup(group) || group.surfaceRuntime.activity.isBusy() || group.loop.hasActiveTurn()
+      || group.inputQueue?.current().snapshot().rows.length) return group;
+    void lifecycle?.evict(group.record, "tile taken back").catch(logRetirementError);
+    placeMainGroup(HOME_PLACE);
+    registerGroupApprovalOwner(mainGroup);
+    return mainGroup;
+  };
+
+  /** A tile learns that the conversation in it changed: it shows the one that arrived, or names who has the one that left. */
+  const tellTile = (place: TilePlace, change: Omit<ChatGroupMoved, "chatGroupId">): void => {
+    if (place.document) pages.invalidate(place.document, place.tileId);
+    sendToWebContents(groupTargetContents(place.sender ?? null), CHANNELS.chat.groupMoved, { chatGroupId: place.tileId, ...change } satisfies ChatGroupMoved, log);
+  };
+  /**
+   * Shows a live conversation in the asking tile instead of its own. Its loop, running turn, waiting messages and cards go with it;
+   * what the asking tile showed is left as when another conversation is opened in it.
+   */
+  const moveToTile = async (asking: ChatGroupContext, holder: ChatGroupContext, place: TilePlace, isCurrent: () => boolean): Promise<boolean> => {
+    if (asking === mainGroup) {
+      const left = await asking.turns.trackSessionMutation(async () => { await mainGroup.loop.newConversation("main"); return true; });
+      if (!left) return false;
+      if (!isCurrent() || !isGroupActive(holder) || !holder.place || asking.surfaceRuntime.activity.isBusy()) return false;
+      placeMainGroup(undefined);
+    } else {
+      if (!asking.record || asking.surfaceRuntime.activity.isBusy() || asking.loop.hasActiveTurn()) return false;
+      void lifecycle?.evict(asking.record, "another conversation opened").catch(logRetirementError);
+      asking.place = undefined;
+    }
+    const from = holder.place;
+    if (!from) throw new Error("A shown conversation has no tile");
+    if (holder.record) {
+      lifecycle?.move(holder.record, asGroupPlace(place));
+      holder.place = place;
+    } else placeMainGroup(place.label === MAIN_CHAT_GROUP_ID ? HOME_PLACE : place);
+    const sessionId = holder.loop.getSessionId();
+    tellTile(place, { sessionId });
+    tellTile(from, { sessionId, movedTo: { computer: environmentOf(holder)?.name ?? null } });
+    registerGroupApprovalOwner(holder);
+    deps.approvalGate?.refreshRecipients?.();
+    if (isPrimaryGroup(holder) && holder.loop.getSessionKind() === "main") await memoryManager.sessions.markMainActiveResume(sessionId);
+    return true;
+  };
 
   const { handleCall } = createCoreChannels();
   const customCommands = groupCommand("chat.listCustomCommands", async ({ loop }) => {
@@ -1457,9 +1541,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
           interrupted = true;
         }
       }
-      const send = () => group.commandPort.execute(group.remoteUser ?? DESKTOP_CONVERSATION_ACTOR, {
+      const environment = environmentOf(group);
+      const send = () => group.commandPort.execute(environment?.remoteUser ?? DESKTOP_CONVERSATION_ACTOR, {
         kind: "message.send", payload, keyboardIntent,
-        ...(group.remoteUser && { tile: { ...(expectedSessionId !== undefined && { expectedSessionId }), ...(sendRequestId !== undefined && { sendRequestId }) } }),
+        ...(environment && { until: environment.ended, tile: { ...(expectedSessionId !== undefined && { expectedSessionId }), ...(sendRequestId !== undefined && { sendRequestId }) } }),
       });
       const start = () => ownerInput ? runWithSkillMemoryOwnerInput(input as string, send) : send();
       const result = await (admission ? admission.handoff(start) : start());
@@ -1480,7 +1565,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (!admitted.ok) return admitted;
     const interrupt = isInterruptSend(payload);
     const typed = hasUserKeyboardIntent(admitted.payload);
-    const remoteUser = remoteUserOf(e.sender);
+    const remoteUser = remoteEnvironmentOf(e.sender)?.remoteUser;
     const keyboard = typed && !remoteUser;
     const appInterrupt = interrupt && !remoteUser && admitted.payload.inputOrigin === "app-emitted" && admitted.payload.userActivation === true;
     const keyboardSurface = keyboard || appInterrupt ? captureKeyboardSurface(e.sender) : undefined;
@@ -1678,7 +1763,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const parsed = resolveChatNewProjectPayload(rawProject, defaultWorkspaceProject().projectRoot);
     try {
       return await allocatingGroup(e, chatGroupId, CHANNELS.chat.new, async (group) => (await startThread({
-        deadlineMs: TURN_DEADLINE_MS, loop: group.address, options: wireObject({ ...parsed, preserveResumeTarget }),
+        deadlineMs: TURN_DEADLINE_MS, loop: bringMainGroupHome(group).address, options: wireObject({ ...parsed, preserveResumeTarget }),
       })).reply as unknown as ChatNewReply);
     } catch (error) {
       if (error instanceof ChatGroupAddressError) return { ok: false as const, error: error.code };
@@ -1758,22 +1843,35 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       error: STREAMING_ACTIVE,
     })) };
   });
-  ipcMain.handle(CHANNELS.chat.sessionResume, async (e, sessionId: string, chatGroupId?: unknown) => {
+  ipcMain.handle(CHANNELS.chat.sessionResume, async (e, sessionId: string, chatGroupId?: unknown, options?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.sessionResume)) return UNAUTHORIZED_FRAME;
-    if (!isValidSessionId(sessionId)) {
-      return { ok: false, compacted: false, compactedAt: null, removedMessageCount: 0 };
+    const refusal = { ok: false, compacted: false, compactedAt: null, removedMessageCount: 0 };
+    if (!isValidSessionId(sessionId)) return refusal;
+    const address = captureGroupAddress(e, chatGroupId, CHANNELS.chat.sessionResume);
+    const group = resolveGroup(address);
+    const holder = groupHolding(sessionId);
+    if (holder && holder !== group) {
+      const from = environmentOf(holder);
+      const to = remoteEnvironmentOf(e.sender);
+      const samePage = contentsOf(holder) === e.sender && (holder.place === HOME_PLACE || holder.place?.document === address.document);
+      const take = (options !== null && typeof options === "object" && "take" in options && options.take === true) || (to !== undefined && !samePage);
+      const place: TilePlace = { tileId: address.id, label: address.label, document: address.document, sender: ownerOf(e.sender) ?? undefined };
+      if (take && (from || to || samePage) && isGroupActive(holder) && !holder.loop.isSessionTransitioning?.()) {
+        return await moveToTile(group, holder, place, address.isCurrent) ? { ...refusal, ok: true, moved: true } : { ...refusal, error: STREAMING_ACTIVE };
+      }
+      return {
+        ...refusal, error: SESSION_OPEN_IN_OTHER_GROUP,
+        // Name the holding tile only to the page that shows it, and a paired computer to the person at this one.
+        ...(samePage && holder.place ? { holderChatGroupId: holder.place.tileId } : {}),
+        ...(from && !samePage ? { heldBy: from.name } : {}),
+      };
     }
-    const { holder, ...reply } = (await openThread({
-      deadlineMs: TURN_DEADLINE_MS, loop: groupOf(e, chatGroupId, CHANNELS.chat.sessionResume).address, threadId: sessionId,
+    const opening = holder ? group : bringMainGroupHome(group);
+    const { holder: _holder, ...reply } = (await openThread({
+      deadlineMs: TURN_DEADLINE_MS, loop: opening.address, threadId: sessionId,
     })).reply as JsonObject & { holder?: CoreTurnLoop };
-    if (!holder) return reply;
-    // Name the holding tile only to the document that shows it.
-    const tile = groupAt(holder);
-    return {
-      ...reply,
-      ...(groupTargetContents(tile.sender ?? null) === e.sender && (!tile.record || tile.record.document === watchRendererLifetime(e.sender))
-        ? { holderChatGroupId: tile.rendererGroupId } : {}),
-    };
+    if (!reply.ok && opening !== group && group.place) tellTile(group.place, { sessionId: opening.loop.getSessionId() });
+    return reply;
   });
   // The live conversation of a loop, or a saved one by its id.
   const readThread = loopbackRequest("main", "thread/read", ({ loop, threadId }) => {
@@ -2207,7 +2305,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const projectRoot = metadata?.projectRoot ?? holder?.loop.getSessionProjectRoot();
     const archiveAuthority = projectRoot && !metadata?.archivedAt
       && (!holder || (isGroupActive(holder) && !holder.loop.hasActiveTurn() && !holder.surfaceRuntime.activity.isBusy()
-        && groupTargetContents(holder.sender ?? null) === e.sender))
+        && contentsOf(holder) === e.sender))
       && isAttendedSkillMemoryOwner(e) && securitySettingsGestures.consume(e.sender, {
         channel: CHANNELS.chat.sessionUpdate,
         payload: { sessionId, archived: true },

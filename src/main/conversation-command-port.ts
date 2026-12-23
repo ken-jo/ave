@@ -149,6 +149,8 @@ type ConversationCommand =
       readonly publicTurn?: HostOwnedPublicTurn;
       /** The draft and conversation a tile of this app sent it from; an outside transport has neither. */
       readonly tile?: { readonly sendRequestId?: unknown; readonly expectedSessionId?: unknown };
+      /** Ends the turn, wherever its conversation is shown by then. */
+      readonly until?: AbortSignal;
     }
   | {
       readonly kind: "turn.cancel-own";
@@ -221,11 +223,8 @@ export function createConversationCommandPort(
           return Promise.resolve({ ok: false, error: "remote-controller-revoked" });
         }
         const publicTurn = publicTurnControlFor(actor, command);
-        const abortableContext = publicTurn === undefined
-          ? commandContext
-          : { ...commandContext, abortSignal: commandContext.abortSignal
-              ? AbortSignal.any([commandContext.abortSignal, publicTurn.abortController.signal])
-              : publicTurn.abortController.signal };
+        const stops = [commandContext.abortSignal, publicTurn?.abortController.signal, command.until].filter((signal) => signal !== undefined);
+        const abortableContext = stops.length === 0 ? commandContext : { ...commandContext, abortSignal: AbortSignal.any(stops) };
         const payload = bindMessageSendPayload(actor, command.payload);
         return handleChatSend(
           deps,

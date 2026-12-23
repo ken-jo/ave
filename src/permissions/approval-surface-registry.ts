@@ -8,6 +8,8 @@ export function sameSurface(a: SurfaceRef | null | undefined, b: SurfaceRef | nu
 
 interface Attachment {
   readonly surface: SurfaceRef;
+  /** Drawn on a paired computer of the owner, not at this one. */
+  readonly remote: boolean;
   state: "destroyed" | "offline" | "running";
   unresponsive: boolean;
 }
@@ -28,6 +30,11 @@ export function isSurfaceAttached(surface: SurfaceRef | null | undefined): surfa
 export function registeredSurface(surface: SurfaceRef | null | undefined, checkProcess = false): SurfaceRef | null {
   const current = attachment(surface);
   return current && current.state !== "destroyed" && (!checkProcess || current.state === "running") ? current.surface : null;
+}
+
+/** Whether the person who answers there sits at a paired computer. */
+export function isRemoteSurface(surface: SurfaceRef | null | undefined): boolean {
+  return attachment(surface)?.remote === true;
 }
 
 export function isApprovalRendererUnresponsive(surface: SurfaceRef): boolean {
@@ -174,7 +181,8 @@ export class ApprovalSurfaceRegistry {
 }
 
 export type ApprovalSurfaceUpdate =
-  | { kind: "surface/attached" | "surface/process"; surface: SurfaceRef; state: Attachment["state"] }
+  | { kind: "surface/attached"; surface: SurfaceRef; state: Attachment["state"]; remote?: boolean }
+  | { kind: "surface/process"; surface: SurfaceRef; state: Attachment["state"] }
   | { kind: "surface/detached" | "surface/unresponsive" | "surface/responsive"; surface: SurfaceRef }
   | { kind: "surface/focused"; surface: SurfaceRef | null }
   | { kind: "attach"; sessionId: string; surface: SurfaceRef | null }
@@ -225,7 +233,7 @@ export function updateApprovalSurface(update: ApprovalSurfaceUpdate): void {
     case "surface/attached": {
       requireSurface(update.surface);
       if (attachments.has(update.surface.surfaceId)) throw new Error("approval-surface: duplicate attachment");
-      attachments.set(update.surface.surfaceId, { surface: update.surface, state: update.state, unresponsive: false });
+      attachments.set(update.surface.surfaceId, { surface: update.surface, remote: update.remote === true, state: update.state, unresponsive: false });
       return;
     }
     case "surface/process": {

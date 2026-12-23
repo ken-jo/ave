@@ -18,6 +18,12 @@ export const REMOTE_CALLS: ReadonlySet<string> = new Set([
   CHANNELS.chat.listAllShellTasks,
   CHANNELS.sessionTasks.list,
   CHANNELS.sessionGoal.get,
+  // Cards and questions of the conversations open there, with what an answer remembers. Main takes them only from the window that shows the card.
+  PERMISSIONS.approvalPending,
+  PERMISSIONS.approvalRespond,
+  PERMISSIONS.userApprovalRecord,
+  CHANNELS.askUserQuestion.pending,
+  CHANNELS.askUserQuestion.respond,
   // Projects.
   CHANNELS.workspace.listRoots,
   // What the frame around them shows.
@@ -32,10 +38,8 @@ export const REMOTE_CALLS: ReadonlySet<string> = new Set([
   CHANNELS.settings.hasApiKey,
 ]);
 
-/** Asked for by the screen as it starts, and empty from afar: cards and questions are answered at the computer itself, the rest stays there. */
+/** Asked for by the screen as it starts, and empty from afar: these stay at the computer itself. */
 export const REMOTE_EMPTY_ANSWERS: ReadonlyMap<string, unknown> = new Map<string, unknown>([
-  [PERMISSIONS.approvalPending, []],
-  [CHANNELS.askUserQuestion.pending, []],
   [CHANNELS.plugins.uiList, []],
   [CHANNELS.mcp.servers, []],
   [CHANNELS.skills.list, { skills: [] }],
@@ -57,6 +61,11 @@ export const REMOTE_EVENTS: readonly string[] = [
   CHANNELS.chat.stream,
   CHANNELS.chat.fallback,
   CHANNELS.chat.queueUpdated,
+  CHANNELS.chat.groupMoved,
+  CHANNELS.approval.request,
+  CHANNELS.approval.settled,
+  CHANNELS.askUserQuestion.request,
+  CHANNELS.askUserQuestion.timeout,
   CHANNELS.chat.sessionsChanged,
   CHANNELS.chat.sessionsDeleted,
   CHANNELS.sessionTasks.changed,

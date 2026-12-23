@@ -76,3 +76,11 @@ export function isChatNewResetUnavailable(error: Extract<ChatNewReply, { ok: fal
 export interface ChatNewOptions {
   preserveResumeTarget: boolean;
 }
+
+/** A tile lost its conversation to another one, or got one that was shown elsewhere. */
+export interface ChatGroupMoved {
+  readonly chatGroupId: string;
+  readonly sessionId: string;
+  /** Set for the tile that lost it: the paired computer that has it now, null for the computer it runs on. */
+  readonly movedTo?: { readonly computer: string | null };
+}

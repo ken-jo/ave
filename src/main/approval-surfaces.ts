@@ -1,8 +1,7 @@
 import type { WebContents } from "electron";
-import { registeredSurface, sameSurface, type SurfaceRef, updateApprovalSurface } from "../permissions/approval-surface-registry.js";
+import { isRemoteSurface, registeredSurface, sameSurface, type SurfaceRef, updateApprovalSurface } from "../permissions/approval-surface-registry.js";
 
 const references = new WeakMap<WebContents, SurfaceRef>();
-const withoutKeyboard = new WeakSet<WebContents>();
 const recipients = new Map<string, WebContents>();
 let generation = 0;
 
@@ -16,7 +15,12 @@ export function surfaceForContents(contents: WebContents | null | undefined): Su
 /** Capture the immutable registration before the keyboard action can change any conversation state. */
 export function captureKeyboardSurface(sender: WebContents): SurfaceRef | null {
   // Whoever works from another computer is not at this keyboard.
-  if (withoutKeyboard.has(sender)) return null;
+  const surface = surfaceForContents(sender);
+  return isRemoteSurface(surface) ? null : registeredSurface(surface, true);
+}
+
+/** The window whose person answers its cards: at this keyboard, or on the paired computer that shows them. */
+export function captureAnsweringSurface(sender: WebContents): SurfaceRef | null {
   return registeredSurface(surfaceForContents(sender), true);
 }
 
@@ -25,14 +29,13 @@ export function contentsForSurface(surface: SurfaceRef): WebContents | undefined
   return contents && sameSurface(surface, references.get(contents)) && !contents.isDestroyed() ? contents : undefined;
 }
 
-export function attachApprovalSurface(contents: WebContents, windowId: number, { keyboard = true } = {}) {
+export function attachApprovalSurface(contents: WebContents, windowId: number, { remote = false } = {}) {
   const surface = Object.freeze({ surfaceId: String(windowId), generation: ++generation });
   if (references.has(contents)) throw new Error("approval-surface: duplicate recipient");
   const processState = () => contents.isDestroyed() ? "destroyed"
     : contents.isCrashed?.() || contents.getOSProcessId?.() === 0 ? "offline" : "running";
-  updateApprovalSurface({ kind: "surface/attached", surface, state: processState() });
+  updateApprovalSurface({ kind: "surface/attached", surface, state: processState(), remote });
   references.set(contents, surface);
-  if (!keyboard) withoutKeyboard.add(contents);
   recipients.set(surface.surfaceId, contents);
   const onHung = () => updateApprovalSurface({ kind: "surface/unresponsive", surface });
   const onRecovery = () => updateApprovalSurface({ kind: "surface/responsive", surface });

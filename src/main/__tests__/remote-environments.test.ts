@@ -4,7 +4,7 @@ import { PassThrough } from "node:stream";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import * as contract from "../../contract/app-contract.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
-import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS, REMOTE_EVENTS } from "../../shared/remote-environment-access.js";
+import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS } from "../../shared/remote-environment-access.js";
 import { decodeRemote, encodeRemote } from "../../shared/remote-environment-wire.js";
 import { createRemoteEnvironments } from "../remote-environments.js";
 
@@ -51,7 +51,10 @@ function setup() {
   let calls = 0;
   const batch = (first: number, ...asked: { id: string; channel: string; args: unknown[] }[]) =>
     post("call", [page, first, ...asked.map((each) => encodeRemote(each))].join("\n"));
-  const call = (channel: string, ...args: unknown[]) => batch(calls += 1, { id: channel, channel, args });
+  const call = (channel: string, ...args: unknown[]) => {
+    calls += 1;
+    return batch(calls, { id: channel, channel, args });
+  };
   const sender = () => ({ sender: windows.at(-1)?.webContents });
   const reply = (id: string, value: unknown) => main.listeners.get(CHANNELS.remoteEnvironment.result)?.(sender(), { id, value });
   const event = (channel: string, ...args: unknown[]) => main.listeners.get(CHANNELS.remoteEnvironment.event)?.(sender(), channel, args);
@@ -93,9 +96,9 @@ describe("the screen of an opened computer", () => {
     expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
   });
 
-  it("allows no change of rules, card answer, terminal, pairing or settings by name", () => {
-    const groups = [CHANNELS.approval, CHANNELS.askUserQuestion, CHANNELS.terminal, CHANNELS.ownComputers, CHANNELS.tailnetSharing, CHANNELS.remoteEnvironment, CHANNELS.plugins];
-    const names = [...groups.flatMap((group) => Object.values(group)), PERMISSIONS.approvalRespond, PERMISSIONS.addRule, CHANNELS.settings.update, CHANNELS.chat.sessionDelete, CHANNELS.chat.guide];
+  it("allows no change of rules or mode, terminal, pairing, extension or settings by name", () => {
+    const groups = [CHANNELS.approval, CHANNELS.terminal, CHANNELS.ownComputers, CHANNELS.tailnetSharing, CHANNELS.remoteEnvironment, CHANNELS.plugins];
+    const names = [...groups.flatMap((group) => Object.values(group)), PERMISSIONS.approvalSentenceSelect, PERMISSIONS.userApprovalRevoke, PERMISSIONS.setMode, PERMISSIONS.addRule, CHANNELS.settings.update, CHANNELS.chat.sessionDelete, CHANNELS.chat.guide];
     expect(names.filter((name) => REMOTE_CALLS.has(name as string))).toEqual([]);
   });
 
@@ -124,7 +127,6 @@ describe("the screen of an opened computer", () => {
     await vi.waitFor(() => expect(stream.lines()).toHaveLength(2));
     expect(stream.lines()[0]).toMatchObject({ channel: CHANNELS.chat.stream, args: [{ text: "hello" }] });
     expect(stream.text.value).not.toMatch(/mine alone|secret output/);
-    expect(REMOTE_EVENTS).not.toContain(CHANNELS.approval.request);
   });
 
   it("takes no settings change but a layout of its own", async () => {

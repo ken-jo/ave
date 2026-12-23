@@ -434,9 +434,11 @@ export async function wireConversation(
   ctx.findLoopBySessionId = (sessionId) => conversationLoop.getSessionId() === sessionId
     ? conversationLoop
     : chatGroupLifecycle.active().find(({ loop }) => loop?.getSessionId() === sessionId)?.loop;
-  ctx.findChatGroupLoop = (id) => id === MAIN_CHAT_GROUP_ID
-    ? conversationLoop
-    : chatGroupLifecycle.active().find(({ label }) => label === id)?.loop;
+  ctx.findChatGroupLoop = (id) => {
+    const { place } = chatGroupLifecycle.main;
+    if (id === (place === "home" ? MAIN_CHAT_GROUP_ID : place?.label)) return conversationLoop;
+    return chatGroupLifecycle.active().find(({ label }) => label === id)?.loop;
+  };
 
   lateBinding.conversationLoopRef.fn = conversationLoop;
   lateBinding.llmCallerRef.fn = createCallLlm(conversationLoop);

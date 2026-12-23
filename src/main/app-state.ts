@@ -1,5 +1,5 @@
 import { requireServiceShutdown } from "./service-shutdown.js";
-import type { TailnetConversationCommandActor } from "./conversation-command-port.js";
+import type { RemoteEnvironment } from "./remote-environment-admission.js";
 import type { MainWindow } from "./main-window-host.js";
 // Shared runtime accessors return live values, never snapshots.
 import type { Tray, WebContents } from "electron";
@@ -18,8 +18,8 @@ interface MainWindowRegistration {
   contents: WebContents;
   onDestroyed: () => void;
   attachment: ReturnType<typeof attachApprovalSurface>;
-  /** Set for the window without a picture that works for a paired computer: whoever calls through it is this remote user. */
-  remoteUser?: TailnetConversationCommandActor;
+  /** Set for the window without a picture that works for a paired computer: whoever calls through it is its remote user. */
+  environment?: RemoteEnvironment;
 }
 
 const mainWindows = new Map<MainWindow, MainWindowRegistration>();
@@ -46,7 +46,7 @@ function liveMainWindows(): MainWindow[] {
 
 /** The windows on this computer's screen. */
 export function getMainWindows(): MainWindow[] {
-  return liveMainWindows().filter((win) => mainWindows.get(win)?.remoteUser === undefined);
+  return liveMainWindows().filter((win) => mainWindows.get(win)?.environment === undefined);
 }
 
 /** With the windows of paired computers: whoever shows app state hears of its changes. */
@@ -85,18 +85,18 @@ export function registerMainWindow(win: MainWindow, role: MainWindowRole): void 
 }
 
 /** Never primary and never the window in use. */
-export function registerRemoteWindow(win: MainWindow, remoteUser: TailnetConversationCommandActor): void {
+export function registerRemoteWindow(win: MainWindow, environment: RemoteEnvironment): void {
   if (mainWindows.has(win)) throw new Error("main-window-already-registered");
   const id = win.id;
   const contents = win.webContents;
   const onDestroyed = (): void => unregisterMainWindow(win);
-  mainWindows.set(win, { id, contents, onDestroyed, attachment: attachApprovalSurface(contents, id, { keyboard: false }), remoteUser });
+  mainWindows.set(win, { id, contents, onDestroyed, attachment: attachApprovalSurface(contents, id, { remote: true }), environment });
   contents.once?.("destroyed", onDestroyed);
 }
 
-/** Whom a call from this renderer acts for; undefined for the person at this computer. */
-export function remoteUserOf(contents: unknown): TailnetConversationCommandActor | undefined {
-  return [...mainWindows.values()].find((entry) => entry.contents === contents)?.remoteUser;
+/** The paired computer that works through this renderer; undefined for the person at this one. */
+export function remoteEnvironmentOf(contents: unknown): RemoteEnvironment | undefined {
+  return [...mainWindows.values()].find((entry) => entry.contents === contents)?.environment;
 }
 
 export function unregisterMainWindow(win: MainWindow): void {
@@ -121,7 +121,7 @@ export function unregisterMainWindow(win: MainWindow): void {
 
 export function markMainWindowFocused(win: MainWindow): void {
   const entry = mainWindows.get(win);
-  if (entry && entry.remoteUser === undefined && !win.isDestroyed()) recordFocus(entry);
+  if (entry && entry.environment === undefined && !win.isDestroyed()) recordFocus(entry);
 }
 
 // The live main window whose renderer is `contents`, or null.
@@ -138,6 +138,14 @@ export function isSecondaryMainWindowContents(contents: unknown): boolean {
 // Which renderer shows a conversation. Installed by the chat IPC domain, which owns the chat groups; it answers the renderer whose tile holds
 // `sessionId`, or null when no tile holds it.
 type SessionContentsLookup = (sessionId: string) => WebContents | null;
+let conversationsIn: ((contents: WebContents) => boolean) | null = null;
+export function setConversationsIn(value: ((contents: WebContents) => boolean) | null): void {
+  conversationsIn = value;
+}
+/** Whether a window still shows a conversation that has begun. */
+export function hasConversations(contents: WebContents): boolean {
+  return conversationsIn?.(contents) ?? false;
+}
 let sessionContentsLookup: SessionContentsLookup | null = null;
 export function setSessionContentsLookup(value: SessionContentsLookup | null): void {
   sessionContentsLookup = value;
@@ -165,10 +173,9 @@ export function findSessionMainWindowContents(sessionId: string | undefined): We
   return holder && !holder.isDestroyed() && mainWindowForContents(holder) ? holder : null;
 }
 
-/** The question gate receives only the registered address of the current recipient. */
+/** The question gate receives only the registered address of the current recipient: the window that shows the conversation, here or on a paired computer. */
 export function resolveQuestionSurface(sessionId: string | undefined) {
-  const holder = findSessionMainWindowContents(sessionId);
-  return surfaceForContents(holder && remoteUserOf(holder) === undefined ? holder : getMainWindow()?.webContents);
+  return surfaceForContents(findSessionMainWindowContents(sessionId) ?? getMainWindow()?.webContents);
 }
 
 // The renderer that last sent the side chat a turn. The side chat is one conversation drawn in whichever window's panel the user typed it in; its
@@ -196,6 +203,7 @@ export function resetMainWindowsForTests(): void {
   focusedMainWindowId = null;
   primaryMainWindowId = null;
   sessionContentsLookup = null;
+  conversationsIn = null;
   sideChatOwnerContents = null;
 }
 

@@ -269,7 +269,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   };
   const coreCommands = createCoreCommands();
   const { command } = coreCommands;
-  const { handleRead, handleChange, handleCommandLine } = createCoreChannels(coreCommands);
+  const { handleRead, handleChange, handleAnswer, handleCommandLine } = createCoreChannels(coreCommands);
   // Windows re-read what they show: folders, rules and saved approvals can change from another window.
   const configChanged = () => announcePermissionChange(deps, { change: "config" });
 
@@ -1019,7 +1019,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
 
   // ── User-Approval Store handlers ──────────────────────────
 
-  handleChange(PERMISSIONS.userApprovalRecord, async (body, surface) => {
+  handleAnswer(PERMISSIONS.userApprovalRecord, async (body, surface) => {
     const scope = body.scope;
     const decision = body.decision ?? "allow";
     const displayedVerdictAtApproval = body.verdictAtApproval;

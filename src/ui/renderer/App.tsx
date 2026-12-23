@@ -31,7 +31,7 @@ import { DevToolsPanel } from "./components/DevToolsPanel.js";
 import { DevComponentLabels } from "./components/DevComponentLabels.js";
 import { UnifiedSearchPanel } from "./components/UnifiedSearchPanel.js";
 import { McpAppPanelContent } from "./components/McpAppPanelContent.js";
-import { ChatGroupSession, type CreatedChat, type ChatGroupEnvironment } from "./components/ChatGroupSession.js";
+import { ChatGroupSession, type CreatedChat, type ChatGroupEnvironment, type HeldConversation } from "./components/ChatGroupSession.js";
 import { ChatGroupSessionRegistry, useChatGroupSession, useTileSessions, tileHoldingSession, pruneGroupRequests, overlayCardTile, pendingAnswers as selectPendingAnswers, workingSessionIds as selectWorkingSessionIds, type OverlayCardPlacement, type NewChatOpening } from "./components/chat-group-session-registry.js";
 import { leafIds } from "./components/pane-tree.js";
 import type { ChatEntry } from "../../lib/chat-stream-state.js";
@@ -407,6 +407,13 @@ export function App() {
   // Dropped once the tiles change without that conversation (settleComposerOffer), so it never reaches a later visit.
   const [pendingComposerText, setPendingComposerText] = useState<PendingComposerOffer | null>(null);
   // New Chat with an opening draft beside a busy tile: started in the adopted tile once it publishes its handle.
+  /** Tiles whose conversation came from another computer or went there; each move mounts the tile anew. */
+  const [movedTiles, setMovedTiles] = useState<ReadonlyMap<string, { count: number; taken?: HeldConversation }>>(() => new Map());
+  useEffect(() => api.onChatGroupMoved?.(({ chatGroupId, sessionId, movedTo }) => {
+    setMovedTiles((tiles) => new Map(tiles).set(chatGroupId, {
+      count: (tiles.get(chatGroupId)?.count ?? 0) + 1, ...(movedTo && { taken: { sessionId, computer: movedTo.computer } }),
+    }));
+  }), [api]);
   const [createdChats, setCreatedChats] = useState<ReadonlyMap<string, CreatedChat>>(() => new Map());
   const liveGroupIds = useMemo(
     () => new Set(chatGroups.groups.map((group) => group.id)),
@@ -3329,7 +3336,9 @@ export function App() {
                                       that is. `contents` while the conversation draws, so
                                       the wrapper adds no box of its own. */}
                                   <ChatGroupSession
+                                    key={movedTiles.get(group.id)?.count ?? 0}
                                     chatGroupId={group.id}
+                                    takenConversation={movedTiles.get(group.id)?.taken}
                                     api={api}
                                     registry={chatGroupSessions}
                                     revealMessage={memoryMessageReveal}
@@ -3343,7 +3352,7 @@ export function App() {
                                     // them.
                                     hidden={group.hidden || paneView !== "home"}
                                     paneHidden={group.hidden}
-                                    createdChat={createdChats.get(group.id)}
+                                    createdChat={movedTiles.has(group.id) ? undefined : createdChats.get(group.id)}
                                     newChatDeparturePending={newChatDeparture?.sourceId === group.id}
                                     isNewChatDepartureLocked={isNewChatDepartureLocked}
                                     newChatFocus={newChatFocus?.groupId === group.id ? newChatFocus : undefined}
