@@ -60,7 +60,7 @@ export interface TrackManagedChildProcessOptions {
 }
 
 const PROCESS_GROUP_LAUNCH_GATE = [
-  'IFS= read -r release <&3 && [ -z "$release" ] || exit 0',
+  'IFS= read -r ave_gate_release <&3 && [ -z "$ave_gate_release" ] || exit 0',
   // Wait for the watcher's parent to exit before exec. The watcher stays in the pinned group
   // without becoming a child of the outer bwrap, whose only child must be the inner bwrap.
   // In both subshells $$ still names the launch leader.
@@ -75,9 +75,21 @@ const PROCESS_GROUP_LAUNCH_GATE = [
   'exec "$@"',
 ].join("\n");
 
+/** Names that a shell sets, drops or obeys itself. With xtrace in SHELLOPTS it would also print the command line. */
+const LAUNCH_GATE_SHELL_NAMES = new Set([
+  "BASH", "BASH_COMMAND", "BASH_EXECUTION_STRING", "BASH_SUBSHELL", "BASH_VERSINFO", "BASH_VERSION", "COMP_WORDBREAKS", "HISTCMD", "IFS",
+  "LINENO", "OPTERR", "OPTIND", "POSIXLY_CORRECT", "PPID", "PS1", "PS2", "RANDOM", "SHELLOPTS",
+]);
+
 /** The gate is a shell: macOS strips `DYLD_*` from its environment, and it does not hand on names it cannot hold itself. */
 export function launchGateKeepsEnvironment(env: NodeJS.ProcessEnv): boolean {
-  return Object.keys(env).every((name) => /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) && name !== "IFS" && !name.startsWith("DYLD_"));
+  return Object.keys(env).every((name) =>
+    /^[A-Za-z_][A-Za-z0-9_]*$/u.test(name) && !LAUNCH_GATE_SHELL_NAMES.has(name) && !name.startsWith("DYLD_"));
+}
+
+/** Why the gate could not start its program, from the first line of its error output: bash and dash number their lines differently. */
+export function launchGateFailure(stderr: string): string | undefined {
+  return /^launch-gate: (?:(?:line )?\d+: )?(?:exec: )?(.+)/u.exec(stderr)?.[1]?.trim();
 }
 
 type LaunchBoundary = "before-registration" | "registration-written" | "acknowledged" | "released";
@@ -131,7 +143,11 @@ async function spawnGatedProcess(
   });
   const release = child.stdio[3];
   const stopped = new AbortController();
-  const onError = (error: Error): void => stopped.abort(error);
+  const onError = (error: Error): void => {
+    // A missing working folder fails the gate's own start. Name the program that was asked for, as a direct start does.
+    error.message = error.message.replace(/^spawn \/bin\/sh /u, () => `spawn ${command} `);
+    stopped.abort(error);
+  };
   const onExit = (): void => stopped.abort(new Error("Process group launch gate exited before release"));
   child.once("error", onError);
   child.once("exit", onExit);
@@ -141,6 +157,9 @@ async function spawnGatedProcess(
   try {
     onSpawn(child);
     const pgid = child.pid;
+    // Node reports a failed start just after spawn returns.
+    if (pgid === undefined && !stopped.signal.aborted) await new Promise<void>((resolve) => { child.once("error", () => resolve()); });
+    stopped.signal.throwIfAborted();
     if (pgid === undefined || !(release instanceof Writable)) throw new Error("Process group launch gate did not start");
     if (hooks) await hooks.onBoundary("before-registration", pgid);
     stopped.signal.throwIfAborted();
