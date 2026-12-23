@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { createServer, loadConfigFromFile } from "vite";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { githubExpression, useTempDirs } from "../../src/__tests__/test-helpers.js";
@@ -95,6 +96,31 @@ describe("merged platform coverage", () => {
     writeReport(directory, "coverage-windows-2", [fileEntry("D:\\repo\\src\\permissions\\a.ts", ALL)]);
     expect(check()).toBe(0);
     expect(output.stdout.at(-1)).toBe("coverage gates passed");
+  });
+});
+
+describe("coverage sources of the test projects", () => {
+  const makeDir = useTempDirs("ave-coverage-source-test-");
+
+  // The jsdom project transforms for the browser, the node project for the host. Reduced from os-sandbox.ts.
+  it("gives both environments the same host code around import.meta.url", async () => {
+    const root = makeDir();
+    const call = 'new URL("../..", import.meta.url)';
+    writeFileSync(join(root, "host.ts"), `export const appRoot = (path?: string) => path === undefined ? ${call}\n  : path.length > 1 ? path : undefined;\n`);
+    const loaded = await loadConfigFromFile({ command: "serve", mode: "test" }, join(process.cwd(), "config/vitest.analysis.config.ts"));
+    const server = await createServer({
+      root, configFile: false, logLevel: "silent", appType: "custom", cacheDir: join(root, "cache"),
+      optimizeDeps: { noDiscovery: true }, server: { middlewareMode: true, ws: false, watch: null },
+      plugins: loaded?.config.plugins,
+    });
+    try {
+      const browser = await server.environments.client.transformRequest("/host.ts");
+      const host = await server.environments.ssr.transformRequest("/host.ts");
+      expect(browser?.code).toContain(call);
+      expect(host?.code).toContain(call.replace("import.meta", "__vite_ssr_import_meta__"));
+    } finally {
+      await server.close();
+    }
   });
 });
 
