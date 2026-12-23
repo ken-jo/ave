@@ -22,13 +22,13 @@ import {
   tool,
   AISDKError,
   APICallError,
-  type Experimental_DecisionModel,
+  wrapLanguageModel,
   type ModelMessage,
 } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createVertex } from "@ai-sdk/google-vertex";
-import { createOpenAI } from "@ai-sdk/openai";
+import { createOpenAI, type OpenAIProvider } from "@ai-sdk/openai";
 import { createAzure } from "@ai-sdk/azure";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createTypeSafeAi } from "@ai-sdk/typesafe-ai";
@@ -355,6 +355,22 @@ export interface VercelProviderExtras {
   wire?: CustomProviderWire;
   /** The route's live retirement evidence, reread on every wire attempt. There is no default: a wire without it is refused. */
   getRetiredModelId: RetiredModelProbe;
+}
+
+type DecisionEndpoint = ReturnType<OpenAIProvider["decisionModel"]>;
+export type DecisionUsageListener = (usage: { inputTokens?: number; outputTokens?: number }) => void;
+
+/** The SDK drops the usage of a response it then rejects, so it is read before that check. */
+function reportDecisionUsage(endpoint: DecisionEndpoint, onUsage: DecisionUsageListener): DecisionEndpoint {
+  const { specificationVersion, provider, modelId, supportedQuestionTypes } = endpoint;
+  return {
+    specificationVersion, provider, modelId, supportedQuestionTypes,
+    doDecide: async (options) => {
+      const result = await endpoint.doDecide(options);
+      onUsage(result.usage ?? {});
+      return result;
+    },
+  };
 }
 
 export class VercelUnifiedProvider implements LLMProvider {
@@ -921,34 +937,45 @@ export class VercelUnifiedProvider implements LLMProvider {
 
   /** A model that answers typed questions: this route's decision endpoint, or its chat model as the judge.
    * Undefined when the route has no such endpoint. */
-  decisionModel(modelId: string, wire: DecisionWire): Experimental_DecisionModel | undefined {
+  decisionModel(modelId: string, wire: DecisionWire, onUsage: DecisionUsageListener): DecisionEndpoint | undefined {
     const slot = this.protocolVendor();
     const baseURL = slot === "vertex-ai" ? undefined : this.providerMetadata?.baseUrl ?? this.baseUrl;
     if (wire === "chat") {
       const responses = slot === "azure-foundry" || this.usesResponsesWire(
         modelId, resolveReasoningSupport({ vendor: slot, model: modelId, baseUrl: baseURL }), baseURL,
       );
-      return new Experimental_DecisionLanguageModel({ model: this.resolveModel(modelId, responses, () => {}) });
+      // Read below the judge, which drops the usage of an answer it cannot use.
+      const judge = wrapLanguageModel({
+        model: this.resolveModel(modelId, responses, () => {}),
+        middleware: {
+          wrapGenerate: async ({ doGenerate }) => {
+            const result = await doGenerate();
+            onUsage({ inputTokens: result.usage.inputTokens.total, outputTokens: result.usage.outputTokens.total });
+            return result;
+          },
+        },
+      });
+      return new Experimental_DecisionLanguageModel({ model: judge });
     }
     assertCredentialedBaseUrlUsesHttps(slot, baseURL, this.apiKey, this.customFetch);
     const decisionFetch = this.wireFetch(modelId);
     if (wire === "openai-decisions" && slot === "openai") {
-      return createOpenAI({
+      return reportDecisionUsage(createOpenAI({
         apiKey: this.apiKey,
         baseURL: baseURL || undefined,
         fetch: decisionFetch,
-      }).decisionModel(modelId);
+      }).decisionModel(modelId), onUsage);
     }
     const systemOneBaseUrl = baseURL?.trim().replace(/\/+$/u, "");
     if (wire === "systemone" && isOpenAICompatibleVendor(this.vendorSlot) && systemOneBaseUrl?.endsWith("/v1")) {
-      return createTypeSafeAi({
+      return reportDecisionUsage(createTypeSafeAi({
         // A string, even an empty one, keeps the SDK from reading a key out of the environment.
         apiKey: this.apiKey,
         baseURL: systemOneBaseUrl,
         // A server without a key gets no Authorization header; the SDK drops an undefined one.
         headers: (this.apiKey ? {} : { Authorization: undefined }) as Record<string, string>,
         fetch: decisionFetch,
-      }).decisionModel(modelId);
+      }).decisionModel(modelId), onUsage);
     }
     return undefined;
   }

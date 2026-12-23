@@ -64,6 +64,13 @@ describe("decision model settings", () => {
     expect(stored).toEqual([{ ...draft, runsOnThisComputer: true }]);
   });
 
+  it("does not accept a service elsewhere as this computer", async () => {
+    const elsewhere = { ...ref, route: { ...ref.route, baseUrl: "https://service.example/v1" } } as DecisionModelRef;
+    await expect(call(SETTINGS.decisionModelAdd, { ...draft, ref: elsewhere, runsOnThisComputer: true })).resolves.toEqual({ ok: false, error: "invalid-decision-model" });
+    expect(send).not.toHaveBeenCalled();
+    expect(normalizeDecisionModels([{ ...draft, ref: elsewhere, runsOnThisComputer: true }])).toEqual([]);
+  });
+
   it("saves nothing when the test fails and says why", async () => {
     send.mockImplementation(async () => Response.json({ error: "no" }, { status: 401 }));
     await expect(call(SETTINGS.decisionModelAdd, { ...draft, consent: true })).resolves.toEqual({

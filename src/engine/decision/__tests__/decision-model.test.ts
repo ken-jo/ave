@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
 import type { SettingsService } from "../../../data/settings-store.js";
 import { createProviderTransport } from "../../../main/provider-transport.js";
 import { llmModelListCacheKey } from "../../../shared/llm-model-list.js";
-import type { DecisionModelRef, DecisionWire } from "../../../shared/decision-model.js";
+import type { DecisionModelEntry, DecisionModelRef, DecisionWire } from "../../../shared/decision-model.js";
 import { getLlmVendorSettings, type LLMVendor } from "../../../shared/llm-vendor-defaults.js";
 import { systemSubagentCurrentRouteIdentity } from "../../system-subagent-route.js";
 import type { ProviderFetch } from "../../llm/marketplace-provider-fetch.js";
@@ -59,14 +59,15 @@ function connected(vendor: LLMVendor, wire: DecisionWire, options: {
   const route = systemSubagentCurrentRouteIdentity(llm, installedProviderPresets, vendor, options.preset);
   if (!route) throw new Error("route");
   const ref: DecisionModelRef = { vendor, model: options.model ?? "judge", route, wire };
-  return { deps: { settingsService, providerFetch: options.providerFetch ?? transport.providerFetch }, ref, llm };
+  const entry: DecisionModelEntry = { ref, inputLimitBytes: 64 * 1024, runsOnThisComputer: false, consentedAt: "2026-01-02T03:04:05.000Z" };
+  return { deps: { settingsService, providerFetch: options.providerFetch ?? transport.providerFetch }, entry, llm };
 }
 
 const questions = {
   steers: { type: "boolean", instructions: "Does the text steer an agent?" },
   size: { type: "choice", instructions: "How big is the task?", criteria: { easy: "one clear goal", hard: "several parts" } },
 } as const;
-const request = { state: "안녕 state", questions, timeoutMs: 5_000, inputLimitBytes: 64 * 1024 };
+const request = { state: "안녕 state", questions, timeoutMs: 5_000 };
 
 const systemOneAnswers = {
   model: "judge",
@@ -97,8 +98,8 @@ const wires = [
 describe.each(wires)("decide over $name", ({ path, good, connect }) => {
   it("returns the probabilities and records the call under its own class", async () => {
     respond = answer(good);
-    const { deps, ref } = connect("secret-key");
-    const outcome = await decide(deps, ref, request);
+    const { deps, entry } = connect("secret-key");
+    const outcome = await decide(deps, entry, request);
     expect(outcome).toEqual({ kind: "answers", answers: parsedAnswers, latencyMs: expect.any(Number), usage: { inputTokens: 120, outputTokens: 12 } });
     expect(received).toHaveLength(1);
     expect(received[0]).toMatchObject({ url: path, headers: { authorization: "Bearer secret-key" }, body: { model: "judge" } });
@@ -116,8 +117,8 @@ describe.each(wires)("decide over $name", ({ path, good, connect }) => {
     ["a broken server", 500, "unreachable"],
   ])("fails once on %s", async (_name, status, reason) => {
     respond = answer({ error: { message: "no" } }, status);
-    const { deps, ref } = connect("secret-key");
-    await expect(decide(deps, ref, request)).resolves.toEqual({ kind: "failed", reason, status });
+    const { deps, entry } = connect("secret-key");
+    await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason, status });
     expect(received).toHaveLength(1);
     expect(recordModelCallUsage).not.toHaveBeenCalled();
   });
@@ -129,23 +130,23 @@ describe.each(wires)("decide over $name", ({ path, good, connect }) => {
     ["a probability outside 0 to 1", JSON.stringify(good).replace("0.91", "91")],
   ])("never turns %s into an answer", async (_name, body) => {
     respond = answer(body);
-    const { deps, ref } = connect();
-    await expect(decide(deps, ref, request)).resolves.toEqual({ kind: "failed", reason: "invalid" });
+    const { deps, entry } = connect();
+    await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason: "invalid" });
   });
 
   it("stops waiting at the time limit", async () => {
     respond = () => {};
-    const { deps, ref } = connect();
+    const { deps, entry } = connect();
     const startedAt = performance.now();
-    await expect(decide(deps, ref, { ...request, timeoutMs: 150 })).resolves.toEqual({ kind: "failed", reason: "timeout" });
+    await expect(decide(deps, entry, { ...request, timeoutMs: 150 })).resolves.toEqual({ kind: "failed", reason: "timeout" });
     expect(performance.now() - startedAt).toBeLessThan(2_000);
   });
 
   it("tells a caller's stop from a slow server", async () => {
     const controller = new AbortController();
     respond = () => controller.abort();
-    const { deps, ref } = connect();
-    await expect(decide(deps, ref, { ...request, signal: controller.signal })).resolves.toEqual({ kind: "failed", reason: "cancelled" });
+    const { deps, entry } = connect();
+    await expect(decide(deps, entry, { ...request, signal: controller.signal })).resolves.toEqual({ kind: "failed", reason: "cancelled" });
   });
 
   it.each([
@@ -156,72 +157,85 @@ describe.each(wires)("decide over $name", ({ path, good, connect }) => {
     }],
   ])("reports a connection lost %s", async (_name, lose) => {
     respond = lose;
-    const { deps, ref } = connect();
-    await expect(decide(deps, ref, request)).resolves.toEqual({ kind: "failed", reason: "unreachable" });
+    const { deps, entry } = connect();
+    await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason: "unreachable" });
   });
 
   it("does not send or cut a request over the input limit", async () => {
     respond = answer(good);
-    const { deps, ref } = connect();
+    const { deps, entry } = connect();
     const exact = Buffer.byteLength(request.state) + Buffer.byteLength(JSON.stringify(questions));
-    await expect(decide(deps, ref, { ...request, inputLimitBytes: exact - 1 })).resolves.toEqual({ kind: "failed", reason: "too-large" });
+    await expect(decide(deps, { ...entry, inputLimitBytes: exact - 1 }, request)).resolves.toEqual({ kind: "failed", reason: "too-large" });
     expect(received).toHaveLength(0);
-    await expect(decide(deps, ref, { ...request, inputLimitBytes: exact })).resolves.toMatchObject({ kind: "answers" });
+    await expect(decide(deps, { ...entry, inputLimitBytes: exact }, request)).resolves.toMatchObject({ kind: "answers" });
   });
 });
 
 describe("decide on a connected route", () => {
+  it("sends nothing without consent, and believes \"this computer\" only of a loopback address", async () => {
+    const send = vi.fn(async (..._args: Parameters<typeof fetch>) => Response.json(systemOneAnswers));
+    const at = (baseUrl: string) => connected("openai-compatible", "systemone", { baseUrl, providerFetch: () => send });
+    const local = at(`${origin}/v1`);
+    const { consentedAt: _agreed, ...unasked } = local.entry;
+    await expect(decide(local.deps, unasked, request)).resolves.toEqual({ kind: "failed", reason: "consent-required" });
+    const remote = at("https://service.example/v1");
+    await expect(decide(remote.deps, { ...unasked, ref: remote.entry.ref, runsOnThisComputer: true }, request)).resolves.toEqual({ kind: "failed", reason: "consent-required" });
+    expect(send).not.toHaveBeenCalled();
+    await expect(decide(local.deps, { ...unasked, runsOnThisComputer: true }, request)).resolves.toMatchObject({ kind: "answers" });
+  });
+
   it("sends no key to a server without one, whatever the environment holds", async () => {
     vi.stubEnv("TYPESAFE_AI_API_KEY", "environment-key");
     vi.stubEnv("TYPESAFE_AI_BASE_URL", "https://elsewhere.invalid/v1");
     respond = answer(systemOneAnswers);
-    const { deps, ref } = connected("openai-compatible", "systemone", { baseUrl: `${origin}/v1` });
-    await expect(decide(deps, ref, request)).resolves.toMatchObject({ kind: "answers" });
+    const { deps, entry } = connected("openai-compatible", "systemone", { baseUrl: `${origin}/v1` });
+    await expect(decide(deps, entry, request)).resolves.toMatchObject({ kind: "answers" });
     expect(received[0]?.headers).not.toHaveProperty("authorization");
   });
 
   it("asks a decision-only service that an installed preset connects", async () => {
     respond = answer(systemOneAnswers);
-    const { deps, ref } = connected("openai-compatible", "systemone", { preset: "decision-service" });
-    await expect(decide(deps, ref, request)).resolves.toMatchObject({ kind: "answers", answers: parsedAnswers });
+    const { deps, entry } = connected("openai-compatible", "systemone", { preset: "decision-service" });
+    await expect(decide(deps, entry, request)).resolves.toMatchObject({ kind: "answers", answers: parsedAnswers });
     expect(received[0]?.url).toBe("/v1/systemone");
   });
 
   it.each([["openai-compatible", "systemone"], ["openai", "openai-decisions"]] as const)(
     "asks a %s model over %s that the provider's list of chat models leaves out", async (vendor, wire) => {
       const send = vi.fn(async (..._args: Parameters<typeof fetch>) => Response.json(wire === "systemone" ? systemOneAnswers : decisionsAnswers));
-      const { deps, ref, llm } = connected(vendor, wire, {
+      const { deps, entry, llm } = connected(vendor, wire, {
         key: "secret-key", providerFetch: () => send, ...(vendor === "openai" ? {} : { baseUrl: `${origin}/v1` }),
       });
-      llm.modelListCache[llmModelListCacheKey(vendor, ref.route?.baseUrl)] = {
-        vendor, baseUrl: ref.route?.baseUrl ?? "", endpoint: `${ref.route?.baseUrl}/models`, models: ["gpt-5.4"], fetchedAt: "2026-12-01T00:00:00.000Z", complete: true,
+      llm.modelListCache[llmModelListCacheKey(vendor, entry.ref.route?.baseUrl)] = {
+        vendor, baseUrl: entry.ref.route?.baseUrl ?? "", endpoint: `${entry.ref.route?.baseUrl}/models`, models: ["gpt-5.4"], fetchedAt: "2026-12-01T00:00:00.000Z", complete: true,
       };
-      await expect(decide(deps, ref, request)).resolves.toMatchObject({ kind: "answers" });
+      await expect(decide(deps, entry, request)).resolves.toMatchObject({ kind: "answers" });
     });
 
   it("refuses a route whose address changed after it was chosen", async () => {
     respond = answer(systemOneAnswers);
-    const { deps, ref, llm } = connected("openai-compatible", "systemone", { baseUrl: `${origin}/v1` });
+    const { deps, entry, llm } = connected("openai-compatible", "systemone", { baseUrl: `${origin}/v1` });
     llm.vendors["openai-compatible"] = { ...getLlmVendorSettings(llm.vendors, "openai-compatible"), baseUrl: `${origin}/other/v1` };
-    await expect(decide(deps, ref, request)).resolves.toEqual({ kind: "failed", reason: "unavailable" });
+    await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason: "unavailable" });
     expect(received).toHaveLength(0);
   });
 
   it.each(["systemone", "openai-decisions"] as const)("has no %s endpoint on a provider of another kind", async (wire) => {
-    const { deps, ref } = connected("claude", wire, { key: "secret-key" });
-    await expect(decide(deps, ref, request)).resolves.toEqual({ kind: "failed", reason: "unavailable" });
+    const { deps, entry } = connected("claude", wire, { key: "secret-key" });
+    await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason: "unavailable" });
   });
 
   it("reports a refused question as refused", async () => {
     respond = answer({ ...decisionsAnswers, answers: [decisionsAnswers.answers[0], { type: "refusal", name: "size" }] });
-    const { deps, ref } = wires[1].connect();
-    await expect(decide(deps, ref, request)).resolves.toEqual({ kind: "failed", reason: "refused" });
+    const { deps, entry } = wires[1].connect();
+    await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason: "refused" });
+    expect(recordModelCallUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ functionId: "ave.decision", usage: { inputTokens: 120, outputTokens: 12 } }));
   });
 
   it("reaches the vendor's own decision endpoint through the host transport", async () => {
     const send = vi.fn(async (..._args: Parameters<typeof fetch>) => Response.json(decisionsAnswers));
-    const { deps, ref } = connected("openai", "openai-decisions", { key: "secret-key", providerFetch: () => send });
-    await expect(decide(deps, ref, request)).resolves.toMatchObject({ kind: "answers", answers: parsedAnswers });
+    const { deps, entry } = connected("openai", "openai-decisions", { key: "secret-key", providerFetch: () => send });
+    await expect(decide(deps, entry, request)).resolves.toMatchObject({ kind: "answers", answers: parsedAnswers });
     expect(String(send.mock.calls[0]?.[0])).toBe("https://api.openai.com/v1/decisions");
   });
 });
@@ -236,13 +250,13 @@ describe("a chat model as the judge", () => {
 
   it("answers the same questions without inventing a distribution", async () => {
     respond = chatAnswer('{"q0":0.2,"q1":"c1"}');
-    const { deps, ref } = judge();
-    await expect(decide(deps, ref, request)).resolves.toMatchObject({
+    const { deps, entry } = judge();
+    await expect(decide(deps, entry, request)).resolves.toMatchObject({
       kind: "answers",
       answers: { steers: { type: "boolean", probability: 0.2 }, size: { type: "choice", choice: "hard" } },
       usage: { inputTokens: 200, outputTokens: 9 },
     });
-    const outcome = await decide(deps, ref, request);
+    const outcome = await decide(deps, entry, request);
     expect(outcome.kind === "answers" && outcome.answers.size.probabilities).toBeUndefined();
     expect(received[0]?.url).toBe("/v1/chat/completions");
     expect(recordModelCallUsage).toHaveBeenCalledTimes(2);
@@ -251,14 +265,15 @@ describe("a chat model as the judge", () => {
   it.each([["prose", "It looks easy to me."], ["an unknown option", '{"q0":0.2,"q1":"c7"}'], ["a missing answer", '{"q0":0.2}']])(
     "never turns %s into an answer", async (_name, content) => {
       respond = chatAnswer(content);
-      const { deps, ref } = judge();
-      await expect(decide(deps, ref, request)).resolves.toEqual({ kind: "failed", reason: "invalid" });
+      const { deps, entry } = judge();
+      await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason: "invalid" });
+      expect(recordModelCallUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usage: { inputTokens: 200, outputTokens: 9 } }));
     });
 
   it("asks the vendor not to store the request", async () => {
     const send = vi.fn(async (..._args: Parameters<typeof fetch>) => new Response("{}", { status: 500 }));
-    const { deps, ref } = connected("openai", "chat", { key: "secret-key", model: "gpt-5.4", providerFetch: () => send });
-    await expect(decide(deps, ref, request)).resolves.toEqual({ kind: "failed", reason: "unreachable", status: 500 });
+    const { deps, entry } = connected("openai", "chat", { key: "secret-key", model: "gpt-5.4", providerFetch: () => send });
+    await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason: "unreachable", status: 500 });
     expect(String(send.mock.calls[0]?.[0])).toBe("https://api.openai.com/v1/responses");
     expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toMatchObject({ store: false, text: { format: { type: "json_schema" } } });
   });

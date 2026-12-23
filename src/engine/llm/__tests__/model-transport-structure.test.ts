@@ -117,9 +117,12 @@ describe("model transport structure", () => {
 
     it("rejects a chat judge around a model the gate did not build", () => {
       expect(mutate({
-        [ADAPTER]: (source) => replaceOnce(source, "new Experimental_DecisionLanguageModel({ model: this.resolveModel(modelId, responses, () => {}) })",
+        [ADAPTER]: (source) => replaceOnce(source, "new Experimental_DecisionLanguageModel({ model: judge })",
           "new Experimental_DecisionLanguageModel({ model: this.sideModel })"),
-      })).toEqual([`${ADAPTER}: Experimental_DecisionLanguageModel must wrap a model from this.resolveModel(…)`]);
+      })).toEqual([`${ADAPTER}: Experimental_DecisionLanguageModel must take the model wrapLanguageModel returned`]);
+      expect(mutate({
+        [ADAPTER]: (source) => replaceOnce(source, "model: this.resolveModel(modelId, responses, () => {}),\n        middleware", "model: this.sideModel,\n        middleware"),
+      })).toContain(`${ADAPTER}: wrapLanguageModel(…) must take its model from this.resolveModel(…)`);
     });
 
     it("rejects a dispatch function named beside the telemetry registration", () => {

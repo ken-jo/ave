@@ -1,3 +1,4 @@
+import { isLoopbackUrlHostname } from "./loopback-url.js";
 import { isSystemSubagentModelRef, systemSubagentModelKey, type SystemSubagentModelRef } from "./system-subagent-model.js";
 
 /** How the questions travel: one of the two decision request shapes, or a chat model that answers them as a judge. */
@@ -15,7 +16,7 @@ export interface DecisionModelEntry {
   ref: DecisionModelRef;
   /** The most text the model or its server accepts in one request, questions included. */
   inputLimitBytes: number;
-  /** A fact about the model, not the address: a server on this computer can pass a model on to a service elsewhere. */
+  /** Stated with the model. A loopback address is required but proves nothing: a server there can pass a model on to a service. */
   runsOnThisComputer: boolean;
   /** When the user agreed that content may leave the computer for this model. */
   consentedAt?: string;
@@ -31,7 +32,9 @@ type DecisionFailureReason =
   | "refused"
   | "invalid"
   /** The provider is not connected, its address changed, or it no longer offers the model. */
-  | "unavailable";
+  | "unavailable"
+  /** The user has not agreed that content may leave the computer for this model. */
+  | "consent-required";
 
 export interface DecisionFailure {
   kind: "failed";
@@ -66,9 +69,13 @@ export function sameDecisionModel(a: DecisionModelRef, b: DecisionModelRef): boo
   return a.wire === b.wire && systemSubagentModelKey(a) === systemSubagentModelKey(b);
 }
 
+export function hasLoopbackAddress(ref: DecisionModelRef): boolean {
+  return isLoopbackUrlHostname(URL.parse(ref.route?.baseUrl ?? "")?.hostname ?? "");
+}
+
 /** Whether conversation content may be sent to the model. */
-export function mayReceiveContent(entry: Pick<DecisionModelEntry, "runsOnThisComputer" | "consentedAt">): boolean {
-  return entry.runsOnThisComputer || entry.consentedAt !== undefined;
+export function mayReceiveContent({ ref, runsOnThisComputer, consentedAt }: DecisionModelEntry): boolean {
+  return consentedAt !== undefined || (runsOnThisComputer && hasLoopbackAddress(ref));
 }
 
 function normalizeEntry(value: unknown): DecisionModelEntry | undefined {
@@ -78,7 +85,7 @@ function normalizeEntry(value: unknown): DecisionModelEntry | undefined {
   const entry: DecisionModelEntry = {
     ref,
     inputLimitBytes,
-    runsOnThisComputer: runsOnThisComputer === true,
+    runsOnThisComputer: runsOnThisComputer === true && hasLoopbackAddress(ref),
     ...(typeof consentedAt === "string" && Number.isFinite(Date.parse(consentedAt)) ? { consentedAt } : {}),
   };
   return mayReceiveContent(entry) ? entry : undefined;

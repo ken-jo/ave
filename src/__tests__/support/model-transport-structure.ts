@@ -37,7 +37,7 @@ const REVIEWED_FETCH_CONSTRUCTORS = new Set([
 const GATEWAY_BINDINGS = new Set(["gateway", "createGateway"]);
 /** Turns a chat model into a decision model. It sends nothing itself, so its model must be a gated one. */
 const DECISION_WRAPPER = "Experimental_DecisionLanguageModel";
-const DISPATCH_CALLS = new Set(["streamText", "generateText", "streamObject", "generateObject"]);
+const DISPATCH_CALLS = new Set(["streamText", "generateText", "streamObject", "generateObject", "wrapLanguageModel"]);
 const FACTORY = "src/engine/llm/provider-factory.ts";
 const SERVED_REQUEST_OBSERVER = "observeServedRequest";
 const SERVED_REQUEST_MODULE = "./observe-served-request.js";
@@ -431,9 +431,13 @@ export function inspectModelTransportStructure(sources: ReadonlyMap<string, stri
       if (!ts.isIdentifier(node) || !sdkFactories.has(node.text) || ts.isImportSpecifier(node.parent)) return;
       const call = node.parent;
       if (node.text === DECISION_WRAPPER) {
-        const wraps = ts.isNewExpression(call) && call.expression === node
-          && /^\{ model: this\.resolveModel\([^{}]*(?:\{\})?\) \}$/.test(compact(call.arguments?.[0]?.getText() ?? ""));
-        if (!wraps) violations.push(`${file}: ${node.text} must wrap a model from this.resolveModel(…)`);
+        const [options] = ts.isNewExpression(call) && call.expression === node ? call.arguments ?? [] : [];
+        const [model, ...rest] = options && ts.isObjectLiteralExpression(options) ? options.properties : [];
+        const judge = model && rest.length === 0 && ts.isPropertyAssignment(model) && model.name.getText() === "model"
+          && ts.isIdentifier(model.initializer) ? constInitializer(model.initializer, checker) : undefined;
+        // Rule 6 holds wrapLanguageModel itself to a model from resolveModel.
+        const wraps = judge !== undefined && ts.isCallExpression(judge) && judge.expression.getText() === "wrapLanguageModel";
+        if (!wraps) violations.push(`${file}: ${node.text} must take the model wrapLanguageModel returned`);
         return;
       }
       if (!ts.isCallExpression(call) || call.expression !== node) {

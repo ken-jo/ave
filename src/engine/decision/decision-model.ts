@@ -1,7 +1,7 @@
 // Asks a decision model typed questions about a state. Every failure is an outcome of its own, never an answer.
 // The SDK's decision API is experimental: this is the only file that calls it, and decision-model.test.ts pins what is relied on.
 import { AISDKError, APICallError, experimental_decide, Experimental_DecisionRefusalError } from "ai";
-import type { DecisionFailure, DecisionModelRef } from "../../shared/decision-model.js";
+import { mayReceiveContent, type DecisionFailure, type DecisionModelEntry } from "../../shared/decision-model.js";
 import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import { createDecisionModel } from "../llm/provider-factory.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
@@ -24,8 +24,6 @@ interface DecisionRequest<Questions extends Record<string, DecisionQuestion>> {
   state: string;
   questions: Questions;
   timeoutMs: number;
-  /** The most bytes of state and questions the model accepts. A longer request is not sent and not cut. */
-  inputLimitBytes: number;
   signal?: AbortSignal;
 }
 
@@ -57,19 +55,24 @@ function failureOf(error: unknown): DecisionFailure {
   return failed(AISDKError.isInstance(error) ? "invalid" : "unreachable");
 }
 
+/** The only way to a decision model. It takes the entry the user added, so consent and the input limit hold for every caller. */
 export async function decide<const Questions extends Record<string, DecisionQuestion>>(
   deps: SystemSubagentRouteDeps,
-  ref: DecisionModelRef,
-  { state, questions, timeoutMs, inputLimitBytes, signal }: DecisionRequest<Questions>,
+  entry: DecisionModelEntry,
+  { state, questions, timeoutMs, signal }: DecisionRequest<Questions>,
 ): Promise<DecisionOutcome<Questions>> {
+  if (!mayReceiveContent(entry)) return failed("consent-required");
+  const { ref } = entry;
   const questionText = JSON.stringify(questions);
-  if (Buffer.byteLength(state) + Buffer.byteLength(questionText) > inputLimitBytes) return failed("too-large");
+  // A longer request is not sent and not cut.
+  if (Buffer.byteLength(state) + Buffer.byteLength(questionText) > entry.inputLimitBytes) return failed("too-large");
+  let spent: { inputTokens?: number; outputTokens?: number } | undefined;
   const startedAt = performance.now();
   const outcome = await runWithCeiling(async (abortSignal) => {
     const plan = createSystemSubagentProviderPlan(deps, ref.vendor, ref.model, ref.route);
     const apiKey = plan?.secretKey ? await deps.settingsService.getSecret(plan.secretKey) : null;
     const config = plan?.providerConfig(apiKey);
-    const model = config && await createDecisionModel(config, ref.model, ref.wire);
+    const model = config && await createDecisionModel(config, ref.model, ref.wire, (usage) => { spent = usage; });
     if (!model) return undefined;
     return experimental_decide({
       model,
@@ -83,17 +86,20 @@ export async function decide<const Questions extends Record<string, DecisionQues
       telemetry: { recordInputs: false, recordOutputs: false, functionId: MODEL_CALL_FUNCTION_IDS.decision },
     });
   }, timeoutMs, signal, "decision model");
+  // Every answered request is counted here, also one whose answer was refused or unusable.
+  if (spent) {
+    recordModelCallUsage({
+      functionId: MODEL_CALL_FUNCTION_IDS.decision, vendor: ref.vendor, model: ref.model,
+      systemPrompt: questionText, tools: undefined,
+      usage: { inputTokens: spent.inputTokens ?? 0, outputTokens: spent.outputTokens ?? 0 },
+    });
+  }
   if (!outcome.ok) {
     if (outcome.reason === "ceiling") return failed("timeout");
     return outcome.reason === "user-abort" ? failed("cancelled") : failureOf(outcome.error);
   }
   if (!outcome.value) return failed("unavailable");
   const { answers, usage: { inputTokens, outputTokens } } = outcome.value;
-  recordModelCallUsage({
-    functionId: MODEL_CALL_FUNCTION_IDS.decision, vendor: ref.vendor, model: ref.model,
-    systemPrompt: questionText, tools: undefined,
-    usage: { inputTokens: inputTokens ?? 0, outputTokens: outputTokens ?? 0 },
-  });
   return {
     kind: "answers",
     answers: answers as { [Id in keyof Questions]: DecisionAnswer<Questions[Id]> },
