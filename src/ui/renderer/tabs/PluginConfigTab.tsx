@@ -67,6 +67,8 @@ function HomePrivacyDoctorEntry({ subscribeToSettings }: { subscribeToSettings?:
 }
 type PluginSettingsRead = {
   requestId: string;
+  /** The extension and reload this answer is for. A re-read keeps it until the new answer arrives. */
+  answeredFor?: string;
   loading: boolean;
   error?: string;
   sourceToken?: PluginConfigSourceToken;
@@ -270,6 +272,25 @@ function entriesToConfig(entries: KV[]): Record<string, unknown> {
   return sanitizePluginConfig(out);
 }
 
+/** The stored list with the person's unsaved edits on top. */
+function keepEdits(stored: KV[], shown: KV[], edited: ReadonlySet<string>): KV[] {
+  const held = new Map(shown.filter(({ key }) => edited.has(key)).map((entry) => [entry.key, entry]));
+  const storedKeys = new Set(stored.map(({ key }) => key));
+  return [
+    ...stored.flatMap((entry) => edited.has(entry.key) ? held.get(entry.key) ?? [] : entry),
+    ...[...held.values()].filter(({ key }) => !storedKeys.has(key)),
+  ];
+}
+
+/** Defaults first, saved values win: what the extension actually receives. */
+function withSchemaDefaults(schema: PluginConfigSchemaSummary | null | undefined, config: Record<string, unknown>): Record<string, unknown> {
+  const merged = { ...config };
+  for (const [key, prop] of Object.entries(schema?.properties ?? {})) {
+    if (merged[key] === undefined && prop.default !== undefined) merged[key] = prop.default;
+  }
+  return merged;
+}
+
 export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, onNavigate }: {
   api?: AveApi;
   initialPluginId?: string | null;
@@ -320,6 +341,8 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     plugins,
   );
   const [entries, setEntries] = useState<KV[]>([]);
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
   const [loading, setLoading] = useState(true);
@@ -547,12 +570,21 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
   const selectedSchema = configRead.schema === undefined ? selectedPlugin?.configSchema : configRead.schema;
   const formKey = JSON.stringify([selectedId, configRead.sourceToken]);
   const formKeyRef = useRef(formKey);
-  const selectedConfigLoading = configRead.requestId !== pluginSettingsRequestId || configRead.loading;
-  const sourceToken = selectedConfigLoading || configRead.error ? undefined : configRead.sourceToken;
+  const settingsOwner = JSON.stringify([selectedId, reloadEpoch]);
+  // Only a read with no answer yet locks the form: a locked field loses the keyboard. A save waits for a running re-read.
+  const configAnswered = configRead.answeredFor === settingsOwner && !configRead.error;
+  const selectedConfigLoading = !configAnswered && (configRead.requestId !== pluginSettingsRequestId || configRead.loading);
+  const sourceToken = configAnswered ? configRead.sourceToken : undefined;
+  const answeredForRef = useRef<string | undefined>(undefined);
+  answeredForRef.current = configAnswered ? settingsOwner : undefined;
+  const runningReadRef = useRef<{ pluginId: string; read: ReturnType<typeof readPluginSettings> } | null>(null);
+  /** Keys of the raw list with unsaved edits. */
+  const editedKeysRef = useRef<Set<string>>(new Set());
 
   useLayoutEffect(() => {
     if (formKeyRef.current === formKey) return;
     formKeyRef.current = formKey;
+    editedKeysRef.current = new Set();
     setNewKey("");
     setNewValue("");
   }, [formKey]);
@@ -583,19 +615,27 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     }
     let cancelled = false;
     setConfigRead((previous) => ({ ...previous, requestId: pluginSettingsRequestId, loading: true, error: undefined }));
-    void readPluginSettings(selectedId).then((result) => {
+    // The form stays usable during a re-read, and the next save builds on its answer: a write that is on its way belongs in it.
+    const write = answeredForRef.current === settingsOwner ? runningConfigWrites.get(selectedId) : undefined;
+    const read = write ? write.then(() => undefined, () => undefined).then(() => readPluginSettings(selectedId)) : readPluginSettings(selectedId);
+    const running = { pluginId: selectedId, read };
+    runningReadRef.current = running;
+    const ended = () => { if (runningReadRef.current === running) runningReadRef.current = null; };
+    read.then(ended, ended);
+    void read.then((result) => {
       if (cancelled) return;
-      setEntries(configToEntries(result.config));
+      const edited = JSON.stringify([selectedId, result.sourceToken]) === formKeyRef.current ? new Set(editedKeysRef.current) : new Set<string>();
+      setEntries((shown) => keepEdits(configToEntries(result.config), shown, edited));
       setSavedConfig(result.config);
       setSecretsPresent(result.secrets);
-      setConfigRead({ requestId: pluginSettingsRequestId, loading: false, sourceToken: result.sourceToken, schema: result.schema });
+      setConfigRead({ requestId: pluginSettingsRequestId, answeredFor: settingsOwner, loading: false, sourceToken: result.sourceToken, schema: result.schema });
     }).catch(() => {
       if (cancelled) return;
       setConfigRead({ requestId: pluginSettingsRequestId, loading: false, error: t("pluginConfigTab.errorLoadConfig") });
       showBanner("error", t("pluginConfigTab.errorLoadConfig"));
     });
     return () => { cancelled = true; };
-  }, [selectedId, showBanner, pluginSettingsRequestId, t]);
+  }, [selectedId, settingsOwner, showBanner, pluginSettingsRequestId, t]);
 
   const configWriteError = useCallback((error: string, secret = false) => {
     if (error === PLUGIN_CONFIG_SOURCE_CHANGED) {
@@ -604,6 +644,16 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     }
     return t(secret ? "pluginConfigTab.errorSaveSecret" : "pluginConfigTab.errorSave");
   }, [t]);
+
+  /** Waits for a running re-read, whose answer a save must build on. Fails when the extension now comes from another source. */
+  const settledRead = useCallback((pluginId: string, expectedSource: PluginConfigSourceToken) => runningReadRef.current?.pluginId !== pluginId ? undefined : (async () => {
+    let latest: Awaited<ReturnType<typeof readPluginSettings>> | undefined;
+    for (let running = runningReadRef.current; running?.pluginId === pluginId; running = runningReadRef.current) {
+      latest = await running.read.catch(() => { throw new Error(t("pluginConfigTab.errorLoadConfig")); });
+    }
+    if (latest && latest.sourceToken !== expectedSource) throw new Error(configWriteError(PLUGIN_CONFIG_SOURCE_CHANGED));
+    return latest;
+  })(), [configWriteError, t]);
 
   const showConfigSaved = useCallback((result: { restartError?: string }) => {
     if (result.restartError === undefined) showBanner("success", t("pluginConfigTab.successSaved"));
@@ -622,16 +672,19 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
       showBanner("error", t("pluginConfigTab.errorKeyExists", { key: k }));
       return;
     }
+    editedKeysRef.current.add(k);
     setEntries((prev) => [...prev, { key: k, value: newValue }]);
     setNewKey("");
     setNewValue("");
   }, [newKey, newValue, entries, showBanner, t]);
 
   const handleRemoveEntry = useCallback((key: string) => {
+    editedKeysRef.current.add(key);
     setEntries((prev) => prev.filter((e) => e.key !== key));
   }, []);
 
   const handleUpdateValue = useCallback((key: string, value: string) => {
+    editedKeysRef.current.add(key);
     setEntries((prev) => prev.map((e) => (e.key === key ? { ...e, value } : e)));
   }, []);
 
@@ -639,7 +692,10 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     if (!selectedId || !sourceToken) return;
     setSaving(true);
     try {
-      const config = entriesToConfig(entries);
+      const edited = new Set(editedKeysRef.current);
+      const pending = settledRead(selectedId, sourceToken);
+      const latest = pending && await pending;
+      const config = entriesToConfig(latest ? keepEdits(configToEntries(latest.config), entries, edited) : entries);
       const result = await trackConfigWrite(selectedId, window.ave.pluginConfig.set(selectedId, sourceToken, config));
       if (!result.ok) {
         showBanner("error", result.error === "plugin-config-secret-required"
@@ -649,7 +705,12 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
         return;
       }
       if (formKeyRef.current === formKey) {
-        setEntries(configToEntries(result.config));
+        // What was typed while the save ran is not saved yet.
+        const sent = new Map(entries.map(({ key, value }) => [key, value]));
+        const shown = new Map(entriesRef.current.map(({ key, value }) => [key, value]));
+        const unsaved = new Set([...editedKeysRef.current].filter((key) => shown.get(key) !== sent.get(key)));
+        editedKeysRef.current = unsaved;
+        setEntries((current) => keepEdits(configToEntries(result.config), current, unsaved));
         setSavedConfig(result.config);
       }
       showConfigSaved(result);
@@ -662,7 +723,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
       // the commit.
       void refreshPlugins();
     }
-  }, [selectedId, sourceToken, formKey, entries, showBanner, showConfigSaved, notifySaved, refreshPlugins, configWriteError, t]);
+  }, [selectedId, sourceToken, formKey, entries, settledRead, showBanner, showConfigSaved, notifySaved, refreshPlugins, configWriteError, t]);
 
   useEffect(() => {
     let current = true;
@@ -682,18 +743,8 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     || (toggling?.pluginId === selectedPlugin?.id && toggling && !toggling.enabled));
   const selectedPluginToggleable = selectedPlugin ? hasEnabledSwitch(selectedPlugin) : false;
   const selectedPluginSwitchedOn = selectedPluginActive || selectedPlugin?.enableKept === true;
-  // §9.2 — merge schema-declared defaults with the saved config so the typed form always shows the value the plugin will
-  // actually receive (defaults first, saved overrides win).
-  const mergedConfigValues = useMemo(() => {
-    if (!selectedSchema) return savedConfig;
-    const merged: Record<string, unknown> = { ...savedConfig };
-    for (const [key, prop] of Object.entries(selectedSchema.properties)) {
-      if (merged[key] === undefined && prop.default !== undefined) {
-        merged[key] = prop.default;
-      }
-    }
-    return merged;
-  }, [selectedSchema, savedConfig]);
+  // §9.2: the typed form always shows the value the extension receives.
+  const mergedConfigValues = useMemo(() => withSchemaDefaults(selectedSchema, savedConfig), [selectedSchema, savedConfig]);
 
   const [otherSettings, setOtherSettings] = useState<Record<string, PluginSettingsRead>>({});
   const editorEnabled = settingsEditor !== null;
@@ -701,17 +752,23 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     if (!editorEnabled) return;
     let current = true;
     const others = plugins.filter((plugin) => plugin.id !== selectedId);
-    setOtherSettings(Object.fromEntries(others.map((plugin) => [plugin.id, { requestId: pluginSettingsRequestId, loading: true }])));
+    const epoch = String(reloadEpoch);
+    // These lock the whole page while they load, so a re-read keeps its earlier answer here too.
+    setOtherSettings((previous) => Object.fromEntries(others.map((plugin) => {
+      const held = previous[plugin.id];
+      return [plugin.id, held?.answeredFor === epoch
+        ? { ...held, requestId: pluginSettingsRequestId } : { requestId: pluginSettingsRequestId, loading: true }];
+    })));
     void Promise.all(others.map(async (plugin): Promise<[string, PluginSettingsRead]> => {
       try {
         const result = await readPluginSettings(plugin.id);
-        return [plugin.id, { requestId: pluginSettingsRequestId, loading: false, ...result }];
+        return [plugin.id, { requestId: pluginSettingsRequestId, answeredFor: epoch, loading: false, ...result }];
       } catch {
         return [plugin.id, { requestId: pluginSettingsRequestId, loading: false, error: t("pluginConfigTab.errorLoadConfig") }];
       }
     })).then((rows) => { if (current) setOtherSettings(Object.fromEntries(rows)); });
     return () => { current = false; };
-  }, [editorEnabled, plugins, selectedId, pluginSettingsRequestId, t]);
+  }, [editorEnabled, plugins, reloadEpoch, selectedId, pluginSettingsRequestId, t]);
 
   const resetPluginField = useCallback(async (pluginId: string, key: string, expectedSource: PluginConfigSourceToken) => {
     await runningConfigWrites.get(pluginId)?.catch(() => undefined);
@@ -1477,13 +1534,24 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           if (!sourceToken) throw new Error(t("pluginConfigTab.errorLoadConfig"));
                           setSaving(true);
                           try {
+                            const pending = settledRead(selectedPlugin.id, sourceToken);
+                            const latest = pending && await pending;
+                            const next = latest ? withSchemaDefaults(selectedSchema, latest.config) : values;
+                            if (latest) {
+                              // Only what the person changed goes on top of the new answer.
+                              for (const key of new Set([...Object.keys(values), ...Object.keys(mergedConfigValues)])) {
+                                if (settingValuesEqual(values[key], mergedConfigValues[key])) continue;
+                                if (values[key] === undefined) delete next[key];
+                                else next[key] = values[key];
+                              }
+                            }
                             const result = await trackConfigWrite(selectedPlugin.id, window.ave.pluginConfig.set(
                               selectedPlugin.id,
                               sourceToken,
-                              values,
+                              next,
                             ));
                             if (!result.ok) {
-                              throw result.invalidOption ? invalidOptionError(selectedSchema, values, result.invalidOption, locale)
+                              throw result.invalidOption ? invalidOptionError(selectedSchema, next, result.invalidOption, locale)
                                 : new Error(configWriteError(result.error));
                             }
                             if (formKeyRef.current === formKey) {
@@ -1502,6 +1570,13 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                         }}
                         onSetSecret={async (key, value) => {
                           if (!sourceToken) throw new Error(t("pluginConfigTab.errorLoadConfig"));
+                          try {
+                            const pending = settledRead(selectedPlugin.id, sourceToken);
+                            if (pending) await pending;
+                          } catch (error) {
+                            showBanner("error", errorMessage(error));
+                            throw error;
+                          }
                           const result = await trackConfigWrite(selectedPlugin.id, window.ave.pluginConfig.setSecret(
                             selectedPlugin.id,
                             sourceToken,
