@@ -72,6 +72,9 @@ export class LlmReviewerProviderAdapter implements LlmReviewerProvider {
         case "text_delta":
           text += event.text;
           break;
+        case "text_replaced":
+          text = event.text;
+          break;
         case "message_complete":
           if (event.usage) usage = event.usage;
           break;

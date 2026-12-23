@@ -59,6 +59,8 @@ export interface StreamCollectParams {
 
   onReasoningDelta?: (text: string) => void;
   onTextDelta?: (text: string) => void;
+  /** The provider took back streamed text; `text` is all the round has now. */
+  onTextReplaced?: (text: string) => void;
   /** Called with the exact request handed to the provider, just before it is sent. */
   onRequestStarted?: (request: StreamTurnParams) => void;
   onRequestControls?: StreamTurnParams["onRequestControls"];
@@ -185,6 +187,10 @@ export async function collectRoundStream(
         case "text_delta":
           text += event.text;
           onTextDelta?.(event.text);
+          break;
+        case "text_replaced":
+          text = event.text;
+          params.onTextReplaced?.(event.text);
           break;
         case "tool_call":
           if (!isValidToolUseId(event.id)) {

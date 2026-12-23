@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
+import { finalizeAfterRoundCap } from "../turn/query-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams,
 } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -95,6 +96,18 @@ describe("ConversationLoop.generateText", () => {
     const loop = buildLoop(provider);
     const result = await loop.generateText("prompt");
     expect(result).toBe("안녕하세요");
+  });
+
+  it("returns the final text when the provider takes a part back", async () => {
+    const events: StreamEvent[] = [
+      { type: "text_delta", text: "draft" },
+      { type: "text_replaced", text: "" },
+      { type: "text_delta", text: "answer" },
+      { type: "message_complete", stopReason: "end_turn" },
+    ];
+    await expect(buildLoop(new FakeProvider(events)).generateText("prompt")).resolves.toBe("answer");
+    await expect(finalizeAfterRoundCap({ provider: new FakeProvider(events), model: "m", systemPrompt: "s", messages: [] }))
+      .resolves.toMatchObject({ text: "answer" });
   });
 
   it("결과의 선후행 공백을 trim 한다", async () => {

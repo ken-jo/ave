@@ -76,6 +76,33 @@ describe("SharedConversationProjectionStore", () => {
     expect(serialized).not.toContain("owner-private-turn");
   });
 
+  it("replaces only the current round's text and keeps the length limit", () => {
+    const timeline = createPlatformConversationTimeline();
+    const store = createSharedConversationProjectionStore(timeline, { maxAssistantTextChars: 20 });
+    store.start();
+    const publish = (event: Parameters<typeof timeline.publish>[0]["event"]) =>
+      timeline.publish({ conversationId: CONVERSATION_ID, event });
+    const shown = () => store.snapshot(CONVERSATION_ID, { busy: true }).assistantText;
+
+    publish({ kind: "turn.started" });
+    publish({ kind: "assistant.text.delta", text: "Looking. " });
+    publish({
+      kind: "assistant.round.completed",
+      round: { roundIndex: 0, text: "Looking. ", stopReason: "tool_use", hasToolCalls: true, ownerDetail: { thought: "", messageId: "m" } },
+    });
+    publish({ kind: "assistant.text.delta", text: "half" });
+    publish({ kind: "assistant.text.replaced", ownerDetail: { text: "whole" } });
+    expect(shown()).toBe("Looking. whole");
+    expect(store.read(CONVERSATION_ID).events.at(-1)?.event).toEqual({ kind: "assistant.text.replaced", text: "whole" });
+
+    publish({ kind: "assistant.text.replaced", ownerDetail: { text: `${"x".repeat(20)}end` } });
+    expect(shown()).toBe(`${"x".repeat(17)}end`);
+
+    publish({ kind: "turn.started" });
+    publish({ kind: "assistant.text.replaced", ownerDetail: { text: "next" } });
+    expect(shown()).toBe("next");
+  });
+
   it("carries only a coarse grammar-checked tool identifier into the approval wait event", () => {
     const timeline = createPlatformConversationTimeline();
     const store = createSharedConversationProjectionStore(timeline);

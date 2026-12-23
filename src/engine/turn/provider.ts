@@ -356,8 +356,8 @@ async function collectOneShotText(
     try {
     for await (const ev of provider.streamTurn({ ...request, functionId: request.functionId, abortSignal: providerAbortSignal })) {
       if (abortSignal?.aborted) throw new Error("LLM generation aborted");
-      if (ev.type === "text_delta" && ev.text) {
-        const nextText = text + ev.text;
+      if ((ev.type === "text_delta" && ev.text) || ev.type === "text_replaced") {
+        const nextText = ev.type === "text_replaced" ? ev.text : text + ev.text;
         if (outputTokenLimit === undefined) {
           text = nextText;
         } else {
