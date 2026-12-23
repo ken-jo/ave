@@ -8,6 +8,7 @@ import { requirePersistedResult } from "../hooks/use-settings-persistence.js";
 import { choiceOfRow } from "../hooks/use-conversation-model.js";
 import type { AveApi } from "../types.js";
 import { formatIpcError } from "../format-ipc-error.js";
+import { announceModelByTaskOn } from "../onboarding/guide-signals.js";
 import { apiModelOption, type UnifiedModelOption } from "./model-options.js";
 
 /** Settings to write; what is absent stays. */
@@ -205,6 +206,10 @@ export function beforeOf(now: AgentSetupSource, { orchestrator, safetyFilter, ..
 /** Whether the settings are still as a change left them. An undo after that would take back a later choice of the person. */
 export const stillHolds = (now: AgentSetupSource, change: SetupChange): boolean => sameChange(beforeOf(now, change), change);
 
+/** Whether a change turns something on whose model is not there any more, such as an undo after the model was removed. */
+export const lacksModel = (now: AgentSetupSource, { orchestrator, safetyFilter }: SetupChange, ready: { judge: boolean; filterJudge: boolean }): boolean =>
+  (orchestrator?.mode === "by-task" && !(ready.judge && (orchestrator.easy ?? now.orchestrator.easy))) || (safetyFilter?.on === true && !ready.filterJudge);
+
 /** Routes are compared by name: main may write the same one with its fields in another order. */
 const sameChange = (a: SetupChange, b: SetupChange): boolean => {
   const plain = (_key: string, value: unknown) => value && typeof value === "object" && ("vendor" in value || "provider" in value)
@@ -227,6 +232,7 @@ export async function writeSetup(api: AveApi, change: SetupChange): Promise<stri
     const { settings } = await api.orchestrator();
     const result = await api.orchestratorSet({ ...settings, ...orchestrator });
     if (!result.ok) return formatIpcError(result.error, undefined);
+    if (result.settings.mode === "by-task") announceModelByTaskOn();
   }
   const llm = {
     ...(compaction === undefined ? {} : { compactionModelSelection: compaction }),

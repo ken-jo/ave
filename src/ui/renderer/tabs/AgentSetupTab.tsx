@@ -41,7 +41,7 @@ export function AgentSetupTab({ api, background, settingsLoaded, onSaved, onOpen
   return (
     <div>
       <SettingsPageHeader title={t("agentSetup.title")} description={t("agentSetup.description")} />
-      {orchestrator && settings ? <AgentPresetsSection api={api} settings={settings} orchestrator={orchestrator} onSaved={onSaved} /> : null}
+      <AgentPresetsSection api={api} settings={settings} orchestrator={orchestrator} onSaved={onSaved} />
       {orchestrator && settings
         ? <OrchestratorSection api={api} settings={settings} orchestrator={orchestrator} onOpenProviders={onOpenProviders} />
         : (

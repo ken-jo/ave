@@ -10,6 +10,7 @@ import { getLlmVendorSettings } from "../../../../shared/llm-vendor-defaults.js"
 import { llmModelListCacheKey } from "../../../../shared/llm-model-list.js";
 import type { OrchestratorSettings } from "../../../../shared/orchestrator.js";
 import { DEFAULT_SAFETY_FILTER_SETTINGS, type SafetyFilterSettings } from "../../../../shared/safety-filter.js";
+import { announceModelByTaskOn } from "../../onboarding/guide-signals.js";
 import { useOrchestrator } from "../../hooks/use-orchestrator.js";
 import type { AppSettings, AveApi } from "../../types.js";
 import { apiModelListBaseUrl } from "../../utils/model-options.js";
@@ -17,6 +18,8 @@ import { handleSettingsSectionRequests } from "../../utils/app-shell-requests.js
 import { AgentPresetsSection } from "../AgentPresetsSection.js";
 
 vi.mock("../../tabs/SubscriptionProvidersController.js", () => ({ useSubscriptionProviders: () => ({ providers: [] }) }));
+
+vi.mock("../../onboarding/guide-signals.js", async (original) => ({ ...await original<object>(), announceModelByTaskOn: vi.fn() }));
 
 const BASE = "https://api.example.test/v1";
 const refOf = (model: string) => ({ vendor: "openai" as const, model, route: { vendor: "openai" as const, baseUrl: BASE, credentialScope: "llm.apiKey.openai" } });
@@ -104,6 +107,7 @@ describe("a preset", () => {
     await waitFor(() => { expect(screen.getByTestId("agent-preset-save")).toHaveAttribute("aria-pressed", "true"); });
     expect(writes.orchestratorSet).toHaveBeenCalledExactlyOnceWith({ mode: "by-task", raise: true, easy: EASY });
     expect(total()).toBe(1);
+    expect(announceModelByTaskOn).toHaveBeenCalledOnce();
 
     await press("agent-setup-undo");
     await waitFor(() => { expect(screen.getByTestId("agent-preset-base")).toHaveAttribute("aria-pressed", "true"); });
@@ -140,6 +144,17 @@ describe("a preset", () => {
     await press("agent-setup-apply");
     await screen.findByTestId("agent-setup-undo");
     await api.safetyFilterSet({ ...held.filter, on: false });
+    await waitFor(() => { expect(screen.queryByTestId("agent-setup-undo")).toBeNull(); });
+  });
+
+  it("offers no undo that would turn the choice by task on without its judge", async () => {
+    const judges = [JUDGE];
+    const { api, held } = openSection({ orchestrator: { mode: "by-task", easy: EASY, judge: JUDGE.ref }, judges });
+    await press("agent-preset-base");
+    await press("agent-setup-apply");
+    await screen.findByTestId("agent-setup-undo");
+    judges.pop();
+    await api.orchestratorSet({ mode: "same", raise: held.orchestrator.raise, easy: EASY });
     await waitFor(() => { expect(screen.queryByTestId("agent-setup-undo")).toBeNull(); });
   });
 

@@ -11,7 +11,7 @@ import { useModelCatalog } from "../hooks/use-model-catalog.js";
 import type { Orchestrator } from "../hooks/use-orchestrator.js";
 import { useSafetyFilter, type SafetyFilter } from "../hooks/use-safety-filter.js";
 import type { AppSettings, AveApi } from "../types.js";
-import { beforeOf, changeOf, currentPreset, planFile, planPreset, stillHolds, writeSetup, type PlanRow, type PresetId, type SetupChange } from "../utils/agent-setup-plan.js";
+import { beforeOf, changeOf, currentPreset, lacksModel, planFile, planPreset, stillHolds, writeSetup, type PlanRow, type PresetId, type SetupChange } from "../utils/agent-setup-plan.js";
 import { requestSettingsSection } from "../utils/app-shell-requests.js";
 import { SettingsSection } from "./PageShell.js";
 import { SETUP_ROWS_CLASS } from "./SetupRow.js";
@@ -27,18 +27,23 @@ let lastApplied: { change: SetupChange; before: SetupChange } | null = null;
 
 interface AgentPresetsProps {
   api: AveApi;
-  settings: AppSettings;
-  orchestrator: Orchestrator;
+  settings: AppSettings | null | undefined;
+  orchestrator: Orchestrator | null;
   onSaved: () => void;
 }
 
 /** Presets, and the whole setup as a file. Both list what would change before they change it. */
-export function AgentPresetsSection(props: AgentPresetsProps) {
-  const filter = useSafetyFilter(props.api);
-  return filter ? <AgentPresets {...props} filter={filter} /> : null;
+export function AgentPresetsSection({ api, settings, orchestrator, onSaved }: AgentPresetsProps) {
+  const { t } = useTranslation();
+  const filter = useSafetyFilter(api);
+  return filter && settings && orchestrator
+    ? <AgentPresets api={api} settings={settings} orchestrator={orchestrator} onSaved={onSaved} filter={filter} />
+    : <SettingsSection data-settings-section="agent-presets" title={t("agentPresets.title")} description={t("agentPresets.description")}>{null}</SettingsSection>;
 }
 
-function AgentPresets({ api, settings, orchestrator, onSaved, filter }: AgentPresetsProps & { filter: SafetyFilter }) {
+function AgentPresets({ api, settings, orchestrator, onSaved, filter }: {
+  api: AveApi; settings: AppSettings; orchestrator: Orchestrator; onSaved: () => void; filter: SafetyFilter;
+}) {
   const { t } = useTranslation();
   const [review, setReview] = useState<{ preset: typeof PRESETS[number] } | { setup: AgentSetupFile } | null>(null);
   const [applied, setApplied] = useState(lastApplied);
@@ -114,7 +119,8 @@ function AgentPresets({ api, settings, orchestrator, onSaved, filter }: AgentPre
     if (refused !== null) setNote({ text: refused, failed: true });
   };
 
-  const mayUndo = applied !== null && stillHolds(now, applied.change);
+  const ready = { judge: orchestrator.judge !== undefined, filterJudge: filter.judge !== undefined };
+  const mayUndo = applied !== null && stillHolds(now, applied.change) && !lacksModel(now, applied.before, ready);
   return (
     <SettingsSection data-settings-section="agent-presets" title={t("agentPresets.title")} description={t("agentPresets.description")}
       actions={(
@@ -147,9 +153,7 @@ function AgentPresets({ api, settings, orchestrator, onSaved, filter }: AgentPre
         <PlanDialog
           title={t("agentPresets.reviewPreset", { name: t(review.preset.label) })}
           description={t("agentPresets.reviewPresetDetail")}
-          rows={planPreset(t, review.preset.id, now, {
-            judge: orchestrator.judge !== undefined, filterJudge: filter.judge !== undefined, proposedEasy: orchestrator.proposedEasy,
-          })}
+          rows={planPreset(t, review.preset.id, now, { ...ready, proposedEasy: orchestrator.proposedEasy })}
           busy={busy} onApply={apply} onClose={() => setReview(null)} />
       ) : <FileDialog settings={settings} setup={review.setup} now={now} busy={busy} onApply={apply} onClose={() => setReview(null)} />}
     </SettingsSection>

@@ -146,6 +146,9 @@ for (const { mode, language, width } of [{ mode: "light", language: "ko", width:
       await page.getByTestId("agent-setup-apply").click();
       await expect(presets.getByRole("status")).toHaveText(t("agentPresets.applied"));
       expect(await held()).toEqual({ ...before, raise: false, web: false, compaction: LIGHT, idle: !before.idle });
+      // The row shows the written model as one it offers itself.
+      await expect(page.locator('[data-settings-section="llm-compaction"]')).toContainText(LIGHT);
+      await expect(page.locator('[data-settings-section="llm-compaction"]').getByRole("alert")).toHaveCount(0);
       await expect(page.getByTestId("idle-preference-refresh-toggle")).toBeChecked({ checked: !before.idle });
       await presets.getByTestId("agent-setup-undo").click();
       await expect(presets.getByRole("status")).toHaveText(t("agentPresets.undone"));
