@@ -194,8 +194,7 @@ for (const { mode, language, width } of [
     await expect(option("nomic-embed-text:latest")).toBeVisible();
     await expect(option("my-merge:latest")).toBeVisible();
     await expect(option("llama3.3:latest")).toHaveCount(0);
-    // The host's memory policy keeps this address out: listed with the reason, and not to be picked.
-    await expect(option("nomic-embed-text:latest")).toHaveAttribute("aria-disabled", "true");
+    await expect(option("nomic-embed-text:latest")).not.toHaveAttribute("aria-disabled", "true");
     await shot("embedding");
     await popup.getByTestId("model-picker-tab:api:claude").click();
     await expect(popup.getByTestId("model-picker-nothing-fits")).toBeVisible();
@@ -204,6 +203,8 @@ for (const { mode, language, width } of [
     await expect(option("vendor-2/vectors-large")).toBeVisible();
     await popup.getByTestId("model-picker-show-all").click();
     await option("vendor-1/llama-guard-4").scrollIntoViewIfNeeded();
+    // Stated as another kind: listed with the reason, and not to be picked.
+    await expect(option("vendor-1/llama-guard-4")).toHaveAttribute("aria-disabled", "true");
     await shot("embedding-show-all");
     await option("vendor-2/vectors-large").click();
     await expect(embedding).toContainText("vendor-2/vectors-large");

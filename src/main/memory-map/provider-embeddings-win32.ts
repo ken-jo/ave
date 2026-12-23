@@ -26,7 +26,7 @@ export class ProviderEmbeddings {
     return this.integration.issueConsent(providerId, modelId, endpointId);
   }
   providers(): Promise<MemoryEmbeddingProvider[]> { return this.integration.providers(); }
-  validate(providerId: string, modelId: string): Promise<void> { return this.integration.validate(providerId, modelId); }
+  validate(providerId: string, modelId: string): Promise<MemoryEmbeddingProvider> { return this.integration.validate(providerId, modelId); }
 
   bindConsent(namespace: EmbeddingNamespace, signal: AbortSignal): () => void {
     const timestamp = this.currentConsent()?.timestamp;

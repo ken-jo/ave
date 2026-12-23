@@ -25,7 +25,7 @@ vi.mock('../../main/memory-map/local-runtime.js', async () => {
 });
 vi.mock('../../main/memory-map/provider-egress.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../../main/memory-map/provider-egress.js')>();
-  return { createMemoryProviderEgress: vi.fn(actual.createMemoryProviderEgress) };
+  return { ...actual, createMemoryProviderEgress: vi.fn(actual.createMemoryProviderEgress) };
 });
 import { createMemoryProviderEgress } from '../../main/memory-map/provider-egress.js';
 import { registerMemoryMapHandlers } from '../domains/memory-map.js';

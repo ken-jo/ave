@@ -604,6 +604,7 @@ function modelEntryFromRow(row: unknown): LlmModelListEntry | null {
     ?? optionalStringArray(record.supported_input_modalities);
   const outputModalities = optionalStringArray(architecture?.output_modalities)
     ?? optionalStringArray(record.supported_output_modalities);
+  const remoteHost = typeof record.remote_host === "string" ? record.remote_host.trim() : "";
   const supportedParameters = optionalStringArray(record.supported_parameters);
   const reasoningEfforts = anthropicReasoningEfforts(record);
   const imageInput = optionalRecord(optionalRecord(record.capabilities)?.image_input)?.supported === true;
@@ -617,6 +618,7 @@ function modelEntryFromRow(row: unknown): LlmModelListEntry | null {
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
     ...(inputModalities ? { inputModalities } : {}),
     ...(outputModalities ? { outputModalities } : {}),
+    ...(remoteHost ? { remoteHost: URL.parse(remoteHost)?.host || remoteHost } : {}),
     ...(supportedParameters ? { supportedParameters } : {}),
     ...(reasoningEfforts ? { reasoningEfforts } : {}),
     ...(imageInput ? { imageInput } : {}),
@@ -677,7 +679,7 @@ function kindListUrl(vendor: LLMVendor, endpoint: string): string | null {
   return url.toString();
 }
 
-/** The local servers' own rows in the shape of a standard list. A row that states no kind says nothing and is left out. */
+/** The local servers' own rows in the shape of a standard list. A row that states neither a kind nor a host it passes on to is left out. */
 function kindListRows(vendor: LLMVendor, payload: unknown): unknown[] {
   const rows = modelListRows(payload);
   if (vendor === "openrouter") return rows;
@@ -689,7 +691,8 @@ function kindListRows(vendor: LLMVendor, payload: unknown): unknown[] {
     // Both name text generation in their own word; tools, vision and the like are not kinds.
     const outputs = stated?.flatMap((kind) => kind === "completion" || kind === "llm" ? ["text"]
       : kind === "embedding" || kind === "decision" ? [kind] : []);
-    return outputs && outputs.length > 0 ? [{ id, supported_output_modalities: outputs }] : [];
+    const remote = typeof record?.remote_host === "string" && record.remote_host ? { remote_host: record.remote_host } : undefined;
+    return outputs?.length || remote ? [{ id, ...(outputs?.length ? { supported_output_modalities: outputs } : {}), ...remote }] : [];
   });
 }
 
@@ -699,8 +702,9 @@ function withStatedKinds(chat: readonly LlmModelListEntry[], stated: readonly Ll
   const listed = new Set(chat.map((entry) => entry.id));
   return [
     ...chat.map((entry) => {
-      const outputModalities = entry.outputModalities ?? byId.get(entry.id)?.outputModalities;
-      return outputModalities ? { ...entry, outputModalities } : entry;
+      const own = byId.get(entry.id);
+      const outputModalities = entry.outputModalities ?? own?.outputModalities;
+      return { ...entry, ...(outputModalities ? { outputModalities } : {}), ...(own?.remoteHost ? { remoteHost: own.remoteHost } : {}) };
     }),
     ...stated.filter((entry) => !listed.has(entry.id) && entry.outputModalities !== undefined && !entry.outputModalities.includes("text")),
   ];

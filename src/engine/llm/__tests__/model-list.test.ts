@@ -1150,6 +1150,21 @@ describe("LLM model list sync", () => {
       expect(fetchImpl.mock.calls.map(([url]) => String(url))).toEqual([`${baseUrl}/models`, kindUrl]);
     });
 
+    it("keeps the host a local server passes a model on to, with or without a stated kind", async () => {
+      const [, ollama] = CASES;
+      const result = await list(ollama.vendor, ollama.baseUrl, async (input) => Response.json(String(input) === ollama.kindUrl
+        ? { models: [
+          { name: "far-embedder", capabilities: ["embedding"], remote_host: "https://models.example:443" },
+          { name: "far-untagged", remote_host: "https://models.example" },
+        ] }
+        : { data: [{ id: "far-embedder" }, { id: "far-untagged" }, { id: "near" }] }));
+      expect(result.ok && result.modelEntries).toEqual([
+        { id: "far-embedder", outputModalities: ["embedding"], remoteHost: "models.example" },
+        { id: "far-untagged", remoteHost: "models.example" },
+        { id: "near" },
+      ]);
+    });
+
     it.each([
       ["is missing", async () => new Response("", { status: 404 })],
       ["is not a list", async () => new Response("<html>")],

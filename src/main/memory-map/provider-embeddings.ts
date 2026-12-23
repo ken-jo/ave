@@ -15,9 +15,12 @@ import type { MemoryMapCatalog } from './catalog.js';
 import { runMemoryWorker, type MemoryWorkerRunner } from './worker-client.js';
 import { digest, LOCAL_NAMESPACE, vectorKey, type VectorCache } from './graph.js';
 import { MemoryMapHostError } from './errors.js';
+import { isLoopbackHost } from '../host-allow-list.js';
 import type { ProviderEgress } from './provider-egress.js';
 
 export const EMBEDDING_BATCH_SIZE = 16;
+// Sent once to a model nobody states can embed; never the person's own text.
+const TRIAL_TEXT = 'Ave';
 
 export function selectProviderEmbeddingCache(catalog: MemoryMapCatalog, namespace: EmbeddingNamespace, saved: { snapshot: { model: { namespace: EmbeddingNamespace } } | null; cache: VectorCache }) {
   const records = [...catalog.records].sort((a, b) => a.memoryId.localeCompare(b.memoryId));
@@ -36,7 +39,8 @@ export function selectProviderEmbeddingCache(catalog: MemoryMapCatalog, namespac
 const DEFAULT_ENDPOINTS: Record<string, string> = { openai: 'https://api.openai.com/v1', gemini: 'https://generativelanguage.googleapis.com/v1beta' };
 export class ProviderEmbeddings {
   private suspended = false;
-  suspend(): void { this.suspended = true; }
+  private trial?: AbortController;
+  suspend(): void { this.suspended = true; this.trial?.abort(); }
   resume(): void { this.suspended = false; }
   constructor(private readonly settings: SettingsService, private readonly egress: ProviderEgress, private readonly runWorker: MemoryWorkerRunner = runMemoryWorker) {}
   namespace(): EmbeddingNamespace {
@@ -63,11 +67,25 @@ export class ProviderEmbeddings {
   async issueConsent(providerId: string, modelId: string, endpointId: string): Promise<MemoryEmbeddingConsent> {
     this.assertCurrentEndpoint(providerId, endpointId);
     try {
-      await this.validate(providerId, modelId);
+      if (!(await this.validate(providerId, modelId)).models.includes(modelId)) await this.tryModel(providerId, modelId, endpointId);
     } finally {
       this.assertCurrentEndpoint(providerId, endpointId);
     }
     return { version: MEMORY_EMBEDDING_CONSENT_VERSION, providerId, modelId, endpointId, timestamp: new Date().toISOString() };
+  }
+  /** An unstated model shows that it can embed before the choice is saved, so a failure costs neither the setting nor the map. */
+  private async tryModel(providerId: string, modelId: string, endpointId: string): Promise<void> {
+    const trial = new AbortController(); this.trial = trial;
+    try {
+      await this.request(providerId, modelId, 0, [TRIAL_TEXT], trial.signal, () => {
+        if (trial.signal.aborted) throw new MemoryMapHostError('request-stale');
+        this.assertCurrentEndpoint(providerId, endpointId);
+      });
+    } catch (error) {
+      throw error instanceof MemoryMapHostError && error.code !== 'provider-embedding-failed' ? error : new MemoryMapHostError('provider-model-trial-failed');
+    } finally {
+      if (this.trial === trial) this.trial = undefined;
+    }
   }
   private assertConsent(namespace: EmbeddingNamespace, signal: AbortSignal): void {
     if (signal.aborted) throw new MemoryMapHostError('request-stale');
@@ -88,6 +106,7 @@ export class ProviderEmbeddings {
     return {
       endpointId: digest(JSON.stringify([url.href, vendor, block.wire, preset?.trust?.networkAccess])),
       origin: url.origin,
+      ...(isLoopbackHost(url.hostname) ? { onThisDevice: true } : {}),
     };
   }
   private route(providerId: string) {
@@ -109,43 +128,53 @@ export class ProviderEmbeddings {
       if (!keyless && !await this.settings.hasStoredSecret(route.secret)) continue;
       const destination = this.describeRoute(route);
       const entry = { id, ...(destination ? { route: destination } : {}) };
-      if (!this.egress.isRouteEligible(baseUrl)) {
+      // A server on this computer is the person's own entry; an installed preset does not get to point there.
+      if (!this.egress.isRouteEligible(baseUrl) || (preset && destination?.onThisDevice)) {
         result.push({ ...entry, models: [], reason: 'provider-route-ineligible' });
         continue;
       }
-      const models: string[] = []; const listed: string[] = [];
+      const models: string[] = []; const unstated: string[] = []; const forwardedTo: Record<string, string> = {};
       const compatible = isOpenAICompatibleVendor(vendor) && (vendor !== 'openai-compatible' || !block.wire || block.wire === 'openai-chat' || block.wire === 'openai-responses' || Boolean(preset));
       const builtInModels = SDK_EMBEDDING_MODELS[vendor];
       if (builtInModels && (!block.baseUrl || block.baseUrl === DEFAULT_ENDPOINTS[vendor])) models.push(...builtInModels);
       for (const cached of Object.values(this.settings.get('llm')?.modelListCache ?? {})) {
         if (cached.vendor !== vendor || (preset ? cached.credentialScope !== preset.providerId || cached.baseUrl !== baseUrl : cached.credentialScope || !isDefaultModelListEndpoint(this.settings.get('llm').vendors, vendor, cached.endpoint))) continue;
         if (compatible || vendor === 'azure-foundry' || vendor === 'openai' || vendor === 'gemini' || (vendor === 'openai-compatible' && block.wire === 'google-gemini')) {
-          for (const entry of cached.modelEntries ?? []) if (modelKinds({ vendor, model: entry.id, baseUrl, entry })?.includes('embedding')) models.push(entry.id);
-          listed.push(...cached.models, ...(cached.modelEntries ?? []).map(entry => entry.id));
+          const entries = new Map((cached.modelEntries ?? []).map(entry => [entry.id, entry]));
+          for (const model of new Set([...cached.models, ...entries.keys()])) {
+            const entry = entries.get(model);
+            const kinds = modelKinds({ vendor, model, baseUrl, ...(entry ? { entry } : {}) });
+            if (!kinds) unstated.push(model);
+            else if (kinds.includes('embedding')) models.push(model);
+            if (entry?.remoteHost) forwardedTo[model] = entry.remoteHost;
+          }
         }
       }
-      const otherModels = [...new Set(listed)].filter(model => !models.includes(model));
-      result.push({ ...entry, models: [...new Set(models)], ...(otherModels.length ? { otherModels } : {}), ...(!models.length ? { reason: 'provider-no-embedding-model' as const } : {}) });
+      const otherModels = [...new Set(unstated)].filter(model => !models.includes(model));
+      result.push({ ...entry, models: [...new Set(models)], ...(otherModels.length ? { otherModels } : {}), ...(Object.keys(forwardedTo).length ? { forwardedTo } : {}), ...(!models.length ? { reason: 'provider-no-embedding-model' as const } : {}) });
     }
     return result;
   }
-  async validate(providerId: string, modelId: string): Promise<void> {
+  async validate(providerId: string, modelId: string): Promise<MemoryEmbeddingProvider> {
     const provider = (await this.providers()).find(value => value.id === providerId);
     if (!provider) throw new MemoryMapHostError('provider-unavailable');
     if (!provider.models.includes(modelId) && !provider.otherModels?.includes(modelId)) throw new MemoryMapHostError(provider.reason ?? 'provider-no-embedding-model');
+    return provider;
   }
   async embed(namespace: EmbeddingNamespace, values: string[], signal: AbortSignal, assertAuthority?: () => void): Promise<number[][]> {
     const providerId = namespace.providerId ?? ''; const modelId = namespace.modelId;
     this.assertConsent(namespace, signal);
     if (!values.length || values.length > EMBEDDING_BATCH_SIZE) throw new MemoryMapHostError('invalid-input');
     await this.validate(providerId, modelId);
+    return this.request(providerId, modelId, namespace.dimensions, values, signal, () => {
+      this.assertConsent(namespace, signal);
+      assertAuthority?.();
+    });
+  }
+  private async request(providerId: string, modelId: string, savedDimensions: number, values: string[], signal: AbortSignal, assertCurrent: () => void): Promise<number[][]> {
     const route = this.route(providerId);
     const { baseUrl } = route;
     if (!baseUrl) throw new MemoryMapHostError('provider-unavailable');
-    const assertCurrent = () => {
-      this.assertConsent(namespace, signal);
-      assertAuthority?.();
-    };
     let egressError: MemoryMapHostError | undefined;
     const egress: typeof fetch = async (input, init) => {
       assertCurrent();
@@ -169,7 +198,7 @@ export class ProviderEmbeddings {
       const { embeddings } = outcome.value;
       assertCurrent();
       if (embeddings.length !== values.length) throw new MemoryMapHostError('provider-embedding-failed');
-      const dimensions = namespace.dimensions || embeddings[0]?.length;
+      const dimensions = savedDimensions || embeddings[0]?.length;
       return embeddings.map(vector => {
         if (!dimensions || dimensions > 65536 || vector.length !== dimensions) throw new MemoryMapHostError('provider-dimension-mismatch');
         const norm = Math.hypot(...vector);

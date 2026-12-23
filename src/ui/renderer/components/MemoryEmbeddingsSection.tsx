@@ -17,7 +17,7 @@ import { Progress } from "../../../components/ui/progress.js";
 const LOCAL_MODEL_VALUE = "local::";
 const LOCAL_INFERENCE_SETTING = 'memoryEmbedding.localInferenceWithoutSandbox';
 
-/** What this provider can be saved with: the models known to embed, then the rest of its list, whose tags may be wrong or missing. */
+/** What this provider can be saved with: the models known to embed, then those whose kind nobody states. */
 function embeddingOptions(provider: MemoryEmbeddingProvider): UnifiedModelOption[] {
   const vendor = isLLMVendor(provider.id) ? provider.id : 'openai-compatible';
   const presetId = vendor === provider.id ? undefined : provider.id;
@@ -128,6 +128,8 @@ export function MemoryEmbeddingsSection({ api, onOpenProviders }: { api: MemoryM
     return reason === 'provider-route-ineligible' ? t(`memoryMap.error.${reason}`)
       : t(isSubscriptionRuntimeId(option.providerId) ? 'modelPicker.noSubscription' : 'modelPicker.notForThisJob');
   }, [settings, t]);
+  const forwardedTo = selectedProvider?.forwardedTo?.[modelId];
+  const consentKey = !route?.onThisDevice ? 'memoryEmbeddings.consent' : forwardedTo ? 'memoryEmbeddings.consentForwarded' : 'memoryEmbeddings.consentOnThisDevice';
   const canAcknowledge = Boolean(route && selectedChoice);
   const handleSave = async (nextSource = source) => {
     let selection: MemoryEmbeddingSelection = { source: 'local' };
@@ -164,7 +166,7 @@ export function MemoryEmbeddingsSection({ api, onOpenProviders }: { api: MemoryM
     if (value === LOCAL_MODEL_VALUE) { void handleSave('local'); return; }
     const choice = choices.find((candidate) => candidate.option.value === value);
     if (!choice) return;
-    setSource('provider'); setProviderId(choice.providerId); setModelId(choice.option.modelId); setAcknowledgedEndpointId(undefined);
+    setError(null); setSource('provider'); setProviderId(choice.providerId); setModelId(choice.option.modelId); setAcknowledgedEndpointId(undefined);
   };
   const handleConsentChange = (checked: boolean) => {
     if (!checked && settings?.source === 'provider' && settings.consent) {
@@ -220,7 +222,7 @@ export function MemoryEmbeddingsSection({ api, onOpenProviders }: { api: MemoryM
       </div>
       {source === 'provider' && <>
         {route && <p className="break-all">{t('memoryEmbeddings.destination', { origin: route.origin })}</p>}
-        <label className="flex items-start gap-2"><input type="checkbox" checked={consent} disabled={busy || (!consent && !canAcknowledge)} onChange={event => handleConsentChange(event.target.checked)}/><span>{t('memoryEmbeddings.consent', { provider: selectedOption?.providerLabel ?? providerId })}</span></label>
+        <label className="flex items-start gap-2"><input type="checkbox" checked={consent} disabled={busy || (!consent && !canAcknowledge)} onChange={event => handleConsentChange(event.target.checked)}/><span>{t(consentKey, { provider: selectedOption?.providerLabel ?? providerId, host: forwardedTo ?? '' })}</span></label>
         <Button size="sm" disabled={busy || !consent || !canAcknowledge} onClick={() => void handleSave()}>{t('memoryEmbeddings.save')}</Button>
         <p>{t('memoryEmbeddings.rebuildNotice')}</p>
       </>}
