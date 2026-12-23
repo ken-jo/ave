@@ -99,7 +99,7 @@ export function PairingRequestCard({ request, onAllow, onDecline }: {
       <Digits value={request.digits} label={t("ownComputers.digitsLabel", { digits: request.digits })} />
       <p>
         {t("ownComputers.compare", { name: request.name })}{" "}
-        {t(request.environment ? "ownComputers.allowsEnvironment" : "ownComputers.allowsShared", { name: request.name })}{" "}
+        {t("ownComputers.allowsEnvironment", { name: request.name })}{" "}
         {t("ownComputers.workIsApart")}
       </p>
     </AnswerCard>

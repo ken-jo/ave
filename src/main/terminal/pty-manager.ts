@@ -1208,8 +1208,8 @@ export function holdTerminalOutput(tabId: string, ownerWindowId: number, held: b
   else session.pty.resume();
 }
 
-export function hasRunningTerminal(ownerWindowId: number): boolean {
-  return [...sessions.values()].some((session) => session.ownerWindowId === ownerWindowId && !session.exited && !session.closing);
+export function countRunningTerminals(ownerWindowId: number): number {
+  return [...sessions.values()].filter((session) => session.ownerWindowId === ownerWindowId && !session.exited && !session.closing).length;
 }
 
 /** How long a spawn may wait, in all, for closing shells under the same id; past the SIGKILL escalation. */

@@ -357,10 +357,8 @@ async function main() {
           await sessions.saveSession(id, []);
           await sessions.saveSessionMetadata(id, { sessionKind: "main", title, ...services.findLoopBySessionId(id)?.getSessionProjectContext() });
         },
-        ...(readDevelopmentEnvVar("AVE_REMOTE_ENVIRONMENT") === "1" && {
-          answerEnvironment: createRemoteEnvironments({ appearance: () => services.settingsService.getAll().appearance }),
-          createViews: createRemoteEnvironmentViews,
-        }),
+        environments: createRemoteEnvironments({ appearance: () => services.settingsService.getAll().appearance }),
+        createViews: createRemoteEnvironmentViews,
       })
         .catch((err: unknown) => {
           log.error({ err }, "pairing own computers is unavailable");

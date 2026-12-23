@@ -62,6 +62,10 @@ export interface RemotePageStart {
   readonly endedText: string;
   /** Shown while the line is down. */
   readonly brokenText: string;
+  /** What the screen says of a call that stays at the opened computer. */
+  readonly refusedText: string;
 }
+/** The answer to a call that is not open to other computers. */
+export const ONLY_AT_THIS_COMPUTER = "only-at-this-computer";
 export const REMOTE_PAGE_START_META = "ave-remote-environment";
 export const REMOTE_PAGE_TOKEN_HEADER = "x-ave-page";

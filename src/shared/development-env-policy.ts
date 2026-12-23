@@ -37,8 +37,6 @@ const DEVELOPMENT_ENV_POLICY = [
   { name: "AVE_RESOURCE_ROOT", lifecycle: "active", packaged: "scrub" },
   // Kept the signed revocation feed offline; revocations now come from local snapshots.
   { name: "AVE_REVOCATION_OFFLINE", lifecycle: "tombstone", packaged: "scrub" },
-  // Opens a paired computer as a work environment; stays here until conversations can move there and cards are answered there.
-  { name: "AVE_REMOTE_ENVIRONMENT", lifecycle: "active", packaged: "scrub" },
   // Per-turn main event-loop delay dump for the core-split metrics (design §7.1 M1); source runs only.
   { name: "AVE_PERF_TRACE", lifecycle: "active", packaged: "scrub" },
   { name: "AVE_RUN_PROBES", lifecycle: "active", packaged: "scrub" },

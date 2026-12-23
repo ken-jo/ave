@@ -11,7 +11,8 @@ import { isRecord } from "../shared/is-record.js";
 import { type MainLayoutSnapshot, parseMainLayout } from "../shared/main-layout.js";
 import { parseTerminalDataEvent, parseTerminalExitEvent } from "../shared/terminal-session.js";
 import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS, REMOTE_EVENTS } from "../shared/remote-environment-access.js";
-import { decodeRemote, encodeRemote, type RemoteCall, type RemoteStreamLine } from "../shared/remote-environment-wire.js";
+import { decodeRemote, encodeRemote, ONLY_AT_THIS_COMPUTER, type RemoteCall, type RemoteStreamLine } from "../shared/remote-environment-wire.js";
+import type { RemoteUse } from "../shared/own-computers.js";
 import type { AppearanceSettings } from "../shared/appearance-settings.js";
 import type { MainWindow } from "./main-window-host.js";
 import type { RemoteEnvironment } from "./remote-environment-admission.js";
@@ -20,7 +21,7 @@ import { settingsForRemoteScreen } from "./remote-environment-settings.js";
 import { hasConversations } from "./app-state.js";
 import { openRemoteWindow } from "./remote-environment-window.js";
 import { RemoteTerminalOutput } from "./remote-terminal-output.js";
-import { hasRunningTerminal, holdTerminalOutput } from "./terminal/pty-manager.js";
+import { countRunningTerminals, holdTerminalOutput } from "./terminal/pty-manager.js";
 
 const log = createLogger("remote-environment");
 
@@ -36,8 +37,17 @@ const OF_THE_PAGE: ReadonlySet<string> = new Set([
 ]);
 /** How long the window of a closed view waits before it looks whether it is still needed. */
 const UNSEEN_MS = 10 * 60_000;
+/** How soon the change of what is open shows at this computer. */
+const USE_CHANGE_MS = 250;
 type CallAnswer = { readonly value: unknown } | { readonly error: string };
 type WithoutPlace<T> = T extends unknown ? Omit<T, "at"> : never;
+
+export interface RemoteEnvironments {
+  readonly answer: RemoteEnvironmentIngress["answer"];
+  /** What a paired computer has open here. */
+  use(pairingId: string): RemoteUse | null;
+  subscribe(listener: () => void): void;
+}
 
 /** One opened screen: its window here, and the stream to its page. */
 class OpenScreen {
@@ -75,10 +85,20 @@ class OpenScreen {
     clearTimeout(this.unseen);
     this.unseen = setTimeout(() => {
       if (this.window.isDestroyed()) return;
-      if (hasConversations(this.window.webContents) || hasRunningTerminal(this.window.id)) this.waitForPage();
+      if (this.keepsWork()) this.waitForPage();
       else this.window.destroy();
     }, UNSEEN_MS);
     this.unseen.unref();
+  }
+
+  private keepsWork(): boolean {
+    return hasConversations(this.window.webContents) || countRunningTerminals(this.window.id) > 0;
+  }
+
+  /** What is open from the other computer; null when nothing is. */
+  use(): RemoteUse | null {
+    if (this.window.isDestroyed() || (!this.stream && !this.keepsWork())) return null;
+    return { connected: this.stream !== null, conversations: hasConversations(this.window.webContents), terminals: countRunningTerminals(this.window.id) };
   }
 
   /** A new page starts here; what the one before it missed is of no use to it. */
@@ -169,10 +189,23 @@ function readCalls(body: Buffer): { page: string; first: number; calls: RemoteCa
 export function createRemoteEnvironments({ appearance, openWindow = openRemoteWindow }: {
   readonly appearance: () => AppearanceSettings;
   readonly openWindow?: typeof openRemoteWindow;
-}): RemoteEnvironmentIngress["answer"] {
+}): RemoteEnvironments {
   const screens = new Map<RemoteEnvironment, Promise<OpenScreen>>();
   const byContents = new Map<WebContents, OpenScreen>();
   const layouts = new WeakMap<RemoteEnvironment, MainLayoutSnapshot>();
+  const listeners = new Set<() => void>();
+  let useTold = "[]";
+  let useChecked: ReturnType<typeof setTimeout> | undefined;
+  const checkUse = () => {
+    if (useChecked) return;
+    useChecked = setTimeout(() => {
+      useChecked = undefined;
+      const present = JSON.stringify([...byContents.values()].map((screen) => [screen.environment.id, screen.use()]));
+      if (present === useTold) return;
+      useTold = present;
+      for (const listener of listeners) listener();
+    }, USE_CHANGE_MS);
+  };
 
   const forPage = (screen: OpenScreen, channel: string, value: unknown): unknown => {
     if ((channel === CHANNELS.settings.get || channel === SETTINGS.updated) && isRecord(value) && isRecord(value.llm)) {
@@ -187,6 +220,7 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
   ipcMain.on(CHANNELS.remoteEnvironment.result, ({ sender }, answer: { id: string; value?: unknown; error?: string }) => {
     const screen = byContents.get(sender);
     if (!screen) return;
+    checkUse();
     const given: CallAnswer = answer.error === undefined ? { value: answer.value } : { error: answer.error };
     const message = [...screen.messages.values()].find(({ asked }) => asked[0] === answer.id);
     if (message && !message.answer) {
@@ -206,6 +240,8 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
     if (!screen) return;
     const output = channel === CHANNELS.terminal.data ? parseTerminalDataEvent(args[0]) : null;
     const exit = channel === CHANNELS.terminal.exit ? parseTerminalExitEvent(args[0]) : null;
+    // Output of a shell changes nothing in what is open.
+    if (!output) checkUse();
     if (output) screen.terminals.data(output);
     else if (exit) screen.terminals.exit(exit);
     else if (REMOTE_EVENTS.includes(channel)) screen.push({ channel, args: args.map((arg) => forPage(screen, channel, arg)) });
@@ -219,6 +255,7 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
     window.on("closed", () => {
       byContents.delete(contents);
       screens.delete(environment);
+      checkUse();
     });
     // Closing the window stops the turns of its conversations and its terminals.
     const close = () => { if (!window.isDestroyed()) window.destroy(); };
@@ -257,7 +294,7 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
     }
     if (!REMOTE_CALLS.has(channel)) {
       log.debug({ channel }, "refused from another computer");
-      screen.push({ id, error: "only-at-this-computer" });
+      screen.push({ id, error: ONLY_AT_THIS_COMPUTER });
       return;
     }
     const message = messageId(channel, args);
@@ -287,7 +324,7 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
     screen.window.webContents.send(CHANNELS.remoteEnvironment.call, { id, channel, args } satisfies RemoteCall);
   };
 
-  return async (req: IncomingMessage, res: ServerResponse, { path, session, body }: RemoteEnvironmentRequest): Promise<void> => {
+  const answerRequest = async (req: IncomingMessage, res: ServerResponse, { path, session, body }: RemoteEnvironmentRequest): Promise<void> => {
     const { environment } = session;
     const answer = (status: number, content?: object) => {
       res.writeHead(status, { "cache-control": "no-store", ...(content && { "content-type": "application/json" }) }).end(content && JSON.stringify(content));
@@ -296,6 +333,7 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
       if (path === "") {
         return sendScreenDocument(res, {
           pageToken: session.pageToken, platform: process.platform, endedText: t("remoteEnvironment.ended"), brokenText: t("remoteEnvironment.broken"),
+          refusedText: t("formatIpcError.onlyAtThisComputer"),
           initialAppearance: { ok: true, appearance: appearance(), glass: "unsupported" },
         });
       }
@@ -307,7 +345,9 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
     // The window of this page is gone: it has to load again.
     if (!screen || screen.window.isDestroyed()) return answer(409);
     if (path === "events") {
-      if (!screen.connect(res, Number(body.toString("utf8")))) answer(409);
+      if (!screen.connect(res, Number(body.toString("utf8")))) return answer(409);
+      res.once("close", checkUse);
+      checkUse();
       return;
     }
     if (path === "seen") {
@@ -326,5 +366,10 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
       call(screen, each);
     }
     answer(202);
+  };
+  return {
+    answer: answerRequest,
+    use: (pairingId) => [...byContents.values()].find(({ environment }) => environment.id === pairingId)?.use() ?? null,
+    subscribe: (listener) => { listeners.add(listener); },
   };
 }

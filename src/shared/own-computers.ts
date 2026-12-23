@@ -5,7 +5,7 @@ export interface OwnComputersSnapshot {
   /** Computers this one asked. */
   readonly outgoing: readonly { readonly id: string; readonly name: string; readonly state: "connected" | "offline" | "ended"; readonly origin: string | null }[];
   /** Computers allowed here. */
-  readonly incoming: readonly { readonly id: string; readonly name: string; readonly lastUsedAt: number }[];
+  readonly incoming: readonly { readonly id: string; readonly name: string; readonly lastUsedAt: number; readonly use: RemoteUse | null }[];
   /** Computers permitted to hand work to this one, by pairing id. */
   readonly work: readonly { readonly computerId: string; readonly folders: readonly string[] }[];
   /** Jobs from other computers that wait or run here, and those that are over and changed files that can still be put back. */
@@ -19,14 +19,20 @@ export interface OwnComputersSnapshot {
   readonly workers: readonly { readonly computerId: string; readonly name: string; readonly folders: readonly WorkFolder[]; readonly state: "connected" | "offline" | "ended" }[];
   /** What the person can choose from when permitting work. */
   readonly projects: readonly { readonly id: string; readonly name: string; readonly path: string }[];
-  /** `open` shows a paired computer as a work environment. */
-  readonly canOpen: boolean;
   /** The pairing this computer asks for. */
   readonly asking: { readonly name: string; readonly digits: string | null; readonly failure: OwnComputerPairingFailure | null } | null;
   /** The pairing another computer asks for. */
-  readonly request: { readonly id: string; readonly name: string; readonly digits: string; readonly environment: boolean } | null;
-  /** An already paired computer wants to open this one; `environment` above and this need a card that says what it allows. */
+  readonly request: { readonly id: string; readonly name: string; readonly digits: string } | null;
+  /** An already paired computer wants to open this one: the person was not asked about that when they paired. */
   readonly environmentRequest: { readonly id: string; readonly name: string } | null;
+}
+
+/** What another of the person's computers has open in this one. */
+export interface RemoteUse {
+  /** Its window shows this computer now. */
+  readonly connected: boolean;
+  readonly conversations: boolean;
+  readonly terminals: number;
 }
 
 /** A job at another of the person's computers. Everything in it is text from there. */

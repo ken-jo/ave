@@ -14,8 +14,8 @@ const main = vi.hoisted(() => ({ listeners: new Map<string, (event: object, ...a
 vi.mock("electron", () => ({
   ipcMain: { on: (channel: string, listener: never) => { main.listeners.set(channel, listener); }, handle: vi.fn() },
 }));
-const shells = vi.hoisted(() => ({ running: false, hold: vi.fn() }));
-vi.mock("../terminal/pty-manager.js", () => ({ hasRunningTerminal: () => shells.running, holdTerminalOutput: shells.hold }));
+const shells = vi.hoisted(() => ({ running: 0, hold: vi.fn() }));
+vi.mock("../terminal/pty-manager.js", () => ({ countRunningTerminals: () => shells.running, holdTerminalOutput: shells.hold }));
 vi.mock("../remote-environment-window.js", () => ({ openRemoteWindow: vi.fn() }));
 
 class FakeWindow extends EventEmitter {
@@ -30,7 +30,7 @@ class FakeWindow extends EventEmitter {
 
 function setup() {
   const windows: FakeWindow[] = [];
-  const answer = createRemoteEnvironments({
+  const environments = createRemoteEnvironments({
     appearance: () => DEFAULT_SETTINGS.appearance,
     openWindow: async () => {
       const window = new FakeWindow();
@@ -47,7 +47,7 @@ function setup() {
     const text = { value: "" };
     const res = Object.assign(new PassThrough(), { status: 0, writeHead(status: number) { this.status = status; return this; } });
     res.on("data", (part: Buffer) => { text.value += part.toString(); });
-    await answer({ method: "POST", headers: {} } as never, res as unknown as ServerResponse, { path, session, body: Buffer.from(body) });
+    await environments.answer({ method: "POST", headers: {} } as never, res as unknown as ServerResponse, { path, session, body: Buffer.from(body) });
     return { res, text, lines: () => text.value.split("\n").filter(Boolean).map((line) => decodeRemote(line) as Record<string, unknown>) };
   };
   let page = "";
@@ -69,7 +69,7 @@ function setup() {
     calls = 0;
     return { at, stream: await post("events", String(at)) };
   };
-  return { windows, pairing, post, call, batch, reply, event, open };
+  return { environments, windows, pairing, post, call, batch, reply, event, open };
 }
 
 const allNames = () => {
@@ -210,16 +210,42 @@ describe("the screen of an opened computer", () => {
 
   it("keeps the window of a closed view while a shell runs in it", async () => {
     vi.useFakeTimers();
-    onTestFinished(() => { shells.running = false; vi.useRealTimers(); });
-    shells.running = true;
+    onTestFinished(() => { shells.running = 0; vi.useRealTimers(); });
+    shells.running = 1;
     const { windows, open } = setup();
     const { stream } = await open();
     stream.res.destroy();
     await vi.advanceTimersByTimeAsync(60 * 60_000);
     expect(windows[0]?.gone).toBe(false);
-    shells.running = false;
+    shells.running = 0;
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(windows[0]?.gone).toBe(true);
+  });
+
+  it("says what is open from a computer, also after its view closed, and tells of each change once", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { shells.running = 0; vi.useRealTimers(); });
+    const { environments, pairing, event, open } = setup();
+    const changed = vi.fn();
+    environments.subscribe(changed);
+    expect(environments.use("laptop")).toBeNull();
+    const { stream } = await open();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(environments.use("laptop")).toEqual({ connected: true, conversations: false, terminals: 0 });
+    expect(environments.use("studio")).toBeNull();
+    expect(changed).toHaveBeenCalledTimes(1);
+    shells.running = 1;
+    event(CHANNELS.chat.sessionsChanged);
+    event(CHANNELS.chat.sessionsChanged);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(changed).toHaveBeenCalledTimes(2);
+    stream.res.destroy();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(environments.use("laptop")).toEqual({ connected: false, conversations: false, terminals: 1 });
+    pairing.abort();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(environments.use("laptop")).toBeNull();
+    expect(changed).toHaveBeenCalledTimes(4);
   });
 
   it("ends the window of a closed view once no conversation is left in it", async () => {
