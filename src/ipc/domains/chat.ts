@@ -1015,7 +1015,16 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const invalidate = (reason: string) => {
       const previous = rendererDocuments.get(contents);
       if (!previous) return;
-      rendererDocuments.set(contents, new AbortController());
+      const next = new AbortController();
+      rendererDocuments.set(contents, next);
+      // The first tile's conversation goes on while its page loads again, also when it is not the main one.
+      const first = lifecycle?.lookup(previous.signal, MAIN_CHAT_GROUP_ID);
+      const group = first && lifecycle?.isActive(first) ? runtimeOf(first) : undefined;
+      if (first && group && first.label === MAIN_CHAT_GROUP_ID && !contents.isDestroyed()) {
+        const place = { tileId: first.tileId, label: first.label, document: next.signal };
+        lifecycle?.move(first, place);
+        group.place = { ...place, sender: contents };
+      }
       previous.abort();
       if (primaryInputDocument === previous.signal) {
         mainGroup.inputQueue?.retire();

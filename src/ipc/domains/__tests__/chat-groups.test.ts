@@ -1568,6 +1568,16 @@ describe("ave:chat:* across several main windows", () => {
       expect(told().at(-1)).toEqual(state(true));
     });
 
+    it("leaves the running answer in the first tile of the office alone when its page loads again", async () => {
+      const { atDesk, desk, loop } = await pairedComputer();
+      const sessionId = loop.sessionId;
+      await atDesk(CHANNELS.chat.sessionResume, sessionId, MAIN_CHAT_GROUP_ID, { take: true });
+      loop.hasActiveTurn = () => true;
+      for (const handler of desk.events["did-navigate"] ?? []) handler();
+      await expect(atDesk(CHANNELS.chat.getHistory, MAIN_CHAT_GROUP_ID)).resolves.toMatchObject({ sessionId });
+      expect(loop.abortCurrentTurn).not.toHaveBeenCalled();
+    });
+
     it("does not take a tile whose own turn runs", async () => {
       const { call, loop, main } = await pairedComputer();
       loop.hasActiveTurn = () => true;
