@@ -2208,6 +2208,7 @@ class StdioTransport implements McpTransport {
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id,
         ...(access ? { mcpAccess: { sites: access.scope.sites, deniedSites: access.scope.deniedSites, onBlocked: access.onBlocked } } : {}) },
       ...(process.platform === "win32" ? {
+        ...(this.localWindowsEvidence ? { localPackage: true } : {}),
         ...(admission.allowProtectedNameLimitation ? { allowProtectedNameLimitation: true } : {}),
         ...(admission.allowExternalImageLimitation && !ownerApprovedMcp ? { allowExternalImageLimitation: true } : {}),
         ...(this.config.sandboxEnabled === true || this.admitStart || this.isPortable ? { assertStillValid: this.assertLaunchCurrent } : {}),

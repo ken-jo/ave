@@ -54,6 +54,7 @@ import {
   ManagedPythonUnverifiedError,
   WorkerTransportUnsupportedError,
 } from "./mxc-extension-errors.js";
+import type { ContainedPathRuntime } from "../sandbox/contained-path-runtime.js";
 import { admitMxcExtensionStart, assertMxcExtensionAdmission, createMxcExtensionAdmission, consumeMxcExtensionAdmission } from "./mxc-extension-admission.js";
 import { onWindowsContainerEvidenceChanged } from "./windows-confinement-evidence.js";
 import { measurePosixExecutableIdentity, posixHolderPaths, seatbeltHolderEnvironment, seatbeltHolderProcess, type MxcHolderProcess } from "./holder-admission-darwin.js";
@@ -129,6 +130,8 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   readonly posixDependency?: import("./sealed-dependency-worker.js").PosixDependencyWorker;
   readonly dependency?: import("./sealed-dependency-worker.js").WindowsDependencyWorker;
   readonly managedPython?: import("./managed-python-worker.js").ManagedPythonBinding;
+  /** `node` or `bun` from the host's PATH, for an approved local package. */
+  readonly pathRuntime?: ContainedPathRuntime;
   readonly allowRead?: readonly string[];
   readonly allowWrite?: readonly string[];
   readonly floorPierces?: readonly string[];
@@ -343,6 +346,11 @@ async function closePinsAfterRefusal(pins: ReturnType<typeof createWindowsPinSco
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
   if ((spec.ownerApprovedMcp || spec.profileHome) && (spec.egressOwner.role !== "mcp-server" || spec.parent
     || spec.profileHome && spec.profileHome !== spec.home)) throw new MxcProcessContractError("Invalid MCP holder scope");
+  const { pathRuntime } = spec;
+  if (pathRuntime && (process.platform !== "win32" || spec.command !== pathRuntime.image || spec.parent || spec.ownerApprovedMcp
+    || spec.managedPython || spec.dependency || (spec.egressOwner.role !== "hook" && spec.egressOwner.role !== "mcp-server"))) {
+    throw new MxcImagePathUnverifiedError();
+  }
   const approvedDirectoryReads = spec.approvedDirectoryReads ?? [];
   if (approvedDirectoryReads.length > 0 && process.platform !== "win32") {
     throw new PluginDirectoryReadGrantError("plugin-read-root-not-fixed");
@@ -578,6 +586,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         ...(approvedDirectoryReads.length === 0 ? {} : {
           approvedDirectoryReads: approvedDirectoryReads.map(grant => grant.canonicalPath),
         }),
+        ...(pathRuntime === undefined ? {} : { denyRead: pathRuntime.denyRead }),
         // Staging gets no .ave carrier on Windows: the absent name is denied, which also covers .ave\commands and .ave\hooks.
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces,
@@ -1024,6 +1033,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
             cwdHold: hold,
             ...windowsLaunch?.managedPythonPin,
             ...(dependency === undefined ? {} : { sealedDependency: dependency.pin }),
+            ...(pathRuntime === undefined ? {} : { pathRuntimeImage: pathRuntime.image }),
             ...(dataHold === undefined ? {} : { dataHold }),
             ...(approvedReadHolds.length === 0 ? {} : {
               approvedReadHolds,
@@ -1045,7 +1055,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
               if (event.type !== "creating") return;
               const leaves = [event.imageChain.at(-1), event.originalImageChain?.at(-1)];
               for (const [index, expected] of images.entries()) {
-                if (index === 1 && spec.ownerApprovedMcp) continue;
+                if (index === 1 && (spec.ownerApprovedMcp || pathRuntime)) continue;
                 const actual = leaves[index];
                 if (!actual || winPath.relative(actual.path, expected.path) !== "" || actual.identity !== expected.identity) {
                   if (index === 1 && managedPython) throw new ManagedPythonUnverifiedError();

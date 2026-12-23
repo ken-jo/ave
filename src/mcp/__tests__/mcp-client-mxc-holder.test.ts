@@ -933,6 +933,19 @@ describe("contained MCP stdio server", () => {
     await mcp.disconnect();
   });
 
+  it.each([true, false])("says whether the host's record makes the package local (%s)", async (local) => {
+    const server = containedServer(LEGACY_HANDSHAKE);
+    state.holderSpawn.mockResolvedValue(server.holder);
+    const evidence = { generation: "g", commandDefinition: "node", packageHash: "a".repeat(64), assertPackageCurrent: () => {} };
+    const approval = stdioApproval("fs", "node");
+    const mcp = new McpClient({ id: "fs", transport: "stdio", command: "node", args: [], sandboxRoot: "C:\\ave\\mcp\\fs\\sandbox" },
+      governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), unusedNetworkFetch, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, local ? evidence : undefined);
+    await mcp.connect();
+    expect(state.holderSpawn.mock.calls[0]?.[0].localPackage).toBe(local || undefined);
+    await mcp.disconnect();
+  });
+
   it("offers the image location question to an attended plugin MCP start and not to a plugin child", async () => {
     const launch = await import("../../permissions/windows-extension-launch.js");
     launch.configureWindowsExtensionDesktop({ secrets: async () => { throw new Error("unused"); },

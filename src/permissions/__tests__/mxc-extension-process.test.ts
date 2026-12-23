@@ -177,6 +177,32 @@ describe("owned native process state machine", () => {
 });
 
 describe("bounded supervisor frames", () => {
+  it("accepts a PATH program image only when it is the wrapped image in a read-only folder", () => {
+    const image = "C:\\tools\\nodejs\\node.exe";
+    const folder = "C:\\tools\\nodejs";
+    const requestFor = (command: string, readonly: string[], readwrite: string[] = []) => {
+      const base = createMxcHolderRequest(command);
+      return { ...base, filesystem: { ...base.filesystem, readonlyPaths: [...base.filesystem?.readonlyPaths ?? [], ...readonly],
+        readwritePaths: [...base.filesystem?.readwritePaths ?? [], ...readwrite] } };
+    };
+    const encode = (request: ReturnType<typeof requestFor>, pin: object, protocol: "windows-extension" | undefined = "windows-extension") =>
+      encodeMxcFrame({ version: 1, generation: GENERATION, sequence: 0, type: "start", request, ...pin } as MxcStreamFrame, KEY, "host", protocol);
+    const granted = requestFor(image, [folder]);
+    expect(encode(granted, { pathRuntimeImage: image })).toBeInstanceOf(Buffer);
+    for (const [request, pin] of [
+      [granted, { pathRuntimeImage: "C:\\tools\\other\\node.exe" }],
+      [requestFor(image, []), { pathRuntimeImage: image }],
+      [requestFor(image, ["C:\\tools"]), { pathRuntimeImage: image }],
+      [requestFor(image, [folder], ["C:\\tools\\nodejs\\lib"]), { pathRuntimeImage: image }],
+      [requestFor(image, [folder], ["C:\\tools"]), { pathRuntimeImage: image }],
+      [requestFor("C:\\tools\\nodejs\\python.exe", [folder]), { pathRuntimeImage: "C:\\tools\\nodejs\\python.exe" }],
+      [granted, { pathRuntimeImage: image, managedPythonImage: image, managedPythonImageSha256: "a".repeat(64) }],
+      [{ ...granted, command: granted.command.replace(" --mxc-holder ", " --mxc-mcp-holder ") }, { pathRuntimeImage: image }],
+    ] as const) expect(() => encode(request, pin)).toThrow(MxcProcessContractError);
+    expect(() => encodeMxcFrame({ version: 1, generation: GENERATION, sequence: 0, type: "start", request: granted, pathRuntimeImage: image } as MxcStreamFrame,
+      KEY, "host")).toThrow(MxcProcessContractError);
+  });
+
   it("authenticates the managed image and digest only for the exact inner holder token", () => {
     const image = "C:\\Ave Runtime\\python\\cpython-3.12.16-windows-x86_64-none\\python.exe";
     const request = createMxcHolderRequest(image, ["-I", "-S", "-B"]);

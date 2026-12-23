@@ -258,6 +258,27 @@ describe("plugin hook under a selected container backend", () => {
     expect(state.plainSpawn).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("says whether the host's record makes the package local (%s)", async (local) => {
+    state.holderSpawn.mockResolvedValue(fakeHolder({ stdout: '{"action":"allow"}' }).holder);
+    const hook = pluginHook(["node", `${GEN}\\hook.cjs`]);
+    const localExecution = { source: "linked", scope: "user", sourceId: "sample", launchReason: "approved", signal: new AbortController().signal,
+      assertStart: () => {}, isCurrent: () => true };
+    await runOneHookScript({ ...hook, isPluginActivationCurrent: () => true,
+      pluginOwner: { ...hook.pluginOwner, ...(local ? { localExecution: localExecution as never } : {}) } }, PAYLOAD);
+    expect(state.holderSpawn).toHaveBeenCalledOnce();
+    expect(state.holderSpawn.mock.calls[0]?.[0].localPackage).toBe(local || undefined);
+  });
+
+  it.runIf(REAL_PLATFORM === "win32")("reports the exit of a program that starts nothing inside the container, without a card or a host start", async () => {
+    // A stand-in program that looks for its real one outside the granted folder.
+    state.holderSpawn.mockResolvedValue(fakeHolder({ code: 1, stderr: "Could not find the program to run" }).holder);
+    expect(await runOneHookScript(pluginHook(["node", `${GEN}\\hook.cjs`]), PAYLOAD))
+      .toMatchObject({ decision: "deny", exitCode: 1, reason: "hook exited non-zero (1): Could not find the program to run" });
+    expect(state.holderSpawn).toHaveBeenCalledOnce();
+    expect(askExtensionStart).not.toHaveBeenCalled();
+    expect(state.plainSpawn).not.toHaveBeenCalled();
+  });
+
   it("maps exit 2 to a block with stderr feedback and another non-zero status to a deny", async () => {
     state.holderSpawn.mockResolvedValueOnce(fakeHolder({ code: 2, stderr: "blocked by policy" }).holder);
     expect(await runOneHookScript(pluginHook(), PAYLOAD)).toMatchObject({ decision: "deny", exitCode: 2, blockFeedback: "blocked by policy" });
