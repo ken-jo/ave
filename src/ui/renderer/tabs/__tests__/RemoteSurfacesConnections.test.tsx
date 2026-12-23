@@ -48,7 +48,7 @@ async function open(first: OwnComputersSnapshot | null, { sharing, telegram = fa
 }
 const tab = (name: string) => screen.getByRole("tab", { name });
 const goTo = (name: string) => fireEvent.mouseDown(tab(name), { button: 0 });
-const confirm = async (name: string) => {
+const answerDialog = async (name: string) => {
   const dialog = await screen.findByTestId("connection-question");
   const text = dialog.textContent ?? "";
   fireEvent.click(within(dialog).getByRole("button", { name }));
@@ -178,17 +178,17 @@ describe("the list", () => {
     expect(openExternalUrl).toHaveBeenCalledWith("https://office.example.ts.net");
     fireEvent.click(screen.getByRole("button", { name: "office 원격 연결 끊기" }));
     expect(own.cut).not.toHaveBeenCalled();
-    expect(await confirm("끊기")).toContain("A2A 연결과 맡긴 일도 함께 끝납니다");
+    expect(await answerDialog("끊기")).toContain("A2A 연결과 맡긴 일도 함께 끝납니다");
     await waitFor(() => expect(own.cut).toHaveBeenLastCalledWith("o1"));
     // Ended over there: there is nothing left to ask about.
     expect(screen.queryByRole("button", { name: "cellar 열기" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "cellar 지우기" }));
     await waitFor(() => expect(own.cut).toHaveBeenLastCalledWith("o3"));
     fireEvent.click(screen.getByRole("button", { name: "office A2A 연결 끊기" }));
-    await confirm("끊기");
+    await answerDialog("끊기");
     await waitFor(() => expect(own.leaveWork).toHaveBeenCalledWith("o1"));
     fireEvent.click(screen.getByRole("button", { name: "studio A2A 연결 끊기" }));
-    await confirm("끊기");
+    await answerDialog("끊기");
     await waitFor(() => expect(own.endWork).toHaveBeenCalledWith("i1"));
   });
 
@@ -204,10 +204,10 @@ describe("the list", () => {
     expect(list).toHaveTextContent(/tablet원격 연결 · 이 컴퓨터를 엶대화 공유 중 · .+까지/);
     expect(list).toHaveTextContent("watch원격 연결 · 이 컴퓨터를 엶지금 공유한 대화 없음");
     fireEvent.click(screen.getByRole("button", { name: "phone 원격 연결 끊기" }));
-    await confirm("끊기");
+    await answerDialog("끊기");
     await waitFor(() => expect(revokePairing).toHaveBeenCalledWith("a"));
     fireEvent.click(screen.getByRole("button", { name: "Telegram 개인 DM 기타 연결 끊기" }));
-    await confirm("끊기");
+    await answerDialog("끊기");
     await waitFor(() => expect(disconnect).toHaveBeenCalledOnce());
     fireEvent.click(screen.getByRole("button", { name: /^로컬 API.* 보기$/ }));
     expect(tab("기타 연결")).toHaveAttribute("aria-selected", "true");
@@ -224,10 +224,10 @@ describe("the list", () => {
     await waitFor(() => expect(own.stopJob).toHaveBeenCalledWith("j1"));
     own.undoJob.mockResolvedValueOnce({ ok: false, error: "changed" });
     fireEvent.click(screen.getByRole("button", { name: "Fix the total 되돌리기" }));
-    await confirm("되돌리기");
+    await answerDialog("되돌리기");
     expect(await screen.findByRole("alert")).toHaveTextContent("그 뒤에 다시 바뀐 파일이 있어");
     fireEvent.click(screen.getByRole("button", { name: "Fix the total 되돌리기" }));
-    await confirm("되돌리기");
+    await answerDialog("되돌리기");
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(own.undoJob).toHaveBeenLastCalledWith("j2");
   });

@@ -120,7 +120,7 @@ it("filters settings in place and announces how many sections match", async () =
   const { container, getByRole } = await renderWithConsumer("content", (api) => Object.assign(api, {
     telegramConnection: { snapshot: vi.fn(async () => ({ ok: false, error: "connection-unavailable" })), onChanged: vi.fn(() => () => undefined) },
     tailnetObserver: { snapshot: vi.fn(async () => ({ ok: false, error: "observer-unavailable" })) },
-    tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })) },
+    tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })), onChanged: vi.fn(() => () => {}) },
     getUsageRange: vi.fn(async () => { throw new Error("Usage fixture unavailable"); }),
   }));
   const search = getByRole("searchbox", { name: t("settingsContent.search") });
