@@ -278,7 +278,10 @@ let offeredAdoption: ((signal?: AbortSignal) => Promise<void>) | undefined;
  */
 export function offerWindowsInstallationAdoption(adopt: () => Promise<void>): void {
   let adoption: Promise<void> | undefined;
-  offeredAdoption = (signal) => raceWithAbort(adoption ??= adopt(), signal);
+  offeredAdoption = (signal) => {
+    adoption ??= adopt();
+    return raceWithAbort(adoption, signal);
+  };
 }
 
 /** Concurrent first commands share one adoption. Cancellation ends only the caller's wait; without an adopted verdict the command proves synchronously. */

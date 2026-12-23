@@ -1,10 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { useTempDirs } from "../../__tests__/test-helpers.js";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { win32SystemBinary } from "../../shared/windows-system-path.js";
 import { readWindowsDacls, type WindowsDaclFacts } from "../../shared/windows-path-facts.js";
 
 type Reply = { id: number; identity: string | null; elapsedMs: number };
@@ -16,12 +18,11 @@ vi.mock("../../shared/verified-executable.js", async (original) => ({
   ...await original<typeof import("../../shared/verified-executable.js")>(),
   proveWindowsInstallationIdentity: (_executable: string, _roots: readonly string[], observe: (path: string, facts: WindowsDaclFacts) => void) => {
     h.walks += 1;
-    readWindowsDacls(h.walked).forEach((facts, index) => observe(h.walked[index] ?? "", facts));
+    readWindowsDacls(h.walked).forEach((facts, index) => { observe(h.walked[index] ?? "", facts); });
     return "volume:image";
   },
 }));
 
-const temporary = useTempDirs("installation-worker-");
 withSourceHostResources();
 
 describe.runIf(process.platform === "win32")("Windows installation proof worker", () => {
@@ -39,7 +40,7 @@ describe.runIf(process.platform === "win32")("Windows installation proof worker"
   };
 
   beforeEach(async () => {
-    root = temporary();
+    root = realpathSync.native(mkdtempSync(join(tmpdir(), "installation-worker-")));
     folder = join(root, "modules");
     dependency = join(folder, "startup.dll");
     mkdirSync(folder);
@@ -56,8 +57,10 @@ describe.runIf(process.platform === "win32")("Windows installation proof worker"
     expect(ask(2, 1).identity).toBe("volume:image");
   });
 
+  afterEach(() => cleanupTmpDir(root));
+
   it.each([
-    ["a permission change on a checked folder", () => { execFileSync("icacls.exe", [folder, "/grant", "*S-1-5-32-545:(RX)"], { windowsHide: true }); }],
+    ["a permission change on a checked folder", () => { execFileSync(win32SystemBinary("icacls.exe"), [folder, "/grant", "*S-1-5-32-545:(RX)"], { windowsHide: true }); }],
     ["a new file in a checked folder", () => writeFileSync(join(folder, "planted.dll"), "planted")],
     ["a replaced file", () => { writeFileSync(join(root, "next.dll"), "library"); renameSync(join(root, "next.dll"), dependency); }],
     ["a file rewritten in place", () => writeFileSync(dependency, "changed")],
