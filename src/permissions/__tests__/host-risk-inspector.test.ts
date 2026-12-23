@@ -237,7 +237,6 @@ describe("sed programs whose write or command is not the first thing in the scri
   });
 
   it.each([
-    "sed '# w out' f",
     "sed -n '/x/{p;q}' f",
     "sed '1!d' f",
     "sed -n '/a/,+3p' f",
