@@ -46,6 +46,7 @@ import {
   type PluginConfigRecord,
 } from "../shared/plugin-config.js";
 import type { AlertSettings, RetiredPluginConfigRecord } from "../shared/alerts-types.js";
+import { normalizeDecisionModels, type DecisionModelEntry } from "../shared/decision-model.js";
 import type { UpstreamProxySettings } from "../shared/upstream-proxy.js";
 import {
   activeLlmRouteModel,
@@ -576,6 +577,8 @@ export interface AppSettings {
   /** Where the sandbox egress proxy sends allowed connections next. Main-owned: written only through the permissions `upstreamProxySet`
    * channel (host renderer only) via `set`, never through `patch()`, and left out of the renderer snapshot. See `src/shared/upstream-proxy.ts`. */
   upstreamProxy: UpstreamProxySettings;
+  /** Decision models the user added. Written only through the decision-model channels via `set`, never through `patch()`. */
+  decisionModels: DecisionModelEntry[];
   /** §E2; diagnostics bundle + log retention. */
   diagnostics: DiagnosticsSettings;
   /** Visual theme and UI preferences. */
@@ -1311,7 +1314,7 @@ export class SettingsService {
     partial: Partial<Omit<
       AppSettings,
       | "llm" | "chat" | "marketplace" | "shortcuts" | "telemetry" | "appliedMigrations"
-      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding"
+      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding" | "decisionModels"
     >> & {
       // Each document setting is saved on its own.
       documents?: Partial<DocumentSettings>;
@@ -2427,6 +2430,7 @@ export class SettingsService {
         updates: { ...DEFAULT_SETTINGS.updates, ...parsed.updates },
         telemetry: normalizeTelemetry(parsed.telemetry),
         upstreamProxy: normalizeUpstreamProxy(parsed.upstreamProxy),
+        decisionModels: normalizeDecisionModels(parsed.decisionModels),
         diagnostics: normalizeDiagnostics(parsed.diagnostics),
         appearance,
         webView: normalizeWebView(parsed.webView),

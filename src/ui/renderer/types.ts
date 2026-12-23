@@ -458,6 +458,11 @@ export type AvePreloadApi = {
   getSettings: () => Promise<AppSettings>;
   getSettingsDefaults: () => Promise<AppSettings>;
   openSettingsFile: () => Promise<{ ok: true } | { ok: false; error: string }>;
+  decisionModels: () => Promise<import("../../shared/decision-model.js").DecisionModelsReadResult>;
+  /** Test the model with a fixed harmless question and save it when it answers. */
+  decisionModelAdd: (model: import("../../shared/decision-model.js").DecisionModelDraft) => Promise<import("../../shared/decision-model.js").DecisionModelAddResult>;
+  decisionModelCheck: (ref: import("../../shared/decision-model.js").DecisionModelRef) => Promise<import("../../shared/decision-model.js").DecisionModelCheckResult>;
+  decisionModelRemove: (ref: import("../../shared/decision-model.js").DecisionModelRef) => Promise<import("../../shared/decision-model.js").DecisionModelRemoveResult>;
   pickSettingsDirectory: () => Promise<{ ok: true; path: string | null } | { ok: false; error: string }>;
   updateSettings: (patch: DeepPartial<Omit<AppSettings, "llm"> & {
     llm: Omit<AppSettings["llm"], "modelListCache">;

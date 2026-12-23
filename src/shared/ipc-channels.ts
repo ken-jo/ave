@@ -198,6 +198,11 @@ export const SETTINGS = {
   openFile: "ave:settings:open-file",
   pickDirectory: "ave:settings:pick-directory",
   updated: "ave:settings:updated",
+  // The decision models the user added. Adding, testing and removing need a user gesture; `settings:update` refuses the key.
+  decisionModels: "ave:settings:decision-models",
+  decisionModelAdd: "ave:settings:decision-model-add",
+  decisionModelCheck: "ave:settings:decision-model-check",
+  decisionModelRemove: "ave:settings:decision-model-remove",
 } as const;
 
 export const MARKETPLACE = {

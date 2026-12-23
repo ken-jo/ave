@@ -95,6 +95,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     crashReportingEnabled: false,
   },
   upstreamProxy: { ...DEFAULT_UPSTREAM_PROXY },
+  decisionModels: [],
   diagnostics: {
     // Raw crash-dump binaries excluded by default; metadata-only in the bundle.
     includeCrashDumps: false,

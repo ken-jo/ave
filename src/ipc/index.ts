@@ -57,6 +57,7 @@ import { registerPluginStudioHandlers } from "./domains/plugin-studio.js";
 import { registerDiagnosticsHandlers } from "./domains/diagnostics.js";
 import { registerPermissionsHandlers } from "./domains/permissions.js";
 import { registerPermissionJudgeHandlers } from "./domains/permission-judge.js";
+import { registerDecisionModelHandlers } from "./domains/decision-models.js";
 import { registerWindowHandlers } from "./domains/window.js";
 import { registerRoutineHandlers } from "./domains/routines.js";
 import { registerSessionTasksHandlers } from "./domains/session-tasks.js";
@@ -149,6 +150,7 @@ export function registerIpcHandlers(
   registerDiagnosticsHandlers(deps);
   registerPermissionsHandlers(deps);
   registerPermissionJudgeHandlers(deps);
+  registerDecisionModelHandlers(deps);
   registerWindowHandlers(deps);
   registerRoutineHandlers(deps);
   registerSessionTasksHandlers(deps);
