@@ -53,8 +53,7 @@ import { createRequestAnchor } from "../../tools/pipeline/rationale-control.js";
 import { providerMatchesActiveChatRuntime } from "./provider.js";
 import { BUILTIN_SLASH_COMMANDS } from "./commands.js";
 import { chatRouteUnavailableMessage, conversationLlmSettings } from "../conversation-route.js";
-import { judgeTask, watchForStuck } from "../orchestrator.js";
-import type { RaiseReason } from "../../shared/orchestrator.js";
+import { judgeTask, leaveEasy, mayMoveUp, watchForStuck } from "../orchestrator.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -303,6 +302,8 @@ async function runTurnInSpan(
 
     try {
     let routeResult = routeInput(turnInput);
+    // The row this turn will add, which a move away from an easy model that lost its provider names before the row exists.
+    const userMessageId = options.userMessageId ?? randomUUID();
     try {
       if (self.providerPending) {
         await raceWithAbort(self.whenProviderReady(), turnSignal);
@@ -321,7 +322,8 @@ async function runTurnInSpan(
       }
       // `/model` is the way off a conversation route that cannot be used, so it must not need that route.
       const leavesRoute = self.conversationRoute !== undefined && routeResult.route === "command" && routeResult.command === "model";
-      if (!leavesRoute && !providerMatchesActiveChatRuntime(self.provider, activeLlm)) {
+      if (!leavesRoute && !providerMatchesActiveChatRuntime(self.provider, activeLlm)
+        && !await leaveEasy(self, userMessageId, "easy-unavailable", turnSignal)) {
         const err = chatRouteUnavailableMessage(self, self.providerBuildError);
         callbacks?.onError?.(err);
         throw new Error(err);
@@ -560,7 +562,7 @@ async function runTurnInSpan(
     const carriesResourceAttachment = countResourceAttachmentFences(attachmentParts) > 0;
     const userMeta: MessageMeta = {
       // Preserve a caller-announced row ID; append mints one only if absent.
-      ...(options.userMessageId !== undefined ? { messageId: options.userMessageId } : {}),
+      messageId: userMessageId,
       ...(agentMessageInputId ? { hostInjectionId: agentMessageInputId, hostInputKind: "agent-message" as const } : {}),
       ...(personaPromptMeta ? { activePersonaPrompt: personaPromptMeta } : {}),
       ...(options.resumesInterruptedTurn ? { resumesInterruptedTurn: true as const } : {}),
@@ -634,14 +636,25 @@ async function runTurnInSpan(
       role: "user",
       historySize: self.history.length,
     });
-    const onRaised = (from: string, to: string, cause: RaiseReason) => callbacks?.onFallback?.(from, to, cause);
     const judged = self.deps.picksModelByTask && self.sessionKind === "main" && !noApprover
       && (userKeyboardVerified || isRemoteControllerTurn) && options.unattendedAuthority === undefined
       && !options.routineScope && !turnExtensionPolicyContext.getStore()?.unattendedStage && !self.deps.modelOverride;
+    // Only a host-validated plugin-prompt turn may carry turn-scoped plugin ids.
+    const resolveScope = () => self.resolveToolScope(input,
+      inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined, effectiveSessionId, options.approvalReasonPrefix);
     // Runs beside the steps below that do not depend on the model; the first one that does waits for it.
     const picking = judged ? judgeTask(self, isFirstMessage, {
       messageId: turnUserMessage.meta.messageId, text: input, profile: options.rolePrompt?.name, signal: turnSignal,
-    }, onRaised) : undefined;
+      hasImages: attachmentParts.some((part) => part.type === "image"),
+      requestTokens: () => {
+        const messageScope = resolveScope();
+        return self.projectProviderRequestInput({
+          systemPrompt: self.buildSystemPromptForScope(messageScope, effectiveSessionId),
+          messages: [turnUserMessage],
+          toolSchemas: self.rebuildToolSchemas(messageScope),
+        }).totalTokens;
+      },
+    }) : undefined;
     // Persist accepted input before preflight or provider work can throw and erase the question.
     await flushTranscript(self, "turn-accepted");
     // Start append journaling after the baseline flush; snapshot partial streaming text for crash recovery.
@@ -656,14 +669,7 @@ async function runTurnInSpan(
     if (picking) await picking;
 
     // Set tool scope before prompt building so advertised schemas match execution scope.
-    // Only a host-validated plugin-prompt turn may carry turn-scoped plugin ids.
-    const scope = self.resolveToolScope(input,
-      inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined, effectiveSessionId, options.approvalReasonPrefix);
-    const subscriptionRuntime = self.provider?.subscriptionRuntime;
-    const isSubscriptionRuntime = subscriptionRuntime !== undefined;
-    const subscriptionAuditRoute = subscriptionRuntime
-      ? `subscription:${subscriptionRuntime.provider}/${subscriptionRuntime.model || "default"}`
-      : undefined;
+    const scope = resolveScope();
     const initialToolSchemas = self.rebuildToolSchemas(scope);
 
     // Preflight measures the outgoing prompt, wire history, and schemas; rebuild after compact mutation.
@@ -728,7 +734,7 @@ async function runTurnInSpan(
     const hostTerminalTurn = (userKeyboardVerified || isRemoteControllerTurn) && isUntaintedToolTrustOrigin(toolTrustOrigin) && memoryCaptureTaint.size === 0
       && options?.unattendedAuthority === undefined && self.sessionKind !== "subagent"
       ? { sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId } : undefined;
-    const stuckWatch = judged ? watchForStuck(self, turnUserMessage.meta.messageId, onRaised) : undefined;
+    const stuckWatch = judged ? watchForStuck(self, turnUserMessage.meta.messageId) : undefined;
     const runQueryWithContext = () => runWithTurnDenials(() => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
       queryLoop(
         self,
@@ -759,6 +765,7 @@ async function runTurnInSpan(
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
           ...(stuckWatch ? { stuckWatch } : {}),
+          ...(mayMoveUp(self) ? { leaveEasy: () => leaveEasy(self, turnUserMessage.meta.messageId, "easy-unavailable", turnSignal) } : {}),
           isMemoryExternalToolResult: () => memoryCaptureTaint.has("external-tool-result"),
           ...(onStopHook ? { onStopHook } : {}),
         },
@@ -770,6 +777,12 @@ async function runTurnInSpan(
       ? await runQuery()
       : await withCodeCheckpoint({ sessionId: effectiveSessionId, messageId: turnUserMessage.meta.messageId }, runQuery);
     result = queryResult;
+    // Read after the loop, which may have left the easy model for the hard one.
+    const subscriptionRuntime = self.provider?.subscriptionRuntime;
+    const isSubscriptionRuntime = subscriptionRuntime !== undefined;
+    const subscriptionAuditRoute = subscriptionRuntime
+      ? `subscription:${subscriptionRuntime.provider}/${subscriptionRuntime.model || "default"}`
+      : undefined;
     await finalizeTurnState(guidanceStepLimitReached || result.stopReason === "round-cap");
     const committedHostInput = commitsHostInjectedMessages(result.stopReason);
     // A failed turn keeps the input rows a sent request carried (marked failedTurn) and removes the rest.

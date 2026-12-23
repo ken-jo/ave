@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "rea
 import { Button } from "../../../components/ui/button.js";
 import { Checkbox } from "../../../components/ui/checkbox.js";
 import { Label } from "../../../components/ui/label.js";
+import { RadioGroup, RadioGroupItem } from "../../../components/ui/radio-group.js";
 import { cn } from "../../../lib/utils.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ChatRouteRef } from "../../../shared/chat-route.js";
@@ -121,6 +122,8 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
     : judge.runsOnThisComputer ? t("agentSetup.judgeLocal")
       : t("agentSetup.judgeSends", { destination: judge.ref.route
         ? destinationOf(judgeOption, { kind: "api", ...judge.ref, route: judge.ref.route }) : judgeOption.providerLabel });
+  const { answered } = orchestrator;
+  const answeredText = !answered || busy ? "" : t(answered.tooSlow ? "agentSetup.tooSlow" : "agentSetup.answered", { seconds: (answered.latencyMs / 1000).toFixed(1) });
   return (
     <div className="space-y-3" aria-busy={busy}>
       <div className={compact ? "space-y-4" : SETUP_ROWS_CLASS}>
@@ -188,7 +191,8 @@ export function OrchestratorModels({ api, settings, orchestrator, compact = fals
             }}
           />
         ) : null}
-        {judge && !draft && !compact ? <JudgeActions key={systemSubagentModelKey(judge.ref)} orchestrator={orchestrator} judge={judge.ref} busy={busy} run={run} /> : null}
+        {judge && !draft && !compact ? <JudgeActions key={systemSubagentModelKey(judge.ref)} orchestrator={orchestrator} judge={judge.ref} run={run} /> : null}
+        {draft ? null : <p role="status" className="text-micro text-muted-foreground empty:hidden" data-testid="agent-setup-answered">{answeredText}</p>}
       </div>
       {children}
       </div>
@@ -209,8 +213,7 @@ function JudgeConsent({ destination, model, mayBeLocal, busy, onCancel, onConfir
 }) {
   const { t } = useTranslation();
   const id = useId();
-  const [local, setLocal] = useState(false);
-  const [consent, setConsent] = useState(false);
+  const [answer, setAnswer] = useState<"local" | "send" | "">("");
   const firstRef = useRef<HTMLButtonElement>(null);
   // The list that opened this has closed, so the caret goes to the first answer.
   useEffect(() => { firstRef.current?.focus(); }, []);
@@ -223,19 +226,24 @@ function JudgeConsent({ destination, model, mayBeLocal, busy, onCancel, onConfir
     >
       <p className="wrap-anywhere">{t("agentSetup.judgeTest", { model })}</p>
       {mayBeLocal ? (
+        <RadioGroup value={answer} onValueChange={(value) => setAnswer(value === "local" ? "local" : "send")} disabled={busy} aria-label={t("agentSetup.whereItRuns")}>
+          <div className="flex items-start gap-2">
+            <RadioGroupItem ref={firstRef} value="local" id={`${id}-local`} />
+            <Label htmlFor={`${id}-local`} className="min-w-0 font-normal leading-snug">{t("agentSetup.runsHere")}</Label>
+          </div>
+          <div className="flex items-start gap-2">
+            <RadioGroupItem value="send" id={`${id}-consent`} />
+            <Label htmlFor={`${id}-consent`} className="min-w-0 font-normal leading-snug wrap-anywhere">{t("agentSetup.consentElsewhere", { destination })}</Label>
+          </div>
+        </RadioGroup>
+      ) : (
         <div className="flex items-start gap-2">
-          <Checkbox ref={firstRef} id={`${id}-local`} checked={local} onCheckedChange={(checked) => setLocal(checked === true)} disabled={busy} />
-          <Label htmlFor={`${id}-local`} className="min-w-0 font-normal leading-snug">{t("agentSetup.runsHere")}</Label>
-        </div>
-      ) : null}
-      {local ? null : (
-        <div className="flex items-start gap-2">
-          <Checkbox ref={mayBeLocal ? undefined : firstRef} id={`${id}-consent`} checked={consent} onCheckedChange={(checked) => setConsent(checked === true)} disabled={busy} />
+          <Checkbox ref={firstRef} id={`${id}-consent`} checked={answer === "send"} onCheckedChange={(checked) => setAnswer(checked === true ? "send" : "")} disabled={busy} />
           <Label htmlFor={`${id}-consent`} className="min-w-0 font-normal leading-snug wrap-anywhere">{t("agentSetup.consent", { destination })}</Label>
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={!(local || consent)} onClick={() => onConfirm({ runsOnThisComputer: local, consent: !local && consent })} data-testid="agent-setup-confirm">
+        <Button size="sm" disabled={answer === ""} onClick={() => onConfirm({ runsOnThisComputer: answer === "local", consent: answer === "send" })} data-testid="agent-setup-confirm">
           {t("agentSetup.confirm")}
         </Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={onCancel}>{t("agentSetup.cancel")}</Button>
@@ -245,26 +253,16 @@ function JudgeConsent({ destination, model, mayBeLocal, busy, onCancel, onConfir
   );
 }
 
-function JudgeActions({ orchestrator, judge, busy, run }: {
-  orchestrator: Orchestrator; judge: DecisionModelRef; busy: boolean; run: (change: () => Promise<string | null>) => Promise<boolean>;
+function JudgeActions({ orchestrator, judge, run }: {
+  orchestrator: Orchestrator; judge: DecisionModelRef; run: (change: () => Promise<string | null>) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
-  const [answered, setAnswered] = useState<string | null>(null);
   return (
     <div className="flex flex-wrap items-center gap-2">
-      <Button size="sm" variant="outline" data-testid="agent-setup-check" onClick={() => {
-        setAnswered(null);
-        void run(async () => {
-          const result = await orchestrator.checkJudge(judge);
-          if (!result.ok) return result.reason;
-          setAnswered(t("agentSetup.answered", { seconds: (result.latencyMs / 1000).toFixed(1) }));
-          return null;
-        });
-      }}>{t("agentSetup.check")}</Button>
+      <Button size="sm" variant="outline" data-testid="agent-setup-check" onClick={() => { void run(() => orchestrator.checkJudge(judge)); }}>{t("agentSetup.check")}</Button>
       <Button size="sm" variant="ghost" data-testid="agent-setup-remove" onClick={() => { void run(() => orchestrator.removeJudge(judge)); }}>
         {t("agentSetup.remove")}
       </Button>
-      <span role="status" className="text-micro text-muted-foreground">{busy ? "" : answered}</span>
     </div>
   );
 }

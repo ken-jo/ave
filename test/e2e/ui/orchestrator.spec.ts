@@ -117,7 +117,7 @@ for (const { mode, language, width } of [
     await list.getByRole("option").filter({ hasText: JUDGE }).click();
     await expect(setup.getByTestId("agent-setup-confirm")).toBeDisabled();
     await shot("2-consent");
-    await setup.getByRole("checkbox", { name: t("agentSetup.runsHere") }).click();
+    await setup.getByRole("radio", { name: t("agentSetup.runsHere") }).click();
     await setup.getByTestId("agent-setup-confirm").click();
     await expect(setup).toContainText(t("agentSetup.isOn"));
     await shot("3-set-up");
@@ -234,7 +234,7 @@ for (const { mode, language, width } of [
     await list.getByRole("option").filter({ hasText: JUDGE }).click();
     await shot("page-3-consent");
     // Not on this computer: only with the person's agreement to the address.
-    await panel.getByRole("checkbox", { name: new RegExp(origin.replace("http://", "")) }).click();
+    await panel.getByRole("radio", { name: new RegExp(origin.replace("http://", "")) }).click();
     await panel.getByTestId("agent-setup-confirm").click();
     await expect(panel).toContainText(t("agentSetup.isOn"));
     await panel.getByTestId("agent-setup-check").click();

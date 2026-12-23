@@ -1,16 +1,19 @@
 // Picks the model of a conversation by its task. It decides which model answers and nothing else: no permission reads any of this.
 import type { ChatRouteRef } from "../shared/chat-route.js";
+import type { DecisionModelEntry } from "../shared/decision-model.js";
 import { parseFileMentionReferences } from "../shared/file-mention-reference.js";
 import {
-  activeOrchestrator, ORCHESTRATOR_MESSAGE_CHARS, ORCHESTRATOR_THRESHOLD, type ModelPick, type RaiseReason,
+  activeOrchestrator, ORCHESTRATOR_MESSAGE_CHARS, ORCHESTRATOR_THRESHOLD, type MisfitReason, type ModelPick, type RaiseReason,
 } from "../shared/orchestrator.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { redactForLLM } from "../audit/dlp-filter.js";
 import { createLogger } from "../lib/logger.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 import type { ConversationLoop } from "./conversation-loop.js";
-import { chatRouteModelName } from "./conversation-route.js";
+import type { decide } from "./decision/decision-model.js";
+import { chatRouteModelName, llmSettingsForRoute } from "./conversation-route.js";
 import { MODEL_CALL_FUNCTION_IDS } from "./telemetry/model-call-ids.js";
+import { contextBudgetForCurrentRuntime, currentRouteRefusesImageInput, type RouteRuntime } from "./turn/compaction.js";
 
 const log = createLogger("orchestrator");
 
@@ -32,6 +35,9 @@ interface TaskMessage {
   messageId: string;
   text: string;
   profile?: string;
+  hasImages: boolean;
+  /** The size of the request this message alone makes. Measured only when a pick needs it. */
+  requestTokens: () => number;
   signal: AbortSignal;
 }
 
@@ -65,7 +71,8 @@ function orchestratorOf(self: ConversationLoop) {
 type Judge = NonNullable<ReturnType<typeof orchestratorOf>>["judge"];
 const judgeName = ({ ref, runsOnThisComputer }: Judge) => ({ model: ref.model, onThisComputer: runsOnThisComputer });
 
-const mayMoveUp = ({ modelPick: pick, conversationRoute }: ConversationLoop): boolean =>
+/** Whether this conversation runs on the easy model by the orchestrator's choice, so it may still move up. */
+export const mayMoveUp = ({ modelPick: pick, conversationRoute }: ConversationLoop): boolean =>
   conversationRoute !== undefined && pick?.first?.reason === "easy" && !pick.pinned && (!pick.raised || pick.raised.held !== undefined);
 
 /** Whether the person or a newer event took the conversation over while a model was asked. */
@@ -74,22 +81,66 @@ function unchangedSince(self: ConversationLoop): () => boolean {
   return () => self.sessionEpoch === sessionEpoch && self.modelPick === modelPick;
 }
 
+/** The route a conversation would run on, as its limits are read. */
+const runtimeOn = ({ deps }: ConversationLoop, route: ChatRouteRef | undefined): RouteRuntime => {
+  const { activeChatRuntime } = llmSettingsForRoute(deps.settingsService, route);
+  return {
+    deps, conversationRoute: route, lastReportedSubscriptionContextWindow: null,
+    provider: activeChatRuntime?.kind === "subscription" ? { subscriptionRuntime: activeChatRuntime } : null,
+  };
+};
+
+/** Why the model of a route cannot take this message at all, if it cannot. */
+function misfitOf(self: ConversationLoop, route: ChatRouteRef | undefined, { hasImages, requestTokens }: TaskMessage): MisfitReason | undefined {
+  const runtime = runtimeOn(self, route);
+  if (hasImages && currentRouteRefusesImageInput(runtime)) return "attachment";
+  return requestTokens() > contextBudgetForCurrentRuntime(runtime).preflight ? "too-long" : undefined;
+}
+
 /**
- * Judges a message the person just sent, if this conversation is one to judge: its first message, and later ones while it runs on the
- * easy model. Undefined, without any work, in every other case. The promise settles within the limit, never rejects, and has moved the
- * conversation when it settles, so the turn must not read its model before.
+ * Settles the model for a message the person just sent, if this conversation is one to pick for: its first message, and later ones while
+ * it runs on the easy model. A message the easy model cannot take goes to the hard one without a question. Undefined, without any work,
+ * in every other case. The promise settles within the limit, never rejects, and has moved the conversation when it settles, so the turn
+ * must not read its model before.
  */
-export function judgeTask(
-  self: ConversationLoop, isFirstMessage: boolean, message: TaskMessage, onRaised: (from: string, to: string, reason: RaiseReason) => void,
-): Promise<void> | undefined {
+export function judgeTask(self: ConversationLoop, isFirstMessage: boolean, message: TaskMessage): Promise<void> | undefined {
   const orchestrator = orchestratorOf(self);
-  if (!orchestrator) return undefined;
-  const { easy, judge, raise } = orchestrator;
   if (isFirstMessage) {
-    if (self.conversationRoute || self.modelPick) return undefined;
-    return quietly(pickFirst(self, easy, judge, message));
+    const { modelPick: replaced, conversationRoute } = self;
+    if (replaced?.pinned || (!replaced && (!orchestrator || conversationRoute))) return undefined;
+    return quietly(startOver(self, message.signal).then((ready) => ready && orchestrator
+      ? pickFirst(self, orchestrator.easy, orchestrator.judge, message) : undefined));
   }
-  return raise && mayMoveUp(self) ? quietly(judgeLater(self, judge, message, onRaised)) : undefined;
+  if (!mayMoveUp(self)) return undefined;
+  const misfit = misfitOf(self, self.conversationRoute, message);
+  if (misfit && !misfitOf(self, undefined, message)) return quietly(leaveEasy(self, message.messageId, misfit, message.signal).then(() => undefined));
+  return orchestrator?.raise ? quietly(judgeLater(self, orchestrator.judge, message)) : undefined;
+}
+
+/** The message a pick was made for was replaced: the pick goes, and with it the easy model. False when the hard one cannot be used. */
+async function startOver(self: ConversationLoop, signal: AbortSignal): Promise<boolean> {
+  if (!self.modelPick) return true;
+  if (!self.conversationRoute) {
+    await self.applyModelPick(undefined);
+    return true;
+  }
+  const provider = await turnLimit(signal)(self.usableProvider(undefined));
+  if (!provider) return false;
+  await self.applyModelPick(undefined, { route: undefined, provider });
+  return true;
+}
+
+/** Moves up at once because the easy model cannot serve, whatever the switch for stuck conversations says. Only for a turn that has
+ * not had an answer yet. False when the conversation has to stay where it is. */
+export async function leaveEasy(
+  self: ConversationLoop, messageId: string, reason: MisfitReason | "easy-unavailable", signal: AbortSignal,
+): Promise<boolean> {
+  if (!mayMoveUp(self)) return false;
+  const unchanged = unchangedSince(self);
+  const provider = await turnLimit(signal)(self.usableProvider(undefined));
+  if (!provider || signal.aborted || !unchanged()) return false;
+  await moveUp(self, provider, { reason, messageId });
+  return true;
 }
 
 const quietly = (work: Promise<void>): Promise<void> => work.catch((error: unknown) => {
@@ -105,13 +156,60 @@ function turnLimit(signal: AbortSignal): <T>(work: Promise<T>) => Promise<T | un
   };
 }
 
+const PAUSE_AFTER_TIMEOUTS = 2;
+const PAUSE_MS = 5 * 60_000;
+/** Shorter than local servers commonly keep an unused model loaded. */
+const WAKE_EVERY_MS = 4 * 60_000;
+/** Of each judge since Ave started. */
+const judges = new Map<string, { timeouts: number; pausedUntil: number; wokenAt: number }>();
+function stateOf({ ref }: Pick<DecisionModelEntry, "ref">) {
+  const key = JSON.stringify([ref.vendor, ref.model, ref.route]);
+  const state = judges.get(key) ?? { timeouts: 0, pausedUntil: 0, wokenAt: -Infinity };
+  judges.set(key, state);
+  return state;
+}
+
+/** A judge that keeps missing the limit is left alone for a while, so it does not cost a second of every first message. */
+const askJudge: typeof decide = async (deps, judge, request) => {
+  const state = stateOf(judge);
+  if (state.pausedUntil > Date.now()) return { kind: "failed", reason: "timeout" };
+  const { decide } = await import("./decision/decision-model.js");
+  const outcome = await decide(deps, judge, request);
+  if (outcome.kind === "failed" && outcome.reason === "cancelled") return outcome;
+  state.timeouts = outcome.kind === "failed" && outcome.reason === "timeout" ? state.timeouts + 1 : 0;
+  if (state.timeouts >= PAUSE_AFTER_TIMEOUTS) state.pausedUntil = Date.now() + PAUSE_MS;
+  return outcome;
+};
+
+/** After a test question was answered in time, a paused judge is asked again. */
+export function resumeJudge(judge: Pick<DecisionModelEntry, "ref">): void {
+  Object.assign(stateOf(judge), { timeouts: 0, pausedUntil: 0 });
+}
+
+/** Has a judge on this computer load its model while the person is still writing. It gets the fixed test question. A judge elsewhere is
+ * never asked here. */
+export async function wakeLocalJudge(deps: Parameters<typeof decide>[0]): Promise<void> {
+  const judge = activeOrchestrator(deps.settingsService.get("orchestrator"), deps.settingsService.get("decisionModels"))?.judge;
+  if (!judge?.runsOnThisComputer) return;
+  const state = stateOf(judge);
+  if (Date.now() - state.wokenAt < WAKE_EVERY_MS) return;
+  state.wokenAt = Date.now();
+  const { askTestQuestion } = await import("./decision/decision-model.js");
+  const outcome = await askTestQuestion(deps, judge);
+  if (outcome.kind === "answers" && outcome.latencyMs <= TOOL_TIMEOUT_POLICY.orchestratorMs) resumeJudge(judge);
+}
+
 async function pickFirst(self: ConversationLoop, easy: ChatRouteRef, judge: Judge, message: TaskMessage): Promise<void> {
   const unchanged = unchangedSince(self);
+  const misfit = misfitOf(self, easy, message);
+  if (misfit) {
+    const model = chatRouteModelName(self.deps.settingsService, undefined);
+    return self.applyModelPick({ first: { reason: misfit, messageId: message.messageId, model } });
+  }
   const limit = turnLimit(message.signal);
   // Prepared beside the question, so a yes does not wait for it afterwards.
   const prepared = self.usableProvider(easy).catch(() => null);
-  const { decide } = await import("./decision/decision-model.js");
-  const outcome = await decide(self.deps, judge, {
+  const outcome = await askJudge(self.deps, judge, {
     state: judgeState(self, message), questions: { easy: EASY }, timeoutMs: TOOL_TIMEOUT_POLICY.orchestratorMs, signal: message.signal,
     functionId: MODEL_CALL_FUNCTION_IDS.orchestrator,
   });
@@ -133,14 +231,11 @@ async function pickFirst(self: ConversationLoop, easy: ChatRouteRef, judge: Judg
 }
 
 /** Up only. A judge that fails here changes nothing and does not use up the one move. */
-async function judgeLater(
-  self: ConversationLoop, judge: Judge, message: TaskMessage, onRaised: (from: string, to: string, reason: RaiseReason) => void,
-): Promise<void> {
+async function judgeLater(self: ConversationLoop, judge: Judge, message: TaskMessage): Promise<void> {
   const unchanged = unchangedSince(self);
   const limit = turnLimit(message.signal);
   const prepared = self.usableProvider(undefined).catch(() => null);
-  const { decide } = await import("./decision/decision-model.js");
-  const outcome = await decide(self.deps, judge, {
+  const outcome = await askJudge(self.deps, judge, {
     state: judgeState(self, message), questions: { wrong: WRONG, harder: HARDER }, timeoutMs: TOOL_TIMEOUT_POLICY.orchestratorMs,
     signal: message.signal, functionId: MODEL_CALL_FUNCTION_IDS.orchestrator,
   });
@@ -157,24 +252,22 @@ async function judgeLater(
     probability: isWrong ? wrong.probability : harder.probability,
     latencyMs: outcome.latencyMs,
     judge: judgeName(judge),
-  }, onRaised);
+  });
 }
 
 /** Moves to the hard model at once before a turn's first request, else from the next turn on. Without a provider for it, it says so. */
 async function moveUp(
   self: ConversationLoop, provider: Awaited<ReturnType<ConversationLoop["usableProvider"]>>, basis: Omit<NonNullable<ModelPick["raised"]>, "model" | "held">,
-  onRaised: (from: string, to: string, reason: RaiseReason) => void, nextTurn = false,
+  nextTurn = false,
 ): Promise<void> {
   const { settingsService } = self.deps;
-  const from = chatRouteModelName(settingsService, self.conversationRoute);
   const model = chatRouteModelName(settingsService, undefined);
   if (!provider) {
-    await self.applyModelPick({ ...self.modelPick, raised: { ...basis, model, held: from } });
+    await self.applyModelPick({ ...self.modelPick, raised: { ...basis, model, held: chatRouteModelName(settingsService, self.conversationRoute) } });
     return;
   }
   const pick = { ...self.modelPick, raised: { ...basis, model } };
   await self.applyModelPick(pick, nextTurn ? { route: undefined } : { route: undefined, provider });
-  onRaised(from, model, basis.reason);
 }
 
 interface ToolOutcome { readonly is_error?: boolean; readonly hostRefused?: boolean }
@@ -186,9 +279,7 @@ export interface StuckWatch {
 }
 
 /** Undefined unless this turn runs on the easy model and may still move up. */
-export function watchForStuck(
-  self: ConversationLoop, messageId: string, onRaised: (from: string, to: string, reason: RaiseReason) => void,
-): StuckWatch | undefined {
+export function watchForStuck(self: ConversationLoop, messageId: string): StuckWatch | undefined {
   if (!orchestratorOf(self)?.raise || !mayMoveUp(self)) return undefined;
   let failedInARow = 0;
   let notes = 0;
@@ -199,7 +290,7 @@ export function watchForStuck(
     moved = true;
     const unchanged = unchangedSince(self);
     void quietly(self.usableProvider(undefined).then((provider) =>
-      unchanged() ? moveUp(self, provider, { reason, messageId }, onRaised, true) : undefined));
+      unchanged() ? moveUp(self, provider, { reason, messageId }, true) : undefined));
   };
   return {
     toolResults(calls, results) {

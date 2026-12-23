@@ -8,13 +8,18 @@ const FIRST_TEXT = {
   hard: "modelPick.first.hard",
   "judge-failed": "modelPick.first.judgeFailed",
   "easy-unavailable": "modelPick.first.easyUnavailable",
+  attachment: "modelPick.first.attachment",
+  "too-long": "modelPick.first.tooLong",
 } as const;
-export const RAISED_TEXT = {
+const RAISED_TEXT = {
   "harder-message": "modelPick.raised.harderMessage",
   "answer-was-wrong": "modelPick.raised.answerWasWrong",
   "tools-failed": "modelPick.raised.toolsFailed",
   "same-input-failed": "modelPick.raised.sameInputFailed",
   "long-turn": "modelPick.raised.longTurn",
+  "easy-unavailable": "modelPick.raised.easyUnavailable",
+  attachment: "modelPick.raised.attachment",
+  "too-long": "modelPick.raised.tooLong",
 } as const;
 
 const LINK = "rounded text-primary hover:underline focus:outline-none focus-visible:ring-1 focus-visible:ring-ring";

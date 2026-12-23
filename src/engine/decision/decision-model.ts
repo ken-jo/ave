@@ -2,6 +2,7 @@
 // The SDK's decision API is experimental: this is the only file that calls it, and decision-model.test.ts pins what is relied on.
 import { AISDKError, APICallError, experimental_decide, Experimental_DecisionRefusalError } from "ai";
 import { mayReceiveContent, type DecisionFailure, type DecisionModelEntry } from "../../shared/decision-model.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import { createDecisionModel } from "../llm/provider-factory.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
@@ -108,4 +109,13 @@ export async function decide<const Questions extends Record<string, DecisionQues
     latencyMs: Math.round(performance.now() - startedAt),
     usage: { inputTokens, outputTokens },
   };
+}
+
+/** One fixed harmless question: whether the model answers at all, and how fast. */
+export function askTestQuestion(deps: SystemSubagentRouteDeps, entry: DecisionModelEntry) {
+  return decide(deps, entry, {
+    state: "The sky is blue.",
+    questions: { check: { type: "boolean", instructions: "Does the text name a color?" } },
+    timeoutMs: TOOL_TIMEOUT_POLICY.decisionModelCheckMs,
+  });
 }

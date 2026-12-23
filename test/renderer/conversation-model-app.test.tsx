@@ -15,7 +15,7 @@ async function openWindow(own: boolean) {
   const sessionId = (await api.chatGetHistory()).sessionId as string;
   const show = async (pick: ConversationModelView["pick"]) => {
     const view: ConversationModelView = {
-      sessionId, pick, automatic: true, auto: "ready", picksHere: true, hard: "gpt-5.4", easy: EASY,
+      sessionId, pick, automatic: true, movesUp: false, auto: "ready", picksHere: true, hard: "gpt-5.4", easy: EASY,
       own: own ? {
         active: { kind: "api", vendor: "claude", model: EASY },
         projection: {

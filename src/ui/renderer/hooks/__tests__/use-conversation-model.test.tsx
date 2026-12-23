@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { supportsVision } from "../../../../engine/llm/vendor-capabilities.js";
 import type { ConversationModelView } from "../../../../shared/conversation-model.js";
 import type { ModelPick } from "../../../../shared/orchestrator.js";
 import type { ChatGroupEnvironment } from "../../components/ChatGroupSession.js";
@@ -27,7 +28,7 @@ const own = {
   reasoning: { vendor: "claude", model: EASY, enableThinking: true, thinkingBudgetTokens: 4_000, outputTokenLimit: 32_000, catalogModel: undefined },
 } satisfies ConversationModelView["own"];
 const viewOf = (over: Partial<ConversationModelView> = {}): ConversationModelView => ({
-  sessionId: "s1", own, pick: judged, automatic: true, auto: "ready", picksHere: true, hard: HARD, easy: EASY, ...over,
+  sessionId: "s1", own, pick: judged, automatic: true, movesUp: true, auto: "ready", picksHere: true, hard: HARD, easy: EASY, ...over,
 });
 
 function host(initial: ConversationModelView) {
@@ -116,6 +117,21 @@ describe("the composer of a conversation with its own model", () => {
     expect(result.current.row.activeChatModel).toMatchObject({ kind: "api" });
     // Provider, then who chose, then the model.
     expect(result.current.row.vendorModel).toMatch(new RegExp(`^.+ · .+ · ${EASY}$`));
+  });
+
+  it("lets a picture be attached that would move the conversation up, and only then", async () => {
+    const textOnly = { ...own, projection: { ...own.projection, modalities: { inputModalities: { input: ["text"], source: "vendor-setting" as const } } } };
+    const { api, change } = host(viewOf({ own: textOnly }));
+    const { result, rerender } = renderHook(({ settingsEnv }) => useConversationEnvironment(api, settingsEnv, useConversationModel(api, "s1")), { initialProps: { settingsEnv: env } });
+    const takesPictures = () => supportsVision("claude", EASY, result.current.llmRouteModalities);
+    await waitFor(() => { expect(result.current.llmModel).toBe(EASY); });
+    expect(takesPictures()).toBe(true);
+    // The model in Settings cannot take it either.
+    rerender({ settingsEnv: { ...env, llmRouteModalities: { inputModalities: { input: ["text"], source: "vendor-setting" } } } });
+    expect(takesPictures()).toBe(false);
+    rerender({ settingsEnv: env });
+    act(() => { change(viewOf({ own: textOnly, automatic: false, movesUp: false, pick: { ...judged, pinned: true } })); });
+    await waitFor(() => { expect(takesPictures()).toBe(false); });
   });
 
   it.each([

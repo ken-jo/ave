@@ -54,6 +54,11 @@ export function ModelPickerCard({ settings, pendingValue, refusal, onPick, onRef
         }}
         onOpenProvider={onOpenProvider}
       />
+      {view?.picksHere && view.auto === "setup" ? (
+        <p className="shrink-0 border-t border-border/(--opacity-medium) px-3 py-2 text-caption text-muted-foreground" data-testid="model-picker-scope">
+          {t("modelPick.newChats")}
+        </p>
+      ) : null}
       {refusal === null ? null : (
         <p role="alert" className="shrink-0 border-t border-border/(--opacity-medium) px-3 py-2 text-body-sm text-destructive" data-testid="model-quick-picker-refusal">
           {refusal}

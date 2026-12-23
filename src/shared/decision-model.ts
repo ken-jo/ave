@@ -48,11 +48,13 @@ export type DecisionModelsReadResult = { ok: true; models: DecisionModelEntry[] 
 type DecisionModelRefusal =
   | { ok: false; error: "invalid-decision-model" | "decision-model-limit" | "decision-model-consent-required" }
   | { ok: false; error: "decision-model-check-failed"; reason: DecisionFailureReason; status?: number };
-export type DecisionModelCheckResult = { ok: true; latencyMs: number } | DecisionModelRefusal;
+/** `tooSlow`: it works, but not within the time a message waits for it. */
+export interface DecisionModelCheck { latencyMs: number; tooSlow?: true }
+export type DecisionModelCheckResult = ({ ok: true } & DecisionModelCheck) | DecisionModelRefusal;
 /** What the page sends to add a model. `consent` is the user's answer to sending content to a service. */
 export type DecisionModelDraft = Pick<DecisionModelEntry, "ref" | "inputLimitBytes" | "runsOnThisComputer"> & { consent?: boolean };
 export type DecisionModelRemoveResult = DecisionModelsReadResult | DecisionModelRefusal;
-export type DecisionModelAddResult = { ok: true; latencyMs: number; models: DecisionModelEntry[] } | DecisionModelRefusal;
+export type DecisionModelAddResult = ({ ok: true; models: DecisionModelEntry[] } & DecisionModelCheck) | DecisionModelRefusal;
 
 /** What the page states as input limit: what a local server accepts by default, and far more than one message to judge. */
 export const DECISION_INPUT_LIMIT_BYTES = 64 * 1024;

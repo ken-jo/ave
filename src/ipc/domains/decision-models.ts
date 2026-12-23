@@ -1,20 +1,23 @@
 import type { DecisionModelAddResult, DecisionModelCheckResult, DecisionModelEntry, DecisionModelRef, DecisionModelRemoveResult, DecisionModelsReadResult } from "../../shared/decision-model.js";
 import { hasLoopbackAddress, isDecisionInputLimit, isDecisionModelRef, MAX_DECISION_MODELS, mayReceiveContent, sameDecisionModel } from "../../shared/decision-model.js";
+import { resumeJudge } from "../../engine/orchestrator.js";
 import { SETTINGS } from "../../shared/ipc-channels.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { createCoreChannels } from "../core-command.js";
 import type { IpcDeps } from "../types.js";
 import { broadcastSettingsFromMain } from "./settings.js";
 
-/** One fixed harmless question, also for an entry that is not saved yet. */
+/** Asks the test question, also for an entry that is not saved yet. A slow answer may only be the model loading, so it is asked again. */
 async function checkModel(deps: IpcDeps, entry: DecisionModelEntry): Promise<DecisionModelCheckResult> {
-  const { decide } = await import("../../engine/decision/decision-model.js");
-  const outcome = await decide(deps, entry, {
-    state: "The sky is blue.",
-    questions: { check: { type: "boolean", instructions: "Does the text name a color?" } },
-    timeoutMs: TOOL_TIMEOUT_POLICY.decisionModelCheckMs,
-  });
-  if (outcome.kind === "answers") return { ok: true, latencyMs: outcome.latencyMs };
+  const { askTestQuestion } = await import("../../engine/decision/decision-model.js");
+  let outcome = await askTestQuestion(deps, entry);
+  if (outcome.kind === "answers" && outcome.latencyMs > TOOL_TIMEOUT_POLICY.orchestratorMs) outcome = await askTestQuestion(deps, entry);
+  if (outcome.kind === "answers") {
+    const { latencyMs } = outcome;
+    if (latencyMs > TOOL_TIMEOUT_POLICY.orchestratorMs) return { ok: true, latencyMs, tooSlow: true };
+    resumeJudge(entry);
+    return { ok: true, latencyMs };
+  }
   const { reason, status } = outcome;
   return { ok: false, error: "decision-model-check-failed", reason, ...(status === undefined ? {} : { status }) };
 }

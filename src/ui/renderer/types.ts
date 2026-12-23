@@ -686,7 +686,7 @@ export type AvePreloadApi = {
   chatConversationModelSet: (request: import("../../shared/conversation-model.js").ConversationModelRequest) => Promise<import("../../shared/conversation-model.js").ConversationModelSetResult>;
   onChatConversationModelChanged: (h: () => void) => () => void;
   /** `cause`: the orchestrator moved the conversation up; without one, the model could not be reached. */
-  onChatFallback: (h: (payload: { from: string; to: string; cause?: import("../../shared/orchestrator.js").RaiseReason; streamId?: number }) => void) => () => void;
+  onChatFallback: (h: (payload: { from: string; to: string; streamId?: number }) => void) => () => void;
   /** Resolves to the refusal reply, never a history, when main refuses the sender. */
   chatGetHistory: () => Promise<LiveChatHistoryReply>;
   transcriptTransfer?: import("../../shared/transcript-blocks.js").Transfer;

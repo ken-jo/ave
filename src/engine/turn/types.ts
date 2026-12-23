@@ -160,7 +160,7 @@ export interface TurnCallbacks {
   // Recovery exhaustion requires a persistent renderer notice that manual intervention is needed.
   onRecoveryExhausted?: () => void;
   /** The model changed in a running conversation: unreachable without a `cause`, else moved up by the orchestrator. */
-  onFallback?: (from: string, to: string, cause?: import("../../shared/orchestrator.js").RaiseReason) => void;
+  onFallback?: (from: string, to: string) => void;
   onLlmStatus?: (status: FallbackStatus) => void;
 
   onGuidanceInjected?: (text: string, row: GuidanceInjectionRow) => void;

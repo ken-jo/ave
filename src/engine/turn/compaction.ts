@@ -133,7 +133,7 @@ export function warnUnstatedReasoningOnce(
 
 // Probe unknown capacity without blocking preflight; only later budgets use the persisted answer.
 function probeRouteModelListInBackground(
-  self: ConversationLoop,
+  self: RouteRuntime,
   llm: LlmRouteSettings,
   presets: readonly LlmRouteProviderPreset[] | undefined,
   options: { evenIfFresh?: boolean } = {},
@@ -166,7 +166,7 @@ function safeReportedContextBudget(
 
 // Keep candidate and stale subscription models on one conservative child budget until capacity is verified.
 function hasPendingCodexProfileFallback(
-  self: ConversationLoop,
+  self: RouteRuntime,
   subscriptionRuntime: SubscriptionChatRuntimeSelection,
 ): boolean {
   if (subscriptionRuntime.provider !== "codex" || subscriptionRuntime.model === undefined) return false;
@@ -181,9 +181,13 @@ function wireEstimateRoute(self: ConversationLoop, budget: Pick<RuntimeContextBu
   return { ...(self.provider ? { vendor: self.provider.vendor } : {}), imageRoute: budget.imageTokenRoute };
 }
 
+/** What a route's limits are read from: a conversation as it runs, or as it would run on another route. */
+export type RouteRuntime = Pick<ConversationLoop, "deps" | "conversationRoute" | "lastReportedSubscriptionContextWindow">
+  & { readonly provider: { readonly subscriptionRuntime?: SubscriptionChatRuntimeSelection } | null };
+
 /** Whether the current route's model refuses image input: the predicate the transport applies on send. The turn's tool
  * list, preflight, manual compaction and request estimates all read it, so they see the request the wire sends. */
-export function currentRouteRefusesImageInput(self: ConversationLoop): boolean {
+export function currentRouteRefusesImageInput(self: RouteRuntime): boolean {
   // Without a selected model there is no route to judge, so nothing is withheld: the verdict is route-bound, never a default.
   const subscriptionRuntime = self.provider?.subscriptionRuntime;
   if (subscriptionRuntime) {
@@ -198,7 +202,7 @@ export function currentRouteRefusesImageInput(self: ConversationLoop): boolean {
   );
 }
 
-export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeContextBudget {
+export function contextBudgetForCurrentRuntime(self: RouteRuntime): RuntimeContextBudget {
   const subscriptionRuntime = self.provider?.subscriptionRuntime;
   if (subscriptionRuntime) {
     const model = subscriptionRuntime.model ?? "default";

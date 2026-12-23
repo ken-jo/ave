@@ -3,7 +3,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import type { ChatRouteRef } from "../../../shared/chat-route.js";
 import {
   DECISION_INPUT_LIMIT_BYTES, decisionWiresFor, sameDecisionModel,
-  type DecisionFailureReason, type DecisionModelEntry, type DecisionModelRef,
+  type DecisionFailureReason, type DecisionModelCheck, type DecisionModelEntry, type DecisionModelRef,
 } from "../../../shared/decision-model.js";
 import type { ModelKind } from "../../../shared/model-kind.js";
 import type { OrchestratorSettings } from "../../../shared/orchestrator.js";
@@ -37,7 +37,9 @@ export interface Orchestrator extends OrchestratorData {
   save: (change: Partial<OrchestratorSettings>) => Promise<string | null>;
   /** Tests the model, adds it and makes it the judge, together with `change`. */
   addJudge: (draft: JudgeDraft, given: { runsOnThisComputer: boolean; consent: boolean }, change: Partial<OrchestratorSettings>) => Promise<string | null>;
-  checkJudge: (ref: DecisionModelRef) => Promise<{ ok: true; latencyMs: number } | { ok: false; reason: string }>;
+  checkJudge: (ref: DecisionModelRef) => Promise<string | null>;
+  /** How the judge in use answered its last test here, if it did. */
+  answered: DecisionModelCheck | null;
   /** Removing the judge in use also turns the choice by task off. */
   removeJudge: (ref: DecisionModelRef) => Promise<string | null>;
 }
@@ -47,6 +49,7 @@ export function useOrchestrator(api: AveApi): { orchestrator: Orchestrator | nul
   const { t } = useTranslation();
   const [data, setData] = useState<OrchestratorData | null>(null);
   const [failed, setFailed] = useState(false);
+  const [tested, setTested] = useState<(DecisionModelCheck & { ref: DecisionModelRef }) | null>(null);
 
   useEffect(() => {
     let latest = 0;
@@ -90,6 +93,7 @@ export function useOrchestrator(api: AveApi): { orchestrator: Orchestrator | nul
     return {
       ...data,
       judge,
+      answered: judge && tested && sameDecisionModel(judge.ref, tested.ref) ? tested : null,
       save: (change) => attempt(() => write({ ...settings, ...change }), (text) => text),
       addJudge: ({ route: { vendor, model, route }, kinds }, given, change) => attempt(async () => {
         let refusal: string | null = null;
@@ -97,6 +101,7 @@ export function useOrchestrator(api: AveApi): { orchestrator: Orchestrator | nul
           const ref: DecisionModelRef = { vendor, model, route, wire };
           const result = await api.decisionModelAdd({ ref, inputLimitBytes: DECISION_INPUT_LIMIT_BYTES, ...given });
           if (result.ok) {
+            setTested({ ref, latencyMs: result.latencyMs, tooSlow: result.tooSlow });
             setData((current) => current && { ...current, judges: result.models });
             return write({ ...settings, ...change, judge: ref });
           }
@@ -107,9 +112,12 @@ export function useOrchestrator(api: AveApi): { orchestrator: Orchestrator | nul
         return refusal ?? formatIpcError("decision-model-check-failed", undefined);
       }, (text) => text),
       checkJudge: (ref) => attempt(async () => {
+        setTested(null);
         const result = await api.decisionModelCheck(ref);
-        return result.ok ? result : { ok: false as const, reason: refusalOf(result) };
-      }, (reason) => ({ ok: false as const, reason })),
+        if (!result.ok) return refusalOf(result);
+        setTested({ ref, latencyMs: result.latencyMs, tooSlow: result.tooSlow });
+        return null;
+      }, (text) => text),
       removeJudge: (ref) => attempt(async () => {
         if (judge && sameDecisionModel(judge.ref, ref)) {
           const { judge: _removed, ...rest } = settings;
@@ -122,7 +130,7 @@ export function useOrchestrator(api: AveApi): { orchestrator: Orchestrator | nul
         return null;
       }, (text) => text),
     };
-  }, [api, attempt, data, refusalOf]);
+  }, [api, attempt, data, refusalOf, tested]);
 
   return { orchestrator, failed };
 }

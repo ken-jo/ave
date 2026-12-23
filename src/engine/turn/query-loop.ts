@@ -89,6 +89,7 @@ import {
 } from "../a2a-agent-message-envelope.js";
 import { createSubscriptionUsageCollector, recordSubscriptionRoundTelemetry } from "./subscription-usage-telemetry.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { classifyProviderError } from "../llm/error-classifier.js";
 import { directoryInstructionsForToolResult, liveDirectoryInstructions } from "./directory-instructions.js";
 import { toolResultContentReachesWire } from "../wire-serialize.js";
 import { stripRoutineSummary } from "../../shared/routine-summary.js";
@@ -122,6 +123,8 @@ const MAX_REASONING_ONLY_NUDGES = 2;
 export const MAX_STOP_HOOK_CONTINUATIONS = 8;
 // Bound schema drops despite a shrinking tool set so pathological rejections cannot burn the turn.
 const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
+/** Failures that say the model cannot be reached or used at all, whatever is asked. */
+const UNAVAILABLE_MODEL: ReadonlySet<string> = new Set(["network", "api-key", "model"]);
 // A few recoverable tool failures do not justify an early progress notification.
 const PROGRESS_NUDGE_TOOL_ERROR_THRESHOLD = 3;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
@@ -168,6 +171,8 @@ export async function queryLoop(
       isMemoryExternalToolResult?: () => boolean;
       /** Set while the conversation may still move up to the model for hard tasks. */
       stuckWatch?: StuckWatch;
+      /** Set while the turn runs on an easy model the orchestrator chose: moves it to the hard one, true when it did. */
+      leaveEasy?: () => Promise<boolean>;
       onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
     },
   ): Promise<{
@@ -342,12 +347,17 @@ export async function queryLoop(
     });
     // A fallback model answered the current round: its cache is not the one the chat route keeps.
     let roundFellBack = false;
+    // Whether the turn already has something of an answer. Until then it may start over on another model.
+    let answered = false;
     const turnProvider = self.provider instanceof FallbackProvider
       ? self.provider.withCallbacks({
         onAttempt: (provider, params) => callbacks?.onModelAttempt?.({
           provider, model: params.model, catalogModel: params.catalogModel,
         }),
         onFallback: callbacks?.onFallback,
+        ...(bounds.leaveEasy ? {
+          givesUpOn: (error: unknown) => !answered && classifyProviderError(errorMessage(error)).category === "network",
+        } : {}),
         onStatus: (status) => {
           if (status.phase === "fallback") {
             turnModelSettings = undefined;
@@ -1150,14 +1160,14 @@ export async function queryLoop(
             round,
             ...(self.lastRoundInputProjection === null ? {} : { projection: self.lastRoundInputProjection }),
           },
-          onReasoningDelta: roundJournal
-            ? (text: string) => {
-                streamedThought += text;
-                roundJournal.notePartial(renderPartial);
-                callbacks?.onReasoningDelta?.(text);
-              }
-            : callbacks?.onReasoningDelta,
+          onReasoningDelta: (text: string) => {
+            answered = true;
+            streamedThought += text;
+            roundJournal?.notePartial(renderPartial);
+            callbacks?.onReasoningDelta?.(text);
+          },
           onTextDelta: (text: string) => {
+            answered = true;
             streamedText += text;
             roundJournal?.notePartial(renderPartial);
             callbacks?.onTextDelta?.(text);
@@ -1213,6 +1223,7 @@ export async function queryLoop(
       // Consume prefill once; the continuation branch re-arms it only if the chain extends.
       continuationPrefillText = undefined;
       // Only a request the provider answered while reporting prompt-cache use proves a reusable cached prefix.
+      if (stream.kind === "ok") answered = true;
       const cacheReported = stream.kind === "ok" && ((stream.usage?.cacheReadTokens ?? 0) + (stream.usage?.cacheWriteTokens ?? 0)) > 0;
       // A fallback model's cache is not the one the chat route reads, so neither the clock nor the request counts it.
       if (cacheReported && !roundFellBack && sentRequest) {
@@ -1267,6 +1278,13 @@ export async function queryLoop(
           `queryLoop: EARLY-EXIT(stream-error) — round=${roundIndex} userMessage="${stream.userMessage.slice(0, 100)}"`,
         );
         self.tracer.step("LLM_STREAM_ERROR", streamErrorMeta);
+        // The easy model cannot serve and has said nothing: the turn starts over, on the hard model when that one can be used. Everything
+        // above is bound to the route, so the loop is entered anew instead of changed.
+        if (bounds.leaveEasy && !answered && UNAVAILABLE_MODEL.has(stream.classification)) {
+          await bounds.leaveEasy();
+          return queryLoop(self, initialSystemPrompt, scope, callbacks, abortSignal, overlayTriggerOrigin,
+            { ...bounds, leaveEasy: undefined, stuckWatch: undefined });
+        }
 
         // Drop only the rejected tool still present in schemas; each retry shrinks the finite set.
         const rejectedTool = rejectedToolNameFromError(

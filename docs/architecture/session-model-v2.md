@@ -76,14 +76,20 @@ The engine reads a conversation's model only through `conversationLlmSettings`
 never writes them. A change applies at the next turn boundary, on the history the
 session holds. The key, address and limits stay the provider's own; if the address
 is no longer the one the route was chosen for, no request is sent. A route that
-cannot be used ends the turn with a message naming its model, never with the
-Settings model or a fallback entry in its place. Permission review, sub-agents and
+the person chose and that cannot be used ends the turn with a message naming its
+model, never with the Settings model or a fallback entry in its place. Permission review, sub-agents and
 work outside the conversation keep reading Settings.
 
 With the orchestrator on (`src/engine/orchestrator.ts`), the first message a person
 sends is judged beside the turn steps that need no model, and the turn waits for the
-verdict, one second at most, before it reads its model. This is the only change of
-route inside a turn, and it happens before the turn's first request.
+verdict, one second at most, before it reads its model. Replacing that message drops
+the pick and judges again, unless the person chose. A message the easy model cannot
+take (an image, or a request over its window) goes to the model in Settings without a
+judge, at the start and later. So does a turn whose easy model cannot be reached or
+lost its key: after one failed try and before any part of an answer, the turn starts
+over on the model in Settings, and the conversation stays there. These are the only
+changes of route inside a turn. `modelPick` records each, and the line under the
+message is its only notice.
 
 UI state may expose a generic `currentSessionTitle` for the currently loaded
 conversation. It must not expose a routine-specific current-title state. Routine

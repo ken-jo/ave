@@ -22,6 +22,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import { createProvider } from "../llm/provider-factory.js";
 import type { StreamEvent } from "../llm/types.js";
+import { resumeJudge, wakeLocalJudge } from "../orchestrator.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { recordModelCallUsage } from "../telemetry/model-call-usage.js";
 import type { ConversationLoopDeps, RunTurnOptions, TurnCallbacks } from "../turn/types.js";
@@ -103,9 +104,12 @@ function host(options: { orchestrator?: Partial<OrchestratorSettings>; judges?: 
   const orchestrator: OrchestratorSettings = { mode: "by-task", easy, raise: true, ...options.orchestrator };
   const secrets = new Map<string, string>([["llm.apiKey.claude", "claude-key"], ["llm.apiKey.openai", "openai-key"]]);
   const models: string[] = [];
+  /** Models whose server is closed. */
+  const down = new Set<string>();
   const script: StreamEvent[][] = [];
   const answer = async function* (model: string): AsyncIterable<StreamEvent> {
     models.push(model);
+    if (down.has(model)) throw new Error("connect ECONNREFUSED 127.0.0.1:1234");
     yield* script.shift() ?? [
       { type: "text_delta", text: "Done." },
       { type: "message_complete", stopReason: "end_turn", usage: { inputTokens: 100, outputTokens: 10 } },
@@ -146,7 +150,8 @@ function host(options: { orchestrator?: Partial<OrchestratorSettings>; judges?: 
       { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 40, outputTokens: 4 } },
     ]);
   };
-  return { llm, saved, secrets, models, entry, easy, tool, openLoop, callTool, script, sections };
+  resumeJudge(entry);
+  return { down, llm, saved, secrets, models, entry, easy, tool, openLoop, callTool, script, sections };
 }
 
 const send = (loop: ConversationLoop, text: string, callbacks?: TurnCallbacks, options: Partial<RunTurnOptions> = {}) =>
@@ -184,6 +189,58 @@ describe("a new conversation gets its model by its task", () => {
       message: "Fix [File: report.txt] please", files: ["report.txt"], projectOpen: false, profile: "Writer",
     });
     expect(asked[0]?.questions).not.toMatch(/someone|secret folder|Private/);
+  });
+
+  it("leaves a judge that missed the limit twice in a row alone for a while, and a test answered in time brings it back", async () => {
+    const { entry, models, openLoop } = host();
+    judge = () => undefined;
+    for (let count = 0; count < 2; count += 1) await send(await openLoop(), "Do it.");
+    expect(asked).toHaveLength(2);
+    const loop = await openLoop();
+    await send(loop, "Do it.");
+    expect(asked).toHaveLength(2);
+    expect(loop.modelPick?.first).toMatchObject({ reason: "judge-failed", model: HARD });
+    expect(models).toEqual([HARD, HARD, HARD]);
+    says({ easy: 0.93 });
+    resumeJudge(entry);
+    await send(await openLoop(), "Do it.");
+    expect(models.at(-1)).toBe(EASY);
+  });
+
+  it("wakes a judge on this computer with the test question, once in a while, and never one elsewhere or while off", async () => {
+    const { entry, sections, openLoop } = host();
+    const { deps } = await openLoop();
+    says({ check: 0.9 });
+    sections.decisionModels = [{ ...entry, runsOnThisComputer: false, consentedAt: "2026-01-01T00:00:00.000Z" }];
+    await wakeLocalJudge(deps);
+    sections.decisionModels = [entry];
+    sections.orchestrator = { mode: "same", raise: true };
+    await wakeLocalJudge(deps);
+    expect(asked).toEqual([]);
+    sections.orchestrator = host().sections.orchestrator;
+    await wakeLocalJudge(deps);
+    await wakeLocalJudge(deps);
+    expect(asked.map(({ state }) => state)).toEqual(["The sky is blue."]);
+  });
+
+  it("judges again when the first message is replaced, and not when the person chose", async () => {
+    const { models, openLoop } = host();
+    const loop = await openLoop();
+    await send(loop, "Rename this file.");
+    says({ easy: 0.1 });
+    const replaceFirst = (text: string) => send(loop, text, undefined, { replay: { from: 0, accept: () => loop.getHistory().truncate(0) } });
+    await replaceFirst("Redesign the storage.");
+    expect(models).toEqual([EASY, HARD]);
+    expect(loop.conversationRoute).toBeUndefined();
+    const [row] = loop.getHistory().getMessages();
+    expect(loop.modelPick).toMatchObject({ first: { reason: "hard", messageId: row?.meta?.messageId } });
+    says({ easy: 0.95 });
+    await replaceFirst("Rename it.");
+    expect(models.at(-1)).toBe(EASY);
+    await loop.setConversationRoute(undefined);
+    await replaceFirst("Rename that.");
+    expect(models.at(-1)).toBe(HARD);
+    expect(asked).toHaveLength(3);
   });
 
   it("goes back to what was decided when the person gives the choice back, without asking again", async () => {
@@ -298,6 +355,125 @@ describe("a new conversation gets its model by its task", () => {
   });
 });
 
+describe("a message the easy model cannot take", () => {
+  const PICTURE = { attachments: [{ type: "image" as const, image: "data:image/png;base64,iVBORw0KGgo=", mimeType: "image/png" }] };
+  /** An easy model that is not known to take images, with a small window. */
+  const small = () => {
+    const context = host();
+    const { llm, sections, easy } = context;
+    llm.vendors["openai-compatible"] = { ...getLlmVendorSettings(llm.vendors, "openai-compatible"), model: "small", contextWindow: 20_000 };
+    const route = systemSubagentRouteIdentity(llm, "openai-compatible");
+    assert(route);
+    sections.orchestrator = { mode: "by-task", raise: false, easy: { ...easy, vendor: "openai-compatible", model: "small", route } };
+    return context;
+  };
+
+  it.each([
+    ["a picture", "What is this?", PICTURE, "attachment"],
+    ["a very long text", "word ".repeat(30_000), {}, "too-long"],
+  ])("goes to the hard one without asking the judge: %s", async (_name, text, options, reason) => {
+    const { models, openLoop } = small();
+    const loop = await openLoop();
+    await send(loop, text, undefined, options);
+    expect(asked).toEqual([]);
+    expect(models).toEqual([HARD]);
+    expect(loop.modelPick).toEqual({ first: { reason, model: HARD, messageId: loop.getHistory().getMessages()[0]?.meta?.messageId } });
+  });
+
+  it("counts the whole request, not only the message", async () => {
+    const { models, openLoop } = small();
+    const loop = await openLoop();
+    vi.spyOn(loop, "buildSystemPromptForScope").mockReturnValue("word ".repeat(30_000));
+    await send(loop, "Hi.");
+    expect(models).toEqual([HARD]);
+    expect(loop.modelPick?.first?.reason).toBe("too-long");
+  });
+
+  it.each([
+    ["a picture", "What is this?", PICTURE, "attachment"],
+    ["a very long text", "word ".repeat(30_000), {}, "too-long"],
+  ])("moves a conversation up later, also with moving up when stuck switched off: %s", async (_name, text, options, reason) => {
+    const { models, openLoop } = small();
+    const loop = await openLoop();
+    await send(loop, "Start.");
+    asked.length = 0;
+    await send(loop, text, undefined, options);
+    expect(asked).toEqual([]);
+    expect(models).toEqual(["small", HARD]);
+    expect(loop.modelPick?.raised).toMatchObject({ reason, model: HARD });
+  });
+
+  it("stays with the easy model the person chose", async () => {
+    const { models, openLoop, sections } = small();
+    const loop = await openLoop();
+    await loop.setConversationRoute((sections.orchestrator as OrchestratorSettings).easy);
+    await send(loop, "What is this?", undefined, PICTURE);
+    expect(models).toEqual(["small"]);
+  });
+});
+
+describe("an easy model that cannot be reached", () => {
+  it.each(["first", "later"])("hands the %s message to the hard one after one try, and the conversation stays there", async (when) => {
+    const { down, models, openLoop } = host();
+    const loop = await openLoop();
+    if (when === "later") {
+      await send(loop, "Start.");
+      models.length = 0;
+      says({ wrong: 0.1, harder: 0.1 });
+    }
+    down.add(EASY);
+    const onError = vi.fn();
+    const onFallback = vi.fn();
+    const startedAt = performance.now();
+    const { text } = await send(loop, "Do it.", { onError, onFallback });
+    expect(performance.now() - startedAt).toBeLessThan(900);
+    expect(text).toBe("Done.");
+    expect(models).toEqual([EASY, HARD]);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onFallback).not.toHaveBeenCalled();
+    const rows = loop.getHistory().getMessages();
+    expect(rows.slice(-2)).toMatchObject([{ role: "user" }, { role: "assistant", content: "Done." }]);
+    expect(loop.modelPick?.raised).toEqual({ reason: "easy-unavailable", model: HARD, messageId: rows.at(-2)?.meta?.messageId });
+    await send(loop, "More.");
+    expect(models.at(-1)).toBe(HARD);
+  });
+
+  it("keeps the usual tries for a model the person chose, and once the turn has an answer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"], shouldAdvanceTime: true, advanceTimeDelta: 100 });
+    try {
+      const chosen = host();
+      const loop = await chosen.openLoop();
+      await loop.setConversationRoute(chosen.easy);
+      chosen.down.add(EASY);
+      await send(loop, "Do it.");
+      expect(chosen.models).toEqual([EASY, EASY, EASY, EASY, EASY]);
+
+      const { down, models, tool, callTool, openLoop } = host();
+      const working = await openLoop();
+      tool.run = async () => { down.add(EASY); };
+      callTool("a");
+      await send(working, "Look.");
+      expect(models).toEqual([EASY, EASY, EASY, EASY, EASY, EASY]);
+      expect(working.modelPick?.raised).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("moves up when its key is removed later", async () => {
+    const { secrets, models, openLoop } = host();
+    const loop = await openLoop();
+    await send(loop, "Start.");
+    secrets.delete("llm.apiKey.claude");
+    await loop.refreshProvider();
+    await send(loop, "And this.");
+    expect(models).toEqual([EASY, HARD]);
+    expect(loop.modelPick?.raised).toMatchObject({
+      reason: "easy-unavailable", messageId: loop.getHistory().getMessages().at(-2)?.meta?.messageId,
+    });
+  });
+});
+
 describe("the orchestrator stays out", () => {
   it.each([
     ["the mode is always the same model", { orchestrator: { mode: "same" as const } }],
@@ -375,13 +551,11 @@ describe("a conversation on the easy model moves up, once", () => {
   ])("when the next message calls for it (%o)", async (probabilities, reason) => {
     const { loop, models } = await started();
     says(probabilities);
-    const onFallback = vi.fn();
-    await send(loop, "Now this.", { onFallback });
+    await send(loop, "Now this.");
     expect(models).toEqual([HARD]);
     expect(asked).toHaveLength(1);
     expect(loop.conversationRoute).toBeUndefined();
     expect(loop.modelPick).toMatchObject({ first: { reason: "easy" }, raised: { reason, model: HARD } });
-    expect(onFallback.mock.calls).toEqual([[EASY, HARD, reason]]);
     await send(loop, "And this.");
     expect(models).toEqual([HARD, HARD]);
     expect(asked).toHaveLength(1);
@@ -402,11 +576,9 @@ describe("a conversation on the easy model moves up, once", () => {
   it("from the next turn on after three failed tool calls in a row", async () => {
     const { loop, models, callTool } = await started();
     for (const id of ["a", "b", "c"]) callTool(id);
-    const onFallback = vi.fn();
-    await send(loop, "Look.", { onFallback });
+    await send(loop, "Look.");
     expect(models).toEqual([EASY, EASY, EASY, EASY]);
     await vi.waitFor(() => { expect(loop.modelPick?.raised).toMatchObject({ reason: "tools-failed", model: HARD }); });
-    expect(onFallback).toHaveBeenCalledWith(EASY, HARD, "tools-failed");
     await send(loop, "Go on.");
     expect(models.at(-1)).toBe(HARD);
   });

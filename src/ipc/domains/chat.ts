@@ -25,6 +25,7 @@ import { RetiredMemoryConflictError } from "../../memory/memory-manager.js";
 import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
 import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
+import { wakeLocalJudge } from "../../engine/orchestrator.js";
 import { isRewindMode, type RewindMode } from "../../shared/code-rewind.js";
 import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
@@ -1973,8 +1974,12 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return rewind(group, { messageId, mode });
   });
 
-  const readModel = groupCommand(CHANNELS.chat.conversationModel, (group): ConversationModelReadResult =>
-    ({ ok: true, view: conversationModelView(settingsService, group.loop) }));
+  const readModel = groupCommand(CHANNELS.chat.conversationModel, (group): ConversationModelReadResult => {
+    const view = conversationModelView(settingsService, group.loop);
+    // An empty chat is on screen, so its first message is next.
+    if (view.automatic && !view.pick) void wakeLocalJudge(deps);
+    return { ok: true, view };
+  });
   ipcMain.handle(CHANNELS.chat.conversationModel, async (e, chatGroupId?: unknown) => {
     if (!admitHostRendererSender(e, CHANNELS.chat.conversationModel)) return UNAUTHORIZED_FRAME;
     return readModel(groupOf(e, chatGroupId, CHANNELS.chat.conversationModel), {});

@@ -109,7 +109,9 @@ describe("the model of one conversation", () => {
       own: { active: { kind: "api", vendor: "claude", model: "claude-sonnet-4-5" }, projection: { vendor: "claude", model: "claude-sonnet-4-5" }, reasoning: { vendor: "claude", model: "claude-sonnet-4-5", thinkingBudgetTokens: expect.any(Number) } },
       automatic: true, picksHere: true, hard: "gpt-5.4", easy: null,
     });
-    expect(conversationModelView(settingsService, loopOf({ route: easy, pick: { ...pick, pinned: true }, rows: 2 })).automatic).toBe(false);
+    expect(conversationModelView(settingsService, loopOf({ route: easy, pick: { ...pick, pinned: true }, rows: 2 })))
+      .toMatchObject({ automatic: false, movesUp: false });
+    expect(conversationModelView(settingsService, loopOf({ route: easy, pick, rows: 2 })).movesUp).toBe(true);
     const plan: ChatRouteRef = { kind: "subscription", provider: "claude-code", model: "m" };
     expect(conversationModelView(settingsService, loopOf({ route: plan })).own).toMatchObject({ active: { kind: "subscription" }, reasoning: null });
   });

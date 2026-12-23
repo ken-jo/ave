@@ -1,4 +1,5 @@
 import { createContext, useCallback, useEffect, useMemo, useState } from "react";
+import { supportsVision } from "../../../engine/llm/vendor-capabilities.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ConversationModelView } from "../../../shared/conversation-model.js";
 import { isLLMVendor } from "../../../shared/llm-vendor-defaults.js";
@@ -80,16 +81,27 @@ export function useConversationModel(api: AveApi, sessionId: string): Conversati
 /** The window's environment with the conversation's own model laid over the one in Settings. */
 export function useConversationEnvironment(api: AveApi, env: ChatGroupEnvironment, model: ConversationModel | null): ChatGroupEnvironment {
   const own = model?.view.own ?? null;
+  const movesUp = model?.view.movesUp === true;
   const active = own?.active;
   const provider = active?.kind === "subscription" ? active.provider : null;
   const planModel = active?.kind === "subscription" ? active.model : null;
   const runtime = useMemo(() => provider
     ? { kind: "subscription" as const, provider, ...(planModel ? { model: planModel } : {}) } : null, [provider, planModel]);
-  const policy = useSubscriptionRuntimePolicy(api, runtime, env.settingsLoaded);
+  const ownPolicy = useSubscriptionRuntimePolicy(api, runtime, env.settingsLoaded);
   return useMemo(() => {
     if (!own) return env;
     const { projection } = own;
-    const { subscriptionSelected: onPlan } = policy;
+    const { subscriptionSelected: onPlan } = ownPolicy;
+    const { subscriptionRuntimePolicy: settingsPolicy, llmVendor, llmModel } = env;
+    // A picture the easy model cannot take moves the conversation to the model in Settings, so that one decides whether it may be attached.
+    const imagesMoveUp = movesUp
+      && !(onPlan ? ownPolicy.imagesReady === true : supportsVision(projection.vendor, projection.model, projection.modalities))
+      && (settingsPolicy.subscriptionSelected ? settingsPolicy.imagesReady === true
+        : llmVendor !== undefined && llmModel !== undefined && supportsVision(llmVendor, llmModel, env.llmRouteModalities));
+    const policy = !imagesMoveUp ? ownPolicy : {
+      ...ownPolicy, imagesReady: true, imagesEnabled: ownPolicy.attachmentInputsReady, imageAttachmentProvider: undefined,
+      imageAttachmentLimits: settingsPolicy.imageAttachmentLimits,
+    };
     // A provider that lost its key still takes the message: the turn names the model, which Settings would not.
     const ready = !onPlan || policy.chatReady === true;
     return {
@@ -99,7 +111,7 @@ export function useConversationEnvironment(api: AveApi, env: ChatGroupEnvironmen
       llmContextWindow: projection.contextWindow,
       llmInputLimit: projection.inputLimit,
       llmRoutePricing: projection.pricing,
-      llmRouteModalities: projection.modalities,
+      llmRouteModalities: imagesMoveUp ? { inputModalities: { input: ["text", "image"], source: "vendor-setting" as const } } : projection.modalities,
       llmImageTokenRoute: projection.imageTokenRoute,
       maxOutputTokens: projection.output.effective,
       maxOutputTokensSource: projection.output.effectiveSource,
@@ -115,5 +127,5 @@ export function useConversationEnvironment(api: AveApi, env: ChatGroupEnvironmen
       chatReadyWithoutApiKey: ready,
       activeChatModel: own.active,
     };
-  }, [env, own, policy]);
+  }, [env, movesUp, own, ownPolicy]);
 }

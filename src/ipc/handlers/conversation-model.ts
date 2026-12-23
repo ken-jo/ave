@@ -1,6 +1,7 @@
 import type { SettingsService } from "../../data/settings-store.js";
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
 import { apiChatRoute, chatRouteModelName, llmSettingsForRoute } from "../../engine/conversation-route.js";
+import { mayMoveUp } from "../../engine/orchestrator.js";
 import { resolveActiveChatModel } from "../../shared/active-chat-model.js";
 import { projectChatModel, reasoningRoute } from "../../shared/chat-model-projection.js";
 import { isChatRouteRef, type ChatRouteRef } from "../../shared/chat-route.js";
@@ -33,6 +34,7 @@ export function conversationModelView(settingsService: Settings, loop: Conversat
     own,
     pick: pick ?? null,
     automatic: awaitsFirst || (pick?.first !== undefined && !pick.pinned),
+    movesUp: mayMoveUp(loop),
     auto: !orchestrator ? "setup" : pick?.first || loop.getHistory().length === 0 ? "ready" : "new-conversations",
     picksHere: route !== undefined || pick !== undefined || awaitsFirst || loop.getHistory().length > 0,
     hard: chatRouteModelName(settingsService, undefined),

@@ -399,7 +399,7 @@ export async function runStreamedTurn(
           },
         }),
       onLlmStatus: (status) => send({ kind: "model.status", ownerDetail: { status } }),
-      onFallback: (from, to, cause) => send({ kind: "model.fallback", from, to, ...(cause ? { cause } : {}) }),
+      onFallback: (from, to) => send({ kind: "model.fallback", from, to }),
       onGuidanceInjected: (text, row) => {
         if (row.roundBoundary) hasFinalAnswer = false;
         if (row.steering && suggestionInput !== undefined) suggestionInput = text;

@@ -1,5 +1,5 @@
 import "../../../../../test/renderer/setup.js";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeMockAveApi, makeMockAveNamespace } from "../../../../../test/renderer/mock-ave-api.js";
 import { DEFAULT_SETTINGS } from "../../../../data/settings-defaults.js";
@@ -57,7 +57,7 @@ function host(initial: Partial<OrchestratorSettings> = {}, proposedEasy: ChatRou
       models = [...models, { ...entry, ...(consent ? { consentedAt: "2026-01-02T03:04:05.000Z" } : {}) }];
       return { ok: true, latencyMs: 210, models };
     }),
-    decisionModelCheck: vi.fn(async () => ({ ok: true, latencyMs: 210 })),
+    decisionModelCheck: vi.fn(async (): Promise<object> => ({ ok: true, latencyMs: 210 })),
     decisionModelRemove: vi.fn(async () => { models = []; return { ok: true, models }; }),
     hasApiKey: vi.fn(async (id: string) => id === "openai"),
   };
@@ -124,8 +124,10 @@ describe("the page Agent setup", () => {
     await pickModel("near-judge");
     const confirm = await screen.findByTestId("agent-setup-confirm");
     expect(confirm).toBeDisabled();
-    expect(screen.getAllByRole("checkbox", { checked: false }).length).toBeGreaterThanOrEqual(2);
-    fireEvent.click(screen.getByRole("checkbox", { name: t("agentSetup.runsHere") }));
+    const answers = within(screen.getByTestId("agent-setup-consent"));
+    expect(answers.getAllByRole("radio", { checked: false })).toHaveLength(2);
+    expect(answers.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(answers.getByRole("radio", { name: t("agentSetup.runsHere") }));
     fireEvent.click(confirm);
     await waitFor(() => { expect(calls.decisionModelAdd).toHaveBeenCalledWith(expect.objectContaining({ runsOnThisComputer: true, consent: false })); });
     // Picking a judge alone does not turn anything on.
@@ -162,12 +164,15 @@ describe("the page Agent setup", () => {
     await openPage(api);
     fireEvent.click(screen.getByTestId("agent-setup-by-task"));
     await pickModel("near-judge");
-    fireEvent.click(await screen.findByRole("checkbox", { name: t("agentSetup.runsHere") }));
+    fireEvent.click(await screen.findByRole("radio", { name: t("agentSetup.runsHere") }));
     fireEvent.click(screen.getByTestId("agent-setup-confirm"));
     const check = await screen.findByTestId("agent-setup-check");
     expect(screen.getByTestId("agent-setup-judge")).toHaveFocus();
     fireEvent.click(check);
     expect(await screen.findByText(t("agentSetup.answered", { seconds: "0.2" }))).toBeTruthy();
+    calls.decisionModelCheck.mockResolvedValueOnce({ ok: true, latencyMs: 2_400, tooSlow: true });
+    fireEvent.click(check);
+    expect(await screen.findByText(t("agentSetup.tooSlow", { seconds: "2.4" }))).toBeTruthy();
     screen.getByTestId("agent-setup-remove").focus();
     fireEvent.click(screen.getByTestId("agent-setup-remove"));
     await waitFor(() => { expect(calls.decisionModelRemove).toHaveBeenCalled(); });
@@ -193,7 +198,7 @@ describe("the page Agent setup", () => {
 });
 
 describe("Auto in the composer's list", () => {
-  const view: ConversationModelView = { sessionId: "s1", own: null, pick: null, automatic: false, auto: "setup", picksHere: false, hard: "heavy", easy: null };
+  const view: ConversationModelView = { sessionId: "s1", own: null, pick: null, automatic: false, movesUp: false, auto: "setup", picksHere: false, hard: "heavy", easy: null };
   const openCard = (api: unknown, over: Partial<ConversationModelView> = {}) => {
     window.aveApi = api as never;
     const choose = vi.fn(async () => null);
@@ -215,11 +220,20 @@ describe("Auto in the composer's list", () => {
     expect(await screen.findByTestId("agent-setup-easy")).toHaveTextContent("light");
     fireEvent.click(screen.getByTestId("agent-setup-judge"));
     await pickModel("near-judge");
-    fireEvent.click(await screen.findByRole("checkbox", { name: t("agentSetup.runsHere") }));
+    fireEvent.click(await screen.findByRole("radio", { name: t("agentSetup.runsHere") }));
     fireEvent.click(screen.getByTestId("agent-setup-confirm"));
     await waitFor(() => { expect(saved()).toMatchObject({ mode: "by-task", easy: EASY, judge: { model: "near-judge" } }); });
     fireEvent.click(await screen.findByRole("button", { name: t("agentSetup.done") }));
     expect(onPicked).toHaveBeenCalledOnce();
+  });
+
+  it("says where new chats get their model, unless it is chosen for them", () => {
+    const { api } = host();
+    openCard(api, { picksHere: true });
+    expect(screen.getByTestId("model-picker-scope")).toHaveTextContent(t("modelPick.newChats"));
+    cleanup();
+    openCard(api, { auto: "ready", picksHere: true });
+    expect(screen.queryByTestId("model-picker-scope")).toBeNull();
   });
 
   it("gives the choice back, and is marked while the orchestrator chooses", async () => {

@@ -88,6 +88,19 @@ describe("decision model settings", () => {
     await expect(call(SETTINGS.decisionModelCheck, { ref })).resolves.toEqual({ ok: true, latencyMs: expect.any(Number) });
   });
 
+  it("asks a slow model a second time, when its loading no longer counts, and says when it stays too slow", async () => {
+    stored = [{ ...draft, runsOnThisComputer: true }];
+    const answer = send.getMockImplementation();
+    const slowly = async (...args: Parameters<typeof fetch>) => { await new Promise((resolve) => setTimeout(resolve, 1_050)); return answer?.(...args) ?? new Response(); };
+    send.mockImplementationOnce(slowly);
+    const warm = await call(SETTINGS.decisionModelCheck, { ref }) as { latencyMs: number };
+    expect(warm).toEqual({ ok: true, latencyMs: expect.any(Number) });
+    expect(warm.latencyMs).toBeLessThan(1_000);
+    expect(send).toHaveBeenCalledTimes(2);
+    send.mockImplementation(slowly);
+    await expect(call(SETTINGS.decisionModelCheck, { ref })).resolves.toMatchObject({ ok: true, tooSlow: true });
+  });
+
   it("replaces a model added again and removes it", async () => {
     await call(SETTINGS.decisionModelAdd, { ...draft, consent: true });
     await call(SETTINGS.decisionModelAdd, { ...draft, inputLimitBytes: 32_000, consent: true });
