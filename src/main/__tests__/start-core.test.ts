@@ -43,6 +43,8 @@ it("owns the stops before any listener starts and gives both listeners one timel
     const { conversationSurfaceRuntime, conversationCommandPort } = core;
     const shared = { conversationSurfaceRuntime, conversationCommandPort };
     expect(transports.maybeStartLocalApiServer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(shared));
+    // Without them the local API cannot change settings or plugins, which is the limit of `--serve`.
+    for (const key of ["settings", "mutations"]) expect(transports.maybeStartLocalApiServer.mock.lastCall?.[0]).not.toHaveProperty(key);
     expect(transports.maybeStartTailnetObserverServer).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ ...shared, tailnetPairedSharingRuntime: null }),
     );

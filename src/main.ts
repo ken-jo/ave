@@ -800,7 +800,7 @@ app.on("activate", () => {
 // has flushed the transcript, the audit log and the trace, which is why the
 // exec branch keeps `app.quit()` and the code is applied here rather than there.
 app.on("will-quit", (event) => {
-  // The file log is closed by now, so this reaches the console log only.
+  // After a cleanup the file log is closed, so this usually reaches the console log only.
   log.info("app will quit");
   if (execRequest === null && !guiBootstrapFailed) return;
   if (typeof process.exitCode !== "number") return;

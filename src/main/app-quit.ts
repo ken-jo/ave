@@ -255,6 +255,8 @@ async function finishIncompleteBootShutdown(result: { status: "completed" | "fai
     await forceKillAllTerminalsForShutdown(0);
     await releaseOsSandboxAfterIncompleteShutdown(reason);
     log.error({ status: result.status }, "incomplete host bootstrap cleanup did not complete");
+  } else {
+    log.info("shutdown cleanup completed");
   }
   await flushLogDestinations();
   closeFileLogSink();
