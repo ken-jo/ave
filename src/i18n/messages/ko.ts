@@ -1436,6 +1436,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   // be_streamCollector
   "be_streamCollector.runtimeUnauthenticated": "구독 실행 환경의 배포자를 확인할 수 없습니다. 공식 설치 안내에 따라 서명을 확인하거나 다시 설치한 뒤 다시 확인하세요.",
   "be_streamCollector.runtimeReleaseMetadataUnavailable": "구독 실행 환경의 릴리스를 확인하지 못했습니다. Linux에서는 downloads.claude.ai에서 Anthropic이 서명한 릴리스 매니페스트를 받아 확인하는데, 이 호스트에 연결할 수 없었습니다. downloads.claude.ai로의 HTTPS 연결(직접 또는 시스템 프록시 경유)을 허용한 뒤 다시 확인하세요. 오프라인으로 확인을 건너뛰는 방법은 없습니다.",
+  "be_streamCollector.subscriptionOutputRefused": "설치된 CLI의 응답 형식을 이 버전의 Ave가 받아들이지 못해 중단했습니다. 다시 시도해도 해결되지 않습니다. Ave와 CLI를 업데이트하거나 설정에서 다른 제공자를 선택하세요.",
+  "be_streamCollector.subscriptionSignInRejected": "구독 서비스가 로그인을 거부했습니다. 설정에서 구독에 다시 로그인하고, 계정과 요금제가 활성 상태인지 확인하세요.",
+  "be_streamCollector.subscriptionUsageLimit": "구독 사용 한도에 도달했거나 결제 확인이 필요합니다. 한도가 초기화될 때까지 기다리거나, 계정을 확인하거나, 설정에서 다른 제공자를 선택하세요.",
   "be_streamCollector.nativeRuntimeRequired": "이 구독 실행 환경은 네이티브 설치가 필요합니다. claude install 또는 공식 네이티브 설치 프로그램으로 설치한 다음 npm으로 설치한 복사본을 제거하고 다시 확인하세요.",
   "be_streamCollector.imageInputUnsupported": "대화에 포함된 이미지를 선택한 모델로 보낼 수 없습니다. 이미지를 받는 모델로 바꾸거나, 이미지가 없는 새 대화를 시작해 주세요.",
   "be_streamCollector.providerRefusal": "모델이 이 요청에 대한 답변을 거절해 이번 응답은 저장하지 않았습니다. 다시 시도하려면 요청을 바꿔 쓰거나 새 대화를 시작해 주세요.",

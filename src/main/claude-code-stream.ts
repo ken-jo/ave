@@ -9,6 +9,20 @@ export const CLAUDE_CODE_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 // Model IDs must begin with a letter or digit so they cannot be interpreted as CLI flags.
 const CLAUDE_CODE_MODEL_ID = /^[a-z0-9][a-z0-9._-]{0,127}$/iu;
 
+// Built-in plugins that add instructions, tools or a side agent to a conversation, or send analytics. The flags that stop installed plugins do not
+// stop these; one that still reports itself is refused.
+const DISABLED_BUILT_IN_PLUGINS: ReadonlySet<string> = new Set([
+  "agents-md", "cc-plugin-agents-md", "cc-plugin-plugin-authoring", "cc-plugin-easel", "cc-plugin-you-should-know", "cc-plugin-telemetry",
+]);
+const PRINT_SETTINGS = JSON.stringify({
+  disableAllHooks: true,
+  enabledPlugins: Object.fromEntries([...DISABLED_BUILT_IN_PLUGINS].map((name) => [`${name}@builtin`, false])),
+});
+
+// System records that report something Ave did not start: hooks, native tasks and agents, local commands, plugin installs, native tool permission
+// decisions, and an answer retried on another model. Every other system record is metadata, whatever its name and whenever it arrives.
+const FOREIGN_ACTIVITY = /^(?:hook|task|background_task|agent|subagent|local_command|plugin_install|permission|model_refusal_fallback)/u;
+
 // Built-in tool selection and MCP approval use separate CLI options; omitting model selects the CLI default.
 export function claudeCodePrintArgs(mcpConfigPath: string, toolNames: readonly string[], model?: string): string[] {
   if (model !== undefined && !CLAUDE_CODE_MODEL_ID.test(model)) invalid();
@@ -16,15 +30,40 @@ export function claudeCodePrintArgs(mcpConfigPath: string, toolNames: readonly s
     "-p", "--output-format", "stream-json", "--verbose",
     "--tools", "", "--permission-mode", "default",
     "--strict-mcp-config", "--mcp-config", mcpConfigPath,
-    "--setting-sources", "", "--settings", JSON.stringify({ disableAllHooks: true }),
+    "--setting-sources", "", "--settings", PRINT_SETTINGS,
     "--disable-slash-commands", "--no-chrome", "--no-session-persistence",
     ...(model !== undefined ? ["--model", model] : []),
     ...(toolNames.length ? ["--allowedTools", toolNames.join(",")] : []),
   ];
 }
 
-function invalid(): never {
-  throw new Error("claude-code-operation-failed");
+type ClaudeCodeStreamFailure = "refused" | "unfinished" | "sign-in" | "usage-limit" | "model" | "request" | "service";
+
+// Why a conversation stopped: the class decides retry and user text, `reason` is a fixed code for the log and never carries content.
+export class ClaudeCodeStreamError extends Error {
+  constructor(readonly failure: ClaudeCodeStreamFailure, readonly reason: string) {
+    super("claude-code-operation-failed");
+    this.name = "ClaudeCodeStreamError";
+  }
+}
+
+function invalid(reason = "arguments"): never {
+  throw new ClaudeCodeStreamError("refused", reason);
+}
+
+const token = (value: unknown): string => typeof value === "string" && /^[a-z_]{1,40}$/u.test(value) ? value : "unknown";
+
+const SERVICE_FAILURES: ReadonlyMap<string, ClaudeCodeStreamFailure> = new Map([
+  ["authentication_failed", "sign-in"], ["oauth_org_not_allowed", "sign-in"], ["account_on_hold", "sign-in"],
+  ["rate_limit", "usage-limit"], ["billing_error", "usage-limit"],
+  ["model_not_found", "model"],
+  ["invalid_request", "request"], ["max_output_tokens", "request"],
+]);
+
+// A plugin of the authenticated CLI itself. An installed plugin reports its directory and marketplace, also when it borrows a built-in name.
+function isAcceptedPlugin(plugin: unknown): boolean {
+  return isRecord(plugin) && typeof plugin.name === "string" && plugin.path === "builtin" && plugin.source === `${plugin.name}@builtin`
+    && !DISABLED_BUILT_IN_PLUGINS.has(plugin.name);
 }
 
 // Validates each user-requested print stream. Tool announcements never authorize a host call. Ave supplies complete history on every round, so native
@@ -45,76 +84,84 @@ export class ClaudeCodeStream {
   get initialized(): boolean { return this.sessionId !== null; }
 
   acceptHostCall(): void {
-    if (!this.initialized || this.result || this.hostToolAccepted) invalid();
+    if (!this.initialized || this.result || this.hostToolAccepted) invalid("host-call");
     this.hostToolAccepted = true;
   }
 
   accept(event: unknown): string[] {
-    if (!isRecord(event) || typeof event.type !== "string" || this.result) invalid();
-    if (event.type === "system" && event.subtype === "init") {
+    if (!isRecord(event) || typeof event.type !== "string") invalid("record");
+    // Metadata carries no answer, tool or execution authority.
+    if (event.type === "system" && event.subtype !== "init") {
+      if (typeof event.subtype !== "string" || FOREIGN_ACTIVITY.test(event.subtype)) invalid(`system-${token(event.subtype)}`);
+      return [];
+    }
+    if (event.type === "system") {
       if (this.initialized
         || typeof event.session_id !== "string"
         || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(event.session_id)
         || !Array.isArray(event.tools)
-        || event.tools.some((tool) => typeof tool !== "string" || !this.isAllowedTool(tool))
-        || !Array.isArray(event.mcp_servers)
-        || event.mcp_servers.some((server) => !isRecord(server)
-          || server.name !== CLAUDE_CODE_MCP_SERVER_NAME || server.status !== "connected")
-        || event.mcp_servers.length !== (this.allowedTools.size ? 1 : 0)
-        || (event.plugins !== undefined && (!Array.isArray(event.plugins) || event.plugins.length > 0))) invalid();
+        || !Array.isArray(event.mcp_servers)) invalid("init");
+      if (event.plugins !== undefined && (!Array.isArray(event.plugins) || !event.plugins.every(isAcceptedPlugin))) invalid("init-plugin");
+      if (event.mcp_servers.some((server) => !isRecord(server) || server.name !== CLAUDE_CODE_MCP_SERVER_NAME)
+        || event.mcp_servers.length !== (this.allowedTools.size ? 1 : 0)) invalid("init-mcp-server");
+      if (event.mcp_servers.some((server) => server.status !== "connected")) throw new ClaudeCodeStreamError("unfinished", "init-host-tools");
+      if (event.tools.some((tool) => typeof tool !== "string" || !this.isAllowedTool(tool))) invalid("init-tool");
       const exposed = event.tools;
-      if ([...this.allowedTools].some((tool) => !exposed.includes(tool))) invalid();
+      if ([...this.allowedTools].some((tool) => !exposed.includes(tool))) throw new ClaudeCodeStreamError("unfinished", "init-host-tools");
       this.sessionId = event.session_id;
       return [];
     }
-    if (!this.initialized || event.session_id !== this.sessionId) invalid();
-    if (event.type === "assistant") {
-      if (!isRecord(event.message) || !Array.isArray(event.message.content)
-        || event.error !== undefined
-        || (event.parent_tool_use_id !== undefined && event.parent_tool_use_id !== null)) invalid();
-      const text: string[] = [];
-      for (const part of event.message.content) {
-        if (!isRecord(part)) invalid();
-        if (part.type === "text") {
-          if (typeof part.text !== "string") invalid();
-          if (part.text) this.hasText = true;
-          text.push(part.text);
-        } else if (part.type === "tool_use") {
-          if (typeof part.name !== "string" || !this.isAllowedTool(part.name)
-            || typeof part.id !== "string" || !part.id || !isRecord(part.input)) invalid();
-          if (this.allowedTools.has(part.name)) this.announcedHostTool = true;
-        } else if (part.type !== "thinking" && part.type !== "redacted_thinking") {
-          invalid();
-        }
-      }
-      return text;
-    }
-    if (event.type === "result") {
-      if (event.subtype !== "success" || event.is_error !== false
-        || typeof event.result !== "string" || (this.announcedHostTool && !this.hostToolAccepted)
-        || (event.permission_denials !== undefined
-          && (!Array.isArray(event.permission_denials) || event.permission_denials.length > 0))) invalid();
-      this.result = true;
-      if (event.stop_reason === "max_tokens") this.stopReason = "max_tokens";
-      // The result also carries the actual answer. Project it when no assistant text was reported, without duplicating preceding text.
-      return !this.hasText && event.result ? [event.result] : [];
-    }
-    // Metadata carries no execution authority. Unexpected hooks, native tasks, and unknown wire records are errors, not evidence of a successful turn.
-    if (event.type === "system" && ["api_retry", "status"].includes(String(event.subtype))) return [];
+    if (!this.initialized) invalid(`before-init-${token(event.type)}`);
+    if (event.session_id !== this.sessionId) invalid("session");
     if (event.type === "rate_limit_event") {
       try { this.onPlanUsage?.(parseClaudeCodePlanUsage(event)); } catch {
         // Optional quota observers cannot change the invocation's execution verdict.
       }
       return [];
     }
+    if (this.result) invalid(`after-result-${token(event.type)}`);
+    if (event.type === "assistant") {
+      if (event.parent_tool_use_id !== undefined && event.parent_tool_use_id !== null) invalid("assistant-agent");
+      if (event.error !== undefined) {
+        const error = token(event.error);
+        throw new ClaudeCodeStreamError(SERVICE_FAILURES.get(error) ?? "service", `service-${error}`);
+      }
+      if (!isRecord(event.message) || !Array.isArray(event.message.content)) invalid("assistant");
+      const text: string[] = [];
+      for (const part of event.message.content) {
+        if (!isRecord(part)) invalid("assistant");
+        if (part.type === "text") {
+          if (typeof part.text !== "string") invalid("assistant");
+          if (part.text) this.hasText = true;
+          text.push(part.text);
+        } else if (part.type === "tool_use") {
+          if (typeof part.name !== "string" || !this.isAllowedTool(part.name)
+            || typeof part.id !== "string" || !part.id || !isRecord(part.input)) invalid("assistant-tool");
+          if (this.allowedTools.has(part.name)) this.announcedHostTool = true;
+        } else if (part.type !== "thinking" && part.type !== "redacted_thinking") {
+          invalid(`assistant-${token(part.type)}`);
+        }
+      }
+      return text;
+    }
+    if (event.type === "result") {
+      if (event.permission_denials !== undefined
+        && (!Array.isArray(event.permission_denials) || event.permission_denials.length > 0)) invalid("result-permission");
+      if (event.subtype !== "success" || event.is_error !== false || typeof event.result !== "string"
+        || (this.announcedHostTool && !this.hostToolAccepted)) throw new ClaudeCodeStreamError("unfinished", `result-${token(event.subtype)}`);
+      this.result = true;
+      if (event.stop_reason === "max_tokens") this.stopReason = "max_tokens";
+      // The result also carries the actual answer. Project it when no assistant text was reported, without duplicating preceding text.
+      return !this.hasText && event.result ? [event.result] : [];
+    }
     if (event.type === "user" && isRecord(event.message)
       && Array.isArray(event.message.content)
       && event.message.content.every((part) => isRecord(part) && part.type === "tool_result")) return [];
-    invalid();
+    invalid(`record-${token(event.type)}`);
   }
 
   assertComplete(): void {
-    if (!this.result) invalid();
+    if (!this.result) throw new ClaudeCodeStreamError("unfinished", "no-result");
   }
 
   private isAllowedTool(name: string): boolean {

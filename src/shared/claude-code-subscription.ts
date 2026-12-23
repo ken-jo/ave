@@ -56,6 +56,12 @@ export type ClaudeCodeSubscriptionErrorCode =
   | "claude-code-runtime-unavailable"
   | "claude-code-login-in-progress"
   | "claude-code-login-failed"
+  /** The service refused the CLI's sign-in, or the account it belongs to. */
+  | "claude-code-sign-in-rejected"
+  /** The account's usage limit or billing stops the request. */
+  | "claude-code-usage-limit"
+  | "claude-code-model-unavailable"
+  | "claude-code-request-rejected"
   | "claude-code-operation-failed";
 
 export function claudeCodeSubscriptionStatus(

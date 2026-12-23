@@ -234,6 +234,8 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "subscription-runtime-unauthenticated": "formatIpcError.subscriptionRuntimeUnauthenticated",
   "subscription-runtime-release-metadata-unavailable": "formatIpcError.subscriptionRuntimeReleaseMetadataUnavailable",
   "subscription-model-not-supported": "formatIpcError.subscriptionModelNotSupported",
+  "subscription-sign-in-rejected": "be_streamCollector.subscriptionSignInRejected",
+  "subscription-usage-limit": "be_streamCollector.subscriptionUsageLimit",
   "subscription-logout-not-supported": "formatIpcError.subscriptionLogoutNotSupported",
   "subscription-provider-not-supported": "formatIpcError.subscriptionProviderNotSupported",
 

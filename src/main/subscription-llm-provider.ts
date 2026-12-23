@@ -200,12 +200,13 @@ function subscriptionFailure(
     };
   }
 
-  // Host-owned unavailable results use safe renderer text and bypass transient network retry budgets.
+  // Results that another attempt cannot change use safe renderer text and bypass transient network retry budgets.
   if (
     failure instanceof SubscriptionRuntimeServiceError
     && (failure.code === "subscription-chat-unavailable" || failure.code === "subscription-model-not-supported"
       || failure.code === "subscription-runtime-native-required" || failure.code === "subscription-runtime-unauthenticated"
-      || failure.code === "subscription-runtime-release-metadata-unavailable")
+      || failure.code === "subscription-runtime-release-metadata-unavailable" || failure.code === "subscription-runtime-incompatible"
+      || failure.code === "subscription-sign-in-rejected" || failure.code === "subscription-usage-limit")
   ) {
     return {
       type: "error",
@@ -223,7 +224,13 @@ function subscriptionFailure(
               ? "subscription runtime publisher could not be authenticated"
               : failure.code === "subscription-runtime-release-metadata-unavailable"
                 ? "subscription runtime release metadata unavailable"
-                : "subscription runtime chat unavailable",
+                : failure.code === "subscription-runtime-incompatible"
+                  ? "subscription runtime output refused"
+                  : failure.code === "subscription-sign-in-rejected"
+                    ? "subscription sign-in rejected"
+                    : failure.code === "subscription-usage-limit"
+                      ? "subscription usage limit reached"
+                      : "subscription runtime chat unavailable",
       },
     };
   }

@@ -43,7 +43,8 @@ type SpawnClaude = (
 ) => ChildProcess;
 
 export class ClaudeCodeSubscriptionError extends Error {
-  constructor(readonly code: ClaudeCodeSubscriptionErrorCode) {
+  // `reason` is a fixed code for the log; it never carries CLI output.
+  constructor(readonly code: ClaudeCodeSubscriptionErrorCode, readonly reason?: string) {
     super(code);
     this.name = "ClaudeCodeSubscriptionError";
   }

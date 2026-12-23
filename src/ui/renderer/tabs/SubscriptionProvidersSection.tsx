@@ -176,6 +176,8 @@ export const ERROR_MESSAGE_KEYS: Record<SubscriptionProviderErrorCode, string> =
   "subscription-logout-not-supported": "subscriptionProvidersSection.errorLogoutNotSupported",
   "subscription-chat-unavailable": "subscriptionProvidersSection.errorChatUnavailable",
   "subscription-model-not-supported": "formatIpcError.subscriptionModelNotSupported",
+  "subscription-sign-in-rejected": "be_streamCollector.subscriptionSignInRejected",
+  "subscription-usage-limit": "be_streamCollector.subscriptionUsageLimit",
   "subscription-operation-failed": "subscriptionProvidersSection.errorOperationFailed",
 };
 

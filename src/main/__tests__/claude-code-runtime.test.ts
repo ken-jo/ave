@@ -263,7 +263,6 @@ describe("CLI conversation boundary", () => {
   it.each([
     ["empty output", []],
     ["missing result", [init(), assistant()]],
-    ["errored assistant", [init(), { ...assistant(), error: "authentication_failed" }]],
     ["failed result", [init(), result({ subtype: "error_during_execution", is_error: true })]],
     ["missing is_error", [init(), result({ is_error: undefined })]],
     ["native tool", [init(), assistant([{ type: "tool_use", id: "call", name: "Bash", input: {} }])]],
@@ -272,14 +271,66 @@ describe("CLI conversation boundary", () => {
     ["session changed", [init(), result({ session_id: "another-session" })]],
     ["denied permission", [init(), result({ permission_denials: [{ tool_name: "Bash" }] })]],
     ["startup hook", [{ type: "system", subtype: "hook_started", session_id: SESSION }]],
+    ["sub-agent", [init(), { type: "system", subtype: "task_started", session_id: SESSION }]],
+    ["native permission decision", [init(), { type: "system", subtype: "permission_denied", session_id: SESSION }]],
+    ["another model", [init(), { type: "system", subtype: "model_refusal_fallback", session_id: SESSION }]],
+    ["agent answer", [init(), { ...assistant(), parent_tool_use_id: "toolu_1" }]],
+    ["unknown record", [init(), { type: "tool_progress", session_id: SESSION }]],
     ["plugin", [{ ...init(), plugins: [{ name: "unexpected" }] }]],
+    ["plugin with a built-in name", [{ ...init(), plugins: [{ name: "cc-plugin-privacy", path: "/home/example/cc-plugin-privacy", source: "cc-plugin-privacy@inline" }] }]],
+    ["disabled built-in plugin", [{ ...init(), plugins: [{ name: "cc-plugin-agents-md", path: "builtin", source: "cc-plugin-agents-md@builtin" }] }]],
     ["extra result", [init(), result(), result()]],
   ])("rejects %s instead of synthesizing success", async (name, records) => {
     const h = await conversation(); const failure = rejection(collect(h.runtime.streamTurn("hello")));
     const child = await h.started; for (const record of records) child.send(record); child.close();
-    expect(await failure).toMatchObject({ code: ["native catalog", "plugin"].includes(name)
-      ? "claude-code-runtime-incompatible" : "claude-code-operation-failed" });
+    expect(await failure).toMatchObject({ code: ["empty output", "missing result", "failed result", "missing is_error"].includes(name)
+      ? "claude-code-operation-failed" : "claude-code-runtime-incompatible", reason: expect.stringMatching(/^[a-z][a-z_-]{1,60}$/u) });
     expect(readdirSync(h.runtimeTempDir)).toEqual([]);
+  });
+
+  // Lines the CLI wrote for a local fake service, started with Ave's own arguments; only paths are replaced.
+  const recorded = JSON.parse(readFileSync(new URL("./fixtures/claude-code-stream-2.1.357.json", import.meta.url), "utf8")) as
+    Record<"answer" | "signInRejected", unknown[]>;
+
+  it("completes a recorded conversation with metadata before init and between answers", async () => {
+    const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
+    for (const record of recorded.answer) child.send(record); child.close();
+    expect(await done).toEqual([{ type: "text_delta", text: "pong" }, { type: "message_complete", stopReason: "end_turn" }]);
+  });
+
+  it("reports a recorded sign-in rejection as such", async () => {
+    const h = await conversation(); const failure = rejection(collect(h.runtime.streamTurn("hello"))); const child = await h.started;
+    for (const record of recorded.signInRejected) child.send(record); child.close();
+    expect(await failure).toMatchObject({ code: "claude-code-sign-in-rejected", reason: "service-authentication_failed" });
+  });
+
+  it("ignores metadata with a name it does not know, before init, between records and after the result", async () => {
+    const h = await conversation(); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
+    const metadata = { type: "system", subtype: "added_by_a_later_release", session_id: "another-session" };
+    for (const record of [metadata, init(), metadata, assistant(), result(), metadata]) child.send(record); child.close();
+    expect(await done).toEqual([{ type: "text_delta", text: "hello" }, { type: "message_complete", stopReason: "end_turn" }]);
+  });
+
+  it.each([
+    ["rate_limit", "claude-code-usage-limit", "service-rate_limit"],
+    ["model_not_found", "claude-code-model-unavailable", "service-model_not_found"],
+    ["invalid_request", "claude-code-request-rejected", "service-invalid_request"],
+    ["server_error", "claude-code-operation-failed", "service-server_error"],
+    ["Private text: 401", "claude-code-operation-failed", "service-unknown"],
+  ])("maps the service error %s to a fixed code without its text", async (error, code, reason) => {
+    const h = await conversation(); const failure = rejection(collect(h.runtime.streamTurn("hello"))); const child = await h.started;
+    child.send(init()); child.send({ ...assistant([{ type: "text", text: "private service text" }]), error }); child.close();
+    const thrown = await failure;
+    expect(thrown).toMatchObject({ code, reason });
+    expect(JSON.stringify(thrown)).not.toContain("rivate");
+  });
+
+  it("names a refused system record only by a plain subtype", async () => {
+    for (const [subtype, reason] of [["hook_started", "system-hook_started"], ["hook Private/path", "system-unknown"]]) {
+      const h = await conversation(); const failure = rejection(collect(h.runtime.streamTurn("hello"))); const child = await h.started;
+      child.send({ type: "system", subtype, session_id: SESSION }); child.close();
+      expect(await failure).toMatchObject({ code: "claude-code-runtime-incompatible", reason });
+    }
   });
 
   it.each(["not json\n", "{\"type\":", "garbage"]) ("rejects malformed tail %s after a valid result", async (tail) => {
@@ -933,11 +984,13 @@ describe("Claude Code CLI discovery", () => {
 
 describe("Claude service integration", () => {
   it.each([
-    ["failed result", "subscription-operation-failed"],
-    ["unsupported startup", "subscription-runtime-incompatible"],
-    ["unsupported catalog", "subscription-runtime-incompatible"],
-    ["provider startup", "subscription-operation-failed"],
-  ])("revokes %s and re-verifies before the next session", async (failure, code) => {
+    ["failed result", "subscription-operation-failed", "result-success"],
+    ["unsupported startup", "subscription-runtime-incompatible", "arguments"],
+    ["unsupported catalog", "subscription-runtime-incompatible", "init-mcp-server"],
+    ["provider startup", "subscription-operation-failed", "exit-code"],
+    ["rejected sign-in", "subscription-sign-in-rejected", "service-authentication_failed"],
+    ["usage limit", "subscription-usage-limit", "service-rate_limit"],
+  ])("revokes %s and re-verifies before the next session", async (failure, code, reason) => {
     const directories = await paths(); const h = spawnHarness(); const audit = vi.fn();
     const namespace: FeatureNamespaceHandle = {
       dir: directories.runtimeHome,
@@ -965,9 +1018,11 @@ describe("Claude service integration", () => {
     if (failure === "unsupported startup") { child.stderr.write("error: unknown option '--strict-mcp-config'\n"); child.close(1); }
     else if (failure === "provider startup") { child.stderr.write("Error: service unavailable\n"); child.close(1); }
     else if (failure === "unsupported catalog") child.send(init(["Bash"]));
+    else if (failure === "rejected sign-in") { child.send(init()); child.send({ ...assistant(), error: "authentication_failed" }); child.close(); }
+    else if (failure === "usage limit") { child.send(init()); child.send({ ...assistant(), error: "rate_limit" }); child.close(); }
     else { child.send(init()); child.send(result({ is_error: true })); child.close(); }
     expect(await failed).toMatchObject({ code });
-    expect(audit).toHaveBeenCalledExactlyOnceWith({ provider: "claude-code", outcome: "session-failed" });
+    expect(audit).toHaveBeenCalledExactlyOnceWith({ provider: "claude-code", outcome: "session-failed", reason });
     expect((await service.getStatus("claude-code")).capabilities.chat).toBe(false);
     await service.openTextSession({ kind: "subscription", provider: "claude-code" });
     expect(verify).toHaveBeenCalledTimes(2);

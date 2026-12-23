@@ -1012,6 +1012,9 @@ describe("SubscriptionLlmProvider", () => {
     ["subscription-runtime-native-required", "native subscription runtime installation required"],
     ["subscription-runtime-unauthenticated", "subscription runtime publisher could not be authenticated"],
     ["subscription-runtime-release-metadata-unavailable", "subscription runtime release metadata unavailable"],
+    ["subscription-runtime-incompatible", "subscription runtime output refused"],
+    ["subscription-sign-in-rejected", "subscription sign-in rejected"],
+    ["subscription-usage-limit", "subscription usage limit reached"],
   ] as const)("reports %s without retrying or creating an API route", async (code, messagePreview) => {
     const service = {
       openTextSession: vi.fn(async () => {

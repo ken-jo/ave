@@ -354,6 +354,8 @@ export interface SubscriptionRuntimeAuditEvent {
   readonly provider: SubscriptionRuntimeId;
   readonly outcome: "host-request-rejected" | "model-fallback" | "session-failed";
   readonly requestKind?: string;
+  // A fixed code for why a session failed; never CLI output.
+  readonly reason?: string;
 }
 
 export type SubscriptionRuntimeAuditSink = (
@@ -659,6 +661,14 @@ export function subscriptionRuntimeErrorCode(error: unknown): SubscriptionRuntim
         return "subscription-login-in-progress";
       case "claude-code-login-failed":
         return "subscription-login-failed";
+      case "claude-code-sign-in-rejected":
+        return "subscription-sign-in-rejected";
+      case "claude-code-usage-limit":
+        return "subscription-usage-limit";
+      case "claude-code-model-unavailable":
+        return "subscription-model-not-supported";
+      case "claude-code-request-rejected":
+        return "subscription-chat-unavailable";
       default:
         return "subscription-operation-failed";
     }
@@ -1777,9 +1787,10 @@ export class SubscriptionRuntimeService {
     this.emitAudit({ provider, outcome: "host-request-rejected", requestKind });
   }
 
-  private sessionFailed(provider: SubscriptionRuntimeId): void {
+  private sessionFailed(provider: SubscriptionRuntimeId, error: unknown): void {
     this.invalidateSafety(provider);
-    this.emitAudit({ provider, outcome: "session-failed" });
+    const reason = error instanceof ClaudeCodeSubscriptionError ? error.reason : undefined;
+    this.emitAudit({ provider, outcome: "session-failed", ...(reason === undefined ? {} : { reason }) });
   }
 
   private emitAudit(event: SubscriptionRuntimeAuditEvent): void {
@@ -1821,7 +1832,7 @@ export class SubscriptionRuntimeService {
           await session.cancelActiveTurn();
         } catch (error) {
           if (this.safetyEpochIsCurrent(session.provider, safetyEpoch)) {
-            this.sessionFailed(session.provider);
+            this.sessionFailed(session.provider, error);
           }
           throw stableError(error);
         }
@@ -1834,7 +1845,7 @@ export class SubscriptionRuntimeService {
           await session.stop();
         } catch (error) {
           if (this.safetyEpochIsCurrent(session.provider, safetyEpoch)) {
-            this.sessionFailed(session.provider);
+            this.sessionFailed(session.provider, error);
           }
           throw stableError(error);
         }
@@ -1878,7 +1889,7 @@ export class SubscriptionRuntimeService {
     } catch (error) {
       // User cancellation is an expected lifecycle event, not evidence that a previously verified subscription runtime became unsafe or unavailable.
       if (!isAbortError(error) && this.safetyEpochIsCurrent(session.provider, safetyEpoch)) {
-        this.sessionFailed(session.provider);
+        this.sessionFailed(session.provider, error);
       }
       throw stableError(error);
     }

@@ -206,6 +206,12 @@ describe("provider completion boundary", () => {
     ["en", "subscription-runtime-release-metadata-unavailable", "unknown", "The subscription runtime release could not be verified: on Linux, Ave checks Anthropic's signed release manifest from downloads.claude.ai, and that host could not be reached. Allow HTTPS access to downloads.claude.ai (directly or through the system proxy), then check again. Verification has no offline bypass."],
     ["ko", "subscription-runtime-release-metadata-unavailable", "unknown", "구독 실행 환경의 릴리스를 확인하지 못했습니다. Linux에서는 downloads.claude.ai에서 Anthropic이 서명한 릴리스 매니페스트를 받아 확인하는데, 이 호스트에 연결할 수 없었습니다. downloads.claude.ai로의 HTTPS 연결(직접 또는 시스템 프록시 경유)을 허용한 뒤 다시 확인하세요. 오프라인으로 확인을 건너뛰는 방법은 없습니다."],
     ["ko", "subscription-runtime-native-required", "unknown", "이 구독 실행 환경은 네이티브 설치가 필요합니다. claude install 또는 공식 네이티브 설치 프로그램으로 설치한 다음 npm으로 설치한 복사본을 제거하고 다시 확인하세요."],
+    ["en", "subscription-runtime-incompatible", "unknown", "The installed CLI answered in a way this version of Ave does not accept, so Ave stopped. Trying again will not help. Update Ave and the CLI, or choose another provider in Settings."],
+    ["en", "subscription-sign-in-rejected", "unknown", "The subscription service rejected the sign-in. Open Settings, sign in to the subscription again, and check that the account and plan are active."],
+    ["en", "subscription-usage-limit", "unknown", "The usage limit of your subscription is reached, or its billing needs attention. Wait until the limit resets, check the account, or choose another provider in Settings."],
+    ["ko", "subscription-runtime-incompatible", "unknown", "설치된 CLI의 응답 형식을 이 버전의 Ave가 받아들이지 못해 중단했습니다. 다시 시도해도 해결되지 않습니다. Ave와 CLI를 업데이트하거나 설정에서 다른 제공자를 선택하세요."],
+    ["ko", "subscription-sign-in-rejected", "unknown", "구독 서비스가 로그인을 거부했습니다. 설정에서 구독에 다시 로그인하고, 계정과 요금제가 활성 상태인지 확인하세요."],
+    ["ko", "subscription-usage-limit", "unknown", "구독 사용 한도에 도달했거나 결제 확인이 필요합니다. 한도가 초기화될 때까지 기다리거나, 계정을 확인하거나, 설정에서 다른 제공자를 선택하세요."],
   ] as const)("localizes %s %s without exposing diagnostics", async (locale, code, classification, userMessage) => {
     setLocale(locale);
     const result = await collectRoundStream({
