@@ -1,0 +1,146 @@
+import { describe, expect, it } from "vitest";
+import { requiredFixture } from "../../../../__tests__/support/required-fixture.js";
+import { t } from "../../../../i18n/runtime.js";
+import { fakeLlmSettings } from "../../../../shared/__tests__/fake-llm-settings.js";
+import type { LlmModelListCache } from "../../../../shared/llm-model-list.js";
+import type { LLMVendor } from "../../../../shared/llm-vendor-defaults.js";
+import { subscriptionRuntimeDescriptor, type SubscriptionRuntimeId } from "../../../../shared/subscription-runtime.js";
+import type { SubscriptionProviderView } from "../../tabs/SubscriptionProvidersSection.js";
+import {
+  apiModelOptions,
+  configuredApiRoutes,
+  favoriteModelOptions,
+  modelListStatesFromCache,
+  modelProviderTabs,
+  rememberedSubscriptionModels,
+  subscriptionModelOptions,
+  toggledModelPins,
+  unlistedSavedModel,
+  type ApiModelCatalog,
+} from "../model-options.js";
+
+describe("unlistedSavedModel", () => {
+  const catalogue = ["qwen3.8-27b-gguf", "qwen3.8-27b-nvfp4", "all-proxy-models"];
+
+  it("names a saved model the endpoint no longer lists", () => {
+    expect(unlistedSavedModel("qwen3.8-27b", catalogue)).toBe("qwen3.8-27b");
+  });
+
+  it("is quiet while the saved model is still served", () => {
+    expect(unlistedSavedModel("qwen3.8-27b-gguf", catalogue)).toBeNull();
+  });
+
+  it("has nothing to say before a catalogue has landed", () => {
+    expect(unlistedSavedModel("qwen3.8-27b", undefined)).toBeNull();
+    expect(unlistedSavedModel("qwen3.8-27b", [])).toBeNull();
+  });
+
+  it("ignores an empty selection", () => {
+    expect(unlistedSavedModel("  ", catalogue)).toBeNull();
+  });
+});
+
+const NOW = "2026-11-01T00:00:00Z";
+const listing = (vendor: LLMVendor, models: string[], baseUrl = ""): LlmModelListCache => ({
+  [`${vendor}\n${baseUrl}\n`]: { vendor, ...(baseUrl ? { baseUrl } : {}), endpoint: `${baseUrl || "https://api.example.test/v1"}/models`, models, complete: true, fetchedAt: NOW },
+});
+
+function apiCatalog(overrides: Partial<ApiModelCatalog> & { cache?: LlmModelListCache } = {}): ApiModelCatalog {
+  const { cache = {}, ...rest } = overrides;
+  return {
+    vendors: fakeLlmSettings({ provider: "openai", model: "gpt-5.4" }).vendors,
+    presets: new Map(),
+    modelLists: modelListStatesFromCache(cache),
+    modelListCache: cache,
+    credentialedIds: new Set(["openai"]),
+    activeRowId: "openai",
+    activeModel: "gpt-5.4",
+    ...rest,
+  };
+}
+const OPENAI_ROW = { label: "OpenAI", apiVendorId: "openai", modelListKey: "openai\n\n" };
+const offered = (catalog: ApiModelCatalog) => apiModelOptions(catalog, [OPENAI_ROW], { t });
+
+function planView(id: SubscriptionRuntimeId, status?: SubscriptionProviderView["status"]): SubscriptionProviderView {
+  const descriptor = subscriptionRuntimeDescriptor(id);
+  return {
+    descriptor: { ...descriptor, description: "", supportsLogout: descriptor.supportsManagedLogout },
+    ...(status === undefined ? {} : { status }),
+  };
+}
+const CONNECTED = { runtime: "ready", connection: "connected" } as const;
+
+describe("offered API models", () => {
+  it("leaves out a retired or deprecated model, saved or pinned", () => {
+    // o4-mini is deprecated in the bundled catalog; gpt-4o is missing from the provider's complete listing.
+    const options = offered(apiCatalog({ activeModel: "o4-mini", cache: listing("openai", ["gpt-5.4", "o4-mini"]) }));
+    expect(options.map((option) => option.modelId)).toEqual(["gpt-5.4"]);
+    expect(favoriteModelOptions(options, ["gpt-4o", "o4-mini", "gpt-5.4"]).map((option) => option.modelId)).toEqual(["gpt-5.4"]);
+  });
+
+  it("does not offer a favorite that only another endpoint of the provider lists", () => {
+    const cache = { ...listing("openai", ["gpt-5.4"]), ...listing("openai", ["gpt-4o"], "https://gateway.invalid/v1") };
+    const routes = configuredApiRoutes(apiCatalog({ cache }), null);
+    expect(routes).toEqual([{ vendorId: "openai", modelListKey: "openai\n\n" }]);
+    expect(favoriteModelOptions(offered(apiCatalog({ cache })), ["gpt-4o"])).toEqual([]);
+  });
+});
+
+describe("subscription models", () => {
+  it("offers a connected runtime's models with its default first", () => {
+    const options = subscriptionModelOptions([
+      planView("claude-code", { ...CONNECTED, models: [{ id: "claude-sonnet-5-5", label: "Sonnet 5.5" }] }),
+      planView("codex", { runtime: "ready", connection: "signed-out" }),
+    ], { t });
+    expect(options.map((option) => [option.value, option.modelId, option.pin])).toEqual([
+      ["claude-code::", t("llmTab.cliDefaultModel"), "subscription:claude-code:"],
+      ["claude-code::claude-sonnet-5-5", "Sonnet 5.5", "subscription:claude-code:claude-sonnet-5-5"],
+    ]);
+  });
+
+  it("offers what settings remember only until the runtime has answered", () => {
+    const remembered = rememberedSubscriptionModels(["gpt-5.4", "subscription:codex:plan-mini"], { provider: "codex", model: "plan-large" });
+    const values = (view: SubscriptionProviderView) => subscriptionModelOptions([view], { remembered, t }).map((option) => option.value);
+    expect(values(planView("codex"))).toEqual(["codex::plan-large", "codex::plan-mini"]);
+    expect(values(planView("codex", { ...CONNECTED, models: [{ id: "plan-large", label: "Plan Large" }] }))).toContain("codex::plan-large");
+    expect(values(planView("codex", { ...CONNECTED, models: [{ id: "plan-large", label: "Plan Large" }] }))).not.toContain("codex::plan-mini");
+    expect(values(planView("codex", { runtime: "ready", connection: "signed-out" }))).toEqual([]);
+  });
+});
+
+describe("provider tabs", () => {
+  it("gives a company's subscription and API key a tab each and keeps an unconnected provider's", () => {
+    const catalog = apiCatalog({ credentialedIds: new Set() });
+    const tabs = modelProviderTabs(catalog, [OPENAI_ROW], [
+      planView("codex", { ...CONNECTED, models: [{ id: "plan-large", label: "Plan Large" }] }),
+      planView("claude-code", { runtime: "ready", connection: "signed-out" }),
+      planView("kimi-code", { runtime: "not-configured", connection: "signed-out" }),
+    ], { t });
+    expect(tabs).toEqual([
+      expect.objectContaining({ id: "claude-code", problem: "not-connected" }),
+      { id: "codex", label: "OpenAI", kind: t("modelPicker.kindSubscription", { plan: "ChatGPT" }) },
+      { id: "api:openai", label: "OpenAI", kind: t("modelPicker.kindApiKey"), problem: "not-connected" },
+    ]);
+  });
+});
+
+describe("favorites of both kinds in one list", () => {
+  const api = offered(apiCatalog());
+  const plan = subscriptionModelOptions([planView("codex", { ...CONNECTED, models: [{ id: "plan-large", label: "Plan Large" }, { id: "gpt-5.4", label: "gpt-5.4" }] })], { t });
+  const all = [...api, ...plan];
+  const find = (value: string) => requiredFixture(all.find((option) => option.value === value));
+
+  it("stores a subscription model apart from an API model of the same name", () => {
+    const withApi = toggledModelPins([], find("api:openai::gpt-5.4"), all);
+    expect(withApi).toEqual(["gpt-5.4"]);
+    const both = toggledModelPins(withApi, find("codex::gpt-5.4"), all);
+    expect(both).toEqual(["gpt-5.4", "subscription:codex:gpt-5.4"]);
+    expect(favoriteModelOptions(all, both).map((option) => option.value)).toEqual(["api:openai::gpt-5.4", "codex::gpt-5.4"]);
+    expect(toggledModelPins(both, find("api:openai::gpt-5.4"), all)).toEqual(["subscription:codex:gpt-5.4"]);
+  });
+
+  it("still finds and removes a subscription model that settings pinned by its label", () => {
+    expect(favoriteModelOptions(all, ["Plan Large"]).map((option) => option.value)).toEqual(["codex::plan-large"]);
+    expect(toggledModelPins(["Plan Large", "gone"], find("codex::plan-large"), all)).toEqual(["gone"]);
+  });
+});

@@ -459,47 +459,68 @@ async function renderTab(api: MockApi, props: TabProps = {}) {
   };
 }
 
-/** Radix menus open on pointerdown, not click. */
+/** Radix menus open on pointerdown; the model chooser's popover opens on the click after it. */
 function openMenu(trigger: HTMLElement) {
   fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false, pointerType: "mouse" });
+  if (trigger.getAttribute("aria-expanded") === "false") fireEvent.click(trigger);
 }
 
-/**
- * The model chooser's contents, by the model id each row prints.
- *
- * The rendered text runs provider and id together in adjacent spans, so a
- * substring match on it can land on the wrong row; the id attribute is the
- * only unambiguous handle.
- */
-async function chooserModelIds(): Promise<string[]> {
-  if (!document.querySelector("[role='option']")) {
-    openMenu(screen.getByTestId(TEST_IDS.llmModelSelect));
+/** Runs `read` on each tab of the open chooser until it answers, and leaves that tab open; without tabs, or while a search
+ * replaces them, on what is shown. */
+function onEachTab<T>(read: () => T | undefined): T | undefined {
+  const shown = read();
+  if (shown !== undefined) return shown;
+  const tabs = [...document.querySelectorAll<HTMLElement>("[role='tablist'][aria-orientation='vertical'] [role='tab']")];
+  if (!tabs.some((tab) => tab.getAttribute("aria-selected") === "true")) return undefined;
+  for (const tab of tabs) {
+    fireEvent.click(tab);
+    const found = read();
+    if (found !== undefined) return found;
   }
-  return waitFor(() => {
-    const found = [...document.querySelectorAll<HTMLElement>("[role='option']")];
-    if (found.length === 0) throw new Error("the model chooser did not open");
-    return found.map((option) =>
-      option.querySelector("[data-model-id]")?.getAttribute("data-model-id") ?? "");
-  });
+  return undefined;
 }
 
-/** The open chooser's row for this model id. The chosen model is mirrored into the collapsed trigger as well, so the id
- * alone can land outside the list — only a match inside an option is the row. */
+const shownModelIds = () => [...document.querySelectorAll<HTMLElement>("[role='option']")].map((option) =>
+  option.querySelector("[data-model-id]")?.getAttribute("data-model-id") ?? "");
+
+/** The model ids the chooser offers over all its provider tabs, leaving the tab it opened on open. */
+async function chooserModelIds(): Promise<string[]> {
+  const trigger = screen.getByTestId(TEST_IDS.llmModelSelect);
+  if (trigger.getAttribute("aria-expanded") !== "true") openMenu(trigger);
+  await waitFor(() => assert.exists(document.querySelector("[data-model-row]")));
+  const openTab = document.querySelector<HTMLElement>("[data-tab-id][aria-selected='true']");
+  const ids: string[] = [];
+  for (const tab of document.querySelectorAll<HTMLElement>("[data-tab-id]:not([data-tab-id='favorites'])")) {
+    fireEvent.click(tab);
+    ids.push(...shownModelIds());
+  }
+  if (openTab) fireEvent.click(openTab);
+  return ids;
+}
+
+/** The open chooser's row for this model id, on whichever tab has it. The chosen model is mirrored into the collapsed trigger
+ * as well, so only a match inside an option is the row. */
 function chooserOption(modelId: string): HTMLElement {
-  const option = [...document.querySelectorAll(`[data-model-id="${modelId}"]`)]
+  const option = onEachTab(() => [...document.querySelectorAll(`[data-model-id="${modelId}"]`)]
     .map((node) => node.closest("[role='option']"))
-    .find((node): node is HTMLElement => node instanceof HTMLElement);
+    .find((node): node is HTMLElement => node instanceof HTMLElement));
   if (!option) throw new Error(`the chooser offers no ${modelId}`);
   return option;
 }
 
-/** The provider group a chooser row sits under, label included. */
+/** The provider group a chooser row sits under, by name. */
 function chooserGroupText(modelId: string): string {
-  const option = chooserOption(modelId);
-  return (option.closest("[data-model-provider]") ?? option.closest("[role='group']"))?.textContent ?? "";
+  return chooserOption(modelId).closest("[data-model-provider]")?.getAttribute("aria-label") ?? "";
 }
 
-/** Radix commits a chooser row on Enter, and only for the focused one. */
+/** A provider's section of the open tab or the search results. */
+function providerSection(providerId: string): HTMLElement {
+  const section = document.querySelector<HTMLElement>(`[data-model-provider="${providerId}"]`);
+  assert.exists(section);
+  return section;
+}
+
+/** Picks by keyboard. */
 function pickChooserOption(modelId: string) {
   const option = chooserOption(modelId);
   option.focus();
@@ -589,7 +610,9 @@ describe("LlmTab provider cards", () => {
     const trigger = screen.getByTestId("compaction-model");
     await waitFor(() => expect(trigger).toBeEnabled());
     openMenu(trigger);
-    const option = await screen.findByRole("option", { name: new RegExp(label) });
+    await screen.findByTestId("model-picker-list");
+    const option = onEachTab(() => screen.queryByRole("option", { name: new RegExp(label) }) ?? undefined);
+    assert.exists(option);
     fireEvent.click(option);
   }
 
@@ -893,7 +916,7 @@ describe("LlmTab provider cards", () => {
   it("keeps a saved selection outside the catalog without selecting a replacement", async () => {
     const { hooks } = await renderTab(makeApi({ hasApiKey: storedKeysFor("openai") }), { model: "saved-private-model" });
     expect(await chooserModelIds()).toContain("saved-private-model");
-    expect(chooserOption("saved-private-model")).toHaveAttribute("data-state", "checked");
+    expect(chooserOption("saved-private-model")).toHaveAttribute("aria-selected", "true");
     expect(hooks.selectApiVendorModel).not.toHaveBeenCalled();
   });
 
@@ -1948,17 +1971,17 @@ describe("LlmTab grouped model search", () => {
       await user.keyboard("[ArrowDown]");
     }
     expect(await chooserModelIds()).toContain("plain-model");
-    const input = screen.getByRole("textbox", { name: t("llmTab.modelSearchAriaLabel") });
-    const list = screen.getByRole("listbox");
-    const ids = () => within(screen.getByRole("listbox")).queryAllByRole("option").map((option) =>
+    const input = screen.getByRole("searchbox", { name: t("modelPicker.searchPlaceholder") });
+    if (!user) fireEvent.click(screen.getByTestId("model-picker-tab:api:openrouter"));
+    const ids = () => within(screen.getByTestId("model-picker-list")).queryAllByRole("option").map((option) =>
       option.querySelector("[data-model-id]")?.getAttribute("data-model-id"));
     const search = (query: string) => fireEvent.change(input, { target: { value: query } });
-    return { ...result, api, input, list, ids, search };
+    return { ...result, api, input, ids, search };
   }
 
   it("groups upstream prefixes by readable labels, preserving order within each group", async () => {
-    const { list } = await openSearchCatalogue();
-    const provider = within(list).getByRole("group", { name: getVendorOption("openrouter").label });
+    await openSearchCatalogue();
+    const provider = providerSection("api:openrouter");
     for (const [vendorId, modelId] of [
       ["claude", "anthropic/claude-fixture"],
       ["gemini", "google/gemini-fixture:free"],
@@ -1968,8 +1991,8 @@ describe("LlmTab grouped model search", () => {
       expect(within(group).getAllByRole("option").some((option) =>
         option.querySelector(`[data-model-id="${modelId}"]`))).toBe(true);
     }
-    const labels = [...provider.querySelectorAll("[data-slot='select-label']")]
-      .slice(1).map((label) => label.textContent!)
+    const labels = [...provider.querySelectorAll("[data-model-group]")]
+      .map((label) => label.textContent!)
       .filter((label) => label !== t("llmTab.modelOtherGroup"));
     expect(labels).toEqual([...labels].sort((a, b) => a.localeCompare(b)));
     const group = within(provider).getByRole("group", { name: getVendorOption("openai").label });
@@ -1982,8 +2005,8 @@ describe("LlmTab grouped model search", () => {
   });
 
   it("places models without a prefix in the last subgroup labelled Other", async () => {
-    const { list, ids } = await openSearchCatalogue(false, [], undefined, [{ id: "zenith/model" }]);
-    const provider = within(list).getByRole("group", { name: getVendorOption("openrouter").label });
+    const { ids } = await openSearchCatalogue(false, [], undefined, [{ id: "zenith/model" }]);
+    const provider = providerSection("api:openrouter");
     const groups = within(provider).getAllByRole("group");
     const other = groups.at(-1)!;
     expect(other).toHaveAccessibleName(t("llmTab.modelOtherGroup"));
@@ -1991,35 +2014,35 @@ describe("LlmTab grouped model search", () => {
       .toHaveAttribute("data-model-id", "plain-model");
     expect(ids().at(-1)).toBe("plain-model");
     const labels = groups.slice(0, -1).map((group) =>
-      group.querySelector("[data-slot='select-label']")!.textContent!);
+      group.querySelector("[data-model-group]")!.textContent!);
     expect(labels).toEqual([...labels].sort((a, b) => a.localeCompare(b)));
   });
 
   it("merges equal upstream display names while preserving model order and search", async () => {
     const models = ["acme-labs/first", "acme_labs/second", "acme-labs/third"];
-    const { list, search, ids } = await openSearchCatalogue(false, [], undefined, models.map((id) => ({ id })));
-    const provider = within(list).getByRole("group", { name: getVendorOption("openrouter").label });
+    const { search, ids } = await openSearchCatalogue(false, [], undefined, models.map((id) => ({ id })));
+    const provider = providerSection("api:openrouter");
     const merged = within(provider).getByRole("group", { name: "Acme Labs" });
     expect(within(merged).getAllByRole("option").map((option) =>
       option.querySelector("[data-model-id]")?.getAttribute("data-model-id"))).toEqual(models);
     search("acme labs");
     expect(ids()).toEqual(models);
-    expect(within(provider).getAllByRole("group")).toHaveLength(1);
+    expect(within(providerSection("api:openrouter")).getAllByRole("group")).toHaveLength(1);
     search("acme_labs");
     expect(ids()).toEqual([models[1]]);
-    expect(within(provider).getByRole("group", { name: "Acme Labs" })).toBeInTheDocument();
+    expect(within(providerSection("api:openrouter")).getByRole("group", { name: "Acme Labs" })).toBeInTheDocument();
     search("third");
     expect(ids()).toEqual([models[2]]);
     search("");
-    const restored = within(provider).getByRole("group", { name: "Acme Labs" });
+    const restored = within(providerSection("api:openrouter")).getByRole("group", { name: "Acme Labs" });
     expect(within(restored).getAllByRole("option").map((option) =>
       option.querySelector("[data-model-id]")?.getAttribute("data-model-id"))).toEqual(models);
   });
 
   it("groups OpenRouter ~vendor latest aliases with the vendor and keeps their model IDs", async () => {
     const models = ["deepseek/deepseek-chat", "~deepseek/deepseek-chat-latest"];
-    const { list } = await openSearchCatalogue(false, [], undefined, models.map((id) => ({ id })));
-    const provider = within(list).getByRole("group", { name: getVendorOption("openrouter").label });
+    await openSearchCatalogue(false, [], undefined, models.map((id) => ({ id })));
+    const provider = providerSection("api:openrouter");
     expect(within(provider).queryByRole("group", { name: "~Deepseek" })).not.toBeInTheDocument();
     const group = within(provider).getByRole("group", { name: "DeepSeek" });
     expect(within(group).getAllByRole("option").map((option) =>
@@ -2037,7 +2060,7 @@ describe("LlmTab grouped model search", () => {
     await renderTab(api, { vendor, model: models[0], baseUrl: getVendorOption(vendor).baseUrlPlaceholder! });
     await settleModelListRequests();
     expect(await chooserModelIds()).toEqual([...models]);
-    const provider = screen.getByRole("group", { name: getVendorOption(vendor).label });
+    const provider = providerSection(`api:${vendor}`);
     expect(within(provider).queryAllByRole("group")).toHaveLength(0);
     expect(within(provider).getAllByRole("option")).toHaveLength(2);
   });
@@ -2057,10 +2080,12 @@ describe("LlmTab grouped model search", () => {
       });
       await settleModelListRequests();
       await chooserModelIds();
-      const flat = screen.getByRole("group", { name: getVendorOption("fireworks").label });
+      fireEvent.click(screen.getByTestId("model-picker-tab:api:fireworks"));
+      const flat = providerSection("api:fireworks");
       expect(within(flat).queryAllByRole("group")).toHaveLength(0);
       expect(within(flat).getAllByRole("option")).toHaveLength(2);
-      const grouped = screen.getByRole("group", { name: getVendorOption("together").label });
+      fireEvent.click(screen.getByTestId("model-picker-tab:api:together"));
+      const grouped = providerSection("api:together");
       for (const [label, model] of [["Acme", models[0]], ["Zenith", models[1]]] as const) {
         const group = within(grouped).getByRole("group", { name: label });
         expect(within(group).getAllByRole("option")).toHaveLength(1);
@@ -2097,16 +2122,16 @@ describe("LlmTab grouped model search", () => {
   });
 
   it("searches models across direct and gateway providers and keeps both grouping levels", async () => {
-    const { search, ids, list, hooks } = await openSearchCatalogue(true);
+    const { search, ids, hooks } = await openSearchCatalogue(true);
     search("  GPT  ");
     expect(ids()).toEqual(expect.arrayContaining([
       "gpt-direct-fixture", "openai/gpt-paid", "openai/gpt-tagged", "openai/gpt-gateway-fixture",
     ]));
     expect(ids().every((id) => id?.toLowerCase().includes("gpt"))).toBe(true);
     for (const vendor of ["openai", "openrouter", "requesty"]) {
-      expect(list.querySelector(`[data-model-provider="api:${vendor}"]`)).toHaveAccessibleName(getVendorOption(vendor).label);
+      expect(providerSection(`api:${vendor}`)).toHaveAccessibleName(`${getVendorOption(vendor).label} · ${t("modelPicker.kindApiKey")}`);
     }
-    const gateway = within(list).getByRole("group", { name: getVendorOption("requesty").label });
+    const gateway = providerSection("api:requesty");
     expect(within(gateway).getByRole("group", { name: getVendorOption("openai").label })).toBeInTheDocument();
     pickChooserOption("openai/gpt-gateway-fixture");
     await waitFor(() => expect(hooks.selectApiVendorModel).toHaveBeenCalledWith("requesty", "openai/gpt-gateway-fixture"));
@@ -2126,7 +2151,7 @@ describe("LlmTab grouped model search", () => {
     expect(hooks.selectApiVendorModel).not.toHaveBeenCalled();
     search("");
     expect(ids()).toEqual(allIds);
-    expect(chooserOption("openai/gpt-paid")).toHaveAttribute("data-state", "checked");
+    expect(chooserOption("openai/gpt-paid")).toHaveAttribute("aria-selected", "true");
   });
 
   it("matches display names, upstream labels, unknown prefixes, and gateway labels", async () => {
@@ -2170,7 +2195,6 @@ describe("LlmTab grouped model search", () => {
     const option = chooserOption("openai/gpt-paid");
     await user.hover(option);
     expect(input).toHaveFocus();
-    expect(option).toHaveClass("hover:bg-accent", "hover:text-accent-foreground");
     await user.keyboard("gpt");
     expect(input).toHaveValue("gpt");
     expect(input).toHaveFocus();
@@ -2198,28 +2222,17 @@ describe("LlmTab grouped model search", () => {
     expect(screen.getByTestId(TEST_IDS.llmModelSelect)).toHaveFocus();
   });
 
-  it("rolls back a pin when its settings write is refused", async () => {
-    const { api, list } = await openSearchCatalogue();
+  it("stars a model for the favorites tab and takes the star back when its settings write is refused", async () => {
+    const { api } = await openSearchCatalogue();
+    const star = () => screen.getByTestId("model-picker-star:api:openrouter::openai/gpt-paid");
+    fireEvent.click(star());
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { pinnedModels: ["openai/gpt-paid"] } }));
+    expect(star()).toHaveAttribute("aria-pressed", "true");
     api.updateSettings.mockResolvedValueOnce({ ok: false, error: "invalid-args" });
-    const option = within(list).getAllByRole("option").find((node) => node.querySelector('[data-model-id="openai/gpt-paid"]'));
-    assert.exists(option);
-    const pin = within(option).getByRole("button", { name: t("llmTab.modelPin") });
-    const id = pin.getAttribute("data-testid");
-    assert.exists(id);
-    fireEvent.click(pin);
-    await waitFor(() => expect(screen.getByTestId(id)).toHaveAttribute("aria-pressed", "false"));
+    fireEvent.click(star());
+    expect(star()).toHaveAttribute("aria-pressed", "false");
+    await waitFor(() => expect(star()).toHaveAttribute("aria-pressed", "true"));
     expect(await screen.findByTestId("llm-settings-persist-error")).toHaveAttribute("role", "alert");
-  });
-
-  it("keeps matching pins first without duplicating them in provider groups", async () => {
-    const { list, search, ids } = await openSearchCatalogue(false, ["openai/gpt-tagged"]);
-    const pins = within(list).getByRole("group", { name: t("llmTab.modelPinnedGroup") });
-    expect(within(pins).getAllByRole("option")).toHaveLength(1);
-    search("free gpt");
-    expect(ids()).toEqual(["openai/gpt-tagged", "openai/gpt-fixture:free"]);
-    expect(ids().filter((id) => id === "openai/gpt-tagged")).toHaveLength(1);
-    search("google");
-    expect(within(list).queryByRole("group", { name: t("llmTab.modelPinnedGroup") })).toBeNull();
   });
 });
 
@@ -2235,6 +2248,8 @@ describe("LlmTab model chooser is the whole switch", () => {
     expect(screen.getByTestId("llm-tab:connection-blocked:claude"))
       .toHaveTextContent(/키|key|Schlüssel|clave|clé|キー|密钥/i);
     // The chooser is populated — by the provider that CAN answer, only.
+    // The menu hands focus back as it closes, which would dismiss a popover opened in the same moment.
+    await settleModelListRequests();
     const offered = await chooserModelIds();
     expect(offered).toContain("gemini-3.8-flash");
     expect(offered.some((id) => id.startsWith("claude"))).toBe(false);
@@ -2365,10 +2380,7 @@ describe("LlmTab model chooser is the whole switch", () => {
     expect(cardTitle).not.toBe("");
     expect(await chooserModelIds()).toContain("qwen-self-hosted");
 
-    // The open row, not the collapsed trigger mirroring it.
-    const column = within(chooserOption("qwen-self-hosted"))
-      .getByTestId("llm-tab:model-provider:qwen-self-hosted");
-    expect(column.textContent).toBe(cardTitle);
+    expect(chooserOption("qwen-self-hosted")).not.toHaveTextContent(/openai/i);
     expect(chooserGroupText("qwen-self-hosted")).toContain(cardTitle);
   });
 
@@ -2402,9 +2414,8 @@ describe("LlmTab model chooser is the whole switch", () => {
     });
 
     expect(await chooserModelIds()).toContain("acme-large");
-    const column = within(chooserOption("acme-large"))
-      .getByTestId("llm-tab:model-provider:acme-large");
-    expect(column.textContent).toBe("Acme Gateway");
+    expect(chooserOption("acme-large")).not.toHaveTextContent(/openai/i);
+    expect(chooserGroupText("acme-large")).toContain("Acme Gateway");
   });
 
   it("keeps an aggregator's sub-vendor on the model it serves", async () => {
@@ -2429,13 +2440,7 @@ describe("LlmTab model chooser is the whole switch", () => {
     });
 
     expect(await chooserModelIds()).toContain(ROUTED);
-    // The row offers its own saved model before any handshake, and the entry that names the sub-vendor arrives with the
-    // catalogue — so the column is read once that has landed.
-    await waitFor(() => expect(
-      within(chooserOption(ROUTED)).getByTestId(`llm-tab:model-provider:${ROUTED}`).textContent,
-    ).toBe("anthropic"));
-    // The group is still the row: the list is navigated by provider row, and only the leading column speaks for the individual
-    // model.
+    expect(chooserOption(ROUTED).closest("[role='group']")).toHaveAccessibleName(getVendorOption("claude").label);
     expect(chooserGroupText(ROUTED)).toMatch(/OpenRouter/i);
   });
 });
@@ -3956,8 +3961,8 @@ describe("subscription models in the unified chooser", () => {
     const cliDefault = t("llmTab.cliDefaultModel");
     expect(await chooserModelIds()).toEqual(expect.arrayContaining([cliDefault, "claude-sonnet-5-5"]));
     expect(chooserGroupText(cliDefault)).toMatch(/Claude/);
-    expect(screen.getAllByText("API 키가 아닌 본인의 Claude 구독으로 청구됩니다.").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("설정한 본인의 API 키로 청구됩니다.").length).toBeGreaterThan(0);
+    expect(chooserOption("gpt-5.4")).toHaveTextContent("설정한 본인의 API 키로 청구됩니다.");
+    expect(chooserOption(cliDefault)).toHaveTextContent("API 키가 아닌 본인의 Claude 구독으로 청구됩니다.");
 
     pickChooserOption(cliDefault);
     // No model is sent: the CLI runs its own default.

@@ -1,0 +1,192 @@
+// @vitest-environment jsdom
+import "../../../../../test/renderer/setup.js";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { requiredFixture } from "../../../../__tests__/support/required-fixture.js";
+import { t } from "../../../../i18n/runtime.js";
+import { MAX_PINNED_MODELS, subscriptionModelPin } from "../../../../shared/pinned-models.js";
+import type { ModelProviderTab, UnifiedModelOption } from "../../utils/model-options.js";
+import { ModelPickerList, type ModelPickerListProps } from "../ModelPickerList.js";
+
+function apiOption(providerId: string, modelId: string, providerLabel: string): UnifiedModelOption {
+  return { value: `api:${providerId}::${modelId}`, providerId: `api:${providerId}`, providerLabel, vendorLabel: providerLabel, modelId, pin: modelId };
+}
+const PLAN_MODEL: UnifiedModelOption = {
+  value: "codex::plan-large", providerId: "codex", providerLabel: "OpenAI · ChatGPT", vendorLabel: "OpenAI · ChatGPT",
+  modelId: "Plan Large", pin: subscriptionModelPin("codex", "plan-large"),
+};
+const OPTIONS = [
+  apiOption("claude", "alpha-1", "Claude"), apiOption("claude", "alpha-2", "Claude"),
+  PLAN_MODEL,
+  apiOption("openai", "beta-1", "OpenAI"), apiOption("openai", "alpha-lookalike", "OpenAI"),
+];
+const TABS: ModelProviderTab[] = [
+  { id: "api:claude", label: "Claude", kind: "API key" },
+  { id: "codex", label: "OpenAI", kind: "ChatGPT subscription" },
+  { id: "api:openai", label: "OpenAI", kind: "API key" },
+  { id: "kimi-code", label: "Kimi", kind: "Subscription", problem: "not-connected" },
+];
+
+function renderList(overrides: Partial<ModelPickerListProps> = {}) {
+  const onPick = vi.fn();
+  const onTogglePin = vi.fn();
+  const onOpenProvider = vi.fn();
+  const props = { options: OPTIONS, tabs: TABS, value: "api:openai::beta-1", onPick, onTogglePin, onOpenProvider, ...overrides };
+  const view = render(<ModelPickerList {...props} />);
+  return { ...view, onPick, onTogglePin, onOpenProvider, update: (next: Partial<ModelPickerListProps>) => view.rerender(<ModelPickerList {...props} {...next} />) };
+}
+const tab = (id: string) => screen.getByTestId(`model-picker-tab:${id}`);
+const shown = () => screen.queryAllByRole("option").map((option) => option.getAttribute("data-model-value"));
+const option = (value: string) => requiredFixture(screen.getAllByRole("option").find((element) => element.getAttribute("data-model-value") === value));
+
+describe("model picker tabs", () => {
+  it("lists the favorites tab first, then one tab per provider, each showing only its own models", () => {
+    renderList();
+    const column = screen.getByRole("tablist");
+    expect(column).toHaveAttribute("aria-orientation", "vertical");
+    const names = within(column).getAllByRole("tab").map((element) => element.getAttribute("aria-label") ?? element.textContent);
+    expect(names).toEqual([t("modelPicker.favorites"), "ClaudeAPI key", "OpenAIChatGPT subscription", "OpenAIAPI key", "KimiSubscription"]);
+    fireEvent.click(tab("api:claude"));
+    expect(shown()).toEqual(["api:claude::alpha-1", "api:claude::alpha-2"]);
+    expect(screen.getByRole("tabpanel")).toHaveAccessibleName(/Claude/);
+    fireEvent.click(tab("codex"));
+    expect(shown()).toEqual([PLAN_MODEL.value]);
+  });
+
+  it("opens on the current model's provider without favorites, and on the favorites when there are some", () => {
+    const { unmount } = renderList();
+    expect(tab("api:openai")).toHaveAttribute("aria-selected", "true");
+    expect(option("api:openai::beta-1")).toHaveAttribute("aria-selected", "true");
+    unmount();
+    renderList({ pinned: ["alpha-2"] });
+    expect(tab("favorites")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("follows late answers until the user acts, then keeps the open tab", async () => {
+    const user = userEvent.setup();
+    const { update } = renderList({ options: [], tabs: TABS.slice(1), pinned: ["beta-1"] });
+    update({ options: OPTIONS, pinned: ["beta-1"] });
+    expect(tab("favorites")).toHaveAttribute("aria-selected", "true");
+    update({ options: OPTIONS, pinned: [] });
+    await user.click(screen.getByTestId("model-picker-star:api:openai::beta-1"));
+    update({ options: OPTIONS, pinned: ["beta-1"], tabs: TABS });
+    expect(tab("api:openai")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("keeps an unconnected provider's tab and offers to connect it", () => {
+    const { onOpenProvider } = renderList();
+    fireEvent.click(tab("kimi-code"));
+    expect(shown()).toEqual([]);
+    expect(screen.getByTestId("model-picker-problem")).toHaveTextContent(t("modelPicker.notConnected", { provider: "Kimi · Subscription" }));
+    fireEvent.click(screen.getByRole("button", { name: t("modelPicker.connect") }));
+    expect(onOpenProvider).toHaveBeenCalledWith("kimi-code");
+  });
+});
+
+describe("model picker favorites", () => {
+  it("lists API and subscription favorites together, in the order they were added, each with its provider", () => {
+    renderList({ pinned: [subscriptionModelPin("codex", "plan-large"), "gone-from-every-provider", "alpha-1"] });
+    expect(shown()).toEqual([PLAN_MODEL.value, "api:claude::alpha-1"]);
+    expect(option(PLAN_MODEL.value)).toHaveTextContent("OpenAI · ChatGPT subscription");
+    expect(option("api:claude::alpha-1")).toHaveTextContent("Claude · API key");
+  });
+
+  it("toggles a star without picking the model", async () => {
+    const user = userEvent.setup();
+    const { onPick, onTogglePin } = renderList({ pinned: ["beta-1"] });
+    fireEvent.click(tab("api:openai"));
+    const star = screen.getByRole("button", { name: t("modelPicker.favoriteOf", { model: "beta-1" }) });
+    expect(star).toHaveAttribute("aria-pressed", "true");
+    await user.click(star);
+    star.focus();
+    await user.keyboard("[Enter]");
+    expect(onTogglePin).toHaveBeenCalledTimes(2);
+    expect(onTogglePin).toHaveBeenCalledWith(OPTIONS[3]);
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it("moves focus to the next favorite before the unstarred row leaves", () => {
+    const { onTogglePin } = renderList({ pinned: ["alpha-1", "alpha-2"] });
+    fireEvent.click(screen.getByTestId("model-picker-star:api:claude::alpha-1"));
+    expect(onTogglePin).toHaveBeenCalledWith(OPTIONS[0]);
+    expect(option("api:claude::alpha-2")).toHaveFocus();
+  });
+
+  it("says when no more favorites fit instead of dropping the new one", () => {
+    const { onTogglePin } = renderList({ pinned: Array.from({ length: MAX_PINNED_MODELS }, (_, index) => `other-${index}`) });
+    fireEvent.click(screen.getByTestId("model-picker-star:api:openai::beta-1"));
+    expect(onTogglePin).not.toHaveBeenCalled();
+    expect(screen.getByTestId("llm-tab:model-search-status")).toHaveTextContent(t("modelPicker.favoritesFull", { count: MAX_PINNED_MODELS }));
+  });
+});
+
+describe("model picker search", () => {
+  it("covers every provider whatever tab is open, grouped by provider, and a tab ends it", () => {
+    renderList();
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "alpha" } });
+    expect(shown()).toEqual(["api:claude::alpha-1", "api:claude::alpha-2", "api:openai::alpha-lookalike"]);
+    expect(within(screen.getByRole("group", { name: "OpenAI · API key" })).getAllByRole("option")).toHaveLength(1);
+    expect(screen.queryByRole("tab", { selected: true })).toBeNull();
+    fireEvent.change(search, { target: { value: "chatgpt" } });
+    expect(shown()).toEqual([PLAN_MODEL.value]);
+    fireEvent.change(search, { target: { value: "no-such-model" } });
+    expect(screen.getByTestId("llm-tab:model-no-results")).toBeInTheDocument();
+    fireEvent.click(tab("api:claude"));
+    expect(search).toHaveValue("");
+    expect(shown()).toEqual(["api:claude::alpha-1", "api:claude::alpha-2"]);
+  });
+
+  it("picks the first match on Enter, but nothing while no search is typed or text is being composed", () => {
+    const { onPick } = renderList();
+    const search = screen.getByRole("searchbox");
+    fireEvent.keyDown(search, { key: "Enter" });
+    fireEvent.change(search, { target: { value: "alpha" } });
+    fireEvent.keyDown(search, { key: "Enter", isComposing: true });
+    expect(onPick).not.toHaveBeenCalled();
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onPick).toHaveBeenCalledExactlyOnceWith("api:claude::alpha-1");
+  });
+});
+
+describe("model picker keyboard", () => {
+  it("moves in the column with up and down, into the models with right, and back with left", async () => {
+    const user = userEvent.setup();
+    const { onPick } = renderList();
+    act(() => tab("api:openai").focus());
+    await user.keyboard("[ArrowUp][ArrowUp]");
+    expect(tab("api:claude")).toHaveFocus();
+    expect(tab("api:claude")).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("[ArrowRight]");
+    expect(option("api:claude::alpha-1")).toHaveFocus();
+    await user.keyboard("[ArrowDown]");
+    expect(option("api:claude::alpha-2")).toHaveFocus();
+    await user.keyboard("[ArrowLeft]");
+    expect(tab("api:claude")).toHaveFocus();
+    await user.keyboard("[ArrowRight]");
+    expect(option("api:claude::alpha-2")).toHaveFocus();
+    await user.keyboard("[Enter]");
+    expect(onPick).toHaveBeenCalledExactlyOnceWith("api:claude::alpha-2");
+  });
+
+  it("goes from the search to the models with down, and to the connect button of an unconnected provider with right", async () => {
+    const user = userEvent.setup();
+    renderList();
+    await user.click(screen.getByRole("searchbox"));
+    await user.keyboard("[ArrowDown]");
+    expect(option("api:openai::beta-1")).toHaveFocus();
+    fireEvent.click(tab("kimi-code"));
+    act(() => tab("kimi-code").focus());
+    await user.keyboard("[ArrowRight]");
+    expect(screen.getByTestId("model-picker-connect")).toHaveFocus();
+    await user.keyboard("[ArrowLeft]");
+    expect(tab("kimi-code")).toHaveFocus();
+  });
+
+  it("takes no second pick while one is on its way", () => {
+    const { onPick } = renderList({ pendingValue: "api:openai::beta-1" });
+    fireEvent.click(option("api:openai::alpha-lookalike"));
+    expect(onPick).not.toHaveBeenCalled();
+  });
+});
