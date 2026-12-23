@@ -95,18 +95,24 @@ function safeRateValue(value: unknown): number | undefined {
     : undefined;
 }
 
+// Grok Build puts the answer of its service into data as plain text.
+function dataOf(record: Record<string, unknown>): unknown {
+  const data = ownValue(record, "data");
+  return typeof data === "string" ? { message: data } : data;
+}
+
 export function directRecords(root: Record<string, unknown>): readonly Record<string, unknown>[] {
   const firstLevel = [
     root,
     ownValue(root, "error"),
-    ownValue(root, "data"),
+    dataOf(root),
     ownValue(root, "details"),
     ownValue(root, "failure"),
   ].filter(isRecord);
   const records = [
     ...firstLevel,
     ...firstLevel.flatMap((record) => [
-      ownValue(record, "data"),
+      dataOf(record),
       ownValue(record, "details"),
       ownValue(record, "failure"),
     ].filter(isRecord)),

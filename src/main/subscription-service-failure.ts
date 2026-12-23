@@ -42,8 +42,8 @@ const FAILURES_BY_STATUS: ReadonlyMap<number | undefined, SubscriptionServiceFai
   [401, "sign-in"], [402, "usage-limit"],
 ]);
 
-// Kimi Code names a spent plan only in this text of its service.
-const PLAN_LIMIT_TEXT = /\breached (?:your|the|kimi) (?:[\w()-]+ ){0,4}usage limit\b/iu;
+// Kimi Code and Grok Build name a spent plan only in the text of their service.
+const PLAN_LIMIT_TEXT = /\breached (?:your|the|kimi) (?:[\w()-]+ ){0,4}usage limit\b|\bsubscription:free-usage-exhausted\b/iu;
 
 export function subscriptionServiceFailureNamed(name: unknown): SubscriptionServiceFailure | undefined {
   return FAILURES_BY_NAME.get(name);
