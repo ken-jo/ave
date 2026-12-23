@@ -2472,8 +2472,9 @@ export async function annotateWithSandboxViolations(
   const annotated = relayed.length === 0 ? joined : `${joined}${EOL}<sandbox_violations>${EOL}${relayed.join(EOL)}${EOL}</sandbox_violations>`;
   // A command that succeeded was not stopped by the metadata protection.
   if (exitCode === 0 || annotated.includes("`.git` metadata is protected; rerun outside the sandbox after approval")) return annotated;
-  const deniedMetadata = /\.git(?:[\\/\s:'"`]|$)/iu.test(annotated)
-    && /(?:permission denied|operation not permitted|read.only file system|sandbox.*deny|sandbox.*violation|invalid gitfile format|not a directory)/iu.test(annotated);
+  // Only the folder named `.git`: an address ends in `app.git`. The relay's own lines name a refused connection, never a file.
+  const deniedMetadata = /(?:^|[\\/\s:'"`(])\.git(?:[\\/\s:'"`]|$)/imu.test(joined)
+    && /(?:permission denied|operation not permitted|read.only file system|sandbox.*deny|sandbox.*violation|invalid gitfile format|not a directory)/iu.test(joined);
   // Protected metadata can make repository creation fail before a direct write error is reported. This only explains the existing host-approval route.
   const blockedCloneDestination = command !== undefined && /\bgit\b[^\n]*\bclone\b/u.test(command)
     && /destination path .*already exists and is not an empty directory/iu.test(annotated);
