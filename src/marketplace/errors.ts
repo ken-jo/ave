@@ -125,6 +125,7 @@ export const MARKETPLACE_ERROR_DETAIL_FIELDS = {
     "http-status": { host: "string", status: "number" },
     tls: { host: "string" },
     proxy: { host: "string", proxy: "string" },
+    "entered-proxy": { host: "string" },
     "not-found": { host: "string" },
     "not-found-ssh": { host: "string" },
   },

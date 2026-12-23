@@ -573,9 +573,10 @@ The card names the conversation by the surface's own label — the tile's title,
 open in any tile" — and keeps the raw session id in the review details, where
 an identifier is useful.
 
-While a tile's turn is parked on an approval, a band above its composer says
-which tools are waiting, and its message queue says it is held by the
-approval. If the host settles the ask without an answer (timeout, cancel),
+While a tile's turn is parked on an approval, the card stands over that tile's
+composer, which is hidden and disabled until the last queued card is answered.
+Its draft stays; its menus close, dropped files are refused, and its notices
+and any question wait behind the card. If the host settles the ask without an answer (timeout, cancel),
 the turn's `done` puts a system entry in that tile naming what was blocked and
 drops the dead card. A renderer reloaded mid-approval reads the parked
 requests back (`ave:approval:pending`) and the card reappears in the tile

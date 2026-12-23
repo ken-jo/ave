@@ -99,7 +99,7 @@ import { supportsVision, withholdToolResultImages } from "../vendor-capabilities
 import { MODEL_CALL_FUNCTION_IDS } from "../../telemetry/model-call-ids.js";
 import { recordModelCallUsage } from "../../telemetry/model-call-usage.js";
 import { toGrammarSafeToolSchemas } from "../grammar-safe-tool-schema.js";
-import { assistantRowReachesWire, selectAssistantWireThinkingBlocks } from "../assistant-wire-content.js";
+import { assistantRowReachesWire, replayedReasoningContent, selectAssistantWireThinkingBlocks, wantsReasoningContent, withDeepSeekReasoningHistory } from "../assistant-wire-content.js";
 import { observeServedRequest } from "./observe-served-request.js";
 
 /** Vendor slot recognised by VercelUnifiedProvider. */
@@ -1053,7 +1053,8 @@ export class VercelUnifiedProvider implements LLMProvider {
         // Completions schema itself, not a server extension.
         includeUsage: true,
         // Conversation requests stream; one-shot calls have no prefix to reuse and are not marked, as on the Claude slot.
-        transformRequestBody: OPENROUTER_MARKED_MODELS.test(modelId) && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
+        transformRequestBody: slot === "deepseek" ? (body) => withDeepSeekReasoningHistory(body, modelId)
+          : OPENROUTER_MARKED_MODELS.test(modelId) && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
           ? (body) => body.stream === true ? withOpenRouterCacheBreakpoints(body) : body
           : undefined,
         fetch: observedFetch,
@@ -1133,7 +1134,7 @@ type AssistantPart =
   | {
       type: "reasoning";
       text: string;
-      providerOptions: { anthropic: Pick<ThinkingBlock, "signature" | "redactedData"> };
+      providerOptions?: { anthropic: Pick<ThinkingBlock, "signature" | "redactedData"> };
     }
   | {
       type: "tool-call";
@@ -1334,6 +1335,8 @@ export function genericToModelMessages(
       if (vendor === "claude" && replayableThinking.length !== (msg.thinkingBlocks?.length ?? 0)) {
         messageMapperLog.warn("thinkingBlock missing signature — skipping");
       }
+      const reasoningContent = replayedReasoningContent(msg, vendor);
+      if (reasoningContent) parts.push({ type: "reasoning", text: reasoningContent });
       const pushCallsUpTo = (end: number): void => {
         for (const tc of calls.slice(callsSent, end)) {
           const call = projectToolCallForWire(tc);
@@ -1627,25 +1630,22 @@ export async function* fullStreamToStreamEvent(
         } else if (p.finishReason === "length") {
           // Preserve the output ceiling as a truncation signal for the loop.
           stopReason = "max_tokens";
-        } else if (vendor === "claude" && p.finishReason === "content-filter") {
-          // On this wire `content-filter` is a policy decline (`stop_reason:
-          // "refusal"`) delivered as a successful response, possibly after
-          // partial output. It is not an answer: the round fails so nothing
+        } else if (p.finishReason === "content-filter") {
+          // The provider declined or its filter cut the answer off, delivered
+          // as a successful response, possibly after partial output.
+          // It is not an answer: the round fails so nothing
           // streamed before the decline is committed, and "refusal" keeps the
           // fallback chain from re-sending the same declined request. The
           // decline is still billed, so its usage travels with the error.
           yield {
             type: "error",
-            error: "Provider declined the request (stop_reason: refusal)",
+            error: "Provider declined the request or its content filter stopped the answer",
             code: "provider-refusal",
             classification: "refusal",
             ...(usage ? { usage } : {}),
           };
           return;
-        } else if (
-          p.finishReason === "stop" ||
-          p.finishReason === "content-filter"
-        ) {
+        } else if (p.finishReason === "stop") {
           stopReason = "end_turn";
         } else {
           // A finish event can be synthesized at EOF with an unclassified
@@ -1655,7 +1655,7 @@ export async function* fullStreamToStreamEvent(
           ));
           return;
         }
-        // Only Claude signs its thinking; every other model's blocks are unsigned and shown, never replayed.
+        // Only Claude signs its thinking. Other blocks are shown; `thoughtVendor` marks the plain text that goes back.
         const replayable = vendor === "claude" && !unsignedThinking && !blankTextBeforeThinking && thinkingBlocks.length > 0;
         if (vendor === "claude" && unsignedThinking) {
           streamMapperLog.warn("reasoning block missing signature — this response's thinking is not replayed");
@@ -1664,6 +1664,7 @@ export async function* fullStreamToStreamEvent(
           type: "message_complete",
           stopReason,
           ...(replayable ? { thinkingBlocks } : {}),
+          ...(wantsReasoningContent(vendor) ? { thoughtVendor: vendor } : {}),
           usage,
         };
         break;

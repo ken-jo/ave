@@ -987,7 +987,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     if (!isUsableMcpServerId(serverId) && !isBundledMcpConfigId(serverId)) throw new Error("invalid-mcp-key-clear: Invalid server credential request");
     return clearApiKey({ serverId, gesture });
   });
-  handleCall(CHANNELS.mcp.configAdd, ["config"], ({ config }: { config: unknown }) => deps.mcpManager.addConfig(config as McpServerConfig));
+  handleCall(CHANNELS.mcp.configAdd, ["config"], ({ config }: { config: unknown }) => deps.mcpManager.addConfig(config as McpServerConfig, { requested: true }));
   handleCall(CHANNELS.mcp.configSetApiKey, ["serverId", "apiKey"], async ({ serverId, apiKey }: { serverId: string; apiKey: string }) => {
     if (!checkSetApiKeyRateLimit(String(serverId))) {
       throw new Error("Rate limit exceeded: ave:mcp:config:set-api-key (5/min per server)");
