@@ -69,8 +69,13 @@ export class BrowserObservationPreviewStore {
     if (!state) return; // Not requested by a visible element: never retained.
     if (message.kind === "frame") {
       if (message.mimeType !== "image/jpeg" || (state.frame && message.frame <= state.frame.frame)) return;
+      const src = `data:image/jpeg;base64,${message.data}`;
       this.states.set(id, { status: "live", updating: false,
-        frame: { frame: message.frame, src: `data:image/jpeg;base64,${message.data}`, width: message.width, height: message.height, ts: message.ts } });
+        frame: { frame: message.frame, src, width: message.width, height: message.height, ts: message.ts } });
+      // An unchanged source fires no load event; the picture is already painted.
+      if (state.frame?.src === src) {
+        this.rendered({ targetId: message.targetId, sessionId: message.sessionId, tabId: message.tabId }, message.frame);
+      }
     } else if (message.state === "updating") {
       this.states.set(id, { ...state, updating: true });
     } else {

@@ -40,6 +40,11 @@ describe("protected Git metadata diagnostics", () => {
       .toContain("`.git` metadata is protected; rerun outside the sandbox after approval");
   });
 
+  it.each([["modules/sub", true], ["worktrees\\\\linked", true], ["refs/heads", false]])("names the read-only folder as a reason for .git/%s: %s", async (folder, named) => {
+    const output = await annotateWithSandboxViolations("command", `fatal: Unable to create '/p/.git/${folder}/index.lock': Operation not permitted`);
+    expect(output.includes("cannot add, move or remove a linked worktree")).toBe(named);
+  });
+
   it.each(["git status succeeded",".git/HEAD changed", "ordinary: Permission denied"])("preserves unrelated output: %s", async message => {
     expect(await annotateWithSandboxViolations("command", message)).toBe(message);
   });

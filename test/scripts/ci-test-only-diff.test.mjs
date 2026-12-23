@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { it } from "node:test";
 import { fileURLToPath } from "node:url";
+import { parse } from "yaml";
 import * as ci from "../../scripts/run-ci-suite.mjs";
 import { spawnWorkflow } from "./probes/workflow-process.mjs";
 
@@ -119,8 +120,44 @@ it("pins the existing mixed PR and main push plan bytes", (t) => {
     '{"mode":"full","reason":"pull request into main; package.json is a global test or build input","tests":[]}\n', outputs,
   ]);
   assert.deepEqual(writePlan(repo.root, "push", repo.base), [
-    '{"mode":"full","reason":"main push: trusted selection over before..HEAD; package.json is a global test or build input","tests":[]}\n', outputs,
+    '{"mode":"full","reason":"push runs the full suite","tests":[]}\n', outputs,
   ]);
+});
+
+it("runs the full Linux suite and every platform job for a renderer-only push to main", (t) => {
+  const repo = fixture(t);
+  const hook = "src/ui/renderer/hooks/use-panel.ts";
+  repo.file(hook, "export const panel = null;\n");
+  repo.file("src/ui/renderer/__tests__/settings-section-anchors.test.ts", "// lock suite for renderer sources\n");
+  repo.file("scripts/hooks/pre-push-related-tests.mjs",
+    `console.log(JSON.stringify(process.argv.slice(2).map(source => ({ source, tests: ["${suite}"] }))));\n`);
+  repo.git("add", ".");
+  repo.git("commit", "-qm", "Seed the renderer");
+  const before = repo.git("rev-parse", "HEAD");
+  repo.git("switch", "-qc", "topic");
+  repo.file(hook, "export const panel = 1;\n");
+  merge(repo);
+
+  // The same change is narrow as a pull request, so only the event makes the push full.
+  const [pull, pullOutputs] = writePlan(repo.root, "pull_request", before);
+  assert.equal(JSON.parse(pull).mode, "affected");
+  assert.match(pullOutputs, /^platform_checks=false$/mu);
+
+  assert.deepEqual(writePlan(repo.root, "push", before), [
+    '{"mode":"full","reason":"push runs the full suite","tests":[]}\n',
+    "shards=[1,2,3,4]\nshard_count=4\nplatform_checks=true\n",
+  ]);
+  const jobs = spawnSync(process.execPath, [fileURLToPath(new URL("../../scripts/plan-ci-jobs.mjs", import.meta.url)), "ci-plan.json"], {
+    cwd: repo.root, encoding: "utf8",
+    env: { ...process.env, GITHUB_EVENT_NAME: "push", AVE_CI_PLATFORM_CHECKS: "true", GITHUB_OUTPUT: "", GITHUB_STEP_SUMMARY: "" },
+  });
+  assert.equal(jobs.status, 0, jobs.stderr);
+  assert.match(jobs.stdout, /\blinux_confinement_x64=true\b/u);
+  const workflow = parse(readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"));
+  for (const job of ["windows-permission-tests", "macos-permission-tests", "linux-confinement-tests"]) {
+    assert.ok(workflow.jobs[job].if.startsWith("needs.build.outputs.platform_checks == 'true'"), job);
+  }
+  assert.equal(workflow.jobs["linux-confinement-x64"].if, "needs.build.outputs.linux_confinement_x64 == 'true'");
 });
 
 it("retains the platform shortcut for a resolved non-test PR into integration/core", (t) => {

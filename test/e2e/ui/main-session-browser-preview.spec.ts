@@ -425,6 +425,8 @@ async function exerciseParkedClick(deviceScale: number, appZoom: number, guestZo
       if (ctx) {
         const lifecycle = await ctx.app.evaluate(() => (globalThis as unknown as { previewLifecycle: PreviewLifecycleEntry[] }).previewLifecycle);
         await test.info().attach("preview-lifecycle-final.json", { body: JSON.stringify(lifecycle, null, 2), contentType: "application/json" });
+        const messages = await ctx.page.evaluate(() => (window as unknown as { previewCapture?: unknown[] }).previewCapture ?? []);
+        await test.info().attach("static-preview-messages-final.json", { body: JSON.stringify(messages, null, 2), contentType: "application/json" });
         console.log("Activity operations", JSON.stringify(await ctx.page.evaluate(() => (window as unknown as { activityOps: unknown[] }).activityOps)));
         const measurements = await ctx.app.evaluate(() => (globalThis as unknown as { clickMeasurements: unknown[] }).clickMeasurements);
         const echoes = await ctx.app.evaluate(() => (globalThis as unknown as { pointerEchoes: unknown[] }).pointerEchoes);

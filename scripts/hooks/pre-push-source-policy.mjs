@@ -132,22 +132,30 @@ export function isTestSupportFile(path) {
       /^(?:test\/|src\/(?:.*\/)?__tests__\/)(?:.*\/)?fixtures\/.+/.test(path));
 }
 
+/**
+ * A spec that only Playwright runs (config/playwright.config.ts). Vitest excludes
+ * test/e2e, so a spec changes no Vitest result unless a suite imports or names it.
+ * The modules beside the specs are shared code and stay test helpers.
+ */
+export function isPlaywrightSpec(path) {
+  return isCanonicalGitPath(path) && /^test\/e2e\/(?:[^/]+\/)*[^/]+\.spec\.ts$/.test(path);
+}
+
 const testModuleExtension = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const testHelperLocation = /^test\/|(?:^|\/)(?:__tests__|__mocks__)\//;
 
 /**
  * A test helper or setup module: an importable file in a test tree (anything
  * under test/, or under a __tests__ or __mocks__ directory, fixtures there
- * included) that
- * Vitest does not collect. One helper can change what any number of tests
- * observe, and the import graph only sees the importers it can trace, so CI
+ * included) that Vitest does not collect and Playwright does not run as a
+ * spec. One helper can change what any number of tests observe, and the import graph only sees the importers it can trace, so CI
  * never treats a helper change as test-only and runs the full suite for it on
  * every base but integration/* (scripts/run-ci-suite.mjs). The Vitest setup
  * files are also global inputs (FULL_CHECK_GLOBAL_INPUT_FILES).
  */
 export function isTestHelperModule(path) {
   return isCanonicalGitPath(path) && testModuleExtension.test(path) &&
-    !isCollectedVitestFile(path) && testHelperLocation.test(path);
+    !isCollectedVitestFile(path) && !isPlaywrightSpec(path) && testHelperLocation.test(path);
 }
 
 /**
@@ -176,7 +184,7 @@ function ineligible(reason) {
  * test files keeps the full checks. A message consumer (an unchanged module
  * that names a changed message key, see selectMessageCatalogChecks) may have
  * none: no Vitest file reaches it, so no Vitest run, the full suite included,
- * can observe its text.
+ * can observe its text. The same holds for a changed Playwright spec.
  */
 export function getRelatedCoverageFullReason(relatedFiles, coverage, messageConsumerFiles = []) {
   const sources = [...relatedFiles, ...messageConsumerFiles];

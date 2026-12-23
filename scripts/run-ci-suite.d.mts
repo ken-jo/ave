@@ -26,7 +26,7 @@ export declare function ciSuiteArguments(plan: CiSuitePlan, coverage: boolean, s
 export declare function isCategoryMergeToMain(headRef: string | undefined, baseRef: string | undefined): boolean;
 export declare function planCiSuite(
   eventName: string | undefined,
-  refs?: { headRef?: string; baseRef?: string; ref?: string; before?: string },
+  refs?: { headRef?: string; baseRef?: string },
 ): CiSuitePlan;
 
 export declare function platformChecksRequired(eventName: string, plan: CiSuitePlan, changes?: readonly GitRawDiffEntry[], baseRef?: string): boolean;

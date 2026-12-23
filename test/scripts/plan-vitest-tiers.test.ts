@@ -4,7 +4,7 @@ import { loadConfigFromFile } from "vite";
 import { describe, expect, it } from "vitest";
 import type { ViteUserConfig } from "vitest/config";
 import { parse } from "yaml";
-import { changedPathsFor, planVitestTiers, vitestTierOutputs } from "../../scripts/plan-vitest-tiers.mjs";
+import { planVitestTiers, pullRequestChangedPaths, vitestTierOutputs } from "../../scripts/plan-vitest-tiers.mjs";
 import { expandMustRunTests, MUST_RUN_TESTS_PATH, selectCiTests } from "../../scripts/run-ci-suite.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import { NATIVE_TIER_TESTS, selectedVitestTiers, vitestTierEnabled } from "../../scripts/lib/vitest-tiers.mjs";
@@ -16,7 +16,7 @@ const gh = (body: string) => `\${{ ${body} }}`;
 const UNRELATED_TEST = "src/ui/renderer/hooks/__tests__/use-send-message-resource.test.tsx";
 const affected = (tests: string[] = [UNRELATED_TEST], tracedEvent: unknown = "pull_request") => ({ mode: "affected", reason: "traced", tests, tracedEvent });
 const full = { mode: "full", reason: "test", tests: [] };
-const pr = (changedPaths: string[] | null, plan: unknown = affected()) => planVitestTiers({ eventName: "pull_request", ref: "refs/pull/1/merge", plan, changedPaths });
+const pr = (changedPaths: string[] | null, plan: unknown = affected()) => planVitestTiers({ eventName: "pull_request", plan, changedPaths });
 
 type Step = { uses?: string; name?: string; id?: string; if?: string; run?: string; env?: Record<string, string> };
 type Job = { needs?: string | string[]; if?: string; outputs?: Record<string, string>; env?: Record<string, string>; strategy?: { matrix: { shard: number[] } }; steps: Step[] };
@@ -53,10 +53,9 @@ describe("Vitest tier selection", () => {
     expect(() => selectedVitestTiers(" , ")).toThrow(/at least one tier/);
   });
 
-  it("selects every tier for nightly, dispatch, tags and main pushes", () => {
-    for (const eventName of ["schedule", "workflow_dispatch"]) expect(planVitestTiers({ eventName, ref: "refs/heads/main", plan: null, changedPaths: null })).toMatchObject({ native: true });
-    expect(planVitestTiers({ eventName: "push", ref: "refs/tags/v1.0.0", plan: full, changedPaths: [] })).toMatchObject({ native: true });
-    expect(planVitestTiers({ eventName: "push", ref: "refs/heads/main", plan: affected([UNRELATED_TEST], "push"), changedPaths: ["src/ui/renderer/app.tsx"] })).toMatchObject({ native: true });
+  it("selects every tier for nightly, dispatch and pushes", () => {
+    for (const eventName of ["schedule", "workflow_dispatch", "push"]) expect(planVitestTiers({ eventName, plan: null, changedPaths: null })).toMatchObject({ native: true });
+    expect(planVitestTiers({ eventName: "push", plan: affected(), changedPaths: ["src/ui/renderer/app.tsx"] })).toMatchObject({ native: true });
   });
 
   it("selects the native tier for a pull request that changes permissions, sandbox, native helpers or the container runtime", () => {
@@ -105,7 +104,7 @@ describe("Vitest tier selection", () => {
       .toMatchObject({ default_vitest_tiers: "default,native", tier_job_native: "false", vitest_tier_job: "false", windows_tiers: "native" });
   });
 
-  it("diffs a pull request against its merge commit's first parent and a push against a resolvable before commit", () => {
+  it("diffs a pull request against its merge commit's first parent", () => {
     const calls: string[][] = [];
     const run = (args: string[]) => {
       calls.push(args);
@@ -113,12 +112,10 @@ describe("Vitest tier selection", () => {
       if (args[0] === "diff") return "a.ts\0b.ts\0";
       return "";
     };
-    expect(changedPathsFor("pull_request", undefined, run)).toEqual(["a.ts", "b.ts"]);
+    expect(pullRequestChangedPaths(run)).toEqual(["a.ts", "b.ts"]);
     expect(calls.at(-1)).toEqual(["diff", "--no-renames", "--name-only", "-z", "base", "HEAD", "--"]);
-    expect(changedPathsFor("push", "0".repeat(40), run)).toBeNull();
-    expect(changedPathsFor("push", "not-a-sha", run)).toBeNull();
-    expect(changedPathsFor("pull_request", undefined, () => "only-one\n")).toBeNull();
-    expect(changedPathsFor("push", "a".repeat(40), () => { throw new Error("not an ancestor"); })).toBeNull();
+    expect(pullRequestChangedPaths(() => "only-one\n")).toBeNull();
+    expect(pullRequestChangedPaths(() => { throw new Error("not a repository"); })).toBeNull();
   });
 });
 
@@ -130,7 +127,7 @@ describe("Vitest tiers for real CI suite plans", () => {
     changes: paths.map(path => ({ oldMode: "100644", newMode: "100644", status: "M", path })),
     trackedTests: tracked, mustRunTests: expandMustRunTests(mustRun, tracked, paths), readText, discoverRelated, baseRef,
   });
-  const tiersFor = (paths: string[], suitePlan: unknown) => planVitestTiers({ eventName: "pull_request", ref: "refs/pull/1/merge", plan: suitePlan, changedPaths: paths });
+  const tiersFor = (paths: string[], suitePlan: unknown) => planVitestTiers({ eventName: "pull_request", plan: suitePlan, changedPaths: paths });
 
   it.each([
     [["src/permissions/permission-manager.ts", "tsconfig.tests.json"]],
@@ -186,7 +183,6 @@ describe("Vitest tier CI wiring", () => {
     expect(tierStep).toBeGreaterThan(plan);
     expect(windowsPlan).toBeGreaterThan(tierStep);
     expect(build.steps[tierStep].run).toBe(`node scripts/plan-vitest-tiers.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"`);
-    expect(build.steps[tierStep].env?.AVE_CI_DIFF_BASE).toBe(gh("github.event.pull_request.base.sha || github.event.before"));
     expect(build.steps[windowsPlan].env?.AVE_WINDOWS_TEST_TIERS).toBe(gh("steps.tiers.outputs.windows_tiers"));
     expect(build.outputs).toMatchObject({
       native_tier: gh("steps.tiers.outputs.native_tier || 'false'"),

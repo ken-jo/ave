@@ -985,8 +985,7 @@ the `gitdir` and `commondir` records that could redirect later discovery.
 Ordinary data in those directories is writable only when already admitted;
 resolving a pointer grants no new write root. Controls remain protected when their
 targets are outside the current write grants. Metadata discovery reads regular
-files without executing a command. Symbolic `.git` markers refuse preparation;
-directory-link traversal stays within the admitted root's canonical tree.
+files without executing a command. A symbolic `.git` marker of a write root refuses preparation.
 Derived metadata paths containing pattern characters remain literal paths;
 macOS denies include absent targets, while Linux Git deny mounts require an
 existing entry. Reads have limits of 64 KiB per file and 1 MiB
@@ -1036,8 +1035,10 @@ be created during execution and is quarantined after confirmed exit:
 | Path relative to a repository metadata directory | Write policy |
 | --- | --- |
 | `hooks/**`, `config`, `config.worktree` | Protected configuration and executable hooks. |
-| `modules/**/hooks/**`, `modules/**/config`, `modules/**/config.worktree` | Protected submodule controls, including future entries where backend patterns apply. |
-| `worktrees/*/config.worktree`, `worktrees/*/commondir`, `worktrees/*/gitdir` | Protected linked-worktree configuration and discovery. |
+| `modules/**/hooks/**`, `modules/**/config`, `modules/**/config.worktree` | Protected submodule controls, including future entries where backend patterns apply. The submodule stores of a linked worktree, `worktrees/*/modules/**`, are protected the same way. What their configuration points to is held as for the repository itself. All submodule stores and linked worktrees share one limit. A store whose rows do not fit stays read-only. When there are more stores than the limit allows to read, the write roots that hold the repository lose their write access and the command result names them. |
+| `modules` and `worktrees` themselves, at every level | Read-only, except the stores in them: a folder in `modules` with a regular `config` file, and each folder directly in `worktrees`. Anything else in them, such as a group folder or a name Ave does not recognize, is read-only. |
+| The `.git` file and a relative hook folder of each checkout that a store names | Protected when they lie in a write root. |
+| `worktrees/*/config.worktree`, `worktrees/*/commondir`, `worktrees/*/gitdir` | Protected linked-worktree configuration and discovery, for every linked worktree. |
 | `commondir`, `gitdir` and a checkout's regular `.git` pointer file | Protected routing entries, including already resolved control targets. |
 | `objects/info/alternates`, `objects/info/http-alternates` | Protected object-store paths and alternate URLs. |
 | `worktrees/*/ave.id`, `ave-pins` | Protected anchors and pins by which a template run holds its worktree registrations. |
@@ -1085,8 +1086,9 @@ protected alongside configuration.
 
 Ordinary writes to existing Git metadata directories remain available.
 macOS denies nested controls with case-insensitive patterns and prevents
-creation of missing `.git` entries. Linux scans nested repositories before
-each command and quarantines newly created Git controls after exit.
+creation of missing `.git` entries. Linux and Windows do not protect nested
+repositories. Linux quarantines newly created controls of the write root's own
+repository after exit.
 
 #### Bare layouts and host Git
 
@@ -1119,20 +1121,11 @@ metadata. A post-spawn process error can return before child termination; its
 later quarantine outcome is logged after exit rather than changing that
 already returned error result.
 
-The Linux sweep also covers newly appeared Git controls within the bounded
-discovery area, including repositories created without a `HEAD` yet and
-submodule and linked-worktree controls. A new or replaced marker entry is
-quarantined as a whole, as is a previously resolved metadata store that was
-absent at preparation and materialized during execution. Newly encountered
-submodule and private-worktree stores are also quarantined as whole entries
-before their new routing records can select cleanup targets. The sweep reuses
-the metadata/control discovery rules and already resolved stores captured
-before execution, restricted to the final effective write roots. Read- or
-write-denied control subtrees are excluded from cleanup. It preserves
-pre-existing entries and does not trust a replaced marker or follow a new
-routing pointer, symbolic link or ordinary directory link to choose arbitrary
-cleanup targets. Initially trusted directory links retain their captured
-physical route. Resolving an external store does not authorize quarantining
+The Linux sweep covers each write root's own repository: a new or replaced
+`.git`, control names that were absent before the command, and a resolved store that did not exist. It
+follows no new pointer or link. It is restricted to the final effective write
+roots, excludes read- or write-denied control subtrees and preserves pre-existing
+entries. Resolving an external store does not authorize quarantining
 controls the command could not write. For a previously unresolved trusted
 store, cleanup moves its newly appeared first missing ancestor as an entry;
 a new routing link never selects the linked target for relocation. Quarantine
@@ -1143,7 +1136,7 @@ hold rather than moving protected state.
 Preparation also refuses deny patterns that cleanup cannot represent safely,
 including character classes and patterns combining POSIX backslashes with
 wildcards. It never treats an unsupported pattern as a successful empty sweep.
-An incomplete cleanup scan or exceeded budget reports failure rather than
+A failed sweep reports failure rather than
 claiming that all new controls were quarantined. These guarantees describe a
 successful post-exit sweep: controls can be visible during execution, and
 concurrent processes or a failed sweep can observe or leave them in place.
@@ -1215,29 +1208,18 @@ entries; abrupt host termination, including SIGKILL or OOM termination, can
 leave residue. Successful normal cleanup does not prove crash cleanup.
 Recovery must preserve unrelated, replaced or nonempty paths.
 
-On Linux, nested repositories are discovered beneath admitted roots before every
-sandboxed command, through directory depth three with the root at depth zero:
-`a/b/c/.git` is included. Each root's own protected entries are denied
-independently of this scan. Discovery ignores ignore-file rules and skips
-`node_modules`, `.git`, `.hg`, `.svn`, `.venv`, `venv`, `vendor`, `dist`,
-`build` and `.cache` trees. All roots share one invocation budget of 16,384
-directory entries. Canonical roots are scanned from narrower roots to their
-ancestors. Root bindings are captured once and retained grants use those
-canonical identities, so retargeting an alias cannot grant an unscanned target.
-Actual grants preserve physical Unicode and POSIX backslash spellings; matching
-normalization cannot grant or deny a different physical sibling. macOS also
-walks beyond depth three, including dependency/build and Git metadata trees,
-to resolve existing regular pointer files and refuse symbolic `.git` markers.
-Patterns alone cannot protect an arbitrary canonical target of an existing
-deep marker. This walk has the same shared budgets; an incomplete walk removes
-the containing write grant. A large dependency tree can therefore make a broad
-macOS project grant read-only; independently admitted narrower roots can survive.
-Incomplete enumeration, an exhausted entry budget or more than
-16 KiB of discovered metadata and routing-pin path bytes for that root removes
-its write grant.
-Containing ancestor grants are also removed so they cannot reopen a failed
-child; independently scanned narrower roots keep their grants when a broader
-root is removed. Required metadata denies remain explicit outside the roots
+Ave never lists a project's folders to build this policy. It protects the `.git`
+at the top of each write root, the metadata and common directories it resolves to,
+submodule stores and configured hook paths. It holds the metadata of
+every linked worktree and the shared controls. What Ave does not
+recognize in `modules` or `worktrees` stays read-only. Root bindings are captured once and
+retained grants use those canonical identities, so retargeting an alias cannot
+grant another target. Actual grants preserve physical Unicode and POSIX backslash
+spellings; matching normalization cannot grant or deny a different physical
+sibling. A `.git` that cannot be read refuses the
+command. A root whose route is not proven local loses its write grant. Containing
+ancestor grants are also removed so they cannot reopen it; narrower roots keep
+their grants. Required metadata denies remain explicit outside the roots
 and above retained child grants. Additional discovered entries have a 32 KiB
 serialized budget, excluding mandatory loader and application denies. POSIX
 backends have a separate 64 KiB ceiling for the full write-deny array. This
@@ -1260,26 +1242,17 @@ environment overlay. Before launch, the wrapper checks the fully quoted line,
 including the terminating NUL, against the 32,767 UTF-16-unit limit. Container
 requests are checked separately as a whole and use an
 authenticated pipe when they exceed the inline argument budget.
-When discovery narrows write access, the existing tool result and terminal
-output identify the scan limit or failure, the removed roots and the actual
-retained write roots. A project too large to scan therefore produces an
-explicit reason for narrowed access before a later filesystem permission error.
+When preparation withholds write access, the existing tool result and terminal
+output name each withheld root before a later filesystem permission error.
 On macOS, case-insensitive backend patterns additionally protect nested Git
 controls at any depth, including future entries. Typed exact-entry Seatbelt
 rules protect marker creation and regular pointer-file writes without denying
-an existing directory's children. Linux uses `.git/HEAD` to classify repository
-and non-repository roots; discovery also inspects controls in partial `.git`
-directories without `HEAD`. It uses literal discovered controls and re-scans
-on each command rather than retaining one wrapper's scan. Newly created
-repositories within the discovery bounds are
-handled by the post-exit quarantine sweep, not by mounts added to a running
-process. Deliberately skipped or deeper directories remain outside the Linux
-discovery coverage. This distinction must remain explicit in validation.
-
-A very large ambient root, such as the shared temporary directory, may
-therefore lose its broad write grant. An explicitly admitted working directory
-or private invocation temporary directory remains writable when its narrower
-scan succeeds. These bounds do not change command-rule or approval semantics.
+an existing directory's children, and keep the parent folders of Git control
+files in place.
+Linux uses `.git/HEAD` to classify repository
+and non-repository roots, and also protects controls in a partial `.git`
+directory without `HEAD`. It uses literal controls of the write root's own
+repository, read on each command. Project size does not affect write access.
 
 Native control-write, repository-metadata and socket regression tests require
 working isolation on macOS and Linux, with ordinary write or connection

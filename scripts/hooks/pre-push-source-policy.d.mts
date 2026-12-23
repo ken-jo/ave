@@ -11,6 +11,7 @@ export const FULL_CHECK_GLOBAL_INPUT_FILES: readonly string[];
 export function isFullCheckGlobalInput(relativePath: string): boolean;
 export function isCollectedVitestFile(relativePath: string): boolean;
 export function isTestSupportFile(relativePath: string): boolean;
+export function isPlaywrightSpec(relativePath: string): boolean;
 export function isTestHelperModule(relativePath: string): boolean;
 export function isTestOnlyDiff(changes: readonly PrePushChange[]): boolean;
 export function selectTriggeredLockSuites(changedPaths: readonly string[]): { suite: string; path: string }[];

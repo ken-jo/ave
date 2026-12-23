@@ -77,11 +77,13 @@ describe("test-only diff policy", () => {
     for (const path of [
       "src/__tests__/support/git-diff-entry.ts", "src/core/__tests__/helpers.ts", "src/core/__tests__/fixtures/helper.ts",
       "src/core/__mocks__/client.ts", "test/ordinary-helper.ts", "test/scripts/fixtures/stub.mjs",
-      "src/__tests__/vitest-ave-home.ts",
+      "src/__tests__/vitest-ave-home.ts", "test/e2e/ui/fixtures.ts", "test/e2e/reporters/spec-results.ts",
+      "test/e2e/ui/external-network-block.cjs",
     ]) expect(isTestHelperModule(path), path).toBe(true);
     for (const path of [
       "src/core/__tests__/route-input.test.ts", "test/fixtures/example/data.json", "src/core/route-input.ts",
       "scripts/run-ci-suite.mjs", "src/../test/ordinary-helper.ts", "src/main/fixtures/defaults.ts",
+      "test/e2e/ui/agent-tab-pip.spec.ts",
     ]) expect(isTestHelperModule(path), path).toBe(false);
     expect(isTestSupportFile("src/main/fixtures/defaults.json")).toBe(false);
     expect(isTestSupportFile("src/core/__tests__/fixtures/data.json")).toBe(true);

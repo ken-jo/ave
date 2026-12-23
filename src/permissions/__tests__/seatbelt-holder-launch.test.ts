@@ -261,9 +261,9 @@ describe("macOS holder launch", () => {
   it("refuses a start whose write root the write policy withheld, naming the root, instead of running without it", async () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), "sbh-withheld-")));
     try {
-      writePolicy.narrowed = [{ root: join(root, "cache"), reason: "entry-budget" }];
+      writePolicy.narrowed = [{ root: join(root, "cache"), reason: "filesystem-access" }];
       await expect(captureSeatbeltHolderFloors({ cwd: root, writeRoots: [root, join(root, "cache")] }))
-        .rejects.toMatchObject({ code: "write-root-withheld", message: expect.stringContaining(`${join(root, "cache")} (entry-budget)`) });
+        .rejects.toMatchObject({ code: "write-root-withheld", message: expect.stringContaining(`${join(root, "cache")} (filesystem-access)`) });
       writePolicy.narrowed = [];
       await expect(captureSeatbeltHolderFloors({ cwd: root, writeRoots: [root] })).resolves.toMatchObject({ allowWrite: [root] });
     } finally {

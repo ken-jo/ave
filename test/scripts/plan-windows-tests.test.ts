@@ -318,7 +318,7 @@ it.each([
   { event: "pull_request", base: "main", mode: "affected", file: "src/ui/renderer/hooks/use-chat-state.ts", runs: false },
   { event: "pull_request", base: "integration/core", mode: "affected", file: "src/core/route-input.ts", runs: false },
   { event: "pull_request", base: "integration/core", mode: "full", file: "", runs: true },
-  { event: "push", base: "main", mode: "affected", file: "src/core/route-input.ts", runs: true },
+  { event: "push", base: "", mode: "full", file: "src/ui/renderer/hooks/use-chat-state.ts", runs: true },
   { event: "schedule", base: "main", mode: "full", file: "", runs: true },
   { event: "workflow_dispatch", base: "main", mode: "full", file: "", runs: true },
 ] as const)("runs every collected suite when native checks run and the native tier is selected ($event, $base, $file)", ({ event, base, mode, file, runs }) => {

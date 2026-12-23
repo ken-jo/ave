@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isHostGitWorkspaceAvailable } from "../../shared/host-git.js";
 import { sandboxQuarantineRoot } from "../sandbox-quarantine.js";
-import { snapshotSandboxGitControls } from "../sandbox-write-policy.js";
+import { linuxSnapshot } from "./support/linux-git-snapshot.js";
 
 const fake = vi.hoisted(() => ({
   validate: vi.fn((): void => {}),
@@ -118,7 +118,7 @@ describe("a Linux holder start that fails after its ready byte", () => {
     label: "test", route: { programs: { launcher: "/l", helper: "/h", env: {}, validate: () => {} }, helperSha256: "0", captureFolder: "/c",
       bwrap: { path: "/usr/bin/bwrap", identity: "1" } } as never,
     rows: { model: {} as never, lookups: { canonical: (path: string) => path } as never,
-      gitControlSnapshot: fake.writeRoots.length === 0 ? undefined : snapshotSandboxGitControls(fake.writeRoots), writeRoots: fake.writeRoots },
+      gitControlSnapshot: fake.writeRoots.length === 0 ? undefined : linuxSnapshot(fake.writeRoots), writeRoots: fake.writeRoots },
     staging: { folder },
     argv: ["/bin/sh"], cwd: "/", env: {}, proxySocket: "offline", commandId: "c", assertGrants: () => {}, recheck: () => {},
     signal: new AbortController().signal,
@@ -174,8 +174,6 @@ describe("a Linux holder start that fails after its ready byte", () => {
 
       const storeControl = join(store, "config.worktree");
       writeFileSync(storeControl, "new store control");
-      const nestedMarker = join(checkout, "nested", ".git");
-      mkdirSync(nestedMarker, { recursive: true });
       const retired = join(folder, "retired");
       if (storeRootState !== "unchanged") {
         renameSync(storage, retired);
@@ -187,7 +185,6 @@ describe("a Linux holder start that fails after its ready byte", () => {
 
       await expect(holder.dispose()).resolves.toEqual({ code: 0, signal: null });
       expect(fake.release).toHaveBeenCalledOnce();
-      expect(existsSync(nestedMarker)).toBe(false);
       expect(readFileSync(marker, "utf8")).toBe(`gitdir: ${store}\n`);
       if (storeRootState === "unchanged") {
         expect(existsSync(storeControl)).toBe(false);

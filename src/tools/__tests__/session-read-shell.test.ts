@@ -151,7 +151,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     expect(result.output).not.toContain("private-user-data-fixture");
   });
 
-  it("preserves explicit workspace and private temporary writes after a broad root exhausts discovery", async (test) => {
+  it("keeps a very large broad root, the workspace and private temporary storage writable", async (test) => {
     await requireSandboxCases(test);
     const entries = join(root, "broad-root-entries");
     mkdirSync(entries);
@@ -160,7 +160,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     await initializeRequiredPosixShell({ allowedDomains: [], strictAllowlist: true });
     const compose = process.platform === "darwin"
       ? vi.spyOn(sandboxWritePolicy, "buildSeatbeltSandboxWritePolicy")
-      : vi.spyOn(sandboxWritePolicy, "buildMandatorySandboxWritePolicyAsync");
+      : vi.spyOn(sandboxWritePolicy, "buildMandatorySandboxWritePolicy");
     const command = [
       'test -n "$TMPDIR"',
       "printf workspace-written > workspace-result",
@@ -181,7 +181,7 @@ describe.runIf(process.platform === "darwin" || process.platform === "linux")("s
     if (composition.type !== "return") throw new Error("Sandbox write policy did not return");
     const policy = await composition.value;
     expect(policy.allowWrite).toContain(cwd);
-    expect(policy.allowWrite).not.toContain(root);
+    expect(policy.allowWrite).toContain(root);
     const privateTemporary = result.output.match(/private-temp:([^\r\n]+)/)?.[1];
     expect(privateTemporary).toBeDefined();
     // Each shell gets a private temp directory inside its private sandbox home.

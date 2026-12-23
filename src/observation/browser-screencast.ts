@@ -67,7 +67,6 @@ export class BrowserScreencast {
   private queuedRecovery = false;
   private queued: Omit<ScreencastFrame, "frame"> | undefined;
   private inFlight: number | null = null;
-  private inFlightAt = -Infinity;
   private lastSentAt = -Infinity;
   private committedAt = -Infinity;
   private hasShownFrame = false;
@@ -105,6 +104,8 @@ export class BrowserScreencast {
   rendered(frame: number): void {
     if (!this.armed || frame !== this.inFlight) return;
     this.inFlight = null;
+    if (this.flushTimer) clearTimeout(this.flushTimer);
+    this.flushTimer = undefined;
     this.flush();
   }
 
@@ -173,10 +174,11 @@ export class BrowserScreencast {
   }
 
   private flush(): void {
-    // A frame the renderer never reported painted (lost acknowledgement, failed decode) must not stall the preview.
-    if (this.inFlight !== null && Date.now() - this.inFlightAt >= OBSERVATION_LIMITS.previewSilenceMs) this.inFlight = null;
-    if (!this.armed || !this.queued || this.inFlight !== null || this.flushTimer) return;
-    const wait = this.lastSentAt + OBSERVATION_LIMITS.previewMinFrameIntervalMs - Date.now();
+    if (!this.armed || !this.queued || this.flushTimer) return;
+    // A frame the renderer never reported painted must not stall the preview. The timer owns that expiry: a static page
+    // only repeats the queued picture, so no later frame would flush it.
+    const wait = this.lastSentAt - Date.now()
+      + (this.inFlight === null ? OBSERVATION_LIMITS.previewMinFrameIntervalMs : OBSERVATION_LIMITS.previewSilenceMs);
     if (wait > 0) {
       this.flushTimer = setTimeout(() => { this.flushTimer = undefined; this.flush(); }, wait);
       return;
@@ -187,8 +189,7 @@ export class BrowserScreencast {
     this.lastDelivered = queued;
     this.frameNumber += 1;
     this.inFlight = this.frameNumber;
-    this.inFlightAt = Date.now();
-    this.lastSentAt = this.inFlightAt;
+    this.lastSentAt = Date.now();
     this.callbacks.frame({ frame: this.frameNumber, ...queued });
   }
 

@@ -45,15 +45,14 @@ function decodePlan(plan) {
 }
 
 /**
- * eventName, ref and baseRef describe the GitHub event; plan is the written CI suite plan; changedPaths is null when the diff is unresolved.
- * Pull requests select the native tier from the diff and a fully traced affected plan. Main pushes, full, empty or best-effort plans
+ * eventName and baseRef describe the GitHub event; plan is the written CI suite plan; changedPaths is null when the diff is unresolved.
+ * Pull requests select the native tier from the diff and a fully traced affected plan. Full, empty or best-effort plans
  * and every other event select the native tier.
  */
-export function planVitestTiers({ eventName, ref, baseRef, plan, changedPaths }) {
-  const mainPush = eventName === "push" && ref === "refs/heads/main";
+export function planVitestTiers({ eventName, baseRef, plan, changedPaths }) {
   const all = reason => ({ native: true, reason });
-  if (eventName !== "pull_request" && !mainPush) return all(`${eventName} runs every tier`);
-  const selected = eventName === "pull_request" ? testOnlyFilesFromPlan(plan) : null;
+  if (eventName !== "pull_request") return all(`${eventName} runs every tier`);
+  const selected = testOnlyFilesFromPlan(plan);
   if (selected !== null) {
     const changed = new Set(Array.isArray(changedPaths) ? changedPaths : []);
     if (!Array.isArray(changedPaths) || changed.size !== plan.testOnlyChanges.length
@@ -66,7 +65,6 @@ export function planVitestTiers({ eventName, ref, baseRef, plan, changedPaths })
       reason: "test-only diff: changed files in each tier",
     };
   }
-  if (mainPush) return all("a main push runs the native tier");
   if (!Array.isArray(changedPaths)) return all("the diff is unresolved");
   const decoded = decodePlan(plan);
   if (decoded === null) return all("the suite plan is unreadable");
@@ -105,20 +103,12 @@ function git(args) {
   return result.stdout;
 }
 
-/** A pull request diffs its merge commit's first parent; a main push diffs its before commit. */
-export function changedPathsFor(eventName, before, run = git) {
+/** The paths a pull request changes: its merge commit against the first parent, or null when HEAD is not one. */
+export function pullRequestChangedPaths(run = git) {
   try {
-    let base;
-    if (eventName === "pull_request") {
-      const parents = run(["rev-list", "--parents", "-n", "1", "HEAD"]).trim().split(" ").slice(1);
-      if (parents.length !== 2) return null;
-      base = parents[0];
-    } else {
-      if (typeof before !== "string" || !/^[0-9a-f]{40}$/u.test(before) || /^0+$/u.test(before)) return null;
-      run(["merge-base", "--is-ancestor", before, "HEAD"]);
-      base = before;
-    }
-    return run(["diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"]).split("\0").filter(Boolean);
+    const parents = run(["rev-list", "--parents", "-n", "1", "HEAD"]).trim().split(" ").slice(1);
+    if (parents.length !== 2) return null;
+    return run(["diff", "--no-renames", "--name-only", "-z", parents[0], "HEAD", "--"]).split("\0").filter(Boolean);
   } catch {
     return null;
   }
@@ -129,13 +119,11 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const eventName = process.env.GITHUB_EVENT_NAME;
   if (!planFile || !eventName) throw new Error("Usage: GITHUB_EVENT_NAME=<event> node scripts/plan-vitest-tiers.mjs <ci-plan.json>");
   const plan = readPlanFile(readFileSync(planFile, "utf8"), process.cwd());
-  const needsDiff = eventName === "pull_request" || (eventName === "push" && process.env.GITHUB_REF === "refs/heads/main");
   const tiers = planVitestTiers({
     eventName,
-    ref: process.env.GITHUB_REF,
     baseRef: process.env.GITHUB_BASE_REF,
     plan,
-    changedPaths: needsDiff ? changedPathsFor(eventName, process.env.AVE_CI_DIFF_BASE) : [],
+    changedPaths: eventName === "pull_request" ? pullRequestChangedPaths() : [],
   });
   const outputs = vitestTierOutputs(eventName, process.env.GITHUB_REF, tiers);
   const lines = Object.entries(outputs).map(([key, value]) => `${key}=${value}`);

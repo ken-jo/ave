@@ -52,7 +52,7 @@ import {
 import { runLinuxCleanup } from "./mxc-linux-cleanup.js";
 import { buildPolicyModel, type PolicyFloorRow, type PolicyModel, policyFloorRow, policyGrantRow } from "./policy-model.js";
 import { getHostShellExecutionPlan, isPluginWorkerConfinementRequestedAtBoot, isShellSandboxRequestedAtBoot } from "./sandbox-capability.js";
-import { buildMandatorySandboxWritePolicy } from "./sandbox-write-policy.js";
+import { buildMandatorySandboxWritePolicy, closedGitContainerRows, type ClosedGitContainer } from "./sandbox-write-policy.js";
 import { containsGlobChars, globPatternBaseDir } from "./sandbox-path-spelling.js";
 import { quoteSandboxWrappedWord as quote } from "./sandbox-wrapped-command.js";
 import { getConfiguredSessionReadPolicy } from "./sensitive-paths.js";
@@ -519,6 +519,7 @@ export function linuxContainerPolicyModel(input: {
   readonly userDenyRead: readonly string[];
   readonly floorPierces: readonly string[];
   readonly derivedRows: readonly PolicyFloorRow[];
+  readonly closedGitContainers?: readonly ClosedGitContainer[];
   readonly programs: { readonly launcher: string; readonly helper: string };
   readonly runtimeRoot: string;
 }): PolicyModel {
@@ -565,6 +566,7 @@ export function linuxContainerPolicyModel(input: {
     launchGrants: [
       ...input.allowWrite.map(path => policyGrantRow(path, "rw", "launch-grant", false)),
       ...["/", ...independentReads].map(path => policyGrantRow(path, "ro", "launch-grant", false)),
+      ...closedGitContainerRows(input.closedGitContainers ?? []),
       ...input.floorPierces.map(path => policyGrantRow(path, "ro", "floor-pierce", false)),
     ],
   });
@@ -602,7 +604,8 @@ export async function linuxHolderPolicyModel(input: {
     mandatory,
     model: linuxContainerPolicyModel({
       allowRead: input.allowRead, allowWrite: mandatory.allowWrite, denyRead: reads.denyRead, userDenyRead: reads.userDenyRead,
-      floorPierces: input.floorPierces, derivedRows: [...reads.rows, ...literalRows], programs: input.programs, runtimeRoot: input.runtimeRoot,
+      floorPierces: input.floorPierces, derivedRows: [...reads.rows, ...literalRows], closedGitContainers: mandatory.closedGitContainers,
+      programs: input.programs, runtimeRoot: input.runtimeRoot,
     }),
   };
 }

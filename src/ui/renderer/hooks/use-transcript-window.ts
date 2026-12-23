@@ -5,6 +5,7 @@ import { type RefObject, useLayoutEffect, useMemo, useReducer } from "react";
 import { flushSync } from "react-dom";
 import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
 import { CHAT_BOTTOM_THRESHOLD_PX } from "../state/chat-scroll-store.js";
+import { findHit } from "../state/find-bar.js";
 import { TranscriptHeights } from "../state/transcript-heights.js";
 import { connectWindow, LocalTranscriptRange, locateTurn, windowNavigation } from "../state/transcript-range.js";
 import type { TranscriptTurn } from "./use-transcript-turns.js";
@@ -267,11 +268,12 @@ export function useTranscriptWindow(
     const top = root.scrollTop;
     let held: Anchor | undefined;
     if (state.target !== undefined) {
-      const entry = root.querySelector<HTMLElement>(`[data-chat-entry-index="${state.target}"]`);
-      const target = entry?.querySelector<HTMLElement>("[data-transcript-hit]") ?? entry;
+      const target = findHit(root, state.target);
       const y = target?.getBoundingClientRect().top ?? positions[locateTurn(turns, state.target) - range.first];
       if (y !== undefined) {
-        root.scrollTop += y - root.getBoundingClientRect().top - Math.max(0, (state.height - (target?.offsetHeight ?? 0)) / 2);
+        const inset = parseFloat(root.style.scrollPaddingTop) || 0;
+        root.scrollTop += y - root.getBoundingClientRect().top - inset
+          - Math.max(0, (state.height - inset - (target?.offsetHeight ?? 0)) / 2);
         state.target = undefined;
       }
     } else if (state.pinned) {

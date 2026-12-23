@@ -9,7 +9,7 @@ import { MxcProcessContractError, MxcSupervisorLostError } from "./mxc-extension
 import { CONTAINER_SHELL_CWD_GRANT, containerShellWorkingDirectoryPrelude } from "../tools/host-shell-cwd-guard.js";
 import { mapSeatbeltShellRequest, SEATBELT_ENV_NAME, type buildSeatbeltShellRequest } from "./mxc-macos.js";
 import { MxcNativeProcess, seatbeltCleanupUnverified } from "./mxc-native-process.js";
-import { bootstrapMxcShellSupervisor, MXC_SHELL_ASYNC_STACK_BYTES, type MxcShellRuntime, type MxcShellSdk } from "./mxc-shell-supervisor-bootstrap.js";
+import { bootstrapMxcShellSupervisor, type MxcShellRuntime, type MxcShellSdk } from "./mxc-shell-supervisor-bootstrap.js";
 import { readMxcSupervisorKey } from "./mxc-supervisor-transport.js";
 import { matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
 
@@ -247,9 +247,7 @@ export async function serveMxcShellSupervisor(
 }
 
 /** The supervisor process body: fd 3 carries the owner key and liveness, fd 4 the authenticated control channel. */
-export async function runMxcShellSupervisorProcess(
-  argv: readonly string[], asyncStackBytes: number | null = MXC_SHELL_ASYNC_STACK_BYTES,
-): Promise<void> {
+export async function runMxcShellSupervisorProcess(argv: readonly string[]): Promise<void> {
   const [nodeModules, generation, mode] = argv;
   if (!nodeModules || !generation || (mode !== "packaged" && mode !== "development")) {
     throw new MxcProcessContractError("Missing shell supervisor configuration");
@@ -259,5 +257,5 @@ export async function runMxcShellSupervisorProcess(
   const key = await readMxcSupervisorKey(liveness);
   const channel = new MxcExtensionChannel(control, control, generation, key, "supervisor");
   await serveMxcShellSupervisor(channel, liveness, process.stdout, process.stderr,
-    () => bootstrapMxcShellSupervisor(nodeModules, mode === "packaged", asyncStackBytes), () => process.exit(1));
+    () => bootstrapMxcShellSupervisor(nodeModules, mode === "packaged"), () => process.exit(1));
 }

@@ -41,7 +41,7 @@ export function readPlanFile(text, root) {
   if (mode === "affected" && tests.length === 0) throw new Error("affected CI selection must not be empty");
   if (testOnlyFiles !== null) return { mode, reason, tests, testOnlyFiles, testOnlyChanges };
   // Only the suite planner's evidence of a fully traced selection narrows tiers; anything else is dropped.
-  const traced = mode === "affected" && (tracedEvent === "push" || tracedEvent === "pull_request");
+  const traced = mode === "affected" && tracedEvent === "pull_request";
   return traced ? { mode, reason, tests, tracedEvent } : { mode, reason, tests };
 }
 

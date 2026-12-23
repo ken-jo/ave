@@ -19,12 +19,6 @@ export function authorizeNativeFixtureRelease(): boolean {
 // Test-only supervisor variants, bundled from source text beside the real entry so no product entry carries a test
 // switch. Each imports the real modules by path.
 const VARIANTS = {
-  // The real supervisor without its asynchronous call stack setting.
-  "mxc-shell-supervisor-default-stack": `
-    import "./src/main/bare-program-lookup.ts";
-    import { runMxcShellSupervisorProcess } from "./src/permissions/mxc-shell-supervisor-service.ts";
-    void runMxcShellSupervisorProcess(process.argv.slice(2), null).then(() => process.exit(0), () => process.exit(1));
-  `,
   // A fault supervisor: reports ready, records and ignores stop, never sends a receipt. A detached helper inherits
   // its stdout, so the host must settle without waiting for that pipe. Idle, it leaves with its owner.
   "mxc-shell-supervisor-ignore-stop": `
@@ -66,7 +60,7 @@ const VARIANTS = {
     import { Socket } from "node:net";
     import { dirname, join } from "node:path";
     import { MxcExtensionChannel } from "./src/permissions/mxc-extension-channel.ts";
-    import { bootstrapMxcShellSupervisor, MXC_SHELL_ASYNC_STACK_BYTES } from "./src/permissions/mxc-shell-supervisor-bootstrap.ts";
+    import { bootstrapMxcShellSupervisor } from "./src/permissions/mxc-shell-supervisor-bootstrap.ts";
     import { serveMxcShellSupervisor } from "./src/permissions/mxc-shell-supervisor-service.ts";
     import { readMxcSupervisorKey } from "./src/permissions/mxc-supervisor-transport.ts";
     const [nodeModules, generation] = process.argv.slice(2);
@@ -82,7 +76,7 @@ const VARIANTS = {
       else throw new Error("unknown swap mode");
     };
     const bootstrap = async () => {
-      const runtime = await bootstrapMxcShellSupervisor(nodeModules, false, MXC_SHELL_ASYNC_STACK_BYTES);
+      const runtime = await bootstrapMxcShellSupervisor(nodeModules, false);
       const spawn = async (request) => { swap(request.workingDirectory); return runtime.sdk.spawn(request); };
       return { ...runtime, sdk: { MxcError: runtime.sdk.MxcError, spawn } };
     };
@@ -125,11 +119,9 @@ export async function buildNativeShellSupervisor(scratchRoot = tmpdir()) {
       minifyIdentifiers: true, keepNames: true, external: [...MAIN_BUNDLE_EXTERNALS],
       banner: { js: 'import { createRequire as __aveCreateRequire } from "node:module";\nconst require = __aveCreateRequire(import.meta.url);\n' },
     });
-    // Same bundle and node modules, without the supervisor's asynchronous call stack setting.
-    const defaultStackLocation = { ...location, entry: join(dirname(location.entry), "mxc-shell-supervisor-default-stack.js") };
     const ignoreStopLocation = { ...location, entry: join(dirname(location.entry), "mxc-shell-supervisor-ignore-stop.js") };
     const swapCwdLocation = { ...location, entry: join(dirname(location.entry), "mxc-shell-supervisor-swap-cwd.js") };
-    return { location, defaultStackLocation, ignoreStopLocation, swapCwdLocation, resources, dispose };
+    return { location, ignoreStopLocation, swapCwdLocation, resources, dispose };
   } catch (error) {
     dispose();
     throw error;
