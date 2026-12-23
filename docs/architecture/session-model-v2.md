@@ -46,6 +46,7 @@ interface SessionMetadata {
   summaryPreamble?: string;
   checkpoints?: Checkpoint[];
   title?: string;
+  chatRoute?: ChatRouteRef;
 }
 ```
 
@@ -60,6 +61,18 @@ Rules:
 - Missing or invalid `sessionKind` is normalized to `"main"`.
 - `routineId` without `sessionKind: "routine"` is still a main session; routine
   metadata never acts as a fallback discriminator.
+- `chatRoute` is the model this conversation runs on: a provider model with the
+  destination it was chosen for, or a subscription plan. Without it the
+  conversation follows Settings. A reopened, forked or branched conversation keeps it.
+
+The engine reads a conversation's model only through `conversationLlmSettings`
+(`src/engine/conversation-route.ts`), which lays that route over Settings and
+never writes them. A change applies at the next turn boundary, on the history the
+session holds. The key, address and limits stay the provider's own; if the address
+is no longer the one the route was chosen for, no request is sent. A route that
+cannot be used ends the turn with a message naming its model, never with the
+Settings model or a fallback entry in its place. Permission review, sub-agents and
+work outside the conversation keep reading Settings.
 
 UI state may expose a generic `currentSessionTitle` for the currently loaded
 conversation. It must not expose a routine-specific current-title state. Routine

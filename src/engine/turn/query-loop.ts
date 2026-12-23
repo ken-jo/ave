@@ -92,6 +92,7 @@ import { directoryInstructionsForToolResult, liveDirectoryInstructions } from ".
 import { toolResultContentReachesWire } from "../wire-serialize.js";
 import { stripRoutineSummary } from "../../shared/routine-summary.js";
 import { toolResultCaps } from "../../shared/tool-result-trim.js";
+import { conversationLlmSettings, conversationModelOverride } from "../conversation-route.js";
 import type { TurnMemoryUse } from "../../prompts/system-prompt-builder.js";
 import type { MemoryTurnQuery } from "../../memory/memory-manager.js";
 import {
@@ -185,11 +186,11 @@ export async function queryLoop(
   }> {
     // What history stores of an answer. A routine loop keeps its <summary> block out of the conversation; the turn's return keeps it.
     const storedText = (text: string, partial = false): string => (self.deps.stripRoutineSummary ? stripRoutineSummary(text, { partial }) : text);
-    const llmSettings = self.deps.settingsService.get("llm");
-    const modelOverride = self.deps.modelOverride;
+    const llmSettings = conversationLlmSettings(self);
+    const modelOverride = conversationModelOverride(self);
     const route = apiRouteIdentity(self.deps.settingsService, llmSettings);
     const activeRuntime: ActiveRuntimeStreamGuard = {
-      getLlm: () => self.deps.settingsService.get("llm"),
+      getLlm: () => conversationLlmSettings(self),
       onMismatch: () => self.abortCurrentTurn(new Error("active chat route became unavailable")),
     };
     const storedBlock = getLlmVendorSettings(

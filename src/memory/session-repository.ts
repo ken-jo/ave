@@ -17,6 +17,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { syncExistingFile, writeUtf8FileAtomic, writeUtf8FileAtomicSync, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
 import { isSessionGoal, type SessionGoal } from "../shared/session-goal.js";
+import { type ChatRouteRef, isChatRouteRef } from "../shared/chat-route.js";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
 import { sessionStorePath } from "../shared/session-store-path.js";
@@ -378,6 +379,8 @@ export interface SessionMetadata {
   tasks?: SessionTaskItem[];
   // Persist goal revival rounds so restart cannot reset the budget.
   goal?: SessionGoal;
+  /** The conversation's own model route; absent follows Settings. */
+  chatRoute?: ChatRouteRef;
 }
 
 function asTerminalA2ATaskState(value: unknown): A2AProjectedTaskState | undefined {
@@ -829,6 +832,7 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
     subAgentSuspensionPrompt,
     tasks: tasks.length > 0 ? tasks : undefined,
     goal,
+    chatRoute: isChatRouteRef(raw.chatRoute) ? raw.chatRoute : undefined,
     archivedAt: typeof raw.archivedAt === "string" ? raw.archivedAt : undefined,
     unreadSince: typeof raw.unreadSince === "string" ? raw.unreadSince : undefined,
     paneTabId: typeof raw.paneTabId === "string" && raw.paneTabId.length > 0 ? raw.paneTabId : undefined,

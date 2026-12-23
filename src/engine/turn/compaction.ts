@@ -6,6 +6,7 @@ import { compactionModelSelection } from "../../shared/compaction-model.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import type { LLMSettings } from "../../data/settings-store.js";
 import { buildProvider, generateTextForRoute, providerMatchesActiveChatRuntime } from "./provider.js";
+import { conversationLlmSettings, conversationModelOverride } from "../conversation-route.js";
 import { systemSubagentLlmSettings } from "../system-subagent-route.js";
 import type { SystemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
@@ -169,7 +170,7 @@ function hasPendingCodexProfileFallback(
   subscriptionRuntime: SubscriptionChatRuntimeSelection,
 ): boolean {
   if (subscriptionRuntime.provider !== "codex" || subscriptionRuntime.model === undefined) return false;
-  const activeChatRuntime = self.deps.settingsService.get("llm").activeChatRuntime;
+  const activeChatRuntime = conversationLlmSettings(self).activeChatRuntime;
   return activeChatRuntime?.kind === "subscription"
     && activeChatRuntime.provider === "codex"
     && activeChatRuntime.model !== subscriptionRuntime.model;
@@ -191,7 +192,7 @@ export function currentRouteRefusesImageInput(self: ConversationLoop): boolean {
   const budget = contextBudgetForCurrentRuntime(self);
   if (budget.model.trim().length === 0) return false;
   return !supportsVision(
-    self.deps.settingsService.get("llm").provider,
+    conversationLlmSettings(self).provider,
     budget.model,
     budget.inputModalities !== undefined ? { inputModalities: budget.inputModalities } : {},
   );
@@ -255,14 +256,14 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
     };
   }
 
-  const llmSettings = self.deps.settingsService.get("llm");
+  const llmSettings = conversationLlmSettings(self);
   const provider = llmSettings.provider;
   // Engine preflight and UI fullness use the same route resolution.
   const installedProviderPresets =
     provider === "openai-compatible" && llmSettings.marketplaceProviderPresetId
       ? self.deps.settingsService.get("marketplace").installedProviderPresets
       : undefined;
-  const route = resolveContextWindowForRoute(llmSettings, installedProviderPresets, self.deps.modelOverride);
+  const route = resolveContextWindowForRoute(llmSettings, installedProviderPresets, conversationModelOverride(self));
   const model = route.model;
   const identity = `${provider}/${model}`;
   if (route.unresolvedCatalogModel !== undefined) warnUnresolvedCatalogModelOnce(identity, route.unresolvedCatalogModel);
@@ -362,7 +363,7 @@ function withCachedPrefix(cachedPrefix: CompactionCachedPrefix | undefined): { c
 function compactionCachedPrefix(self: ConversationLoop, forced = false): CompactionCachedPrefix | undefined {
   const request = self.lastCachedChatRequest;
   if (!request || forced || !self.provider || request.chatProvider !== self.provider || !request.appendKeepsThinking) return undefined;
-  const llm = self.deps.settingsService.get("llm");
+  const llm = conversationLlmSettings(self);
   const selection = compactionModelSelection(llm, self.deps.settingsService.get("marketplace").installedProviderPresets);
   if (selection.model || selection.unavailableLabel) return undefined;
   if (!providerMatchesActiveChatRuntime(request.provider, llm)) return undefined;
@@ -379,7 +380,7 @@ function compactionCachedPrefix(self: ConversationLoop, forced = false): Compact
 }
 
 function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryWireRoute"> {
-  const llm = self.deps.settingsService.get("llm");
+  const llm = conversationLlmSettings(self);
   const presets = self.deps.settingsService.get("marketplace").installedProviderPresets;
   const { model } = compactionModelSelection(llm, presets);
   if (!model) return {};
@@ -415,7 +416,7 @@ async function compactAfterModelSwitch(
     return compactWithBoundary(args);
   }
   const selection = compactionModelSelection(
-    self.deps.settingsService.get("llm"),
+    conversationLlmSettings(self),
     self.deps.settingsService.get("marketplace").installedProviderPresets,
   );
   if (selection.model || selection.unavailableLabel) return compactWithBoundary(args);

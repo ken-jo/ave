@@ -3,6 +3,7 @@ import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
 import { SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { ChatGroupAddressError, type ChatGroupRecord } from "../../boot/chat-group-lifecycle.js";
 import { registerConversationDeleteCore } from "../../main/conversation-delete-core.js";
+import { llmSettingsForRoute } from "../../engine/conversation-route.js";
 import { BrokerOwnedSessionCleanupError } from "../../engine/conversation-loop.js";
 import { redactTerminalText } from "../../observation/terminal-adapter.js";
 import { shellTaskOutputTarget } from "../../shared/shell-tasks.js";
@@ -2001,6 +2002,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         ...(currentMeta?.projectRoot ? { projectRoot: currentMeta.projectRoot } : {}),
         ...(currentMeta?.projectName ? { projectName: currentMeta.projectName } : {}),
         ...(currentMeta?.summaryPreamble ? { summaryPreamble: currentMeta.summaryPreamble } : {}),
+        ...(currentMeta?.chatRoute ? { chatRoute: currentMeta.chatRoute } : {}),
       });
       const loaded = await conversationLoop.loadSession(newId);
       if (loaded) registerGroupApprovalOwner(group);
@@ -2037,7 +2039,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
 
   const retryTurn = (group: ChatGroupContext, options: Extract<CoreTurnRequest, { kind: "retry" }>, intent: VerifiedUserKeyboardIntent) => {
     const turn = group.turns.tryStreamTurn(async (transport) => {
-      const prevLlm = settingsService.get("llm");
+      const prevLlm = llmSettingsForRoute(settingsService, group.loop.conversationRoute);
       const provider = prevLlm.provider;
       const prevBlock = getLlmVendorSettings(prevLlm.vendors, provider);
       const retryThinking = {

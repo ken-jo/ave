@@ -14,6 +14,8 @@ import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import { selectProviderRuntimeFetch } from "../llm/marketplace-provider-fetch.js";
 import { systemSubagentCurrentRouteIdentity } from "../system-subagent-route.js";
 import { sameSystemSubagentRouteIdentity, type SystemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
+import { chatRouteDestinationUnchanged, llmSettingsForRoute } from "../conversation-route.js";
+import type { ChatRouteRef } from "../../shared/chat-route.js";
 import type { ConversationLoopDeps } from "./types.js";
 import type { PreviousCompactionTurn } from "./compaction.js";
 import {
@@ -104,19 +106,23 @@ export function apiRouteIdentity(settingsService: SettingsService, llm: LLMSetti
   return route && !presetId && !getLlmVendorSettings(llm.vendors, vendor).baseUrl?.trim() ? { ...route, baseUrl: "" } : route;
 }
 
-/** `previous` rebuilds the route an earlier turn used, and only while its destination is unchanged. */
+/** `route` is the conversation's own; without one Settings decide. `previous` rebuilds the route an earlier turn used. Both only
+ * while their destination is unchanged. */
 export async function buildProvider(
   deps: ConversationLoopDeps,
-  { fallbackEnabled = true, previous }: {
+  { fallbackEnabled = true, route, previous }: {
     fallbackEnabled?: boolean;
+    route?: ChatRouteRef;
     previous?: Pick<PreviousCompactionTurn, "llmSettings" | "route">;
   } = {},
 ): Promise<LLMProvider | null> {
-    const llmSettings = previous?.llmSettings ?? deps.settingsService.get("llm");
+    const readLlm = (): LLMSettings => llmSettingsForRoute(deps.settingsService, route);
+    const llmSettings = previous?.llmSettings ?? readLlm();
+    const modelOverride = route ? undefined : deps.modelOverride;
     const activeChatRuntime = llmSettings.activeChatRuntime;
     if (activeChatRuntime?.kind === "subscription") {
       try {
-        const selection = selectionWithModelOverride(activeChatRuntime, deps.modelOverride);
+        const selection = selectionWithModelOverride(activeChatRuntime, modelOverride);
         // Validate model candidates against the live catalog; the caller controls parent-model fallback.
         const fallbackSelection = !fallbackEnabled || selection.model === activeChatRuntime.model
           ? undefined
@@ -163,9 +169,11 @@ export async function buildProvider(
       // Compared after the key read, with no await before the build: Settings saves an address before its key, so a new
       // server's key never reaches the old address.
       const { provider, marketplaceProviderPresetId } = llmSettings;
-      const current = apiRouteIdentity(deps.settingsService, { ...deps.settingsService.get("llm"), provider, marketplaceProviderPresetId });
+      const current = apiRouteIdentity(deps.settingsService, { ...readLlm(), provider, marketplaceProviderPresetId });
       if (!previous.route || !current || !sameSystemSubagentRouteIdentity(previous.route, current)) return null;
     }
+    // Checked at the same point for the conversation's own route, for the same reason.
+    if (route && !chatRouteDestinationUnchanged(deps.settingsService, route)) return null;
     const effectiveBaseUrl = marketplaceProviderPreset
       ? marketplaceProviderPreset.baseUrl
       : block.baseUrl;
@@ -183,7 +191,7 @@ export async function buildProvider(
     }
 
     // A credential connects the route; only a selected model configures chat.
-    const effectiveModel = activeLlmRouteModel(llmSettings, deps.modelOverride);
+    const effectiveModel = activeLlmRouteModel(llmSettings, modelOverride);
     if (!effectiveModel) {
       return null;
     }
@@ -209,7 +217,7 @@ export async function buildProvider(
         primaryPresetId: marketplaceProviderPreset?.providerId,
         // The saved-route marker fences API-key dispatch and credential access for the whole walk.
         getBlockedModelId: (): string | undefined => {
-          const { retiredProvider } = deps.settingsService.get("llm");
+          const { retiredProvider } = readLlm();
           return typeof retiredProvider === "object" ? retiredProvider.model : undefined;
         },
         getRetiredModelId: (route: { provider: LLMVendor; model: string; baseUrl?: string; presetId?: string }): string | undefined => {
@@ -274,6 +282,7 @@ export function resolveVendorName(provider: LLMProvider | null): string {
       : provider?.vendor ?? "none";
 }
 
+/** One-shot work outside any conversation: `provider` and the model both follow Settings. */
 export async function generateText(
   provider: LLMProvider | null,
   settingsService: SettingsService,
