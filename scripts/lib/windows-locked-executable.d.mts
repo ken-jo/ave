@@ -3,7 +3,7 @@ export class WindowsExecutableError extends Error {
   readonly code?: string;
 }
 
-export function windowsNativeCallsMissing(): boolean;
+export function windowsNativeCallsError(): unknown;
 
 interface LockedExecutable {
   path: string;
