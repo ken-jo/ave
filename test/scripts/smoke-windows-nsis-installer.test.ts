@@ -3,7 +3,11 @@ import { windowsPowerShellEnv } from "../../src/shared/windows-powershell-env.js
 import { randomUUID } from "node:crypto";
 import {
   lstatSync,
+  mkdirSync,
+  mkdtempSync,
   realpathSync,
+  rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +17,8 @@ import { readRepoFile } from "../../src/__tests__/test-helpers.js";
 
 import {
   assertDisposableSmokeGate,
+  assertHelperExtraction,
+  assertHostedGitPlacement,
   assertLimitedUninstallResult,
   assertUninstallDialogReport,
   assertRuntimeNotificationArtifactsRemoved,
@@ -43,6 +49,43 @@ vi.mock("node:fs", async (importOriginal) => {
     lstatSync: vi.fn(fs.lstatSync),
     realpathSync: Object.assign(fs.realpathSync.bind(fs), { native: vi.fn(fs.realpathSync.native) }),
   };
+});
+
+describe("native helpers of the installed release", () => {
+  const prior = (version: string) => ({ AVE_PUBLISHED_UPDATER_OFFER: "offer.json", AVE_REHEARSAL_VERSION: version });
+
+  it.each(["Git", "notification cleanup"])("accepts no %s helper only from a prior client before 0.17.0", (label) => {
+    expect(() => assertHelperExtraction(label, false, prior("0.16.0"))).not.toThrow();
+    expect(() => assertHelperExtraction(label, true, prior("0.16.0"))).toThrow(/by a release that has none/);
+    for (const env of [prior("0.17.0"), prior("0.18.1"), prior("1.2.0"), { AVE_REHEARSAL_VERSION: "0.16.0" }, {}]) {
+      expect(() => assertHelperExtraction(label, false, env)).toThrow(/helper extraction was not observed/);
+      expect(() => assertHelperExtraction(label, true, env)).not.toThrow();
+    }
+    expect(() => assertHelperExtraction(label, false, { AVE_PUBLISHED_UPDATER_OFFER: "offer.json" })).toThrow(/Unreadable prior client version/);
+  });
+
+  it("expects the installed helpers of the release", () => {
+    const installDir = mkdtempSync(join(tmpdir(), "ave-installed-helpers-"));
+    try {
+      const prefix = process.arch === "arm64" ? "clangarm64" : "ucrt64";
+      const helpers = join(installDir, "resources", "windows-path-kind", process.arch);
+      for (const directory of [join(installDir, "git", "cmd"), join(installDir, "git", prefix, "bin"), join(installDir, "git", prefix, "libexec", "git-core"), helpers]) {
+        mkdirSync(directory, { recursive: true });
+      }
+      for (const file of [join(installDir, "git", "cmd", "git.exe"), join(installDir, "git", prefix, "bin", "git-remote-https.exe"), join(helpers, "ave-path-kind.exe")]) {
+        writeFileSync(file, "x");
+      }
+      expect(() => assertHostedGitPlacement({ installDir }, prior("0.16.0"))).not.toThrow();
+      expect(() => assertHostedGitPlacement({ installDir }, prior("0.17.0"))).toThrow();
+      expect(() => assertHostedGitPlacement({ installDir }, {})).toThrow();
+      writeFileSync(join(helpers, "ave-owner-claim.exe"), "x");
+      expect(() => assertHostedGitPlacement({ installDir }, {})).not.toThrow();
+      expect(() => assertHostedGitPlacement({ installDir }, prior("0.17.0"))).not.toThrow();
+      expect(() => assertHostedGitPlacement({ installDir }, prior("0.16.0"))).toThrow();
+    } finally {
+      rmSync(installDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("uninstall dialog observations", () => {
@@ -347,7 +390,7 @@ describe("Windows NSIS installer smoke contracts", () => {
     const observer = smoke.slice(smoke.indexOf("function observeHostedHelperExtraction("), smoke.indexOf("function assertHostedGitPlacement("));
     expect(observer).toContain('"-ExtractionDirectory", directory');
     expect(observer).toContain('"-ExpectedInstallingUserSid", expectedInstallingUserSid');
-    expect(observer).toMatch(/EXTRACTION_ROUTE_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction route token mismatch[\s\S]*EXTRACTION_IDENTITY_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction installing-user identity mismatch[\s\S]*EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused[\s\S]*capture incomplete[\s\S]*was not observed[\s\S]*extraction left/);
+    expect(observer).toMatch(/EXTRACTION_ROUTE_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction route token mismatch[\s\S]*EXTRACTION_IDENTITY_MISMATCH\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction installing-user identity mismatch[\s\S]*EXTRACTION_ACL_REFUSAL\.test\(String\(error\.message\)\)\) \{\s*throw new Error\(`NSIS \$\{label\} extraction ACL refused[\s\S]*capture incomplete[\s\S]*assertHelperExtraction\(label, observedHelpers\.has\(directory\)\)[\s\S]*extraction left/);
     const acl = readRepoFile("scripts/lib/assert-windows-nsis-install-acl.ps1");
     const routeMismatch = smoke.match(/const EXTRACTION_ROUTE_MISMATCH = (\/.*\/u);/)?.[1];
     const identityMismatch = smoke.match(/const EXTRACTION_IDENTITY_MISMATCH = (\/.*\/u);/)?.[1];
