@@ -44,6 +44,7 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "./subscription-runtime-copies.js": ["removeClaudeCodeCopies"],
   },
   "claude-code-conversation-runtime.ts": {
+    "./subscription-event-queue.js": ["SubscriptionEventQueue"],
     "./subscription-proxy.js": ["SubscriptionProxyError", "subscriptionProxyEnvironment"],
     "node:child_process": ["ChildProcess", "SpawnOptions"],
     "node:crypto": ["randomUUID"],
@@ -67,6 +68,8 @@ const TRANSPORT_IMPORTS: Readonly<Record<string, Readonly<Record<string, readonl
     "../shared/is-record.js": ["isRecord"],
     "../shared/subscription-plan-usage.js": ["SubscriptionPlanUsageWindow"],
     "./subscription-plan-usage-parsers.js": ["parseClaudeCodePlanUsage"],
+    "./subscription-answer-text.js": ["SubscriptionAnswerText", "SubscriptionAnswerEvent"],
+    "./subscription-service-failure.js": ["subscriptionServiceFailureNamed", "SubscriptionServiceFailure"],
   },
   "claude-code-executable.ts": {
     "./codex-executable-artifact.js": ["openExecutableFile"],
@@ -101,7 +104,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
     "qualify": "b6c4458eb5ee86f099d9c2656804140dc0a8049ac0c3e93df8a8abfbb531728a"
   },
   "claude-code-conversation-runtime.ts": {
-    "streamTurn": "3d557912e5185bcb83f750b3bf8856f21cc5e6dba6745e39e52bc5b3c288b9c0"
+    "streamTurn": "9a30facc74f9ce065b99c7d504fb3c755fecd23c69ea1cf31ed18c421004226d"
   },
   "subscription-runtime-copies.ts": {
     "writeLease": "ff4554896f772b7ef476fca14281ec3007e47a87cf43fce6b3d3aa70bb063ce5",
