@@ -824,8 +824,8 @@ class CodexSubscriptionTextSession implements SubscriptionTextSession {
     const answer = new SubscriptionAnswerText();
     const finishedItems = new Set<string>();
     let openItem: string | null = null;
-    const pushAnswer = (event: SubscriptionAnswerEvent | null) => {
-      if (event && !toolBoundary && !aborted) queue.push(event);
+    const pushAnswer = (events: readonly SubscriptionAnswerEvent[]) => {
+      if (!toolBoundary && !aborted) for (const event of events) queue.push(event);
     };
     const turn = this.runtime.startTurn(
       {
