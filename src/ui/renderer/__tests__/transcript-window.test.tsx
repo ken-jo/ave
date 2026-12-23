@@ -766,7 +766,7 @@ describe("transcript window", () => {
       let shown: string[] = [];
       const draw = (next: ChatEntry[]) => {
         shown = next.map(entry => "text" in entry ? entry.text : "");
-        return <TooltipProvider><TranscriptRenderer entries={next} currentSessionId="s" streaming={false}
+        return <TooltipProvider><TranscriptRenderer entries={next} currentSessionId="s" streaming={false} onPreviewTarget={() => {}}
           windowing={{ viewport, hidden: false }} /></TooltipProvider>;
       };
       const mounted = render(draw(entries), { container: host });
@@ -1089,6 +1089,67 @@ describe("transcript window", () => {
       press(300, 1);
       expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset]).toEqual([text(299), 1, text(301), 2]);
       expect(copy()).toBe("99\n300\n30");
+    });
+
+    it("gives the browser every row for a drag that jumped over turns, and drops them again", () => {
+      const { around, text, mounted, select, copy, settled } = selectable(100);
+      fireEvent.pointerDown(text(100).parentElement as HTMLElement);
+      select(text(100), 1, text(101), 1);
+      const frames = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(1);
+      onTestFinished(() => { frames.mockRestore(); Reflect.deleteProperty(document, "caretRangeFromPoint"); });
+      fireEvent.pointerMove(document, { buttons: 1, clientY: 100 });
+      around(400);
+      const range = document.createRange();
+      range.setStart(text(400), 2);
+      Object.defineProperty(document, "caretRangeFromPoint", { value: () => range, configurable: true });
+      act(() => { frames.mock.lastCall?.[0](0); });
+      fireEvent.pointerUp(document);
+      const few = mounted();
+      expect(copy()).toBeUndefined();
+      expect(document.getSelection()?.containsNode(text(250))).toBe(true);
+      expect([document.getSelection()?.anchorNode, document.getSelection()?.focusNode]).toEqual([text(100), text(400)]);
+      settled();
+      expect(mounted()).toBe(few);
+    });
+
+    it("copies the turns at the ends and between without hidden text, and as the page shows mentions, pasted texts and lists", () => {
+      const mention = formatFileMentionReference(1, { path: "a.ts", startLine: 1, endLine: 2, turnId: "t" });
+      const paste = "----- Pasted text #1 (2 lines) -----\none\ntwo\n----- end Pasted text #1 -----";
+      const sent = user(`see ${mention} now\n\n${paste}`);
+      const list: ChatEntry = { kind: "assistant", text: "- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |" };
+      const { around, row, text, select, send, after } = selectable(1, [user("0"), sent, list, user("3"), sent, list, ...rows(500)]);
+      const hidden = document.createElement("div");
+      hidden.innerHTML = "<details><summary>open</summary><div>secret</div></details><p class=\"hidden group-hover:flex\">secret</p>";
+      row(1)?.append(hidden);
+      select(text(1), 0, after, 1);
+      act(() => { window.dispatchEvent(new Event("copy")); });
+      const setData = vi.fn();
+      send("copy", { clipboardData: { setData } });
+      const [plain, html] = ["text/plain", "text/html"].map(kind => setData.mock.calls.find(([type]) => type === kind)?.[1] as string);
+      const shown = plain.replaceAll("\r", "");
+      expect(plain + html).not.toContain("secret");
+      const [first, second] = shown.split("\n\n3\n\n");
+      const answer = "one\ntwo\n\na\tb\n1\t2";
+      expect(first).toBe(`see a.ts:1-2 now\n${paste}\nopen\n${answer}`);
+      expect(second.startsWith(`see a.ts:1-2 now\n\n${paste}\n\n${answer}\n\n0\n\n`)).toBe(true);
+      around(1);
+    });
+
+    it("keeps the place of a click when the text above it changes before a far click with Shift", async () => {
+      const { around, row, text, select, copy } = selectable(300);
+      const target = text(300);
+      fireEvent.pointerDown(target.parentElement as HTMLElement);
+      select(target, 1, target, 1);
+      fireEvent.pointerUp(target.parentElement as HTMLElement);
+      const step = document.createElement("p");
+      step.textContent = "opened";
+      await act(async () => { row(300)?.prepend(step); });
+      around(400);
+      const last = text(400);
+      fireEvent.pointerDown(last.parentElement as HTMLElement, { shiftKey: true });
+      act(() => { document.getSelection()?.extend(last, 2); document.dispatchEvent(new Event("selectionchange")); });
+      fireEvent.pointerUp(last.parentElement as HTMLElement, { shiftKey: true });
+      expect(copy()?.split("\n\n")[0]).toBe("00");
     });
 
     it.each([["is still away", 400], ["came back", 301]])("starts a click with Shift from an earlier click whose row left the page and %s", (_name, last) => {

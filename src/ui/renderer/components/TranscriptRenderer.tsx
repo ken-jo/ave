@@ -262,7 +262,7 @@ export const TranscriptRenderer = memo(function TranscriptRenderer({
   const records = onOpenRoutine ? scheduleRunRecords : undefined;
   const range = useTranscriptWindow(windowing, turns, currentSessionId,
     [locale, processingDisplayLevel, workGroupsForceOpen, search?.searchHighlight].join("|"), view, records,
-    part => transcriptCopy(transcriptMessages(part ? turns.slice(...part) : turns, processingDisplayLevel, view), !!part));
+    part => transcriptCopy(transcriptMessages(part ? turns.slice(...part) : turns, processingDisplayLevel, view), !!part, !!onPreviewTarget));
   const windowed = !!range;
   const detached = useRef<HTMLDivElement>(null);
   const editBusy = edit?.editBusy ?? false;

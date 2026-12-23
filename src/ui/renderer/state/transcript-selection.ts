@@ -83,7 +83,7 @@ export function selectedText(
   return text.join("\n");
 }
 
-const UNSELECTED = "button:not([data-file-mention]),textarea,script,style,[hidden],[aria-hidden=true],.sr-only,.select-none";
+const UNSELECTED = "button:not([data-file-mention]),textarea,script,style,[hidden],[aria-hidden=true],.hidden,.sr-only,.select-none,details:not([open])>:not(summary)";
 
 function rowsAfter(marker: Element) {
   const found: Element[] = [];
@@ -110,7 +110,8 @@ export function read(elements: Element[], turn = 0) {
       node.nodeType === Node.ELEMENT_NODE && !unshownText.has(node) && (node as Element).matches(UNSELECTED) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const parent = node.parentElement;
-      if (!parent) continue;
+      // A placeholder can be filled in for the copy already.
+      if (!parent || unshownText.has(parent)) continue;
       const unshown = unshownText.get(node);
       if (unshown) filled = true;
       add(unshown ?? "");
@@ -121,7 +122,8 @@ export function read(elements: Element[], turn = 0) {
         if ((node as Element).previousElementSibling) add("\t");
         block = node as Element;
       }
-      if (node.nodeType !== Node.TEXT_NODE) continue;
+      // The line ends between list items or table rows are not shown.
+      if (node.nodeType !== Node.TEXT_NODE || /^(UL|OL|TABLE|THEAD|TBODY|TR)$/.test(parent.nodeName)) continue;
       const next = parent.closest("div,p,li,pre,td,th,h1,h2,h3,h4,h5,h6,blockquote");
       if (block && next !== block && last !== "\n") add("\n");
       block = next;
@@ -239,11 +241,13 @@ export function bindTranscriptSelection(
   let frame = 0;
   let highlight: Highlight | undefined;
   // Where the last click put the caret. A click with Shift selects from there, however far the view has moved since.
-  let caret: Point & { message: string; elements: Element[] } | undefined;
+  let caret: Point & { message: string; elements: Element[]; node: Node | null; at: number } | undefined;
   // Where a click with Shift starts from while that row is not mounted, with the row as it was.
-  let origin: Point & { elements: Element[] } | undefined;
+  let origin: Point & { message: string; elements: Element[] } | undefined;
   let clicked: typeof origin;
   let pressed = false;
+  // Every row is in the page for the length of a copy.
+  let copying = false;
   // Turns that stay mounted for the browser's selection.
   let kept: [first?: number, last?: number] = [];
   const keep = (...span: typeof kept) => {
@@ -323,7 +327,10 @@ export function bindTranscriptSelection(
     const back = to.turn < from.turn;
     const elements = elementsOf(to.turn);
     const saved = rows.get(to.turn)?.text ?? "";
-    const end = elements.length ? part(elements, to.offset, back) : plain(back ? saved.slice(to.offset) : saved.slice(0, to.offset));
+    const text = back ? saved.slice(to.offset) : saved.slice(0, to.offset);
+    const shown = part(elements, to.offset, back);
+    // A turn that changed since keeps its selected text.
+    const end = shown.text === text ? shown : plain(text);
     const pieces = [part(from.elements, from.offset, !back), copy([Math.min(from.turn, to.turn) + 1, Math.max(from.turn, to.turn)]), end];
     return join(back ? pieces.reverse() : pieces);
   };
@@ -335,7 +342,7 @@ export function bindTranscriptSelection(
       const turn = Math.max(turnOf(selection.anchorNode), turnOf(selection.focusNode));
       if (turn >= 0) keep(Math.max(0, turn - 1), turn + 1);
     }
-    if (state.retained || !root.clientHeight || !selection || !root.contains(selection.anchorNode)) return;
+    if (copying || state.retained || !root.clientHeight || !selection || !root.contains(selection.anchorNode)) return;
     if (selection.isCollapsed) {
       if (!pointer && state.anchor && mounted(state.anchor.turn)) clear();
       return;
@@ -418,7 +425,10 @@ export function bindTranscriptSelection(
     if (!root.clientHeight) return;
     clear();
     if (!event.shiftKey || !caret || !root.contains(event.target as Node)) return;
-    const { message, offset, elements } = caret;
+    const { message, elements } = caret;
+    // What the turn shows above the caret can have changed since the click.
+    const run = read(elements).runs.find(({ node }) => node === caret?.node);
+    const offset = run ? run.offset + caret.at : caret.offset;
     const turn = turns().findIndex(item => item.messageKey === message);
     const selection = doc.getSelection();
     const held = selection && point(project(root, turns(), new Map()), selection.anchorNode, selection.anchorOffset);
@@ -431,7 +441,7 @@ export function bindTranscriptSelection(
     const runs = project(root, turns(), new Map());
     const edge = turn < (runs[0]?.turn ?? 0) ? runs[0] : runs[runs.length - 1];
     if (!edge) return;
-    origin = { turn, offset, elements };
+    origin = { turn, offset, elements, message };
     selection?.collapse(edge.node, edge === runs[0] ? 0 : edge.node.length);
   }, options);
   // The command that selects everything, from a key or a menu, starts at an element around the transcript.
@@ -460,7 +470,8 @@ export function bindTranscriptSelection(
     if (root.clientHeight && !event.shiftKey) {
       const place = selection && root.contains(selection.anchorNode)
         ? point(project(root, turns(), new Map()), selection.anchorNode, selection.anchorOffset) : undefined;
-      caret = place && { ...place, message: turns()[place.turn].messageKey, elements: elementsOf(place.turn) };
+      caret = place && { ...place, message: turns()[place.turn].messageKey, elements: elementsOf(place.turn),
+        node: selection?.anchorNode ?? null, at: selection?.anchorOffset ?? 0 };
     }
     pointer = undefined;
     pressed = false;
@@ -513,7 +524,8 @@ export function bindTranscriptSelection(
     refresh();
   }, options);
   doc.addEventListener("copy", event => {
-    const { retained, anchor, focus } = state;
+    const { anchor, focus } = state;
+    let { retained } = state;
     if (!event.isTrusted || event.defaultPrevented || !root.clientHeight || doc.hidden) return;
     const covers = !retained && gapsOf(root).length > 0;
     if (!covers && doc.querySelector('[aria-modal="true"],dialog[open]')) return;
@@ -524,9 +536,27 @@ export function bindTranscriptSelection(
       write(event.clipboardData, copyAround(selection));
       return;
     }
+    const far = retained && clicked && clicked === anchor && focus && clicked.turn !== focus.turn
+      && turns()[clicked.turn]?.messageKey === clicked.message ? between(clicked, focus) : undefined;
+    // A drag that jumped over turns has no text of them. The browser copies after this event and gets every row for it.
+    if (retained && anchor && focus && !pending && !far
+      && [anchor, focus].every(({ turn }) => rows.has(turn) && rows.get(turn)?.revision.messageKey === turns()[turn]?.messageKey)
+      && turns().some((_, i) => i > Math.min(anchor.turn, focus.turn) && i < Math.max(anchor.turn, focus.turn) && !rows.has(i))) {
+      const before = kept;
+      copying = true;
+      const whole = select(anchor, focus) && !gapsOf(root).length;
+      win.dispatchEvent(new win.Event("copy"));
+      win.setTimeout(() => {
+        selection?.removeAllRanges();
+        keep(...before);
+        copying = false;
+        refresh();
+      });
+      if (!whole) { event.preventDefault(); fail(); return; }
+      retained = false;
+    }
     if (!retained && (!root.contains(selection?.anchorNode ?? null) || !root.contains(selection?.focusNode ?? null))) return;
     if (pending) { event.preventDefault(); fail(); return; }
-    const far = retained && clicked && clicked === anchor && focus && clicked.turn !== focus.turn ? between(clicked, focus) : undefined;
     const text = far?.text ?? (retained && anchor && focus ? selectedText(turns(), rows, anchor, focus) : selection?.toString());
     if (text === undefined) { event.preventDefault(); fail(); return; }
     if (new Blob([text]).size <= COPY_FILE_BYTES) {
@@ -551,7 +581,11 @@ export function bindTranscriptSelection(
     dataTransfer.clearData();
     write(dataTransfer, content);
   }, options);
-  const observer = new win.MutationObserver(refresh);
+  const observer = new win.MutationObserver(() => {
+    const current = caret ? elementsOf(turns().findIndex(({ messageKey }) => messageKey === caret?.message)) : [];
+    if (caret && current.length) caret.elements = current;
+    refresh();
+  });
   observer.observe(root, { childList: true, characterData: true, subtree: true });
   // A layout correction can commit a second range before mutation delivery.
   // Save the displayed runs synchronously before those siblings disappear.
