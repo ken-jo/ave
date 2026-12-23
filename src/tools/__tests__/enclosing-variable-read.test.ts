@@ -187,14 +187,23 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
   });
 
   it.each([
-    ["the repository", () => root],
-    ["a folder above it", () => dirname(root)],
-    ["a folder of it beside the project", () => join(root, "docs")],
-  ])("starts with an added folder that overlaps the surrounding repository, and opens what that folder opens alone: %s", async (_label, added) => {
+    ["the repository", false, () => root],
+    ["a folder above it", false, () => dirname(root)],
+    ["a folder of it beside the project", false, () => join(root, "docs")],
+    ["a linked worktree", true, () => root],
+  ])("starts with an added folder that overlaps the surrounding repository, and opens what that folder opens alone: %s", async (_label, linked, added) => {
     root = join(base, "work", "repo");
-    project = join(root, "app");
-    for (const directory of [project, join(root, "docs")]) mkdirSync(directory, { recursive: true });
+    mkdirSync(root, { recursive: true });
     git("init", "-q", "--", root);
+    if (linked) {
+      git("-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+        "commit", "-q", "--allow-empty", "-m", "seed");
+      const worktree = join(base, "work", "linked");
+      git("-C", root, "worktree", "add", "-q", "-b", "linked", worktree);
+      root = worktree;
+    }
+    project = join(root, "app");
+    for (const directory of [project, join(root, "docs")]) mkdirSync(directory);
     writeFileSync(join(project, "notes.txt"), "fixture");
     enabled = false;
     const alone = await run("Get-Content notes.txt", [added()]);
