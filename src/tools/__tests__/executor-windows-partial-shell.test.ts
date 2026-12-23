@@ -476,7 +476,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     const ORIGINS = ["chat", "host", "headless", "live routine", "detached routine"] as const;
 
     let advice = "";
-    async function outcomes(mode: "strict" | "auto" | "allow") {
+    async function outcomes(mode: "strict" | "auto" | "allow", name: keyof typeof ROWS) {
       partialWindowsSandbox();
       setWindowsSandboxSubstrate(windowsSubstrateFor({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: null }, "proxy-only"),
         mxcShellCapability());
@@ -506,27 +506,26 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
       const seen: Record<string, string> = {};
       try {
-        for (const [name, row] of Object.entries(ROWS)) {
-          for (const origin of ORIGINS) {
-            execute.mockClear();
-            send.mockClear();
-            parse.mockClear();
-            hasRecipient.mockReturnValue(origin !== "detached routine");
-            const input = origin === "host" ? { command: row.command, executionMode: "host", justification: "Use the host execution environment" } : { command: row.command };
-            const run = () => executor.executeAll([{ id: `${name}-${origin}`, name: tool.name, input }], {
-              sessionId: `dynamic-${mode}`, executionCwd: testRoot, permissionContext: permissionContext({
-                headless: origin === "headless", ...(origin === "detached routine" ? { trustOrigin: "plugin-emitted" } : {}),
-              }),
-            });
-            const [result] = await (origin.endsWith("routine")
-              ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
-            const cards = send.mock.calls.filter(([channel]) => channel === "ave:approval:request").length;
-            const parsedOn = parse.mock.calls.map(([, , plan]) => plan.substrate === "mxc" ? "container" : "host");
-            const refused = String(result?.content).includes("Use a literal") ? " contained-dynamic-path" : "";
-            if (name === "count" && origin === "chat" && mode === "strict") advice = String(result?.content);
-            seen[`${name} ${origin}`] = `${cards > 0 ? `card${cards}+` : ""}${execute.mock.calls.length > 0 ? "run" : `deny${refused}`}`
-              + (parsedOn.length > 0 ? ` [parse ${parsedOn.join(",")}]` : "");
-          }
+        const row = ROWS[name];
+        for (const origin of ORIGINS) {
+          execute.mockClear();
+          send.mockClear();
+          parse.mockClear();
+          hasRecipient.mockReturnValue(origin !== "detached routine");
+          const input = origin === "host" ? { command: row.command, executionMode: "host", justification: "Use the host execution environment" } : { command: row.command };
+          const run = () => executor.executeAll([{ id: `${name}-${origin}`, name: tool.name, input }], {
+            sessionId: `dynamic-${mode}`, executionCwd: testRoot, permissionContext: permissionContext({
+              headless: origin === "headless", ...(origin === "detached routine" ? { trustOrigin: "plugin-emitted" } : {}),
+            }),
+          });
+          const [result] = await (origin.endsWith("routine")
+            ? turnExtensionPolicyContext.run({ allowExternalHooks: true, withholdSessionAuthority: true }, run) : run());
+          const cards = send.mock.calls.filter(([channel]) => channel === "ave:approval:request").length;
+          const parsedOn = parse.mock.calls.map(([, , plan]) => plan.substrate === "mxc" ? "container" : "host");
+          const refused = String(result?.content).includes("Use a literal") ? " contained-dynamic-path" : "";
+          if (name === "count" && origin === "chat" && mode === "strict") advice = String(result?.content);
+          seen[`${name} ${origin}`] = `${cards > 0 ? `card${cards}+` : ""}${execute.mock.calls.length > 0 ? "run" : `deny${refused}`}`
+            + (parsedOn.length > 0 ? ` [parse ${parsedOn.join(",")}]` : "");
         }
       } finally {
         gate.disposeAll();
@@ -619,10 +618,11 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       },
     };
 
-    // One case per mode: together they start enough native helpers to near the time limit of a single case on Windows.
-    it.each(["strict", "auto", "allow"] as const)("denies a variable path operand before the card in %s mode and leaves every other row as it was", async (mode) => {
-      expect(await outcomes(mode)).toEqual(EXPECTED[mode]);
-      if (mode !== "strict") return;
+    // One case per mode and command: together they start enough native helpers to near the time limit of a single case on Windows.
+    it.each((["strict", "auto", "allow"] as const).flatMap((mode) => (Object.keys(ROWS) as (keyof typeof ROWS)[]).map((name) => ({ mode, name }))))(
+      "gives the $name command its outcome from every origin in $mode mode", async ({ mode, name }) => {
+      expect(await outcomes(mode, name)).toEqual(Object.fromEntries(Object.entries(EXPECTED[mode]).filter(([row]) => row.startsWith(`${name} `))));
+      if (mode !== "strict" || name !== "count") return;
       // A dynamic value that binds no path gets no path advice.
       expect(advice).toContain("dynamic argument is not allowed: $k. Use a literal value instead.");
       expect(advice).not.toContain("pipe the item");
