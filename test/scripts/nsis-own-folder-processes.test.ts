@@ -19,9 +19,12 @@ function powershellArguments(macro: string): string {
   return commands[0][1].replaceAll("$$", "$");
 }
 
-/** Run a macro's command line over a made-up process list; a stop only prints the process id. */
+/**
+ * Run a macro's command line over a made-up process list; a stop only prints the process id. Like a CIM instance, a
+ * custom object has no `Count` of its own in Windows PowerShell 5.1.
+ */
 function runOverMadeUpProcesses(macro: string, installDirectory: string, paths: string[]) {
-  const list = paths.map((path, index) => `@{Path='${path}';ProcessId=${index + 1}}`).join(",");
+  const list = paths.map((path, index) => `[pscustomobject]@{Path='${path}';ProcessId=${index + 1}}`).join(",");
   const command = powershellArguments(macro)
     .replaceAll("$INSTDIR", () => installDirectory)
     .replace(PROCESS_LIST, () => `@(${list})`)
@@ -50,8 +53,9 @@ describe("installer process lookup", () => {
     const own = ["C:\\Program Files\\Ave\\Ave.exe", "c:\\program files\\ave\\resources\\uv\\uv.exe"];
     const foreign = ["C:\\Program Files\\Avery\\x.exe", "C:\\Program Files\\Ave.exe", "D:\\Ave\\Ave.exe"];
     const install = "C:\\Program Files\\Ave";
-    expect(runOverMadeUpProcesses("FIND_PROCESS", install, [...foreign, ...own]).status).toBe(0);
     expect(runOverMadeUpProcesses("FIND_PROCESS", install, foreign).status).toBe(1);
+    expect(runOverMadeUpProcesses("FIND_PROCESS", install, [...foreign, own[0]]).status, "one match").toBe(0);
+    expect(runOverMadeUpProcesses("FIND_PROCESS", install, [...foreign, ...own]).status, "two matches").toBe(0);
     expect(runOverMadeUpProcesses("KILL_PROCESS", install, [...foreign, ...own]).ids).toEqual([4, 5]);
     // NSIS reads a drive root in $INSTDIR as "D:".
     expect(runOverMadeUpProcesses("KILL_PROCESS", "D:", [...foreign, ...own]).ids).toEqual([3]);
