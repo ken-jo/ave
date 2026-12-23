@@ -2450,10 +2450,9 @@ export class SettingsService {
       }
       const loaded = {
         settings: result,
-        // Any save of a held document stores the recovery marker, and a stored marker outlives the reason for the hold. A migration alone
-        // must not do that: it applies in memory, and the next verified start or the person's own save stores it.
-        writeBack: (marketplaceSelection === "verified" || this.settingsRecovery !== undefined)
-          && (!hold || hasRecoveryMarker)
+        // Any save of a document under recovery stores the recovery marker, and a stored marker outlives the reason for it. A migration alone
+        // must not do that, nor save in the middle of a repair: it applies in memory until a start without recovery or the person's own save.
+        writeBack: (this.settingsRecovery ? hasRecoveryMarker : marketplaceSelection === "verified")
           && (needsAppearanceWriteBack || migrationWriteBack),
         mainLayout: mainLayoutAsStored(holdsSettings, parsed.system, result.system.mainLayout),
         marketplaceSelection,
