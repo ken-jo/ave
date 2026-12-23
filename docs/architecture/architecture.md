@@ -1843,6 +1843,22 @@ renderer gets the user name and whether a password is stored, never the
 password. Remote agents (A2A) do not use the proxy. The public-address guard still looks names up on this
 computer, also for a model server the person entered.
 
+Programs that Ave starts outside the sandbox (the subscription CLIs, marketplace
+git, uv, and local MCP servers with `npx` and `uvx`) get the entered proxy through
+[`proxy-door.ts`](../../src/main/proxy-door.ts): a listener on loopback with a
+random token that takes each route from the same resolver and signs in itself.
+- A program never sees the proxy's password. The token travels in the environment
+  only, never in a command line, and is removed from output before it is logged.
+- The door opens with the first program and stays until Ave ends. It follows a
+  changed setting, and a change ends its open connections.
+- It does not connect to this computer. A sandboxed command would need an approval
+  for the door's port and the token, which it never gets.
+- Git uses it only for a proxied address. An exception keeps git's own address check.
+- Proxy variables in an MCP server's own settings win. Node servers also get
+  `NODE_USE_ENV_PROXY`, without which Node ignores the variables; a program that
+  ignores them still connects directly.
+- While Ave follows the computer, these programs keep what they had.
+
 The [installed CLI subscription runtime](claude-code-subscription-runtime.md)
 defines its model selection, billing disclosure and isolated authentication.
 It admits only publisher-signed releases at or above a single-sourced minimum

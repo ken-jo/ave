@@ -64,6 +64,20 @@ describe("the proxy setting on Electron sessions", () => {
     expect(main.setProxy).toHaveBeenCalledTimes(2);
   });
 
+  it("ends the programs' connections with a real change only, after the routes are forgotten", async () => {
+    const main = fakeSession();
+    const setting = proxySettingFake(3128);
+    const calls: string[] = [];
+    await new DesktopProxy(() => main, () => undefined).follow(setting, () => calls.push("routes"), () => calls.push("connections"));
+    calls.length = 0;
+    setting.state.setting.resolvesNames = true;
+    setting.changed();
+    setting.state.password = "another";
+    setting.changed();
+    await vi.waitFor(() => expect(calls).toContain("connections"));
+    expect(calls).toEqual(["routes", "routes", "connections"]);
+  });
+
   it("sets the proxy when the stored password cannot be read", async () => {
     const main = fakeSession();
     const proxy = new DesktopProxy(() => main, () => undefined);

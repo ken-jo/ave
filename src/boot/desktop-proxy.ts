@@ -23,6 +23,7 @@ export class DesktopProxy {
   private source: ProxySettingSource | undefined;
   private config: ProxyConfig | undefined;
   private applied: string | undefined;
+  private onRouteChange: () => void = () => undefined;
   private applying: Promise<void> = Promise.resolve();
   /** Counts the times the sessions forgot their sign-ins; a sign-in belongs to one of them. */
   version = 0;
@@ -41,7 +42,8 @@ export class DesktopProxy {
   }
 
   /** Applies the stored setting now and again on every change. Resolves once every session uses it. */
-  async follow(source: ProxySettingSource, onChange: () => void): Promise<void> {
+  async follow(source: ProxySettingSource, onChange: () => void, onRouteChange: () => void = () => undefined): Promise<void> {
+    this.onRouteChange = onRouteChange;
     this.source = source;
     // Chromium would go on sending the refused password from every session that signed in with it.
     onProxyCredentialsRejected(() => {
@@ -68,6 +70,7 @@ export class DesktopProxy {
     const wanted = JSON.stringify([setting?.mode, setting?.manualUrl, setting?.bypass, await this.credentials()]);
     // Other parts of the setting must not cut open connections.
     if (wanted === this.applied) return;
+    this.onRouteChange();
     const previous = this.config;
     this.version += 1;
     this.config = this.manualConfig();

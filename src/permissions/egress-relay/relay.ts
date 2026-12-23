@@ -723,7 +723,7 @@ function checkCredential(lane: Lane, header: string | undefined): Credential {
 
 const PROXY_AUTH_REQUIRED = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"egress relay\"\r\nConnection: close\r\n\r\n";
 
-function parseAuthority(target: string): { host: string; port: number } | undefined {
+export function parseAuthority(target: string): { host: string; port: number } | undefined {
   const match = /^(?:\[(?<v6>[^\]]+)\]|(?<name>[^:[\]]+)):(?<port>[1-9]\d{0,4})$/u.exec(target);
   const host = match?.groups?.v6 ?? match?.groups?.name;
   if (host === undefined || Number(match?.groups?.port) > 65535) return undefined;

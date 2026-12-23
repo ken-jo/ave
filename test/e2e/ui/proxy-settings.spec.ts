@@ -79,6 +79,15 @@ test("the proxy page sends models and pages through a proxy with a password, and
     await expect.poll(() => tunnels().length, { timeout: 30_000 }).toBeGreaterThan(before);
     expect(new Set(tunnels().map(({ carried }) => carried))).toEqual(new Set(["right"]));
 
+    // A program Ave starts: marketplace git asks through Ave's door, which signs in for it.
+    const settingsPage = await openInlineSettings(app, page, "marketplace");
+    await settingsPage.getByTestId("git-marketplace:add-menu").click();
+    await settingsPage.getByRole("menuitem", { name: "Add marketplace" }).click();
+    await settingsPage.getByTestId("git-marketplace:add:url").fill("https://git.x.test/acme/tools");
+    await settingsPage.getByTestId("git-marketplace:add:check").click();
+    await expect.poll(() => proxy.asked.filter(({ url }) => url === "git.x.test:443").map(({ carried }) => carried)[0], { timeout: 30_000 }).toBe("right");
+    await expect(settingsPage.getByTestId("git-marketplace:add:error")).toBeVisible({ timeout: 30_000 });
+
     expect(target.proxied).toContain("GET /after");
     expect(target.direct).toEqual(["GET /before"]);
     expect(proxy.asked.filter(({ carried }) => carried === "wrong")).toHaveLength(1);

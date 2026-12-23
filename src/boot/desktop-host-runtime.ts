@@ -1,3 +1,4 @@
+import { configureProxyDoor, dropProxyDoorConnections } from "../main/proxy-door.js";
 import { approvalPresentationDenial, installApprovalCardPresenters } from "../permissions/approval-presentation.js";
 import { desktopApprovalCardPresenters, pickNativeFiles } from "../main/desktop-approval-presentation.js";
 import { closeMainWindowDocuments } from "../main/main-window-host.js";
@@ -68,7 +69,10 @@ export function createDesktopBootHost(projectRoot: string, proxy: DesktopProxy):
     ...createDesktopNetworkFetch(proxy),
     providerFetch: providers.providerFetch,
     resolveProviderRoutes: providers.resolveProviderRoutes,
-    followProxySetting: (source) => proxy.follow(source, providers.invalidateRoutes),
+    followProxySetting: (source) => {
+      configureProxyDoor({ inUse: () => source.get("upstreamProxy").mode === "manual", routes: providers.resolveProviderRoutes });
+      return proxy.follow(source, providers.invalidateRoutes, dropProxyDoorConnections);
+    },
     resolveProxy,
     exit: (code) => app.exit(code),
     relaunch: () => relaunchDesktopHost(app),

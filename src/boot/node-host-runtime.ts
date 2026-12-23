@@ -1,3 +1,4 @@
+import { closeProxyDoor, configureProxyDoor, dropProxyDoorConnections } from "../main/proxy-door.js";
 import https from "node:https";
 import { EnvHttpProxyAgent, setGlobalDispatcher, type Dispatcher } from "undici";
 import { createNodeSecretEncryption } from "../data/node-secret-encryption.js";
@@ -61,11 +62,12 @@ export async function createNodeBootHost(options: NodeBootHostOptions): Promise<
     resolveProviderRoutes: providers.resolveProviderRoutes,
     followProxySetting: async (source) => {
       proxySetting = source;
-      source.onChanged("upstreamProxy", providers.invalidateRoutes);
+      configureProxyDoor({ inUse: manual, routes: providers.resolveProviderRoutes });
+      source.onChanged("upstreamProxy", () => { providers.invalidateRoutes(); dropProxyDoorConnections(); });
     },
     exit: (code) => process.exit(code),
     relaunch: () => { throw new Error("relaunch-unsupported"); },
-    close: async () => { await Promise.all([dispatcher.destroy(), providers.close()]); },
+    close: async () => { await Promise.all([dispatcher.destroy(), providers.close(), closeProxyDoor()]); },
   };
   const releaseSettingsPath = protectRuntimeSettingsPath(settingsFilePath(host.userDataPath), host.resourcePath);
   const close = host.close.bind(host);
