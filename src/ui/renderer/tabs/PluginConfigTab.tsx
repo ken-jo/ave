@@ -341,6 +341,8 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     plugins,
   );
   const [entries, setEntries] = useState<KV[]>([]);
+  const entriesRef = useRef(entries);
+  entriesRef.current = entries;
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
   const [loading, setLoading] = useState(true);
@@ -703,8 +705,12 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
         return;
       }
       if (formKeyRef.current === formKey) {
-        editedKeysRef.current = new Set();
-        setEntries(configToEntries(result.config));
+        // What was typed while the save ran is not saved yet.
+        const sent = new Map(entries.map(({ key, value }) => [key, value]));
+        const shown = new Map(entriesRef.current.map(({ key, value }) => [key, value]));
+        const unsaved = new Set([...editedKeysRef.current].filter((key) => shown.get(key) !== sent.get(key)));
+        editedKeysRef.current = unsaved;
+        setEntries((current) => keepEdits(configToEntries(result.config), current, unsaved));
         setSavedConfig(result.config);
       }
       showConfigSaved(result);

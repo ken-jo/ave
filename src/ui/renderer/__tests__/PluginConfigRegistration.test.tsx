@@ -177,6 +177,27 @@ describe("plugin setting registration and owning reset adapters", () => {
     });
   });
 
+  it("keeps what is typed into another row of the raw list while a save runs", async () => {
+    const configs: Record<string, Record<string, unknown>> = { "raw-extension": { one: "1", two: "2" } };
+    const f = setup([makePluginCard({ id: "raw-extension", name: "Raw extension" })], configs, {});
+    let answer = () => {};
+    f.pluginConfig.set.mockImplementation((id, _sourceToken, config) => new Promise((resolve) => {
+      answer = () => { configs[id] = structuredClone(config); resolve({ ok: true, config: structuredClone(config) }); };
+    }));
+    fireEvent.change(await screen.findByDisplayValue("1"), { target: { value: "saved" } });
+    const save = screen.getByRole("button", { name: t("pluginConfigTab.saveButton") });
+    fireEvent.click(save);
+    await waitFor(() => expect(f.pluginConfig.set).toHaveBeenCalledOnce());
+    fireEvent.change(screen.getByDisplayValue("2"), { target: { value: "typed meanwhile" } });
+    await act(async () => answer());
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(screen.getByDisplayValue("saved")).toBeTruthy();
+    expect(screen.getByDisplayValue("typed meanwhile")).toBeTruthy();
+    fireEvent.click(save);
+    await waitFor(() => expect(f.pluginConfig.set).toHaveBeenLastCalledWith("raw-extension", "installed", { one: "saved", two: "typed meanwhile" }));
+    await act(async () => answer());
+  });
+
   it("clears an optional secret through its secret writer and rechecks presence while preserving required secrets", async () => {
     const f = setup([CONFIG_PLUGIN], { "settings-extension": {} }, { "settings-extension": ["requiredToken", "optionalToken"] });
     await waitFor(() => expect(f.action("pluginConfig.settings-extension.optionalToken")).not.toBeDisabled());
