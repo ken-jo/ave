@@ -2,15 +2,17 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
-import { writePermissionSettingsFixture } from "../../__tests__/support/permission-settings-fixture.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
 import { getBuiltinShellReadPolicy, protectedReadDenyMatcher } from "../os-sandbox.js";
 import { holdJobShellToFolder } from "../own-computer-job-shell.js";
+import { writePermissionSettings } from "../permission-settings-store.js";
 import { isGrantPathWithin } from "../sandbox-write-policy.js";
 import { unattendedShellProfileOf } from "../unattended-lane-registry.js";
 
 withSourceHostResources();
+setupCommittedAveHome("ave-job-shell-home-");
 
 let root: string;
 let home: string;
@@ -28,7 +30,6 @@ beforeEach(() => {
   for (const path of [folder, tools]) mkdirSync(path, { recursive: true });
   vi.stubEnv("HOME", home);
   vi.stubEnv("USERPROFILE", home);
-  vi.stubEnv("AVE_HOME", join(home, ".ave"));
   // The layout of Node, whose bin folder only links to programs, and another folder that links elsewhere.
   modules = join(home, "toolchain", "lib", "node_modules");
   local = join(home, ".local", "bin");
@@ -57,11 +58,11 @@ it.each(["darwin", "linux", "win32"] as const)("gives a job no root the ordinary
   expect(job.allowRead.filter((path) => path !== folder)).toEqual(platform === "win32" ? [] : [tools, modules, local]);
 });
 
-it("closes what lies around the folder, such as the home folder it is in, and not what lies in it", () => {
+it("closes what lies around the folder, such as the home folder it is in, and not what lies in it", async () => {
   const inside = join(folder, "june");
   const project = join(home, "shop-api");
   for (const path of [inside, project]) mkdirSync(path);
-  writePermissionSettingsFixture(join(home, ".ave"), JSON.stringify({ permissions: { additionalDirectories: [folder, inside, project] } }));
+  await writePermissionSettings({ additionalDirectories: [folder, inside, project] });
   release = holdJobShellToFolder("job", folder);
   // The profile itself: test folders are temporary ones, which are closed anyway.
   const closed = unattendedShellProfileOf("job")?.readDenyRoots;
