@@ -29,7 +29,7 @@ const percent = (part: number) => Math.round(part * 100);
 export function SafetyFilterSection({ api, settings, onOpenProviders }: { api: AveApi; settings: AppSettings | null | undefined; onOpenProviders: () => void }) {
   const { t } = useTranslation();
   const filter = useSafetyFilter(api);
-  if (!filter || !settings) return <SettingsSection data-settings-section={SECTION} title={t("safetyFilter.title")} description={t("safetyFilter.description")}>{null}</SettingsSection>;
+  if (!filter || !settings) return <SettingsSection data-settings-section="agent-safety-filter" title={t("safetyFilter.title")} description={t("safetyFilter.description")}>{null}</SettingsSection>;
   return <SafetyFilterRows api={api} appSettings={settings} filter={filter} onOpenProviders={onOpenProviders} />;
 }
 
@@ -105,7 +105,7 @@ function SafetyFilterRows({ api, appSettings, filter, onOpenProviders }: { api: 
   const { answeredMs } = filter;
   const answered = answeredMs === null || busy ? "" : t(answeredMs > TOOL_TIMEOUT_POLICY.safetyFilterMs ? "safetyFilter.tooSlow" : "agentSetup.answered", { seconds: (answeredMs / 1000).toFixed(1) });
   return (
-    <SettingsSection data-settings-section={SECTION} title={t("safetyFilter.title")} description={t("safetyFilter.description")}
+    <SettingsSection data-settings-section="agent-safety-filter" title={t("safetyFilter.title")} description={t("safetyFilter.description")}
       actions={(
         <Switch className="after:right-0" checked={shown} aria-label={t("safetyFilter.title")} data-testid="safety-filter-on" data-setting-id="safetyFilter.on"
           onCheckedChange={(checked) => chooseOn(checked === true)} />

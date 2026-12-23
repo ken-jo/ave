@@ -242,7 +242,7 @@ export function createToolResultCheck({ deps, sessionId, unattended, canShow, fi
       keepForPerson(sessionId, id, { toolName: name, source: sourceOf(tool, name, input, content), ...shownLater },
         async () => judge && !("miss" in found) ? passageOf(deps, judge, found) : undefined);
     }
-    if (held) return { mark, content: t("miss" in verdict ? "be_safetyFilter.heldUnchecked" : "be_safetyFilter.held"), held: true };
+    if (held) return { mark, content: mark.state === "unchecked" ? t("be_safetyFilter.heldUnchecked") : t("be_safetyFilter.held"), held: true };
     if ("miss" in verdict) return { mark };
     return { mark, content: withWarning(content) };
   };
@@ -256,7 +256,7 @@ export async function shownResultTexts(sessionId: string, tokenCap: number): Pro
     return [
       t("be_safetyFilter.shown", { tool: toolName, source }),
       isCut ? content.slice(0, TOOL_RESULT_WIRE_MAX_CHARS) : content,
-      t(isCut ? "be_safetyFilter.shownCut" : "be_safetyFilter.shownEnd"),
+      isCut ? t("be_safetyFilter.shownCut") : t("be_safetyFilter.shownEnd"),
     ].join("\n\n");
   }) };
 }
