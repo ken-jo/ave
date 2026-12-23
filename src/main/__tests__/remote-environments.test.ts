@@ -1,7 +1,8 @@
 import { EventEmitter } from "node:events";
 import type { ServerResponse } from "node:http";
 import { PassThrough } from "node:stream";
-import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi, onTestFinished } from "vitest";
+import { setConversationsIn } from "../app-state.js";
 import * as contract from "../../contract/app-contract.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS } from "../../shared/remote-environment-access.js";
@@ -171,6 +172,27 @@ describe("the screen of an opened computer", () => {
     const late = await post("call", ["another-page", 1, encodeRemote({ id: "a", channel: CHANNELS.chat.abort, args: [] })].join("\n"));
     expect(late.res.status).toBe(409);
     expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
+  });
+
+  it("ends the window of a closed view once no conversation is left in it", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { setConversationsIn(null); vi.useRealTimers(); });
+    let left = true;
+    setConversationsIn(() => left);
+    const { windows, open, post } = setup();
+    const { stream } = await open();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(windows[0]?.gone).toBe(false);
+    stream.res.destroy();
+    await vi.advanceTimersByTimeAsync(60 * 60_000);
+    expect(windows[0]?.gone).toBe(false);
+    left = false;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(windows[0]?.gone).toBe(true);
+    // The page that comes back loads again and gets a window of its own.
+    expect((await post("events", "0")).res.status).toBe(409);
+    await open();
+    expect(windows).toHaveLength(2);
   });
 
   it("sends a message once, however often it is asked for, and answers each time", async () => {

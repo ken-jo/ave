@@ -125,7 +125,7 @@ export function useSessionList(api: AveApi) {
 }
 
 export interface CurrentSessionDeps {
-  applyInitialSession?: (entries: ChatEntry[], replay?: LiveChatHistory["replay"]) => void;
+  applyInitialSession?: (entries: ChatEntry[], replay?: LiveChatHistory["replay"], live?: LiveChatHistory["live"]) => void;
   applyLoadedSession?: (entries: ChatEntry[]) => void;
   onLoadedSession?: () => void;
   /**
@@ -308,13 +308,16 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       // it holds, must show that conversation — the window's main-active
       // pointer may name another one (it never names a routine session).
       // Nothing here touches the persisted main-active state.
-      if (h.messages.length > 0 || h.replay) {
+      if (h.messages.length > 0 || h.replay || h.live) {
         applySessionId(h.sessionId);
         setCurrentSessionKind(h.sessionKind ?? "main");
         setCurrentSessionTitle(h.sessionTitle);
         setCurrentSessionProject(sessionProjectFromHistory(h));
         restoreSubAgents?.(h.restoredSubAgents ?? []);
-        applyInitialSession?.(historyToEntries(h.messages), h.replay);
+        // The running step comes with its frames; its rows can be saved by now as well.
+        const running = new Set(h.live?.frames.flatMap(({ messageId }) => typeof messageId === "string" ? [messageId] : []));
+        const begun = h.messages.findIndex(({ messageId }) => messageId !== undefined && running.has(messageId));
+        applyInitialSession?.(historyToEntries(begun < 0 ? h.messages : h.messages.slice(0, begun)), h.replay, h.live);
         if (h.replay) await onSessionsChanged?.();
         return;
       }

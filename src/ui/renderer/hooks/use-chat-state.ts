@@ -23,6 +23,7 @@ import {
   upsertStreamingAssistant,
   type AssistantRoundView,
   type ChatEntry,
+  type ChatStreamEvent,
 } from "../../../lib/chat-stream-state.js";
 import { formatLlmStatusMessage } from "../../../lib/llm-status-message.js";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
@@ -155,6 +156,7 @@ export function useChatState(
     }
   }, []);
 
+  const streamEventRef = useRef<((event: ChatStreamEvent) => void) | null>(null);
   // Stream subscription absorbed from App.tsx.
   useEffect(() => {
     const handleStreamEvent = (ev: Parameters<Parameters<typeof api.onChatStream>[0]>[0]) => {
@@ -383,6 +385,7 @@ export function useChatState(
       }
     };
     const unsub = api.onChatStream(handleStreamEvent);
+    streamEventRef.current = handleStreamEvent;
 
     // Expose synthetic stream injection only under runtime AVE_DEV; bundled NODE_ENV-derived __aveDevMode cannot represent
     // launch-time intent.
@@ -698,7 +701,20 @@ export function useChatState(
     setEntries(loaded);
   }, [releaseActiveStream, retireEdit, suggestions]);
 
-  const applyInitialSession = useCallback((loaded: ChatEntry[], replay?: LiveChatHistory["replay"]) => {
+  const applyInitialSession = useCallback((loaded: ChatEntry[], replay?: LiveChatHistory["replay"], live?: LiveChatHistory["live"]) => {
+    if (live) {
+      // The answer was running before this tile showed it. What arrived meanwhile is among these frames too.
+      releaseActiveStream();
+      retiredStreamIdRef.current = null;
+      streamRef.current = "";
+      thoughtRef.current = "";
+      assistantRoundRef.current = null;
+      hostSubmittedStreamIdRef.current = live.streamId;
+      setStreaming(true);
+      setEntries(loaded);
+      for (const frame of live.frames) streamEventRef.current?.(frame as ChatStreamEvent);
+      return;
+    }
     // A live frame may have arrived while history was in flight. Never reopen a closed stream or rewind an accepted one.
     if (replay && !activeReplay.current && replay.streamId > (retiredStreamIdRef.current ?? -1)
       && (activeStreamIdRef.current === null || activeStreamIdRef.current === replay.streamId)) {
@@ -708,7 +724,7 @@ export function useChatState(
     }
     assistantRoundRef.current = null;
     setEntries((current) => (current.length === 0 ? loaded : current));
-  }, [setStreaming]);
+  }, [setStreaming, releaseActiveStream]);
 
   const truncateToEntry = useCallback((entryIndex: number) => {
     // Edit/retry rewind drops history forward of `entryIndex`. If a pre-turn

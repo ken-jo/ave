@@ -50,7 +50,8 @@ import { parseStagedEnvelope } from "../../shared/staged-origins.js";
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
-import type { ChatGroupMoved, ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
+import { createLiveTurnFrames } from "../live-turn-frames.js";
+import type { ChatGroupMoved, ChatNewReply, LiveChatHistory, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
@@ -786,6 +787,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     record?: ChatGroupRecord;
     /** The tile that shows the conversation; it changes when the conversation moves. Undefined while no tile does. */
     place: TilePlace | undefined;
+    liveTurn: ReturnType<typeof createLiveTurnFrames>;
     commandPort: ConversationCommandPort;
     buildSink: (streamId?: number) => ConversationStreamEventSink;
     turns: GroupTurns;
@@ -932,9 +934,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const commandPort = isMain
       ? deps.conversationCommandPort ?? createConversationCommandPort(groupDeps, surfaceRuntime)
       : createConversationCommandPort(groupDeps, surfaceRuntime);
+    const liveTurn = createLiveTurnFrames();
     const address: CoreTurnLoop = record ? `group:${groupCount += 1}` : "main";
     detach.push(desktopTurnStream(address, surfaceRuntime.timeline, { includeAnswerSucceeded: true }, (channel, payload) => {
       if (record && !lifecycle?.isActive(record)) return;
+      liveTurn.note(payload);
       sendToWebContents(contentsOf(context), channel, { ...payload, chatGroupId: context.place?.tileId }, log);
     }));
     const buildGroupSink = (streamId?: number): ConversationStreamEventSink =>
@@ -946,7 +950,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     detach.push(surfaceRuntime.activity.onTurnAcquired(() => loop.cancelSuggestedReplies?.()));
     releasePublication = isMain ? undefined : deps.conversationSurfaceRuntime?.publication.add(surfaceRuntime.activity);
     const context: ChatGroupContext = {
-      address, record, place,
+      address, record, place, liveTurn,
       loop,
       deps: groupDeps,
       surfaceRuntime,
@@ -1884,9 +1888,12 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if (!admitHostRendererSender(e, CHANNELS.chat.getHistory)) return { ...UNAUTHORIZED_FRAME, ok: false };
     if (!isNativeGroupFrame(e)) { auditUnauthorized(CHANNELS.chat.getHistory); return { ...UNAUTHORIZED_FRAME, ok: false }; }
     try {
-      const { history, isCurrent } = await allocatingGroup(e, chatGroupId, CHANNELS.chat.getHistory,
-        async (group, isCurrent) => ({ history: (await readThread({ deadlineMs: TURN_DEADLINE_MS, loop: group.address })).reply, isCurrent }));
-      return isCurrent() ? history as unknown as LiveChatHistoryReply : { ok: false, error: "chat-group-closed" };
+      const { history, isCurrent, group } = await allocatingGroup(e, chatGroupId, CHANNELS.chat.getHistory,
+        async (group, isCurrent) => ({ group, isCurrent, history: (await readThread({ deadlineMs: TURN_DEADLINE_MS, loop: group.address })).reply as unknown as LiveChatHistory }));
+      if (!isCurrent()) return { ok: false, error: "chat-group-closed" };
+      // Taken last: a frame sent after this follows the answer.
+      const live = history.replay ? undefined : group.liveTurn.current();
+      return { ...history, ...(live && { live }) };
     } catch (error) {
       if (error instanceof ChatGroupAddressError) return { ok: false, error: error.code };
       throw error;

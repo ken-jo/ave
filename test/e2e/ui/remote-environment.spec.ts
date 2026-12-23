@@ -8,7 +8,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { createOwnComputerSender } from "../../../src/main/own-computer-sender.js";
 import type { OwnComputerRecords } from "../../../src/main/own-computer-records.js";
 import { modelToolCall } from "./browser-execute-call.js";
-import { openInlineSettings } from "./inline-settings.js";
+import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
 import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, teardownSeededElectron } from "./seeded-electron.js";
 
 const OWNER = "owner@example.test";
@@ -85,7 +85,8 @@ function createLaptop(officePort: number) {
 }
 
 const MODEL = "remote-environment-model";
-type Answer = { readonly text: string | Promise<string>; readonly write?: { readonly path: string; readonly content: string } };
+/** `begin` is said at once, `text` when it is there. */
+type Answer = { readonly begin?: string; readonly text: string | Promise<string>; readonly write?: { readonly path: string; readonly content: string } };
 
 /** Answers each message by its text, and knows whether the app still waits for the answer. */
 async function startModel(answers: Readonly<Record<string, Answer>>) {
@@ -113,6 +114,7 @@ async function startModel(answers: Readonly<Record<string, Answer>>) {
       send({ role: "assistant", tool_calls: [{ index: 0, id: "write-1", type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) } }] }, null);
       send({}, "tool_calls");
     } else {
+      if (answer.begin) send({ role: "assistant", content: answer.begin }, null);
       send({ role: "assistant", content: await answer.text }, null);
       send({}, "stop");
     }
@@ -138,7 +140,7 @@ function later<T>() {
   return { value, settle };
 }
 
-test("a paired computer opens this one, works there as the remote user, and is out when it is cut off", async () => {
+test("a paired computer opens this one, works and answers there as the remote user, hands conversations over, and is out when it is cut off", async () => {
   test.setTimeout(240_000);
   const testInfo = test.info();
   const outside = testInfo.outputPath("outside.txt");
@@ -147,7 +149,9 @@ test("a paired computer opens this one, works there as the remote user, and is o
     "Hello from the laptop": { text: "First answer from the office." },
     "And one more": { text: duringBreak.value },
     "Write the file": { write: { path: outside, content: "written there\n" }, text: "The file is written." },
-    "A long one": { text: untilCut.value },
+    "Write another": { write: { path: testInfo.outputPath("another.txt"), content: "too\n" }, text: "Another is written." },
+    "Write a third": { write: { path: testInfo.outputPath("third.txt"), content: "three\n" }, text: "A third is written." },
+    "A long one": { begin: "It begins well.", text: untilCut.value },
   });
   const settings = buildLlmSettings("openai-compatible", MODEL);
   settings.appearance = buildE2eBaseSettings(true, "ko").appearance;
@@ -238,20 +242,57 @@ test("a paired computer opens this one, works there as the remote user, and is o
       await expect(laptop.getByText("Answered while nobody was connected.")).toBeVisible({ timeout: 30_000 });
     });
 
-    await test.step("a card is answered at the office only", async () => {
+    const once = (page: Page) => page.getByRole("button", { name: "한 번만 허용" });
+    await test.step("a card is answered on the screen that shows the conversation", async () => {
       await say("Write the file");
-      const allow = office.page.getByRole("button", { name: "한 번만 허용" });
-      await expect(allow).toBeVisible({ timeout: 30_000 });
-      await expect(laptop.getByRole("button", { name: "한 번만 허용" })).toHaveCount(0);
-      await office.page.screenshot({ path: testInfo.outputPath("office-card.png") });
-      await allow.click();
+      await expect(once(laptop)).toBeVisible({ timeout: 30_000 });
+      await expect(once(office.page)).toHaveCount(0);
+      await laptop.screenshot({ path: testInfo.outputPath("laptop-card.png") });
+      await once(laptop).click();
       await expect(laptop.getByText("The file is written.")).toBeVisible();
       expect(await readFile(outside, "utf8")).toBe("written there\n");
     });
 
+    await test.step("what is allowed there for the conversation holds for it", async () => {
+      await say("Write a third");
+      await laptop.getByRole("button", { name: "이번 대화 동안 허용", exact: true }).click();
+      await expect(laptop.getByText("A third is written.")).toHaveCount(1);
+      await say("Write a third");
+      await expect(laptop.getByText("A third is written.")).toHaveCount(2);
+    });
+
+    await test.step("the office takes the conversation with its waiting card", async () => {
+      await say("Write another");
+      await expect(once(laptop)).toBeVisible({ timeout: 30_000 });
+      await closeInlineSettings(office.app, office.page);
+      await office.page.getByText("Hello from the laptop").first().click();
+      const notice = office.page.getByTestId("new-chat-notice-dock");
+      await expect(notice).toContainText("laptop에서 열려 있습니다.");
+      await office.page.screenshot({ path: testInfo.outputPath("office-elsewhere.png") });
+      await notice.getByRole("button", { name: "여기로 가져오기" }).click();
+      await expect(once(office.page)).toBeVisible();
+      await expect(once(laptop)).toHaveCount(0);
+      await expect(laptop.getByTestId("new-chat-notice-dock")).toContainText("연결한 컴퓨터에서 열려 있습니다.");
+      await office.page.screenshot({ path: testInfo.outputPath("office-card.png") });
+      await once(office.page).click();
+      await expect(office.page.getByText("Another is written.")).toBeVisible();
+    });
+
+    await test.step("and the laptop has it back", async () => {
+      await laptop.screenshot({ path: testInfo.outputPath("laptop-elsewhere.png") });
+      await laptop.getByTestId("new-chat-notice-dock").getByRole("button", { name: "여기로 가져오기" }).click();
+      await expect(laptop.getByText("Another is written.")).toBeVisible();
+      await expect(office.page.getByTestId("new-chat-notice-dock")).toContainText("laptop에서 열려 있습니다.");
+    });
+
     await test.step("cut off during an answer", async () => {
       await say("A long one");
-      await expect.poll(() => model.asked("A long one")).toBe(true);
+      await expect(laptop.getByText("It begins well.")).toBeVisible();
+      // Shown at the office by now, with what was said before; it was begun from the laptop all the same.
+      await office.page.getByTestId("new-chat-notice-dock").getByRole("button", { name: "여기로 가져오기" }).click();
+      await expect(office.page.getByText("It begins well.")).toBeVisible();
+      await expect(office.page.getByText("A long one")).toHaveCount(1);
+      await office.page.screenshot({ path: testInfo.outputPath("office-running.png") });
       const id = await office.page.evaluate(async () => {
         const read = await window.aveApi.ownComputers.snapshot();
         return read.ok ? read.snapshot.incoming[0]?.id ?? "" : "";

@@ -1,10 +1,13 @@
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { readFileSync } from "node:fs";
+import { attachApprovalSurface } from "../../main/approval-surfaces.js";
+import { approvalSurfaceRegistry, updateApprovalSurface } from "../approval-surface-registry.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import "../../__tests__/support/trusted-powershell.js";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import {
+  admitApprovalAnswer,
   ApprovalFreshIdentityRequiredError,
   ApprovalGate,
   approvalAnswererAuditToken,
@@ -2115,5 +2118,63 @@ describe("pending session approval summary", () => {
       await pending;
       expect(gate.pendingSessionApproval("child-session")).toBeNull();
     } finally { gate.disposeAll(); await pending; }
+  });
+});
+
+describe("a conversation shown on a paired computer", () => {
+  const sessionId = "shown-elsewhere";
+  function setup() {
+    const [desk, laptop] = [makeMockWebContents(), makeMockWebContents()];
+    const attached = attachApprovalSurface(laptop as never, -9_001, { remote: true });
+    updateApprovalSurface({ kind: "surface/focused", surface: testSurface(desk) });
+    updateApprovalSurface({ kind: "attach", sessionId, surface: attached.surface });
+    const gate = new ApprovalGate(approvalSurfaceRegistry.resolve, undefined, 1_000);
+    onTestFinished(() => {
+      gate.disposeAll();
+      updateApprovalSurface({ kind: "release", sessionId });
+      updateApprovalSurface({ kind: "surface/focused", surface: null });
+      attached.detach();
+    });
+    const answer = (from: ReturnType<typeof testSurface>, card: ApprovalRequest) => gate.resolveWithFreshIdentity(
+      card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac, ...(card.userOwnedSurface && { userOwnedSurfaceChoice: "allow" }) } as ApprovalDecision, { surface: from, frame: "main" },
+    );
+    return { desk, laptop, gate, answer, office: testSurface(desk), away: attached.surface };
+  }
+  const answerer = (decision: ApprovalDecision, requestId: string) => admitApprovalAnswer(decision, { requestId, toolName: "agent_spawn", toolUseId: undefined })?.answerer;
+  const settled = (contents: ReturnType<typeof makeMockWebContents>) => contents.send.mock.calls.filter(([channel]) => channel === IPC_APPROVAL_SETTLED).length;
+
+  it("asks there and not at the desk, also for a tab of the person, and records who answered", async () => {
+    const { desk, laptop, gate, answer, office, away } = setup();
+    const waiting = gate.requestAndWait(makeRequest({ id: "from-afar", sessionId, userOwnedSurface: "browser" }));
+    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
+    expect(sentApprovalCards(desk)).toEqual([]);
+    await expect(answer(office, card!)).resolves.toBeFalsy();
+    await answer(away, card!);
+    expect(answerer(await waiting, "from-afar")).toBe("paired-computer");
+  });
+
+  it("asks at the desk for what belongs to no conversation, and takes no answer from there", async () => {
+    const { desk, laptop, gate, answer, office, away } = setup();
+    const waiting = gate.requestAndWait(makeRequest({ id: "mode-change", toolName: "/permission mode", toolCategory: "meta" }));
+    const [card] = sentApprovalCards<ApprovalRequest>(desk);
+    expect(sentApprovalCards(laptop)).toEqual([]);
+    expect(gate.listPendingRendererRequests(away)).toEqual([]);
+    await expect(answer(away, card!)).resolves.toBeFalsy();
+    await answer(office, card!);
+    await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
+  });
+
+  it("moves a waiting card with its conversation: the old screen loses it before the new one can answer", async () => {
+    const { desk, laptop, gate, answer, office, away } = setup();
+    const waiting = gate.requestAndWait(makeRequest({ id: "moving", sessionId }));
+    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
+    updateApprovalSurface({ kind: "attach", sessionId, surface: office });
+    gate.refreshRecipients();
+    expect(settled(laptop)).toBe(1);
+    expect(sentApprovalCards<ApprovalRequest>(desk)).toEqual([card]);
+    await expect(answer(away, card!)).resolves.toBeFalsy();
+    await answer(office, card!);
+    expect(answerer(await waiting, "moving")).toBe("desk");
+    expect(settled(desk)).toBe(1);
   });
 });

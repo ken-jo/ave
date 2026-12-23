@@ -20,6 +20,8 @@ export interface RestoredSubAgentRow {
 export interface LiveChatHistory {
   /** Only the in-flight replay on this surface. The messages already reflect any accepted replacement. */
   replay?: { streamId: number; state: "pending" | "accepted" };
+  /** What a running answer has shown since its last finished step, for a tile that opens the conversation now. */
+  live?: { readonly streamId: number; readonly frames: readonly Record<string, unknown>[] };
   sessionId: string;
   sessionTitle?: string;
   sessionKind: SessionKind;
