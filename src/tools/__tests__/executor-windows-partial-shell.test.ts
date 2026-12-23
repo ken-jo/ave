@@ -687,22 +687,12 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       "$env:A = 'fixture'; $p = 'notes.txt'; Get-Content $p", "$local:other = 'fixture'; $p = 'notes.txt'; Get-Content $p",
       "foreach ($f in Get-ChildItem) { Get-Content $f }", "if (-not (Test-Path $p)) { throw 'Error: missing' }",
       "Get-Content $p; return 'a*'", "switch -File a* { default { Get-Content $p } }", "Get-Content [ab].txt; Get-Content $p",
+      "cd src; Get-Content $p", "Get-Content *.txt; Get-Content $p", "Get-Content $p | iex", "Get-Content $p *.txt",
       "$unused = 'fixture'; $p = 'notes.txt'; Get-Content $p", "'extra statement'; $p = 'notes.txt'; Get-Content $p",
     ])("refuses %s before the card whether or not the parser answers", async (command) => {
       const { content, cards, executed } = await answerWithoutParser(command);
       expect({ cards, executed }).toEqual({ cards: 0, executed: 0 });
       expect(content).toMatch(/dynamic (?:path )?argument is not allowed: \$.*Use a literal/su);
-    });
-
-    it.each([
-      ["cd src; Get-Content $p", "location or command-identity changes require a separate invocation"],
-      ["Get-Content *.txt; Get-Content $p", "home or wildcard path requires an explicit ordinary path: *.txt"],
-      ["Get-Content $p | iex", "Invoke-Expression is not allowed"],
-    ])("names the first refused part of %s", async (command, named) => {
-      const { content, cards, executed } = await answerWithoutParser(command);
-      expect({ cards, executed }).toEqual({ cards: 0, executed: 0 });
-      expect(content).toContain(named);
-      expect(content).not.toMatch(/\$p is|: \$p|Use a literal/u);
     });
 
     it.each([

@@ -241,9 +241,8 @@ function endedByPluginRuntimeShutdown(error: unknown): boolean {
   return isRecord(error) && error.code === "plugin-runtime-shutdown";
 }
 
-function containedDynamicPathReason({ reason, candidate, unresolvedOperand, fromVariable }: ShellPathPolicyViolation): string {
+function containedDynamicPathReason({ reason, candidate }: ShellPathPolicyViolation): string {
   const named = candidate === undefined || reason.includes(candidate) ? reason : `${reason}: ${candidate}`;
-  if (unresolvedOperand !== true && fromVariable !== true) return named;
   // Path advice fits only a path operand; a count, pattern, filter or command name needs a literal value.
   if (!/path argument|pipeline path/u.test(reason)) return `${named}. Use a literal value instead.`;
   return `${named}. Use a literal path, or pipe the item into the command (for example Get-ChildItem -Filter *.csv | Select-Object -First 1 | Get-Content).`;
@@ -2629,7 +2628,7 @@ async function runToolInvocationAttempt(
               invocationPermissionContext.windowsNativeInvocation));
             // Only an operand the parser leaves unresolved, or a pipeline target or command that comes from a variable or a subexpression;
             // wildcard, home, provider and location paths keep their card and the refusal after consent.
-            if (violation?.kind === "dynamic-path" && (proven !== undefined || violation.unresolvedOperand === true || violation.fromVariable === true) && violation.parserFailed !== true) {
+            if (violation?.kind === "dynamic-path" && (violation.unresolvedOperand === true || violation.fromVariable === true) && violation.parserFailed !== true) {
               const reason = containedDynamicPathReason(violation);
               const prepared = parsed !== undefined && violation.unresolvedOperand === true
                 ? await prepareContainedPowerShellVariableRead(parsed, executionCwd, invocationRuntimeAllowedDirectories,
