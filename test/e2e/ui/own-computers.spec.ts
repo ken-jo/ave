@@ -196,12 +196,12 @@ test("a message goes to the other computer, works in the permitted folder, and c
       if (process.platform === "darwin") expect(model.toolResults()[1]).toMatch(/June: 12[\s\S]*ran/);
       expect(model.toolResults().join("\n")).not.toContain("of another project");
       await expect(pages.laptop.getByTestId("tool-approval-panel")).toHaveCount(0);
-      await expect(job).toContainText("office이(가) 하는 중reports그 컴퓨터에서 답을 기다립니다.", { timeout: 15_000 });
+      await expect(job).toContainText("office에서 하는 중reports그 컴퓨터에서 답을 기다립니다.", { timeout: 15_000 });
       await shoot("job-running");
       await card.getByRole("button", { name: "거부", exact: true }).click();
-      await expect(job).toContainText("office이(가) 끝냄", { timeout: 30_000 });
+      await expect(job).toContainText("office에서 끝냈습니다", { timeout: 30_000 });
       await expect(job.getByTestId("given-job-result")).toHaveText("June is summed up.");
-      await expect(job).toContainText("거부된 작업 1개write_file");
+      await expect(job).toContainText("거부된 작업 1개파일 쓰기");
       expect(await readFile(gitConfig, "utf8")).toBe("[core]\n");
       await job.getByRole("button", { name: "대화에 넣기" }).click();
       await expect(composer).toHaveValue(/Pasted text #1/);
