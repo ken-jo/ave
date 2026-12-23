@@ -15,6 +15,7 @@ import { matchesShortcut } from "../hooks/use-shortcuts.js";
 import type { TerminalBehaviorSettings } from "../../../shared/appearance-settings.js";
 import { terminalClipboardAction, terminalCommandJump, terminalPlatform } from "./terminal-keys.js";
 import { terminalColumnsFor } from "./terminal-fit.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 import { onTerminalUserInput } from "./terminal-user-input.js";
 import { keptTerminalOutput } from "./terminal-serialize.js";
 import { TerminalResizeDebouncer } from "./terminal-resize-debouncer.js";
@@ -222,6 +223,8 @@ export class LiveTerminal {
       }
       const action = terminalClipboardAction(event, terminalPlatform(), this.term.hasSelection());
       if (action === null) return true;
+      // The page of an opened computer may not read this one's clipboard; the browser's own paste, left to happen, brings the text.
+      if (action === "paste" && isRemoteMainWindow()) return false;
       event.preventDefault();
       if (action === "copy") this.copySelection(true);
       else this.pasteClipboard();

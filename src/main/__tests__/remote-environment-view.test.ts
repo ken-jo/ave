@@ -15,8 +15,8 @@ import { createRemoteEnvironmentViews } from "../remote-environment-view.js";
 let loads: (url: string) => Promise<void>;
 
 class PageView {
-  readonly webContents = Object.assign(new EventEmitter(), {
-    setWindowOpenHandler: vi.fn(), loadURL: vi.fn((url: string) => loads(url)), focus: vi.fn(), isDestroyed: () => false, close: vi.fn(),
+  webContents = Object.assign(new EventEmitter(), {
+    setWindowOpenHandler: vi.fn(), loadURL: vi.fn((url: string) => loads(url)), focus: vi.fn(), isDestroyed: (): boolean => false, close: vi.fn(),
   });
   readonly setBounds = vi.fn();
   constructor(readonly options: { webPreferences: Record<string, unknown> }) {}
@@ -90,6 +90,31 @@ describe("the window that shows an opened computer", () => {
     await expect(opening).resolves.toEqual({ ok: true });
     window.destroy();
     expect(window.page.webContents.close).toHaveBeenCalled();
+  });
+
+  it("closes when its page closes itself, which leaves the view without webContents", async () => {
+    await views().open("p1");
+    const [window] = shown() as [ViewWindow];
+    const contents = window.page.webContents;
+    contents.isDestroyed = () => true;
+    Object.assign(window.page, { webContents: undefined });
+    contents.emit("destroyed");
+    expect(window.isDestroyed()).toBe(true);
+    expect(contents.close).not.toHaveBeenCalled();
+  });
+
+  it("lets only that computer's own page write to the clipboard, and nothing else", async () => {
+    await views().open("p1");
+    const own = electron.fromPartition.mock.results.at(-1)?.value as Record<"setPermissionRequestHandler" | "setPermissionCheckHandler", ReturnType<typeof vi.fn>>;
+    const allowed = (permission: string, from = "https://office.example.ts.net/", isMainFrame = true) => {
+      const answer = vi.fn();
+      own.setPermissionRequestHandler.mock.lastCall?.[0](null, permission, answer, { requestingUrl: from, isMainFrame });
+      return [answer.mock.lastCall?.[0], own.setPermissionCheckHandler.mock.lastCall?.[0](null, permission, from, { isMainFrame })];
+    };
+    expect(allowed("clipboard-sanitized-write")).toEqual([true, true]);
+    expect(allowed("clipboard-sanitized-write", "https://elsewhere.example.test/")).toEqual([false, false]);
+    expect(allowed("clipboard-sanitized-write", "https://office.example.ts.net/", false)).toEqual([false, false]);
+    for (const permission of ["clipboard-read", "media", "notifications", "geolocation"]) expect(allowed(permission)).toEqual([false, false]);
   });
 
   it("keeps its store in memory and opens the same window again", async () => {

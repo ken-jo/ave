@@ -55,9 +55,12 @@ function openViewWindow(name: string, own: Electron.Session): { readonly window:
   window.on("page-title-updated", (event) => event.preventDefault());
   const recolor = () => { if (!mac) window.setTitleBarOverlay(overlay()); };
   nativeTheme.on("updated", recolor);
+  // Held here: a view whose page is gone no longer has its webContents.
+  const contents = page.webContents;
+  contents.once("destroyed", () => { if (!window.isDestroyed()) window.destroy(); });
   window.on("closed", () => {
     nativeTheme.off("updated", recolor);
-    if (!page.webContents.isDestroyed()) page.webContents.close();
+    if (!contents.isDestroyed()) contents.close();
   });
   window.webContents.on("will-navigate", (event) => event.preventDefault());
   void window.loadURL(stripPage(name)).catch((err: unknown) => log.warn({ err }, "the strip of an opened computer did not load"));
@@ -79,8 +82,11 @@ export function createRemoteEnvironmentViews(sender: Pick<OwnComputerSender, "op
       const { origin } = new URL(opened.url);
       // Not "persist:": the session cookie goes with the window.
       const own = session.fromPartition(`remote-environment:${pairingId}`);
-      own.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
-      own.setPermissionCheckHandler(() => false);
+      // Its copy buttons write to this computer's clipboard. Reading it, and everything else, stays refused.
+      const mayWrite = (permission: string, from: string | undefined, isMainFrame: boolean) =>
+        permission === "clipboard-sanitized-write" && isMainFrame && from !== undefined && URL.canParse(from) && new URL(from).origin === origin;
+      own.setPermissionRequestHandler((_contents, permission, answer, details) => answer(mayWrite(permission, details.requestingUrl, details.isMainFrame)));
+      own.setPermissionCheckHandler((_contents, permission, from, details) => mayWrite(permission, from, details.isMainFrame));
       const existing = views.get(pairingId);
       const view = existing ?? openViewWindow(opened.name, own);
       const { window, page } = view;
