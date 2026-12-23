@@ -61,7 +61,8 @@ export function createArtifactShareService(tunnels: ShareTunnels, onChanged: () 
     };
     const end = async (reason: ArtifactShareEndReason): Promise<void> => {
       if (over) return;
-      const ended = endReason ??= reason;
+      endReason ??= reason;
+      const ended = endReason;
       closing ??= shut(() => {
         log.info({ mode, reason: ended }, "artifact share ended");
         show({ state: "ended", mode, title, reason: ended });

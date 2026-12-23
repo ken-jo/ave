@@ -9,7 +9,7 @@ import { __resetManagedChildProcessesForTest, forceKillAndDrainManagedChildProce
 import { _startNgrokTunnelForTest, isNgrokInstalled, startNgrokTunnel, stopNgrokTunnel } from "../ngrok-tunnel.js";
 
 /** A stand-in app that opens the tunnel and then waits to be killed. */
-const HOST = String.raw`
+const HOST = `
   const [tunnelPath, resourcesPath, resources, program] = process.argv.slice(1);
   const { configureHostResources } = await import(resourcesPath);
   configureHostResources({ resourcePath: resources, isPackaged: false });
