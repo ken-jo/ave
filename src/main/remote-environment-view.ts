@@ -1,11 +1,68 @@
-/** Shows an opened computer here, in a window with nothing of this Ave in it: no preload, a store of its own, no browser tab an agent could read. */
-import { BrowserWindow, session } from "electron";
+/** Shows an opened computer here, in a window with nothing of this Ave in it: no preload, a store of its own, no browser tab an agent could read.
+ * The strip that names the computer is this Ave's: it stays whatever the page below it does, and that page cannot change it. */
+import { BrowserWindow, nativeTheme, session, WebContentsView } from "electron";
+import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
+import { escapeHtml } from "../shared/escape-html.js";
+import { BAND_EDGE_PAD, BAND_LEAD_PAD_DARWIN, CHROME_BAND_HEIGHT, MAIN_WINDOW_MIN_WIDTH, TRAFFIC_LIGHT_POSITION } from "../shared/shell-geometry.js";
 import type { OwnComputerOpened } from "../shared/own-computers.js";
 import type { OwnComputerSender } from "./own-computer-sender.js";
 import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 
 const log = createLogger("remote-environment-view");
+
+/** Blue, which no bar of a window of this computer is. */
+const STRIP = { light: { background: "#d3e2f5", text: "#10233b" }, dark: { background: "#17304f", text: "#e4edf8" } } as const;
+/** Windows and Linux draw their window buttons over the end of the strip. */
+const NATIVE_BUTTONS_WIDTH = 140;
+
+function stripPage(name: string): string {
+  const theme = ({ background, text }: { readonly background: string; readonly text: string }) => `body { background: ${background}; color: ${text}; }`;
+  const [lead, trail] = process.platform === "darwin" ? [BAND_LEAD_PAD_DARWIN, BAND_EDGE_PAD] : [BAND_EDGE_PAD, NATIVE_BUTTONS_WIDTH];
+  const html = `<!doctype html><meta charset="utf-8"><title>${escapeHtml(name)}</title><style>
+${theme(STRIP.light)}
+@media (prefers-color-scheme: dark) { ${theme(STRIP.dark)} }
+body { margin: 0; height: ${CHROME_BAND_HEIGHT}px; box-sizing: border-box; padding: 0 ${trail}px 0 ${lead}px; display: flex; align-items: center; gap: 10px;
+  overflow: hidden; white-space: nowrap; font: 12px system-ui; user-select: none; -webkit-app-region: drag; }
+strong { font-size: 13px; font-weight: 600; flex: 0 1 auto; max-width: 60%; overflow: hidden; text-overflow: ellipsis; }
+span { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+</style><strong>${escapeHtml(name)}</strong><span>${escapeHtml(t("remoteEnvironment.whereItHappens"))}</span>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
+}
+
+function openViewWindow(name: string, own: Electron.Session): { readonly window: BrowserWindow; readonly page: WebContentsView } {
+  const background = isBackgroundWindowRuntime();
+  const mac = process.platform === "darwin";
+  const overlay = () => {
+    const { background: color, text: symbolColor } = STRIP[nativeTheme.shouldUseDarkColors ? "dark" : "light"];
+    return { height: CHROME_BAND_HEIGHT, color, symbolColor };
+  };
+  const window = new BrowserWindow({
+    width: 1280, height: 860, minWidth: MAIN_WINDOW_MIN_WIDTH, minHeight: 480, title: name, show: !background, focusable: !background, autoHideMenuBar: true,
+    titleBarStyle: mac ? "hiddenInset" : "hidden",
+    ...(mac ? { trafficLightPosition: { ...TRAFFIC_LIGHT_POSITION } } : { titleBarOverlay: overlay() }),
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false },
+  });
+  const page = new WebContentsView({ webPreferences: { session: own, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } });
+  window.contentView.addChildView(page);
+  const resize = () => {
+    const { width, height } = window.getContentBounds();
+    page.setBounds({ x: 0, y: CHROME_BAND_HEIGHT, width, height: Math.max(0, height - CHROME_BAND_HEIGHT) });
+  };
+  resize();
+  window.on("resize", resize);
+  window.on("focus", () => page.webContents.focus());
+  window.on("page-title-updated", (event) => event.preventDefault());
+  const recolor = () => { if (!mac) window.setTitleBarOverlay(overlay()); };
+  nativeTheme.on("updated", recolor);
+  window.on("closed", () => {
+    nativeTheme.off("updated", recolor);
+    if (!page.webContents.isDestroyed()) page.webContents.close();
+  });
+  window.webContents.on("will-navigate", (event) => event.preventDefault());
+  void window.loadURL(stripPage(name)).catch((err: unknown) => log.warn({ err }, "the strip of an opened computer did not load"));
+  return { window, page };
+}
 
 export interface RemoteEnvironmentViews {
   open(pairingId: string): Promise<OwnComputerOpened>;
@@ -14,7 +71,7 @@ export interface RemoteEnvironmentViews {
 }
 
 export function createRemoteEnvironmentViews(sender: Pick<OwnComputerSender, "open">): RemoteEnvironmentViews {
-  const views = new Map<string, BrowserWindow>();
+  const views = new Map<string, ReturnType<typeof openViewWindow>>();
   return {
     async open(pairingId) {
       const opened = await sender.open(pairingId);
@@ -25,38 +82,34 @@ export function createRemoteEnvironmentViews(sender: Pick<OwnComputerSender, "op
       own.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
       own.setPermissionCheckHandler(() => false);
       const existing = views.get(pairingId);
-      const background = isBackgroundWindowRuntime();
-      const view = existing ?? new BrowserWindow({
-        width: 1280, height: 860, minWidth: 720, minHeight: 480, title: opened.name, show: !background, focusable: !background, autoHideMenuBar: true,
-        webPreferences: { session: own, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
-      });
+      const view = existing ?? openViewWindow(opened.name, own);
+      const { window, page } = view;
       if (!existing) {
         views.set(pairingId, view);
-        view.on("page-title-updated", (event) => event.preventDefault());
-        view.on("closed", () => {
+        window.on("closed", () => {
           views.delete(pairingId);
           void own.clearStorageData().catch((err: unknown) => log.warn({ err }, "the store of a closed view was not cleared"));
         });
-        view.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+        page.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
         const stay = (event: { preventDefault: () => void }, url: string) => {
           const target = URL.canParse(url) ? new URL(url) : null;
           if (target?.origin !== origin || !target.pathname.startsWith("/environment/")) event.preventDefault();
         };
-        view.webContents.on("will-navigate", stay);
-        view.webContents.on("will-redirect", stay);
+        page.webContents.on("will-navigate", stay);
+        page.webContents.on("will-redirect", stay);
       }
       try {
-        await view.loadURL(opened.url);
+        await page.webContents.loadURL(opened.url);
       } catch (err) {
         log.warn({ err: err instanceof Error ? err.name : "unknown" }, "an opened computer did not show its screen");
-        if (!view.isDestroyed()) view.destroy();
+        if (!window.isDestroyed()) window.destroy();
         return { ok: false, error: "no-answer" };
       }
-      if (existing && !background) view.show();
+      if (existing && !isBackgroundWindowRuntime()) window.show();
       return { ok: true };
     },
     keep(pairingIds) {
-      for (const [id, view] of [...views]) if (!pairingIds.includes(id) && !view.isDestroyed()) view.destroy();
+      for (const [id, { window }] of [...views]) if (!pairingIds.includes(id) && !window.isDestroyed()) window.destroy();
     },
   };
 }

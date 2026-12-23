@@ -6,21 +6,36 @@ const electron = vi.hoisted(() => ({ windows: [] as unknown[], cleared: vi.fn(as
 vi.mock("electron", () => ({
   session: { fromPartition: electron.fromPartition },
   get BrowserWindow() { return ViewWindow; },
+  get WebContentsView() { return PageView; },
+  nativeTheme: { shouldUseDarkColors: false, on: vi.fn(), off: vi.fn() },
 }));
 
 import { createRemoteEnvironmentViews } from "../remote-environment-view.js";
 
 let loads: (url: string) => Promise<void>;
 
+class PageView {
+  readonly webContents = Object.assign(new EventEmitter(), {
+    setWindowOpenHandler: vi.fn(), loadURL: vi.fn((url: string) => loads(url)), focus: vi.fn(), isDestroyed: () => false, close: vi.fn(),
+  });
+  readonly setBounds = vi.fn();
+  constructor(readonly options: { webPreferences: Record<string, unknown> }) {}
+}
+
 class ViewWindow extends EventEmitter {
-  readonly webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() });
+  readonly webContents = new EventEmitter();
+  readonly children: PageView[] = [];
+  readonly contentView = { addChildView: (view: PageView) => { this.children.push(view); } };
   readonly show = vi.fn();
-  readonly loadURL = vi.fn((url: string) => loads(url));
+  readonly setTitleBarOverlay = vi.fn();
+  readonly loadURL = vi.fn(async (_url: string) => undefined);
   private gone = false;
-  constructor(readonly options: { webPreferences: Record<string, unknown> }) {
+  constructor(readonly options: { title: string; webPreferences: Record<string, unknown> }) {
     super();
     electron.windows.push(this);
   }
+  get page() { return this.children[0] as PageView; }
+  getContentBounds() { return { x: 0, y: 0, width: 620, height: 800 }; }
   isDestroyed() { return this.gone; }
   destroy() {
     this.gone = true;
@@ -45,7 +60,7 @@ describe("the window that shows an opened computer", () => {
     await expect(views().open("p1")).resolves.toEqual({ ok: true });
     const kept = (url: string) => {
       const event = { preventDefault: vi.fn() };
-      shown()[0]?.webContents.emit("will-navigate", event, url);
+      shown()[0]?.page.webContents.emit("will-navigate", event, url);
       return event.preventDefault.mock.calls.length === 0;
     };
     expect(kept("https://office.example.ts.net/environment/")).toBe(true);
@@ -56,8 +71,25 @@ describe("the window that shows an opened computer", () => {
   // Whoever could type into it would run commands on the other computer without a card.
   it("has no preload and hosts nothing that this app could act through", async () => {
     await views().open("p1");
-    const { session: _own, ...preferences } = (shown()[0] as ViewWindow).options.webPreferences;
+    const { session: _own, ...preferences } = (shown()[0] as ViewWindow).page.options.webPreferences;
     expect(preferences).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false });
+  });
+
+  it("names the computer above its page, in the title and while the page does not load", async () => {
+    let answer = () => {};
+    loads = () => new Promise((resolve) => { answer = resolve; });
+    const opening = createRemoteEnvironmentViews({ open: async () => ({ ok: true, name: "<office>", url: URL_THERE }) }).open("p1");
+    await vi.waitFor(() => expect(shown()).toHaveLength(1));
+    const [window] = shown() as [ViewWindow];
+    expect(window.options.title).toBe("<office>");
+    expect(decodeURIComponent(window.loadURL.mock.lastCall?.[0] ?? "")).toContain("<strong>&lt;office&gt;</strong>");
+    expect(window.options.webPreferences).toMatchObject({ javascript: false, sandbox: true });
+    expect(window.page.setBounds).toHaveBeenLastCalledWith({ x: 0, y: 36, width: 620, height: 764 });
+    await vi.waitFor(() => expect(window.page.webContents.loadURL).toHaveBeenCalled());
+    answer();
+    await expect(opening).resolves.toEqual({ ok: true });
+    window.destroy();
+    expect(window.page.webContents.close).toHaveBeenCalled();
   });
 
   it("keeps its store in memory and opens the same window again", async () => {
