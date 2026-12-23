@@ -28,6 +28,7 @@ import { buildRuntimeAllowedDirectories } from "../permissions/allowed-directori
 import { protectedReadDenyCovering, getHostReadDenyFloor } from "../permissions/os-sandbox.js";
 import { setAgentObservationSink, type ObservedFileEffect } from "../tools/agent-observation-context.js";
 import { TerminalObservationRuntime } from "./terminal-observation.js";
+import { endDocumentEngineStandby, keepDocumentEngineStandby, takeDocumentEngineStandby } from "./document-engine-standby.js";
 import type { ObservationResponse } from "../shared/agent-observation.js";
 import { installBrowserObservation, type BrowserObservationRuntime } from "./browser-observation.js";
 import { decisionMemo, judgeOrRefuse } from "../shared/local-path-io.js";
@@ -139,7 +140,8 @@ export class DocumentObservationRuntime {
     catch (error) { release(); throw error; }
   }
 
-  private retainEngineSession(sessionId: string): () => void {
+  private retainEngineSession(sessionId: string, mayWait: () => boolean = () => true): () => void {
+    takeDocumentEngineStandby(sessionId);
     this.previewSessions.set(sessionId, (this.previewSessions.get(sessionId) ?? 0) + 1);
     let released = false;
     return () => {
@@ -148,7 +150,7 @@ export class DocumentObservationRuntime {
       const remaining = (this.previewSessions.get(sessionId) ?? 1) - 1;
       if (remaining > 0) this.previewSessions.set(sessionId, remaining);
       else this.previewSessions.delete(sessionId);
-      this.releaseEngineSession(sessionId);
+      this.releaseEngineSession(sessionId, mayWait());
     };
   }
 
@@ -159,9 +161,10 @@ export class DocumentObservationRuntime {
       release(): void;
     } {
     if (this.disposed || !validateAppWindowMainFrameSender(event, this.deps)) throw new Error("Preview engine owner is unavailable.");
-    const owner = typeof sessionId === "string" && sessionId.length > 0 && sessionId.length <= 256
-      && this.isCurrent({ event, sessionId, path }) ? sessionId : `preview:${randomUUID()}`;
-    const release = this.retainEngineSession(owner);
+    const conversation = typeof sessionId === "string" && sessionId.length > 0 && sessionId.length <= 256
+      && this.isCurrent({ event, sessionId, path }) ? sessionId : undefined;
+    const owner = conversation ?? `preview:${randomUUID()}`;
+    const release = this.retainEngineSession(owner, () => conversation !== undefined && !event.sender.isDestroyed());
     let released = false;
     return {
       parse: async (bytes, format, index, signal) => {
@@ -179,10 +182,15 @@ export class DocumentObservationRuntime {
     };
   }
 
-  private releaseEngineSession(sessionId: string): void {
+  /** `keep` lets the session wait for the conversation's next document; without it the session ends now. */
+  private releaseEngineSession(sessionId: string, keep: boolean): void {
     if (this.previewSessions.has(sessionId) || [...this.views.values()].some((view) => view.sessionId === sessionId)) return;
-    const cleanup = this.engine?.releaseSession?.(sessionId);
-    if (cleanup) void cleanup.catch((error: unknown) => log.error({ error }, "Document engine session cleanup failed."));
+    const stop = (): void => {
+      const cleanup = this.engine?.releaseSession?.(sessionId);
+      if (cleanup) void cleanup.catch((error: unknown) => log.error({ error }, "Document engine session cleanup failed."));
+    };
+    if (keep && !this.disposed && this.engine?.hasReusableSession?.(sessionId)) keepDocumentEngineStandby(sessionId, stop);
+    else stop();
   }
 
   registerView(event: IpcMainInvokeEvent, sessionId: unknown, path: string, bytes: Buffer,
@@ -354,7 +362,7 @@ export class DocumentObservationRuntime {
     this.views.delete(id);
     view.stop();
     this.adapter.release(id);
-    this.releaseEngineSession(view.sessionId);
+    this.releaseEngineSession(view.sessionId, !view.event.sender.isDestroyed());
   }
 
   dispose(): void {
@@ -375,6 +383,7 @@ export class DocumentObservationRuntime {
     this.knownTargets.clear();
     for (const waiter of this.readyWaiters) waiter.finish(false);
     this.daemon.dispose();
+    endDocumentEngineStandby(() => true);
     const cleanup = this.engine?.dispose?.();
     if (cleanup) void cleanup.catch((error: unknown) => log.error({ error }, "Document engine cleanup failed."));
   }

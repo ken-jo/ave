@@ -21,6 +21,8 @@ vi.mock("../../permissions/permission-settings-store.js", () => ({ readPermissio
   state.policyReads += 1;
   return { permissions: { additionalDirectories: [state.root] } };
 } }));
+import { endDocumentEngineStandby } from "../document-engine-standby.js";
+import { endSessionScopedPermissions } from "../../permissions/session-scope-end.js";
 import { DocumentObservationRuntime } from "../document-observation.js";
 
 beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
@@ -29,7 +31,7 @@ const engine: DocumentObservationEngine = { id: "table-reader", parse: async (by
 let runtime: DocumentObservationRuntime;
 let path: string;
 const frame = { url: "file:///app/index.html", detached: false, isDestroyed: () => false };
-const sender = Object.assign(new EventEmitter(), { id: 1, mainFrame: frame, isDestroyed: () => false,
+const sender = Object.assign(new EventEmitter(), { id: 1, mainFrame: frame, isDestroyed: (): boolean => false,
   getType: () => "window", session: state.defaultSession, send: vi.fn() });
 const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
 const deps = { getAppWindows: () => state.registered ? [{ isDestroyed: () => false, webContents: sender }] : [], getMainWindow: () => null } as never;
@@ -85,6 +87,75 @@ describe("document observation desktop ownership", () => {
     expect(releaseSession).not.toHaveBeenCalled();
     runtime.release(binding.targetId);
     expect(releaseSession).toHaveBeenCalledExactlyOnceWith("session-one");
+  });
+
+  describe("the engine session after the last preview closed", () => {
+    const releaseSession = vi.fn();
+    const reusable = vi.fn();
+    const use = (sessionId: string) => {
+      const lease = runtime.acquireEnginePreparation(sessionId, path, new AbortController().signal);
+      if (!lease) throw new Error("Missing engine preparation");
+      return lease;
+    };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      releaseSession.mockReset();
+      reusable.mockReset().mockReturnValue(true);
+      runtime.dispose();
+      runtime = new DocumentObservationRuntime(deps, { ...engine, prepare: async () => {}, releaseSession, hasReusableSession: reusable });
+    });
+    afterEach(() => { endDocumentEngineStandby(() => true); vi.useRealTimers(); });
+
+    it("waits one minute for the conversation's next document, then stops", () => {
+      use("one").release();
+      vi.advanceTimersByTime(59_999);
+      expect(releaseSession).not.toHaveBeenCalled();
+      const next = use("one");
+      vi.advanceTimersByTime(120_000);
+      expect(releaseSession).not.toHaveBeenCalled();
+      next.release();
+      vi.advanceTimersByTime(60_000);
+      expect(releaseSession).toHaveBeenCalledExactlyOnceWith("one");
+    });
+
+    it("stops as soon as another conversation opens a document, so only one waits", () => {
+      use("one").release();
+      const other = use("two");
+      expect(releaseSession).toHaveBeenCalledExactlyOnceWith("one");
+      other.release();
+      vi.advanceTimersByTime(60_000);
+      expect(releaseSession.mock.calls).toEqual([["one"], ["two"]]);
+    });
+
+    it("stops when its conversation ends, not when another one does", () => {
+      use("one").release();
+      endSessionScopedPermissions("two", undefined);
+      expect(releaseSession).not.toHaveBeenCalled();
+      endSessionScopedPermissions("one", undefined);
+      expect(releaseSession).toHaveBeenCalledExactlyOnceWith("one");
+      vi.advanceTimersByTime(60_000);
+      expect(releaseSession).toHaveBeenCalledOnce();
+    });
+
+    it("never waits after a preview without a conversation", () => {
+      runtime.acquirePreviewEngine(event, undefined, path, vi.fn()).release();
+      expect(releaseSession).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/^preview:/));
+    });
+
+    it("never waits with a failed instance, after its window closed, or after the app's documents closed", () => {
+      reusable.mockReturnValue(false);
+      use("one").release();
+      expect(releaseSession).toHaveBeenCalledTimes(1);
+      reusable.mockReturnValue(true);
+      baseline();
+      const destroyed = vi.spyOn(sender, "isDestroyed").mockReturnValue(true);
+      sender.emit("destroyed");
+      destroyed.mockRestore();
+      expect(releaseSession).toHaveBeenCalledTimes(2);
+      use("one").release();
+      runtime.dispose();
+      expect(releaseSession).toHaveBeenCalledTimes(3);
+    });
   });
 
   function textBaseline(engineAvailable = true) {

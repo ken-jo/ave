@@ -233,6 +233,8 @@ export interface DocumentObservationEngine {
   parse(bytes: Buffer, format: PreviewAnyFormat | "text", selectionIndex: number, signal: AbortSignal,
     context?: DocumentObservationEngineContext): Promise<ObservedDocument>;
   releaseSession?(sessionId: string): void | Promise<void>;
+  /** Whether the session holds a started instance that can serve its next document. */
+  hasReusableSession?(sessionId: string): boolean;
   dispose?(): void | Promise<void>;
 }
 
