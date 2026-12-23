@@ -3,6 +3,7 @@ import { isTelemetryLevel, telemetryLevel, telemetryLevelFlags } from "../shared
 import { LlmProviderSettingsError } from "../shared/custom-provider.js";
 import { ACCESSIBILITY_SIGNAL_SETTING_KEYS, isAccessibilitySignalMode } from "../shared/accessibility-signals.js";
 import { isDocumentOpenMode, type DocumentSettings } from "../shared/document-settings.js";
+import { MAX_PINNED_MODELS } from "../shared/pinned-models.js";
 import { isEditorCommandSetting } from "../shared/editor-command.js";
 import { isWorkBoardToolApprovalSurface, type WorkBoardSettings } from "../shared/work-board-types.js";
 import {
@@ -155,9 +156,6 @@ function normalizeCompactionModelRoute(value: unknown): string {
 }
 
 /** Invalid subscription runtimes fall back to the API boundary without changing vendor secrets. */
-/** Cap pin lists to bound corrupted-profile rendering. */
-const MAX_PINNED_MODELS = 24;
-
 /** Keep only trimmed unique string ids in original order, within the cap. */
 function normalizePinnedModels(input: unknown): string[] {
   if (!Array.isArray(input)) return [];
