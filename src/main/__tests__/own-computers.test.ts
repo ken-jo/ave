@@ -251,10 +251,11 @@ describe("the listener before and after a pairing", () => {
   it("takes one pairing request at a time, a few in five minutes, from computers of the account, and nothing else", async () => {
     const net = tailnet();
     const laptop = await net.host("laptop");
+    const studio = await net.host("studio");
     await net.host("office");
     const peers = "/tailnet/v4/peers/";
     const ask = (body: object, headers = {}) => net.call("office", `${peers}request`, body, headers);
-    const good = () => ({ publicKey: newPairingKeyPair().publicKey, nodeId: laptop.nodeId });
+    const good = (from = laptop) => ({ publicKey: newPairingKeyPair().publicKey, nodeId: from.nodeId });
     for (const path of ["self", "leave", "jobs"]) {
       await expect(net.call("office", peers + path, {})).resolves.toMatchObject({ status: 401 });
       await expect(net.call("office", peers + path, {}, { authorization: `Bearer ${newPairingNonce()}` })).resolves.toMatchObject({ status: 401 });
@@ -264,10 +265,11 @@ describe("the listener before and after a pairing", () => {
     await expect(ask({ ...good(), publicKey: "short" })).resolves.toMatchObject({ status: 400 });
     await expect(ask({ ...good(), nodeId: "nstrangerCNTRL" })).resolves.toMatchObject({ status: 403 });
     await expect(ask(good())).resolves.toMatchObject({ status: 200 });
-    await expect(ask(good())).resolves.toMatchObject({ status: 409 });
+    await expect(ask(good(studio))).resolves.toMatchObject({ status: 409 });
     // A request that never shows digits frees the place soon.
     net.clock.offset += 30_000;
-    for (const status of [200, 409, 429]) await expect(ask(good())).resolves.toMatchObject({ status });
+    await expect(ask(good())).resolves.toMatchObject({ status: 200 });
+    for (const status of [409, 429]) await expect(ask(good(studio))).resolves.toMatchObject({ status });
     net.clock.offset += 5 * 60_000;
     await expect(ask(good())).resolves.toMatchObject({ status: 200 });
   });
@@ -348,6 +350,41 @@ describe("ending a pairing", () => {
     net.clock.offset += OWN_COMPUTER_UNUSED_LIMIT_MS;
     await expect(ask()).resolves.toMatchObject({ status: 401 });
     expect(office.records.current().incoming).toEqual([]);
+  });
+
+  it("keeps a computer whose every use falls within an hour of a start of the app", async () => {
+    const { net, ask, office } = await paired();
+    net.clock.offset += 60_000;
+    await expect(ask()).resolves.toMatchObject({ status: 200 });
+    await vi.waitFor(async () => {
+      expect((await office.reopen()).current().incoming[0]?.lastUsedAt).toBeGreaterThan(Date.now() + 30_000);
+    });
+  });
+
+  it("lets the same computer replace its own request after a restart", async () => {
+    const net = tailnet();
+    const laptop = await net.host("laptop");
+    const office = await net.host("office");
+    const { waiting } = await bothScreens(laptop, office);
+    const again = { publicKey: newPairingKeyPair().publicKey, nodeId: laptop.nodeId };
+    await expect(net.call("office", "/tailnet/v4/peers/request", again)).resolves.toMatchObject({ status: 200 });
+    expect(office.receiver.waiting()).toBeNull();
+    await expect(office.receiver.allow(waiting.id, folderIds(office, "reports"))).resolves.toBe(false);
+  });
+
+  it("can disconnect and pair again when the keys cannot be read", async () => {
+    const { laptop, office } = await paired();
+    laptop.saved.set("own-computer-keys-v1", "not json");
+    await laptop.sender.check();
+    const [computer] = laptop.records.current().outgoing;
+    assert(computer);
+    expect(laptop.sender.state(computer.id)).toBe("ended");
+    await expect(laptop.sender.cut(computer.id)).resolves.toBe(true);
+    laptop.saved.set("own-computer-keys-v1", "not json");
+    const { done, waiting } = await bothScreens(laptop, office);
+    await office.receiver.allow(waiting.id, folderIds(office, "reports"));
+    await done;
+    expect(laptop.records.current().outgoing).toHaveLength(1);
   });
 
   it("forgets the key on both computers when the asking one cuts it off", async () => {

@@ -32,7 +32,7 @@ only points at them.
 
 | Page | What it covers |
 | --- | --- |
-| `/` | The hello card (main line, the Latin-hello line, CTAs, the built workspace). Then five sections, each one headline, one or two sentences, one visual and its link: the web, the terminal, files (with the AWE idea), models, and connectors and plugins (names from the catalog through `pkg()`). Then the closing card: "Start with hello. Start with Ave." |
+| `/` | The hello card (main line, the Latin-hello line, CTAs, the newest release in `CHANGELOG.md` with the supported systems, the built workspace). Then five sections, each one headline, one or two sentences, one visual and its link: the web, the terminal, files (with the AWE idea), models, and connectors and plugins (names from the catalog through `pkg()`). Then the closing card: "Start with hello. Start with Ave." |
 | `/browser/`, `/terminal/`, `/models/`, `/plugins/`, `/security/` | One feature each: hero shot, a split, a bento of crops, facts or a second split, 5–8 questions, next steps. Models adds every provider the app knows (read from `src/shared/llm-vendor-defaults.ts` at build time). Plugins adds the official catalog by kind (`lib/marketplace.json`). |
 | `/download/` | A dawn card holding one card per system: what it needs, the installer, the first-launch steps. Then connecting a model, leading on to the start guide. |
 | `/docs/**` | The guide (`lib/docs.ts`), one template. |

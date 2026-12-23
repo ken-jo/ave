@@ -51,10 +51,14 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
   const states = new Map<string, OutgoingState>();
 
   const keys = (): Record<string, string> => {
-    const saved = secrets.read(KEYS_NAME, KEYS_MAX_BYTES);
-    const parsed: unknown = saved === null ? {} : JSON.parse(saved);
-    if (!isRecord(parsed) || !Object.values(parsed).every(isRaw32Bytes)) throw new Error("own-computer-keys-invalid");
-    return parsed as Record<string, string>;
+    try {
+      const parsed: unknown = JSON.parse(secrets.read(KEYS_NAME, KEYS_MAX_BYTES) ?? "{}");
+      if (isRecord(parsed) && Object.values(parsed).every(isRaw32Bytes)) return parsed as Record<string, string>;
+    } catch (err) {
+      log.warn({ err }, "own computer keys could not be read");
+    }
+    // Lost keys mean pairing again: each computer then shows as ended and can be removed.
+    return {};
   };
   const setKey = (id: string, key: string | undefined) => {
     const { [id]: _previous, ...rest } = keys();

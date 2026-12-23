@@ -109,12 +109,13 @@ export function createOwnComputerReceiver({ records, computers, folderPaths, own
     void cut(id, reason).catch((err: unknown) => log.error({ err }, "own computer cut-off was not saved"));
   };
 
-  let savedUseAt = now();
+  /** Per computer. The first use after a start is always saved, so short sessions count too. */
+  const savedUseAt = new Map<string, number>();
   const used = (id: string) => {
     const at = now();
     const next = records.current().incoming.map((entry) => entry.id === id ? { ...entry, lastUsedAt: at } : entry);
-    const save = at - savedUseAt >= LAST_USE_SAVE_MS;
-    if (save) savedUseAt = at;
+    const save = at - (savedUseAt.get(id) ?? 0) >= LAST_USE_SAVE_MS;
+    if (save) savedUseAt.set(id, at);
     records.used(next, save);
   };
 
@@ -128,7 +129,13 @@ export function createOwnComputerReceiver({ records, computers, folderPaths, own
       if (list === null) return refused("unavailable");
       const asking = list.others.find((computer) => computer.nodeId === nodeId);
       if (!asking) return refused("unknown-computer");
-      if (live()) return refused("busy");
+      const earlier = live();
+      if (earlier && earlier.facts.askingNodeId !== nodeId) return refused("busy");
+      // The same computer asking again, after a restart for example, replaces its own request.
+      if (earlier) {
+        requests.delete(earlier.id);
+        records.changed();
+      }
       const own = newPairingKeyPair();
       const nonce = newPairingNonce();
       const facts = { askingKey: publicKey, receivingKey: own.publicKey, askingNodeId: nodeId, receivingNodeId: list.self.nodeId };
