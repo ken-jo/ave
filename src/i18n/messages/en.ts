@@ -931,6 +931,8 @@ export const en = {
   "be_conversationLoop.cmdLoadNotFound": "Session not found: {id}",
   "be_conversationLoop.cmdLoadSuccess": "Session restored: {id}… ({count} messages)",
   "be_conversationLoop.cmdLoadFailed": "Failed to load session: {id}",
+  "be_conversationLoop.conversationModelUnavailable": "This conversation uses {model}, which cannot be reached with the current sign-in, key or address. Connect it in Settings → Model, or type /model default to continue with the model chosen in Settings.",
+  "be_conversationLoop.conversationModelRetired": "This conversation uses {model}, which its provider no longer offers. Type /model followed by a current model, or /model default to continue with the model chosen in Settings.",
   "be_conversationLoop.cmdModelCurrent": "Current model: {model}\nUse /model <model-id> to switch this session, or /model default to return to the configured model.",
   "be_conversationLoop.cmdModelSet": "This session now uses model {model}.",
   "be_conversationLoop.cmdModelSetUnverifiedDeployment": "Switched to {model} — Azure deployment names can't be verified ahead of time; the next request will confirm it.",

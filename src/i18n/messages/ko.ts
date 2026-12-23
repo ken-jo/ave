@@ -933,6 +933,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_conversationLoop.cmdLoadNotFound": "세션을 찾을 수 없습니다: {id}",
   "be_conversationLoop.cmdLoadSuccess": "세션 복원됨: {id}… ({count}개 메시지)",
   "be_conversationLoop.cmdLoadFailed": "세션 로드 실패: {id}",
+  "be_conversationLoop.conversationModelUnavailable": "이 대화는 {model} 모델을 쓰는데, 지금 로그인·키·주소로는 연결할 수 없습니다. 설정 → 모델에서 연결하거나, /model default 를 입력해 설정에서 고른 모델로 계속하세요.",
+  "be_conversationLoop.conversationModelRetired": "이 대화가 쓰는 {model} 모델은 제공자가 더 이상 제공하지 않습니다. /model 뒤에 현재 모델을 입력하거나, /model default 를 입력해 설정에서 고른 모델로 계속하세요.",
   "be_conversationLoop.cmdModelCurrent": "현재 모델: {model}\n/model <model-id> 로 이 세션의 모델을 바꾸고, /model default 로 설정된 모델로 돌아갑니다.",
   "be_conversationLoop.cmdModelSet": "이 세션은 이제 {model} 모델을 사용합니다.",
   "be_conversationLoop.cmdModelSetUnverifiedDeployment": "{model} 로 전환했습니다 — Azure 배포 이름은 미리 확인할 수 없으며, 다음 요청에서 확인됩니다.",

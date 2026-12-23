@@ -52,6 +52,7 @@ import { isAveHomeMemoryNoteReadmissionDue } from "../../shared/ave-home-trust.j
 import { createRequestAnchor } from "../../tools/pipeline/rationale-control.js";
 import { providerMatchesActiveChatRuntime } from "./provider.js";
 import { BUILTIN_SLASH_COMMANDS } from "./commands.js";
+import { chatRouteUnavailableMessage, conversationLlmSettings } from "../conversation-route.js";
 import { aggregateSubscriptionUsage } from "./subscription-usage-telemetry.js";
 import { TurnJournal, isHostExitAbort, registerRunningTurn } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
@@ -299,12 +300,13 @@ async function runTurnInSpan(
     };
 
     try {
+    let routeResult = routeInput(turnInput);
     try {
       if (self.providerPending) {
         await raceWithAbort(self.whenProviderReady(), turnSignal);
         turnSignal.throwIfAborted();
       }
-      let activeLlm = self.deps.settingsService.get("llm");
+      let activeLlm = conversationLlmSettings(self);
       if (!providerMatchesActiveChatRuntime(self.provider, activeLlm)) {
         try {
           // Revalidate provider posture at execution for stale loops missed by settings refresh.
@@ -313,11 +315,12 @@ async function runTurnInSpan(
           // A failed rebuild clears the client and records its kind; the route stays unconfigured.
         }
         turnSignal.throwIfAborted();
-        activeLlm = self.deps.settingsService.get("llm");
+        activeLlm = conversationLlmSettings(self);
       }
-      if (!providerMatchesActiveChatRuntime(self.provider, activeLlm)) {
-        const buildError = self.providerBuildError;
-        const err = t("be_conversationLoop.llmProviderNotConfigured") + (buildError ? ` (${buildError})` : "");
+      // `/model` is the way off a conversation route that cannot be used, so it must not need that route.
+      const leavesRoute = self.conversationRoute !== undefined && routeResult.route === "command" && routeResult.command === "model";
+      if (!leavesRoute && !providerMatchesActiveChatRuntime(self.provider, activeLlm)) {
+        const err = chatRouteUnavailableMessage(self, self.providerBuildError);
         callbacks?.onError?.(err);
         throw new Error(err);
       }
@@ -325,7 +328,6 @@ async function runTurnInSpan(
       if (turnSignal.aborted) return { text: "", toolCalls: [], route: "general", stopReason: "interrupted" };
       throw error;
     }
-    let routeResult = routeInput(turnInput);
     const classification = routeResult.route === "command" ? "command" : "general";
     self.tracer.step("ROUTE_RESOLVE", { route: routeResult.route });
 
