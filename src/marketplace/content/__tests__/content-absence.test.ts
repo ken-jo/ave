@@ -176,26 +176,49 @@ describe("content inventory loss", () => {
         expect(persistedMarker()).toBeUndefined();
       }));
 
-      // Every update that adds a settings migration has one pending on its first start. Held or not, that start is not the person's save.
-      it("leaves the file alone while a held start has a migration pending, and saves the migration once verified", () => withHome(async () => {
-        await writeSettings({ appliedMigrations: [] });
+      // Every update that adds a settings migration has one pending on its first start. That start is not the person's save. The file here
+      // is what 0.17.0 leaves, so its migration list stays as it is when later versions add their own.
+      it("does not lock a held 0.17.0 home on the first start of a newer version, and stores the new defaults once", () => withHome(async () => {
+        const reminder = "@host:due-soon";
+        await writeSettings({
+          appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"],
+          features: { onboardingCompleted: true, pluginWorkerConfinement: false, idlePreferenceRefresh: false, idleMemoryConsolidation: false },
+          alerts: { osNotificationsEnabled: true, kinds: {
+            [reminder]: { enabled: false, osNotification: false, visibility: "user-visible", seenByUser: false },
+          } },
+        });
         await skippedDefault();
         await publishing(null, [current]);
         const original = readFileSync(settingsFilePath(fixture.root));
+        const stored = () => JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8"));
+        const switches = (settings: SettingsService) => ({
+          refresh: settings.get("features")?.idlePreferenceRefresh, tidy: settings.get("features")?.idleMemoryConsolidation,
+          reminder: settings.get("alerts").kinds[reminder]?.enabled,
+        });
+        const on = { refresh: true, tidy: true, reminder: true };
         const commit = vi.spyOn(SettingsService.prototype as unknown as { commit(): Promise<void> }, "commit");
         try {
           const held = new SettingsService(options());
           expect(held.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable", retainedPayload: true });
+          expect(switches(held)).toEqual(on);
           expect(commit).not.toHaveBeenCalled();
           expect(readFileSync(settingsFilePath(fixture.root))).toEqual(original);
+
           await publishing(current, [current]);
-          const reopened = new SettingsService(options());
-          expect(reopened.getSavedMarketplaceContentSelection().status).toBe("verified");
+          const verified = new SettingsService(options());
+          expect(verified.getSavedMarketplaceContentSelection().status).toBe("verified");
+          expect(switches(verified)).toEqual(on);
           expect(commit).toHaveBeenCalledTimes(1);
           await commit.mock.results[0]?.value;
-          expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).appliedMigrations).toContain("system-app-mode-removed");
+          expect(stored().appliedMigrations).toEqual(expect.arrayContaining(["idle-memory-on-by-default", "due-soon-on-by-default"]));
           expect(await backups()).toEqual([]);
           expect(persistedMarker()).toBeUndefined();
+
+          const off = stored();
+          off.features.idlePreferenceRefresh = off.features.idleMemoryConsolidation = off.alerts.kinds[reminder].enabled = false;
+          await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), JSON.stringify(off));
+          expect(switches(new SettingsService(options()))).toEqual({ refresh: false, tidy: false, reminder: false });
+          expect(commit).toHaveBeenCalledTimes(1);
         } finally {
           commit.mockRestore();
         }
