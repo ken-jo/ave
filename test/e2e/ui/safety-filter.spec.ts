@@ -21,7 +21,8 @@ const PAGES = {
 };
 
 for (const { mode, language, width } of [{ mode: "light", language: "ko", width: 1280 }, { mode: "dark", language: "en", width: 760 }] as const) {
-  test(`outside content is read by the filter first (${mode}, ${language}, ${width})`, async ({}, testInfo) => {
+  test(`outside content is read by the filter first (${mode}, ${language}, ${width})`, async () => {
+    const testInfo = test.info();
     test.setTimeout(240_000);
     const t = makeTestT(language);
     const site = await startReviewSite((_request, response, url) => {

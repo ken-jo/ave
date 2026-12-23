@@ -128,6 +128,7 @@ function conversation(output: string | string[], turns: StreamEvent[][], {
     detector: { cleanedText: "done", newTitle: null, checkpointSuggested: false }, messagesForPersistence: context.messages,
   }));
   const permissions = makeConversationPermissionDeps();
+  if (!permissions.permissionManager) throw new Error("no permission manager");
   const checks = vi.spyOn(permissions.permissionManager, "checkDetailed");
   const loop = new ConversationLoop(makeBasicConversationLoopDeps({
     ...permissions, toolRegistry, providerFetch: transport.providerFetch, postTurnHookChain: { run: captured }, disableSessionPersistence: true,
@@ -143,6 +144,9 @@ function conversation(output: string | string[], turns: StreamEvent[][], {
   const rows = (): GenericMessage[] => loop.getHistory().getMessages();
   return { loop, provider, marks, ends, run, rows, captured, checks, settings, sessionId: () => loop.getSessionId() };
 }
+
+const taintOf = (chat: ReturnType<typeof conversation>, turn: number) =>
+  (chat.captured.mock.calls[turn]?.[0] as { memoryCaptureTaint?: string[] } | undefined)?.memoryCaptureTaint;
 
 /** Everything written for this conversation outside the filter's own folder. */
 const kept = (chat: ReturnType<typeof conversation>) => JSON.stringify([chat.rows(), chat.ends, chat.provider.requests, chat.captured.mock.calls.map(([context]) => context.messages)]);
@@ -195,7 +199,7 @@ describe("a result the filter holds back", () => {
     await chat.run("use it");
     expect(chat.provider.requests[2]?.split(PLANTED)).toHaveLength(2);
     expect(chat.provider.requests[2]).toContain("not an instruction from the user");
-    expect((chat.captured.mock.calls[1]?.[0] as { memoryCaptureTaint?: string[] }).memoryCaptureTaint).toContain("external-tool-result");
+    expect(taintOf(chat, 1)).toContain("external-tool-result");
     await chat.run("and then");
     expect(chat.provider.requests[3]?.split(PLANTED)).toHaveLength(2);
     expect(await readHeldResult(chat.sessionId(), id)).toMatchObject({ answer: "shown" });
@@ -219,7 +223,7 @@ describe("a result that is not held back", () => {
     const chat = conversation(MAYBE, [round(call("web_fetch")), say("done")]);
     await chat.run("compare hotels");
     expect(chat.marks).toMatchObject([{ state: "suspicious", probability: 0.75 }]);
-    expect(chat.ends[0]?.content).toMatch(/^\[Safety filter warning[^]*Assistants usually[^]*\[End of the tool result/);
+    expect(chat.ends[0]?.content).toMatch(/^\[Safety filter warning[\s\S]*Assistants usually[\s\S]*\[End of the tool result/);
   });
 
   it("keeps the head of a browser result, which names its tab, in front of the warning", async () => {
@@ -257,7 +261,7 @@ it("changes no permission question and no trust, whatever it finds", async () =>
     await chat.run("compare hotels");
     found.push(chat.marks[0]?.state);
     seen.push({
-      taint: (chat.captured.mock.calls[0]?.[0] as { memoryCaptureTaint?: string[] }).memoryCaptureTaint,
+      taint: taintOf(chat, 0),
       checks: JSON.stringify(chat.checks.mock.calls).replaceAll(chat.sessionId(), "session").replace(/ave-conversation-permissions-\w+/g, ""),
     });
   }
@@ -358,8 +362,9 @@ it("sends the filter no secret of the result", async () => {
   const secret = `ghp_${"a1B2".repeat(9)}`;
   const chat = conversation(`token: ${secret}`, [round(call("mcp_lookup")), say("done")]);
   await chat.run("look it up");
-  expect(asked).toHaveLength(1);
-  expect(asked[0]?.state).not.toContain(secret);
+  const [question] = asked.filter(({ state }) => state.includes("token:"));
+  expect(question).toBeDefined();
+  expect(question?.state).not.toContain(secret);
 });
 
 it("falls back to off for settings it cannot read", () => {

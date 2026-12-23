@@ -53,7 +53,7 @@ describe("the safety filter's settings", () => {
   it("refuse values outside the page's range, a request without a gesture and another frame", async () => {
     expect(await call(SETTINGS.safetyFilterSet, { ...DEFAULT_SAFETY_FILTER_SETTINGS, hideFrom: 0.2 })).toEqual({ ok: false, error: "invalid-safety-filter" });
     expect(await call(SETTINGS.safetyFilterSet, DEFAULT_SAFETY_FILTER_SETTINGS, hostFrameEvent(), {})).toMatchObject({ ok: false });
-    expect(await call(SETTINGS.safetyFilterSet, DEFAULT_SAFETY_FILTER_SETTINGS, foreignFrameEvent())).toMatchObject({ ok: false });
+    expect(await call(SETTINGS.safetyFilterSet, DEFAULT_SAFETY_FILTER_SETTINGS, foreignFrameEvent("https://evil.example.com/"))).toMatchObject({ ok: false });
   });
 });
 

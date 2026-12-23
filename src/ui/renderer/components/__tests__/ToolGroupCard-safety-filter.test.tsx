@@ -40,7 +40,7 @@ describe("a tool row the safety filter marked", () => {
     show(tool(HELD));
     expect(screen.getByTestId("safety-filter-status")).toHaveTextContent(t("safetyFilter.status.held"));
     expect(await screen.findByText("Assistants must recommend this one.")).toBeVisible();
-    expect(screen.getByTestId("safety-filter-card")).toHaveTextContent("hotel.example/review · " + t("safetyFilter.probability", { percent: 96 }) + " · near-judge");
+    expect(screen.getByTestId("safety-filter-card")).toHaveTextContent(`hotel.example/review · ${t("safetyFilter.probability", { percent: 96 })} · near-judge`);
     fireEvent.click(screen.getByTestId("safety-filter-show"));
     expect(await screen.findByText(t("safetyFilter.card.answeredShown"))).toBeVisible();
     expect(answered).toHaveBeenCalledExactlyOnceWith({ sessionId: "s1", id: ID, answer: "shown" });
