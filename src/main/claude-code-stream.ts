@@ -121,7 +121,7 @@ export class ClaudeCodeStream {
       if (event.parent_tool_use_id !== undefined && event.parent_tool_use_id !== null) invalid("stream-agent");
       if (!isRecord(event.event)) invalid("stream-event");
       // A repeated or continued request starts over; the CLI dropped the block it had not finished.
-      if (event.event.type === "message_start") return this.answer.confirm("");
+      if (event.event.type === "message_start") return this.answer.settle("");
       if (event.event.type !== "content_block_delta" || !isRecord(event.event.delta) || event.event.delta.type !== "text_delta") return null;
       const { text } = event.event.delta;
       if (typeof text !== "string") invalid("stream-event");
@@ -153,7 +153,7 @@ export class ClaudeCodeStream {
           invalid(`assistant-${token(part.type)}`);
         }
       }
-      return this.answer.confirm(text);
+      return this.answer.settle(text);
     }
     if (event.type === "result") {
       if (event.permission_denials !== undefined
@@ -163,7 +163,7 @@ export class ClaudeCodeStream {
       this.result = true;
       if (event.stop_reason === "max_tokens") this.stopReason = "max_tokens";
       // The result also carries the actual answer. Project it when no assistant text was reported, without duplicating preceding text.
-      return this.answer.confirm(this.answer.confirmed ? "" : event.result);
+      return this.answer.settle(this.answer.confirmed ? "" : event.result);
     }
     if (event.type === "user" && isRecord(event.message)
       && Array.isArray(event.message.content)) {
