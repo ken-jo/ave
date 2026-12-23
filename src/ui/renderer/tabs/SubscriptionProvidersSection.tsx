@@ -243,8 +243,8 @@ function InstallCommandRow({ runtimeId, commandIndex, command }: {
           className="h-7 gap-1.5 text-micro"
           aria-label={t("subscriptionProvidersSection.runInTerminalLabel", { command })}
           onClick={(event) => {
-            // The press is the user's whole confirmation, so only a real one counts.
-            if (event.nativeEvent.isTrusted) setOpenFailed(!requestTerminalAt({ installCommand: { runtimeId, commandIndex } }));
+            // The press is the user's whole confirmation, so only a real one counts, and a double-click counts once (a key press has detail 0).
+            if (event.nativeEvent.isTrusted && event.detail <= 1) setOpenFailed(!requestTerminalAt({ installCommand: { runtimeId, commandIndex } }));
           }}
           data-testid={`subscription-provider:${runtimeId}:run-command:${commandIndex}`}
         >

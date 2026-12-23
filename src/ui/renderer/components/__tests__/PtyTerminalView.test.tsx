@@ -367,18 +367,21 @@ it.each([true, false])("runs a staged command when the shell never announces a p
   }
 });
 
-it("keeps a several-line draft for the end of the prompt while bracketed paste is still off", async () => {
+it.each([
+  { kind: "several-line", draft: "printf hello\nprintf world", sent: "\x1b[200~printf hello\rprintf world\x1b[201~" },
+  { kind: "long", draft: `echo ${"가".repeat(400)}`, sent: `\x1b[200~echo ${"가".repeat(400)}\x1b[201~` },
+])("keeps a $kind draft for the end of the prompt while bracketed paste is still off", async ({ draft, sent }) => {
   const { api } = makeMockAveApi();
   const terminal = terminalApi(true);
   const tabId = "terminal:115";
-  stageTerminalCommand(tabId, "printf hello\nprintf world");
+  stageTerminalCommand(tabId, draft);
   render(<PtyTerminalView api={{ ...api, terminal } as never} location="pane:main" tabId={tabId} tabLabel="Terminal" />);
   await waitFor(() => expect(terminal.control).toHaveBeenCalled());
   await act(async () => { osc133(fakeTerm(), "A"); });
   expect(terminal.input).not.toHaveBeenCalled();
   fakeTerm().modes.bracketedPasteMode = true;
   await act(async () => { osc133(fakeTerm(), "B"); });
-  expect(terminal.input).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tabId }), "\x1b[200~printf hello\rprintf world\x1b[201~");
+  expect(terminal.input).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tabId }), sent);
 });
 
 it("does not mix a staged command with what the user typed while the shell was starting", async () => {

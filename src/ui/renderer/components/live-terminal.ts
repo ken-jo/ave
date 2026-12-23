@@ -91,6 +91,8 @@ function diagnostic(text: string): string {
 }
 
 const TYPE_AHEAD_ENCODER = new TextEncoder();
+/** Below the shortest line a terminal device holds before the shell reads it (1,024 bytes on macOS), with room for its end. */
+const EARLY_LINE_MAX_BYTES = 1000;
 export class LiveTerminal {
   readonly term: Terminal;
   readonly anchors: XtermBlockAnchors;
@@ -512,8 +514,10 @@ export class LiveTerminal {
   private prefillCommand(): void {
     if (this.disposed || !this.liveRef || this.state.ended !== null || this.historyDepth !== 0 || this.initialPrompt === "none" || this.initialCommand === undefined) return;
     const staged = this.initialCommand;
-    // Several lines need bracketed paste, which a prompt that has only started may still turn on.
-    if (this.initialPrompt === "started" && staged.command.trimEnd().includes("\n") && !this.term.modes.bracketedPasteMode) return;
+    // Several lines need bracketed paste, which a prompt that has only started may still turn on. Until the shell's line editor runs, the
+    // terminal device also cuts a line that is too long.
+    if (this.initialPrompt === "started" && !this.term.modes.bracketedPasteMode
+      && (staged.command.trimEnd().includes("\n") || TYPE_AHEAD_ENCODER.encode(staged.command).length > EARLY_LINE_MAX_BYTES)) return;
     this.initialCommand = undefined;
     this.typeStaged(staged);
   }

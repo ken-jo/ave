@@ -367,11 +367,11 @@ describe("SubscriptionAuthControls", () => {
     });
 
     /** jsdom marks every dispatched event untrusted, so the user's own press is handed to the button's handler. */
-    function press(button: HTMLElement): void {
+    function press(button: HTMLElement, detail = 1): void {
       const key = Object.keys(button).find((name) => name.startsWith("__reactProps$"));
       const props = (button as unknown as Record<string, { onClick(event: unknown): void }>)[key ?? ""];
       if (!props) throw new Error("the button has no React props");
-      act(() => props.onClick({ nativeEvent: { isTrusted: true } }));
+      act(() => props.onClick({ nativeEvent: { isTrusted: true }, detail }));
     }
 
     it.each(["darwin", "win32", "linux"] as const)("asks for a terminal running exactly the command shown (%s)", (platform) => {
@@ -391,6 +391,22 @@ describe("SubscriptionAuthControls", () => {
           }
           unmount();
         }
+      } finally {
+        unregister();
+      }
+    });
+
+    it("runs once for a double-click, and for a key press", () => {
+      const requested = vi.fn();
+      const unregister = handleTerminalAtRequests(requested);
+      try {
+        renderProviders([viewFor("claude-code", missing)], {});
+        const run = screen.getByRole("button", { name: "Run in terminal: brew install --cask claude-code" });
+        press(run, 1);
+        press(run, 2);
+        expect(requested).toHaveBeenCalledTimes(1);
+        press(run, 0);
+        expect(requested).toHaveBeenCalledTimes(2);
       } finally {
         unregister();
       }
