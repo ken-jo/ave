@@ -255,6 +255,8 @@ async function finishIncompleteBootShutdown(result: { status: "completed" | "fai
     await forceKillAllTerminalsForShutdown(0);
     await releaseOsSandboxAfterIncompleteShutdown(reason);
     log.error({ status: result.status }, "incomplete host bootstrap cleanup did not complete");
+  } else {
+    log.info("shutdown cleanup completed");
   }
   await flushLogDestinations();
   closeFileLogSink();
@@ -492,6 +494,7 @@ export async function runAppShutdownCleanup(options: {
     }
 
     await shutdownHost?.close();
+    log.info("shutdown cleanup completed");
     // LAST step (happy path): flush any remaining buffered logs, then close the production log file sink after every shutdown step has logged.
     await flushLogDestinations();
     closeFileLogSink();

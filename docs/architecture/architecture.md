@@ -700,8 +700,8 @@ state. The
 [native host guide](../guides/native-server.md) owns launcher, profile, key-file,
 and Linux artifact instructions.
 
-`createWindowlessHost` owns one service graph, `ConversationSurfaceRuntime`, and
-`ConversationCommandPort`. Attached clients share the active main conversation,
+Over one service graph, `startCore` owns the `ConversationSurfaceRuntime` and
+`ConversationCommandPort` of every host. Attached clients share the active main conversation,
 command arbitration, and ordered event source. Each transport retains its actor,
 authorization, and projection boundary; attaching clients does not create
 independent concurrent conversation loops. Configured Tailnet surfaces,
@@ -3766,29 +3766,25 @@ rule scope while editing. A forced one-shot request never offers remembered allo
 
 The [builtin shell sandbox policy](permission-policy-design.md#os-shell-sandbox-policy)
 defines writes within project and temporary roots, mandatory control-file
-write denies for repository configuration, hooks and pointers, bounded nested
-repository discovery, broad reads subject to existing protections, domain approval
+write denies for repository configuration, hooks and pointers, protection of
+each write root's own repository without walking the project, broad reads subject to existing protections, domain approval
 through the local egress proxy, and denied Unix sockets. Inactive shell
 confinement remains visible in the chat header and Settings through a
 persistent reason-bearing status. Workspace terminals, plugin network and
 worker control channels retain their own contracts.
 
-Write-policy preparation can remove a broad root's grant when bounded
-repository discovery cannot complete. Independently scanned narrower roots,
-including the working directory and private temporary directory, keep their
-own grants; removing an ambient temporary-root grant does not deny those
-children. The linked policy owns discovery and serialized-policy limits.
-The command result reports why access was narrowed,
-which roots lost their grants and which roots remain writable.
+Write-policy preparation removes a root's grant when its route is not proven
+local or, on Linux, when a writable link could replace a protected path. A `.git`
+that cannot be read refuses the command. Narrower roots keep their own grants. The linked policy owns the
+serialized-policy limits. The command result names each withheld root.
 
 Existing repository metadata permits index/ref updates, commits, branches and
 stashes. macOS blocks new `.git` entries and requires the existing approved
 host route. Linux deny-mounts existing Git controls only, preserving missing
-routing records as absent, and re-scans nested controls before each command.
-After confirmed exit it atomically quarantines newly appeared controls,
-new or replaced marker entries, new submodule/private-worktree stores,
-newly materialized pre-resolved stores and reserved bare-layout entries within
-discovery coverage and the final effective write grants. Inaccessible control
+routing records as absent, and reads the write root's own controls before each
+command. After confirmed exit it atomically quarantines newly appeared controls,
+new or replaced marker entries, newly materialized pre-resolved stores and
+reserved bare-layout entries within the final effective write grants. Inaccessible control
 subtrees are excluded; a whole-entry move that would include protected state
 fails visibly instead. New routing or directory links cannot authorize cleanup
 targets. The entries remain recoverable, and existing result and terminal
@@ -4097,7 +4093,7 @@ The [decision tree](permission-decision-tree.md) states the policy: what is priv
 
 **Windows container runtime root.** Sandbox start-up establishes the private root at `<local application data>\<app id>\mxc-runtime` before the first wrap. If start-up cannot prove the root is private, every container start is refused until the next sandbox start-up. The Windows shell policy's sole read and write exception inside the root is the invocation's own live `HOME`, a direct child of `<root>\homes`. It refuses a working directory inside the root. A container holder gets only its own `<root>\staging\<opaque-id>` staging tree. The former Ave-home child `mxc-staging` has no read re-allow and is denied like any unlisted child. The [runtime root contract](../design/windows-extension-policy-contract.md#runtime-root) specifies how Windows proves the root's ownership, privacy and identity.
 
-**Windows native install trust.** The supervisor requires protected images under the per-machine Program Files installation. Boot verifies the executable, resources directory and install parent through native path and ACL checks. Only SYSTEM, Administrators and TrustedInstaller may own or write the checked payload paths. The supervisor retains its native image and ancestor holds at process creation. The [permission decision tree](permission-decision-tree.md) defines the managed interpreter and sealed dependency exceptions for the inner worker image. For a sealed dependency the supervisor checks the fixed volume, ordinary paths, file identities and trusted writers. After authorization it recomputes the sealed tree digest from each file's SHA-256, relative path and declared mode, closing each file after reading it. MXC runs the installed executable with the sealed root granted read-only. The same user can replace files between verification and execution or before a later library load.
+**Windows native install trust.** The supervisor requires protected images under the per-machine Program Files installation. Boot verifies the executable, resources directory and install parent through native path and ACL checks. Only SYSTEM, Administrators and TrustedInstaller may own or write the checked payload paths. The supervisor retains its native image and ancestor holds at process creation. The [permission decision tree](permission-decision-tree.md) defines the managed interpreter and sealed dependency exceptions for the inner worker image. For an MCP server approved in Settings, the host checks the inner executable at creation and the bootstrap verifies the mapped image before resuming it. The supervisor still holds the Ave bootstrap and the images shipped by plugins. For a sealed dependency the supervisor checks the fixed volume, ordinary paths, file identities and trusted writers. After authorization it recomputes the sealed tree digest from each file's SHA-256, relative path and declared mode, closing each file after reading it. MXC runs the installed executable with the sealed root granted read-only. The same user can replace files between verification and execution or before a later library load.
 
 **Windows development holder.** A development build started by the development launcher runs its holders from a copy staged under `AVE_HOME\runtime\mxc-dev-holder` (`src/permissions/mxc-dev-holder.ts`). The build writes `dist/src/main/mxc-dev-holder-pins.json` with the SHA-256 of each staged file. Boot checks the ACL of the checkout's watched and staged roots, stages the files (the supervisor and container child code under `resources\app.asar.unpacked\app-<digest>` with a pinned `package.json`, and the packages they load by name under `resources\app.asar.unpacked\node_modules`), verifies each through a held handle that denies writes and deletes, removes unpinned entries (an earlier `app-*` supervisor folder still in use is left in place; nothing loads from it), and keeps the handles until exit. The runtime folder is held with write sharing so other runtimes can still install into it by rename. `mxcHolderExecutable()` then names the staged Electron image for the supervisor and for holder workloads that would run Ave's own image, and `mxcHolderAppEntry()` names the staged entry for each container child of Ave's own code (plugin child runtime, memory map inference child, browser code sandbox), whose read roots then lie inside the staged copy. Boot also creates the `runtime\uv` folder a plugin's runtime read grant names. The supervisor holds images from that copy in the development hold mode, only when its own image resolves to that copy under the Ave home main passes it (`src/permissions/mxc-dev-staged-image.ts`, its only caller). A release build compiles the route out, and `scripts/electron-before-pack.cjs` refuses a payload that carries it. The same-user known limit is in the [permission decision tree](permission-decision-tree.md).
 
@@ -4283,7 +4279,7 @@ app run's holder check proves it: an allow profile runs, a bad profile is
 refused, a deny is enforced, and the label helper proves its kernel calls.
 Until then the route is unproven and an extension start is the tree's
 질문† ask. Each holder reads `/` minus the read floor and writes only its
-own roots and its private staging HOME and temp. A root of another live
+own roots and private temp. A Settings-approved MCP holder can add its reviewed write folders and its own persistent HOME to those roots. Other holders use a staging HOME. A root of another live
 holder and an executable inside any writable root or authorized workspace
 are refused before anything starts. Offline holders get no network. A
 networked holder reaches the network only through its own relay lease: a

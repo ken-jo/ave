@@ -1,7 +1,6 @@
 // Permission handlers share one transport-independent apply path after wrappers validate sender and keyboard intent.
-import { PERMISSIONS } from "../../shared/ipc-channels.js";
 import type { HOME_FOLDER_REFUSED } from "../../shared/permissions-events.js";
-import { sendToWindow } from "../safe-send.js";
+import { announcePermissionChange } from "../permission-changes.js";
 import type { IpcDeps } from "../types.js";
 import type {
   LoosePermissionModeApprovalBypass,
@@ -18,14 +17,6 @@ export type SetPermissionModeBypass = LoosePermissionModeApprovalBypass;
 
 function isParseError<T>(value: T | { ok: false; error: string }): value is { ok: false; error: string } {
   return "ok" in (value as Record<string, unknown>) && (value as { ok?: unknown }).ok === false;
-}
-
-function broadcastPermissionModeChanged(deps: IpcDeps, mode: string): void {
-  const mainWindow = deps.getMainWindow?.();
-  const windows = deps.getAppWindows?.() ?? [mainWindow];
-  for (const win of windows) {
-    sendToWindow(win, PERMISSIONS.modeChanged, { mode });
-  }
 }
 
 // Apply through the shared permission command path after mode validation and any required durable confirmation.
@@ -59,6 +50,6 @@ export async function handleSetPermissionMode(
     rewireReviewerAgent: deps.rewireReviewerAgent,
   });
   if (!result.ok) return result;
-  broadcastPermissionModeChanged(deps, result.mode);
+  announcePermissionChange(deps, { change: "mode", mode: result.mode });
   return result.notice === undefined ? { ok: true, mode: result.mode } : { ok: true, mode: result.mode, notice: result.notice };
 }

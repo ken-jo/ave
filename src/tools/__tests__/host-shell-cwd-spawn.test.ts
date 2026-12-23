@@ -158,7 +158,10 @@ describe("host cwd approval", () => {
     mkdirSync(first);
     mkdirSync(second);
     symlinkSync(first, alias, "junction");
-    const webContents = { isDestroyed: () => false, send: vi.fn() };
+    let shown = deferred<ApprovalRequest>();
+    const webContents = { isDestroyed: () => false, send: vi.fn((channel: string, payload: unknown) => {
+      if (channel === "ave:approval:request") shown.resolve(payload as ApprovalRequest);
+    }) };
     const gate = new ApprovalGate(testSurface(webContents));
     const registry = new ToolRegistry();
     const tool = new BashTool();
@@ -173,12 +176,9 @@ describe("host cwd approval", () => {
         command: "touch marker", cwd: "alias",
         ...(cardKind === "explicit" ? { executionMode: "host", justification: "Use the workspace fixture" } : {}),
       } }], { sessionId: "cwd-consent", executionCwd: directory, abortSignal: abort.signal, permissionContext: { trustOrigin: "llm-tool-arg" } });
+      // The card itself ends the wait: the checks before it start programs and have no fixed duration.
       const awaitCard = (pending: ReturnType<typeof invoke>) => Promise.race([
-        vi.waitFor(() => {
-          const request = webContents.send.mock.calls.find(([channel]) => channel === "ave:approval:request")?.[1] as ApprovalRequest | undefined;
-          if (!request) throw new Error("No host approval request");
-          return request;
-        }),
+        shown.promise,
         pending.then(([result]) => { throw new Error(result?.content); }),
       ]);
       const pending = invoke("cwd-consent");
@@ -193,7 +193,7 @@ describe("host cwd approval", () => {
       expect(result?.is_error).toBe(true);
       expect(result?.content).toMatch(/working directory.*changed/i);
 
-      webContents.send.mockClear();
+      shown = deferred<ApprovalRequest>();
       const retry = invoke("cwd-consent-retry");
       const fresh = await awaitCard(retry);
       expect(fresh.id).not.toBe(card.id);

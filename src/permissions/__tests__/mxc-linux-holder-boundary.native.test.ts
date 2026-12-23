@@ -1169,8 +1169,12 @@ describe.runIf(NATIVE)("native Linux holder row-2 admission", () => {
         const [holderPid, controlPid] = pids as [number, number];
         expect(alive(holderPid)).toBe(true);
         host.kill("SIGKILL");
-        await vi.waitFor(() => expect(alive(holderPid)).toBe(false), { timeout: 5_000, interval: 50 });
-        expect(execFileSync("/bin/ps", ["-Ao", "args="]).toString()).not.toContain("sleep 3331");
+        // The launch gate's watcher (managed-child-processes.ts) carries the holder's whole command line and ends itself
+        // just after the holder, so the process list is part of what is awaited.
+        await vi.waitFor(() => {
+          expect(alive(holderPid)).toBe(false);
+          expect(execFileSync("/bin/ps", ["-Ao", "args="]).toString()).not.toContain("sleep 3331");
+        }, { timeout: 5_000, interval: 50 });
         expect(alive(controlPid)).toBe(true);
       } finally {
         host.kill("SIGKILL");

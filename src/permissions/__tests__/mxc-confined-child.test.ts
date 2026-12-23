@@ -497,7 +497,7 @@ describe("native confined holder admission", () => {
     const secretValues = new Map<string, string>();
     configureWindowsExtensionDesktop({
       secrets: async () => ({ read: key => secretValues.get(key) ?? null, write: (key, value) => { secretValues.set(key, value); } }),
-      surface: () => owner, policyEpoch: () => "fixture",
+      surface: () => owner,
     });
     state.useRealConsent = true;
     state.startHostJob.mockClear();
@@ -549,6 +549,18 @@ describe("native confined holder admission", () => {
       vi.unstubAllEnvs();
       configureHostResources(previous ?? { resourcePath: join(process.cwd(), "resources"), isPackaged: false });
     }
+  });
+
+  it("uses the owner-approved bootstrap route for a local MCP image outside the protected installation", async () => {
+    const input = spec();
+    const holder = await spawnMxcConfinedChild({ ...input, ownerApprovedMcp: true,
+      egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined } });
+    try {
+      const request = state.spawn.mock.calls[0]?.[0];
+      expect(parseMxcHolderCommand(request.command)).toMatchObject({
+        ownerApprovedMcp: true, imageIdentity: mxcFixtureImageIdentity(input.command),
+      });
+    } finally { await holder.release(); }
   });
 
   it.each(["desktop", "headless", "line break"] as const)("orders the system node.exe image refusal for %s", async mode => {
@@ -720,6 +732,13 @@ describe("native confined holder admission", () => {
     expect(recorded).toBe(`${table.join("\n")}\n`);
   });
 
+  it.each([["hook", true], ["mcp-server", true], ["plugin-child", false]] as const)("admits a %s with its own package's read row open: %s", async (role, open) => {
+    state.admit.mockImplementationOnce(() => { throw new Error("Stopped at admission"); });
+    await expect(spawnMxcConfinedChild({ ...spec(), egressOwner: { kind: "worker", role, pluginId: "sample", instanceId: "pre" } }))
+      .rejects.toThrow("Stopped at admission");
+    expect(state.admit.mock.calls[0]?.[4]).toBe(open);
+  });
+
   it.each(([
     { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "server" },
     { kind: "worker", role: "plugin-child", pluginId: "sample" },
@@ -768,7 +787,7 @@ describe("native confined holder admission", () => {
     const surface = { surfaceId: "desk", generation: 1 };
     state.useRealConsent = true;
     configureWindowsExtensionDesktop({
-      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => "fixture",
+      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface,
     });
     const ask = vi.fn<ExtensionStartAsker["ask"]>(async () => new Map());
     setExtensionStartAsker({ ask, notify: () => {} });
@@ -990,7 +1009,7 @@ describe("native confined holder admission", () => {
       }));
     const surface = { surfaceId: "desk", generation: 1 };
     configureWindowsExtensionDesktop({
-      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface, policyEpoch: () => kind,
+      secrets: async () => ({ read: () => null, write: () => {} }), surface: () => surface,
     });
     const ask = vi.fn(async () => new Map<string, "no">());
     setExtensionStartAsker({ ask, notify: () => {} });
@@ -1060,7 +1079,7 @@ describe("native confined holder admission", () => {
           allowProtectedNameLimitation: holder.allowProtectedNameLimitation,
         }));
       configureWindowsExtensionDesktop({
-        secrets: async () => ({ read: () => null, write: () => {} }), surface: () => ({ surfaceId: "desk", generation: 1 }), policyEpoch: () => caller,
+        secrets: async () => ({ read: () => null, write: () => {} }), surface: () => ({ surfaceId: "desk", generation: 1 }),
       });
       const ask = vi.fn(async () => new Map<string, "no">());
       setExtensionStartAsker({ ask, notify: () => {} });

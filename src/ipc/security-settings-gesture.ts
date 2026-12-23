@@ -3,7 +3,7 @@ import type { CoreNativeInputAttestation } from "../core-protocol/messages.js";
 import { registeredSurface, sameSurface, type SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { WebContents } from "electron";
 import { createHash, randomUUID } from "node:crypto";
-import { InputAttestationError, USER_GESTURE_LIFETIME_MS } from "../shared/chat-origin.js";
+import { hasUserKeyboardIntent, InputAttestationError, USER_GESTURE_LIFETIME_MS } from "../shared/chat-origin.js";
 
 /** The one security operation a native input may authorize: the IPC channel and the exact request it carries. */
 interface SecuritySettingsOperation {
@@ -152,7 +152,20 @@ function createSecuritySettingsGestureTracker() {
       }
       return recipient;
     },
+    /** The core asks again, up to the effect itself, whether the window still stands behind the input it spent. */
+    stands(record: SecuritySettingsDecision, operation: SecuritySettingsOperation): boolean {
+      const contents = contentsForSurface(record.surface);
+      const proof = contents && latest?.get(contents)?.proof;
+      return !!proof && record.epoch === epoch && proof.sequence === record.attestation.inputSeq
+        && contents.isFocused() && this.matches(contents, proof, operation);
+    },
   };
 }
 
 export const securitySettingsGestures = createSecuritySettingsGestureTracker();
+
+/** Main's half of a security change: spend the window's latest native input on exactly this operation. The core redeems the record. */
+export function attestNativeInput(contents: WebContents, intent: unknown, operation: SecuritySettingsOperation): SecuritySettingsDecision | undefined {
+  const proof = hasUserKeyboardIntent(intent) ? securitySettingsGestures.consume(contents, operation) : null;
+  return proof ? securitySettingsGestures.attest({ surface: contents, proof }, operation) : undefined;
+}

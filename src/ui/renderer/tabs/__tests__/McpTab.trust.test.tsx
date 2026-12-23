@@ -142,6 +142,16 @@ describe("McpTab server trust", () => {
   });
 });
 
+it("names every blocked site and unavailable write folder", async () => {
+  const mcp = install(true);
+  const state = await mcp.getManagementState();
+  Object.assign(state.servers[config.id], { blockedSites: ["cdn.example.test", "fonts.example.test"], unavailableFolders: ["/data/notes"] });
+  mcp.getManagementState.mockResolvedValue(state);
+  render(<McpTab />);
+  expect(await screen.findByText(t("mcpTab.blockedSites", { sites: "cdn.example.test, fonts.example.test" }))).toBeVisible();
+  expect(screen.getByText(t("mcpTab.unavailableFolders", { folders: "/data/notes" }))).toBeVisible();
+});
+
 it("reviews the host choice and displays the effective route", async () => {
   const mcp = install(true);
   const state = await mcp.getManagementState();

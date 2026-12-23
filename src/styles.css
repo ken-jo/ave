@@ -1394,6 +1394,10 @@
      child `w-full` cards use the oversized table as their containing block.
      Keep this override scoped to ChatView so other ScrollArea measurements are
      not changed globally. */
+  .ave-chat-scroll ::highlight(transcript-selection) {
+    color: HighlightText;
+    background-color: Highlight;
+  }
   .ave-chat-scroll [data-radix-scroll-area-viewport] > div {
     display: block !important;
     min-width: 0 !important;

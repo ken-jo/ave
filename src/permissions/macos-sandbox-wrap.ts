@@ -21,10 +21,25 @@ const GIT_MARKER_FILTER = '(regex #"/\\.[gG][iI][tT]$")';
 // below because the runtime re-allows those two operations for every write root by name, and a rule that names an operation
 // outranks a wildcard rule whatever their order.
 const EGRESS_SOCKET_DIRECTORY_FILTER = '(regex #"/srt-sock-[^/]*(/|$)")';
+// Rules for the folders below every folder called `.git`:
+//   - submodule stores and linked worktrees, inside each other too, and `objects/info`;
+//   - submodules named with a slash (`modules/vendor/lib`). The folders Git itself removes inside a store are left out by name.
+const anyCase = (text: string): string => text.replace(/[a-z]/gu, letter => `[${letter}${letter.toUpperCase()}]`);
+const GIT_STORES = `/\\.${anyCase("git")}(/(${anyCase("modules")}|${anyCase("worktrees")})/[^/]+)*`;
+const GIT_SUBMODULE = `${GIT_STORES}/${anyCase("modules")}/[^/]+`;
+// Folders Git removes itself: what lies below the first group, and the second group with its contents.
+const GIT_REMOVED_FOLDERS = "(refs|logs|objects|reftable|rr-cache|lfs)/|(rebase-merge|rebase-apply|sequencer|fsmonitor--daemon|NOTES_MERGE_WORKTREE)(/|$)";
+const GIT_FOLDER_MOVE_RULES = [
+  `(deny file-write-create file-write-unlink (regex #"${GIT_STORES}(/(${anyCase("modules")}|${anyCase("worktrees")})|/${anyCase("objects")}(/${anyCase("info")})?)?$"))`,
+  `(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"${GIT_SUBMODULE}/.+$") (require-not (regex #"${GIT_SUBMODULE}/(.+/)?(${GIT_REMOVED_FOLDERS})"))))`,
+  `(deny file-write-create file-write-unlink (require-all (regex #"${GIT_SUBMODULE}/(.+/)?${anyCase("objects")}(/${anyCase("info")})?$") (require-not (regex #"${GIT_SUBMODULE}/(.+/)?(refs|logs)/"))))`,
+];
 export const GIT_METADATA_RULES = [
+  ...GIT_FOLDER_MOVE_RULES,
   // Match the entry itself: an existing directory's children remain writable.
   `(deny file-write-create file-write-unlink ${GIT_MARKER_FILTER})`,
-  `(deny file-write* (require-all ${GIT_MARKER_FILTER} (vnode-type REGULAR-FILE)))`,
+  // uv opens the marker in its cache for writing at every start and continues only when the file system reads as read-only.
+  `(deny file-write* (with errno EROFS) (require-all ${GIT_MARKER_FILTER} (vnode-type REGULAR-FILE)))`,
   `(deny file-write* file-write-create file-write-unlink ${EGRESS_SOCKET_DIRECTORY_FILTER})`,
 ].join("\n");
 
@@ -104,6 +119,22 @@ export function macWriteRootNameRules(writeRoots: readonly string[], literalRoot
   return rules.join("\n");
 }
 
+/** The profile cannot hold these write roots. The shell withholds them, and every write root that contains one. */
+export class UnheldWriteRootError extends Error {
+  constructor(readonly roots: readonly string[], readonly reason: "filesystem-access" | "profile-size", cause: unknown) {
+    super(`Container write root cannot be held (${reason}): ${roots.join(", ")}`, { cause });
+    this.name = "UnheldWriteRootError";
+  }
+}
+
+// A folder this user cannot enter is closed to the confined child too, which runs as the same user, so nothing behind it needs
+// following. The folder's owner is the exception: a command could open it with chmod. EPERM is macOS privacy protection, which
+// chmod does not lift.
+function isOutOfReach(error: unknown, folder: string): boolean {
+  if (!(error instanceof Error) || !("code" in error)) return false;
+  return error.code === "EPERM" || error.code === "EACCES" && lstatSync(folder).uid !== process.geteuid?.();
+}
+
 // Follow `entry` beneath `root` (a resolved path) one component at a time, the way the kernel will. `visited` is every name the
 // walk looks up, in order: links, real directories, the directories a `..` steps out of, and the first absent name, where the
 // walk ends. `linked` says whether any of them was a link. An absent tail is kept as spelled.
@@ -125,6 +156,7 @@ export function followNamedEntry(root: string, entry: string): { physical: strin
       if (error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ENOTDIR")) {
         return { physical: join(candidate, ...pending), visited, linked: links > 0 };
       }
+      if (isOutOfReach(error, current)) return { physical: join(candidate, ...pending), visited, linked: links > 0 };
       throw error;
     }
     if (!stat.isSymbolicLink()) { current = candidate; continue; }
@@ -202,7 +234,12 @@ export function inspectMacWriteRootNamedLinks(physicalRoots: readonly string[]) 
   const fold = (path: string): string => path.normalize("NFC").toLowerCase();
   const links: { root: string; physical: string; visited: string[] }[] = [];
   for (const root of physicalRoots) for (const entry of SANDBOX_NAMED_ENTRIES) {
-    const followed = followNamedEntry(root, entry);
+    let followed: ReturnType<typeof followNamedEntry>;
+    try { followed = followNamedEntry(root, entry); }
+    catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EACCES") throw new UnheldWriteRootError([root], "filesystem-access", error);
+      throw error;
+    }
     if (!followed.linked) continue;
     if (physicalRoots.some(held => fold(held) === fold(followed.physical) || fold(held).startsWith(`${fold(followed.physical).replace(/\/$/u, "")}/`))) {
       throw new Error(t("sandboxPolicy.namedEntryLinksToWriteRoot", { entry }));

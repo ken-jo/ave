@@ -1,3 +1,4 @@
+import { LINUX_HOLDER_BRIDGE_PORT } from "./mxc-linux.js";
 import type { WindowsExtensionInvocation } from "./windows-extension-launch.js";
 import type { WindowsExtensionAttempt } from "./windows-extension-lifecycle.js";
 // Per-command deny arrays replace the shared boot floor, even when empty; this primitive always restates it so children cannot regain secret reads. Callers provide allow paths only.
@@ -156,6 +157,9 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   /** This caller can consider a trusted host start after a qualifying Windows MXC refusal. */
   readonly allowProtectedNameLimitation?: boolean;
   readonly allowExternalImageLimitation?: boolean;
+  readonly ownerApprovedMcp?: true;
+  readonly profileHome?: string;
+  readonly approvedWrites?: readonly string[];
   /** Retain a synchronous re-proof for the host create gate while the adapter owns staging. */
   /** Windows-only lifecycle barrier after MXC admission and before process creation. */
   readonly beforeCreate?: () => Promise<void>;
@@ -164,7 +168,7 @@ export interface MxcConfinedChildSpec extends Pick<ConfinedChildSpec,
   /** Host adapter's negotiated mode; public worker negotiation is owned by its contract. */
   readonly workerTransport?: PluginWorkerControl;
   readonly signal?: AbortSignal;
-  /** POSIX: files the command interprets (a `#!` script); measured into the executable identity with the command. */
+  /** Launcher scripts measured into the same identity as the executable. */
   readonly interpretedFiles?: readonly string[];
 }
 
@@ -337,6 +341,8 @@ async function closePinsAfterRefusal(pins: ReturnType<typeof createWindowsPinSco
 
 /** Preparation is per holder, with no session ACL union or fallback after selection. */
 export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise<MxcConfinedChildSpawn> {
+  if ((spec.ownerApprovedMcp || spec.profileHome) && (spec.egressOwner.role !== "mcp-server" || spec.parent
+    || spec.profileHome && spec.profileHome !== spec.home)) throw new MxcProcessContractError("Invalid MCP holder scope");
   const approvedDirectoryReads = spec.approvedDirectoryReads ?? [];
   if (approvedDirectoryReads.length > 0 && process.platform !== "win32") {
     throw new PluginDirectoryReadGrantError("plugin-read-root-not-fixed");
@@ -418,7 +424,9 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
     })();
     const images = [outer, inner];
     return {
-      executableIdentity: createHash("sha256").update(images.map(image => image.digest).join("\0")).digest("hex"),
+      executableIdentity: createHash("sha256").update([
+        ...images.map(image => image.digest), ...(spec.interpretedFiles ?? []).map(file => measureExecutableIdentity(file).digest),
+      ].join("\0")).digest("hex"),
       images: images.map(image => image.held),
       innerDigest: inner.digest,
     };
@@ -493,14 +501,32 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
   spec.assertStillValid?.();
   if (!linux) assertManagedChildProcessAdmissionOpen(spec.label);
   // The floor and the admission share one Ave home boundary snapshot.
-  const homeBoundary = createAveHomeBoundarySnapshot();
+  const homeBoundary = createAveHomeBoundarySnapshot(undefined, spec.profileHome);
+  const holderEnvironment = (proxy: string) => {
+    if (!spec.profileHome) return spec.holderEnv;
+    const environment = Object.fromEntries(Object.entries(spec.holderEnv ?? {}).map(([key, value]) =>
+      [key, value.replaceAll(/\$\{MCP_HOME\}/gu, () => spec.home).replaceAll(/\$\{MCP_PROXY\}/gu, () => proxy)]));
+    Object.assign(environment, { XDG_CACHE_HOME: join(spec.home, ".cache"), XDG_CONFIG_HOME: join(spec.home, ".config"),
+      XDG_DATA_HOME: join(spec.home, ".local", "share"), XDG_STATE_HOME: join(spec.home, ".local", "state"),
+      UV_CACHE_DIR: join(spec.home, ".cache", "uv"), npm_config_cache: join(spec.home, ".npm"),
+      NODE_USE_ENV_PROXY: "1" });
+    return environment;
+  };
+  const assertMcpWrites = (writeRoots: readonly string[]) => {
+    for (const path of [ ...(spec.approvedWrites ?? []), ...(spec.profileHome ? [spec.profileHome] : []) ]) {
+      if (!writeRoots.some(root => paths.atOrUnder(path, root))) {
+        throw new MxcProcessContractError("An approved MCP write folder is denied");
+      }
+    }
+  };
   // macOS: the host's floors for this start, captured once; the launch is composed from them before and after the lease.
   const seatbeltFloors: SeatbeltHolderFloors | undefined = darwin
     ? await homeBoundary.run(() => captureSeatbeltHolderFloors({ cwd: spec.cwd, writeRoots: [...(spec.allowWrite ?? [])] }, spec.signal))
     : undefined;
   const seatbeltInput = (network: SeatbeltHolderLaunchInput["network"], labels: SeatbeltHolderLaunchInput["labels"]): SeatbeltHolderLaunchInput => ({
     command: spec.command, args: spec.args, cwd: spec.cwd,
-    env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
+    env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv,
+      holderEnv: holderEnvironment(network === "offline" ? "" : network.proxyUrl), home: spec.home, temp: spec.temp, cwd: spec.cwd }),
     readRoots: [...(spec.allowRead ?? [])], writeRoots: [...(spec.allowWrite ?? [])], floorPierces: [...(spec.floorPierces ?? [])],
     network, labels,
   });
@@ -554,7 +580,8 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         // Staging gets no .ave carrier on Windows: the absent name is denied, which also covers .ave\commands and .ave\hooks.
         denyWrite: [...getDefaultSensitiveWriteDenyEntries(), ...(spec.stagingRoot === undefined ? [] : [winPath.join(spec.stagingRoot, ".ave")])],
         floorPierces: spec.floorPierces,
-      }, spec.filesystemOwnership, spec.stagingRoot, dependency);
+      }, spec.filesystemOwnership, spec.stagingRoot, dependency,
+        spec.egressOwner.role === "hook" || spec.egressOwner.role === "mcp-server");
       grants = rankMxcFilesystem(windows.model, spec.allowProtectedNameLimitation && spec.parent === undefined
         && process.env.AVE_PLUGIN_WORKER_CONFINEMENT !== "1"
         ? paths => { rankedPolicy = { paths, configuredWriteDenies: windows.configuredWriteDenies }; } : undefined);
@@ -580,6 +607,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
         for (const notice of userDenyInsidePierceNotices(spec.floorPierces ?? [])) log.warn(notice);
       });
     }
+    assertMcpWrites(grants.readwrite);
     assertMxcHolderPrivateDirectories({ home: spec.home, temp: spec.temp, ownership: spec.filesystemOwnership,
       sharedPrivateRoots: [appOwnedSandboxHomeRoot(), appOwnedSandboxTempRoot(), appOwnedTerminalHandoffRoot()], contains: paths.atOrUnder });
     const footprintList = [
@@ -659,7 +687,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       const home = lookup.get(spec.home), temp = lookup.get(spec.temp);
       if (home?.kind !== "dir" || temp?.kind !== "dir"
         || (spec.stagingRoot !== undefined && (
-          winPath.relative(spec.stagingRoot, spec.home) !== "home" || winPath.relative(spec.stagingRoot, spec.temp) !== "temp"
+          (spec.profileHome === undefined && winPath.relative(spec.stagingRoot, spec.home) !== "home") || winPath.relative(spec.stagingRoot, spec.temp) !== "temp"
           || winPath.relative(spec.home, home.target) !== "" || winPath.relative(spec.temp, temp.target) !== ""))) {
         throw new MxcProcessContractError("Container staging HOME and temp could not be verified");
       }
@@ -690,11 +718,14 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
       if (currentBackend() !== backend) throw new MxcProcessContractError("Extension backend changed before admission");
 
       assertNoCoHolderNesting(prepared.ownRoots);
-      if (launch === undefined) throw new MxcProcessContractError("Missing Windows extension launch");
+      if (launch === undefined || bootstrap === undefined) throw new MxcProcessContractError("Missing Windows extension launch");
       const { cwd, executableIdentity, images } = launch;
       const network = launch.request.network;
       if (network === undefined) throw new MxcProcessContractError("Missing extension network policy");
-      const request = { ...launch.request, network: { ...network, runtimeConfig: { networkProxy: proxyUrl } } };
+      const request = spec.profileHome ? buildMxcConfinedChildRequest({
+        ...spec, bootstrap: bootstrap.path, imageIdentity: images[1].identity, cwd,
+        grants: grants as MxcFilesystemGrants, proxyUrl, holderEnv: holderEnvironment(proxyUrl),
+      }) : { ...launch.request, network: { ...network, runtimeConfig: { networkProxy: proxyUrl } } };
       const admissionInput = { request, holder: spec.holder, executableIdentity, bootPlan };
       spec.assertRequest?.(structuredClone(request), cwd);
       const admission = createMxcExtensionAdmission(admissionInput);
@@ -892,9 +923,13 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
           label: spec.label, route: linuxRoute, rows: linuxRows, staging,
           ...(sealed ? { sealed: { worker: sealed, identity } } : {}),
           argv: [spec.command, ...spec.args], cwd: spec.cwd,
-          env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: spec.holderEnv, home: spec.home, temp: spec.temp, cwd: spec.cwd }),
+          env: seatbeltHolderEnvironment({ baseEnv: spec.baseEnv, holderEnv: holderEnvironment(`http://127.0.0.1:${LINUX_HOLDER_BRIDGE_PORT}`),
+            home: spec.home, temp: spec.temp, cwd: spec.cwd }),
           proxySocket: "staging", commandId: egress.token,
-          assertGrants: (ranked) => assertWritesInsideEnvelope(ranked, spec.filesystemOwnership),
+          assertGrants: (ranked) => {
+            assertWritesInsideEnvelope(ranked, spec.filesystemOwnership);
+            assertMcpWrites(ranked.readwrite);
+          },
           recheck: () => withLocalityDecision(() => {
             recheck("before native creation");
             measureIdentity(identity);
@@ -1009,6 +1044,7 @@ export async function spawnMxcConfinedChild(spec: MxcConfinedChildSpec): Promise
               if (event.type !== "creating") return;
               const leaves = [event.imageChain.at(-1), event.originalImageChain?.at(-1)];
               for (const [index, expected] of images.entries()) {
+                if (index === 1 && spec.ownerApprovedMcp) continue;
                 const actual = leaves[index];
                 if (!actual || winPath.relative(actual.path, expected.path) !== "" || actual.identity !== expected.identity) {
                   if (index === 1 && managedPython) throw new ManagedPythonUnverifiedError();

@@ -3,7 +3,7 @@
  *
  *   bun scripts/perf/bench-main-blocking.ts [--json] [--iterations=7]
  *
- * Boots the real windowless service graph in-process (createNodeBootHost + createWindowlessHost) on a throwaway
+ * Boots the real windowless service graph in-process (createNodeBootHost + bootstrap) on a throwaway
  * HOME, Ave home and user-data folder, then runs the same turn per iteration through `runStreamedTurn`, the entry the
  * desktop chat handler uses:
  *   - a scripted model (no network) asks for 20 tool calls, one per round, cycling read_file, grep_files, bash
@@ -145,7 +145,8 @@ const { configureHostResources } = await import("../../src/main/host-resources.j
 const { projectRoot } = await import("../../src/main/main-paths.js");
 const { acquireHostInstanceLock } = await import("../../src/main/host-instance-lock.js");
 const { createNodeBootHost } = await import("../../src/boot/node-host-runtime.js");
-const { createWindowlessHost } = await import("../../src/main/windowless-host.js");
+const { bootstrap } = await import("../../src/boot.js");
+const { setServices } = await import("../../src/main/app-state.js");
 const { approvalSurfaceResolver } = await import("../../src/boot/approval-surface.js");
 const { desktopApprovalCardPresenters } = await import("../../src/main/desktop-approval-presentation.js");
 const { installApprovalCardPresenters } = await import("../../src/permissions/approval-presentation.js");
@@ -153,8 +154,7 @@ const { attachApprovalSurface } = await import("../../src/main/approval-surfaces
 const { updateApprovalSurface } = await import("../../src/permissions/approval-surface-registry.js");
 const { IPC_APPROVAL_REQUEST } = await import("../../src/permissions/approval-gate.js");
 const { runStreamedTurn } = await import("../../src/ipc/handlers/chat-stream.js");
-const { createLegacyChatStreamEventSink } = await import("../../src/api/platform-conversation-legacy-adapter.js");
-const { mintUserKeyboardIntent, receiveUserKeyboardIntent } = await import("../../src/shared/keyboard-intent.js");
+const { createLegacyStreamProjector } = await import("../../src/api/platform-conversation-legacy-adapter.js");
 const { createEventLoopTrace } = await import("../../src/lib/event-loop-trace.js");
 type StreamEvent = import("../../src/engine/llm/types.js").StreamEvent;
 type GenericMessage = import("../../src/engine/llm/types.js").GenericMessage;
@@ -164,9 +164,9 @@ configureHostResources(resources);
 await acquireHostInstanceLock();
 const bootStarted = performance.now();
 const host = await createNodeBootHost({ ...resources, userDataPath: userData, keyFilePath: keyFile });
-const runtime = await createWindowlessHost(projectRoot, host);
+const services = await bootstrap(projectRoot, null, () => null, "headless", host);
+setServices(services);
 const bootMs = performance.now() - bootStarted;
-const { services } = runtime;
 const loop = services.conversationLoop;
 
 // The stand-in renderer: the approval gate delivers each card here and the "user" answers allow-once on the next
@@ -219,6 +219,7 @@ gate.resolveSurface = approvalSurfaceResolver();
 gate.headlessDenied = undefined;
 loopInternals.deps.approvalSurface = "interactive";
 loopInternals.sessionProjectRoot = project;
+const { receivedKeyboardIntent } = await import("../../src/__tests__/support/user-keyboard-turn.js");
 const keyboardSurface = attachApprovalSurface(renderer as unknown as import("electron").WebContents, renderer.id).surface;
 updateApprovalSurface({ kind: "attach", sessionId: loop.getSessionId(), surface: keyboardSurface });
 
@@ -256,15 +257,15 @@ async function runOneTurn() {
   cardsThisTurn = 0;
   rendererFailures.length = 0;
   for (const kind of TOOL_CYCLE) gaps[kind].length = 0;
-  const record = mintUserKeyboardIntent({ inputOrigin: "user-keyboard", userActivation: true }, loop.getSessionId(), "Run the scripted steps.", keyboardSurface);
-  const userKeyboardIntent = receiveUserKeyboardIntent(record, loop.getSessionId(), "Run the scripted steps.", keyboardSurface);
   let frames = 0;
   const trace = createEventLoopTrace("main");
   trace.start();
   const started = performance.now();
-  const result = await runStreamedTurn(loop, "Run the scripted steps.", createLegacyChatStreamEventSink(() => { frames += 1; }, {}), {
+  const project = createLegacyStreamProjector();
+  const result = await runStreamedTurn(loop, "Run the scripted steps.", event => { if (project({ conversationId: "bench", event })) frames += 1; }, {
+    settingsService: services.settingsService,
     inputOrigin: "user-keyboard",
-    userKeyboardIntent,
+    keyboard: { intent: receivedKeyboardIntent(), sessionId: loop.getSessionId() },
   });
   const wallMs = performance.now() - started;
   const delay = trace.finish("scripted-turn");
@@ -297,7 +298,7 @@ try {
     runtime: first.delay.runtime,
     resolutionMs: first.delay.resolutionMs,
     setup: {
-      graph: "createWindowlessHost (real services), stand-in renderer answering allow-once, approval surface interactive",
+      graph: "bootstrap (real services), stand-in renderer answering allow-once, approval surface interactive",
       fixtureFiles: FOLDERS * FILES_PER_FOLDER,
       sessionMessages: SESSION_MESSAGES,
       toolCalls: TOOL_CALLS,

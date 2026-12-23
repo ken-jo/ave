@@ -1,8 +1,9 @@
+import { isMcpAccessScope } from "../../mcp/stdio-access.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
 import { pickNativeSavePath } from "../../main/desktop-approval-presentation.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
 import { Tickets } from "../../marketplace/app/tickets.js";
-import { securitySettingsGestures } from "../security-settings-gesture.js";
+import { attestNativeInput, securitySettingsGestures, type SecuritySettingsDecision } from "../security-settings-gesture.js";
 import { showMainWindowFromNotification } from "../../main/main-window-presentation.js";
 import { stripMcpErrorCode } from "../../shared/mcp-error-code.js";
 import { createPluginRetirementPort, type PluginConfigRetention } from "../../plugins/retired-config.js";
@@ -34,7 +35,9 @@ import { CHANNELS } from "../../contract/app-contract.js";
 import { registerPluginDirectoryReadGrants } from "./plugin-directory-read-grants-handler.js";
 import type { IpcDeps } from "../types.js";
 import { sendToWindow } from "../safe-send.js";
-import { broadcastToAppWindows } from "../window-fanout.js";
+import { createCoreChannels, createCoreCommands } from "../core-command.js";
+import { announceExtensionChange } from "../extension-changes.js";
+import { loopbackRequest } from "../../core-protocol/loopback-method.js";
 import { createLogger } from "../../lib/logger.js";
 import {
   cloneThemePayload,
@@ -53,7 +56,7 @@ import {
   createExternalToolCallSource,
   createLoopbackToolCallSource,
 } from "../../mcp/mcp-ui-tool-call.js";
-import type { McpAuthErrorCode, McpUiResourceBundle, McpUiToolCallOutcome } from "../../mcp/types.js";
+import type { McpAuthErrorCode, McpServerConfig, McpSettingsRouteChange, McpUiResourceBundle, McpUiToolCallOutcome } from "../../mcp/types.js";
 
 /** A settings-row id for a plugin-bundled server that is not running (see `bundledConfigId`). */
 function isBundledMcpConfigId(value: unknown): value is string {
@@ -167,12 +170,16 @@ function sanitizeNotificationContextRef(value: unknown): NotificationContextRef 
   return Object.keys(contextRef).length > 0 ? contextRef : undefined;
 }
 
-function isMcpRouteChange(value: unknown): value is import("../../mcp/types.js").McpSettingsRouteChange {
+function isMcpRouteChange(value: unknown): value is McpSettingsRouteChange {
   if (!value || typeof value !== "object" || Array.isArray(value) || !Object.hasOwn(value, "mode")) return false;
-  const { mode, image, reviewId } = value as Record<string, unknown>;
-  if (mode === "on" || mode === "inherit") return Object.keys(value).length === 1;
+  const { mode, image, reviewId, access, accessRevision } = value as Record<string, unknown>;
+  if (mode === "inherit") return Object.keys(value).length === 1;
+  if (mode === "on") return Object.keys(value).length === 1 || (Object.keys(value).length === 3
+    && isMcpAccessScope(access) && typeof accessRevision === "string" && /^[a-f0-9]{64}$/u.test(accessRevision));
   return mode === "off" && Object.keys(value).length === 3 && typeof reviewId === "string" && typeof image === "string" && /^[a-f0-9]{64}$/u.test(image);
 }
+
+const GESTURE_REQUIRED = "user-keyboard-required: A native user gesture is required";
 
 function mcpServerLogId(serverId: unknown): string | undefined {
   return isUsableMcpServerId(serverId) && maskSensitiveData(serverId).detections.length === 0 ? serverId : undefined;
@@ -271,6 +278,7 @@ export function pluginLifecycleServices(deps: IpcDeps) {
       emitHostEvent,
       // Its MCP sign-ins go the moment the registry stops naming it, whatever is reinstalled under the same id later.
       onRegistryRemovalCommitted: (removed) => {
+        deps.pluginBundleLifecycle?.mcpTrust?.clearAccess(removed);
         void deps.mcpManager.reconcileBundledCredentials("plugin", { removed });
         // A reinstall under the same id, from any source, asks again.
         deps.pluginBackgroundEffects?.revoke(removed);
@@ -290,7 +298,7 @@ export async function uninstallPluginAndBroadcast(
   uninstall = pluginLifecycleServices(deps).uninstall,
 ) {
   const broadcastUninstallResult = (payload: { slug: string; success: boolean; error?: string }) => {
-    broadcastToAppWindows(deps, CHANNELS.plugins.uninstallResult, payload, { logger: log });
+    announceExtensionChange(deps, { change: "uninstalled", payload }, log);
   };
   try {
     const result = await uninstall(pluginId);
@@ -338,12 +346,14 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     settingsService,
     getMainWindow,
   } = deps;
-  const broadcastPluginLifecycleEvent = (channel: string, payload: unknown) => {
-    broadcastToAppWindows(deps, channel, payload, { logger: log });
-  };
+  const commands = createCoreCommands();
+  const { command } = commands;
+  const { handleCall } = createCoreChannels(commands);
+  // A plugin's answer may be larger than one bounded frame.
+  const { command: largeCommand } = createCoreCommands(loopbackRequest);
   pluginRuntime.subscribePluginStateChange((pluginId, enabled) => {
     emitHostEvent("plugin.enabled-changed", { pluginId, enabled });
-    broadcastPluginLifecycleEvent(CHANNELS.plugins.enabledChanged, { pluginId, enabled });
+    announceExtensionChange(deps, { change: "enabled", payload: { pluginId, enabled } }, log);
   });
   const { uninstall: uninstallPlugin } = pluginLifecycleServices(deps);
   // Retain bootstrap status for windows that miss events while the splash document is loaded.
@@ -352,21 +362,13 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     return latestBootstrapStatus();
   });
 
-  ipcMain.handle(CHANNELS.plugins.uninstall, async (e, pluginId: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.uninstall)) return UNAUTHORIZED_FRAME;
-    return uninstallPluginAndBroadcast(deps, pluginId, uninstallPlugin);
-  });
+  handleCall(CHANNELS.plugins.uninstall, ["pluginId"],
+    ({ pluginId }: { pluginId: string }) => uninstallPluginAndBroadcast(deps, pluginId, uninstallPlugin));
 
-  ipcMain.handle(
-    CHANNELS.plugins.setEnabled,
-    async (e, pluginId: unknown, enabled: unknown) => {
-      if (!admitHostRendererSender(e, CHANNELS.plugins.setEnabled)) return UNAUTHORIZED_FRAME;
-      return setPluginEnabledState(deps, pluginId, enabled);
-    },
-  );
+  handleCall(CHANNELS.plugins.setEnabled, ["pluginId", "enabled"],
+    ({ pluginId, enabled }: { pluginId: unknown; enabled: unknown }) => setPluginEnabledState(deps, pluginId, enabled));
 
-  ipcMain.handle(CHANNELS.plugins.retryStart, async (e, pluginId: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.retryStart)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.plugins.retryStart, ["pluginId"], async ({ pluginId }: { pluginId: unknown }) => {
     if (typeof pluginId !== "string" || !pluginId) return { ok: false, error: "invalid-plugin-id" };
     try {
       return { ok: true, status: await pluginRuntime.retryStartPlugin(pluginId) };
@@ -381,12 +383,11 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  ipcMain.handle(CHANNELS.plugins.uiList, () => pluginRuntime.listUiExtensions());
+  handleCall(CHANNELS.plugins.uiList, [], () => pluginRuntime.listUiExtensions());
 
-  ipcMain.handle(CHANNELS.plugins.cards, () => handlePluginCards(deps));
+  handleCall(CHANNELS.plugins.cards, [], () => handlePluginCards(deps));
 
-  ipcMain.handle(CHANNELS.plugins.contributionTrustList, (e, pluginId?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.contributionTrustList)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.plugins.contributionTrustList, ["pluginId"], ({ pluginId }: { pluginId?: unknown }) => {
     if (pluginId !== undefined && (typeof pluginId !== "string" || pluginId.length === 0)) {
       return { ok: false, error: "invalid-plugin-id" };
     }
@@ -398,8 +399,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     };
   });
 
-  ipcMain.handle(CHANNELS.plugins.contributionTrustSet, async (e, input: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.contributionTrustSet)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.plugins.contributionTrustSet, ["input"], async ({ input }: { input: unknown }) => {
     const value = asPlainRecord(input);
     const pluginId = value.pluginId;
     const localId = value.localId;
@@ -448,8 +448,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  ipcMain.handle(CHANNELS.plugins.backgroundEffectsGet, async (e, pluginId: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.backgroundEffectsGet)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.plugins.backgroundEffectsGet, ["pluginId"], async ({ pluginId }: { pluginId: unknown }) => {
     if (typeof pluginId !== "string" || pluginId.length === 0) return { ok: false, error: "invalid-plugin-id" };
     const manifest = deps.pluginRuntime.getPluginManifest(pluginId);
     if (!manifest) return { ok: false, error: "no-such-plugin" };
@@ -466,8 +465,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   // The renderer names the review it showed; approval binds only if the running plugin's source and scope still match it.
-  ipcMain.handle(CHANNELS.plugins.backgroundEffectsApprove, async (e, input: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.backgroundEffectsApprove)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.plugins.backgroundEffectsApprove, ["input"], async ({ input }: { input: unknown }) => {
     const { pluginId, reviewSha256 } = asPlainRecord(input);
     if (typeof pluginId !== "string" || !pluginId || typeof reviewSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(reviewSha256)) {
       return { ok: false, error: "invalid-background-effects-request" };
@@ -513,15 +511,21 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   // Boot starts installed plugins with no runtime event, so the first interactive launch lists every unapproved one at once.
   // The first window that lists the card holds it until that window goes away, so a second window shows no copy.
   let upgradeHolder: WebContents | undefined;
+  const upgradeOwed = command("plugins.upgradeReviewOwed", () => deps.pluginBackgroundEffects?.upgradeReviewOwed());
   ipcMain.handle(CHANNELS.plugins.backgroundEffectsUpgradeGet, async (e) => {
     if (!admitHostRendererSender(e, CHANNELS.plugins.backgroundEffectsUpgradeGet)) return UNAUTHORIZED_FRAME;
-    const store = deps.pluginBackgroundEffects;
-    if (!store) return { ok: false, error: "background-effects-unavailable" };
-    if (!store.upgradeReviewOwed()) return { ok: true, reviews: [] };
+    const owed = await upgradeOwed({});
+    if (owed === undefined) return { ok: false, error: "background-effects-unavailable" };
+    if (!owed) return { ok: true, reviews: [] };
     if (upgradeHolder && upgradeHolder.id !== e.sender.id && !upgradeHolder.isDestroyed()) {
       return { ok: false, error: "background-effects-upgrade-elsewhere" };
     }
     upgradeHolder = e.sender;
+    return upgradeReviews({});
+  });
+  const upgradeReviews = command(CHANNELS.plugins.backgroundEffectsUpgradeGet, async () => {
+    const store = deps.pluginBackgroundEffects;
+    if (!store) return { ok: false, error: "background-effects-unavailable" };
     const reviews = [];
     // A plugin whose subject cannot be read is not known to need no card, so the renderer must not answer this list.
     let incomplete = false;
@@ -543,16 +547,14 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     return { ok: true, reviews, ...(incomplete ? { incomplete: true } : {}) };
   });
 
-  ipcMain.handle(CHANNELS.plugins.backgroundEffectsUpgradeDone, (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.backgroundEffectsUpgradeDone)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.plugins.backgroundEffectsUpgradeDone, [], () => {
     const store = deps.pluginBackgroundEffects;
     if (!store) return { ok: false, error: "background-effects-unavailable" };
     store.finishUpgradeReview();
     return { ok: true };
   });
 
-  ipcMain.handle(CHANNELS.runtime.counts, (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.runtime.counts)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.runtime.counts, [], () => {
     return {
       // Count model-visible tools; registry size also includes app-only and auth tools.
       tools: deps.toolRegistry.getModelVisibleTools().length,
@@ -561,8 +563,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     };
   });
 
-  ipcMain.handle(CHANNELS.agents.list, async (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.agents.list)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.agents.list, [], async () => {
     const agents = (await deps.agentProfileStore?.list(deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined) ?? []).map((agent) => ({
       name: agent.name,
       description: agent.description,
@@ -574,8 +575,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     return { agents };
   });
 
-  ipcMain.handle(CHANNELS.skills.list, async (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.skills.list)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.skills.list, [], async () => {
     const skills = deps.skillStore?.listCatalogSync(deps.conversationLoop?.getSessionProjectRoot?.() ?? undefined) ?? [];
     return { skills };
   });
@@ -594,13 +594,13 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   const sourceChanged = () => pluginConfigError(PLUGIN_CONFIG_SOURCE_CHANGED, "Extension source changed before saving settings.");
   const resolveConfigPluginId = (pluginId: string) => pluginRuntime.resolvePluginId(sanitizePluginConfigPluginId(pluginId));
 
-  ipcMain.handle(CHANNELS.plugins.configGet, (e, pluginId: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.configGet)) return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
+  handleCall(CHANNELS.plugins.configGet, ["pluginId"], ({ pluginId }: { pluginId: string }) => {
     try {
       const { manifest, slot, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
       return {
         ok: true as const,
-        config: settingsService.getPluginConfig(slot),
+        // An update can turn a saved option into a secret; its old plain value stays in the core.
+        config: stripSecretFields(manifest?.configSchema, settingsService.getPluginConfig(slot)),
         schema: manifest?.configSchema ?? null,
         sourceToken,
       };
@@ -609,8 +609,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  ipcMain.handle(CHANNELS.plugins.configSet, async (e, pluginId: string, sourceToken: unknown, config: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.configSet)) return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
+  handleCall(CHANNELS.plugins.configSet, ["pluginId", "sourceToken", "config"], async ({ pluginId, sourceToken, config }: { pluginId: string; sourceToken: unknown; config: unknown }) => {
     try {
       const canonicalId = resolveConfigPluginId(pluginId);
       const persisted = await withPluginInstallLock(canonicalId, async () => {
@@ -677,8 +676,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  ipcMain.handle(CHANNELS.plugins.configSchemaGet, (e, pluginId: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.configSchemaGet)) return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
+  handleCall(CHANNELS.plugins.configSchemaGet, ["pluginId"], ({ pluginId }: { pluginId: string }) => {
     try {
       const { manifest, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
       return { ok: true as const, schema: manifest?.configSchema ?? null, sourceToken };
@@ -687,8 +685,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  ipcMain.handle(CHANNELS.plugins.configSecretSet, async (e, pluginId: string, sourceToken: unknown, key: string, value: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.configSecretSet)) return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
+  handleCall(CHANNELS.plugins.configSecretSet, ["pluginId", "sourceToken", "key", "value"], async ({ pluginId, sourceToken, key, value }: { pluginId: string; sourceToken: unknown; key: string; value: string }) => {
     try {
       const safePluginId = pluginId.trim();
       if (!/^[A-Za-z][A-Za-z0-9._-]{0,127}$/.test(safePluginId)) {
@@ -765,8 +762,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  ipcMain.handle(CHANNELS.plugins.configSecretListKeys, async (e, pluginId: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.configSecretListKeys)) return pluginConfigError("unauthorized-frame", t("mainDialog.unauthorizedFrame"));
+  handleCall(CHANNELS.plugins.configSecretListKeys, ["pluginId"], async ({ pluginId }: { pluginId: string }) => {
     try {
       const { manifest, slot, local, sourceToken } = configTarget(resolveConfigPluginId(pluginId));
       const schema = manifest?.configSchema;
@@ -788,11 +784,13 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
   });
 
-  ipcMain.handle(CHANNELS.plugins.perfStats, (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.perfStats)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.plugins.perfStats, [], () => {
     return pluginRuntime.getPerfStats();
   });
 
+  const callPlugin = largeCommand(CHANNELS.plugins.call, ({ method, payload, ...options }: {
+    method: string; payload?: unknown; userAction: boolean; appSessionId: string; operationGrantToken?: string;
+  }) => pluginRuntime.callFromUi(method, payload, options));
   ipcMain.handle(CHANNELS.plugins.call, (
     e,
     method: string,
@@ -800,7 +798,9 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     options?: { userAction?: boolean; operationGrantToken?: string },
   ) => {
     if (!admitHostRendererSender(e, CHANNELS.plugins.call)) return UNAUTHORIZED_FRAME;
-    return pluginRuntime.callFromUi(method, payload, {
+    return callPlugin({
+      method,
+      payload,
       userAction: options?.userAction === true,
       // Renderer cannot choose the authority-bearing session identity.
       appSessionId: `plugin-ui:${e.sender?.id ?? `${e.processId}:${e.frameId}`}`,
@@ -810,26 +810,10 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     });
   });
 
-  ipcMain.handle(
-    CHANNELS.plugins.e2eBundleSnapshot,
-    async (
-      e,
-      pluginId: unknown,
-      skillLocalId: unknown,
-      hookProbeToolName: unknown,
-    ) => {
-      if (!admitHostRendererSender(e, CHANNELS.plugins.e2eBundleSnapshot)) return UNAUTHORIZED_FRAME;
-      if (!isE2eTestRuntime()) {
-        return { ok: false as const, error: "production-disabled" };
-      }
-      return handlePluginBundleE2eSnapshot(
-        deps,
-        pluginId,
-        skillLocalId,
-        hookProbeToolName,
-      );
-    },
-  );
+  handleCall(CHANNELS.plugins.e2eBundleSnapshot, ["pluginId", "skillLocalId", "hookProbeToolName"],
+    ({ pluginId, skillLocalId, hookProbeToolName }: { pluginId: unknown; skillLocalId: unknown; hookProbeToolName: unknown }) => isE2eTestRuntime()
+      ? handlePluginBundleE2eSnapshot(deps, pluginId, skillLocalId, hookProbeToolName)
+      : { ok: false as const, error: "production-disabled" });
 
   const setApiKeyRateBucket = new Map<string, { count: number; windowStart: number }>();
   const SET_API_KEY_MAX_CALLS = 5;
@@ -882,16 +866,9 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     },
   };
 
-  ipcMain.handle(CHANNELS.mcp.servers, (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.servers)) return UNAUTHORIZED_FRAME;
-    return deps.mcpManager.listServers();
-  });
-  ipcMain.handle(CHANNELS.mcp.kill, (e, serverId: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.kill)) return UNAUTHORIZED_FRAME;
-    return deps.mcpManager.killSwitch(serverId);
-  });
-  ipcMain.handle(CHANNELS.mcp.authenticate, async (e, serverId: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.authenticate)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.mcp.servers, [], () => deps.mcpManager.listServers());
+  handleCall(CHANNELS.mcp.kill, ["serverId"], ({ serverId }: { serverId: string }) => deps.mcpManager.killSwitch(serverId));
+  handleCall(CHANNELS.mcp.authenticate, ["serverId"], async ({ serverId }: { serverId: unknown }) => {
     if (!isUsableMcpServerId(serverId) && !isBundledMcpConfigId(serverId)) {
       return { connected: false, errorCode: "mcp-auth-failed" };
     }
@@ -904,20 +881,15 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       return { connected: false, errorCode: "mcp-auth-failed" };
     }
   });
-  ipcMain.handle(CHANNELS.mcp.configGet, (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.configGet)) return UNAUTHORIZED_FRAME;
-    return deps.mcpManager.getConfigs();
-  });
-  ipcMain.handle(CHANNELS.mcp.configPath, (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.configPath)) return UNAUTHORIZED_FRAME;
-    return deps.mcpManager.getConfigPath();
-  });
+  handleCall(CHANNELS.mcp.configGet, [], () => deps.mcpManager.getConfigs());
+  handleCall(CHANNELS.mcp.configPath, [], () => deps.mcpManager.getConfigPath());
   const offReviews = new Tickets<{
     sender: WebContents; frame: WebContents["mainFrame"]; current: () => boolean; serverId: string; fingerprint: string; image: string;
   }>("MCP host review", () => Date.now(), 60_000);
+  const managementState = command(CHANNELS.mcp.managementState, () => deps.mcpManager.getManagementState());
   ipcMain.handle(CHANNELS.mcp.managementState, async (event, reviewOff?: unknown, intent?: unknown) => {
     if (!admitHostRendererSender(event, CHANNELS.mcp.managementState)) return UNAUTHORIZED_FRAME;
-    if (reviewOff === undefined) return deps.mcpManager.getManagementState();
+    if (reviewOff === undefined) return managementState({});
     const { sender, senderFrame: frame } = event;
     const operation = { channel: CHANNELS.mcp.managementState, payload: { serverId: reviewOff, mode: "off" } };
     if (!isUsableMcpServerId(reviewOff) || frame !== sender.mainFrame || !sender.isFocused() || !hasUserKeyboardIntent(intent)) {
@@ -925,7 +897,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
     const proof = securitySettingsGestures.consume(sender, operation);
     if (!proof) throw new Error("user-keyboard-required: A native user gesture is required");
-    const state = await deps.mcpManager.getManagementState();
+    const state = await managementState({});
     const launch = state.servers[reviewOff];
     if (sender.isDestroyed() || !sender.isFocused() || sender.mainFrame !== frame || !validateHostRendererSender(event)
       || !securitySettingsGestures.matches(sender, proof, operation) || !launch) {
@@ -938,6 +910,18 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     }
     return state;
   });
+  /** The core spends main's record on exactly this change, before it does anything. */
+  const spendGesture = (gesture: SecuritySettingsDecision | undefined, operation: { channel: string; payload: unknown }) => {
+    if (securitySettingsGestures.redeemSurface(gesture, operation) instanceof Error) throw new Error(GESTURE_REQUIRED);
+  };
+  const startServer = command(CHANNELS.mcp.startServer, ({ gesture, ...payload }: {
+    serverId: string; approvedFingerprint?: string; change?: McpSettingsRouteChange; gesture: SecuritySettingsDecision;
+  }) => {
+    const operation = { channel: CHANNELS.mcp.startServer, payload };
+    spendGesture(gesture, operation);
+    // Asked again when the choice is saved and right before the process is created.
+    return deps.mcpManager.startServer(payload.serverId, payload.approvedFingerprint, payload.change, () => securitySettingsGestures.stands(gesture, operation));
+  });
   ipcMain.handle(CHANNELS.mcp.startServer, async (event, serverId: unknown, approvedFingerprint?: unknown, intent?: unknown, change?: unknown) => {
     if (!validateHostRendererSender(event) || event.senderFrame !== event.sender.mainFrame) {
       auditUnauthorized(CHANNELS.mcp.startServer);
@@ -947,7 +931,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       throw new Error("invalid-mcp-route: Invalid server confinement setting");
     }
     const operation = { channel: CHANNELS.mcp.startServer, payload: { serverId, approvedFingerprint, change } };
-    const proof = hasUserKeyboardIntent(intent) && securitySettingsGestures.consume(event.sender, operation);
+    const gesture = attestNativeInput(event.sender, intent, operation);
     if (change?.mode === "off") {
       const stale = new Error("mcp-trust-stale: Reopen the server review");
       let review: ReturnType<typeof offReviews.take>;
@@ -956,47 +940,47 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       if (review.sender !== event.sender || review.frame !== event.senderFrame || !review.current() || !event.sender.isFocused()
         || review.serverId !== serverId || review.fingerprint !== approvedFingerprint || review.image !== change.image) throw stale;
     }
-    if (!proof) {
+    if (!gesture) {
       logPermissionEvent("mcp_server_start_refused", { sessionId: permissionLogId("mcp"), action: permissionLogId("mcp_server_start_refused") }, "warn");
-      throw new Error("user-keyboard-required: A native user gesture is required");
+      throw new Error(GESTURE_REQUIRED);
     }
     if (!isUsableMcpServerId(serverId) || approvedFingerprint !== undefined && (typeof approvedFingerprint !== "string" || !/^[a-f0-9]{64}$/u.test(approvedFingerprint))) {
       throw new Error("invalid-mcp-start: Invalid server start request");
     }
-    const frame = event.senderFrame;
-    const owner = () => !event.sender.isDestroyed() && event.sender.isFocused() && event.sender.mainFrame === frame
-      && validateHostRendererSender(event) && securitySettingsGestures.matches(event.sender, proof, operation);
-
-    return deps.mcpManager.startServer(serverId, approvedFingerprint as string | undefined, change, owner);
+    return startServer({ serverId, approvedFingerprint, change, gesture });
+  });
+  const undoRemove = command(CHANNELS.mcp.undoRemove, ({ serverId, gesture }: { serverId: string; gesture: SecuritySettingsDecision }) => {
+    spendGesture(gesture, { channel: CHANNELS.mcp.undoRemove, payload: { serverId } });
+    return deps.mcpManager.undoRemove(serverId);
   });
   ipcMain.handle(CHANNELS.mcp.undoRemove, async (event, serverId: unknown, intent?: unknown) => {
     if (!validateHostRendererSender(event) || event.senderFrame !== event.sender.mainFrame) {
       auditUnauthorized(CHANNELS.mcp.undoRemove);
       throw new Error("unauthorized-frame: Server restore requires the host main frame");
     }
-    if (!hasUserKeyboardIntent(intent)
-      || !securitySettingsGestures.consume(event.sender, { channel: CHANNELS.mcp.undoRemove, payload: { serverId } })) throw new Error("user-keyboard-required: A native user gesture is required");
+    const gesture = attestNativeInput(event.sender, intent, { channel: CHANNELS.mcp.undoRemove, payload: { serverId } });
+    if (!gesture) throw new Error(GESTURE_REQUIRED);
     if (!isUsableMcpServerId(serverId)) throw new Error("invalid-mcp-undo: Invalid server restore request");
-    return deps.mcpManager.undoRemove(serverId);
+    return undoRemove({ serverId, gesture });
+  });
+  const clearApiKey = command(CHANNELS.mcp.clearApiKey, async ({ serverId, gesture }: { serverId: string; gesture: SecuritySettingsDecision }) => {
+    spendGesture(gesture, { channel: CHANNELS.mcp.clearApiKey, payload: { serverId } });
+    const bundled = deps.mcpManager.bundledCredentialRefForConfigId(serverId);
+    if (bundled) await deps.mcpManager.clearBundledApiKey(bundled.packageRef, bundled.server);
+    else await deps.mcpManager.clearApiKey(serverId);
   });
   ipcMain.handle(CHANNELS.mcp.clearApiKey, async (event, serverId: unknown, intent?: unknown) => {
     if (!validateHostRendererSender(event) || event.senderFrame !== event.sender.mainFrame) {
       auditUnauthorized(CHANNELS.mcp.clearApiKey);
       throw new Error("unauthorized-frame: Credential changes require the host main frame");
     }
-    if (!hasUserKeyboardIntent(intent)
-      || !securitySettingsGestures.consume(event.sender, { channel: CHANNELS.mcp.clearApiKey, payload: { serverId } })) throw new Error("user-keyboard-required: A native user gesture is required");
+    const gesture = attestNativeInput(event.sender, intent, { channel: CHANNELS.mcp.clearApiKey, payload: { serverId } });
+    if (!gesture) throw new Error(GESTURE_REQUIRED);
     if (!isUsableMcpServerId(serverId) && !isBundledMcpConfigId(serverId)) throw new Error("invalid-mcp-key-clear: Invalid server credential request");
-    const bundled = deps.mcpManager.bundledCredentialRefForConfigId(serverId);
-    if (bundled) await deps.mcpManager.clearBundledApiKey(bundled.packageRef, bundled.server);
-    else await deps.mcpManager.clearApiKey(serverId);
+    return clearApiKey({ serverId, gesture });
   });
-  ipcMain.handle(CHANNELS.mcp.configAdd, async (e, config: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.configAdd)) return UNAUTHORIZED_FRAME;
-    return deps.mcpManager.addConfig(config as import("../../mcp/types.js").McpServerConfig);
-  });
-  ipcMain.handle(CHANNELS.mcp.configSetApiKey, async (e, serverId: string, apiKey: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.configSetApiKey)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.mcp.configAdd, ["config"], ({ config }: { config: unknown }) => deps.mcpManager.addConfig(config as McpServerConfig));
+  handleCall(CHANNELS.mcp.configSetApiKey, ["serverId", "apiKey"], async ({ serverId, apiKey }: { serverId: string; apiKey: string }) => {
     if (!checkSetApiKeyRateLimit(String(serverId))) {
       throw new Error("Rate limit exceeded: ave:mcp:config:set-api-key (5/min per server)");
     }
@@ -1005,30 +989,30 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       ? deps.mcpManager.setBundledApiKey(bundled.packageRef, bundled.server, apiKey)
       : deps.mcpManager.setApiKey(serverId, apiKey);
   });
-  ipcMain.handle(CHANNELS.mcp.configRemove, async (e, serverId: string) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.configRemove)) return UNAUTHORIZED_FRAME;
-    return deps.mcpManager.removeConfig(serverId);
-  });
+  handleCall(CHANNELS.mcp.configRemove, ["serverId"], ({ serverId }: { serverId: string }) => deps.mcpManager.removeConfig(serverId));
   // Rendering has no user-action rate bucket; legitimate card mounts must not starve prompt or attachment requests.
   // Proxy-session capacity and dispose-on-unmount own reclamation.
+  const readUiResource = largeCommand(CHANNELS.mcp.uiResource, async ({ serverId, uri, generationId }: { serverId: string; uri: string; generationId?: string }) => {
+    // Resolve bundled loopback servers first; they are absent from the external client map.
+    const { html, csp, permissions, hostCapabilities } = await resolveMcpUiBackend(serverId, mcpUiSources, generationId).readUiResource(uri);
+    return { html, csp, permissions, hostCapabilities };
+  });
   ipcMain.handle(CHANNELS.mcp.uiResource, async (e, serverId: string, uri: string, generationId?: string) => {
     if (!admitHostRendererSender(e, CHANNELS.mcp.uiResource)) return UNAUTHORIZED_FRAME;
     // Install the server's deny-by-default network gate before reading its resource.
     installMcpAppPartitionPolicy(serverId);
 
-    // Resolve bundled loopback servers first; they are absent from the external client map.
-    const backend = resolveMcpUiBackend(serverId, mcpUiSources, generationId);
-
     // Read CSP from the resource's own metadata, never from renderer input.
-    const resource = await backend.readUiResource(uri);
+    const resource = await readUiResource({ serverId, uri, generationId });
     const proxyUrl = createMcpAppProxySession(serverId, resource.csp, resource.permissions);
     return { proxyUrl, html: resource.html, hostCapabilities: resource.hostCapabilities } satisfies McpUiResourceBundle;
   });
 
   // Require host-renderer identity and server-owned tools; backend visibility checks precede normal risk and consent gates.
   // Use mcp-app provenance without userAction so iframe claims cannot bypass governance.
-  ipcMain.handle(CHANNELS.mcp.callTool, async (e, serverId: unknown, name: unknown, args: unknown, generationId?: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.callTool)) return UNAUTHORIZED_FRAME;
+  const callTool = largeCommand(CHANNELS.mcp.callTool, async ({ serverId, name, args, generationId, caller }: {
+    serverId: unknown; name: unknown; args: unknown; generationId?: unknown; caller: string;
+  }) => {
     if (typeof serverId !== "string" || !serverId.trim()) {
       return { ok: false, error: "invalid-server-id", message: "serverId must be a non-empty string" } satisfies McpUiToolCallOutcome;
     }
@@ -1057,7 +1041,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       // The backend enforces app visibility before permission and consent.
       const input = asPlainRecord(args);
       // Mint session authority from host IPC identity and the bound server, never renderer input.
-      const appSessionId = `mcp-app:${serverId}:${e.sender?.id ?? `${e.processId}:${e.frameId}`}`;
+      const appSessionId = `mcp-app:${serverId}:${caller}`;
       const grantTarget = backend.resolveOperationGrantTarget(name, input);
       const grant = grantTarget
         ? await deps.requestPluginOperationGrant({
@@ -1083,11 +1067,14 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       return { ok: false, error: "tool-call-failed", message } satisfies McpUiToolCallOutcome;
     }
   });
+  ipcMain.handle(CHANNELS.mcp.callTool, (e, serverId: unknown, name: unknown, args: unknown, generationId?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.mcp.callTool)) return UNAUTHORIZED_FRAME;
+    return callTool({ serverId, name, args, generationId, caller: String(e.sender?.id ?? `${e.processId}:${e.frameId}`) });
+  });
 
   // App text retains untrusted provenance; active turns queue guidance atomically and idle turns require user confirmation.
   // Notifications share the existing focus, cooldown, and sanitization policy.
-  ipcMain.handle(CHANNELS.mcp.uiMessage, async (e, serverId: unknown, cardSessionId: unknown, params: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.uiMessage)) return UNAUTHORIZED_FRAME;
+  const deliverMessage = command(CHANNELS.mcp.uiMessage, ({ serverId, cardSessionId, params }: { serverId: unknown; cardSessionId: unknown; params: unknown }) => {
     if (typeof serverId !== "string" || !isAppMessageOrigin(appMessageSource(serverId))) {
       return { ok: false, error: "invalid-server-id", message: "serverId must be a valid MCP server id" } satisfies McpUiMessageOutcome;
     }
@@ -1162,19 +1149,25 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       pendingPrompt: envelope,
       createdAt: new Date().toISOString(),
     };
+    return { staged: overlayItem };
+  });
+  ipcMain.handle(CHANNELS.mcp.uiMessage, async (e, serverId: unknown, cardSessionId: unknown, params: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.mcp.uiMessage)) return UNAUTHORIZED_FRAME;
+    const outcome = await deliverMessage({ serverId, cardSessionId, params });
+    if (!("staged" in outcome)) return outcome;
+    const logFields = { sessionId: "mcp-app", serverId: mcpServerLogId(serverId) };
     const win = getMainWindow();
     if (!win || win.isDestroyed()) {
       logPermissionEvent("mcp_app_tool_decision", { ...logFields, outcome: "denied", reasonCode: "no-window" }, "warn");
       return { ok: false, error: "no-window", message: "host window is unavailable" } satisfies McpUiMessageOutcome;
     }
-    sendToWindow(win, OVERLAY_V1.show, overlayItem, log);
+    sendToWindow(win, OVERLAY_V1.show, outcome.staged, log);
     logPermissionEvent("mcp_app_tool_decision", { ...logFields, outcome: "staged" });
     return { ok: true, disposition: "staged" } satisfies McpUiMessageOutcome;
   });
 
   // Return a provenance envelope without starting a turn; ordinary send revalidates it under prompt-emitted origin.
-  ipcMain.handle(CHANNELS.mcp.getPrompt, async (e, serverId: unknown, name: unknown, args: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.getPrompt)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.mcp.getPrompt, ["serverId", "name", "args"], async ({ serverId, name, args }: { serverId: unknown; name: unknown; args: unknown }) => {
     // Bound prompt names using the shared discovery predicate.
     if (typeof serverId !== "string" || !isUsablePromptName(name, MCP_PROMPT_NAME_MAX_CHARS)) {
       return { ok: false, error: "invalid-request" };
@@ -1229,13 +1222,11 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
 
   // The host builds untrusted resource fences; attachments remain data under the user's turn origin.
   // Catalog reads use local declared-resource state and consume no server round-trip budget.
-  ipcMain.handle(CHANNELS.mcp.listResources, (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.listResources)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.mcp.listResources, [], () => {
     return { ok: true as const, servers: deps.mcpManager.listDeclaredResources() };
   });
 
-  ipcMain.handle(CHANNELS.mcp.attachResource, async (e, serverId: unknown, uri: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.attachResource)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.mcp.attachResource, ["serverId", "uri"], async ({ serverId, uri }: { serverId: unknown; uri: unknown }) => {
     if (typeof serverId !== "string" || !isUsableResourceUri(uri)) {
       return { ok: false, error: "invalid-request" };
     }
@@ -1272,16 +1263,12 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   });
 
   // Template listing reads host-held state without a server request or rate charge.
-  ipcMain.handle(CHANNELS.mcp.listResourceTemplates, (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.mcp.listResourceTemplates)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.mcp.listResourceTemplates, [], () => {
     return { ok: true as const, servers: deps.mcpManager.listDeclaredResourceTemplates() };
   });
 
   // Main expands the template from user values; renderer input cannot supply the final resource URI.
-  ipcMain.handle(
-    CHANNELS.mcp.attachResourceTemplate,
-    async (e, serverId: unknown, uriTemplate: unknown, values: unknown) => {
-      if (!admitHostRendererSender(e, CHANNELS.mcp.attachResourceTemplate)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.mcp.attachResourceTemplate, ["serverId", "uriTemplate", "values"], async ({ serverId, uriTemplate, values }: { serverId: unknown; uriTemplate: unknown; values: unknown }) => {
       // Validate template syntax before rate limiting; legal braces differ from URI syntax.
       if (typeof serverId !== "string" || !isUsableResourceUriTemplate(uriTemplate)) {
         return { ok: false, error: "invalid-request" };
@@ -1377,10 +1364,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
 
   // Overwrite only the card's bound session/server slot with untrusted data for the next prompt; never start a turn.
   // Drop updates unless an open loop still holds the session.
-  ipcMain.handle(
-    CHANNELS.mcp.uiModelContext,
-    (e, serverId: unknown, cardSessionId: unknown, cardId: unknown, params: unknown) => {
-      if (!admitHostRendererSender(e, CHANNELS.mcp.uiModelContext)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.mcp.uiModelContext, ["serverId", "cardSessionId", "cardId", "params"], ({ serverId, cardSessionId, cardId, params }: { serverId: unknown; cardSessionId: unknown; cardId: unknown; params: unknown }) => {
       if (typeof serverId !== "string" || typeof cardId !== "string") {
         return { ok: false, error: "invalid-binding", message: "serverId and cardId must be strings" } satisfies McpUiModelContextOutcome;
       }
@@ -1425,13 +1409,9 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     return parseClaudeDesktopConfig(typeof raw === "string" ? raw : "");
   });
 
-  ipcMain.handle(
-    CHANNELS.mcp.importClaudeDesktopApply,
-    async (
-      e,
-      payload: { raw: string; conflictPolicy?: "skip" | "overwrite" },
-    ) => {
-      if (!admitHostRendererSender(e, CHANNELS.mcp.importClaudeDesktopApply)) return UNAUTHORIZED_FRAME;
+  handleCall(
+    CHANNELS.mcp.importClaudeDesktopApply, ["payload"],
+    async ({ payload }: { payload: { raw: string; conflictPolicy?: "skip" | "overwrite" } }) => {
       const { importFailureKind, parseClaudeDesktopConfig } = await import("../../mcp/claude-desktop-import.js");
       const policy = payload?.conflictPolicy ?? "skip";
       const parsed = parseClaudeDesktopConfig(typeof payload?.raw === "string" ? payload.raw : "");
@@ -1497,8 +1477,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
   );
 
   // Fan out theme updates to registered webviews and publish the same host event.
-  ipcMain.handle(CHANNELS.host.pluginThemeNotify, (e, payload: unknown) => {
-    if (!admitHostRendererSender(e, CHANNELS.host.pluginThemeNotify)) return UNAUTHORIZED_FRAME;
+  handleCall(CHANNELS.host.pluginThemeNotify, ["payload"], ({ payload }: { payload: unknown }) => {
     const validated = recordValidatedTheme(payload);
     if (!validated.ok) return validated;
     const { safe } = validated;

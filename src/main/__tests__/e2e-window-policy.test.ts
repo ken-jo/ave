@@ -7,7 +7,9 @@ import { isE2eTestRuntime, isConfigured, setIsPackaged, _resetForTest } from "..
 const runtime = vi.hoisted(() => ({ quitting: false, isPackaged: false, setActivationPolicy: vi.fn(), on: vi.fn(), exit: vi.fn() }));
 const stderr = vi.hoisted(() => vi.fn());
 vi.mock("node:fs", async (original) => ({ ...await original<typeof import("node:fs")>(), writeSync: stderr }));
-vi.mock("electron", () => ({ app: runtime }));
+const dialogs = vi.hoisted(() => ({ showOpenDialog: vi.fn(), showSaveDialog: vi.fn(), showMessageBox: vi.fn(), showErrorBox: vi.fn() }));
+const nativeDialogs = { ...dialogs };
+vi.mock("electron", () => ({ app: runtime, dialog: dialogs }));
 vi.mock("../app-quit-intent.js", () => ({ isAppQuitRequested: () => runtime.quitting }));
 import { configureE2eWindowPolicy } from "../e2e-window-policy.js";
 import { isBackgroundWindowRuntime, showWindowForRuntime, whenFocusEmulated } from "../e2e-window-presentation.js";
@@ -20,6 +22,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.clearAllMocks();
+  Object.assign(dialogs, nativeDialogs);
   runtime.isPackaged = false;
   runtime.quitting = false;
   _resetForTest();
@@ -86,7 +89,7 @@ describe("background test windows", () => {
     [false, "1", "production", false, false],
     [false, "", "test", false, false],
     [false, "1", "test", true, false],
-  ])("guards packaged and ordinary launches (%s, %s, %s, %s)", (packaged, flag, env, foreground, enabled) => {
+  ])("guards packaged and ordinary launches (%s, %s, %s, %s)", async (packaged, flag, env, foreground, enabled) => {
     setProcessPlatform("darwin");
     runtime.isPackaged = packaged;
     setIsPackaged(packaged);
@@ -94,12 +97,14 @@ describe("background test windows", () => {
     vi.stubEnv("NODE_ENV", env);
     vi.stubEnv("AVE_NATIVE_FIXTURE_MODE", foreground ? "foreground" : "cdp");
     configureE2eWindowPolicy();
+    await vi.dynamicImportSettled();
     expect(runtime.setActivationPolicy.mock.calls).toEqual(enabled ? [["prohibited"]] : []);
     const presentation = { show: vi.fn(), showInactive: vi.fn() };
     showWindowForRuntime(presentation as never);
     expect(presentation.showInactive).toHaveBeenCalledTimes(enabled ? 1 : 0);
     expect(presentation.show).toHaveBeenCalledTimes(enabled ? 0 : 1);
     expect(runtime.on).toHaveBeenCalledTimes(enabled ? 2 : 0);
+    for (const [name, native] of Object.entries(nativeDialogs)) expect(dialogs[name as keyof typeof dialogs] === native).toBe(!enabled);
     if (enabled) {
       const window = Object.assign(new EventEmitter(), { setFocusable: vi.fn() });
       const listener = runtime.on.mock.calls[0]?.[1];

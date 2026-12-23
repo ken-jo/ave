@@ -107,14 +107,14 @@ describe("Windows pull request selection", () => {
   });
 
   it.each([
-    ["a main push", "push", traced([PORTABLE], "push")],
+    ["a main push", "push", traced([PORTABLE])],
     ["a scheduled run", "schedule", traced([PORTABLE])],
     ["a manual run", "workflow_dispatch", traced([PORTABLE])],
     ["an unset event", undefined, traced([PORTABLE])],
     ["a missing suite plan", "pull_request", null],
     ["a full plan", "pull_request", { mode: "full", reason: "the pull request renames or copies files", tests: [] }],
     ["a best-effort plan", "pull_request", traced([PORTABLE], null, "pull request into main; related test discovery failed")],
-    ["a plan traced for another event", "pull_request", traced([PORTABLE], "push")],
+    ["a plan traced for another event", "pull_request", { ...traced([PORTABLE]), tracedEvent: "push" }],
     ["an empty affected set", "pull_request", traced([])],
     ["a repeated affected suite", "pull_request", traced([PORTABLE, PORTABLE])],
   ] as const)("runs every default suite for %s", (_name, event, plan) => {

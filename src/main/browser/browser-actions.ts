@@ -2320,7 +2320,6 @@ type LiveTab = BrowserActionTab<WebContents> & { readonly waitForRead?: WaitForR
 
 function assertPageAuthority(live: LiveTab, guest: WebContents, input: boolean): void {
   const approval = live.approval;
-  live.assertGrantCurrent?.();
   if (input && (!live.leaseId || live.tab.lease?.id !== live.leaseId)) throw new BrowserActionError("control-revoked", "the browser control lease changed; nothing more was done");
   if (input && live.tab.controlMode === "human-paused") throw new BrowserActionError("control-paused", "browser control is paused; ask the user to resume this tab");
   if ((input || approval) && (!approval || approval.tabId !== live.tab.handle || approval.origin !== browserOrigin(guest.getURL())
@@ -2729,8 +2728,7 @@ async function targetFor(live: LiveTab, attribution: InputAttribution, hostConte
     iframeOrigins: () => guest.mainFrame.framesInSubtree
       .filter((frame) => frame !== guest.mainFrame)
       .map((frame) => browserOrigin(frame.url) ?? "opaque origin"),
-    // Revalidate host identity and site grant in the same turn that dispatches the command.
-    assertGrantCurrent: () => live.assertGrantCurrent?.(),
+    ...(live.confirmGrant && { confirmGrant: live.confirmGrant }),
     assertCurrent: (keyboard) => { session.assertCurrent(); assertCurrent(keyboard); },
     assertKeyboardFrame: (tree, id) => checkFocusedFrame(guest, tree, id),
   };
@@ -2974,7 +2972,6 @@ export function createBrowserPageActions(
     fetchPage: async (live: LiveTab, options: BrowserPageFetchOptions) =>
       awake(live, async () => {
         throwIfAborted(live.signal);
-        live.assertGrantCurrent?.();
         options.assertAuthorized?.();
         const guest = live.tab.guest;
         if (!guest || guest.isDestroyed()) throw new BrowserActionError("tab-gone", "the tab was closed");

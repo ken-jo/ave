@@ -534,7 +534,7 @@ export function PermissionsTab({
       setPanelLoad((prev) => ({ ...prev, [load]: "ready" }));
       setStaleReads((prev) => { if (!prev.has(load)) return prev; const next = new Set(prev); next.delete(load); return next; });
     } catch (e) {
-      // The read and the error class: a host refusal crosses IPC inside the message (for example AveHomeConfigurationUntrustedError).
+      // The read and the reason: a host refusal crosses IPC as its message only (for example an untrusted configuration boundary).
       console.warn("[ave] permissions: load failed:", load, e instanceof Error ? e.name : typeof e, errorMessage(e));
       if (loadedReadsRef.current.has(load)) {
         showBanner("error", t("permissionsTab.errorLoadFailed"));

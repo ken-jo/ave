@@ -1,6 +1,10 @@
 import { ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { desktopNotice } from '../../boot/desktop-loopback.js';
 import { z } from 'zod';
 import { CHANNELS } from '../../contract/app-contract.js';
+import { createCoreCommands } from '../core-command.js';
+import { validateHostRendererSender } from '../gated.js';
+import { sendToWebContents } from '../safe-send.js';
 import type { IpcDeps } from '../types.js';
 import type { MemoryMapError } from '../../shared/memory-map.js';
 import { MemoryMapScopeSchema, MemoryRetrievalSchema, MemoryEmbeddingSettingsSchema } from '../../shared/memory-map-validation.js';
@@ -12,30 +16,43 @@ import { lazyMemoryMapRuntime, parseMemoryMapRequest, type MemoryMapScopeResolve
 
 // Registers the channels at startup; the host, model manager and provider load behind a dynamic import on the first request.
 export function registerMemoryMapHandlers(deps: IpcDeps, resolveScope: MemoryMapScopeResolver) {
-  const runtime = lazyMemoryMapRuntime(() => import('./memory-map-runtime.js'), module => module.createMemoryMapRuntime(deps, resolveScope));
-  function handle<T>(channel: string, schema: z.ZodType<T>, action: (current: MemoryMapRuntime, value: T, event: IpcMainInvokeEvent) => unknown, scopeOf?: (value: T) => unknown) {
-    ipcMain.handle(channel, async (event, raw: unknown, ...extra: unknown[]) => {
-      const request = parseMemoryMapRequest(event, channel, schema, raw, extra);
-      if ('reply' in request) return request.reply;
-      if (scopeOf && !resolveScope(scopeOf(request.data)).ok) return { ok: false, error: 'project-not-allowed' };
+  const runtime = lazyMemoryMapRuntime(() => import('./memory-map-runtime.js'), module => module.createMemoryMapRuntime(deps, resolveScope, announce));
+  // Main keeps the page behind each running request: progress goes to that page only, and only while it is still there.
+  const asking = new Map<number, IpcMainInvokeEvent>();
+  let asked = 0;
+  const announce = desktopNotice('core', 'memory/progress', ({ request, of, progress }) => {
+    const event = asking.get(request);
+    if (event && validateHostRendererSender(event)) sendToWebContents(event.sender, CHANNELS.memoryMap[of === 'model' ? 'modelProgress' : 'progress'], progress);
+  });
+  const { command } = createCoreCommands();
+  function handle<T>(channel: string, schema: z.ZodType<T>, action: (current: MemoryMapRuntime, value: T, request: number) => unknown, scopeOf?: (value: T) => unknown) {
+    const run = command(channel, async ({ data, request }: { data: T; request: number }) => {
+      if (scopeOf && !resolveScope(scopeOf(data)).ok) return { ok: false, error: 'project-not-allowed' };
       let current: MemoryMapRuntime | undefined;
       try {
         current = await runtime.load();
-        return { ok: true, value: await action(current, request.data, event) };
+        return { ok: true, value: await action(current, data, request) };
       } catch (error) {
         return { ok: false, error: current?.errorCode(error) ?? ('graph-build-failed' satisfies MemoryMapError) };
       }
     });
+    ipcMain.handle(channel, async (event, raw: unknown, ...extra: unknown[]) => {
+      const parsed = parseMemoryMapRequest(event, channel, schema, raw, extra);
+      if ('reply' in parsed) return parsed.reply;
+      const request = ++asked;
+      asking.set(request, event);
+      try { return await run({ data: parsed.data, request }); } finally { asking.delete(request); }
+    });
   }
   handle(CHANNELS.memoryMap.get, MemoryMapScopeSchema.optional(), (current, scope) => current.get(scope), scope => scope);
-  handle(CHANNELS.memoryMap.build, MemoryMapScopeSchema.optional(), (current, scope, event) => current.build(scope, event), scope => scope);
+  handle(CHANNELS.memoryMap.build, MemoryMapScopeSchema.optional(), (current, scope, request) => current.build(scope, request), scope => scope);
   handle(CHANNELS.memoryMap.cancel, z.undefined(), current => current.cancel());
   handle(CHANNELS.memoryMap.facets, MemoryMapScopeSchema.optional(), (current, scope) => current.facets(scope), scope => scope);
   handle(CHANNELS.memoryMap.retrieve, MemoryRetrievalSchema, (current, request) => current.retrieve(request), request => request.scope);
   handle(CHANNELS.memoryMap.modelStatus, z.undefined(), current => current.modelStatus());
-  handle(CHANNELS.memoryMap.modelDownload, z.undefined(), (current, _value, event) => current.modelDownload(event));
+  handle(CHANNELS.memoryMap.modelDownload, z.undefined(), (current, _value, request) => current.modelDownload(request));
   handle(CHANNELS.memoryMap.modelCancel, z.undefined(), current => current.modelCancel());
-  handle(CHANNELS.memoryMap.modelUseExisting, z.undefined(), (current, _value, event) => current.modelUseExisting(event));
+  handle(CHANNELS.memoryMap.modelUseExisting, z.undefined(), (current, _value, request) => current.modelUseExisting(request));
   handle(CHANNELS.memoryMap.settingsGet, z.undefined(), current => current.settingsGet());
   handle(CHANNELS.memoryMap.settingsSet, MemoryEmbeddingSettingsSchema, (current, input) => current.settingsSet(input));
   return {

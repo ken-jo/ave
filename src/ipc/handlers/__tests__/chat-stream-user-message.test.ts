@@ -5,7 +5,7 @@ import { projectSharedConversationEvent } from "../../../engine/conversation-pla
 import type { TurnCallbacks, TurnResult } from "../../../engine/turn/types.js";
 import { runStreamedTurn } from "../chat-stream.js";
 import { streamedKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
-import { makeLoop } from "./chat-stream-test-helpers.js";
+import { makeLoop, settingsService } from "./chat-stream-test-helpers.js";
 
 function eventsOf(sink: ReturnType<typeof vi.fn>): PlatformConversationEvent[] {
   return sink.mock.calls.map((call) => call[0] as PlatformConversationEvent);
@@ -14,7 +14,7 @@ function eventsOf(sink: ReturnType<typeof vi.fn>): PlatformConversationEvent[] {
 it("rejects an already cancelled stream without announcing it", async () => {
   const { loop, runTurn } = makeLoop();
   const sink = vi.fn();
-  await expect(runStreamedTurn(loop, "hello", sink, { ...streamedKeyboardTurn(loop, "hello"), abortSignal: AbortSignal.abort() }))
+  await expect(runStreamedTurn(loop, "hello", sink, { ...streamedKeyboardTurn(loop), abortSignal: AbortSignal.abort() }))
     .rejects.toThrow("turn-cancelled-before-start");
   expect(runTurn).not.toHaveBeenCalled();
   expect(sink).not.toHaveBeenCalled();
@@ -36,7 +36,7 @@ describe("runStreamedTurn answer receipts", () => {
       expect(eventsOf(sink).find(event => event.kind === "turn.completed")).toBeUndefined();
       return success;
     });
-    await runStreamedTurn(loop, "Question", sink, options ?? streamedKeyboardTurn(loop, "Question"));
+    await runStreamedTurn(loop, "Question", sink, options ? { settingsService, ...options } : streamedKeyboardTurn(loop));
     const receipt = { kind: "turn.completed", ownerDetail: { answerMessageId: round.messageId } } as const;
     expect(eventsOf(sink).at(-1)).toEqual(receipt);
     expect(projectSharedConversationEvent(receipt)).toEqual({ kind: "turn.completed" });
@@ -54,7 +54,7 @@ describe("runStreamedTurn answer receipts", () => {
       (callbacks as TurnCallbacks).onAssistantRound?.(round);
       return { ...success, ...outcome };
     });
-    await runStreamedTurn(loop, "Question", sink, streamedKeyboardTurn(loop, "Question"));
+    await runStreamedTurn(loop, "Question", sink, streamedKeyboardTurn(loop));
     expect(eventsOf(sink).at(-1)).toMatchObject({ kind: "turn.completed" });
     expect(eventsOf(sink).at(-1)).not.toHaveProperty("ownerDetail");
   });
@@ -70,8 +70,8 @@ describe("runStreamedTurn answer receipts", () => {
     });
     const origin = reason === "sub-agent delivery"
       ? { inputOrigin: "agent-message", subAgentReport: {} } as const
-      : streamedKeyboardTurn(loop, "Question");
-    await runStreamedTurn(loop, "Question", sink, { ...origin, abortSignal: abort.signal });
+      : streamedKeyboardTurn(loop);
+    await runStreamedTurn(loop, "Question", sink, { settingsService, ...origin, abortSignal: abort.signal });
     expect(eventsOf(sink).at(-1)).toEqual({ kind: "turn.completed" });
   });
 });
@@ -82,7 +82,7 @@ describe("runStreamedTurn on a deleted conversation", () => {
     Object.assign(loop, { holdsDeletedSession: () => true });
     const sink = vi.fn();
 
-    await expect(runStreamedTurn(loop, "Continue toward the goal", sink, { inputOrigin: "agent-message", hostSubmitted: true }))
+    await expect(runStreamedTurn(loop, "Continue toward the goal", sink, { settingsService, inputOrigin: "agent-message", hostSubmitted: true }))
       .rejects.toThrow("session-changed");
     expect(sink).not.toHaveBeenCalled();
     expect(runTurn).not.toHaveBeenCalled();
@@ -95,6 +95,7 @@ describe("runStreamedTurn user.message emission", () => {
     const sink = vi.fn();
 
     await runStreamedTurn(loop, "안녕, 데스크톱", sink, {
+      settingsService,
       inputOrigin: "platform-bridge",
     });
 
@@ -113,7 +114,7 @@ describe("runStreamedTurn user.message emission", () => {
     const { loop } = makeLoop();
     const sink = vi.fn();
 
-    await runStreamedTurn(loop, "local question", sink, streamedKeyboardTurn(loop, "local question"));
+    await runStreamedTurn(loop, "local question", sink, streamedKeyboardTurn(loop));
 
     expect(eventsOf(sink)).toContainEqual(expect.objectContaining({
       kind: "user.message",
@@ -127,7 +128,7 @@ describe("runStreamedTurn user.message emission", () => {
     const sink = vi.fn();
 
     await runStreamedTurn(loop, "summarize [Resource #1]\n<fenced resource body>", sink, {
-      ...streamedKeyboardTurn(loop, "summarize [Resource #1]\n<fenced resource body>"),
+      ...streamedKeyboardTurn(loop),
       displayText: "summarize [Resource #1]",
     });
 

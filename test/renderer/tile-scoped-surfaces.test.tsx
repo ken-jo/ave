@@ -49,6 +49,31 @@ function permissionSubscription(name: string): ReturnType<typeof vi.fn> {
   return (window.ave.permission as unknown as Record<string, ReturnType<typeof vi.fn>>)[name]!;
 }
 
+describe("find in the conversation with two tiles", () => {
+  it("moves and marks the current hit only in the focused conversation", async () => {
+    const { container } = await renderApp({ hasApiKey: true, currentSession: "previous",
+      history: { sessionId: "previous", messages: [{ index: 0, role: "user", content: "a needle" }, { index: 1, role: "assistant", content: "an answer" }] } });
+    const tiles = await splitIntoTwoTiles(container);
+    const messageIn = (tile: typeof tiles[number]) => tile.element.querySelector('[data-chat-entry-index="0"]');
+    await waitFor(() => { for (const tile of tiles) expect(messageIn(tile)).not.toBeNull(); });
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    for (const focused of tiles) {
+      await focusTile(focused);
+      fireEvent.keyDown(window, { key: "f", code: "KeyF", ctrlKey: true });
+      fireEvent.change(await screen.findByTestId("unified-search-input"), { target: { value: "needle" } });
+      scroll.mockClear();
+      await advanceAnimationFrame();
+      for (const tile of tiles) {
+        expect(scroll.mock.contexts.some(element => tile.element.contains(element as Element))).toBe(tile === focused);
+        expect(messageIn(tile)?.outerHTML.includes("to-primary")).toBe(tile === focused);
+      }
+      fireEvent.change(screen.getByTestId("unified-search-input"), { target: { value: "" } });
+      await advanceAnimationFrame();
+    }
+    scroll.mockRestore();
+  });
+});
+
 describe("permission disclosure history with two tiles", () => {
   it("subscribes and renders once for the window, not once per tile", async () => {
     const { container } = await renderApp({ hasApiKey: true });
@@ -341,10 +366,10 @@ describe("overlay cards with two tiles", () => {
       freshHistory.resolve({ sessionId: freshSessionId, messages: [] });
       // Main and the session-list refresh can finish before React publishes the new owner.
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      expect(api.chatSend).not.toHaveBeenCalled();
     });
 
-    // Start a fresh conversation and preserve plugin provenance on its first staged prompt.
+    // Start a fresh conversation and preserve plugin provenance on its first staged prompt. The session a send expects is the one its
+    // committed render holds, so a send that overtook the new owner would name the old session here, however fast React committed.
     await waitFor(() => expect(api.chatSend).toHaveBeenCalledTimes(1));
     expect(api.chatNew.mock.invocationCallOrder[0]!).toBeLessThan(api.chatSend.mock.invocationCallOrder[0]!);
     expect(api.chatSend.mock.calls[0]![2]).toBe("plugin-emitted");

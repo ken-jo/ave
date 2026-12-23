@@ -50,6 +50,7 @@ interface RunDirs {
   aveHomeBase: string;
   tmpBase: string;
   pluginChildEntryPath: string;
+  windowsPathFactsWorkerEntry: string | undefined;
   explicitTestTmpRoot: string | null;
   users: number;
 }
@@ -73,6 +74,7 @@ export async function setup(project: TestProject): Promise<() => Promise<void>> 
   if (existing !== undefined) {
     existing.users += 1;
     project.provide("pluginChildEntryPath", existing.pluginChildEntryPath);
+    project.provide("windowsPathFactsWorkerEntry", existing.windowsPathFactsWorkerEntry);
     project.provide("realProgramData", REAL_PROGRAM_DATA);
     project.provide("realAccountHome", REAL_ACCOUNT_HOME);
     project.provide("explicitTestTmpRoot", existing.explicitTestTmpRoot);
@@ -104,6 +106,7 @@ export async function setup(project: TestProject): Promise<() => Promise<void>> 
   // aveHome() rejects real-home paths outside test-tmp.
   const aveHomeBase = mkdtempSync(join(testTmp, "h-"));
   let pluginChildEntryPath: string | undefined;
+  let windowsPathFactsWorkerEntry: string | undefined;
   process.env.AVE_TEST_SANDBOX_BASE = sandboxBase;
   process.env.AVE_TEST_RUN_HOME = aveHomeBase;
   process.env.AVE_HOME = aveHomeBase;
@@ -166,6 +169,7 @@ export async function setup(project: TestProject): Promise<() => Promise<void>> 
     }
     await validateJsonFixtures();
     pluginChildEntryPath = await buildRunPluginChildEntry();
+    if (process.platform === "win32") windowsPathFactsWorkerEntry = await buildWindowsPathFactsWorker(dirname(pluginChildEntryPath));
   } catch (error) {
     // Failed setup gets no teardown; these unused directories can be removed directly.
     await rm(sandboxBase, { recursive: true, force: true });
@@ -175,11 +179,12 @@ export async function setup(project: TestProject): Promise<() => Promise<void>> 
     throw error;
   }
   project.provide("pluginChildEntryPath", pluginChildEntryPath);
+  project.provide("windowsPathFactsWorkerEntry", windowsPathFactsWorkerEntry);
   project.provide("realProgramData", REAL_PROGRAM_DATA);
   project.provide("realAccountHome", REAL_ACCOUNT_HOME);
   // Workers trust only this validated root; re-reading AVE_TEST_TMP_ROOT there would let a test widen the guard.
   project.provide("explicitTestTmpRoot", configuredRoot ?? null);
-  holder[RUN_DIRS] = { sandboxBase, aveHomeBase, tmpBase, pluginChildEntryPath, explicitTestTmpRoot: configuredRoot ?? null, users: 1 };
+  holder[RUN_DIRS] = { sandboxBase, aveHomeBase, tmpBase, pluginChildEntryPath, windowsPathFactsWorkerEntry, explicitTestTmpRoot: configuredRoot ?? null, users: 1 };
   return () => releaseRunDirs(holder);
 }
 
@@ -247,6 +252,14 @@ async function buildRunPluginChildEntry(): Promise<string> {
     await rm(runDir, { recursive: true, force: true });
     throw error;
   }
+}
+
+/** The app's path-facts worker, built beside the plugin child entry and removed with it. */
+async function buildWindowsPathFactsWorker(outdir: string): Promise<string> {
+  const { buildMainBoundaryBundle } = await import("../src/plugins/isolation/__tests__/child-entry-bundle.js");
+  const name = "windows-boot-path-facts-worker";
+  await buildMainBoundaryBundle({ entryPoints: { [name]: join(HERE, "src/main", `${name}-main.ts`) }, outdir, splitting: false });
+  return join(outdir, `${name}.mjs`);
 }
 
 async function collectJsonFixtures(root: string): Promise<string[]> {

@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { runStreamedTurn } from "../chat-stream.js";
 import { streamedKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
 import { formatStagedEnvelope, STAGED_ORIGIN_KINDS } from "../../../shared/staged-origins.js";
-import { makeLoop, turnOptions } from "./chat-stream-test-helpers.js";
+import { makeLoop, turnOptions, settingsService } from "./chat-stream-test-helpers.js";
 
 const sampleSource: Record<string, string> = {
   "plugin-emitted": "overlay:meeting-detection",
@@ -15,7 +15,7 @@ const sampleSource: Record<string, string> = {
 describe("staged provenance on the replay paths", () => {
   it("keeps `user-keyboard` for text that carries no envelope", async () => {
     const { loop, runTurn } = makeLoop();
-    await runStreamedTurn(loop, "summarize the repo", vi.fn(), streamedKeyboardTurn(loop, "summarize the repo"));
+    await runStreamedTurn(loop, "summarize the repo", vi.fn(), streamedKeyboardTurn(loop));
     expect(turnOptions(runTurn)).toMatchObject({ inputOrigin: "user-keyboard" });
     expect(turnOptions(runTurn).originSource).toBeUndefined();
   });
@@ -27,7 +27,7 @@ describe("staged provenance on the replay paths", () => {
       const { loop, runTurn } = makeLoop();
       const stored = formatStagedEnvelope(kind, "do the staged thing", source);
 
-      await runStreamedTurn(loop, stored, vi.fn(), { inputOrigin: kind.inputOrigin });
+      await runStreamedTurn(loop, stored, vi.fn(), { settingsService, inputOrigin: kind.inputOrigin });
 
       expect(turnOptions(runTurn)).toMatchObject({
         inputOrigin: kind.inputOrigin,
@@ -40,6 +40,7 @@ describe("staged provenance on the replay paths", () => {
       // DLP may rewrite a staged header; unreadable provenance must retain force-ask semantics by failing closed.
       await expect(
         runStreamedTurn(loop, "envelope was stripped", vi.fn(), {
+          settingsService,
           inputOrigin: kind.inputOrigin,
         }),
       ).rejects.toThrow(kind.missingEnvelopeError);
@@ -52,7 +53,7 @@ describe("staged provenance on the replay paths", () => {
     const { loop, runTurn } = makeLoop();
     const stored = formatStagedEnvelope(second!, "text", sampleSource[second!.inputOrigin]!);
 
-    await runStreamedTurn(loop, stored, vi.fn(), { inputOrigin: first!.inputOrigin });
+    await runStreamedTurn(loop, stored, vi.fn(), { settingsService, inputOrigin: first!.inputOrigin });
 
     expect(turnOptions(runTurn)).toMatchObject({
       inputOrigin: second!.inputOrigin,
@@ -74,6 +75,7 @@ describe("staged provenance on the replay paths", () => {
     });
 
     await runStreamedTurn(loop, forgedEnvelope, vi.fn(), {
+      settingsService,
       inputOrigin: "tailnet-surface",
       remoteControllerAuthority: authority as never,
     });
@@ -91,7 +93,7 @@ describe("a resource turn's transcript row survives the replay paths", () => {
   it("forwards a caller-supplied displayText into the turn", async () => {
     const { loop, runTurn } = makeLoop();
     await runStreamedTurn(loop, "summarize [Resource #1]", () => {}, {
-      ...streamedKeyboardTurn(loop, "summarize [Resource #1]"),
+      ...streamedKeyboardTurn(loop),
       displayText: "summarize [Resource #1]",
     });
     expect(turnOptions(runTurn).displayText).toBe("summarize [Resource #1]");
@@ -100,7 +102,7 @@ describe("a resource turn's transcript row survives the replay paths", () => {
   it("adds no displayText when the caller supplies none", async () => {
     const { loop, runTurn } = makeLoop();
     await runStreamedTurn(loop, "an ordinary question", () => {}, {
-      ...streamedKeyboardTurn(loop, "an ordinary question"),
+      ...streamedKeyboardTurn(loop),
     });
     expect(turnOptions(runTurn)).not.toHaveProperty("displayText");
   });

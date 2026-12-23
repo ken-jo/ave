@@ -128,11 +128,19 @@ function starredMessageIndexOfEntry(
   if (entryIdx < 0 || entryIdx >= entries.length) return undefined;
   const target = entries[entryIdx];
   if (target.kind !== "user" && target.kind !== "assistant") return undefined;
+  return positionsOf(entries)[entryIdx];
+}
+
+function positionsOf(entries: ChatEntry[]) {
   let positions = messagePositions.get(entries);
   if (!positions) {
     let next = 0;
     positions = entries.map(entry => entry.kind === "user" || entry.kind === "assistant" ? next++ : -1);
     messagePositions.set(entries, positions);
   }
-  return positions[entryIdx];
+  return positions;
+}
+
+export function locateStar(entries: ChatEntry[], rank: number) {
+  return rank < 0 ? -1 : positionsOf(entries).indexOf(rank);
 }

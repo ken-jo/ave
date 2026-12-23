@@ -5,6 +5,9 @@ interface AveHomeReadReallow {
   readonly segments: readonly BoundarySegment[];
   readonly why: string;
   readonly requiresDependency?: true;
+  readonly requiresMcpHome?: true;
+  /** Open only inside the package folder a Windows package hook or MCP server runs from; closed to every other process. */
+  readonly requiresOwnPackage?: true;
   /** The platforms the row applies on; every platform when absent. */
   readonly platforms?: readonly NodeJS.Platform[];
 }
@@ -37,9 +40,13 @@ export const AVE_HOME_READ_REALLOWS: readonly AveHomeReadReallow[] = Object.free
   { segments: ["agent-plugin-data", directoryBeside()], why: "an agent plugin's data directory for its hooks and bundled servers" },
   { segments: ["packages", "agent-plugin", directoryBeside()], why: "an agent plugin's installed generations" },
   { segments: ["mcp", mcpServerDirectory], why: "an MCP stdio server's installed files and its private sandbox root" },
+  { segments: ["mcp-profiles", name => /^[a-f0-9]{32}$/u.test(name), "home"], requiresMcpHome: true,
+    why: "the persistent HOME of the admitted MCP holder" },
   { segments: ["mcp-data", artifactSlug], why: "a marketplace MCP server's persistent `$DATA_DIR`, read by that server alone" },
   { segments: ["runtime", "plugin-deps", artifactSlug, name => /^[a-z][a-z0-9_]{0,31}$/u.test(name),
     name => /^[a-f0-9]{64}$/u.test(name)], requiresDependency: true, why: "one sealed dependency, granted read-only to its owning plugin's worker" },
+  { segments: ["runtime", "local-generations", name => /^[a-f0-9]{64}$/u.test(name)], requiresOwnPackage: true,
+    why: "a local package's sealed generation, granted read-only to its own hooks and MCP servers" },
   { segments: ["runtime", "uv"], why: "host-managed uv, granted to programs inside it and to declaring plugins" },
   { segments: ["runtime", "python-envs"], why: "host-managed Python environments, granted the same way" },
   { segments: ["runtime", "venv"], why: "the default host-managed venv, granted to a program inside it" },
@@ -52,8 +59,10 @@ export const AVE_HOME_READ_REALLOWS: readonly AveHomeReadReallow[] = Object.free
 
 /** Whether `segments` (relative to the Ave home, case-folded like the path they came from) lie inside a re-allowed child. */
 export function isAveHomeReadReallowed(segments: readonly string[], platform: NodeJS.Platform = process.platform,
-  dependency?: import("./sealed-dependency-worker.js").WindowsDependencyWorker): boolean {
+  dependency?: import("./sealed-dependency-worker.js").WindowsDependencyWorker, approvedMcpHome = false, ownPackage = false): boolean {
   return AVE_HOME_READ_REALLOWS.some((row) => row.segments.length <= segments.length
+    && (!row.requiresOwnPackage || ownPackage)
+    && (!row.requiresMcpHome || approvedMcpHome && row.segments.length === segments.length)
     && (!row.requiresDependency || (platform === "win32" && segments.length === row.segments.length
       && dependency?.pin.root.endsWith(`\\${segments.join("\\")}`)))
     && (row.platforms === undefined || row.platforms.includes(platform))

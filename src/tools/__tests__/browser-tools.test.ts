@@ -68,6 +68,8 @@ import { isSessionOnlyApprovalMemoryScope, type ApprovalMemoryScope } from "../.
 import { ToolExecutor, type ToolPermissionContext } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { createDynamicTool } from "../base.js";
+import { createLoopbackCalls } from "../../core-protocol/loopback-method.js";
+import { desktopBrowserActions, desktopBrowserTabOp } from "../../boot/desktop-browser-actions.js";
 import { browserOrigin, createBrowserToolSurface, type BrowserActionTab, type BrowserPageActions } from "../browser-tools.js";
 import { gateBrowserSiteNavigation } from "../../main/browser/browser-site-navigation.js";
 import { captureBrowserPage } from "../../main/browser/browser-capture.js";
@@ -264,6 +266,7 @@ describe("browser tools", () => {
     headless?: boolean;
     approvalSurface?: "unavailable";
     onCard?: (card: ApprovalRequest) => void | Promise<void>;
+    onSettled?: (event: { requestId: string }) => void;
     leaveCardUnanswered?: boolean;
     approvalWaitMs?: number;
     denyAction?: boolean;
@@ -284,16 +287,18 @@ describe("browser tools", () => {
       sendControl: () => {},
     });
     const page = fakeActions();
+    // Every page action crosses the real protocol, encoder included.
+    const desktop = createLoopbackCalls();
     page.actions.prepare = async (target) => options.onPrepare?.(target);
     const surface = createBrowserToolSurface<FakeGuest>({
       windowIdForHostedSession: (sessionId) => sessionId === HOST_SESSION ? 1 : sessionId === OTHER_WINDOW_SESSION ? 2 : null,
       liveOriginSessionId: (sessionId) => sessionId === CHILD_SESSION || sessionId === SECOND_CHILD_SESSION ? HOST_SESSION : undefined,
       tabs,
-      pickUploadFiles: async () => null,
+      requestTabOp: desktopBrowserTabOp(tabs, desktop),
       opensAgentTabs: () => options.noTabOpener !== true,
       loadActions: async () => {
         await options.beforeActions?.();
-        return page.actions;
+        return desktopBrowserActions(tabs, page.actions, async () => null, desktop);
       },
     });
 
@@ -317,7 +322,10 @@ describe("browser tools", () => {
     const nativeWebContents = {
       isDestroyed: () => false,
       send: (channel: string, request: ApprovalRequest) => {
-        if (channel === "ave:approval:settled") settled.push(request);
+        if (channel === "ave:approval:settled") {
+          settled.push(request);
+          options.onSettled?.(request as unknown as { requestId: string });
+        }
         if (channel !== "ave:approval:request") return;
         cards.push(request);
         recordings.push((async () => {
@@ -3134,7 +3142,7 @@ describe("browser tools", () => {
       capturedTarget = target;
       notifyEntered();
       await gate;
-      target.assertGrantCurrent?.();
+      await target.confirmGrant?.();
       if (target.signal.aborted) {
         throw new Error("aborted after site revocation");
       }
@@ -3148,7 +3156,7 @@ describe("browser tools", () => {
     const res = await pending;
     expect(res.isError).toBe(true);
     expect(capturedTarget?.signal.aborted).toBe(true);
-    expect(() => capturedTarget?.assertGrantCurrent?.()).toThrow();
+    await expect(capturedTarget?.confirmGrant?.()).rejects.toThrow();
   });
 
   it("derives the browser_execute host ceiling from the script time cap", () => {
@@ -3266,7 +3274,8 @@ describe("browser tools", () => {
         querySelector: (selector: string) => selector === "a[rel=next]" && first ? { href: "https://example.com/list?page=2" } : null,
       };
       // Even a truncated value can be valid JSON. It must never contribute to a total.
-      return { url, title: "List", value: runInNewContext(expression, { document }), truncated };
+      // The debugger hands the host a copy, never an object of the page's own realm.
+      return { url, title: "List", value: structuredClone(runInNewContext(expression, { document })), truncated };
     };
     const result = await h.run(BROWSER_TOOL.execute, {
       code: `const tabId = ${JSON.stringify(tab.handle)};\n${BROWSER_CODE_MULTI_PAGE_EXAMPLE}`,
@@ -3446,11 +3455,12 @@ describe("browser tools", () => {
   });
 
   it("aborts and fails browser_fetch authorization if grant is revoked, document changes, or control is paused mid-flight", async () => {
-    for (const scenario of ["revoke", "document-change", "pause"] as const) {
+    for (const scenario of ["revoke", "revoke-then-allow", "document-change", "pause"] as const) {
       const h = harness({ mode: "allow" });
       const tab = await h.agentTab("https://app.example/");
       h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
       let capturedTarget: BrowserActionTab<FakeGuest> | undefined;
+      let exchanges = 0;
       let capturedAssertAuthorized: (() => void) | undefined;
       let notifyEntered!: () => void;
       let releaseFetch!: () => void;
@@ -3461,7 +3471,9 @@ describe("browser tools", () => {
         capturedAssertAuthorized = options.assertAuthorized;
         notifyEntered();
         await gate;
+        await options.checkBeforeExchange?.();
         options.assertAuthorized?.();
+        exchanges++;
         if (target.signal.aborted) {
           throw new Error("aborted after losing authorization");
         }
@@ -3470,8 +3482,10 @@ describe("browser tools", () => {
 
       const pending = h.run(BROWSER_TOOL.fetch, { tabId: tab.handle, url: "https://app.example/api/me" });
       await entered;
-      if (scenario === "revoke") {
+      if (scenario === "revoke" || scenario === "revoke-then-allow") {
         expect(h.manager.browserSites.revoke(HOST_SESSION, "https://app.example/")).toBe(true);
+        // A fresh grant covers the next call, never the one the revocation ended.
+        if (scenario === "revoke-then-allow") h.manager.browserSites.allow(HOST_SESSION, "https://app.example/", "this-site");
       } else if (scenario === "document-change") {
         h.tabs.documentChanged(tab.guest.id);
       } else {
@@ -3480,6 +3494,7 @@ describe("browser tools", () => {
       releaseFetch();
       const res = await pending;
       expect(res.isError, scenario).toBe(true);
+      expect(exchanges, scenario).toBe(0);
       expect(capturedTarget?.signal.aborted, scenario).toBe(true);
       expect(() => capturedAssertAuthorized?.(), scenario).toThrow();
     }
@@ -3989,13 +4004,15 @@ describe("browser tools", () => {
       const denied = new Promise<void>((resolve) => { clickDenied = resolve; });
       let releaseHistory!: () => void;
       const historyHeld = new Promise<void>((resolve) => { releaseHistory = resolve; });
-      // The write's card is answered allow after the hook refused the click, while the refused click is still writing its
-      // Recently denied entry: the run must stop on the refusal as the host decides it, not when the refused call returns.
-      const h = harness({ mode: "strict", onCard: async (card) => {
+      let cardWithdrawn!: () => void;
+      const withdrawn = new Promise<void>((resolve) => { cardWithdrawn = resolve; });
+      // The refused click keeps writing its Recently denied entry until the write's card is withdrawn, and the allow comes after that:
+      // the run must stop on the refusal as the host decides it. A run that waited for the refused call to return would never end.
+      const h = harness({ mode: "strict", onSettled: () => cardWithdrawn(), onCard: async (card) => {
         if (card.toolName !== BROWSER_TOOL.type) return;
         typeCardShown();
         await denied;
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await withdrawn;
         setTimeout(releaseHistory, 100);
       } });
       const history = h.manager.getRecentlyDenied()!;
@@ -4039,13 +4056,19 @@ describe("browser tools", () => {
       const siteCard = new Promise<void>((resolve) => { siteCardShown = resolve; });
       let releasePostHooks!: () => void;
       const postHooksHeld = new Promise<void>((resolve) => { releasePostHooks = resolve; });
-      // The navigation's site card is denied; the write's card is answered allow after that, while the navigation's post
-      // hooks still run: the run must stop on the denial as the host fixes it, not once the denied call returns.
-      const h = harness({ mode: "strict", denySite: true, onCard: async (card) => {
+      // The navigation's site card is denied and its post hooks are held until the write's card is withdrawn; the allow comes after
+      // that. The run must stop on the denial as the host fixes it: one that waited for the denied call to return would never end.
+      let typeCardId: string | undefined;
+      let cardWithdrawn!: () => void;
+      const withdrawn = new Promise<void>((resolve) => { cardWithdrawn = resolve; });
+      const h = harness({ mode: "strict", denySite: true, onSettled: ({ requestId }) => {
+        if (requestId === typeCardId) cardWithdrawn();
+      }, onCard: async (card) => {
         if (card.browserSite) { siteCardShown(); return; }
         if (card.toolName !== BROWSER_TOOL.type) return;
+        typeCardId = card.id;
         await siteCard;
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        await withdrawn;
         setTimeout(releasePostHooks, 100);
       } });
       const opener = await h.agentTab("https://app.example/form");
@@ -4445,7 +4468,7 @@ describe("browser model tools wait for a browser surface", () => {
       windowIdForHostedSession: (sessionId) => (sessionId === "host" ? 1 : null),
       liveOriginSessionId: (sessionId) => (sessionId === "child" ? "host" : undefined),
       tabs: tabs as unknown as Parameters<typeof createBrowserToolSurface<FakeGuest>>[0]["tabs"],
-      pickUploadFiles: async () => null,
+      requestTabOp: async () => ({ ok: false, error: "aborted" }),
       opensAgentTabs: () => true,
       loadActions: async () => { throw new Error("not loaded"); },
     }).modelTools;

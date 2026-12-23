@@ -6,7 +6,6 @@ import type {
 import { APPROVAL_REQUEST_CHANNEL, CHANNELS } from "../contract/app-contract.js";
 import { type ApprovalCardPresenters, presentApproval, presentRequiredApproval } from "../permissions/approval-presentation.js";
 import { contentsForSurface } from "./approval-surfaces.js";
-import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
 
 export const desktopApprovalCardPresenters: ApprovalCardPresenters = {
   retireApproval(target, requestId, resolvedBy) {
@@ -57,47 +56,42 @@ export const desktopApprovalCardPresenters: ApprovalCardPresenters = {
 
 type DialogArgs<Options> = [options: Options] | [parent: BaseWindow, options: Options];
 
-async function presentNativeDialog<T>(
-  kind: string,
-  present: () => Promise<T>,
-  reportInBackground?: () => void,
-): Promise<T | undefined> {
-  return presentApproval(async () => {
-    if (!isBackgroundWindowRuntime()) return present();
-    // Early boot and worker setup import the card presenters before configuration access is needed.
-    const { createLogger } = await import("../lib/logger.js");
-    createLogger("desktop-approval-presentation").info({ kind }, "Native dialog skipped in background window mode");
-    reportInBackground?.();
-    return undefined;
-  });
+/** For background window mode, before the first dialog: nobody can answer a native dialog there, and showing one would take the owner's
+ * foreground. Each is answered as closed: a picker is cancelled and a question gets no button, so no caller can read it as consent. A test
+ * may put its own answer in place. */
+export async function closeNativeDialogs(): Promise<void> {
+  const { dialog } = await import("electron");
+  const skipped = (kind: string) => console.info(`Native ${kind} dialog skipped in background window mode`);
+  dialog.showOpenDialog = async () => { skipped("open"); return { canceled: true, filePaths: [] }; };
+  dialog.showSaveDialog = async () => { skipped("save"); return { canceled: true, filePath: "" }; };
+  dialog.showMessageBox = async () => { skipped("message"); return { response: -1, checkboxChecked: false }; };
+  dialog.showErrorBox = (title, detail) => { writeSync(2, `${title}\n${detail}\n`); };
 }
 
 export async function pickNativeFiles(...args: DialogArgs<OpenDialogOptions>): Promise<OpenDialogReturnValue> {
-  return await presentNativeDialog("open", async () => {
+  return await presentApproval(async () => {
     const { dialog } = await import("electron");
     return args.length === 1 ? dialog.showOpenDialog(args[0]) : dialog.showOpenDialog(args[0], args[1]);
   }) ?? { canceled: true, filePaths: [] };
 }
 
 export async function pickNativeSavePath(...args: DialogArgs<SaveDialogOptions>): Promise<SaveDialogReturnValue> {
-  return await presentNativeDialog("save", async () => {
+  return await presentApproval(async () => {
     const { dialog } = await import("electron");
     return args.length === 1 ? dialog.showSaveDialog(args[0]) : dialog.showSaveDialog(args[0], args[1]);
   }) ?? { canceled: true, filePath: "" };
 }
 
 export async function showNativeMessage(...args: DialogArgs<MessageBoxOptions>): Promise<MessageBoxReturnValue | undefined> {
-  return presentNativeDialog("message", async () => {
+  return presentApproval(async () => {
     const { dialog } = await import("electron");
     return args.length === 1 ? dialog.showMessageBox(args[0]) : dialog.showMessageBox(args[0], args[1]);
   });
 }
 
 export async function showNativeError(title: string, detail: string): Promise<void> {
-  await presentNativeDialog("error", async () => {
+  await presentApproval(async () => {
     const { dialog } = await import("electron");
     dialog.showErrorBox(title, detail);
-  }, () => {
-    writeSync(2, `${title}\n${detail}\n`);
   });
 }

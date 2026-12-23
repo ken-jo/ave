@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import type { CDPSession } from "playwright";
 import { test, expect } from "./fixtures.js";
 import {
@@ -8,7 +6,6 @@ import {
   launchSeededElectron,
   teardownSeededElectron,
 } from "./seeded-electron.js";
-import { localDateKey } from "../../../src/shared/local-date.js";
 import { makeTestT } from "./i18n.js";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
 
@@ -24,53 +21,24 @@ type NavigationProbe = {
   modelText: string;
 };
 
-function writeUsageAudit(aveHome: string): void {
-  const now = new Date();
-  const dateKey = localDateKey(now);
-  const auditDir = path.join(aveHome, "audit");
-  fs.mkdirSync(auditDir, { recursive: true });
-  const rows = [
-    {
-      timestamp: now.toISOString(),
-      sessionId: "navigation-insights-a",
-      type: "turn",
-      route: "openai-compatible/model-alpha",
-      input: "provider and model insight fixture A",
-      tokenUsage: { inputTokens: 1_000, outputTokens: 250 },
-      usageByModel: [{
-        vendorProvider: "openai-compatible",
-        vendorModel: "model-alpha",
-        tokenUsage: { inputTokens: 1_000, outputTokens: 250 },
-      }],
+/** Usage is read from the turns saved with a conversation. */
+function usageRows(now: number) {
+  const turn = { turnDurationMs: 1, toolCount: 0, cumulativeToolMs: 0 };
+  return [
+    { index: 1, role: "assistant", content: "provider and model insight fixture A", createdAt: now, turnSummary: {
+      ...turn, tokensIn: 1_000, freshInputTokens: 1_000, tokensOut: 250, vendorProvider: "openai-compatible", vendorModel: "model-alpha",
+      usageByModel: [{ vendorProvider: "openai-compatible", vendorModel: "model-alpha", tokenUsage: { inputTokens: 1_000, outputTokens: 250 } }],
       subscriptionUsage: [{
-        provider: "codex",
-        model: "subscription-alpha",
-        source: "provider-reported",
-        billable: false,
-        inputTokens: 300,
-        outputTokens: 50,
-        totalTokens: 350,
+        provider: "codex", model: "subscription-alpha", source: "provider-reported", billable: false,
+        inputTokens: 300, outputTokens: 50, totalTokens: 350,
       }],
-    },
-    {
-      timestamp: new Date(now.getTime() + 1_000).toISOString(),
-      sessionId: "navigation-insights-b",
-      type: "turn",
-      route: "lmstudio/model-beta",
-      input: "provider and model insight fixture B",
-      tokenUsage: { inputTokens: 700, outputTokens: 100 },
-      usageByModel: [{
-        vendorProvider: "lmstudio",
-        vendorModel: "model-beta",
-        tokenUsage: { inputTokens: 700, outputTokens: 100 },
-      }],
-    },
+    } },
+    { index: 2, role: "user", content: "second request", createdAt: now },
+    { index: 3, role: "assistant", content: "provider and model insight fixture B", createdAt: now, turnSummary: {
+      ...turn, tokensIn: 700, freshInputTokens: 700, tokensOut: 100, vendorProvider: "lmstudio", vendorModel: "model-beta",
+      usageByModel: [{ vendorProvider: "lmstudio", vendorModel: "model-beta", tokenUsage: { inputTokens: 700, outputTokens: 100 } }],
+    } },
   ];
-  fs.writeFileSync(
-    path.join(auditDir, `${dateKey}.jsonl`),
-    `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`,
-    "utf-8",
-  );
 }
 
 async function readNavigationProbe(cdp: CDPSession): Promise<NavigationProbe> {
@@ -149,12 +117,11 @@ test.describe("navigation and monthly insights under CDP", () => {
         role: "user",
         content: "navigation and insights fixture",
         createdAt: Date.now() - 1_000,
-      }],
+      }, ...usageRows(Date.now())],
     });
     const cdp = await ctx.page.context().newCDPSession(ctx.page);
 
     try {
-      writeUsageAudit(ctx.aveHome);
       await cdp.send("Runtime.enable");
       await cdp.send("Page.enable");
 
@@ -221,7 +188,7 @@ test.describe("navigation and monthly insights under CDP", () => {
       await expect(ctx.page.getByTestId("view-path-current-home")).toBeVisible();
       await ctx.page.getByTestId("sidebar-settings").click();
       await selectSettingsTab(ctx.page, /Chat|채팅/);
-      const privacyToggle = ctx.page.getByRole("checkbox", {
+      const privacyToggle = ctx.page.getByRole("switch", {
         name: t("privacyTab.piiRedactToggleLabel"),
       });
       await expect(privacyToggle).toBeVisible();
@@ -235,7 +202,7 @@ test.describe("navigation and monthly insights under CDP", () => {
       await expect(ctx.page.getByTestId("view-path-current-home")).toBeVisible();
       await ctx.page.getByTestId("sidebar-settings").click();
       await selectSettingsTab(ctx.page, /Chat|채팅/);
-      await expect(ctx.page.getByRole("checkbox", {
+      await expect(ctx.page.getByRole("switch", {
         name: t("privacyTab.piiRedactToggleLabel"),
       })).toHaveAttribute("aria-checked", nextPrivacyState);
 

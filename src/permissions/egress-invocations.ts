@@ -43,6 +43,11 @@ export interface WorkerEgressOwner {
   readonly instanceId?: string;
   /** Offline services never inherit an extension allowlist or model endpoints. */
   readonly network?: "offline";
+  readonly mcpAccess?: {
+    readonly sites: readonly string[];
+    readonly deniedSites: readonly string[];
+    readonly onBlocked: (host: string) => void;
+  };
 }
 
 export type EgressInvocationOwner = ShellEgressOwner | WorkerEgressOwner;

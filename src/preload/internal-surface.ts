@@ -154,6 +154,7 @@ export function buildAveNamespaceExtras() {
       ipcRenderer.invoke(CHANNELS.plugins.configSecretListKeys, pluginId),
   },
   env: {
+    transcriptWindow: process.env.AVE_TRANSCRIPT_WINDOW === "1",
     isDev: process.env.AVE_DEV === "1",
     isE2E: isE2eTestRuntime(),
     enableDevConsole: process.env.AVE_DEV_CONSOLE === "1",

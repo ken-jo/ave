@@ -115,7 +115,7 @@ export interface ToolExecutionContext {
   preparedShellInvocation?: import("./prepared-shell-invocation.js").PreparedShellInvocation;
   /** Host-private: the route sealed for a command typed into the user's own host terminal. `recheck` re-proves, before each write to that
    * terminal, that the route is still the host and its path-policy relaxations are the ones the permission decision saw; it throws otherwise. */
-  hostTerminalRoute?: { recheck(): Promise<void>; refusal(): string | undefined; onLeaseAbandoned(generation: number): boolean };
+  hostTerminalRoute?: { recheck(): Promise<void>; refusal(): string | undefined; ruleVersions?(): readonly import("../core-protocol/messages.js").TerminalRuleVersion[] | undefined; onLeaseAbandoned(generation: number): boolean };
   /** Host-issued native image and environment proof for this exact shell invocation. */
   verifiedHostRead?: true;
   verifiedShellCommand?: import("../permissions/verified-shell-command.js").VerifiedShellCommand;

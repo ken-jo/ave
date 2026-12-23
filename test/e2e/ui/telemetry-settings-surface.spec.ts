@@ -3,7 +3,7 @@ import { openInlineSettings, closeInlineSettings } from './inline-settings.js';
 
 // Exercise consent and endpoint refusal through the real settings boundary.
 test('reporting levels and authorized destinations round-trip without inactive fields', async ({ app, mainWindow }) => {
-  const page = await openInlineSettings(app, mainWindow, 'audit');
+  const page = await openInlineSettings(app, mainWindow, 'diagnostics');
   const readTelemetry = () => page.evaluate(async () => (await window.aveApi.getSettings()).telemetry);
   const level = page.getByTestId('telemetry-level');
   await expect(level).toBeEnabled();
@@ -17,7 +17,7 @@ test('reporting levels and authorized destinations round-trip without inactive f
   const endpoint = page.getByTestId('telemetry-endpoint');
   await endpoint.fill('http://localhost/v1');
   await page.getByTestId('telemetry-endpoint-save').click();
-  await expect(page.locator('[data-settings-section="audit-telemetry"]').getByRole('alert')).toBeVisible();
+  await expect(page.locator('[data-settings-section="diagnostics-telemetry"]').getByRole('alert')).toBeVisible();
   expect((await readTelemetry()).endpoint).toBeUndefined();
   const rejected = await page.evaluate(() => window.aveApi.updateSettings({ telemetry: { crashReportEndpoint: 'http://localhost/crash' } }));
   expect(rejected).toMatchObject({ ok: false, error: 'invalid-telemetry-endpoint' });
@@ -31,18 +31,18 @@ test('reporting levels and authorized destinations round-trip without inactive f
 });
 
 test('a changed native crash destination keeps its restart indicator across settings remount', async ({ app, mainWindow }, testInfo) => {
-  let page = await openInlineSettings(app, mainWindow, 'audit');
+  let page = await openInlineSettings(app, mainWindow, 'diagnostics');
   const bootEndpoint = await page.evaluate(async () => (await window.aveApi.getAppInfo()).bootCrashReportEndpoint);
   const nextEndpoint = 'https://localhost/crash-next';
   expect(bootEndpoint).not.toBe(nextEndpoint);
-  const section = page.locator('[data-settings-section="audit-telemetry"]');
+  const section = page.locator('[data-settings-section="diagnostics-telemetry"]');
   await page.getByTestId('telemetry-crash-endpoint').fill(nextEndpoint);
   await page.getByTestId('telemetry-crash-endpoint-save').click();
   await expect(section.getByTestId('settings-restart-required')).toBeVisible();
   await expect(section.getByTestId('setting-restart-chip')).toBeVisible();
   await closeInlineSettings(app, page);
-  page = await openInlineSettings(app, mainWindow, 'audit');
-  const reopened = page.locator('[data-settings-section="audit-telemetry"]');
+  page = await openInlineSettings(app, mainWindow, 'diagnostics');
+  const reopened = page.locator('[data-settings-section="diagnostics-telemetry"]');
   await expect(reopened.getByTestId('settings-restart-required')).toBeVisible();
   await page.screenshot({ path: testInfo.outputPath('crash-endpoint-restart-required.png') });
   await page.getByTestId('telemetry-crash-endpoint').fill(bootEndpoint ?? '');

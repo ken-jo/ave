@@ -113,25 +113,33 @@ export interface CoreShutdownResult {
 
 // ── Threads and turns ───────────────────────────────────────────────────────
 
-export interface ThreadListResult {
-  readonly threads: JsonObject[];
+/** What a thread request answers, as its channel gives it to the window. A refusal is a reply, not an error. */
+export interface ThreadReplyResult {
+  readonly reply: JsonObject;
+}
+
+export interface ThreadListParams extends CoreRequestParams {
+  readonly options: JsonObject;
+}
+
+/** Reads the live conversation of a loop, or a saved one by its id. */
+export interface ThreadReadParams extends CoreRequestParams {
+  readonly loop?: CoreTurnLoop;
+  readonly threadId?: string;
 }
 
 export interface ThreadIdParams extends CoreRequestParams {
   readonly threadId: string;
 }
 
-export interface ThreadRecordResult {
-  readonly thread: JsonObject;
+export interface ThreadOpenParams extends ThreadIdParams {
+  readonly loop: CoreTurnLoop;
 }
 
 export interface ThreadStartParams extends CoreRequestParams {
+  readonly loop: CoreTurnLoop;
   /** The session options today's session channel takes. */
   readonly options: JsonObject;
-}
-
-export interface ThreadStartResult {
-  readonly threadId: string;
 }
 
 /**
@@ -140,40 +148,79 @@ export interface ThreadStartResult {
  */
 export type CoreTurnLoop = "main" | "side" | `pane:${string}` | `group:${string}`;
 
-/** A keyboard intent main verified; the core re-brands it on the authenticated channel and spends it once. */
+/** Main's single-use record that the user typed or clicked this. The core spends it on arrival, against the text it received. */
 export interface CoreKeyboardIntent {
   readonly intentId: string;
   readonly origin: "user-keyboard";
   readonly textDigest: string;
 }
 
-export interface TurnStartParams extends CoreRequestParams {
-  readonly threadId: string;
-  readonly loop: CoreTurnLoop;
-  readonly input: string;
-  readonly attachments?: CoreArtifactRef[];
-  readonly origin: string;
-  readonly intent?: CoreKeyboardIntent;
-  readonly rolePrompt?: string;
-  readonly thinkingOverride?: string;
-  readonly queueDelivery?: string;
-  readonly clientRequestId: string;
+export interface CoreKeyboardProof {
+  readonly intent: CoreKeyboardIntent;
+  /** The window surface the gesture came from. */
+  readonly surface: CoreSurfaceRef;
 }
 
+/** A turn the window asks for. Main has checked the sender; `keyboard` in the params proves the gesture. */
+export type CoreTurnRequest =
+  | { readonly kind: "send"; readonly payload: JsonObject; readonly interrupt?: "check-session" | "take-over"; readonly ownerInput: boolean }
+  | { readonly kind: "routine"; readonly input: string }
+  | { readonly kind: "edit"; readonly messageId: string; readonly text: string }
+  | { readonly kind: "continue"; readonly threadId: string }
+  /** A side chat send. The core picks the rail or the pane from the surface in the payload. */
+  | { readonly kind: "side"; readonly windowId: number; readonly payload: JsonObject }
+  | { readonly kind: "retry"; readonly enableThinking?: boolean; readonly thinkingBudgetTokens?: number };
+
+/** The attachments of a send, in order. The core resolves each reference once, for this sender and loop only. */
+export interface CoreTurnAttachments {
+  readonly senderId: number;
+  readonly refs: readonly CoreArtifactRef[];
+}
+
+export interface TurnStartParams extends CoreRequestParams {
+  readonly loop: CoreTurnLoop;
+  readonly request: CoreTurnRequest;
+  readonly attachments?: CoreTurnAttachments;
+  readonly keyboard?: CoreKeyboardProof;
+}
+
+/** Sent when the turn settles; its events arrive on the way as `turn/event`. A refusal is an outcome, not an error. */
 export interface TurnStartResult {
-  readonly turnId: string;
-  readonly userMessageId: string;
+  readonly outcome: JsonObject;
 }
 
 export interface TurnSteerParams extends CoreRequestParams {
-  readonly turnId: string;
+  readonly loop: CoreTurnLoop;
   readonly guidance: string;
-  readonly intent?: CoreKeyboardIntent;
+  /** Present when the text is the user's own words. */
+  readonly keyboard?: CoreKeyboardProof;
+}
+
+export interface TurnSteerResult {
+  readonly outcome: string;
+}
+
+/** The side chat is shared by windows, so its callers say which window asks and what they mean. */
+export interface CoreSideTurnOwner {
+  readonly windowId: number;
+  readonly threadId?: string;
+  readonly sendRequestId?: string;
 }
 
 export interface TurnCancelParams extends CoreRequestParams {
-  readonly turnId: string;
-  readonly reason: string;
+  readonly loop: CoreTurnLoop;
+  readonly side?: CoreSideTurnOwner;
+}
+
+export interface TurnInputParams extends CoreRequestParams {
+  readonly loop: CoreTurnLoop;
+  readonly side?: CoreSideTurnOwner;
+  readonly command: JsonValue;
+  readonly keyboard?: CoreKeyboardProof;
+}
+
+export interface TurnInputResult {
+  readonly reply: JsonObject;
 }
 
 /**
@@ -219,17 +266,24 @@ export interface CoreConversationEvent {
 
 export interface TurnEventParams {
   readonly epoch: number;
+  readonly loop: CoreTurnLoop;
   readonly threadId: string;
-  readonly turnId: string;
+  /** Absent for an event outside a turn, such as a manual compaction. */
+  readonly turnId?: string;
   /** Dense per thread; a reloaded consumer re-requests from its last applied seq. */
   readonly seq: number;
   readonly event: CoreConversationEvent;
 }
 
+/** The host-owned input queue of one loop, as its composer shows it. */
+export interface TurnQueueParams {
+  readonly loop: CoreTurnLoop;
+  readonly state: JsonObject;
+}
+
+/** The engine turn ended, before its last frames reach the window. Main stops typing for it. */
 export interface TurnCompletedParams {
   readonly turnId: string;
-  readonly result: "completed" | "failed" | "cancelled" | "interrupted";
-  readonly summary: JsonObject;
 }
 
 export interface ThreadReplayParams extends CoreRequestParams {
@@ -277,29 +331,41 @@ export interface BrowserTabsResult {
   readonly tabs: JsonObject[];
 }
 
-export interface BrowserTabsOpenParams extends CoreRequestParams {
-  readonly request: JsonObject;
+export interface BrowserTabOpParams extends CoreRequestParams {
+  readonly windowId: number;
+  readonly op: JsonObject;
 }
 
-export interface BrowserTabsCloseParams extends CoreRequestParams {
+/** The exact page an action was approved for. Main finds it again and refuses any other. */
+export interface BrowserActionTarget {
+  readonly windowId: number;
   readonly tabId: string;
+  readonly guestId: number;
+  readonly actor?: { readonly sessionId: string; readonly directParentSessionId?: string };
+  readonly leaseId?: string;
+  readonly approval?: { readonly tabId: string; readonly origin: string; readonly documentId: number; readonly controlGeneration: number };
 }
 
 export interface BrowserActionParams extends CoreRequestParams {
-  readonly tabId: string;
-  /** Main re-checks guest liveness and this lease before acting. */
-  readonly lease: string;
-  /** One typed page action. */
-  readonly action: JsonObject;
+  readonly target: BrowserActionTarget;
+  readonly action: "prepare" | "snapshot" | "readText" | "screenshot" | "capturePreview" | "waitFor" | "hover" | "drag" | "select" | "scroll"
+    | "upload" | "click" | "clickAt" | "type" | "pressKey" | "evalPage" | "navigate" | "fetchPage";
+  /** `args`: the action's own arguments in order; an absent one is null. */
+  readonly input: JsonObject;
+  /** Main asks core before each page load and popup of this action. */
+  readonly gated?: true;
+  /** Main names the element it is about to reach with `browser/action.target`. */
+  readonly observed?: true;
 }
 
-export interface BrowserCaptureParams extends CoreRequestParams {
-  readonly tabId: string;
-  readonly request: JsonObject;
-}
+/** `done`: the action's `value`, and as `page` where an input action left the tab. */
+export type BrowserActionResult = { readonly done: JsonObject }
+  | { readonly code: string; readonly message: string; readonly committed: boolean };
 
-export interface BrowserCaptureResult {
-  readonly artifact: CoreArtifactRef;
+export interface BrowserObservedTargetParams {
+  readonly leaseId: string;
+  readonly element: JsonObject;
+  readonly downloadUrl?: string;
 }
 
 export interface BrowserSiteAuthorizeParams extends CoreRequestParams {
@@ -320,10 +386,22 @@ export interface BrowserCodeCallParams extends CoreRequestParams {
 export interface DialogPickParams extends CoreRequestParams {
   readonly pluginId?: string;
   readonly parentWindowId?: number;
+  /** Title, filters and what may be picked. */
+  readonly options?: JsonObject;
 }
 
 export interface DialogPickResult {
   readonly paths: string[];
+}
+
+export interface DialogSaveParams extends CoreRequestParams {
+  readonly parentWindowId?: number;
+  readonly options: JsonObject;
+}
+
+export interface DialogSaveResult {
+  /** Absent when the person cancelled. */
+  readonly path?: string;
 }
 
 export interface DialogMessageParams extends CoreRequestParams {
@@ -355,12 +433,32 @@ export interface SettingsSnapshotResult {
 
 export interface SettingsPatchParams extends CoreRequestParams {
   readonly patch: JsonObject;
-  readonly caller: string;
+  /** Paths of the settings this patch clears. JSON has no "undefined", so a cleared member is named here and left out of the patch. */
+  readonly cleared: readonly string[][];
+  /** The window layout. Main checks which window sent it and binds its tabs, so it never travels inside the patch. */
+  readonly mainLayout?: JsonObject;
+}
+
+/** The new snapshot, or the refusal. */
+export interface SettingsPatchResult {
+  readonly reply: JsonValue;
 }
 
 export interface SettingsChangedParams {
-  readonly sections: string[];
   readonly snapshot: JsonObject;
+}
+
+/** What the operating system holds for Ave: the global shortcut and the login item. */
+export interface AppStartupParams {
+  readonly shortcuts: JsonObject;
+  readonly launchAtStartup: boolean;
+  readonly launchMinimized: boolean;
+}
+
+/** A hint that a subscription runtime's status changed: windows read it again. */
+export interface SubscriptionChangedParams {
+  readonly provider: string;
+  readonly revision: number;
 }
 
 export interface ResolveProxyParams extends CoreRequestParams {
@@ -431,19 +529,72 @@ export interface UiOpenExternalParams extends CoreRequestParams {
   readonly url: string;
 }
 
+// ── State the user keeps ────────────────────────────────────────────────────
+
+export interface MemoryProgressParams {
+  /** The number main gave the request; main knows the page behind it. */
+  readonly request: number;
+  readonly of: "build" | "model";
+  readonly progress: JsonObject;
+}
+
+export type StateChangedParams =
+  /** Only "read it again": pairing codes, bot names and conversations stay out of notices. */
+  | { readonly change: "telegram" | "tailnetSharing" | "prompts" }
+  | { readonly change: "sessionTasks" | "sessionGoal"; readonly payload: JsonObject };
+
 // ── MCP, terminal, app state ────────────────────────────────────────────────
 
 export interface McpServerDisconnectedParams {
   readonly serverId: string;
 }
 
-export interface TerminalTypeParams extends CoreRequestParams {
+/** What changed about the installed extensions, for the windows that list them. */
+export type ExtensionChangedParams =
+  | { readonly change: "enabled"; readonly payload: { readonly pluginId: string; readonly enabled: boolean } }
+  | { readonly change: "uninstalled"; readonly payload: { readonly slug: string; readonly success: boolean; readonly error?: string } }
+  | { readonly change: "runtime"; readonly payload: { readonly pluginId: string } }
+  /** Installed content or the catalog changed; windows read it again. */
+  | { readonly change: "content" | "catalog" }
+  | { readonly change: "syncProgress" | "installProgress" | "updates" | "updateStatus"; readonly payload: JsonValue }
+  /** What the start-up pass installed, and how it stands. Main keeps both for windows that open later. */
+  | { readonly change: "bootInstalls" | "bootstrap"; readonly payload: JsonObject };
+
+export interface TerminalTarget {
+  readonly windowId: number;
+  readonly tabId: string;
+  readonly terminalSessionId: string;
   readonly sessionId: string;
+  readonly turnId: string;
+}
+
+export interface TerminalRuleVersion {
+  readonly filePath: string;
+  readonly digest: string | null;
+  readonly withheld?: true;
+}
+
+/** The shell, directory and control an approved command was sealed to. */
+export interface TerminalTypeTarget extends TerminalTarget {
+  readonly shell: "zsh" | "bash";
+  readonly cwd: string;
+  readonly physicalCwd: string;
+  readonly cwdDevice: string;
+  readonly cwdInode: string;
+  readonly controlGeneration: number;
+}
+
+export interface TerminalTypeParams extends CoreRequestParams {
+  readonly target: TerminalTypeTarget;
   readonly command: string;
+  /** Main refuses each write once one of these files changed. */
+  readonly rules: readonly TerminalRuleVersion[];
 }
 
 export interface TerminalDisclosureWaitParams extends CoreRequestParams {
-  readonly request: JsonObject;
+  readonly target: TerminalTarget;
+  readonly blockId: number;
+  readonly waitMs: number;
 }
 
 export interface TerminalBlocksParams {
@@ -461,7 +612,15 @@ export interface AppInvokeParams extends CoreRequestParams {
   /** An app command id from the shared app command table. */
   readonly commandId: string;
   readonly args: JsonObject;
+  /** Present for a command only the user may give; its digest covers the command id and the arguments. */
+  readonly keyboard?: CoreKeyboardProof;
 }
+
+/** A permission state windows show has changed. Except for the mode and the suggestion it is a hint: windows read again. */
+export type PermissionChangedParams =
+  | { readonly change: "config" | "sandbox" | "home-trust" }
+  | { readonly change: "mode"; readonly mode: string }
+  | { readonly change: "review-suggestion"; readonly suggestion: JsonObject };
 
 // ── Flow control ────────────────────────────────────────────────────────────
 
@@ -498,6 +657,8 @@ export interface CardRetirementParams extends CoreRequestParams {
 
 export interface EffectCheckParams extends CoreRequestParams {
   readonly requestId: number;
+  /** A page the effect would load, or open as a popup. Absent, the request itself is checked again. */
+  readonly question?: { readonly url: string; readonly popup?: true };
 }
 
 export interface QuestionAnswerParams extends CoreRequestParams {

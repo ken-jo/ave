@@ -38,7 +38,7 @@ import { showConfigurationBootError } from "./main/configuration-boot-error.js";
 import { showNativeError } from "./main/desktop-approval-presentation.js";
 import { updateSplashStatus, waitForMinimumBootstrapSplash } from "./main/bootstrap-splash.js";
 import { SPLASH_HANDOFF_STATUS_KEY } from "./main/bootstrap-splash-markup.js";
-import { createAppBeforeQuitHandler, registerShutdownHook, registerTransportShutdown } from "./main/app-quit.js";
+import { createAppBeforeQuitHandler, registerShutdownHook } from "./main/app-quit.js";
 import type { AppServices } from "./boot/types.js";
 import {
   createWindow,
@@ -53,7 +53,6 @@ import { configureNativeWindowCoordinator } from "./main/native-window-coordinat
 import { readStartupLaunchState } from "./main/startup-launch.js";
 import { HIDDEN_LAUNCH_ARG } from "./shared/startup-launch-args.js";
 import { reconcileOsIntegrationOnBoot } from "./main/reconcile-os-integration.js";
-import { getAveAppVersion } from "./shared/app-version.js";
 import { installNativeEditContextMenu } from "./main/native-edit-context-menu.js";
 import { handleAveUri, aveDevLog } from "./main/ave-deep-link.js";
 import {
@@ -63,11 +62,7 @@ import {
   EXEC_USAGE_EXIT_CODE,
   execModeRequested,
   parseExecFlags,
-  readAllStdin,
-  runExecTurn,
-  waitForExecRelease,
 } from "./main/exec-mode.js";
-import { isAuthorizedWorkspaceProjectRoot } from "./main/project-root-authorization.js";
 import {
   initializeWorkloadBroker,
   isActiveWorkloadBrokerCwd,
@@ -276,7 +271,7 @@ async function main() {
   }
 
   // The headless request runs against the freshly booted service graph. An
-  // explicitly retained session waits for release inside runExecTurn; every
+  // explicitly retained session waits for release inside runCoreExec; every
   // completed request then takes the ordinary shutdown path below.
   //
   // `app.quit()` rather than `app.exit()` — unlike the smoke flag above, this
@@ -284,24 +279,9 @@ async function main() {
   // is what flushes the session transcript and the audit log, and a hard exit
   // would drop exactly the record a benchmark run came to produce.
   if (execRequest !== null) {
-    const { runWithSkillMemoryOwnerInput } = await import("./memory/skill-memory-service.js");
+    const { runCoreExec } = await import("./main/run-core-exec.js");
     if (isAppQuitRequested()) return;
-    process.exitCode = await runExecTurn(
-      {
-        conversationLoop: services.conversationLoop,
-        runWithSkillMemoryOwnerInput,
-        permissionManager: services.conversationLoop.permissionManager,
-        approvalGate: services.approvalGate,
-        settingsService: services.settingsService,
-        stdout: process.stdout,
-        stderr: process.stderr,
-        readStdin: readAllStdin,
-        isAuthorizedProjectRoot: isAuthorizedWorkspaceProjectRoot,
-        waitForRelease: waitForExecRelease,
-        flushTelemetry: services.flushTracing,
-      },
-      execRequest,
-    );
+    process.exitCode = await runCoreExec(services, execRequest);
     if (isAppQuitRequested()) return;
     app.quit();
     return;
@@ -311,10 +291,8 @@ async function main() {
   const {
     localMemoryEmbeddings, applySettingsPatchFromMain, broadcastSettingsFromMain, broadcastSettingsSnapshot,
     deleteConversations, isConversationHeldByTurn, setPluginEnabledState, uninstallPluginAndBroadcast,
-    previewWorkspaceRootRemoval, removeWorkspaceRoot, createConversationSurfaceRuntime, createConversationCommandPort,
-    createA2ALoopbackRuntime, maybeStartLocalApiServer, stopLocalApiServer,
-    maybeStartRemoteA2AReceiverServer, stopRemoteA2AReceiverServer, maybeStartTailnetObserverServer,
-    stopTailnetObserverServer, loadTailnetObserverConfig, createTailnetObserverConfigService,
+    previewWorkspaceRootRemoval, removeWorkspaceRoot, startCore,
+    maybeStartRemoteA2AReceiverServer, stopRemoteA2AReceiverServer, loadTailnetObserverConfig, createTailnetObserverConfigService,
     createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
     stopTelegramBridgeServer, createTelegramConnectionStore, createNetworkOnlineSource, createTelegramConnectionService,
     reconcileTelegramActorKey, startTelegramConnectionActivation, telegramConversationDigest, telegramConversationDigestFor,
@@ -322,13 +300,14 @@ async function main() {
     throw new DesktopIpcLoadError("Could not load desktop IPC", { cause });
   });
   if (isAppQuitRequested()) return;
-  registerTransportShutdown({
-    stopLocalApiServer, stopTailnetObserverServer, stopTelegramBridgeServer, stopRemoteA2AReceiverServer,
-  });
-
-  // One host-owned source for every main-conversation surface. It outlives the
-  // opt-in Local API transport so Electron remains the canonical producer.
-  const conversationSurfaceRuntime = createConversationSurfaceRuntime();
+  // One host-owned event source and command entrypoint for every main-conversation surface. They outlive the
+  // opt-in listeners, so Electron remains the canonical producer.
+  const core = startCore(
+    services,
+    { encryption: desktopSecretEncryption, getMainWindow: () => getMainWindow(), getAppWindows },
+    { stopTelegramBridgeServer, stopRemoteA2AReceiverServer },
+  );
+  const { conversationSurfaceRuntime, conversationCommandPort } = core;
   // Developer flag only (design §7.1 M1): with AVE_PERF_TRACE unset no histogram exists.
   installTurnEventLoopTrace({
     enabled: readDevelopmentEnvVar("AVE_PERF_TRACE") === "1",
@@ -338,17 +317,6 @@ async function main() {
     onWriteError: (error) => log.warn({ err: error }, "perf trace: event-loop dump failed"),
   });
 
-  // Commands, like events, have one host-owned entrypoint. Surface adapters
-  // receive this instance rather than recreating their own send path.
-  const conversationCommandPort = createConversationCommandPort(
-    {
-      ...services,
-      getMainWindow: () => getMainWindow(),
-      getAppWindows,
-      conversationSurfaceRuntime,
-    },
-    conversationSurfaceRuntime,
-  );
   // Pairing/share state is created once at boot and injected into both local
   // owner controls and the Tailnet listener. A failed OS-encrypted setup never
   // falls back to a second runtime or a plaintext identity secret.
@@ -501,14 +469,9 @@ async function main() {
   // #1436: start the OPT-IN loopback local API server (OFF by default; enabled
   // via Settings → system.localApiServer OR env AVE_LOCAL_API=1). Wrapped in
   // try/catch so this aux transport can NEVER brick app boot — when the gate is
-  // off maybeStartLocalApiServer returns null immediately (no code path throws).
+  // off startLocalApi returns null immediately (no code path throws).
   try {
-    const localApi = await maybeStartLocalApiServer({
-      services,
-      getMainWindow: () => getMainWindow(),
-      getAppWindows,
-      conversationCommandPort,
-      conversationSurfaceRuntime,
+    const localApi = await core.startLocalApi({
       settings: { applyPatch: applySettingsPatchFromMain, broadcast: broadcastSettingsFromMain },
       mutations: (ipc) => ({
         deleteConversations,
@@ -518,18 +481,6 @@ async function main() {
         setPluginEnabled: (pluginId, enabled) => setPluginEnabledState(ipc, pluginId, enabled),
         uninstallPlugin: (pluginId) => uninstallPluginAndBroadcast(ipc, pluginId),
       }),
-      createA2ARouter: ({ approveAgentAction }) => {
-        const project = services.conversationLoop.getSessionProjectContext();
-        return createA2ALoopbackRuntime({
-          services,
-          project: {
-            root: project.projectRoot ?? services.conversationLoop.getSessionExecutionCwd(),
-            ...(project.projectName ? { name: project.projectName } : {}),
-          },
-          appVersion: getAveAppVersion(),
-          approveAgentAction,
-        });
-      },
       log: (m) => log.info(m),
     });
     if (localApi) log.info(`local API server listening on 127.0.0.1:${localApi.port}`);
@@ -542,15 +493,9 @@ async function main() {
   // read-only unless the boot environment explicitly enables the narrow
   // controller capability; it never exposes Local API/A2A or configures Serve.
   try {
-    const observer = await maybeStartTailnetObserverServer({
-      encryption: desktopSecretEncryption,
-      conversationSurfaceRuntime,
-      conversationCommandPort,
-      getCurrentConversationId,
-      workDecisions: services.tailnetWorkDecisions,
+    const observer = await core.startTailnetSurface({
       tailnetPairedSharingRuntime: tailnetPairedSharingBootstrapUnavailable
         ? null : tailnetPairedSharingRuntime,
-      isConversationBusy: () => conversationSurfaceRuntime.activity.isBusy(),
       // An own-device pairing the owner never clicked to approve is still a
       // grant, so it lands in the same audit log every other one does.
       log: (message) => log.info(message),
@@ -855,6 +800,8 @@ app.on("activate", () => {
 // has flushed the transcript, the audit log and the trace, which is why the
 // exec branch keeps `app.quit()` and the code is applied here rather than there.
 app.on("will-quit", (event) => {
+  // After a cleanup the file log is closed, so this usually reaches the console log only.
+  log.info("app will quit");
   if (execRequest === null && !guiBootstrapFailed) return;
   if (typeof process.exitCode !== "number") return;
   event.preventDefault();

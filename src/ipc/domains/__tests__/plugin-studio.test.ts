@@ -30,6 +30,7 @@ import { setPluginWorkerConfinementRequestedAtBoot, __resetSandboxRequestedAtBoo
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import * as windowsPathFacts from "../../../shared/windows-path-facts.js";
 import { registerAppHandlers } from "../app.js";
+import { expectForeignFramesRefused } from "./test-helpers.js";
 
 vi.mock("node:fs/promises", { spy: true });
 vi.mock("node:os", { spy: true });
@@ -90,6 +91,10 @@ async function invoke(channel: string, event: unknown, ...args: unknown[]): Prom
 }
 
 describe("plugin Studio IPC", () => {
+  it("refuses a page that is not the app's on every channel of the domain, before anything reaches the core", async () => {
+    await expectForeignFramesRefused(handlers, 20);
+  });
+
   it("requires link scope before opening the folder picker", async () => {
     await expect(invoke(CHANNELS.pluginStudio.linkLocalFolder, hostFrameEvent())).resolves.toMatchObject({
       ok: false, code: "invalid-request", message: "Local folder scope is invalid",
@@ -274,7 +279,7 @@ describe("plugin Studio IPC", () => {
     setPluginWorkerConfinementRequestedAtBoot(true);
     setAveHomePrivacyAtBoot({ enforcement: "none", home: root, category: "read-back-failed", reason: "fixture" });
     expect(await previewReviewedFolder(studio))
-      .toMatchObject({ ok: true, value: { name: "team-kit", hookConfinement: expect.stringMatching(/user-permissions|sandboxed/u) } });
+      .toMatchObject({ ok: true, value: { name: "team-kit", startConfinement: expect.stringMatching(/^(?:ask|refused)$/u) } });
   });
 
   it("registers every declared channel and refuses a plugin shell", async () => {
@@ -297,6 +302,16 @@ describe("plugin Studio IPC", () => {
     expect(reload).toHaveBeenCalledOnce();
     const replay = await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), previewResult.value.previewId, []);
     expect(replay).toMatchObject({ ok: false });
+  });
+
+  it("spends one preview on one of two installs that arrive together", async () => {
+    const studio = new PluginStudioStore();
+    const created = await studio.writeDraft({ name: "team-kit", version: "1.0.0", description: "A team plugin", files: [] });
+    await studio.reviewDraft("team-kit", created.treeDigest);
+    const { value: { previewId } } = await previewReviewedFolder(studio) as { value: { previewId: string } };
+    const answers = await Promise.all([1, 2].map(() => invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), previewId, [])));
+    expect(answers).toMatchObject([{ ok: true }, { ok: false, code: "invalid-request" }]);
+    expect(content.list()).toHaveLength(1);
   });
 
   it("keeps the connector value projection in the host renderer and rejects stale confirmations", async () => {
@@ -395,10 +410,10 @@ describe("plugin Studio IPC", () => {
     expect(adapted.errors).toEqual([]);
     await studio.reviewDraft("team-kit", adapted.treeDigest);
     const first = await previewReviewedFolder(studio) as { ok: true; value: { previewId: string;
-      components: { hooks: Array<{ digest: string }> }; hookConfinement: string } };
+      components: { hooks: Array<{ digest: string }> }; startConfinement: string } };
     expect(first.ok).toBe(true);
     expect(first.value.components.hooks).toHaveLength(1);
-    expect(first.value.hookConfinement).toMatch(/sandboxed|user-permissions/);
+    expect(first.value.startConfinement).toBe("off");
     expect(await invoke(CHANNELS.pluginStudio.installFromFile, hostFrameEvent(), first.value.previewId,
       [{ kind: "hook", index: 0, digest: "0".repeat(64) }])).toMatchObject({ ok: false, code: "invalid-request" });
     const second = await previewReviewedFolder(studio) as typeof first;
@@ -930,6 +945,8 @@ it("opens the fixed user authoring directory only from the host renderer", async
     expect(await handler(hostFrameEvent(), "/other/path")).toEqual({ ok: true, value: null });
     expect(shell.openPath).toHaveBeenCalledWith(join(userHome, ".agents"));
     expect((await fs.stat(join(userHome, ".agents"))).isDirectory()).toBe(true);
+    vi.mocked(shell.openPath).mockResolvedValueOnce("no application");
+    expect(await handler(hostFrameEvent())).toEqual({ ok: false, code: "unavailable", message: "Could not open the authoring directory" });
   } finally {
     homeDirectory.mockRestore();
   }

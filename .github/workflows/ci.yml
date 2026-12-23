@@ -1,7 +1,7 @@
 name: CI
 # Patch and category PRs use trusted affected tests plus change-triggered domain
 # checks. Native platforms run on backend/global changes. Unknown impact
-# keeps full verification. Tags, nightly and manual
+# keeps full verification. Pushes to main, tags, nightly and manual
 # dispatch run the full suite; nightly and manual dispatch enforce coverage.
 # scripts/run-ci-suite.mjs owns selection and records the decision in summaries.
 on:
@@ -133,13 +133,8 @@ jobs:
         id: plan
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
-        # The same base the documentation classifier diffs from. A push plans
-        # over everything since `before`, so a multi-commit or rebase-merged
-        # push is classified as a whole; scripts/run-ci-suite.mjs plans full
-        # when it is missing, zero or not an ancestor of HEAD. A pull request
-        # plans over its merge commit's first parent.
-        env:
-          AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        # A pull request plans over its merge commit's first parent. A push
+        # runs everything.
         run: |
           mkdir -p "$RUNNER_TEMP/ci-plan"
           node scripts/run-ci-suite.mjs --write-plan "$RUNNER_TEMP/ci-plan/ci-plan.json"
@@ -150,15 +145,12 @@ jobs:
         id: tiers
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
-        env:
-          AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: node scripts/plan-vitest-tiers.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"
       - name: Plan path-filtered CI jobs
         id: jobs
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         env:
-          AVE_CI_DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           AVE_CI_PLATFORM_CHECKS: ${{ steps.plan.outputs.platform_checks }}
           AVE_CI_WINDOWS_TIER_TESTS: ${{ steps.tiers.outputs.windows_tiers != '' }}
         run: node scripts/plan-ci-jobs.mjs "$RUNNER_TEMP/ci-plan/ci-plan.json"
@@ -443,6 +435,20 @@ jobs:
           mkdir -p "$task_home/tmp" test-results/background
           export HOME="$task_home" AVE_HOME="$task_home/.ave" TMPDIR="$task_home/tmp"
           xvfb-run -a -s '-screen 0 1600x1000x24' bun run test:ui-e2e ui/approval-dialog.spec.ts ui/background-focus.spec.ts --retries=0 --reporter=list,json --output=test-results/background/cases
+      - name: Verify file and network permission decisions
+        timeout-minutes: 5
+        working-directory: ave
+        env:
+          AVE_E2E_OS_FOCUS: "0"
+          PLAYWRIGHT_JSON_OUTPUT_NAME: ${{ github.workspace }}/ave/test-results/background/permission-results.json
+        run: |
+          set -euo pipefail
+          started=$SECONDS
+          trap 'echo "Permission decision UI wall time: $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"' EXIT
+          task_home=$(mktemp -d "$RUNNER_TEMP/permission-ui-home.XXXXXX")
+          mkdir -p "$task_home/tmp" test-results/background
+          export HOME="$task_home" AVE_HOME="$task_home/.ave" TMPDIR="$task_home/tmp"
+          xvfb-run -a -s '-screen 0 1600x1000x24' bun run test:ui-e2e ui/denied-write-retry.spec.ts ui/file-approval-cards.spec.ts ui/tainted-project-read.spec.ts ui/approval-egress.spec.ts ui/external-network-block.spec.ts --retries=0 --reporter=list,json --output=test-results/background/permission-cases
       - name: Upload background UI evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -517,9 +523,9 @@ jobs:
         # only as fixtures or mocked installer inputs.
         #
         # Test-only PRs run changed suites in their existing jobs. Test helpers,
-        # setup and fixtures use the existing suite planner. Main pushes plan
-        # over before..HEAD and category merges use affected selection.
-        # Unresolved diffs, tags, schedule and dispatch run full.
+        # setup and fixtures use the existing suite planner. Category merges
+        # use affected selection. Unresolved diffs, pushes to main, tags,
+        # schedule and dispatch run full.
         # Only schedule and dispatch instrument coverage and enforce thresholds.
         # The step summary names the mode and the rule that chose it.
         #
@@ -1915,7 +1921,7 @@ jobs:
       group: ci-platform-${{ github.workflow }}-macos-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'latest' || github.run_id }}-${{ matrix.shard }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     # Selected backend/global patches and full runs keep the complete native
-    # list. Renderer-only patches do not allocate a platform runner.
+    # list. Renderer-only pull requests do not allocate a platform runner.
     needs: build
     if: needs.build.outputs.platform_checks == 'true'
     # GitHub-hosted runner, as every job is; see workflow-runner-policy.ts.
@@ -2148,7 +2154,7 @@ jobs:
       group: ci-platform-${{ github.workflow }}-linux-${{ github.event_name }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'latest' || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     # Selected backend/global patches and full runs keep the complete native
-    # list. Renderer-only patches do not allocate a platform runner.
+    # list. Renderer-only pull requests do not allocate a platform runner.
     needs: build
     if: needs.build.outputs.platform_checks == 'true'
     # The architecture of `build-and-test`, so the native-module cache key below

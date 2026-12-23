@@ -4,6 +4,7 @@ import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js
 // Shared chat handlers remain transport-independent; wrappers own sender and gesture validation.
 import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
+import type { VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import type { ChatInputOrigin, ChatSendPayload, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import {
   INPUT_ATTESTATION_REFUSED,
@@ -13,12 +14,12 @@ import {
   isRemoteControllerAuthorityCurrent,
   isUserKeyboardOrigin,
 } from "../../shared/chat-origin.js";
-import { mintUserKeyboardIntent, receiveUserKeyboardIntent, type VerifiedUserKeyboardIntent } from "../../shared/keyboard-intent.js";
 import { normalizeLocalUserContentParts } from "../../main/subscription-attachment-input.js";
 import type { ActiveRolePrompt } from "../../data/role-presets.js";
 import { PERSONA_PROMPT_ID_ALLOWLIST } from "../../main/persona-prompt-store.js";
 import { redactForLLM } from "../../audit/dlp-filter.js";
-import type { GenericMessage, UserContentPart } from "../../engine/llm/types.js";
+import { redactOutgoingContent } from "../../audit/outgoing-dlp.js";
+import type { GenericMessage } from "../../engine/llm/types.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import type { LiveChatHistory, RestoredSubAgentRow, SavedChatHistory } from "../../shared/chat-history-types.js";
 import type { TurnResult } from "../../engine/conversation-loop.js";
@@ -332,95 +333,13 @@ function resolvePluginPromptScope(
   return new Set([template.packageName]);
 }
 
-export type PreparedOutgoingTurn = ReturnType<typeof redactOutgoingContent> & {
-  userKeyboardIntent?: VerifiedUserKeyboardIntent;
-};
-
-/** Bind the final redacted input before publishing any notice or changing replay history. */
-export function prepareOutgoingTurn(
-  settingsService: IpcDeps["settingsService"],
-  input: string,
-  attachments: UserContentPart[] | undefined,
-  keyboard?: {
-    gesture: unknown;
-    surface: ChatSendContext["keyboardSurface"];
-    sessionId: string;
-    loop: IpcDeps["conversationLoop"];
-  },
-): PreparedOutgoingTurn | typeof INPUT_ATTESTATION_REFUSED {
-  const redacted = redactOutgoingContent(settingsService, input, attachments);
-  let userKeyboardIntent: VerifiedUserKeyboardIntent | undefined;
-  if (keyboard) {
-    const { gesture, sessionId, loop, surface } = keyboard;
-    try {
-      const record = mintUserKeyboardIntent(gesture, sessionId, redacted.input, surface);
-      userKeyboardIntent = receiveUserKeyboardIntent(record, loop.getSessionId(), redacted.input, surface);
-    } catch (error) {
-      if (error instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
-      throw error;
-    }
-  }
-  return { ...redacted, userKeyboardIntent };
-}
-
-// Redact input and text attachments as separate DLP spans immediately before provider work.
-function redactOutgoingContent(
-  settingsService: IpcDeps["settingsService"],
-  input: string,
-  attachments: UserContentPart[] | undefined,
-) {
-  const privacy = settingsService.get("privacy");
-  if (!privacy?.piiRedactEnabled) return { input, attachments, totalCount: 0, counts: {} };
-
-  let effectiveInput = input;
-  let effectiveAttachments = attachments;
-  let totalCount = 0;
-  const counts: Record<string, number> = {};
-  const addResult = (result: ReturnType<typeof redactForLLM>) => {
-    totalCount += result.totalCount;
-    for (const [kind, count] of Object.entries(result.counts)) {
-      counts[kind] = (counts[kind] ?? 0) + count;
-    }
-  };
-
-  const inputResult = redactForLLM(input);
-  addResult(inputResult);
-  if (inputResult.totalCount > 0) effectiveInput = inputResult.redacted;
-
-  if (attachments) {
-    for (let index = 0; index < attachments.length; index += 1) {
-      const part = attachments[index]!;
-      if (part.type !== "text") continue;
-      const result = redactForLLM(part.text);
-      addResult(result);
-      if (result.totalCount === 0) continue;
-      const redactedAttachments =
-        effectiveAttachments === attachments
-          ? [...attachments]
-          : effectiveAttachments ?? [...attachments];
-      redactedAttachments[index] = { ...part, text: result.redacted };
-      effectiveAttachments = redactedAttachments;
-    }
-  }
-
-  if (totalCount > 0) {
-    log.warn({ counts }, `outgoing turn content redacted — count=${totalCount}`);
-  }
-
-  return { input: effectiveInput, attachments: effectiveAttachments, totalCount, counts };
-}
-
-export function reportRedaction(sink: ConversationStreamEventSink, result: ReturnType<typeof redactOutgoingContent>): void {
-  if (result.totalCount > 0) sink({ kind: "privacy.redacted", count: result.totalCount, byKind: result.counts });
-}
-
 export function sanitizeOutgoingInput(
   settingsService: IpcDeps["settingsService"],
   sink: ConversationStreamEventSink,
   input: string,
 ): string {
   const result = redactOutgoingContent(settingsService, input, undefined);
-  reportRedaction(sink, result);
+  if (result.totalCount > 0) sink({ kind: "privacy.redacted", count: result.totalCount, byKind: result.counts });
   return result.input;
 }
 
@@ -466,8 +385,8 @@ export async function markMainActiveAfterTurn(
 }
 
 export interface ChatSendContext {
-  /** Validated desktop sender, never read from the message body. */
-  keyboardSurface?: import("../../permissions/approval-surface-registry.js").SurfaceRef | null;
+  /** The proof the core received with this send, never read from the message body. */
+  keyboardIntent?: VerifiedUserKeyboardIntent;
   createStreamEventSink: (streamId: number, sendRequestId?: string) => ConversationStreamEventSink;
   allocateStreamId: () => number;
   trackStreamTurn: (factory: (signal?: AbortSignal) => Promise<ChatSendResult>) => Promise<ChatSendResult>;
@@ -486,7 +405,7 @@ export async function handleChatSend(
   payload: unknown,
   ctx: ChatSendContext,
 ): Promise<ChatSendResult> {
-  const { conversationLoop, settingsService, personaPromptStore } = deps;
+  const { conversationLoop, personaPromptStore } = deps;
   if (!isRemoteControllerAuthorityCurrent(ctx.remoteControllerAuthority)) {
     return { ok: false, error: "remote-controller-revoked" };
   }
@@ -549,16 +468,7 @@ export async function handleChatSend(
         return { ok: false, error: "remote-controller-revoked" };
       }
       if (ctx.queueAdmission && !ctx.queueAdmission.canEnter()) return { ok: false, error: "queue-blocked" };
-      const sanitized = prepareOutgoingTurn(settingsService, expanded.input, validated, inputOrigin === "user-keyboard" ? {
-        gesture: { inputOrigin, userActivation }, sessionId: expectedSessionId, loop: conversationLoop, surface: ctx.keyboardSurface,
-      } : undefined);
-      if ("error" in sanitized) return sanitized;
-      reportRedaction(sink, sanitized);
-      const queueDisplayText = ctx.queueAdmission?.displayText;
-      const displayText = queueDisplayText !== undefined
-        ? redactOutgoingDisplayText(settingsService, queueDisplayText)
-        : expanded.displayText === undefined ? undefined
-          : sanitizeOutgoingInput(settingsService, sink, expanded.displayText);
+      const displayText = ctx.queueAdmission?.displayText ?? expanded.displayText;
       // No await may separate the last authority check from the model effect.
       if (!isRemoteControllerAuthorityCurrent(ctx.remoteControllerAuthority)) {
         return { ok: false, error: "remote-controller-revoked" };
@@ -567,18 +477,21 @@ export async function handleChatSend(
       turnEntered = true;
       const result = await runStreamedTurn(
         conversationLoop,
-        sanitized.input,
+        expanded.input,
         ctx.queueAdmission ? event => {
           if (event.kind === "turn.started") ctx.queueAdmission?.enter();
           completion.sink(event);
         } : completion.sink,
         {
+          settingsService: deps.settingsService,
           ...(ctx.queueAdmission ? { hostSubmitted: true as const, queueDelivery: ctx.queueAdmission.delivery } : {}),
-          attachments: sanitized.attachments,
+          attachments: validated,
           inputOrigin,
+          ...(inputOrigin === "user-keyboard" ? {
+            keyboard: { intent: ctx.keyboardIntent, sessionId: expectedSessionId },
+          } : {}),
           ...(inputOrigin === "user-keyboard" || inputOrigin === "queue-auto"
             ? { suggestionInput: displayText ?? input, afterCompletion: completion.afterPublish } : {}),
-          ...(sanitized.userKeyboardIntent ? { userKeyboardIntent: sanitized.userKeyboardIntent } : {}),
           ...(displayText === undefined ? {} : { displayText }),
           ...((inputOrigin === "user-keyboard" && userActivation === true || ctx.remoteControllerAuthority !== undefined)
             ? { requestAnchorRawIntent: input }
@@ -607,9 +520,10 @@ export async function handleChatSend(
         throw error;
       });
       await acknowledgeParentMailboxAfterTurn(deps, mailboxTurn, result);
-      await markMainActiveAfterTurn(deps, sanitized.input, inputOrigin);
+      await markMainActiveAfterTurn(deps, expanded.input, inputOrigin);
       return result;
     } catch (error) {
+      if (error instanceof InputAttestationError) return INPUT_ATTESTATION_REFUSED;
       if (turnEntered || !abortSignal?.aborted) {
         if (ctx.queueAdmission) completion.failHostSubmittedTurn();
         throw error;

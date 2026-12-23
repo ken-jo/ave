@@ -1520,6 +1520,19 @@ describe("PluginBundleLifecycle approval carry-forward (design §18.7.3)", () =>
     return { ...base, lifecycle, release, row, owned };
   }
 
+  it("names the install source as the publisher of a bundled server", async () => {
+    const { lifecycle, cacheRoot } = await updatable();
+    await lifecycle.activate("sampleportal");
+    const prepare = vi.mocked((lifecycle as unknown as { deps: PluginBundleLifecycleDeps }).deps.mcpManager.prepareBundledGeneration);
+    const publisher = () => prepare.mock.lastCall?.[1][0]?.owner.publisher;
+    expect(publisher()).toBe("local-dev");
+    const receiptPath = join(cacheRoot, "sampleportal", "install-receipt.json");
+    const receipt = JSON.parse(await readFile(receiptPath, "utf8"));
+    await writeFile(receiptPath, JSON.stringify({ ...receipt, git: { sourceId: "source-a" } }), "utf8");
+    await lifecycle.activate("sampleportal");
+    expect(publisher()).toBe("source-a");
+  });
+
   it("carries an approval to a new version whose server and package bytes are unchanged, naming its source", async () => {
     const { lifecycle, release, row, owned } = await updatable();
     await lifecycle.activate("sampleportal");
@@ -1534,6 +1547,27 @@ describe("PluginBundleLifecycle approval carry-forward (design §18.7.3)", () =>
     expect(carried.generationId).not.toBe(approved.generationId);
     expect(carried).toMatchObject({ pluginVersion: "1.1.0", status: "approved", approvalDigest: approved.approvalDigest });
     expect(lifecycle.mcpTrust.record(owned(carried))).toMatchObject({ carriedFrom: approved.generationId, approvalDigest: approved.approvalDigest });
+    await lifecycle.waitForRetirements();
+  });
+
+  it("forgets a server's reviewed access when the user withdraws trust after an update", async () => {
+    const { lifecycle, release } = await updatable();
+    await lifecycle.activate("sampleportal");
+    const approve = () => lifecycle.approveMcpServer("sampleportal", "portal", reviewed(lifecycle, "mcpServer", "portal"));
+    const access = () => {
+      const active = (lifecycle as unknown as { requireActive(id: string): { state: { mcpServers: Parameters<PluginMcpTrustStore["access"]>[0][] } } }).requireActive("sampleportal");
+      const projection = active.state.mcpServers[0];
+      if (!projection) throw new Error("Expected an active server");
+      return { projection, stored: lifecycle.mcpTrust.access(projection) };
+    };
+    await approve();
+    lifecycle.mcpTrust.setAccess(access().projection, "reviewed-access");
+    await release("1.1.0");
+    await lifecycle.activate("sampleportal");
+    expect(access().stored).toBe("reviewed-access");
+    await lifecycle.revokeMcpServer("sampleportal", "portal");
+    await approve();
+    expect(access().stored).toBeUndefined();
     await lifecycle.waitForRetirements();
   });
 

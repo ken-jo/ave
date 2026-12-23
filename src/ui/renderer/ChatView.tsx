@@ -73,6 +73,7 @@ import type { ComposerSendOptions } from "./hooks/use-send-message.js";
 import { useConversationInput } from "./hooks/use-conversation-input.js";
 import { isApprovalSentenceInput } from "./hooks/use-approval-sentence.js";
 import { useAttachmentPicker } from "./hooks/use-attachment-picker.js";
+import { ContentSearchContext } from "./components/ProgressiveContent.js";
 import { TranscriptRenderer } from "./components/TranscriptRenderer.js";
 import { ChatTranscript } from "./components/ChatTranscript.js";
 import { ChatComposerDock } from "./components/ChatComposerDock.js";
@@ -211,7 +212,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     entries, streaming, editBusy,
     question, appSource, draftIdentity, setQuestion, chatEndRef, currentSessionId, hidden,
     hasApiKey, settingsLoaded, onOpenSettings, onOpenMemory, memoryFix, onDismissMemoryFix, composerFocusRequest = null,
-    searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight,
+    searchOpen, searchMatches, searchMatchSet, searchIdx, searchHighlight, searchCase,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget, autoCompactEnabled,
     tpmLimit, tpmPct,
     rolePresets, activePresetId, setActivePresetId,
@@ -673,6 +674,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
 
   const turnSummaryByTurnStart = useMemo(() => indexTurnSummaries(previewEntries), [previewEntries]);
 
+  const windowed = !!window.ave?.env?.transcriptWindow && !viewMode && !!currentSessionId;
   const { scrollViewportRef, showJumpToBottom, scrollChatToBottom } = useChatScroll({
     view: transcriptView,
     entries,
@@ -680,8 +682,11 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     chatEndRef,
     viewMode,
     searchOpen,
+    searchQuery: searchHighlight,
+    searchCase,
     searchMatches,
     searchIdx,
+    windowed,
     hidden,
     revealMessage,
     onMessageRevealHandled,
@@ -904,9 +909,12 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
 
   const { records: scheduleRunRecords, runnableRoutineIds } = useScheduleRunRecords(api, currentSessionId, onOpenRoutine !== undefined);
 
+  const [transcriptOverlayHost, setTranscriptOverlayHost] = useState<HTMLDivElement | null>(null);
   const transcriptEntries = (
     <TranscriptRenderer
       view={transcriptView}
+      windowing={windowed
+        ? { viewport: scrollViewportRef, hidden, transfer: api.transcriptTransfer, overlayHost: transcriptOverlayHost } : undefined}
       observeTerminal={!hidden}
       entries={visibleEntries}
       scheduleRunRecords={viewMode ? undefined : scheduleRunRecords}
@@ -952,7 +960,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
 
       <div ref={transcriptStageRef} data-testid="chat-transcript-stage" className="relative min-h-0 min-w-0 max-w-full flex-1 overflow-hidden">
       <div className="grid h-full min-h-0 min-w-0 grid-cols-1">
-      <div className="relative min-h-0 min-w-0 overflow-hidden">
+      <div ref={windowed ? setTranscriptOverlayHost : undefined} className="relative min-h-0 min-w-0 overflow-hidden">
       {/* Checkpoint view-mode banner — sticky at the top of the chat scroll area */}
       <ViewModeBanner viewMode={viewMode} onExit={() => { void handleExitView(); }} />
       {/* Fork-success toast — auto-dismisses after 3 s */}
@@ -974,6 +982,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         </div>
       )}
       <ChatTranscript
+        windowed={windowed}
         scrollViewportRef={scrollViewportRef}
         readingColumnClass={readingColumnClass}
         loadedSkills={loadedSkills}
@@ -982,7 +991,9 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         hasAskQuestions={hasAskQuestions}
         suggestedRepliesActive={suggestedRepliesActive}
         transcriptEntries={<>
-          {transcriptEntries}
+          {windowed ? <ContentSearchContext.Provider value={{ query: searchHighlight, sensitive: searchCase }}>
+            {transcriptEntries}
+          </ContentSearchContext.Provider> : transcriptEntries}
           {trailingMemoryNotices.length > 0 ? renderMemoryNotices(trailingMemoryNotices) : null}
         </>}
         chatEndRef={chatEndRef}

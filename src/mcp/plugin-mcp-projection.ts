@@ -1,3 +1,4 @@
+import { MCP_MAX_TOOLS_PER_SERVER } from "../shared/mcp-resource-bounds.js";
 import { parseBundledMcpUrl } from "./bundled-mcp-url.js";
 import type { LocalExecutionAuthority } from "../marketplace/content/service.js";
 import { realpathSync } from "node:fs";
@@ -20,6 +21,8 @@ export interface PluginMcpOwner {
   activationId: string;
   generationId: string;
   localId: string;
+  /** Where the package was installed from. A stored access scope applies to one publisher only. */
+  publisher?: string;
   diagnosticSubject?: string;
   fingerprint: string;
 }
@@ -47,6 +50,18 @@ export class PluginMcpTrustStore implements ProjectionTrust<PreparedPluginMcpPro
   approve(projection: PreparedPluginMcpProjection, carriedFrom?: string): void {
     if (projection.owner.localExecution) this.store.approveLocal(projection.owner, projection.approvalDigest, projection.declarationApprovalDigest ?? undefined);
     else this.store.approve(projection.owner, projection.approvalDigest, carriedFrom);
+  }
+
+  access(projection: PreparedPluginMcpProjection): string | undefined {
+    return this.isApproved(projection) ? this.store.mcpAccess(projection.owner) : undefined;
+  }
+
+  setAccess(projection: PreparedPluginMcpProjection, access: string): void {
+    this.store.setMcpAccess(projection.owner, access);
+  }
+
+  clearAccess(pluginId: string, localId?: string): void {
+    this.store.clearMcpAccess(pluginId, localId);
   }
 
   isApproved(projection: PreparedPluginMcpProjection): boolean {
@@ -193,7 +208,7 @@ function buildProjection(
     ...(config.transport === "http" && config.apiKeyHeader ? { apiKeyHeader: config.apiKeyHeader } : {}),
     tlsRequired: config.transport === "http" && config.url.startsWith("https://"),
     allowedCapabilities: ["tools"],
-    maxTools: 64,
+    maxTools: MCP_MAX_TOOLS_PER_SERVER,
     toolNamePrefix: safePrefix(owner),
     connectionTimeoutMs: 30_000,
     maxConcurrentRequests: 4,
@@ -228,6 +243,7 @@ export function preparePluginMcpGeneration(
   generation: ActivePluginGeneration,
   payloadRoot: string,
   approvalDigests: ReadonlyMap<string, string | null>,
+  publisher?: string,
 ): readonly PreparedPluginMcpProjection[] {
   const projections: PreparedPluginMcpProjection[] = [];
   for (const contribution of generation.contributions) {
@@ -268,6 +284,7 @@ export function preparePluginMcpGeneration(
       activationId: generation.generationId,
       generationId: generation.artifactGenerationId,
       localId: contribution.localId,
+      publisher,
       fingerprint,
     }, preparedConfig, approvalDigests.get(contribution.localId)!));
   }

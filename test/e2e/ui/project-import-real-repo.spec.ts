@@ -28,7 +28,10 @@ test.describe("importing a real git repository", () => {
 
     await expect(page.getByTestId("sidebar-project-header")).toContainText(project.name, { timeout: 15_000 });
     // The add opens the project home; a new chat there brings the composer and its project selector.
+    await expect(page.getByTestId("project-home-title")).toHaveText(project.name);
     await page.getByTestId("sidebar-new-chat").click();
+    // Moving the focus before the chat has opened cancels it.
+    await expect(page.locator("[data-testid=\"composer-project-selector-trigger\"]:visible")).toBeVisible();
     await expectProjectListed(page, project);
   });
 
@@ -60,6 +63,12 @@ test.describe("importing a real git repository", () => {
     await expect(warning).toHaveCount(0);
     await expect(page.getByTestId("chat-side-panel-op-error")).toHaveCount(0);
 
+    // The add switches to the new project, as the sidebar's does; its empty chat offers the selector.
+    await expect(page.getByTestId("sidebar-project-header")).toContainText(project.name, { timeout: 15_000 });
+    await expect(page.getByTestId("project-home-title")).toHaveText(project.name);
+    await page.getByTestId("sidebar-new-chat").click();
+    // Moving the focus before the chat has opened cancels it.
+    await expect(page.locator("[data-testid=\"composer-project-selector-trigger\"]:visible")).toBeVisible();
     await expectProjectListed(page, project);
   });
 });

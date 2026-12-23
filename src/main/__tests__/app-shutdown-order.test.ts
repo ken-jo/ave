@@ -426,6 +426,8 @@ describe("OS sandbox release at quit", () => {
     expect(calls.indexOf("stopPluginRuntime")).toBeLessThan(calls.indexOf("releaseOsSandbox"));
     expect(calls.indexOf("releaseOsSandbox")).toBeLessThan(calls.indexOf("closeHost"));
     expect(calls.at(-1)).toBe("closeFileLogSink");
+    expect(logInfo).toHaveBeenCalledWith("shutdown cleanup completed");
+    expect(logInfo).toHaveBeenCalledBefore(closeFileLogSink);
   });
 
   it("writes background dispositions after the transcript writers and native stop settle", async () => {

@@ -1,0 +1,314 @@
+import type { TranscriptView } from "../state/transcript-view.js";
+import { bindTranscriptSelection, TranscriptSelection } from "../state/transcript-selection.js";
+import type { Transfer, TransferResult } from "../../../shared/transcript-blocks.js";
+import { type RefObject, useLayoutEffect, useMemo, useReducer } from "react";
+import { flushSync } from "react-dom";
+import type { ScheduleRunRecord } from "../../../shared/routines-types.js";
+import { CHAT_BOTTOM_THRESHOLD_PX } from "../state/chat-scroll-store.js";
+import { findHit } from "../state/find-bar.js";
+import { TranscriptHeights } from "../state/transcript-heights.js";
+import { connectWindow, LocalTranscriptRange, locateTurn, windowNavigation } from "../state/transcript-range.js";
+import type { TranscriptTurn } from "./use-transcript-turns.js";
+
+export interface WindowOptions {
+  viewport: RefObject<HTMLElement | null>;
+  hidden: boolean;
+  transfer?: Transfer;
+  overlayHost?: HTMLElement | null;
+}
+
+interface Anchor {
+  entry: TranscriptTurn["entries"][number];
+  index: number;
+  y: number;
+  top: number;
+  text?: Range;
+  row: number;
+}
+
+// How far a step may go and still mount every row on its way.
+const HOLD_VIEWS = 6;
+
+// Read each sibling once. A scroll correction changes the viewport-relative
+// coordinates uniformly, so capturing its next anchor can reuse the batch.
+function measureRows(root: HTMLElement) {
+  return Array.from(root.querySelectorAll<HTMLElement>("[data-window-turn]"), marker => {
+    const siblings: DOMRect[] = [];
+    for (let row = marker.nextElementSibling; row && !row.hasAttribute("data-window-turn") && !row.hasAttribute("data-window-end");
+      row = row.nextElementSibling) {
+      const bounds = row.getBoundingClientRect();
+      if (bounds.height > 0) siblings.push(bounds);
+    }
+    return { index: Number(marker.dataset.windowTurn), siblings };
+  });
+}
+
+function capture(root: HTMLElement, turns: TranscriptTurn[], rows = measureRows(root), moved = 0): Anchor | undefined {
+  const rect = root.getBoundingClientRect();
+  const top = root.scrollTop;
+  let fallback: Anchor | undefined;
+  for (const { index, siblings } of rows) {
+    const entry = turns[index]?.entries[0];
+    if (!entry) continue;
+    for (const [row, bounds] of siblings.entries()) {
+      const y = bounds.top - moved - rect.top;
+      if (y >= rect.height) break;
+      const anchor = { index, row, entry, y, top };
+      if (y >= 0 && bounds.bottom - moved <= rect.bottom) return anchor;
+      if (bounds.bottom - moved > rect.top && (y <= 0 || !fallback)) fallback = anchor;
+    }
+  }
+  if (fallback && fallback.y <= 0) {
+    const text = root.ownerDocument.caretRangeFromPoint?.(rect.left + rect.width / 2, rect.top + 12);
+    if (text && root.contains(text.startContainer) && text.startContainer.nodeType === Node.TEXT_NODE) {
+      fallback.text = text;
+      fallback.y = text.getBoundingClientRect().top - rect.top;
+    }
+  }
+  return fallback;
+}
+
+function windowState() {
+  return {
+    previous: undefined as ReturnType<TranscriptHeights["range"]> | undefined,
+    blocks: new WeakMap<object, number>(),
+    selection: new TranscriptSelection(), snapshot: new LocalTranscriptRange(), heights: new TranscriptHeights(), turns: [] as TranscriptTurn[],
+    reveal: undefined as number | undefined,
+    notice: undefined as TransferResult | undefined,
+    origin: 0, top: 0, height: 800, lead: 0, pinned: true, layout: "", dragging: false,
+    anchor: undefined as Anchor | undefined, target: undefined as number | undefined,
+    frame: 0, restoring: true, locked: false,
+  };
+}
+
+const views = new WeakMap<TranscriptView, ReturnType<typeof windowState>>();
+
+export function useTranscriptWindow(
+  options: WindowOptions | undefined, turns: TranscriptTurn[], scope: string, style: string,
+  owner: TranscriptView, records?: readonly ScheduleRunRecord[],
+) {
+  const viewport = options?.viewport;
+  const hidden = options?.hidden;
+  const transfer = options?.transfer;
+  const state = useMemo(() => {
+    if (!viewport) return;
+    const saved = views.get(owner);
+    if (saved) return saved;
+    const next = windowState();
+    views.set(owner, next);
+    return next;
+  }, [viewport, owner]);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  // A ref on the ancestor viewport is attached after descendant layout effects.
+  // Revisit it once in the mount commit before relying on scroll events.
+  const element = viewport?.current;
+  useLayoutEffect(() => {
+    if (viewport && !element) redraw();
+  }, [viewport, element]);
+  if (state) {
+    const previousTop = state.anchor && state.heights.top(state.anchor.index);
+    state.snapshot.update(turns, records, i => state.heights.forget(i));
+    state.heights.resize(turns.length);
+    if (state.anchor && turns[state.anchor.index]?.entries[0] !== state.anchor.entry) {
+      const prior = state.turns[state.anchor.index];
+      // Turn reconciliation already matches surviving rows across prepends.
+      const found = turns.findIndex(turn => turn.messageKey === prior.messageKey);
+      if (found >= 0 && turns[found].entries[0]) {
+        state.anchor.index = found;
+        state.anchor.entry = turns[found].entries[0];
+      } else state.anchor = undefined;
+    }
+    state.turns = turns;
+    if (state.anchor && previousTop !== undefined && !state.pinned) {
+      state.top += state.heights.top(state.anchor.index) - previousTop;
+    }
+  }
+  const enabled = state?.snapshot.supported;
+  const pixel = state?.pinned ? state.heights.top(turns.length) : state?.top;
+  const range = enabled && state
+    ? ((state.locked || hidden) && state.previous && state.previous.end <= turns.length ? state.previous
+      : state.heights.range(pixel ?? 0, state.height, state.origin, state.lead, state.pinned ? undefined : state.anchor?.index))
+    : undefined;
+
+  useLayoutEffect(() => {
+    const root = element;
+    if (!root || !state || !enabled || hidden) return;
+    return bindTranscriptSelection(root, () => state.turns, scope, transfer, result => {
+      state.notice = result;
+      redraw();
+    }, state.selection, index => windowNavigation(root)?.around(index));
+  }, [state, element, enabled, scope, transfer, hidden]);
+
+  useLayoutEffect(() => {
+    const root = element;
+    const win = root?.ownerDocument.defaultView;
+    if (!state || !root || !win || !enabled || hidden) return;
+    const old = root.style.overflowAnchor;
+    root.style.overflowAnchor = "none";
+    const frame = () => {
+      if (state.frame) return;
+      state.frame = win.requestAnimationFrame(() => {
+        state.frame = 0;
+        // Mount the rows before this frame is painted.
+        if (root.clientHeight) flushSync(redraw);
+      });
+    };
+    let time = performance.now();
+    const scroll = () => {
+      if (!root.clientHeight) return;
+      if (state.locked && state.anchor) {
+        root.scrollTop = state.anchor.top;
+        return;
+      }
+      const now = performance.now();
+      const requested = state.selection.limit(state.top - state.origin, root.scrollTop, state.height);
+      if (requested !== root.scrollTop) root.scrollTop = requested;
+      const delta = root.scrollTop + state.origin - state.top;
+      if (Math.abs(delta) < 1) return;
+      state.target = undefined;
+      const revealed = state.reveal !== undefined;
+      state.reveal = undefined;
+      state.pinned = root.scrollHeight - root.clientHeight - root.scrollTop <= CHAT_BOTTOM_THRESHOLD_PX
+        && state.origin + root.scrollHeight >= state.heights.top(state.turns.length) - CHAT_BOTTOM_THRESHOLD_PX;
+      state.top = state.origin + root.scrollTop;
+      // Any mounted row still in view holds its place while the rows around it are measured. A step past the
+      // mounted rows keeps its distance to the last one held: estimates would move the text by another amount.
+      // A farther jump keeps the requested position. The very top stays the top while the turns above are
+      // still to be mounted.
+      const held = state.anchor && { ...state.anchor, y: state.anchor.y - delta, top: root.scrollTop };
+      state.anchor = state.top <= 0 && state.previous?.first !== 0 ? undefined : capture(root, state.turns)
+        ?? (held && !state.dragging && Math.abs(held.y) <= HOLD_VIEWS * state.height ? held : undefined);
+      state.lead = Math.sign(delta) * Math.min(2, Math.floor(34 * Math.abs(delta) / Math.max(1, now - time) / state.height));
+      time = now;
+      if (!revealed && !state.dragging && !state.selection.dragging && state.previous && !state.frame) {
+        const next = state.heights.range(state.pinned ? state.heights.top(state.turns.length) : state.top,
+          state.height, state.origin, state.lead);
+        if (next.first === state.previous.first && next.end === state.previous.end && next.base === state.origin) return;
+      }
+      frame();
+    };
+    const navigate = (index?: number, reveal = false) => {
+      if (state.locked) return;
+      state.reveal = reveal ? index : undefined;
+      state.pinned = index === undefined;
+      state.anchor = undefined;
+      state.target = index;
+      state.top = state.heights.top(index === undefined ? state.turns.length : locateTurn(state.turns, index));
+      state.restoring = true;
+      redraw();
+    };
+    const disconnect = connectWindow(root, { pinned: () => state.pinned, latest: () => navigate(), around: navigate });
+    const observer = win.ResizeObserver && new win.ResizeObserver(frame);
+    observer?.observe(root);
+    const column = root.querySelector('[role="log"]');
+    if (column) observer?.observe(column);
+    const drag = (event: Event) => {
+      if (event.type === "pointerdown" && !(event.target as Element)?.closest('[data-radix-scroll-area-thumb],[data-orientation="vertical"]')) return;
+      if (event.type !== "pointerdown" && !state.dragging) return;
+      state.dragging = event.type === "pointerdown";
+      frame();
+    };
+    const lock = (event: Event) => {
+      state.locked = event.type === "compositionstart" || event.type === "dragstart";
+      frame();
+    };
+    const container = root.parentElement;
+    root.addEventListener("scroll", scroll, { passive: true });
+    container?.addEventListener("pointerdown", drag, true);
+    win.addEventListener("pointerup", drag);
+    win.addEventListener("pointercancel", drag);
+    for (const name of ["compositionstart", "compositionend", "dragstart", "dragend"]) root.addEventListener(name, lock);
+    win.addEventListener("resize", frame);
+    root.ownerDocument.fonts?.addEventListener("loadingdone", frame);
+    return () => {
+      observer?.disconnect();
+      disconnect();
+      win.cancelAnimationFrame(state.frame);
+      state.frame = 0;
+      state.restoring = true;
+      state.locked = state.dragging = false;
+      root.style.overflowAnchor = old;
+      root.removeEventListener("scroll", scroll);
+      container?.removeEventListener("pointerdown", drag, true);
+      win.removeEventListener("pointerup", drag);
+      win.removeEventListener("pointercancel", drag);
+      win.removeEventListener("resize", frame);
+      root.ownerDocument.fonts?.removeEventListener("loadingdone", frame);
+      for (const name of ["compositionstart", "compositionend", "dragstart", "dragend"]) root.removeEventListener(name, lock);
+    };
+  }, [state, element, hidden, enabled]);
+
+  useLayoutEffect(() => {
+    const root = element;
+    if (!range || !state || !root || hidden) return;
+    state.previous = range;
+    if (!root.clientHeight) return;
+    state.selection.onLayout?.();
+    const column = root.querySelector<HTMLElement>('[role="log"]') ?? root;
+    const win = root.ownerDocument.defaultView;
+    if (!win) return;
+    const css = win.getComputedStyle(column);
+    const layout = [style, column.clientWidth, css.font, css.lineHeight, win.devicePixelRatio, win.visualViewport?.scale].join(":");
+    if (layout !== state.layout) {
+      state.layout = layout;
+      state.heights = new TranscriptHeights();
+      state.heights.resize(turns.length);
+    }
+    const rows = measureRows(root);
+    const end = root.querySelector("[data-window-end]")?.getBoundingClientRect().top;
+    const positions = rows.map(row => row.siblings[0]?.top);
+    let next = end;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const y = positions[i];
+      if (next !== undefined && y !== undefined) state.heights.measure(range.first + i, next - y);
+      if (y !== undefined) next = y;
+    }
+    state.height = root.clientHeight;
+    const anchor = state.anchor;
+    const top = root.scrollTop;
+    let held: Anchor | undefined;
+    if (state.target !== undefined) {
+      const target = findHit(root, state.target);
+      const y = target?.getBoundingClientRect().top ?? positions[locateTurn(turns, state.target) - range.first];
+      if (y !== undefined) {
+        const inset = parseFloat(root.style.scrollPaddingTop) || 0;
+        root.scrollTop += y - root.getBoundingClientRect().top - inset
+          - Math.max(0, (state.height - inset - (target?.offsetHeight ?? 0)) / 2);
+        state.target = undefined;
+      }
+    } else if (state.pinned) {
+      root.scrollTop = root.scrollHeight;
+    } else if (anchor && (state.restoring || Math.abs(top - anchor.top) < 1)) {
+      const marker = rows[anchor.index - range.first];
+      const y = anchor.text?.startContainer.isConnected && anchor.text.startContainer.nodeType === Node.TEXT_NODE
+        ? anchor.text.getBoundingClientRect().top : marker?.siblings[anchor.row]?.top;
+      if (y !== undefined) {
+        root.scrollTop += y - root.getBoundingClientRect().top - anchor.y;
+        held = anchor;
+      } else root.scrollTop = state.top - range.base;
+    } else if (state.restoring || state.origin !== range.base) root.scrollTop = state.top - range.base;
+    state.restoring = false;
+    state.origin = range.base;
+    // The DOM still has the old spacer. Zoom, font changes and evicted
+    // corrections can shift the logical start of this window by many screens.
+    // Translate through the mounted first row before locating the next range.
+    state.top = state.heights.top(range.first) + root.scrollTop - range.before;
+    state.anchor = capture(root, turns, rows, root.scrollTop - top) ?? (held && { ...held, top: root.scrollTop });
+    const updated = state.heights.range(state.pinned ? state.heights.top(turns.length) : state.top, state.height, state.origin, state.lead);
+    if (!state.locked && (updated.first !== range.first || updated.end !== range.end
+      || Math.abs(updated.before - range.before) >= 1 || Math.abs(updated.after - range.after) >= 1)) redraw();
+  });
+
+  if (!state || !range) return;
+  const index = state.heights.address(state.top);
+  const entry = turns[index]?.entries[0];
+  const date = state.dragging && entry && "createdAt" in entry && entry.createdAt ? new Date(entry.createdAt).toLocaleDateString() : "";
+  const last = turns[turns.length - 1];
+  return { ...range, blocks: state.blocks, firstRecord: state.snapshot.firstRecord(range.first),
+    reveal: state.reveal, notice: state.notice, dismiss: () => { state.notice = undefined; redraw(); },
+    show: () => {
+      if (state.notice?.ok && state.notice.receipt) void transfer?.({ action: "show", sessionId: scope, receipt: state.notice.receipt });
+    },
+    indicator: state.dragging ? [date, `${Math.round((index + 1) * 100 / turns.length)}%`,
+      `${turns[index].start + 1} / ${last.start + last.entries.length}`].join(" · ") : undefined };
+}

@@ -44,7 +44,7 @@ function createLoop(windowId?: number, onNavigate?: (tool: NonNullable<ReturnTyp
     windowIdForHostedSession: () => WINDOW_ID,
     liveOriginSessionId: () => undefined,
     opensAgentTabs: () => false,
-    pickUploadFiles: async () => null,
+    requestTabOp: async () => ({ ok: false, error: "aborted" }),
     loadActions: async () => ({ prepare: async () => {} }) as never,
   });
   for (const tool of surface.modelTools) deps.toolRegistry.register(tool);

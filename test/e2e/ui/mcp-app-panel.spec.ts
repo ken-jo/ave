@@ -279,9 +279,10 @@ test('sidebar app messages fill the composer without sending a turn', async ({ a
   } finally { await quitElectron(app); }
 });
 
-test('an app draft queued during streaming starts its next turn with app provenance', async ({ app: originalApp, mainWindow, aveHome, userDataDir, tempHome }, testInfo) => {
+test('an app draft sent during streaming reaches the model with app provenance', async ({ app: originalApp, mainWindow, aveHome, userDataDir, tempHome }, testInfo) => {
   test.setTimeout(120_000);
   let finishInitial: (() => void) | undefined;
+  let finishGuided: (() => void) | undefined;
   const requestTexts: unknown[] = [];
   const complete = (response: ServerResponse) => {
     for (const [delta, finishReason] of [[{ content: 'Fixture response complete.' }, null], [{}, 'stop']] as const) {
@@ -303,6 +304,7 @@ test('an app draft queued during streaming starts its next turn with app provena
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     requestTexts.push(text);
     if (text === 'Hold the fixture turn' && !finishInitial) { finishInitial = () => complete(response); response.flushHeaders(); }
+    else if (text === 'Hold the guided turn' && !finishGuided) { finishGuided = () => complete(response); response.flushHeaders(); }
     else complete(response);
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -328,10 +330,28 @@ test('an app draft queued during streaming starts its next turn with app provena
     await expect(page.getByTestId('message-queue-row-text')).toHaveText('Review the selected fixture item');
     await page.screenshot({ path: testInfo.outputPath('app-draft-queued.png') });
     finishInitial!();
-    await expect.poll(() => page.evaluate(() => (window as unknown as { __appDraftEvents: Array<{ origin?: string }> }).__appDraftEvents
-      .some((event) => event.origin === 'app-emitted'))).toBe(true);
+    // Sent while a turn runs, the draft steers that turn; the host wraps it in the app's own source.
+    await expect.poll(() => requestTexts.at(-1)).toContain('<app-message source="app:viewfixture">\nReview the selected fixture item\n</app-message>');
     const events = await page.evaluate(() => (window as unknown as { __appDraftEvents: unknown[] }).__appDraftEvents);
-    await expect(page.getByText('app:viewfixture', { exact: true }).first()).toBeVisible();
+    const cards = page.getByText('app:viewfixture', { exact: true });
+    await expect(cards).toHaveCount(1);
+    // The guide shortcut hands the draft straight to the running turn: one card when it is delivered, one after a reload.
+    await expect(page.getByTestId('message-queue-row-text')).toHaveCount(0);
+    await composer.fill('Hold the guided turn'); await composer.press('Enter');
+    await expect.poll(() => Boolean(finishGuided)).toBe(true);
+    await openPanel(app, page); await stageFromPanel(app);
+    await page.getByTestId('pane-close').click();
+    await expect(composer).toHaveValue('Review the selected fixture item');
+    const requestCount = requestTexts.length;
+    await composer.press('ControlOrMeta+k');
+    await expect(composer).toHaveValue('');
+    await expect(cards).toHaveCount(1);
+    finishGuided?.();
+    await expect.poll(() => requestTexts.slice(requestCount)).toContainEqual(expect.stringContaining('<app-message source="app:viewfixture">'));
+    await expect(cards).toHaveCount(2);
+    await page.screenshot({ path: testInfo.outputPath('app-draft-guided.png') });
+    await page.reload();
+    await expect(cards).toHaveCount(2);
     const evidencePath = testInfo.outputPath('host-resolved-origins.json');
     writeFileSync(evidencePath, JSON.stringify({ events, requestTexts }, null, 2));
     await testInfo.attach('host-resolved-origins', { path: evidencePath, contentType: 'application/json' });

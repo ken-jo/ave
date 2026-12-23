@@ -651,6 +651,7 @@ describe("ave:plugins:set-enabled", () => {
     expect(hostEventMock.emit).toHaveBeenCalledExactlyOnceWith("plugin.enabled-changed", {
       pluginId: "com.example.meeting", enabled: false,
     });
+    await vi.waitFor(() => expect(appWindows.at(-1)?.webContents.send).toHaveBeenCalled());
     for (const win of appWindows) {
       expect(win.webContents.send).toHaveBeenCalledExactlyOnceWith("ave:plugins:enabled-changed", {
         pluginId: "com.example.meeting", enabled: false,

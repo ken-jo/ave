@@ -324,7 +324,7 @@ describe("ave:mcp:attach-resource-template — filling an offer", () => {
       path: "notes.md",
       "not a name": "dropped",
       "": "dropped",
-      nested: { toString: () => "not a string" },
+      nested: { path: "not a string" },
     });
     const values = (templateReadMock.mock.calls[0] as [string, string, Map<string, string>])[2];
     expect([...values.keys()]).toEqual(["path"]);

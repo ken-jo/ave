@@ -15,4 +15,12 @@ describe("presentation ownership", () => {
     expect(source("../assemble-services.ts")).not.toContain("clearAuthPartitionService");
     expect(source("../../plugins/uninstall-lifecycle.ts")).toContain("deps.pluginWindows.clear(");
   });
+
+  it("types, waits and acts in pages through the desktop protocol", () => {
+    const stores = source("../steps/workflow-stores.ts");
+    expect(stores).toContain("...desktopTerminalCommands(");
+    expect(stores).toContain("return desktopBrowserActions(browserTabRegistry,");
+    expect(stores).toContain("requestTabOp: desktopBrowserTabOp(browserTabRegistry)");
+    expect(source("../../tools/browser-tools-execute.ts")).not.toMatch(/\.settle\(|pickFiles|awaitBrowserPopupNavigation|deps\.tabs\.requestTabOp/);
+  });
 });

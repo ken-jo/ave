@@ -1,5 +1,10 @@
+import { locateStar } from "./use-starred.js";
+import { findBar, findBarInset, findHit } from "../state/find-bar.js";
+import { windowNavigation } from "../state/transcript-range.js";
+import { usePrefersReducedMotion } from "./use-prefers-reduced-motion.js";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { RefObject } from "react";
+import { flushSync } from "react-dom";
 import type { TranscriptView } from "../state/transcript-view.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { ViewModeState } from "../components/ViewModeBanner.js";
@@ -10,11 +15,10 @@ import {
   type SavedChatScrollPosition,
 } from "../state/chat-scroll-store.js";
 
-export interface ChatMessageRevealRequest {
+export type ChatMessageRevealRequest = {
   sessionId: string;
-  messageId: string;
   nonce: number;
-}
+} & ({ messageId: string } | { starRank: number });
 
 export interface UseChatScrollParams {
   view: TranscriptView;
@@ -23,8 +27,12 @@ export interface UseChatScrollParams {
   chatEndRef: RefObject<HTMLDivElement | null>;
   viewMode: ViewModeState | null;
   searchOpen: boolean;
+  searchQuery?: string;
+  searchCase?: boolean;
   searchMatches: number[];
   searchIdx: number;
+  /** Only the entries near the viewport are mounted. */
+  windowed?: boolean;
   /** The tile around this transcript is mounted but not drawn. */
   hidden: boolean;
   revealMessage?: ChatMessageRevealRequest | null;
@@ -46,8 +54,11 @@ export function useChatScroll({
   chatEndRef,
   viewMode,
   searchOpen,
+  searchQuery,
+  searchCase,
   searchMatches,
   searchIdx,
+  windowed = false,
   hidden,
   revealMessage,
   onMessageRevealHandled,
@@ -56,6 +67,8 @@ export function useChatScroll({
   const previousEntryCountRef = useRef(entries.length);
   const previousSessionIdRef = useRef(currentSessionId);
   const pinnedToBottomRef = useRef(true);
+  // True from a scroll to the find hit until the reader, or another jump, moves the transcript.
+  const followsHit = useRef(false);
   const autoBottomPinFrameRef = useRef<number | null>(null);
   const revealedNonceRef = useRef<number | null>(null);
   const observedRevealSessionRef = useRef<number | null>(null);
@@ -72,6 +85,8 @@ export function useChatScroll({
   const isNearBottom = useCallback(() => {
     const viewport = scrollViewportRef.current;
     if (!viewport) return true;
+    const navigation = windowNavigation(viewport);
+    if (navigation) return navigation.pinned();
     return viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= CHAT_BOTTOM_THRESHOLD_PX;
   }, [scrollViewportRef]);
 
@@ -105,7 +120,7 @@ export function useChatScroll({
     // when it is shown again, which is why `hidden` is a dependency. It restores
     // the saved distance from the bottom (`bottomGap`), not `top`, so content
     // appended while the tile was hidden shifts what comes back into view.
-    if (hidden || !viewport || !currentSessionId) return;
+    if (hidden || !viewport || !currentSessionId || windowNavigation(viewport)) return;
     if (restoredViewRef.current === view) return;
 
     const saved = view.scroll;
@@ -114,6 +129,7 @@ export function useChatScroll({
     }
 
     const applyRestore = () => {
+      if (windowNavigation(viewport)) return;
       const targetTop = saved
         ? viewport.scrollHeight - viewport.clientHeight - saved.bottomGap
         : viewport.scrollHeight;
@@ -151,7 +167,7 @@ export function useChatScroll({
   }, [chatEndRef, scrollViewportRef]);
 
   const scheduleAutoBottomPin = useCallback(() => {
-    if (autoBottomPinFrameRef.current !== null) return;
+    if (windowNavigation(scrollViewportRef.current) || autoBottomPinFrameRef.current !== null) return;
     autoBottomPinFrameRef.current = window.requestAnimationFrame(() => {
       autoBottomPinFrameRef.current = null;
       pinChatToBottom();
@@ -179,10 +195,13 @@ export function useChatScroll({
   }, [isNearBottom, scheduleAutoBottomPin, scrollViewportRef, viewMode]);
 
   const scrollChatToBottom = useCallback((behavior: ScrollBehavior = "smooth") => {
+    followsHit.current = false;
     cancelAutoBottomPin();
     const viewport = scrollViewportRef.current;
     if (viewport) {
-      if (typeof viewport.scrollTo === "function") {
+      const navigation = windowNavigation(viewport);
+      if (navigation) navigation.latest();
+      else if (typeof viewport.scrollTo === "function") {
         viewport.scrollTo({ top: viewport.scrollHeight, behavior });
       } else {
         viewport.scrollTop = viewport.scrollHeight;
@@ -201,18 +220,93 @@ export function useChatScroll({
     };
   }, [cancelAutoBottomPin, view]);
 
+  const match = searchOpen ? searchMatches[searchIdx] : undefined;
+  // Publishing another block of ranks must not scroll back to the same hit.
+  const fullMatches = windowed ? undefined : searchMatches;
+  const fullIndex = windowed ? undefined : searchIdx;
+  const suspended = windowed && hidden;
+  const reduceMotion = usePrefersReducedMotion();
+  const finding = match !== undefined && !hidden;
+  const revealHit = useRef<(() => void) | undefined>(undefined);
+
+  // The find bar floats over the transcript and changes height with its results. Keep every scroll target below it, and give the
+  // first messages room to move there.
+  useLayoutEffect(() => {
+    const viewport = scrollViewportRef.current;
+    const bar = viewport && findBar(viewport);
+    const content = viewport?.firstElementChild;
+    if (!finding || !viewport || !bar || !(content instanceof HTMLElement)) return;
+    let inset = 0;
+    let space = 0;
+    const reserve = (next: number) => {
+      // A short conversation parked near its end counts as pinned there, so the room covers that distance too.
+      const room = next && next + CHAT_BOTTOM_THRESHOLD_PX;
+      // Read the offset first: less room can shorten the content past it, and the browser then moves it.
+      const top = viewport.scrollTop;
+      viewport.style.scrollPaddingTop = next ? `${next}px` : "";
+      content.style.marginTop = room ? `${room}px` : "";
+      if (room !== space) viewport.scrollTop = top + room - space;
+      inset = next;
+      space = room;
+    };
+    reserve(findBarInset(viewport));
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      const next = findBarInset(viewport);
+      if (next === inset) return;
+      reserve(next);
+      // Setting the offset stops a smooth scroll that is still on its way, so aim at the hit again.
+      if (followsHit.current) flushSync(() => revealHit.current?.());
+    });
+    observer?.observe(bar);
+    observer?.observe(viewport);
+    // Once the reader moves the transcript, neither the bar nor new output brings the hit back.
+    const release = () => { followsHit.current = false; };
+    const events = ["wheel", "pointerdown", "keydown"];
+    const area = viewport.parentElement ?? viewport;
+    for (const name of events) area.addEventListener(name, release, { capture: true, passive: true });
+    return () => {
+      observer?.disconnect();
+      for (const name of events) area.removeEventListener(name, release, true);
+      reserve(0);
+    };
+  }, [finding]);
+
+  const navigatedSearch = useRef<{ view: TranscriptView; match: number; windowed: boolean; query?: string; caseSensitive?: boolean } | undefined>(undefined);
   useEffect(() => {
-    if (!searchOpen || searchMatches.length === 0) return;
-    const entryIndex = searchMatches[searchIdx];
-    if (entryIndex === undefined) return;
+    if (match === undefined) navigatedSearch.current = undefined;
+    if (suspended || match === undefined) return;
+    const prior = navigatedSearch.current;
+    const same = prior?.view === view && prior.match === match && prior.windowed === windowed && prior.query === searchQuery && prior.caseSensitive === searchCase;
+    // Streamed text republishes the ranks; the plain transcript aims again only while the reader stays with the hit.
+    if (same && (windowed || !followsHit.current)) return;
+    const remember = () => { navigatedSearch.current = { view, match, windowed, query: searchQuery, caseSensitive: searchCase }; };
     const viewport = scrollViewportRef.current;
     if (!viewport) return;
-    const frame = window.requestAnimationFrame(() => {
-      const target = viewport.querySelector<HTMLElement>(`[data-chat-entry-index="${entryIndex}"]`);
-      target?.scrollIntoView({ behavior: "smooth", block: "center" });
-    });
+    let frame = 0;
+    const reveal = () => {
+      followsHit.current = true;
+      const navigation = windowNavigation(viewport);
+      if (navigation) {
+        remember();
+        cancelAutoBottomPin();
+        pinnedToBottomRef.current = false;
+        navigation.around(match);
+        return;
+      }
+      window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        const target = findHit(viewport, match);
+        if (!target) return;
+        remember();
+        // `scrollPaddingTop` keeps both alignments below the find bar.
+        const fits = target.offsetHeight <= viewport.clientHeight - (parseFloat(viewport.style.scrollPaddingTop) || 0);
+        target.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: fits ? "center" : "start" });
+      });
+    };
+    revealHit.current = reveal;
+    reveal();
     return () => window.cancelAnimationFrame(frame);
-  }, [searchIdx, searchMatches, searchOpen, scrollViewportRef]);
+  }, [cancelAutoBottomPin, suspended, match, reduceMotion, scrollViewportRef, searchQuery, searchCase, fullMatches, fullIndex, view, windowed]);
 
   useEffect(() => {
     setShowJumpToBottom(false);
@@ -239,7 +333,7 @@ export function useChatScroll({
       const movedUp = viewport.scrollTop < lastScrollTop - 1;
       lastScrollTop = viewport.scrollTop;
       const nearBottom = isNearBottom();
-      const pinned = nearBottom || (!seed && pinnedToBottomRef.current && !movedUp);
+      const pinned = windowNavigation(viewport)?.pinned() ?? (nearBottom || (!seed && pinnedToBottomRef.current && !movedUp));
       pinnedToBottomRef.current = pinned;
       if (pinned && !nearBottom) scheduleAutoBottomPin();
       if (!pinned) cancelAutoBottomPin();
@@ -286,7 +380,10 @@ export function useChatScroll({
     }
     observedRevealSessionRef.current = revealMessage.nonce;
     if (hidden || viewMode) return;
-    const entryIndex = entries.findIndex((entry) => "messageId" in entry && entry.messageId === revealMessage.messageId);
+    followsHit.current = false;
+    const entryIndex = "starRank" in revealMessage
+      ? locateStar(entries, revealMessage.starRank)
+      : entries.findIndex((entry) => "messageId" in entry && entry.messageId === revealMessage.messageId);
     if (entryIndex < 0) {
       revealedNonceRef.current = revealMessage.nonce;
       onMessageRevealHandled?.(revealMessage.nonce);
@@ -294,6 +391,13 @@ export function useChatScroll({
     }
     cancelAutoBottomPin();
     pinnedToBottomRef.current = false;
+    const navigation = windowNavigation(scrollViewportRef.current);
+    if (navigation) {
+      navigation.around(entryIndex, true);
+      revealedNonceRef.current = revealMessage.nonce;
+      onMessageRevealHandled?.(revealMessage.nonce);
+      return;
+    }
     const frame = window.requestAnimationFrame(() => {
       const viewport = scrollViewportRef.current;
       const target = viewport?.querySelector<HTMLElement>(`[data-chat-entry-index="${entryIndex}"]`);
@@ -308,11 +412,18 @@ export function useChatScroll({
   }, [cancelAutoBottomPin, currentSessionId, entries, hidden, isNearBottom, onMessageRevealHandled, revealMessage, saveScrollPosition, viewMode]);
 
   const handleJumpToEntry = useCallback((entryIndex: number) => {
+    const navigation = windowNavigation(scrollViewportRef.current);
+    if (navigation) {
+      cancelAutoBottomPin();
+      pinnedToBottomRef.current = false;
+      navigation.around(entryIndex);
+      return;
+    }
     const el = scrollViewportRef.current?.querySelector<HTMLElement>(
       `[data-chat-entry-index="${entryIndex}"]`,
     );
     el?.scrollIntoView({ behavior: "smooth", block: "start" });
-  }, [scrollViewportRef]);
+  }, [cancelAutoBottomPin, scrollViewportRef]);
 
   return { scrollViewportRef, showJumpToBottom, scrollChatToBottom, handleJumpToEntry };
 }

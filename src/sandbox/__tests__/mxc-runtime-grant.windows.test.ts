@@ -16,11 +16,17 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { planWindowsSandbox } from "../../boot/steps/windows-sandbox-plan.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { startEgressRelayService, stopEgressRelayService } from "../../permissions/egress-relay/relay.js";
+import { assertMxcHolderRuntime } from "../../permissions/mxc-extension-process.js";
 import { establishMxcRuntimeRoot } from "../../permissions/mxc-runtime-root.js";
+import { assertHostWxcExecPin, getHostWxcExecIdentity } from "../../permissions/mxc-windows.js";
+import * as osSandbox from "../../permissions/os-sandbox.js";
 import { __resetWindowsSandboxSubstrateForTest, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+import { publishWindowsExtensionBootLauncher } from "../../permissions/windows-extension-start-integrity.js";
 import { _resetAveHomePrivacyForTest, ensureAveHomePrivate, readWindowsDirectoryDacls, setAveHomePrivacyAtBoot } from "../../shared/ave-home.js";
 import { windowsSystemRoot } from "../../shared/windows-system-path.js";
 import { hostRuntimeReads, spawnMxcBundledHolder } from "../wrap-bundled-command.js";
+
+vi.unmock("../../shared/windows-boot-path-facts.js");
 
 interface RuntimeResult {
   readonly error?: string;
@@ -98,7 +104,8 @@ function expectBoundaryUntouched(runtime: string): void {
   const [boundary] = readWindowsDirectoryDacls([runtime]);
   if (!boundary) throw new Error("Runtime boundary DACL is unavailable");
   expect(boundary).toMatchObject({ protected: true, ownerSid: boundary.currentUserSid });
-  expect(boundary.rules?.map((rule) => rule.sid)).toEqual([boundary.currentUserSid]);
+  // The private shape is the user and SYSTEM, in either order; a container entry here would be the defect.
+  expect(boundary.rules?.map((rule) => rule.sid).toSorted()).toEqual([boundary.currentUserSid, "S-1-5-18"].toSorted());
 }
 
 describe.runIf(process.platform === "win32")("runtime boundary read grants under the Windows container", () => {
@@ -113,6 +120,7 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
     const executable = process.execPath;
     let fixture: Awaited<ReturnType<typeof openMxcMachineFixture>> | undefined;
     let relayStarted = false;
+    let bootGuard: { mockRestore(): void } | undefined;
     try {
       fixture = await openMxcMachineFixture("Ave-Runtime-", process.env.AVE_TEST_NODE_EXEC_PATH ?? executable);
       const helperSha256 = mxcFixtureBootstrapSha256(fixture.resources);
@@ -155,8 +163,15 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
       process.execPath = node;
       configureHostResources({ resourcePath: fixture.resources, isPackaged: true });
       vi.stubGlobal("__AVE_WINDOWS_JOB_SHA256__", helperSha256);
-      const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc, windowsBuild: null });
+      const launcher = getHostWxcExecIdentity();
+      assertHostWxcExecPin(launcher);
+      publishWindowsExtensionBootLauncher(launcher);
+      await assertMxcHolderRuntime();
+      const { substrate } = planWindowsSandbox({ shellRequested: false, workerRequested: true, mxc,
+        extensionMxc: { state: "available" }, windowsBuild: null });
       setWindowsSandboxSubstrate(substrate);
+      // Starting the whole sandbox here would include the real user's folders, so this test does not cover the boot guard.
+      bootGuard = vi.spyOn(osSandbox, "assertExtensionStartAllowed").mockImplementation(() => {});
       startEgressRelayService({ ask: async () => false });
       relayStarted = true;
 
@@ -198,6 +213,8 @@ describe.runIf(process.platform === "win32")("runtime boundary read grants under
     } finally {
       process.execPath = executable;
       configureHostResources(sourceResources);
+      bootGuard?.mockRestore();
+      publishWindowsExtensionBootLauncher(undefined);
       __resetWindowsSandboxSubstrateForTest();
       vi.unstubAllEnvs();
       _resetAveHomePrivacyForTest();

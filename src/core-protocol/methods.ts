@@ -15,13 +15,13 @@ export interface MainToCoreRequests {
   /** Runs the core's teardown and answers with its receipt before the core exits. */
   "core/shutdown": { params: M.CoreShutdownParams; result: M.CoreShutdownResult };
   /** Lists threads, as today's session channel does. */
-  "thread/list": { params: M.CoreRequestParams; result: M.ThreadListResult };
+  "thread/list": { params: M.ThreadListParams; result: M.ThreadReplyResult };
   /** Reads one thread. */
-  "thread/read": { params: M.ThreadIdParams; result: M.ThreadRecordResult };
+  "thread/read": { params: M.ThreadReadParams; result: M.ThreadReplyResult };
   /** Starts a new thread. */
-  "thread/start": { params: M.ThreadStartParams; result: M.ThreadStartResult };
+  "thread/start": { params: M.ThreadStartParams; result: M.ThreadReplyResult };
   /** Opens an existing thread. */
-  "thread/open": { params: M.ThreadIdParams; result: M.ThreadRecordResult };
+  "thread/open": { params: M.ThreadOpenParams; result: M.ThreadReplyResult };
   /** Archives a thread. */
   "thread/archive": { params: M.ThreadIdParams; result: null };
   /** Replays a bounded run of a thread's events after a seq. */
@@ -29,9 +29,11 @@ export interface MainToCoreRequests {
   /** Starts a turn. */
   "turn/start": { params: M.TurnStartParams; result: M.TurnStartResult };
   /** Steers a running turn with guidance. */
-  "turn/steer": { params: M.TurnSteerParams; result: null };
+  "turn/steer": { params: M.TurnSteerParams; result: M.TurnSteerResult };
   /** Cancels a turn the caller owns. */
   "turn/cancel": { params: M.TurnCancelParams; result: null };
+  /** One command to the host-owned input queue, which starts, steers and stops turns by itself. */
+  "turn/input": { params: M.TurnInputParams; result: M.TurnInputResult };
   /** Answers a presented approval card; the decision is made in the core. */
   "approval/answer": { params: M.ApprovalAnswerParams; result: boolean };
   /** Rechecks the core authority of a pending private presentation. */
@@ -43,7 +45,7 @@ export interface MainToCoreRequests {
   /** Reads the settings snapshot the core owns. */
   "settings/get": { params: M.CoreRequestParams; result: M.SettingsSnapshotResult };
   /** Patches settings; the core persists them. */
-  "settings/patch": { params: M.SettingsPatchParams; result: M.SettingsSnapshotResult };
+  "settings/patch": { params: M.SettingsPatchParams; result: M.SettingsPatchResult };
   /** Invokes an app command through the same table the command line uses. */
   "app/invoke": { params: M.AppInvokeParams; result: JsonValue };
 }
@@ -64,6 +66,8 @@ export interface MainToCoreNotifications {
   "surface/focused": M.SurfaceNoticeParams;
   /** Pushes pending browser handback notices into the core's local mirror. */
   "browser/handback": M.BrowserHandbackParams;
+  /** Names the element an input action is about to reach. */
+  "browser/action.target": M.BrowserObservedTargetParams;
   /** A toast the core showed was activated. */
   "notify/activated": M.NotifyActivatedParams;
   /** An OS power event. */
@@ -111,20 +115,18 @@ export interface CoreToMainRequests {
   "ui/audioCapture.stop": { params: M.CoreRequestParams; result: null };
   /** Queries browser tabs. */
   "browser/tabs.query": { params: M.BrowserTabsQueryParams; result: M.BrowserTabsResult };
-  /** Opens a browser tab. */
-  "browser/tabs.open": { params: M.BrowserTabsOpenParams; result: M.BrowserTabsResult };
-  /** Closes a browser tab. */
-  "browser/tabs.close": { params: M.BrowserTabsCloseParams; result: null };
+  /** Opens, selects or closes a tab for one conversation. */
+  "browser/tabs.op": { params: M.BrowserTabOpParams; result: JsonValue };
   /** Runs one typed page action in a tab. */
-  "browser/action": { params: M.BrowserActionParams; result: JsonValue };
-  /** Captures a tab; the bytes come back as an artifact reference. */
-  "browser/capture": { params: M.BrowserCaptureParams; result: M.BrowserCaptureResult };
+  "browser/action": { params: M.BrowserActionParams; result: M.BrowserActionResult };
   /** Calls back into a browser code-mode script. */
   "browser/code.call": { params: M.BrowserCodeCallParams; result: JsonValue };
   /** Shows a folder picker; fails `presentation-unavailable` when unattended or windowless. */
   "dialog/pickFolders": { params: M.DialogPickParams; result: M.DialogPickResult };
   /** Shows a file picker; fails `presentation-unavailable` when unattended or windowless. */
   "dialog/pickFiles": { params: M.DialogPickParams; result: M.DialogPickResult };
+  /** Asks where to save a file. */
+  "dialog/pickSavePath": { params: M.DialogSaveParams; result: M.DialogSaveResult };
   /** Shows a message box; fails `presentation-unavailable` when unattended or windowless. */
   "dialog/message": { params: M.DialogMessageParams; result: M.DialogMessageResult };
   /** Register the native presenter before any cues. */
@@ -160,7 +162,7 @@ export interface CoreToMainRequests {
   /** Opens a URL in the OS browser. */
   "ui/openExternal": { params: M.UiOpenExternalParams; result: null };
   /** Types a command into a terminal session main owns. */
-  "terminal/type": { params: M.TerminalTypeParams; result: null };
+  "terminal/type": { params: M.TerminalTypeParams; result: JsonValue };
   /** Waits for a terminal disclosure. */
   "terminal/disclosure.wait": { params: M.TerminalDisclosureWaitParams; result: JsonValue };
   /** Relaunches the app, as plugin install flows require. */
@@ -175,12 +177,26 @@ export interface CoreToMainNotifications {
   "core/bootStatus": M.CoreBootStatusParams;
   /** One canonical conversation event of a turn. */
   "turn/event": M.TurnEventParams;
+  /** A loop's input queue changed. */
+  "turn/queue": M.TurnQueueParams;
   /** A turn settled. */
   "turn/completed": M.TurnCompletedParams;
   /** The settings the core owns changed. */
   "settings/changed": M.SettingsChangedParams;
+  /** The saved shortcut or login item changed; the operating system must follow. */
+  "app/startup": M.AppStartupParams;
+  /** A subscription runtime's status changed. */
+  "subscription/changed": M.SubscriptionChangedParams;
+  /** A permission state that windows show changed. */
+  "permission/changed": M.PermissionChangedParams;
   /** An MCP server disconnected. */
   "mcp/serverDisconnected": M.McpServerDisconnectedParams;
+  /** An installed extension, or what it runs, changed. */
+  "extension/changed": M.ExtensionChangedParams;
+  /** Something the user keeps in Ave changed; windows read it again or take the payload. */
+  "state/changed": M.StateChangedParams;
+  /** How far a memory map or model request is. */
+  "memory/progress": M.MemoryProgressParams;
   /** Cancels a request the core sent earlier. */
   "$/cancelRequest": M.CancelRequestParams;
   /** One fragment on a dedicated loopback call. */
@@ -208,6 +224,7 @@ const MAIN_TO_CORE_REQUESTS = {
   "turn/start": true,
   "turn/steer": true,
   "turn/cancel": true,
+  "turn/input": true,
   "approval/answer": true,
   "effect/check": true,
   "question/answer": true,
@@ -225,6 +242,7 @@ const MAIN_TO_CORE_NOTIFICATIONS = {
   "surface/responsive": true,
   "surface/focused": true,
   "browser/handback": true,
+  "browser/action.target": true,
   "notify/activated": true,
   "power/changed": true,
   "terminal/blocks": true,
@@ -249,13 +267,12 @@ const CORE_TO_MAIN_REQUESTS = {
   "ui/audioCapture.stop": true,
   "ui/partition.cookies": true,
   "browser/tabs.query": true,
-  "browser/tabs.open": true,
-  "browser/tabs.close": true,
+  "browser/tabs.op": true,
   "browser/action": true,
-  "browser/capture": true,
   "browser/code.call": true,
   "dialog/pickFolders": true,
   "dialog/pickFiles": true,
+  "dialog/pickSavePath": true,
   "dialog/message": true,
   "notify/initialize": true,
   "net/resolveProxy": true,
@@ -282,9 +299,16 @@ const CORE_TO_MAIN_NOTIFICATIONS = {
   "core/ready": true,
   "core/bootStatus": true,
   "turn/event": true,
+  "turn/queue": true,
   "turn/completed": true,
   "settings/changed": true,
+  "app/startup": true,
+  "subscription/changed": true,
+  "permission/changed": true,
   "mcp/serverDisconnected": true,
+  "extension/changed": true,
+  "state/changed": true,
+  "memory/progress": true,
   "$/cancelRequest": true,
   "$/chunk": true,
 } as const satisfies NameTable<CoreToMainNotifications>;

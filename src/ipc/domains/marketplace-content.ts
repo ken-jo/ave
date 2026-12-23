@@ -22,8 +22,9 @@ import type { ComponentConsent, HookComponentConsent, McpComponentConsent } from
 import { UNAUTHORIZED_FRAME, admitHostRendererSender } from "../gated.js";
 import type { IpcDeps } from "../types.js";
 import { broadcastSettingsSnapshot, mutateMarketplaceProviderPresets } from "./settings.js";
-import { broadcastPromptsUpdated } from "../prompt-broadcast.js";
-import { broadcastToAppWindows } from "../window-fanout.js";
+import { announceStateChange } from "../state-changes.js";
+import { createCoreCommands } from "../core-command.js";
+import { announceExtensionChange } from "../extension-changes.js";
 import { agentPluginStorageName } from "../../plugins/agent-plugin-manifest.js";
 import { agentPluginDataRoot } from "../../marketplace/content/agent-plugin-data.js";
 import { TOMBSTONE_SUBDIR } from "../../plugins/installed-entry-layout.js";
@@ -334,7 +335,7 @@ function registerInstalledCredentialSource(deps: IpcDeps, service: InstalledCont
       const item = service.installedAgentPluginRuntime().find((installed) => installed.name === packageName);
       if (!item || !Object.hasOwn(item.content.components.mcpServers, serverName)) throw new Error("bundled MCP component is no longer installed");
       await mcpRuntime.reconnect(item, serverName);
-      broadcastToAppWindows(deps, CHANNELS.marketplaceContent.changed);
+      announceExtensionChange(deps, { change: "content" });
     },
   });
 }
@@ -361,7 +362,7 @@ async function reloadContent(deps: IpcDeps, root: string, service: InstalledCont
       registerInstalledCredentialSource(deps, service, store, mcpRuntime);
     });
   });
-  broadcastPromptsUpdated(deps);
+  announceStateChange(deps, { change: "prompts" });
 }
 
 // An unreadable ledger leaves packages unapplied and logs the failure without stopping the app.
@@ -371,7 +372,7 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
     deps.scriptHookManager ? import("../../marketplace/content/agent-plugin-hook-runtime.js") : undefined,
   ]);
   const mcpRuntime = new AgentPluginMcpRuntime(deps.mcpManager, {
-    onConnectionChanged: () => broadcastToAppWindows(deps, CHANNELS.marketplaceContent.changed),
+    onConnectionChanged: () => announceExtensionChange(deps, { change: "content" }),
   });
   const hookRuntime = hooks && deps.scriptHookManager ? new hooks.AgentPluginHookRuntime(deps.scriptHookManager) : undefined;
   let service: InstalledContentService;
@@ -423,13 +424,15 @@ export function registerMarketplaceContentHandlers(
       log.error({ err: errorMessage(error) }, "installed content could not be loaded");
       return null;
     }));
-  installContentAssetProtocolHandler(protocol, assetToken, async (kind, name, path) => (await loaded())?.service.servedFile(kind, name, path) ?? null);
+  const { command } = createCoreCommands();
+  const servedFile = command("content.servedFile", async ({ kind, name, path }: { kind: string; name: string; path: string }) =>
+    (await loaded())?.service.servedFile(kind, name, path) ?? null);
+  installContentAssetProtocolHandler(protocol, assetToken, (kind, name, path) => servedFile({ kind, name, path }));
   deps.settingsService.onChanged("marketplaceContentRecoveryRequired", () => {
-    broadcastToAppWindows(deps, CHANNELS.marketplaceContent.changed);
+    announceExtensionChange(deps, { change: "content" });
   });
 
-  ipcMain.handle(CHANNELS.marketplaceContent.installed, async (event): Promise<InstalledContentResult | typeof UNAUTHORIZED_FRAME> => {
-    if (!admitHostRendererSender(event, CHANNELS.marketplaceContent.installed)) return UNAUTHORIZED_FRAME;
+  const installed = command(CHANNELS.marketplaceContent.installed, async (): Promise<InstalledContentResult> => {
     const runtime = await loaded();
     if (!runtime) return { ok: false, error: "installed-content-unavailable" };
     if (!deps.pluginBundleLifecycle) throw new Error("installed content requires the extension generation lifecycle");
@@ -453,6 +456,8 @@ export function registerMarketplaceContentHandlers(
       routineTemplates: [...content.routineTemplates, ...deps.pluginBundleLifecycle.listRoutineTemplates()],
     } };
   });
+  ipcMain.handle(CHANNELS.marketplaceContent.installed, (event) =>
+    admitHostRendererSender(event, CHANNELS.marketplaceContent.installed) ? installed({}) : UNAUTHORIZED_FRAME);
 
   return loaded;
 }
