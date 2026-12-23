@@ -618,7 +618,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       },
     };
 
-    // One case per mode and command: together they start enough native helpers to near the time limit of a single case on Windows.
+    // One case per mode and command: together they resolve enough paths to near the time limit of a single case on Windows.
     it.each((["strict", "auto", "allow"] as const).flatMap((mode) => (Object.keys(ROWS) as (keyof typeof ROWS)[]).map((name) => ({ mode, name }))))(
       "gives the $name command its outcome from every origin in $mode mode", async ({ mode, name }) => {
       expect(await outcomes(mode, name)).toEqual(Object.fromEntries(Object.entries(EXPECTED[mode]).filter(([row]) => row.startsWith(`${name} `))));
@@ -1400,7 +1400,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     }
   });
 
-  it.skipIf(!PROVEN_WINDOWS_GIT)("runs a grammar-proven git read through the proven Git Bash without a card, and asks otherwise", async () => {
+  const GIT_READS = ["git log --oneline -n 1", "git status", "git show --no-patch HEAD"];
+
+  async function withCommittedRepository(check: (harness: ReturnType<typeof gitBashHarness>) => Promise<void>): Promise<void> {
     const harness = gitBashHarness();
     try {
       const git = (...args: string[]) => {
@@ -1414,15 +1416,24 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       // Other workers' temp churn must not change the shared ancestors the repository proof pins.
       stabilizeFixtureAncestorStats(harness.project);
       onTestFinished(() => vi.mocked(nodeFs.lstatSync).mockRestore());
-      const reads = ["git log --oneline -n 1", "git status", "git show --no-patch HEAD"];
+      await check(harness);
+    } finally {
+      harness.dispose();
+      await cleanupTmpDir(join(harness.project, ".git"));
+    }
+  }
+
+  // One case per question: together they run enough commands to near the time limit of a single case.
+  it.skipIf(!PROVEN_WINDOWS_GIT)("runs a grammar-proven git read through the proven Git Bash without a card once the installation is proven", () =>
+    withCommittedRepository(async (harness) => {
       // Until both installation proofs report, every read keeps the card.
-      for (const command of reads) expect((await harness.run("git-read", command))?.is_error, command).toBe(true);
-      expect(harness.cards).toHaveLength(reads.length);
+      for (const command of GIT_READS) expect((await harness.run("git-read", command))?.is_error, command).toBe(true);
+      expect(harness.cards).toHaveLength(GIT_READS.length);
       expect(harness.execute).not.toHaveBeenCalled();
 
       windowsGitFacts.proven = true;
-      for (const command of reads) expect((await harness.run("git-read", command))?.is_error, command).toBeUndefined();
-      expect(harness.cards).toHaveLength(reads.length);
+      for (const command of GIT_READS) expect((await harness.run("git-read", command))?.is_error, command).toBeUndefined();
+      expect(harness.cards).toHaveLength(GIT_READS.length);
       // The launch is the proven Git Bash running the proven git image with owned argv and environment.
       for (const launch of harness.launches) {
         expect(launch?.shell.cmd).toBe(WINDOWS_BASH);
@@ -1433,12 +1444,18 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
           .toEqual(["LANG", "LC_ALL", "MSYS2_ARG_CONV_EXCL", "MSYS_NO_PATHCONV", "PATH"]);
         expect(launch?.environment).toMatchObject({ PATH: "/usr/bin:/bin", MSYS_NO_PATHCONV: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" });
       }
-      expect(harness.launches).toHaveLength(reads.length);
+      expect(harness.launches).toHaveLength(GIT_READS.length);
+      expect(existsSync(harness.permissionsFile)).toBe(false);
+    }));
 
+  it.skipIf(!PROVEN_WINDOWS_GIT)("asks for a git lookalike and for a git read whose installation, drive or turn is not trusted", () =>
+    withCommittedRepository(async (harness) => {
+      windowsGitFacts.proven = true;
+      expect((await harness.run("git-read", "git status"))?.is_error).toBeUndefined();
       // Lookalikes the grammar does not prove keep the card.
       const lookalikes = ["git log | sort", "git -c core.pager=x log", "git log --output=x", "./git log", "git log -p", "git log; pwd", "GIT_DIR=x git log", "git log > out.txt"];
       for (const command of lookalikes) expect((await harness.run("git-read", command))?.is_error, command).toBe(true);
-      expect(harness.cards).toHaveLength(reads.length + lookalikes.length);
+      expect(harness.cards).toHaveLength(lookalikes.length);
 
       // A changed install, a network drive and a tainted turn each keep the card.
       windowsGitFacts.current = false;
@@ -1448,14 +1465,18 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       expect((await harness.run("git-read", "git status"))?.is_error).toBe(true);
       setWindowsDriveTypeForTest();
       expect((await harness.run("git-read", "git status", { context: { trustOrigin: "agent-message" } }))?.is_error).toBe(true);
-      expect(harness.cards).toHaveLength(reads.length + lookalikes.length + 3);
+      expect(harness.cards).toHaveLength(lookalikes.length + 3);
       // A substitute drive (not a local volume) runs nothing: the proof and the path policy both refuse it.
       windowsGitFacts.localDrive = false;
       expect((await harness.run("git-read", "git status"))?.is_error).toBe(true);
       windowsGitFacts.localDrive = true;
-      expect(harness.execute).toHaveBeenCalledTimes(reads.length);
+      expect(harness.execute).toHaveBeenCalledOnce();
       expect(existsSync(harness.permissionsFile)).toBe(false);
+    }));
 
+  it.skipIf(!PROVEN_WINDOWS_GIT)("allows a proven git read with the sandbox off only for an attended local turn", () =>
+    withCommittedRepository(async (harness) => {
+      windowsGitFacts.proven = true;
       explicitlySandboxOff("win32");
       const command = "git log --oneline -n 1";
       const check = vi.spyOn(harness.manager, "checkDetailed");
@@ -1470,17 +1491,13 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       } }))?.is_error).toBe(true);
       expect(latestDecision()).toMatchObject({ decision: "deny", reasonCode: "headless-host-rule-required" });
       expect(harness.cards).toHaveLength(cardsBeforeHeadless);
-      expect(harness.execute).toHaveBeenCalledTimes(reads.length + 1);
+      expect(harness.execute).toHaveBeenCalledTimes(1);
       const session = "git-read-remote";
       await harness.run(session, command, { context: {
         remoteControllerAuthority: bindRemoteControllerToSession(makePlatformBridgeAuthority(), session),
       } });
       expect(latestDecision()).toMatchObject({ decision: "ask" });
-    } finally {
-      harness.dispose();
-      await cleanupTmpDir(join(harness.project, ".git"));
-    }
-  });
+    }));
 
   it.skipIf(!PROVEN_WINDOWS_GIT).each([
     { firstVersion: new Error("Version probe timed out"), secondDecision: "allow", secondReason: "verified-host-read", probeCount: 2 },
