@@ -8650,7 +8650,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "agentPresets.apply": "적용",
   "agentPresets.open": "보기",
   "agentPresets.to": "{from}에서 {to}(으)로 바뀜",
-  "agentPresets.weaker": "안전 필터가 막는 범위가 줄어듭니다.",
+  "agentPresets.weaker": "지금보다 덜 보호됩니다.",
   "agentPresets.byHand": "파일에는 “{value}”(으)로 되어 있습니다. 이 화면에서 직접 바꿔야 합니다.",
   "agentPresets.missing": "파일의 {value} 모델이 이 컴퓨터에 없습니다.",
   "agentPresets.otherModel": "파일의 {value}%는 다른 필터 모델에 맞춘 값입니다.",

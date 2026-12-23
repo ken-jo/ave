@@ -8648,7 +8648,7 @@ export const en = {
   "agentPresets.apply": "Apply",
   "agentPresets.open": "Show",
   "agentPresets.to": "Changes from {from} to {to}",
-  "agentPresets.weaker": "The safety filter will stop less.",
+  "agentPresets.weaker": "You are less protected than now.",
   "agentPresets.byHand": "The file says “{value}”. Change it yourself on this page.",
   "agentPresets.missing": "{value} in the file is not on this computer.",
   "agentPresets.otherModel": "The file’s {value}% was set for another filter model.",

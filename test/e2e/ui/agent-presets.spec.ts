@@ -75,6 +75,8 @@ for (const { mode, language, width } of [{ mode: "light", language: "ko", width:
       }, file);
 
       await openInlineSettings(app, page, "agent-setup");
+      await setWindowSize(app, width, 900, page);
+      if (width < 800) await page.locator('[role="tab"][id$="trigger-agent-setup"]').click();
       const presets = page.locator('[data-settings-section="agent-presets"]');
       const pressed = (id: string) => expect(presets.getByTestId(`agent-preset-${id}`)).toHaveAttribute("aria-pressed", "true");
       const row = (id: string) => page.getByTestId(`agent-setup-row:${id}`);
@@ -99,9 +101,7 @@ for (const { mode, language, width } of [{ mode: "light", language: "ko", width:
       const filter = page.locator('[data-settings-section="agent-safety-filter"]');
       await filter.getByTestId("safety-filter-on").click();
       await choose(JUDGE);
-      const confirm = filter.getByTestId("agent-setup-confirm");
-      await filter.getByRole("radio", { name: t("agentSetup.runsHere") }).click();
-      await confirm.click();
+      // It is known to run on this computer, so there is nothing more to agree to.
       await expect(filter.getByTestId("safety-filter-on")).toBeChecked();
       await expect(presets.getByTestId("agent-preset-custom")).toBeVisible();
 

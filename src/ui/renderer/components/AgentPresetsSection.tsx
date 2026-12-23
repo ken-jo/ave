@@ -40,7 +40,7 @@ export function AgentPresetsSection(props: AgentPresetsProps) {
 
 function AgentPresets({ api, settings, orchestrator, onSaved, filter }: AgentPresetsProps & { filter: SafetyFilter }) {
   const { t } = useTranslation();
-  const [review, setReview] = useState<{ preset: PresetId } | { setup: AgentSetupFile } | null>(null);
+  const [review, setReview] = useState<{ preset: typeof PRESETS[number] } | { setup: AgentSetupFile } | null>(null);
   const [applied, setApplied] = useState(lastApplied);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ text: string; failed?: boolean } | null>(null);
@@ -125,28 +125,29 @@ function AgentPresets({ api, settings, orchestrator, onSaved, filter }: AgentPre
       )}>
       <div className="@container">
         <div className="grid gap-2 @lg:grid-cols-3">
-          {PRESETS.map(({ id, label, detail }) => (
-            <button key={id} type="button" aria-pressed={current === id} disabled={busy} data-testid={`agent-preset-${id}`}
-              onClick={() => { setNote(null); setReview({ preset: id }); }}
+          {PRESETS.map((preset) => {
+            const { id, label, detail } = preset;
+            return <button key={id} type="button" aria-pressed={current === id} disabled={busy} data-testid={`agent-preset-${id}`}
+              onClick={() => { setNote(null); setReview({ preset }); }}
               className={cn("rounded-lg border bg-card px-4 py-3 text-left hover:bg-accent/(--opacity-half) focus-visible:outline-2 focus-visible:outline-ring",
                 current === id && "border-primary")}>
               <span className="flex items-center justify-between gap-2 text-body-sm font-medium">{t(label)}{current === id ? <span aria-hidden="true">✓</span> : null}</span>
               <span className="block text-micro text-muted-foreground">{t(detail)}</span>
-            </button>
-          ))}
+            </button>;
+          })}
         </div>
       </div>
-      <div className="mt-2 flex min-h-7 items-center gap-2 text-micro text-muted-foreground">
-        {current === null ? <span data-testid="agent-preset-custom">{t("agentPresets.custom")}</span> : null}
-        <span role="status">{note && !note.failed ? note.text : ""}</span>
-        {mayUndo ? <Button type="button" size="sm" variant="ghost" disabled={busy} data-testid="agent-setup-undo" onClick={() => { void undo(); }}>{t("agentPresets.undo")}</Button> : null}
+      <div className="flex flex-wrap items-center gap-x-2 text-micro text-muted-foreground">
+        {current === null ? <span className="mt-2" data-testid="agent-preset-custom">{t("agentPresets.custom")}</span> : null}
+        <span role="status" className="not-empty:mt-2">{note && !note.failed ? note.text : ""}</span>
+        {mayUndo ? <Button type="button" size="sm" variant="outline" className="mt-2" disabled={busy} data-testid="agent-setup-undo" onClick={() => { void undo(); }}>{t("agentPresets.undo")}</Button> : null}
       </div>
       {note?.failed ? <p role="alert" className="text-body-sm text-destructive">{note.text}</p> : null}
       {review === null ? null : "preset" in review ? (
         <PlanDialog
-          title={t("agentPresets.reviewPreset", { name: t(PRESETS.find(({ id }) => id === review.preset)!.label) })}
+          title={t("agentPresets.reviewPreset", { name: t(review.preset.label) })}
           description={t("agentPresets.reviewPresetDetail")}
-          rows={planPreset(t, review.preset, now, {
+          rows={planPreset(t, review.preset.id, now, {
             judge: orchestrator.judge !== undefined, filterJudge: filter.judge !== undefined, proposedEasy: orchestrator.proposedEasy,
           })}
           busy={busy} onApply={apply} onClose={() => setReview(null)} />

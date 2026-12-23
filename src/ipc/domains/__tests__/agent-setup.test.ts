@@ -82,7 +82,7 @@ describe("the agent setup as a file", () => {
   });
 
   it("is written and read for the app's own page only", async () => {
-    await invoke(SETTINGS.agentSetupExport, foreignFrameEvent());
+    await invoke(SETTINGS.agentSetupExport, foreignFrameEvent("https://evil.example.test"));
     expect(() => readFileSync(file)).toThrow();
   });
 });

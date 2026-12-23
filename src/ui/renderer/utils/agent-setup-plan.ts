@@ -100,7 +100,7 @@ function filterRow<Part extends keyof typeof FILTER_TEXT>(t: TranslateFn, { safe
     : typeof value === "number" ? percent(value) : t(value === "pass" ? "safetyFilter.uncheckedPass" : "safetyFilter.uncheckedHide");
   const weaker = safetyFilter.on && (next === false || next === "pass" || (typeof next === "number" && next > safetyFilter.hideFrom));
   return {
-    id: `safetyFilter.${part}`, label: t(FILTER_TEXT[part]), from: text(safetyFilter[part]), to: text(next), state: "change",
+    id: `safetyFilter.${part}`, label: part === "on" ? t(FILTER_TEXT.on) : `${t(FILTER_TEXT.on)} · ${t(FILTER_TEXT[part])}`, from: text(safetyFilter[part]), to: text(next), state: "change",
     ...(weaker ? { weaker } : {}), set: { safetyFilter: { [part]: next } },
   };
 }

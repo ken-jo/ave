@@ -40,6 +40,11 @@ function appSettings(): AppSettings {
   return settings;
 }
 
+function Page({ api, held }: { api: AveApi; held: { settings: AppSettings } }) {
+  const { orchestrator } = useOrchestrator(api);
+  return orchestrator ? <AgentPresetsSection api={api} settings={held.settings} orchestrator={orchestrator} onSaved={() => undefined} /> : null;
+}
+
 /** Main's side: the settings it holds, and every call that changes one. */
 function openSection({ orchestrator = {}, filter = {}, judges = [JUDGE], setup }: {
   orchestrator?: Partial<OrchestratorSettings>; filter?: Partial<SafetyFilterSettings>; judges?: DecisionModelEntry[]; setup?: Partial<AgentSetupFile>;
@@ -72,12 +77,8 @@ function openSection({ orchestrator = {}, filter = {}, judges = [JUDGE], setup }
     onSettingsUpdated: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     agentSetupImport: async () => ({ ok: true, setup: { orchestrator: {}, safetyFilter: {}, jobs: {}, idle: {}, ...setup } }),
   } as unknown as AveApi;
-  function Page() {
-    const { orchestrator: read } = useOrchestrator(api);
-    return read ? <AgentPresetsSection api={api} settings={held.settings} orchestrator={read} onSaved={() => undefined} /> : null;
-  }
   window.aveApi = api;
-  render(<Page />);
+  render(<Page api={api} held={held} />);
   const total = () => Object.values(writes).reduce((sum, { mock: { calls } }) => sum + calls.length, 0);
   return { api, held, writes, total };
 }
@@ -114,11 +115,11 @@ describe("a preset", () => {
     const { total } = openSection({ judges: [] });
     const asked = vi.fn();
     const stop = handleSettingsSectionRequests(asked);
-    for (const [preset, needed, section] of [["save", "orchestrator.judge", "agent-orchestrator"], ["care", "safetyFilter.judge", "agent-safety-filter"]]) {
+    for (const [preset, needed, section] of [["save", "orchestrator.judge", "agent-orchestrator"], ["care", "safetyFilter.judge", "agent-safety-filter"]] as const) {
       await press(`agent-preset-${preset}`);
       await review();
       expect(screen.getByTestId("agent-setup-apply")).toBeDisabled();
-      fireEvent.click(within(row(needed!)).getByRole("button"));
+      fireEvent.click(within(row(needed)).getByRole("button"));
       expect(asked).toHaveBeenLastCalledWith({ tab: "agent-setup", section });
     }
     stop();
