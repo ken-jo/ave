@@ -518,7 +518,7 @@ jobs:
           AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
         run: bun run test:scripts
         working-directory: ave
-      - name: Run the suite (coverage gate on nightly and dispatch)
+      - name: Run the suite (with coverage on nightly and dispatch)
         # The suite resolves entirely from ave/src. Sibling slugs appear
         # only as fixtures or mocked installer inputs.
         #
@@ -526,7 +526,9 @@ jobs:
         # setup and fixtures use the existing suite planner. Category merges
         # use affected selection. Unresolved diffs, pushes to main, tags,
         # schedule and dispatch run full.
-        # Only schedule and dispatch instrument coverage and enforce thresholds.
+        # Only schedule and dispatch instrument coverage. The thresholds apply
+        # in build-and-test to the merged reports of all platforms, because
+        # the Windows and macOS code cannot run here.
         # The step summary names the mode and the rule that chose it.
         #
         # `check:test-coverage`, not `check:test-quality`: that composite runs
@@ -551,8 +553,20 @@ jobs:
           # The vitest-tiers and windows-tier-tests jobs run the native tier;
           # events that gate coverage keep it here too.
           AVE_VITEST_TIERS: ${{ needs.build.outputs.default_vitest_tiers }}
+          # build-and-test applies the coverage gates once every platform's report is there.
+          AVE_COVERAGE_REPORTS_DIR: ${{ runner.temp }}/coverage
+          AVE_DEFER_COVERAGE_GATE: "1"
         run: bun run test:ci
         working-directory: ave
+      - name: Upload the Linux coverage report
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-linux
+          path: ${{ runner.temp }}/coverage/coverage-final.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
 
   # Opt-in Vitest tiers the default shards leave out; build-and-test requires
   # this job whenever the build job selected a tier for it.
@@ -903,6 +917,18 @@ jobs:
           PLATFORM_CHECKS: ${{ needs.build.outputs.platform_checks }}
           VITEST_SHARD_COUNT: ${{ needs.build.outputs.shard_count }}
         run: node scripts/verify-ci-shard-count.mjs
+      - name: Download the coverage reports of every platform
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: coverage-*
+          path: ${{ runner.temp }}/coverage
+      - name: Apply the coverage gates
+        if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        working-directory: ave
+        env:
+          COVERAGE_REPORTS: ${{ runner.temp }}/coverage
+        run: node scripts/check-merged-coverage.mjs "$COVERAGE_REPORTS"
       - name: Report the total runner budget
         if: always() && needs.build.outputs.docs_only != 'true' && hashFiles('ave/scripts/report-ci-budget.mjs') != ''
         # Timing service failures are advisory; product checks above stay required.
@@ -1397,6 +1423,7 @@ jobs:
           AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
           AVE_WINDOWS_CI_SUITE_PLAN: ${{ runner.temp }}/ci-plan/ci-plan.json
           AVE_WINDOWS_TEST_PLAN: ${{ runner.temp }}/windows-ci/windows-plan.json
+          AVE_PLATFORM_COVERAGE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
           AVE_WINDOWS_PATH_KIND_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
           AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}
@@ -1406,6 +1433,15 @@ jobs:
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         run: node .github/scripts/run-in-job.mjs bun run scripts/run-windows-test-list.mjs
+      - name: Upload the Windows coverage report
+        if: steps.docs-impact.outputs.docs_only != 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-windows-${{ matrix.shard }}
+          path: ave/coverage/platform
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 1
       - &windows-downstream-cleanup
         name: Remove isolated system-volume job directory
         id: windows-job-cleanup
@@ -1514,6 +1550,7 @@ jobs:
           AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
           AVE_WINDOWS_CI_SUITE_PLAN: ${{ runner.temp }}/ci-plan/ci-plan.json
           AVE_WINDOWS_TEST_PLAN: ${{ runner.temp }}/windows-ci/windows-plan.json
+          AVE_PLATFORM_COVERAGE: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
           AVE_WINDOWS_PATH_KIND_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_sha256 }}
           AVE_WINDOWS_PATH_KIND_RECEIPT_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_receipt_sha256 }}
           AVE_WINDOWS_PATH_KIND_HOLD_FIXTURE_SHA256: ${{ needs.windows-native-preparation.outputs.path_kind_hold_fixture_sha256 }}
@@ -1523,6 +1560,15 @@ jobs:
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         run: node .github/scripts/run-in-job.mjs bun run scripts/run-windows-test-list.mjs
+      - name: Upload the Windows coverage report
+        if: steps.docs-impact.outputs.docs_only != 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-windows-tier-${{ matrix.shard }}
+          path: ave/coverage/platform
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 1
       - *windows-downstream-cleanup
 
   windows-nsis-smoke:
@@ -2048,7 +2094,7 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/claude-code-release"
           mkdir -p "$dir"
-          curl --fail --silent --show-error --proto '=https' --retry 6 --retry-delay 5 --retry-max-time 180 --output "$dir/claude" \
+          curl --fail --silent --show-error --proto '=https' --retry 6 --retry-all-errors --retry-delay 5 --retry-max-time 180 --output "$dir/claude" \
             "https://downloads.claude.ai/claude-code-releases/$CLAUDE_CODE_RELEASE/darwin-arm64/claude"
           echo "$CLAUDE_CODE_DARWIN_ARM64_SHA256  $dir/claude" | shasum -a 256 -c -
           echo "AVE_CLAUDE_CODE_RELEASE_BINARY=$dir/claude" >> "$GITHUB_ENV"
@@ -2099,6 +2145,7 @@ jobs:
         run: >
           bun run test --
           ${{ needs.build.outputs.test_only != 'true' && format('--shard={0}/2', matrix.shard) || '' }}
+          ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '--coverage "--coverage.include=src/permissions/**/*.ts" --coverage.reporter=json --coverage.reportsDirectory=coverage/platform' || '' }}
           src/shared/__tests__/container-platform.test.ts
           src/permissions/__tests__/container-route-unswitched.test.ts
           src/permissions/__tests__/host-shell-execution-plan.test.ts
@@ -2147,6 +2194,15 @@ jobs:
           src/observation/__tests__/libreoffice-document-reads.native.test.ts
           src/permissions/__tests__/mac-holder-route-unproven.test.ts
           test/scripts/macho-image-digest.test.ts
+      - name: Upload the macOS coverage report
+        if: steps.docs-impact.outputs.docs_only != 'true' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-macos-${{ matrix.shard }}
+          path: ave/coverage/platform
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
 
   linux-confinement-tests:
     name: Linux confinement path tests
@@ -2284,7 +2340,7 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/claude-code-release-metadata"
           mkdir -p "$dir"
-          fetch() { curl --fail --silent --show-error --proto '=https' --retry 6 --retry-delay 5 --retry-max-time 180 --output "$dir/$1" "https://downloads.claude.ai/$2"; }
+          fetch() { curl --fail --silent --show-error --proto '=https' --retry 6 --retry-all-errors --retry-delay 5 --retry-max-time 180 --output "$dir/$1" "https://downloads.claude.ai/$2"; }
           fetch claude-code.asc keys/claude-code.asc
           fetch manifest.json "claude-code-releases/$CLAUDE_CODE_RELEASE/manifest.json"
           fetch manifest.json.sig "claude-code-releases/$CLAUDE_CODE_RELEASE/manifest.json.sig"

@@ -25,10 +25,12 @@ from an Ave release tag into `contract/`. The current protocol-5 schema is at
 your extension uses.
 
 Ave 0.15.0 introduced protocol 5, host-validated loopback OAuth state and declared
-worker control modes. Ave 0.16.0 continues to serve protocol 5 and adds device-code
-authorization. Extensions using `authDeviceCode.authorize`, `authDeviceCode.fetch`
+worker control modes. Ave 0.16.0 adds device-code authorization to protocol 5. Extensions using `authDeviceCode.authorize`, `authDeviceCode.fetch`
 or `authDeviceCode.clear` should vendor the contract from `v0.16.0` and declare
 `minAppVersion: "0.16.0"` in the manifest and marketplace package descriptor.
+Ave 0.17.0 continues to serve protocol 5 and adds `runtimeDependencies` and
+`publishWorkerOutput`. Extensions using either should vendor the contract from
+`v0.17.0` and declare `minAppVersion: "0.17.0"` in both places.
 The [device authorization design](../design/oauth-device-code-dpop-30.md)
 describes the configuration and credential handling.
 

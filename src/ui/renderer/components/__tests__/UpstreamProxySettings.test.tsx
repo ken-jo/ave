@@ -17,7 +17,7 @@ function view(overrides: Partial<UpstreamProxyView> = {}): UpstreamProxyView {
       url: "https://example.com/",
       source: "system",
       routes: [{ kind: "http", endpoint: "proxy.test:8080" }, { kind: "direct" }],
-      skipped: ["SOCKS5 s:1080 (a SOCKS proxy, which the sandbox cannot use as an upstream)"],
+      skipped: ["SOCKS5 s:1080 (a SOCKS proxy, which Ave cannot use as an upstream)"],
     },
     ...overrides,
   };

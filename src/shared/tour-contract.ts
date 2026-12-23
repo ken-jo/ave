@@ -18,6 +18,7 @@ const TOUR_SCENARIO_IDS = [
   APPROVAL_HELP_SCENARIO_ID,
   // What's new, one ID per app release that has notes: the seen state of one release never carries over to the next.
   "release-0.16.0",
+  "release-0.17.0",
 ] as const;
 export type TourScenarioId = (typeof TOUR_SCENARIO_IDS)[number];
 export type AutomaticScenarioId = Exclude<TourScenarioId, ReleaseScenarioId>;

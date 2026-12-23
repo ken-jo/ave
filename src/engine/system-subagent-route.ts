@@ -7,7 +7,7 @@ import { resolveModelRetirement, type LlmRouteProviderPreset } from "../shared/c
 import { llmModelListCacheKey } from "../shared/llm-model-list.js";
 import { sameSystemSubagentModel, sameSystemSubagentRouteIdentity, systemSubagentRouteIdentity, type SystemSubagentRouteIdentity } from "../shared/system-subagent-model.js";
 import { createProvider } from "./llm/provider-factory.js";
-import { selectProviderRuntimeFetch } from "./llm/marketplace-provider-fetch.js";
+import { selectProviderRuntimeFetch, type ProviderFetch } from "./llm/marketplace-provider-fetch.js";
 import type { LLMProvider } from "./llm/types.js";
 import type { RetiredModelProbe } from "./llm/model-wire-gate.js";
 import { RetiredModelError } from "./llm/retired-model-error.js";
@@ -15,8 +15,7 @@ import { FallbackProvider } from "./llm/vercel/fallback-chain.js";
 
 export interface SystemSubagentRouteDeps {
   settingsService: SettingsService;
-  llmFetch?: typeof fetch;
-  networkFetch: typeof fetch;
+  providerFetch: ProviderFetch;
   subscriptionProviderFactory?: (selection: SubscriptionChatRuntimeSelection) => LLMProvider | null;
 }
 
@@ -59,7 +58,7 @@ export function createSystemSubagentProviderPlan(
   selectedModel?: string,
   selectedRoute?: SystemSubagentRouteIdentity,
 ): SystemSubagentProviderPlan | null {
-  const { settingsService, llmFetch, networkFetch, subscriptionProviderFactory } = deps;
+  const { settingsService, providerFetch, subscriptionProviderFactory } = deps;
   const llmSettings = settingsWithProjectEnvironment(settingsService.get("llm"));
   const activeChatRuntime = llmSettings.activeChatRuntime;
   if (selectedModel === undefined && activeChatRuntime?.kind === "subscription") {
@@ -100,17 +99,16 @@ export function createSystemSubagentProviderPlan(
       const currentPreset = presetId ? settingsService.get("marketplace").installedProviderPresets
         .find((entry) => entry.providerId === presetId) : undefined;
       if (JSON.stringify([currentPreset?.requiresApiKey, currentPreset?.capabilities, currentPreset?.trust]) !== presetPolicy) return null;
-      const providerFetch = selectProviderRuntimeFetch({
+      const runtimeFetch = selectProviderRuntimeFetch({
         vendor,
         baseUrl: route.baseUrl || undefined,
         providerMetadata: preset,
-        llmFetch,
-        networkFetch,
+        providerFetch,
       });
       return createProvider({
         vendor, apiKey: apiKey ?? "", model: selectedModel ?? llmRouteModel(block, presetId),
         getRetiredModelId,
-        ...(providerFetch ? { fetch: providerFetch } : {}),
+        fetch: runtimeFetch,
         ...(route.baseUrl ? { baseUrl: route.baseUrl } : {}),
         ...(route.wire ? { wire: route.wire } : {}),
         ...(preset ? { providerMetadata: preset } : {}),
@@ -132,7 +130,7 @@ export async function systemSubagentModelOptions(settingsService: SettingsServic
   ];
   const targets = routes.flatMap((route) => route ? [{
     route, models: catalog.optionsFor(route.vendor, route),
-    plan: createSystemSubagentProviderPlan({ settingsService, networkFetch: fetch }, route.vendor, "", route),
+    plan: createSystemSubagentProviderPlan({ settingsService, providerFetch: () => fetch }, route.vendor, "", route),
   }] : []);
   const secretKeys = targets.flatMap(({ plan }) => plan?.secretKey ? [plan.secretKey] : []);
   const secrets = secretKeys.length > 0 ? await settingsService.getSecrets(secretKeys) : new Map<string, string | null>();

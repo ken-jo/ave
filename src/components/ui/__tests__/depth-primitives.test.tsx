@@ -15,6 +15,7 @@ import { Switch } from "../switch.js";
 import { Slider } from "../slider.js";
 import { Progress } from "../progress.js";
 import { Button } from "../button.js";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "../dialog.js";
 
 const classes = (element: Element | null | undefined) => (element?.getAttribute("class") ?? "").split(/\s+/);
 
@@ -167,5 +168,14 @@ describe("buttons press", () => {
     expect(danger.cls).not.toContain("ave-press");
     expect(variantClasses("link").cls).not.toContain("ave-press");
     for (const variant of ["ghost", "destructive", "link"] as const) expectOutlineFocus(variantClasses(variant).cls);
+  });
+});
+
+describe("the ground behind a dialog", () => {
+  it("is one dim and no blur, which translucent glass surfaces and live pages would show unevenly", () => {
+    render(<Dialog open><DialogContent><DialogTitle>t</DialogTitle><DialogDescription>d</DialogDescription></DialogContent></Dialog>);
+    const cls = classes(document.querySelector(".ave-dialog-overlay"));
+    expect(cls).toContain("bg-[hsl(var(--overlay)/0.72)]");
+    expect(cls.filter((name) => /blur|backdrop/.test(name))).toEqual([]);
   });
 });

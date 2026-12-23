@@ -159,6 +159,9 @@ export interface MessageMeta {
    * which never stores image bytes), the wire sends a text placeholder in its place, the same either way.
    */
   imageShown?: true;
+  /** On a saved tool result: its image was still being sent when the row was saved, and image bytes are never saved. The
+   * next restore stops sending the signed thinking after the row, which was produced with the image, and drops the mark. */
+  imageNotSaved?: true;
   /**
    * How many of this user row's leading images the request sends as the text placeholder instead, because the
    * request reached its image bound. Metadata only: the row keeps its parts, the projection replaces them.
@@ -192,8 +195,8 @@ export interface MessageMeta {
    */
   hostContextState?: Record<string, string>;
   /**
-   * SHA-256 of the system prompt a request ending on this row was sent with, written when it differs from the latest
-   * one in history. A resumed session compares its first system prompt against it.
+   * SHA-256 of the system prompt and tool definitions a request ending on this row was sent with, written when it differs from the latest
+   * one in history. A resumed session compares its first request against it.
    */
   systemPromptSha256?: string;
   /** Compact boundary marker (idempotency + revert anchor) */
@@ -317,7 +320,15 @@ export interface MessageMeta {
  */
 export interface ThinkingBlock {
   thinking: string;
-  signature: string;
+  signature?: string;
+  /** Encrypted payload of a `redacted_thinking` block, which has neither text nor a signature. */
+  redactedData?: string;
+  /**
+   * How much of the row's text (characters) and how many of its tool calls the response held before this block; omitted
+   * when none. The provider checks a block against what came before it, so it goes back in the same place.
+   */
+  textBefore?: number;
+  callsBefore?: number;
 }
 
 /**
@@ -830,11 +841,7 @@ export interface ProviderConfig {
   apiKey: string;
   model?: string;
   baseUrl?: string;
-  /**
-   * Optional fetch implementation for SDK-backed providers that need the
-   * Electron main-process network stack. Production boot currently wires this
-   * only for Azure Foundry private-endpoint host mappings.
-   */
+  /** The host transport every model call goes through; a call without it is refused. */
   fetch?: typeof fetch;
   /**
    * Live retirement evidence for this route, reread on every wire attempt. A route with no listing that could prove

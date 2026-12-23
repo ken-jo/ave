@@ -60,6 +60,7 @@ import { McpPromptArgsDialog } from "../dialogs/McpPromptArgsDialog.js";
 import { AgentPluginPromptArgsDialog } from "../dialogs/AgentPluginPromptArgsDialog.js";
 import { formatAgentPluginTemplatePrompt, type AgentPluginTemplatePrompt } from "../../../shared/agent-plugin-prompt.js";
 import type { AveApi } from "../types.js";
+import type { Attachment } from "../types/attachments.js";
 import type { McpPromptEntry } from "./slash-picker-data.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
 import type { SubscriptionRuntimeUiPolicy } from "../utils/subscription-runtime-ui-policy.js";
@@ -360,7 +361,7 @@ export function ChatGroupSession({
   // pushed here is about THIS conversation — an attachment the composer
   // refused, a provider swap mid-turn, a pre-turn compaction — so it is held
   // by the tile and can never appear in the tile beside it. The window's news
-  // (host notifications and installs) stays in the bell; see `useWindowNotices`.
+  // (host notifications and installs) stays in the notices history; see `useWindowNotices`.
   const {
     persistent: tileNoticePersistent, visibleToast: tileNoticeVisible, pendingCount: tileNoticePending,
     pushToast: pushTileNotice, upsertToast: upsertTileNotice, removeToast: removeTileNotice,
@@ -392,6 +393,7 @@ export function ChatGroupSession({
 
   const chatEndRef = useRef<HTMLDivElement>(null);
   const unsentQueueInputReader = useRef<(() => boolean) | null>(null);
+  const sendSuggestionRef = useRef<((text: string) => Promise<boolean>) | null>(null);
   const pendingAttachments = useRef(0);
   const attachmentNCounter = useRef(0);
 
@@ -521,7 +523,8 @@ export function ChatGroupSession({
   }, [currentSessionId, focused, hidden, newChatFocus, sessionChangePending]);
 
   const composeOutgoing = useCallback(
-    (raw: string) => composeOutgoingUtil({ raw, activePreset: env.activePreset, attachments }),
+    (raw: string, sent: Attachment[] = attachments) =>
+      composeOutgoingUtil({ raw, activePreset: env.activePreset, attachments: sent }),
     [env.activePreset, attachments],
   );
   // This is the same trimmed draft the send path composes. Both pre-send surfaces consume it, so pasted text, file paths,
@@ -766,18 +769,6 @@ export function ChatGroupSession({
       return { ok: false, error: (err as Error)?.message ?? "ipc-error" };
     }
   }, [api]);
-
-  const handleFeedback = useCallback(
-    async (messageIdx: number, rating: "up" | "down", reason?: string) => {
-      if (!api.submitFeedback) return;
-      try {
-        await api.submitFeedback({
-          sessionId: currentSessionId, messageIndex: messageIdx, rating, reason,
-        });
-      } catch { /* no-op */ }
-    },
-    [api, currentSessionId],
-  );
 
   const handleImportAndLoad = useCallback(async () => {
     const sessionId = await env.onImport();
@@ -1144,10 +1135,7 @@ export function ChatGroupSession({
     currentSessionId,
     currentSessionProject,
     loadSession: async (sessionId: string) => (await handleLoadSessionAndRefresh(sessionId)) !== false,
-    prefillComposer: (text) => {
-      if (resetInputRef.current) stagedAppDraftRef.current = { text };
-      else setQuestion(text);
-    },
+    sendSuggestion: async (text) => await sendSuggestionRef.current?.(text) ?? false,
     offerComposerText,
     focusComposer: () => setComposerFocusRequest({}),
     stageAppMessage: (text, source) => {
@@ -1300,6 +1288,7 @@ export function ChatGroupSession({
         isSubmitLocked={isSubmitLocked}
         acceptsPendingDraft={acceptsPendingDraft}
         unsentQueueInputReader={unsentQueueInputReader}
+        sendSuggestionRef={sendSuggestionRef}
         newChatNotice={newChatNotice ?? (bindingNotice ? { visibleToast: bindingNotice, onToastDismiss: () => setBindingNotice(null) } : undefined)}
         composerRef={composerRef}
         trackStaging={trackStaging}
@@ -1309,7 +1298,7 @@ export function ChatGroupSession({
         restoreAppDraft={restoreAppDraft}
         onAsk={(q, intent, opts) => {
           // The fix card has done its job once the request is sent; keeping it would refocus the composer on every return.
-          if (memoryFix?.sessionId === currentSessionId) setMemoryFix(null);
+          if (!opts?.preserveComposer && memoryFix?.sessionId === currentSessionId) setMemoryFix(null);
           const appSource = opts?.appSource;
           if (appSource) {
             const envelope = formatAppMessageEnvelope(q, appSource);
@@ -1335,7 +1324,6 @@ export function ChatGroupSession({
         onAbort={handleAbort}
         onQueueInterrupt={handleQueueInterrupt}
         onGuide={handleGuide}
-        onFeedback={handleFeedback}
         subAgentSpawns={subAgentSpawns}
         loadedSkills={loadedSkills}
         hasAskQuestions={composerAskQuestions.length > 0}

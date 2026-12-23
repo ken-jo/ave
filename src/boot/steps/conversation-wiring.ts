@@ -1,7 +1,7 @@
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../../engine/telemetry/model-call-ids.js";
 import { createChatGroupLifecycle } from "../chat-group-lifecycle.js";
-import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
+import { logPermissionEvent, permissionLogId, permissionLogReasonCode } from "../../lib/permission-log.js";
 /** Wire loop-dependent services late; retain the event-bridge disposer for refresh and shutdown. */
 import { openOAuthLogin, type OpenOAuthLogin } from "../../main/oauth-login.js";
 import { createRoutineEngine } from "../routine.js";
@@ -113,6 +113,7 @@ export function createSubscriptionChatLoopBindings(): SubscriptionChatLoopBindin
     logPermissionEvent("subscription_runtime_warning", {
       sessionId: "subscription-runtime", provider: permissionLogId(event.provider),
       outcome: permissionLogId(event.outcome), requestKind,
+      reason: event.reason === undefined ? undefined : permissionLogReasonCode(event.reason),
     }, "warn");
   };
   return Object.freeze({
@@ -216,7 +217,7 @@ export async function wireConversation(
     pluginRuntime,
     pluginOperationGrants,
     pluginOperationIdentityProvider,
-    llmFetch,
+    providerFetch,
     singleHopNetworkFetch,
     idleScheduler,
     skillOverlay,
@@ -249,7 +250,7 @@ export async function wireConversation(
       chatOneShot: () => memoryReviewChatOneShot(),
       resolveSelected: async (model) => {
         const route = await resolveSystemSubagentRoute(
-          { settingsService, llmFetch, networkFetch: singleHopNetworkFetch, subscriptionProviderFactory }, model);
+          { settingsService, providerFetch, subscriptionProviderFactory }, model);
         return (prompt, options) => generateTextForRoute(route.provider, route.llmSettings, prompt, options.systemPrompt,
           options.signal, {
             functionId: MODEL_CALL_FUNCTION_IDS.memoryReview,
@@ -282,7 +283,7 @@ export async function wireConversation(
     pluginRuntime,
     pluginOperationGrants,
     pluginOperationIdentityProvider,
-    llmFetch,
+    providerFetch,
     networkFetch: singleHopNetworkFetch,
     subscriptionProviderFactory,
     broadcastPermissionConfigChanged: () => broadcastPermissionConfigChangedFromHost(ctx.host.desktop?.getAppWindows() ?? []),
@@ -565,7 +566,7 @@ export async function wireConversation(
         ? { authorizeProject: conversationLoop.deps.authorizeProject }
         : {}),
       rewireReviewerAgent,
-      llmFetch,
+      providerFetch,
       networkFetch: singleHopNetworkFetch,
       subscriptionProviderFactory,
     },

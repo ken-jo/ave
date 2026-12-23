@@ -3,11 +3,10 @@ import { TOOL_TIMEOUT_POLICY } from '../../shared/tool-timeout-policy.js';
 import { embedMany } from 'ai';
 import type { SettingsService } from '../../data/settings-store.js';
 import { createEmbeddingModel, secretKeyFor } from '../../engine/llm/provider-factory.js';
-import { createPublicModelProviderFetch, selectProviderRuntimeFetch } from '../../engine/llm/marketplace-provider-fetch.js';
+import { selectProviderRuntimeFetch } from '../../engine/llm/marketplace-provider-fetch.js';
 import { noRetirementEvidence } from '../../engine/llm/model-wire-gate.js';
 import { LLM_VENDORS, getLlmVendorSettings, canUseLlmVendorWithoutApiKey, isOpenAICompatibleVendor } from '../../shared/llm-vendor-defaults.js';
 import { marketplaceProviderPresetSecretKey } from '../../shared/marketplace-package-assets.js';
-import { createSafeLlmFetch } from '../safe-llm-fetch.js';
 import { isDefaultModelListEndpoint } from '../../engine/llm/model-list.js';
 import { MEMORY_EMBEDDING_CONSENT_VERSION, type MemoryEmbeddingConsent } from '../../shared/memory-embedding-config.js';
 import type { EmbeddingNamespace, MemoryEmbeddingProvider, MemoryMapProgress, GraphSnapshot, MemoryMapRecord } from '../../shared/memory-map.js';
@@ -160,8 +159,7 @@ export class ProviderEmbeddings {
         throw error;
       }
     };
-    const transport = selectProviderRuntimeFetch({ vendor: route.vendor, baseUrl: route.baseUrl, providerMetadata: route.preset, llmFetch: createSafeLlmFetch(egress), networkFetch: egress }) ?? createPublicModelProviderFetch(route.baseUrl, egress);
-    const fetchImpl = transport;
+    const fetchImpl = selectProviderRuntimeFetch({ vendor: route.vendor, baseUrl: route.baseUrl, providerMetadata: route.preset, providerFetch: () => egress });
     try {
       const apiKey = await this.settings.getSecret(route.secret) ?? '';
       if (!apiKey && (route.preset ? route.preset.requiresApiKey !== false : !canUseLlmVendorWithoutApiKey(route.vendor, route.block))) throw new MemoryMapHostError('provider-unavailable');

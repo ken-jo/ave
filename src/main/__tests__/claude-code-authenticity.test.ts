@@ -8,6 +8,7 @@ import {
   authenticateClaudeCodeExecutable, ClaudeCodeAuthenticityError, ClaudeCodeVersionUnsupportedError, createClaudeCodeReleaseFetch,
   isAllowedClaudeCodeReleaseRequest,
 } from "../claude-code-authenticity.js";
+import * as artifacts from "../codex-executable-artifact.js";
 import * as locations from "../codex-executable-location.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import * as systemDirectory from "../windows-path-kind-launcher.js";
@@ -22,7 +23,7 @@ vi.mock("../codex-executable-location.js", async () => {
 const FINGERPRINT = "31DDDE24DDFAB679F42D7BD2BAA929FF1A7ECACE";
 const UNRELATED_FINGERPRINT = "1111111111111111111111111111111111111111";
 const SOURCE = "/home/example/.local/share/claude/versions/2.1.311";
-const CONTENT = Buffer.from("sealed native fixture bytes");
+const CONTENT = Buffer.from("native fixture bytes");
 const CONTENT_HASH = createHash("sha256").update(CONTENT).digest("hex");
 const HOST = process.platform;
 const roots: string[] = [];
@@ -47,7 +48,10 @@ async function artifact(): Promise<string> {
 }
 async function authenticate(platform: NodeJS.Platform = "linux", source = SOURCE, arch: NodeJS.Architecture = "x64"): Promise<string> {
   const executable = await artifact();
-  await authenticateClaudeCodeExecutable(executable, source, CONTENT_HASH, platform, arch, releaseFetch as unknown as typeof fetch);
+  // The Linux install path locates the release, so it stays a real one; its bytes come from the fixture.
+  const open = artifacts.openExecutableFile;
+  vi.spyOn(artifacts, "openExecutableFile").mockImplementation((path) => open(path === source ? executable : path));
+  await authenticateClaudeCodeExecutable(platform === "linux" ? source : executable, dirname(executable), platform, arch, releaseFetch as unknown as typeof fetch);
   return executable;
 }
 
@@ -81,7 +85,7 @@ afterEach(async () => {
 });
 
 describe("native publisher verifier simulations", () => {
-  it("tests the platform publisher requirement against the sealed copy before admission", async () => {
+  it("tests the platform publisher requirement against the installed file before admission", async () => {
     const executable = await authenticate("darwin");
     expect(calls).toHaveLength(1);
     const call = calls[0]!;
@@ -183,20 +187,6 @@ describe("native publisher verifier simulations", () => {
       expect(Object.values(call.options.env ?? {})).not.toContain("parent-session");
       expect(Object.values(call.options.env ?? {})).not.toContain("/home/example/private-signing-home");
     }
-  });
-
-  it("refuses a mismatched sealed hash before any platform verifier or network request", async () => {
-    const executable = await artifact();
-    await expect(authenticateClaudeCodeExecutable(executable, SOURCE, "0".repeat(64), "darwin", "arm64", releaseFetch as unknown as typeof fetch)).rejects.toBeInstanceOf(ClaudeCodeAuthenticityError);
-    expect(calls).toEqual([]);
-    expect(releaseFetch).not.toHaveBeenCalled();
-  });
-
-  it("refuses bytes replaced during successful platform verification", async () => {
-    const executable = await artifact();
-    const { writeFileSync, chmodSync } = await import("node:fs");
-    processReply = () => { chmodSync(executable, 0o700); writeFileSync(executable, "replacement"); return ""; };
-    await expect(authenticateClaudeCodeExecutable(executable, SOURCE, CONTENT_HASH, "darwin", "arm64", releaseFetch as unknown as typeof fetch)).rejects.toBeInstanceOf(ClaudeCodeAuthenticityError);
   });
 
   it("refuses unsupported platforms before any verifier executes", async () => {

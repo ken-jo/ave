@@ -128,6 +128,8 @@
 - Stacking (z-order ladder):
   - Canvas content stays at `z-0`–`z-30` (sticky headers/rails at `z-10`–`z-30`).
   - Conversation notices use `z-30`, below request cards and docked auxiliary panels at `z-40`. Other floating overlays (dialog, popover, command picker, tooltip) share `z-50` and rely on portal/mount order within it.
+  - A dialog dims the window with one overlay colour and does not blur it. A backdrop blur leaves text readable on the
+    translucent glass surfaces and wipes it out on opaque ones, so the window would show several strengths at once.
   - Hidden agent browser tabs have one window-level floating preview each at `z-30` inside the canvas stacking context, below approvals/questions (`z-40`) and floating decision lanes (`z-50`). The inset, padded bottom-right stack reserves visible composer and decision controls. Pictures use a fixed 16:9 thumbnail box, about 240×135px, cropping the frame from the top-left; the live badge belongs to the picture. Below 480px they become favicon/title chips. The stack never scrolls: newest tabs keep full pictures, older tabs become chips, and a +N chip opens the first hidden tab when individual chips cannot fit. The measured pane body keeps cards below its header and above composer, approval and question controls, including during dragging. Enter or click reveals the tab, including retained surfaces without an assigned pane. Delete or × hides a card for the acting turn; actual activation or a subsequent turn's first use re-arms it. Position and dismissal last only in memory. The [observation contract](architecture/architecture.md#agent-activity-observation) owns capture and visibility; the composer has no browser preview row.
   - Dev-only tier: `--z-dev-overlay` (60, `z-(--z-dev-overlay)`) sits above the overlay band so development tooling such as the component labels stays on top of dialogs. Product UI never uses it.
   - Arbitrary escapes (`z-[9000]`-style) are drift, not a tier.
@@ -166,7 +168,7 @@
     | Selection plate (`useSelectionPlate`, `SelectionPlate`) | one convex plate per list (the rail, the sidebar's home row, tree, footer and nav flyout) slides to the new row; text colour changes at once; a resized list moves it with its row, without a slide | `base` (`slow` past 240px) | `spring`; a crossfade when it cannot slide |
     | Number (`useAnimatedNumber`, `<CountSwap>`) | tweens from the shown value; a small count swaps up or down | `slow` / `fast` | `standard` |
     | Determinate progress (`.ave-track-fill`) | `scaleX` from the track's start | `base` | `standard` |
-    | Toggle confirm (star, pin, thumbs, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
+    | Toggle confirm (star, pin, copy) | the glyph scales to 1.06 and back, never on mount | `base` | `enter` |
     | Expand / collapse (`.ave-anim-expand`) | named exception: `max-height` with an opacity fade | `slow` | `standard` |
     | Composer grow (`.ave-composer-grow`) | named exception: the field's `height` follows its text, up to its cap; the first height is set at once | `fast` | `standard` |
     | Focus ring | never animated | `instant` | — |
@@ -368,10 +370,12 @@ Depth is applied only through the Tailwind shadow utilities (`shadow-(--depth-*)
 focusable element. A raw `box-shadow: var(--depth-*)` would silently replace any ring.
 
 The focus indicator of a depth primitive (the fields, the select trigger, buttons, toggles,
-slider thumbs, segmented options) and of the composer well is the outline, not a ring:
+slider thumbs, segmented options) is the outline, not a ring:
 `focus-visible:outline-2 outline-offset-2 outline-ring`, a 2px foreground line drawn at once.
 The outline never sits in a `transition-property`, so it cannot fade in or ride a press, and it
 leaves the box-shadow to the depth alone. A raw element keeps the global 2px focus outline.
+The composer well, focused most of the time, shows a quiet 1px `ui-line` in its own transparent border slot instead, also
+drawn at once (an outline only in forced colours).
 
 ### Depth roles
 
@@ -667,20 +671,38 @@ What is deliberately NOT in this frame, and where it goes instead:
   it and the conversation's sidebar row carries the pending-answer dot. Its actions are
   answer-shaped (accept, later, never) and the host stores the answer; it never inerts a
   composer.
-- **Status the app is reporting about itself** — a plugin update, bootstrap outcome, an app
-  update, dev mode — is a pill in the window band's toolbar (`ToolbarStatusPill`), never a
-  card. A pill's detail is its tooltip, so a busy pill stays hoverable and focusable.
+- **Status the app is reporting about itself** — an extension install running, failed, held for
+  review, refused for want of isolation or skipped, an app update, extension updates — lives in
+  the window band's toolbar, never in a card and never behind the "…" menu:
+  - `ToolbarStatusIndicator` is the one place for it. A click first opens an explanation: one
+    plain sentence, the state's own action ("Try again", "Open review"), and "Details" for the
+    long form. Raw program output (an error text, a command to run) appears only under Details.
+    It never acts on the click that opens it.
+  - Several states share the one indicator: the most serious is in front, all of them are in its
+    list, and its accessible name says how many more there are.
+  - It has room for its label, and "+2" when two more wait, with 768px or more of toolbar width.
+    Below that it is an icon without a number, which would read as a second notice count.
+  - Only the first row's action is solid. Letting a state go ("Dismiss this notice", "Skip") is a
+    quiet worded button in its row; Escape and an outside click only close the popover, so nothing
+    in it looks like a close button.
+  - At the 360px minimum width the band still holds the indicator, "…", the notices button and
+    whole window buttons after one zoom step: under 320 CSS px `CustomTitleBar` narrows its window
+    buttons to 32px, and a cramped band drops its alignment with the rail.
+  - When the last state ends while the indicator or its popover has keyboard focus, focus goes to
+    the notices button.
+- **The "…" menu** exists only in the narrow band and holds only commands (zoom, direct send, dev
+  tools). It carries no number and is absent when there is no command to offer.
 - **An announcement from the marketplace** is external content: a dismissible banner in the
   top banner stack whose only action is navigation to a settings section. It moves the user;
-  it changes nothing on their behalf. While shown, it also enters the window bell's history
+  it changes nothing on their behalf. While shown, it also enters the notices history
   with the same action.
-- **A window notice** enters the bell's history. The bell also contains the existing work
+- **A window notice** enters the notices history. The notices button also contains the existing work
   approval list, grouped by project, whose rows only navigate to their cards. Neither a
   notice nor a pending work item needs a separate title-bar surface.
 
 The rule that sorts a new surface: if the turn cannot continue without the answer, it is the
 card over the composer; if the user can act on it later, it is the lane or a pill; a persistent
-condition is a banner, and a transient window report goes to the bell. A surface placed in the
+condition is a banner, and a transient window report goes to the notices button. A surface placed in the
 wrong tier is a frame violation the same way a control in the wrong part is a token violation.
 
 ### Agent status slot
@@ -728,7 +750,7 @@ Not drawn as the slot: action buttons that lead to a hidden card (maximize, work
 toggle) carry the bare pending-answer dot; a terminal that asked for the user carries the
 signal dot on its tab (`TerminalAttentionDot`), the signal notice on its sidebar row and the
 gutter glow (`--signal-halo-gap`) with a worded pill on its pane; the app's own status is a
-toolbar pill; an agent controlling a browser tab (the tab's `Bot` mark and the control
+toolbar status indicator; an agent controlling a browser tab (the tab's `Bot` mark and the control
 badge) is activity, drawn in the neutral working tone, never warning; spinners inside the transcript (tool groups, reasoning) are content, not
 session status. No conversation-level producer exists yet for blocked or a
 failed/exited conversation (a turn's error lives in the tile's transcript); those states
@@ -941,9 +963,9 @@ determine whether a tile can split or a panel can dock.
       is marked `suppressible` and offers "Don't show again", persisted per kind; errors cannot be,
       and Settings → Permissions → "Show hidden notices again" undoes every choice;
     - width is capped at `min(100%, 24rem)` and the notice fades in on `--motion-fast`.
-  - **Window bell** is the single window notification centre. Transient window notices enter
+  - **Notices button** (inbox icon, `NotificationBell`) is the single window notification centre. Transient window notices enter
     it without floating elsewhere or reserving title-bar space. Pane-local notices stay in their
-    owning pane and are not copied into the bell. Its popover has two sections:
+    owning pane and are not copied into it. Its popover has two sections:
     - **확인 필요** reuses the work approval list, grouped by project, with "모두 보기" and rows
       that only navigate to the existing cards; decisions stay on those cards;
     - **알림** keeps up to 50 historical notices in memory for this app session, plus banners
@@ -951,12 +973,14 @@ determine whether a tile can split or a panel can dock.
       ID ordering for ties; replay delivery order does not decide retention. Each row
       shows severity, message, source and relative time, offers its original action when present,
       and can be cleared with ×; "모두 지우기" clears the history. Restarting the app clears it too.
-    - the badge counts work approval items plus unread notices. Opening the bell marks notices
-      read; notices arriving while it is open are read. Any unread error gives the bell a
-      destructive-colour dot;
-    - app and plugin update badges keep their actions and move into the status overflow menu
-      below 768px of available toolbar width. The bell stays outside that menu, like the
-      navigation arrows;
+    - the number counts waiting work approvals only. Unread notices show as a dot, in the
+      destructive colour while any of them is an error. Opening the popover marks notices read;
+      notices arriving while it is open are read;
+    - it stays in the band at every width, outside the "…" menu, like the navigation arrows;
+    - a release's "what's new" is one entry here (`ReleaseNotice`), never a title-bar badge or a
+      toast. Opening the notes, clearing the row or "모두 지우기" records it as seen in the tour
+      state; reading the list does not, so an unopened entry returns on the next start. It is not
+      shown on a first run or while guides are off;
     - main-process system, routine, plugin, alert and turn-end records enter the same history,
       including when the OS also shows a notification. A capped main-process ring retains these
       records across renderer reloads with stable identity and arrival time. Replay preserves
@@ -966,19 +990,19 @@ determine whether a tile can split or a panel can dock.
       enter the in-app notification history: their cards own attention.
   - **Banner** for persistent conditions that need action. Retired-provider, deprecated-model,
     marketplace-announcement and document-engine-install banners stay in their current places
-    and also enter the bell with the same actions while showing. Showing banners stay outside
+    and also enter the notices history with the same actions while showing. Showing banners stay outside
     the history cap even when older than the retained history. Once hidden, their rows become
     ordinary capped history. A dismissed banner's row may
     remain as history; clearing its history row does not dismiss the banner. Rerendering a visible
     banner refreshes its actions without creating another unread notice; actions disappear when
     the banner stops showing, and a queued action cannot switch to a later banner or operation.
   - **OS notification** keeps its existing focus and settings gates; delivery also records the
-    same event in the bell, except approval and ask-user requests, which keep their card surfaces.
+    same event in the notices history, except approval and ask-user requests, which keep their card surfaces.
   - Shared notice rules:
     - `NoticeLiveRegion` announces new notices: errors assertively through `role="alert"`,
-      others politely through `role="status"`. Visible notices and the bell popup are not live;
-    - the bell's accessible label includes the approval and unread counts. Its popover supports
-      keyboard opening and closing and returns focus to the bell on dismissal; choosing a row
+      others politely through `role="status"`. Visible notices and the notices popup are not live;
+    - the button's accessible label includes the approval and unread counts. Its popover supports
+      keyboard opening and closing and returns focus to the button on dismissal; choosing a row
       hands focus to its destination;
     - progress stays in context (the installing row, the running panel), never as a global toast.
 

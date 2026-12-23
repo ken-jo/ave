@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WELCOME_TYPING_QUIET_MS, WelcomeDialog, type WelcomeDialogProps } from "../WelcomeDialog.js";
+import { t } from "../../../../i18n/runtime.js";
 import { __resetShortcutsForTest, setShortcutSettings } from "../../hooks/use-shortcuts.js";
 import { NO_SHORTCUT_OVERRIDES } from "../../../../shared/shortcuts.js";
 import type { WelcomeRequest } from "../../hooks/use-onboarding-tour-controller.js";
@@ -35,6 +36,9 @@ function setup(overrides: Partial<WelcomeDialogProps> = {}) {
     request: null,
     workspaceReady: true,
     providerReady: false,
+    modelMissing: false,
+    modelChosen: false,
+    onOpenModelPicker: vi.fn(() => "model-picker:chat-a"),
     onShown: vi.fn(),
     onOpenProviderSettings: vi.fn(() => "settings:pane-a"),
     onReturnFromProviderSettings: vi.fn(),
@@ -115,6 +119,60 @@ describe("WelcomeDialog", () => {
     expect(props.onReturnFromProviderSettings).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.getByTestId("welcome-dialog:continue")).toBeTruthy());
     expect(screen.getByTestId("welcome-dialog:provider-status").getAttribute("data-ready")).toBe("true");
+  });
+
+  it("asks for a model instead of a key once a provider is connected, and waits while the picker is open", async () => {
+    const { props, update } = setup({ modelMissing: true, providerReady: false });
+    update({ request: auto(1) });
+    const status = screen.getByTestId("welcome-dialog:provider-status");
+    expect(status.textContent).toBe(t("welcomeDialog.modelMissing"));
+    expect(status.getAttribute("data-ready")).toBe("false");
+    expect(screen.queryByTestId("welcome-dialog:open-provider-settings")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("welcome-dialog:choose-model"));
+    expect(props.onOpenModelPicker).toHaveBeenCalledTimes(1);
+    expect(props.onOpenProviderSettings).not.toHaveBeenCalled();
+    const picker = render(<SettingsView paneKey="model-picker:chat-a" />);
+    expect(dialog()).toBeNull();
+
+    update({ modelMissing: false, providerReady: true });
+    await act(async () => { picker.unmount(); });
+    await waitFor(() => expect(screen.getByTestId("welcome-dialog:continue")).toBeTruthy());
+  });
+
+  it.each([
+    ["comes back when there is still no model", false],
+    ["finishes without coming back once a model was chosen there", true],
+  ])("stays away while the settings opened from the picker are drawn, then %s", async (_what, modelChosen) => {
+    const { props, update } = setup({ modelMissing: true });
+    update({ request: auto(1) });
+    fireEvent.click(screen.getByTestId("welcome-dialog:choose-model"));
+    const picker = render(<SettingsView paneKey="model-picker:chat-a" />);
+    const follow = vi.mocked(props.onOpenModelPicker).mock.calls[0]?.[0] ?? (() => undefined);
+    await act(async () => { follow("settings:pane-a"); picker.unmount(); });
+    expect(dialog()).toBeNull();
+    const settings = render(<SettingsView paneKey="settings:pane-a" />);
+    expect(dialog()).toBeNull();
+    expect(props.onReturnFromProviderSettings).not.toHaveBeenCalled();
+
+    if (modelChosen) update({ modelMissing: false, modelChosen: true });
+    await act(async () => { settings.unmount(); });
+    expect(props.onReturnFromProviderSettings).toHaveBeenCalledTimes(1);
+    if (modelChosen) {
+      expect(dialog()).toBeNull();
+      expect(props.onSettle).toHaveBeenCalledExactlyOnceWith("complete");
+      expect(getOnboardingBlockerCount()).toBe(0);
+    } else {
+      expect(screen.getByTestId("welcome-dialog:choose-model")).toBeTruthy();
+      expect(props.onSettle).not.toHaveBeenCalled();
+    }
+  });
+
+  it("does not call a connected provider without a model ready", () => {
+    const { update } = setup({ modelMissing: true, providerReady: true });
+    update({ request: auto(1) });
+    expect(screen.queryByTestId("welcome-dialog:continue")).toBeNull();
+    expect(screen.getByTestId("welcome-dialog:choose-model")).toBeTruthy();
   });
 
   it("honors an explicit replay while the provider settings pane remains open", async () => {

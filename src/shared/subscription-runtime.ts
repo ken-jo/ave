@@ -249,10 +249,37 @@ export function subscriptionReasoningSpeedEffort(speed: SubscriptionReasoningSpe
   }
 }
 
-/** Install instructions are display text; the app never executes them. */
+export type SubscriptionRuntimeInstallPlatform = "darwin" | "win32" | "linux";
+
+type InstallPlatforms = readonly SubscriptionRuntimeInstallPlatform[];
+const MACOS: InstallPlatforms = Object.freeze(["darwin"]);
+const WINDOWS: InstallPlatforms = Object.freeze(["win32"]);
+const MACOS_AND_LINUX: InstallPlatforms = Object.freeze(["darwin", "linux"]);
+const ANY_SYSTEM: InstallPlatforms = Object.freeze(["darwin", "win32", "linux"]);
+
+/** One official command, shown only on the systems it is for. The user copies it, or runs it in their own terminal tab. */
+export interface SubscriptionRuntimeInstallCommand {
+  readonly platforms: InstallPlatforms;
+  /** The tool the command goes through; absent for the provider's own install script. */
+  readonly label?: string;
+  readonly command: string;
+  /** Replaces a package-manager installation Ave cannot use; shown only when one was found. */
+  readonly migration?: true;
+}
+
 export interface SubscriptionRuntimeInstallGuidance {
   readonly documentationUrl: string;
-  readonly commands: readonly { readonly label: string; readonly command: string }[];
+  readonly commands: readonly SubscriptionRuntimeInstallCommand[];
+}
+
+/** The commands for one system. `commandIndex` is the place in the full table, which `subscriptionRuntimeInstallCommand` reads. */
+export function installCommandsForPlatform(
+  guidance: SubscriptionRuntimeInstallGuidance,
+  platform: SubscriptionRuntimeInstallPlatform,
+): readonly (SubscriptionRuntimeInstallCommand & { readonly commandIndex: number })[] {
+  return guidance.commands
+    .map((entry, commandIndex) => ({ ...entry, commandIndex }))
+    .filter((entry) => entry.platforms.includes(platform));
 }
 
 /** Only host-verified capabilities using governed permission, audit, project, and lifecycle paths may be true; absent projections remain unknown. */
@@ -394,13 +421,14 @@ export const SUBSCRIPTION_RUNTIME_DESCRIPTORS: readonly SubscriptionRuntimeDescr
     installGuidance: Object.freeze({
       documentationUrl: "https://learn.chatgpt.com/docs/codex/cli",
       commands: Object.freeze([
-        Object.freeze({ label: "macOS / Linux", command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh" }),
+        Object.freeze({ platforms: MACOS_AND_LINUX, command: "curl -fsSL https://chatgpt.com/codex/install.sh | sh" }),
         Object.freeze({
-          label: "Windows (PowerShell)",
+          platforms: WINDOWS,
+          label: "PowerShell",
           command: "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"",
         }),
-        Object.freeze({ label: "npm", command: "npm install -g @openai/codex" }),
-        Object.freeze({ label: "Homebrew", command: "brew install --cask codex" }),
+        Object.freeze({ platforms: ANY_SYSTEM, label: "npm", command: "npm install -g @openai/codex" }),
+        Object.freeze({ platforms: MACOS, label: "Homebrew", command: "brew install --cask codex" }),
       ]),
     }),
     offersCliDefaultModel: false,
@@ -463,10 +491,12 @@ export const SUBSCRIPTION_RUNTIME_DESCRIPTORS: readonly SubscriptionRuntimeDescr
     installGuidance: Object.freeze({
       documentationUrl: "https://code.claude.com/docs/en/setup",
       commands: Object.freeze([
-        Object.freeze({ label: "macOS / Linux", command: "curl -fsSL https://claude.ai/install.sh | bash" }),
-        Object.freeze({ label: "Windows (PowerShell)", command: "irm https://claude.ai/install.ps1 | iex" }),
-        Object.freeze({ label: "Homebrew", command: "brew install --cask claude-code" }),
-        Object.freeze({ label: "WinGet", command: "winget install Anthropic.ClaudeCode" }),
+        Object.freeze({ platforms: MACOS_AND_LINUX, command: "curl -fsSL https://claude.ai/install.sh | bash" }),
+        Object.freeze({ platforms: WINDOWS, label: "PowerShell", command: "irm https://claude.ai/install.ps1 | iex" }),
+        Object.freeze({ platforms: MACOS, label: "Homebrew", command: "brew install --cask claude-code" }),
+        Object.freeze({ platforms: WINDOWS, label: "WinGet", command: "winget install Anthropic.ClaudeCode" }),
+        Object.freeze({ platforms: ANY_SYSTEM, migration: true, command: "claude install" }),
+        Object.freeze({ platforms: ANY_SYSTEM, migration: true, command: "npm uninstall -g @anthropic-ai/claude-code" }),
       ]),
     }),
   },
@@ -477,6 +507,13 @@ export function subscriptionRuntimeDescriptor(
 ): SubscriptionRuntimeDescriptor {
   return SUBSCRIPTION_RUNTIME_DESCRIPTORS.find((descriptor) => descriptor.id === runtimeId)
     ?? SUBSCRIPTION_RUNTIME_DESCRIPTORS[0]!;
+}
+
+/** The fixed text of one install command. */
+export function subscriptionRuntimeInstallCommand(runtimeId: SubscriptionRuntimeId, commandIndex: number): string {
+  const entry = subscriptionRuntimeDescriptor(runtimeId).installGuidance?.commands[commandIndex];
+  if (!entry) throw new Error(`no install command ${commandIndex} for ${runtimeId}`);
+  return entry.command;
 }
 
 /**
@@ -513,6 +550,17 @@ export interface SubscriptionRuntimeStatus {
   notice?: SubscriptionRuntimeNotice | null;
 }
 
+/**
+ * True when a signed-in runtime may be offered for chat before it is proven: main proves it on the first turn and
+ * refuses the turn if that fails. The proof lives in memory, so after a restart the Claude runtime reads as unverified.
+ */
+export function isSubscriptionRuntimeProvableOnUse(
+  status: Pick<SubscriptionRuntimeStatus, "provider" | "runtime" | "connection">,
+): boolean {
+  return status.connection === "connected"
+    && (status.runtime === "ready" || (status.provider === "claude-code" && status.runtime === "unverified"));
+}
+
 export interface SubscriptionRuntimeModel {
   id: string;
   displayName: string;
@@ -527,6 +575,7 @@ export type SubscriptionRuntimeErrorCode =
   | "subscription-runtime-native-required"
   | "subscription-runtime-unauthenticated"
   | "subscription-runtime-release-metadata-unavailable"
+  | "subscription-proxy-unusable"
   | "subscription-runtime-version-unsupported"
   | "subscription-runtime-incompatible"
   | "subscription-login-in-progress"
@@ -534,6 +583,11 @@ export type SubscriptionRuntimeErrorCode =
   | "subscription-verification-url-unavailable"
   | "subscription-logout-not-supported"
   | "subscription-chat-unavailable"
+  | "subscription-sign-in-rejected"
+  | "subscription-usage-limit"
+  | "subscription-model-changed"
+  | "subscription-request-declined"
+  | "subscription-input-too-long"
   | "subscription-model-not-supported"
   | "subscription-operation-failed";
 
@@ -545,6 +599,7 @@ export type SubscriptionRuntimeActionResult =
       status?: SubscriptionRuntimeStatus;
     };
 
+/** `superseded`: a newer request made this answer moot, so a failure in it is not for the user. */
 export type SubscriptionRuntimeStatusResult = SubscriptionRuntimeActionResult & { superseded?: true };
 
 export type SubscriptionRuntimeModelsResult =

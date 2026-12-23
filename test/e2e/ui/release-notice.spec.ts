@@ -4,18 +4,19 @@ import { MAIN_WINDOW_MIN_HEIGHT, MAIN_WINDOW_MIN_WIDTH } from "../../../src/shar
 import { expect, test } from "./fixtures.js";
 import { buildIsolatedElectronEnv, launchElectron, quitElectron, setWindowSize } from "./seeded-electron.js";
 
-const openBadgeId = "release-badge:open";
-const dismissBadgeId = "release-badge:dismiss";
+const rowSelector = '[data-notice-id="release-notes"]';
 const notesSelector = '[data-settings-section="getting-started-release-notes"]';
 
 test.beforeEach(async ({ app, mainWindow }) => {
   const { version } = await mainWindow.evaluate(() => window.aveApi.getAppInfo());
-  test.skip(version !== "0.16.0", "The badge is eligible only in the matching release");
+  test.skip(version !== "0.17.0", "The entry is eligible only in the matching release");
   await setWindowSize(app, 1280, 800);
-  await expect(mainWindow.getByTestId(openBadgeId)).toBeVisible();
+  // News: a dot, not the number.
+  await expect(mainWindow.getByTestId("notification-bell-unread")).toBeVisible();
+  await expect(mainWindow.getByTestId("notification-bell-count")).toHaveCount(0);
 });
 
-test("preserves every title-bar hit target at minimum width with the sidebar collapsed", async ({ app, mainWindow, t }) => {
+test("preserves every title-bar hit target at minimum width with the sidebar collapsed", async ({ app, mainWindow }) => {
   test.skip(process.platform !== "darwin" && process.platform !== "win32", "Coverage for macOS and Windows chrome");
   const toggle = mainWindow.getByTestId("sidebar-collapse-toggle");
   if (await toggle.getAttribute("aria-pressed") === "true") await toggle.click();
@@ -23,32 +24,19 @@ test("preserves every title-bar hit target at minimum width with the sidebar col
   await setWindowSize(app, MAIN_WINDOW_MIN_WIDTH, MAIN_WINDOW_MIN_HEIGHT);
 
   const band = mainWindow.getByTestId(process.platform === "darwin" ? "custom-titlebar-darwin" : "custom-titlebar");
-  const toolbarIds = ["sidebar-collapse-toggle", "view-path-back", "view-path-forward", "toolbar-status-overflow", "notification-bell"];
+  const toolbarIds = ["sidebar-collapse-toggle", "view-path-back", "view-path-forward", "toolbar-status-indicator", "toolbar-more-menu-trigger", "notification-bell"];
   if (process.platform === "win32") toolbarIds.push("titlebar-minimize", "titlebar-maximize", "titlebar-close");
   for (const id of toolbarIds) await expect(band.getByTestId(id)).toBeVisible();
 
-  const badge = band.getByTestId(openBadgeId);
-  if (process.platform === "darwin") {
-    await expect(badge).toBeVisible();
-    await expect(badge).toHaveAccessibleName(t("releaseNotes.title", { version: "0.16" }));
-    await expect(badge.getByText(t("releaseNotes.title", { version: "0.16" }))).toBeHidden();
-  } else {
-    await expect(badge).toBeHidden();
-  }
-  await expect(band.getByTestId(dismissBadgeId)).toBeHidden();
   expect(await band.evaluate((element, ids) => {
-    const badgeRect = element.querySelector('[data-testid="release-badge:open"]')?.parentElement?.getBoundingClientRect();
     return ids.map((id) => {
       const button = element.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`);
       if (!button) throw new Error(`Missing title-bar control ${id}`);
       const rect = button.getBoundingClientRect();
       const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-      const overlap = badgeRect && badgeRect.width > 0 && badgeRect.height > 0 &&
-        rect.left < badgeRect.right && rect.right > badgeRect.left &&
-        rect.top < badgeRect.bottom && rect.bottom > badgeRect.top;
-      return { id, hit: button.contains(hit) || (button.disabled && hit === button.parentElement), overlap: Boolean(overlap) };
+      return { id, hit: button.contains(hit) || (button.disabled && hit === button.parentElement) };
     });
-  }, toolbarIds)).toEqual(toolbarIds.map((id) => ({ id, hit: true, overlap: false })));
+  }, toolbarIds)).toEqual(toolbarIds.map((id) => ({ id, hit: true })));
 });
 
 for (const input of ["pointer", "keyboard"] as const) {
@@ -64,23 +52,29 @@ for (const input of ["pointer", "keyboard"] as const) {
       await expect(search).toHaveValue("unrelated search");
     }
 
-    const badge = mainWindow.getByTestId(openBadgeId);
-    if (input === "pointer") await badge.click();
-    else await badge.press("Enter");
+    await mainWindow.getByTestId("notification-bell").click();
+    const row = mainWindow.locator(rowSelector);
+    await expect(row).toContainText(t("releaseNotes.title", { version: "0.17" }));
+    const open = row.getByRole("button", { name: t("releaseNotes.open"), exact: true });
+    if (input === "pointer") await open.click();
+    else await open.press("Enter");
 
     await expect(search).toHaveValue("");
     await expect(modified).toHaveAttribute("aria-pressed", "false");
     const notes = mainWindow.locator(notesSelector);
     await expect(notes).toBeInViewport();
     await expect(notes).toBeFocused();
-    await expect(badge).toHaveCount(0);
+    await mainWindow.getByTestId("notification-bell").click();
+    await expect(mainWindow.getByTestId("notification-center")).toBeVisible();
+    await expect(row).toHaveCount(0);
   });
 
-  test(`dismisses the badge using ${input}`, async ({ app, mainWindow, userDataDir, tempHome, aveHome }) => {
-    const dismiss = mainWindow.getByTestId(dismissBadgeId);
+  test(`clears the entry for good using ${input}`, async ({ app, mainWindow, userDataDir, tempHome, aveHome }) => {
+    await mainWindow.getByTestId("notification-bell").click();
+    const dismiss = mainWindow.locator(rowSelector).getByTestId("notification-history-clear");
     if (input === "pointer") await dismiss.click();
     else await dismiss.press("Space");
-    await expect(mainWindow.getByTestId(openBadgeId)).toHaveCount(0);
+    await expect(mainWindow.locator(rowSelector)).toHaveCount(0);
     await expect(mainWindow.locator(notesSelector)).toHaveCount(0);
 
     if (input === "keyboard") {
@@ -102,9 +96,11 @@ for (const input of ["pointer", "keyboard"] as const) {
         expect(tour).toMatchObject({
           ok: true,
           decision: { returning: true },
-          state: { scenarios: { "release-0.16.0": { seenAt: expect.any(String) } } },
+          state: { scenarios: { "release-0.17.0": { seenAt: expect.any(String) } } },
         });
-        await expect(window.getByTestId(openBadgeId)).toHaveCount(0);
+        await window.getByTestId("notification-bell").click();
+        await expect(window.getByTestId("notification-center")).toBeVisible();
+        await expect(window.locator(rowSelector)).toHaveCount(0);
       } finally {
         await quitElectron(relaunched);
       }

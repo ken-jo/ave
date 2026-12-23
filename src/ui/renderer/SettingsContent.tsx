@@ -549,6 +549,8 @@ export function SettingsContent({
           // Narrow depth-1 (list) hides the pane; depth-2 shows only the pane.
           isNarrow && mobileDepth === "list" && "hidden",
         )}
+        // A page being worked in stays the page shown when the pane narrows, as when a terminal opens beside it.
+        onFocusCapture={() => setMobileDepth("detail")}
       >
       {/* Narrow depth-2 back bar returns to the depth-1 category list. */}
       {isNarrow && (

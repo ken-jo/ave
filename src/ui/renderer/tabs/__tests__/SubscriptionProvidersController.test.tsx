@@ -1,5 +1,5 @@
 import "../../../../../test/renderer/setup.js";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLocale, setLocale } from "../../../../i18n/runtime.js";
 import { loadLocaleMessages } from "../../../../i18n/messages/index.js";
@@ -369,6 +369,21 @@ describe("SubscriptionProvidersController", () => {
       await pendingLogin.promise;
     });
   });
+
+  it.each([[true, null], [undefined, "subscription-operation-failed"]] as const)(
+    "a chat selection that did not take, overtaken by a newer choice: %s", async (superseded, shown) => {
+      const { api, subscriptionRuntimeStatus } = controllerApi();
+      api.subscriptionUseForChat = vi.fn(async (provider: SubscriptionRuntimeId) => ({
+        ok: false as const, error: "subscription-operation-failed" as const, status: connectedStatus(provider), ...(superseded ? { superseded } : {}),
+      }));
+      const { result } = renderHook(() => useSubscriptionProviders(api));
+      await waitFor(() => expect(result.current.providers.find(({ descriptor }) => descriptor.id === "codex")?.status?.connection).toBe("connected"));
+      subscriptionRuntimeStatus.mockClear();
+      await act(async () => { await result.current.props.actions.useForChat?.("codex", "gpt-5.6-codex"); });
+      expect(subscriptionRuntimeStatus).toHaveBeenCalledWith("codex");
+      expect(result.current.providers.find(({ descriptor }) => descriptor.id === "codex")?.status?.errorCode ?? null).toBe(shown);
+    },
+  );
 
   it("serializes local chat selection and clears obsolete API failures after a runtime update", async () => {
     const pendingSelection = deferred<{

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 const app = vi.hoisted(() => ({
   isPackaged: true,
+  commandLine: { hasSwitch: () => false },
   getLoginItemSettings: () => ({ openAtLogin: true, wasOpenedAtLogin: true }),
   getPath: () => "/test/user-data",
 }));
@@ -41,6 +42,7 @@ function makeDeps(overrides: Partial<StartupLaunchDeps> = {}): {
   });
   const deps: StartupLaunchDeps = {
     isPackaged: () => true,
+    isIsolatedStart: () => false,
     platform: () => "darwin",
     setLoginItemSettings,
     getLoginItemSettings: () => loginItemState,
@@ -62,6 +64,13 @@ describe("reconcileStartupLaunch", () => {
     expect(state.applied).toBe(false);
     expect(state.reason).toBe("dev-unpackaged");
     expect(state.openAtLogin).toBe(false);
+  });
+
+  it.each([true, false])("leaves the user's login item alone in an isolated start (launchAtStartup=%s)", (launchAtStartup) => {
+    const { deps, setLoginItemSettings } = makeDeps({ platform: () => "win32", isIsolatedStart: () => true });
+    const state = reconcileStartupLaunch({ launchAtStartup, launchMinimized: true }, deps);
+    expect(setLoginItemSettings).not.toHaveBeenCalled();
+    expect(state).toMatchObject({ applied: false, reason: "isolated-start" });
   });
 
   it("registers a login item and retains the host minimized preference", () => {
@@ -132,6 +141,11 @@ describe("readStartupLaunchState", () => {
     expect(state.wasOpenedAsHidden).toBe(true);
   });
 
+  it("still starts hidden from argv --hidden in an isolated start", () => {
+    const { deps } = makeDeps({ platform: () => "win32", isIsolatedStart: () => true, argv: () => ["Ave.exe", HIDDEN_LAUNCH_ARG] });
+    expect(readStartupLaunchState(deps).wasOpenedAsHidden).toBe(true);
+  });
+
   it.each([
     { login: true, minimized: true, hidden: true },
     { login: true, minimized: false, hidden: false },
@@ -154,6 +168,7 @@ describe("readStartupLaunchState", () => {
   it("dev: reports dev-unpackaged without touching the OS", () => {
     const state = readStartupLaunchState({
       isPackaged: () => false,
+      isIsolatedStart: () => false,
       platform: () => "win32",
       setLoginItemSettings: vi.fn(),
       getLoginItemSettings: vi.fn(),
