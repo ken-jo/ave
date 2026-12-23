@@ -2156,7 +2156,7 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       const live = liveCards(withSecret);
       const setSecret = vi.fn(async () => {
         live.record({ ...withSecret, lastAttemptRefusal: refusalOf("restart", "secret save refused") });
-        return { ok: false as const, error: "plugin-config-secret-save-failed", message: "Plugin secret saved but runtime reload refused: secret save refused" };
+        return { ok: true as const, restartError: "Plugin secret saved but runtime reload refused: incompatible-host-protocol" };
       });
       Object.defineProperty(window, "ave", {
         value: { pluginConfig: { get: vi.fn(async () => ({ ok: true as const, sourceToken: "installed" as const, schema: withSecret.configSchema, config: {} })), set: vi.fn(), setSecret, listSecretKeys: vi.fn(async () => ({ ok: true, sourceToken: "installed" as const, keys: [] })) } },
@@ -2170,6 +2170,8 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
       fireEvent.click(screen.getByTestId("pcfg:meeting:apiKey:save"));
       await waitFor(() => expect(setSecret).toHaveBeenCalledWith("meeting", "installed", "apiKey", "sk-live"));
       expect(await screen.findByTestId("plugin-config:row-refusal:meeting")).toHaveTextContent("마지막 재시작 거부됨: secret save refused");
+      expect(await screen.findByText(t("pluginConfigTab.savedNotRestarted"))).toBeInTheDocument();
+      expect(screen.getByTestId("pcfg:meeting:apiKey:input")).toHaveValue("");
     });
 
     it("keeps a newer card list when an older read answers after it", async () => {

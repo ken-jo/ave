@@ -741,9 +741,10 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
       showBanner("error", message);
       throw new Error(message);
     }
+    if (result.restartError !== undefined) showConfigSaved(result);
     setRegistryRevision((revision) => revision + 1);
     await refreshPlugins();
-  }, [configWriteError, refreshPlugins, showBanner]);
+  }, [configWriteError, refreshPlugins, showBanner, showConfigSaved]);
 
   const registeredControls: SettingsControlDescriptor[] = [];
   for (const plugin of plugins) {
@@ -1505,7 +1506,8 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           if (formKeyRef.current === formKey) {
                             setSecretsPresent((prev) => ({ ...prev, [key]: value !== "" }));
                           }
-                          showBanner("success", value === "" ? t("pluginConfigSchemaForm.secretDeleted") : t("pluginConfigTab.successSaveSecret", { key }));
+                          if (result.restartError !== undefined) showConfigSaved(result);
+                          else showBanner("success", value === "" ? t("pluginConfigSchemaForm.secretDeleted") : t("pluginConfigTab.successSaveSecret", { key }));
                           notifySaved();
                         }}
                       />

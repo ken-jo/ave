@@ -146,7 +146,8 @@ function runtimeReloadFailureMessage(
     .find((card) => card.id === pluginId || card.installAliases?.includes(pluginId))
     ?.lastAttemptRefusal;
   if (result === "failed" && refusal?.attempt === "restart" && refusal.at >= attemptedAt) {
-    return `${prefix} but runtime reload refused: ${refusal.message}`;
+    // The refusal's message can hold text from the extension, which may already have read the new secret.
+    return `${prefix} but runtime reload refused: ${saved === "secret" ? refusal.kind : refusal.message}`;
   }
   return `${prefix} but runtime reload returned ${result ?? "not-loaded"}`;
 }
@@ -755,18 +756,27 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       ) {
         return persisted;
       }
+      // The secret is stored from here on, as in configSet. A thrown error is not passed on: its text can come from the extension.
+      let restartError: string | undefined;
       if (pluginRuntime.getPluginManifest(canonicalId) !== persisted.manifest) {
-        throw new Error(`Plugin instance changed before secret reload: ${safePluginId}`);
+        restartError = "Plugin instance changed before secret reload";
+      } else {
+        const restartAttemptedAt = new Date().toISOString();
+        try {
+          const restartResult = await pluginRuntime.restartPlugin(
+            canonicalId,
+            { skipPreparation: true },
+          );
+          if (restartResult !== "started") {
+            restartError = runtimeReloadFailureMessage(pluginRuntime, canonicalId, "secret", restartResult, restartAttemptedAt);
+          }
+        } catch {
+          restartError = "Plugin secret saved but runtime reload ended with an error";
+        }
       }
-      const restartAttemptedAt = new Date().toISOString();
-      const restartResult = await pluginRuntime.restartPlugin(
-        canonicalId,
-        { skipPreparation: true },
-      );
-      if (restartResult !== "started") {
-        throw new Error(runtimeReloadFailureMessage(pluginRuntime, canonicalId, "secret", restartResult, restartAttemptedAt));
-      }
-      return { ok: true as const };
+      if (restartError === undefined) return { ok: true as const };
+      log.warn(`plugin did not restart after its secret save (${canonicalId}): %s`, restartError);
+      return { ok: true as const, restartError };
     } catch (err) {
       return pluginConfigError("plugin-config-secret-save-failed", (err as Error).message);
     }

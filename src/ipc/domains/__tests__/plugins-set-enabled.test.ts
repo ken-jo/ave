@@ -1195,9 +1195,8 @@ describe("config and secret saves whose restart the child factory refused", () =
     const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-000");
 
     expect(result).toMatchObject({
-      ok: false,
-      error: "plugin-config-secret-save-failed",
-      message: `Plugin secret saved but runtime reload refused: ${REFUSAL_MESSAGE}`,
+      ok: true,
+      restartError: "Plugin secret saved but runtime reload refused: incompatible-host-protocol",
     });
   });
 
@@ -1277,16 +1276,30 @@ describe("ave:plugins:config:secret:set — restart policy", () => {
     expect(restartPlugin).toHaveBeenCalledOnce();
   });
 
-  it("reports a saved secret whose targeted runtime reload failed", async () => {
+  it.each([
+    ["returned failed", (restart: ReturnType<typeof vi.fn>) => restart.mockResolvedValueOnce("failed"), "runtime reload returned failed"],
+    ["threw", (restart: ReturnType<typeof vi.fn>) => restart.mockRejectedValueOnce(new Error("bad key sk-live-000")), "runtime reload ended with an error"],
+  ])("answers a stored secret as stored when the restart %s, without the secret", async (_name, fail, restartError) => {
     const { restartPlugin, setSecret, seedPluginConfig } = await setup();
     seedPluginConfig({ apiKey: "sk-OLD-plaintext" });
-    restartPlugin.mockResolvedValueOnce("failed");
+    fail(restartPlugin);
 
     const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-000");
 
-    expect(result).toMatchObject({ ok: false, error: "plugin-config-secret-save-failed" });
-    expect(result).toMatchObject({ message: expect.stringContaining("runtime reload returned failed") });
+    expect(result).toEqual({ ok: true, restartError: `Plugin secret saved but ${restartError}` });
     expect(setSecret).toHaveBeenCalledOnce();
+  });
+
+  it("answers a secret that was not stored as failed", async () => {
+    const { restartPlugin, setPluginConfig, setSecret, seedPluginConfig } = await setup();
+    seedPluginConfig({ apiKey: "sk-OLD-plaintext" });
+    setSecret.mockRejectedValueOnce(new Error("disk full"));
+
+    const result = await invoke("ave:plugins:config:secret:set", "plugin-config", "installed", "apiKey", "sk-live-000");
+
+    expect(result).toEqual({ ok: false, error: "plugin-config-secret-save-failed", message: "disk full" });
+    expect(setPluginConfig).not.toHaveBeenCalled();
+    expect(restartPlugin).not.toHaveBeenCalled();
   });
 
   it("rejects a key the manifest does not declare secret, without touching anything", async () => {

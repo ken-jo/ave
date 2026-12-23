@@ -1542,7 +1542,8 @@ export type AvePluginConfigApi = {
    * stale cleartext mirror from `pluginConfigs`.
    */
   setSecret: (pluginId: string, sourceToken: PluginConfigSourceToken, key: string, value: string) => Promise<
-    | { ok: true }
+    /** `restartError`: the secret is stored, but the extension did not restart. It never holds text from the extension. */
+    | { ok: true; restartError?: string }
     | { ok: false; error: string; message?: string }
   >;
 
