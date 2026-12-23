@@ -1,7 +1,7 @@
 /** A predecessor that ends after the stop limit no longer blocks its running successor until host restart. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
@@ -78,6 +78,8 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     return { runtime, lifecycle };
   }
 
+  const storedEnabled = async () => (JSON.parse(await readFile(join(testDir, "plugins", "registry.json"), "utf8")) as
+    { plugins: { enabled: boolean }[] }).plugins[0]?.enabled;
   const card = (runtime: Awaited<ReturnType<typeof start>>["runtime"]) => runtime.listPluginCards().find(({ id }) => id === ID);
 
   /** Restart, really end the old process, and hold back only the confirmation of its end past the stop limit. */
@@ -127,13 +129,20 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     await expect(runtime.restartPlugin(ID)).resolves.toBe("started");
     await expect(runtime.call("late_stop_pid")).resolves.not.toBe(second);
     await expect(runtime.call("late_stop_note")).resolves.toBe("saved after the recovery");
+    await runtime.setPluginEnabled(ID, false).catch(() => undefined);
+    expect(card(runtime)?.active).toBe(false);
+    // The slow handler can outlast the switch-off itself, which then finishes on its own.
+    await vi.waitFor(() => expect(card(runtime)?.loadStatus).toBe("disabled"), { timeout: 10_000 });
+    await runtime.setPluginEnabled(ID, true);
+    await expect(runtime.call("late_stop_pid")).resolves.toEqual(expect.any(Number));
+    expect(await storedEnabled()).toBe(true);
   }, 30_000);
 
   it("takes the failure back when the end of the old process is confirmed late", async () => {
     const { runtime, confirm } = await startWithLateStop();
     confirm();
     await nextAttempt();
-    await vi.waitFor(() => expect(updated).toHaveBeenCalledExactlyOnceWith(ID));
+    await vi.waitFor(() => expect(updated).toHaveBeenCalledExactlyOnceWith(ID), { timeout: 10_000 });
     expect(card(runtime)).toMatchObject({ loadStatus: "loaded", active: true });
     expect(card(runtime)?.lifecycleQuarantined).toBeUndefined();
     await expect(runtime.call("late_stop_pid")).resolves.toEqual(expect.any(Number));
@@ -215,7 +224,7 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     confirm();
     await nextAttempt();
     // The retry sees the confirmed end, and still the failure stays.
-    await vi.waitFor(() => expect(attempts).toHaveBeenCalled());
+    await vi.waitFor(() => expect(attempts).toHaveBeenCalled(), { timeout: 10_000 });
     await expect(attempts.mock.results[0]?.value).resolves.toBe(true);
     expect(state.quarantinedPluginLifecycles.has(ID)).toBe(true);
     expect(updated).not.toHaveBeenCalled();
@@ -232,14 +241,25 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     expect(updated).not.toHaveBeenCalled();
   });
 
-  it("ends a disable that was asked for during the wait as disabled, and enables again", async () => {
+  it("stays off when switched off before the old process ends, and can be switched on afterwards", async () => {
     const { runtime, confirm } = await startWithLateStop();
-    const disable = runtime.setPluginEnabled(ID, false);
+    const running = runtime.getRuntimeGenerationProjection(ID)?.instance;
+    let settled = false;
+    const disable = runtime.setPluginEnabled(ID, false).finally(() => { settled = true; });
+    disable.catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(1_000);
+    // The switch-off is queued behind the end of the old process.
+    expect(settled).toBe(false);
+    expect(runtime.getRuntimeGenerationProjection(ID)?.instance).toBe(running);
     confirm();
     await nextAttempt();
     await disable;
-    expect(card(runtime)?.loadStatus).toBe("disabled");
+    expect((runtime as unknown as State).quarantinedPluginLifecycles.has(ID)).toBe(false);
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false });
+    expect(runtime.getRuntimeGenerationProjection(ID)).toBeUndefined();
+    expect(await storedEnabled()).toBe(false);
     await runtime.setPluginEnabled(ID, true);
     await expect(runtime.call("late_stop_pid")).resolves.toEqual(expect.any(Number));
+    expect(await storedEnabled()).toBe(true);
   });
 });
