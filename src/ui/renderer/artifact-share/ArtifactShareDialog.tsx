@@ -95,8 +95,7 @@ function ShareSetup() {
       </DialogHeader>
       <div className="grid gap-3 text-body-sm">
         <p className="truncate font-medium">{draft.title}</p>
-        <p className="text-micro text-muted-foreground">{t(`artifactShare.${draft.mode}Relay`)}</p>
-        <p className="text-micro text-muted-foreground">{t("artifactShare.addressHint")}</p>
+        <p className="text-micro text-muted-foreground">{t("artifactShare.relay")}</p>
         <div className="grid justify-items-start gap-1">
           <span className="text-micro text-muted-foreground">{t("artifactShare.duration")}</span>
           <Segmented aria-label={t("artifactShare.duration")} size="sm" value={String(minutes)}

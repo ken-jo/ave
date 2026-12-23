@@ -98,11 +98,10 @@ describe("sharing an artifact", () => {
     await waitFor(() => expect(screen.getByTestId("artifact-share-dialog")).toHaveTextContent("프라이빗 공유 중 · 끌 때까지"));
   });
 
-  it("says before a public share that anyone with the link can see it and that ngrok's servers and terms apply", async () => {
-    const dialog = await openSetup("public");
-    expect(within(dialog).getByTestId("artifact-share-audience")).toHaveTextContent("링크를 가진 사람은 누구나 볼 수 있습니다.");
-    expect(dialog).toHaveTextContent(t("artifactShare.publicRelay"));
-    expect(dialog).toHaveTextContent(t("artifactShare.addressHint"));
+  it.each(["private", "public"] as const)("says before a %s share who can see it, that it passes through ngrok and that the address of this computer shows", async (mode) => {
+    const dialog = await openSetup(mode);
+    expect(within(dialog).getByTestId("artifact-share-audience")).toHaveTextContent(mode === "public" ? "링크를 가진 사람은 누구나 볼 수 있습니다." : "링크와 임시 번호 6자리를 둘 다 아는 사람만 볼 수 있습니다.");
+    expect(dialog).toHaveTextContent("이 페이지는 ngrok 서버를 거쳐 전달되고, 받는 사람이 이 컴퓨터의 인터넷 주소(IP)를 알 수 있습니다.");
     expect(start).not.toHaveBeenCalled();
   });
 
