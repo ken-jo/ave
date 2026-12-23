@@ -575,6 +575,27 @@ describe("jobs from a paired computer", () => {
     expect(office.runs).toHaveLength(1);
   });
 
+  it("runs nothing and tells nothing of a job when the permission ends while the job is being saved", async () => {
+    const { office, computer, send, folder } = await withFolder();
+    const peer = office.work.peer(computer.id);
+    assert(peer);
+    const { writeJson } = office.namespace;
+    let ended: Promise<unknown> | undefined;
+    const saving = vi.spyOn(office.namespace, "writeJson").mockImplementation(async (name, value) => {
+      if (name === "own-computer-jobs.json") ended ??= office.work.end(computer.id);
+      await writeJson(name, value);
+    });
+    await expect(send("Too late")).rejects.toThrow("not-permitted");
+    saving.mockRestore();
+    await ended;
+    expect(office.runs).toHaveLength(0);
+    // One proven earlier by its way gets no further either.
+    const agent = createOwnComputerJobAgent(office.jobs, () => null);
+    const before = office.jobs.list(computer.id).length;
+    await expect(agent(peer, { method: "POST", path: `/a2a/${folder}`, body: { jsonrpc: "2.0", id: 1, method: "SendMessage", params: { message: { role: "ROLE_USER", messageId: "late", parts: [{ text: "Late" }] } } } })).resolves.toMatchObject({ status: 403 });
+    expect(office.jobs.list(computer.id)).toHaveLength(before);
+  });
+
   it("ends the permission with the pairing it travels over, also on disk", async () => {
     const { office, computer } = await withFolder();
     await office.receiver.cut(computer.id, "here");

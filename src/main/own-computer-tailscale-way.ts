@@ -1,6 +1,6 @@
 import { requestOwnComputer } from "./own-computer-client.js";
 import type { OwnComputerSender } from "./own-computer-sender.js";
-import type { AnswerPeer, ComputerWay, PairedPeer, PeerAnswer, PeerRequest } from "./own-computer-way.js";
+import { WORK_NOT_PERMITTED, type AnswerPeer, type ComputerWay, type PairedPeer, type PeerAnswer, type PeerRequest } from "./own-computer-way.js";
 
 /** For the listener, which has checked the key and the account of this pairing. */
 export type AnswerPaired = (pairingId: string, request: PeerRequest) => Promise<PeerAnswer>;
@@ -20,7 +20,7 @@ export function createTailscaleWay({ access, address, permitted }: Pick<OwnCompu
     receive(answer) { answerPeer = answer; },
     async answer(pairingId, request) {
       const peer = permitted(pairingId);
-      if (!peer) return { status: 403, body: { ok: false, error: "work-not-permitted" } };
+      if (!peer) return WORK_NOT_PERMITTED;
       return await answerPeer?.(peer, request) ?? { status: 503, body: { ok: false, error: "unavailable" } };
     },
   };

@@ -5,7 +5,7 @@ import { getAveAppVersion } from "../shared/app-version.js";
 import { isSafeStructuralId } from "../shared/dlp-safe-id.js";
 import { isRecord } from "../shared/is-record.js";
 import type { OwnComputerJob, OwnComputerJobs } from "./own-computer-jobs.js";
-import type { AnswerPeer } from "./own-computer-way.js";
+import { WORK_NOT_PERMITTED, type AnswerPeer } from "./own-computer-way.js";
 
 const PATH = /^\/a2a\/([a-f0-9]{24})(\/\.well-known\/agent-card\.json)?$/;
 
@@ -48,7 +48,7 @@ function newJob(params: Record<string, unknown>): { readonly messageId: string; 
 type Failure = A2AErrorDefinition | A2AHostErrorDefinition | (typeof StandardJsonRpcErrorDefinition)[keyof typeof StandardJsonRpcErrorDefinition];
 
 export function createOwnComputerJobAgent(jobs: OwnComputerJobs, address: () => string | null): AnswerPeer {
-  return async (peer, { method, path, body }) => {
+  const answer: AnswerPeer = async (peer, { method, path, body }) => {
     const [, folderId, card] = PATH.exec(path) ?? [];
     const folder = peer.folders.find(({ id }) => id === folderId);
     if (!folder) return { status: 404, body: { ok: false, error: "folder-not-released" } };
@@ -98,5 +98,11 @@ export function createOwnComputerJobAgent(jobs: OwnComputerJobs, address: () => 
       case A2AJsonRpcMethod.GET_EXTENDED_AGENT_CARD: return fail(A2AJsonRpcErrorDefinition.UNSUPPORTED_OPERATION);
       default: return fail(StandardJsonRpcErrorDefinition.METHOD_NOT_FOUND);
     }
+  };
+  // Asked again before the answer goes back: the permission can end while a job is being saved.
+  return async (peer, request) => {
+    if (!peer.isCurrent()) return WORK_NOT_PERMITTED;
+    const answered = await answer(peer, request);
+    return peer.isCurrent() ? answered : WORK_NOT_PERMITTED;
   };
 }

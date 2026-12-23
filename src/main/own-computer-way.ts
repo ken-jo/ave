@@ -22,6 +22,9 @@ export interface PeerAnswer {
   readonly body: unknown;
 }
 
+/** To a computer that may not hand over work, or no longer. */
+export const WORK_NOT_PERMITTED: PeerAnswer = { status: 403, body: { ok: false, error: "work-not-permitted" } };
+
 export type AnswerPeer = (peer: PairedPeer, request: PeerRequest) => Promise<PeerAnswer>;
 
 export interface ComputerWay {
