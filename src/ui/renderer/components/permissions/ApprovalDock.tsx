@@ -129,16 +129,17 @@ export function focusIsFreeFor(root: HTMLElement | null): boolean {
   return approvalScopeOf(root)?.contains(active) === true;
 }
 
-/** The least room, in rem, a card needs above the composer, and the least it keeps for its scrolling body. A shorter pane
- * falls back to covering the composer. */
-const MIN_CARD_SPACE_REM = 8;
-const MIN_CARD_BODY_REM = 5;
+/** The composers a scope can hold: the main dock's, or a side chat's. */
+const COMPOSER_SELECTOR = '[data-composer-placement], [data-testid="side-chat-composer-dock"]';
+/** The card's gap, in rem, to the pane's bottom edge: the composer box's own, so the two bottoms line up. */
+const CARD_BOTTOM_REM = 0.75;
+const CARD_BOTTOM = `max(${CARD_BOTTOM_REM}rem, env(safe-area-inset-bottom, 0px))`;
 /** The narrowest card, in rem, that still sits beside the scope's floating lane; a narrower pane stacks the lane above it. */
 const MIN_CARD_BESIDE_LANE_REM = 24;
 /** The height, in rem, a lane stacked above the card is given before the card shortens; the lane scrolls, so its own decisions
  * stay reachable. */
 const MIN_LANE_ABOVE_CARD_REM = 10;
-/** Below MIN_LANE_ABOVE_CARD_REM the card keeps its 8rem floor and the lane yields instead, down to this; it ends above the
+/** Below that height the card keeps its 8rem floor and the lane yields instead, down to this; it ends above the
  * card either way, and both scroll. Panes shorter than the two floors (under ~14rem of body) are below the supported size. */
 const MIN_LANE_VISIBLE_REM = 4;
 const DOCK_SELECTOR = testIdSelector(TEST_IDS.approvalDock);
@@ -156,15 +157,9 @@ function claimLaneReserve(scope: HTMLElement, owner: object, reserve: number | n
   else scope.style.setProperty("--approval-dock-lane-reserve", `${Math.max(...claims.values())}px`);
 }
 
-/** Height of the card parts that never scroll (header, notices, decision footer), so its buttons are never clipped. */
-function fixedCardHeight(root: HTMLElement): number {
-  const body = root.querySelector<HTMLElement>('[data-testid="tool-approval-card"] > section');
-  return Math.max(0, root.scrollHeight - (body?.clientHeight ?? 0));
-}
-
 interface DockLayout {
-  /** How far above its box's bottom edge the card sits so its scope's composer stays visible; `null` covers the composer. */
-  clearance: number | null;
+  /** The least height, in px, that hides the whole composer behind the card; 0 when the scope draws none. */
+  coverHeight: number;
   /** Horizontal insets that end the card left of the floating lane, or `null` for the default insets. */
   insets: { left: number; right: number } | null;
   /** Room, in px from the box's top, kept for a lane stacked above the card; 0 when no lane sits above it. */
@@ -173,29 +168,26 @@ interface DockLayout {
   covered: boolean;
 }
 
-const NO_LAYOUT: DockLayout = { clearance: null, insets: null, laneRoom: 0, covered: false };
+const NO_LAYOUT: DockLayout = { coverHeight: 0, insets: null, laneRoom: 0, covered: false };
 
 function sameLayout(a: DockLayout, b: DockLayout): boolean {
-  return a.clearance === b.clearance && a.laneRoom === b.laneRoom && a.covered === b.covered
+  return a.coverHeight === b.coverHeight && a.laneRoom === b.laneRoom && a.covered === b.covered
     && a.insets?.left === b.insets?.left && a.insets?.right === b.insets?.right;
 }
 
-/** Lays the card out against its scope's composer and floating lane (host and extension cards). The composer stays visible
- * below the card while the pane holds both. In a wide pane the card ends left of the lane, its left edge in line with the
- * composer; in a narrow one the lane ends above the card. The card covers the composer, then shortens to its 8rem floor, before
- * it squeezes the lane below MIN_LANE_ABOVE_CARD_REM; past that the lane shrinks. The two never overlap, and both scroll. */
+/** Lays the card out against its scope's composer and floating lane (host and extension cards). The card always stands over the
+ * composer and grows to its height. In a wide pane the card ends left of the lane, its left edge in line with the composer; in a
+ * narrow one the lane ends above the card, which shortens to its 8rem floor before it squeezes the lane below
+ * MIN_LANE_ABOVE_CARD_REM; past that the lane shrinks. The two never overlap, and both scroll. */
 function useDockLayout(rootRef: { readonly current: HTMLElement | null }, active: boolean) {
   const [layout, setLayout] = useState<DockLayout>(NO_LAYOUT);
-  // Read by effects that run before the state above commits.
-  const stackedRef = useRef(false);
   const measureRef = useRef<(() => void) | null>(null);
   useLayoutEffect(() => {
-    stackedRef.current = false;
     const root = rootRef.current;
     const box = root ? ((root.offsetParent as HTMLElement | null) ?? root.parentElement) : null;
     if (!active || !root || !box) return;
     const scope = approvalScopeOf(root);
-    const found = scope?.querySelector<HTMLElement>("[data-composer-placement]") ?? null;
+    const found = scope?.querySelector<HTMLElement>(COMPOSER_SELECTOR) ?? null;
     const composer = found && box.contains(found) ? found : null;
     const owner = {};
     const reserve = (px: number | null) => {
@@ -233,14 +225,10 @@ function useDockLayout(rootRef: { readonly current: HTMLElement | null }, active
       const laneTop = lane?.getBoundingClientRect().top ?? boxRect.top;
       const laneRoom = laneAbove ? Math.max(0, Math.round(laneTop - boxRect.top + laneMin + gap)) : 0;
 
-      let clearance: number | null = null;
-      if (composer) {
-        const composerRect = composer.getBoundingClientRect();
-        const above = Math.max(0, Math.round(boxRect.bottom - composerRect.top));
-        const need = Math.max(MIN_CARD_SPACE_REM * rem, fixedCardHeight(root) + MIN_CARD_BODY_REM * rem);
-        if (composerRect.height > 0 && boxRect.height - above - laneRoom >= need) clearance = above;
-      }
-      stackedRef.current = clearance !== null;
+      const composerRect = composer?.getBoundingClientRect();
+      const coverHeight = composerRect && composerRect.height > 0
+        ? Math.max(0, Math.ceil(boxRect.bottom - composerRect.top - CARD_BOTTOM_REM * rem))
+        : 0;
 
       if (laneAbove && lane) {
         const laneBottom = ((lane.offsetParent as HTMLElement | null) ?? lane.parentElement ?? lane).getBoundingClientRect().bottom;
@@ -260,7 +248,7 @@ function useDockLayout(rootRef: { readonly current: HTMLElement | null }, active
           const rect = other.getBoundingClientRect();
           return rect.left < rootRect.right && rect.right > rootRect.left && rect.top < rootRect.bottom && rect.bottom > rootRect.top;
         });
-      const next = { clearance, insets, laneRoom, covered };
+      const next = { coverHeight, insets, laneRoom, covered };
       setLayout((current) => (sameLayout(current, next) ? current : next));
     };
     measureRef.current = measure;
@@ -292,7 +280,7 @@ function useDockLayout(rootRef: { readonly current: HTMLElement | null }, active
   useLayoutEffect(() => {
     measureRef.current?.();
   });
-  return { layout: active ? layout : NO_LAYOUT, stackedRef };
+  return active ? layout : NO_LAYOUT;
 }
 
 function pendingQuestionIn(scope: HTMLElement | null): HTMLElement | null {
@@ -304,7 +292,7 @@ function pendingQuestionIn(scope: HTMLElement | null): HTMLElement | null {
 function focusRemainingDock(scope: HTMLElement | null): boolean {
   const dock = [...(scope?.querySelectorAll<HTMLElement>(DOCK_SELECTOR) ?? [])].find((each) => !each.inert);
   if (!dock) return false;
-  // A draft in progress under a stacked card keeps its caret, as when a card first arrives.
+  // Text being written elsewhere in the scope keeps its caret, as when a card first arrives.
   if (focusIsFreeFor(dock) && !focusedTextField()) (dock.querySelector<HTMLElement>(APPROVAL_PANEL_SELECTOR) ?? dock).focus();
   return dock.contains(document.activeElement) || focusedTextField() !== null || !focusIsFreeFor(dock);
 }
@@ -355,12 +343,10 @@ export const ApprovalDock = memo(function ApprovalDock({
   const activeRequestIdRef = useRef<string | null>(requestId);
   activeRequestIdRef.current = requestId;
   const rootRef = useRef<HTMLElement>(null);
-  const { layout, stackedRef } = useDockLayout(rootRef, requestId !== null);
-  const { clearance, insets: laneInsets, laneRoom, covered } = layout;
+  const { coverHeight, insets: laneInsets, laneRoom, covered } = useDockLayout(rootRef, requestId !== null);
   // A dock overlapping this one owns a decision in the same scope. Pane and panel visibility govern registration.
   const blockerOwner = useMemo(() => Symbol(requestId ?? undefined), [requestId]);
   useOnboardingBlocker(request !== null, "decision", undefined, blockerOwner);
-  const stacked = clearance !== null;
   // The scope outlives the section: once the queue empties the section is gone, and the focus handoff
   // below still has to find this surface's question card. Captured at commit while the section is mounted.
   const scopeRef = useRef<HTMLElement | null>(null);
@@ -405,7 +391,9 @@ export const ApprovalDock = memo(function ApprovalDock({
       requestId !== null &&
       previousRequestId !== requestId
     ) {
-      if (focusIsFreeFor(rootRef.current) && !focusedTextField()) focusApprovalCard();
+      // Focus parked on the dock itself is a typist's (see below); only they move it into a card.
+      const parked = document.activeElement === rootRef.current;
+      if (!parked && focusIsFreeFor(rootRef.current) && !focusedTextField()) focusApprovalCard();
       previousRequestIdRef.current = requestId;
     } else if (previousRequestId !== null && requestId === null) {
       const returnTarget = returnFocusRef.current;
@@ -461,58 +449,51 @@ export const ApprovalDock = memo(function ApprovalDock({
     if (revealed && (active === null || active === document.body)) focusApprovalCard();
   }, [covered, focusApprovalCard]);
 
-  // A card stacked above the composer leaves it visible and usable. One that covers it (a pane too short for both) obscures it,
-  // leaving an active draft editable until its text field loses focus.
+  // The composer behind the card is hidden and disabled until every dock in the scope is answered; its draft stays mounted.
   useEffect(() => {
-    if (requestId === null || stacked || stackedRef.current) return;
-    const canvas = approvalScopeOf(rootRef.current);
-    if (!canvas) return;
+    if (requestId === null) return;
+    const root = rootRef.current;
+    const scope = approvalScopeOf(root);
+    if (!root || !scope) return;
 
-    const retainedField = focusedTextField();
-    const snapshots = new Map<HTMLElement, {
-      ariaHidden: string | null;
-      hadInertAttribute: boolean;
-      inert: boolean;
-    }>();
-    const obscureCoveredComposer = () => {
-      for (const composer of canvas.querySelectorAll<HTMLElement>('[data-composer-placement]')) {
-        if (retainedField && retainedField === document.activeElement && composer.contains(retainedField)) continue;
-        if (!snapshots.has(composer)) {
-          snapshots.set(composer, {
-            ariaHidden: composer.getAttribute("aria-hidden"),
-            hadInertAttribute: composer.hasAttribute("inert"),
-            inert: composer.inert,
-          });
+    const obscureComposer = () => {
+      for (const composer of scope.querySelectorAll<HTMLElement>(COMPOSER_SELECTOR)) {
+        // Someone typing goes to the dock, not to the panel that owns the decision keys, so the rest of their sentence can
+        // neither land in the hidden draft nor answer the card. Tab or a click enters the card.
+        const active = document.activeElement;
+        if (composer.contains(active)) {
+          if (focusedTextField()) root.focus();
+          else focusApprovalCard();
         }
-        if (composer.contains(document.activeElement)) focusApprovalCard();
         composer.inert = true;
         composer.setAttribute("inert", "");
         composer.setAttribute("aria-hidden", "true");
+        composer.style.visibility = "hidden";
       }
     };
 
-    obscureCoveredComposer();
-    const observer = new MutationObserver(obscureCoveredComposer);
-    observer.observe(canvas, { childList: true, subtree: true });
-    document.addEventListener("focusin", obscureCoveredComposer);
+    obscureComposer();
+    const observer = new MutationObserver(obscureComposer);
+    observer.observe(scope, { childList: true, subtree: true });
 
     return () => {
       observer.disconnect();
-      document.removeEventListener("focusin", obscureCoveredComposer);
-      for (const [composer, snapshot] of snapshots) {
-        composer.inert = snapshot.inert;
-        if (snapshot.hadInertAttribute) composer.setAttribute("inert", "");
-        else composer.removeAttribute("inert");
-        if (snapshot.ariaHidden === null) composer.removeAttribute("aria-hidden");
-        else composer.setAttribute("aria-hidden", snapshot.ariaHidden);
+      if (scope.querySelector(DOCK_SELECTOR) !== null) return;
+      for (const composer of scope.querySelectorAll<HTMLElement>(COMPOSER_SELECTOR)) {
+        composer.inert = false;
+        composer.removeAttribute("inert");
+        composer.removeAttribute("aria-hidden");
+        composer.style.removeProperty("visibility");
       }
     };
-  }, [focusApprovalCard, requestId, stacked, stackedRef]);
+  }, [focusApprovalCard, requestId]);
 
   if (!request) return null;
 
   const title = approvalAction(request, t).title;
   const remaining = Math.max(0, queue.length - 1);
+  const roomAbove = `calc(100% - ${CARD_BOTTOM} - 0.75rem)`;
+  const laneCap = laneRoom > 0 ? `, calc(100% - ${CARD_BOTTOM} - ${laneRoom}px)` : "";
 
   const decide = (
     choice: ApprovalChoice,
@@ -533,21 +514,17 @@ export const ApprovalDock = memo(function ApprovalDock({
       {...approvalKeyboard}
       tabIndex={-1}
       data-pip-reservation
-      className={`${chatSurface({ elevation: "signal", shape: "composer" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-(--reading-column-max) flex-col overflow-x-hidden overflow-y-auto overscroll-contain text-input-bar-foreground`}
+      className={`${chatSurface({ elevation: "signal", shape: "composer" })} pointer-events-auto absolute z-40 mx-auto flex min-w-0 max-w-[calc(var(--reading-column-max)-1.5rem)] flex-col overflow-x-hidden overflow-y-auto overscroll-contain text-input-bar-foreground`}
       style={{
         left: laneInsets === null ? "max(0.75rem, env(safe-area-inset-left, 0px))" : `${laneInsets.left}px`,
         right: laneInsets === null ? "max(0.75rem, env(safe-area-inset-right, 0px))" : `${laneInsets.right}px`,
         width: "auto",
-        ...(stacked ? {
-          bottom: `${clearance}px`,
-          maxHeight: `min(48dvh, 28rem, calc(100% - ${clearance}px - 0.75rem)${laneRoom > 0 ? `, calc(100% - ${clearance}px - ${laneRoom}px)` : ""})`,
-        } : {
-          bottom: "max(0.75rem, env(safe-area-inset-bottom, 0px))",
-          maxHeight: `min(48dvh, 28rem, max(8rem, calc(100% - max(0.75rem, env(safe-area-inset-bottom, 0px)) - 0.75rem))${laneRoom > 0 ? `, max(8rem, calc(100% - max(0.75rem, env(safe-area-inset-bottom, 0px)) - ${laneRoom}px))` : ""})`,
-        }),
+        bottom: CARD_BOTTOM,
+        // A minimum wins over the maximum below, so the card outgrows its usual cap to hide a tall composer.
+        minHeight: coverHeight > 0 ? `min(${coverHeight}px, ${roomAbove}${laneCap})` : undefined,
+        maxHeight: `min(48dvh, 28rem, max(8rem, ${roomAbove})${laneRoom > 0 ? `, max(8rem${laneCap})` : ""})`,
       }}
       data-testid={TEST_IDS.approvalDock}
-      data-approval-dock-placement={stacked ? "above-composer" : "over-composer"}
       data-signal="approval"
       data-overlay-position="bottom"
       data-approval-request-id={request.id}
@@ -623,7 +600,7 @@ export function ApprovalRequestStatus({ queue }: Pick<ApprovalDockProps, "queue"
     <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">
       {request && (
         <span key={request.id}>
-          {approvalAction(request, t).title}. {request.toolName}. {remaining > 0
+          {t("toolApprovalDialog.waitingForApproval")}. {approvalAction(request, t).title}. {request.toolName}. {remaining > 0
             ? t("toolApprovalDialog.pendingCount", { count: remaining })
             : ""}
         </span>

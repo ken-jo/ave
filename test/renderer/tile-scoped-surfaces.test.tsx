@@ -705,8 +705,6 @@ describe("a turn parked on an approval, with two tiles", () => {
       hmac: "hmac-parked-turn",
       ...overrides,
     });
-  const band = (tile: { element: HTMLElement }) =>
-    tile.element.querySelector('[data-testid="approval-waiting-band"]');
   const dock = (within: HTMLElement) =>
     within.querySelectorAll('[data-testid="approval-dock"]');
   const laneCard = (within: HTMLElement) =>
@@ -718,7 +716,7 @@ describe("a turn parked on an approval, with two tiles", () => {
     runtimeRevision: 1,
   });
 
-  it("draws the card and the waiting band in the tile holding the session that asked, and nowhere else, until the card is answered", async () => {
+  it("draws the card in the tile holding the session that asked, and nowhere else, until the card is answered", async () => {
     const { container, emitApproval } = await renderApp({ hasApiKey: true });
     const [primary, second] = await splitIntoTwoTiles(container);
 
@@ -729,9 +727,7 @@ describe("a turn parked on an approval, with two tiles", () => {
     await waitFor(() => expect(dock(second!.element)).toHaveLength(1));
     expect(dock(primary!.element)).toHaveLength(0);
     expect(dock(container)).toHaveLength(1);
-    await waitFor(() => expect(band(second!)).not.toBeNull());
-    expect(band(second!)!.getAttribute("data-tool-names")).toBe("read_file");
-    expect(band(primary!)).toBeNull();
+    expect(dock(container)[0]!.getAttribute("data-approval-tool-name")).toBe("read_file");
 
     const deny = second!.element.querySelector<HTMLButtonElement>('[data-testid="deny-button"]');
     expect(deny).not.toBeNull();
@@ -739,7 +735,6 @@ describe("a turn parked on an approval, with two tiles", () => {
       fireEvent.click(deny!);
     });
 
-    await waitFor(() => expect(band(second!)).toBeNull());
     await waitFor(() => expect(dock(container)).toHaveLength(0));
   });
 
@@ -794,7 +789,7 @@ describe("a turn parked on an approval, with two tiles", () => {
     await act(async () => {
       emitApproval(request({ sessionId: `session-${second!.chatGroupId}` }));
     });
-    await waitFor(() => expect(band(second!)).not.toBeNull());
+    await waitFor(() => expect(dock(second!.element)).toHaveLength(1));
 
     await act(async () => {
       emitChatStream({ type: "done" });
@@ -808,7 +803,6 @@ describe("a turn parked on an approval, with two tiles", () => {
       Array.from(primary!.element.querySelectorAll('[data-testid="system-entry"]'))
         .some((el) => el.textContent?.includes("read_file")),
     ).toBe(false);
-    expect(band(second!)).toBeNull();
     await waitFor(() => expect(dock(container)).toHaveLength(0));
   });
 
@@ -819,9 +813,8 @@ describe("a turn parked on an approval, with two tiles", () => {
     });
 
     const [primary] = collectTiles(container);
-    await waitFor(() => expect(band(primary!)).not.toBeNull());
-    expect(band(primary!)!.getAttribute("data-tool-names")).toBe("read_file");
     await waitFor(() => expect(dock(primary!.element)).toHaveLength(1));
+    expect(dock(primary!.element)[0]!.getAttribute("data-approval-tool-name")).toBe("read_file");
   });
 
   it("draws a request parked before this tile knew its session once: in the tile, never beside it in the lane", async () => {
@@ -845,7 +838,6 @@ describe("a turn parked on an approval, with two tiles", () => {
     await waitFor(() => expect(dock(primary!.element)).toHaveLength(1));
     expect(dock(container)).toHaveLength(1);
     expect(laneCard(container)).toHaveLength(0);
-    expect(band(primary!)!.getAttribute("data-tool-names")).toBe("read_file");
   });
 
   it("draws a request that names no conversation as a lane card in the focused pane, covering no composer", async () => {
@@ -862,8 +854,6 @@ describe("a turn parked on an approval, with two tiles", () => {
     expect(laneCard(container)).toHaveLength(1);
     expect(laneCard(primary!.element)).toHaveLength(0);
     expect(dock(container)).toHaveLength(0);
-    expect(band(primary!)).toBeNull();
-    expect(band(second!)).toBeNull();
     expect(second!.element.querySelector('[data-testid="approval-lane-card"]')!.textContent).toContain("호스트 요청");
     expect(container.querySelector('[data-testid="sidebar-group-plugins-pending-answer"]')).not.toBeNull();
     for (const tile of [primary!, second!]) {
@@ -1291,8 +1281,6 @@ describe("cards raised by one of three tiles", () => {
     tile.element.querySelector<HTMLElement>('[data-composer-placement]');
   const textarea = (tile: { element: HTMLElement }) =>
     tile.element.querySelector<HTMLTextAreaElement>("textarea");
-  const band = (tile: { element: HTMLElement }) =>
-    tile.element.querySelector('[data-testid="approval-waiting-band"]');
   const tileCell = (node: Element) =>
     node.closest<HTMLElement>('[data-testid^="pane-cell:"]');
   // Other tiles must remain interactive while one conversation waits for approval.
@@ -1416,9 +1404,7 @@ describe("cards raised by one of three tiles", () => {
     await waitFor(() => expect(dock(middle!.element)).toHaveLength(1));
     expect(dock(container)).toHaveLength(1);
     expect(tileCell(dock(container)[0]!)).toBe(middle!.element);
-    expect(band(middle!)?.getAttribute("data-tool-names")).toBe("agent_spawn");
-    expect(band(first!)).toBeNull();
-    expect(band(third!)).toBeNull();
+    expect(dock(container)[0]!.getAttribute("data-approval-tool-name")).toBe("agent_spawn");
 
     await advanceAnimationFrame();
     expect(document.activeElement).toBe(textarea(first!));
@@ -1441,7 +1427,7 @@ describe("cards raised by one of three tiles", () => {
 
     await waitFor(() => expect(dock(primary!.element)).toHaveLength(1));
     expect(dock(container)).toHaveLength(1);
-    expect(band(primary!)?.getAttribute("data-tool-names")).toBe("agent_spawn");
+    expect(dock(container)[0]!.getAttribute("data-approval-tool-name")).toBe("agent_spawn");
     await expectUntouched(second!);
   });
 });

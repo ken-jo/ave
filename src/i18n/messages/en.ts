@@ -2062,7 +2062,6 @@ export const en = {
   "chatView.approvalScopeGlobal": "everywhere",
   "chatView.approvalScopeSession": "session",
   "chatView.approvalScopeRun": "run",
-  "chatView.approvalWaitingBand": "Waiting for your approval: {tools}. The response continues once you answer the approval card.",
   "chatView.approvalUnansweredNotice": "⚠️ The response stopped because the approval for {tools} was never answered. Ask again to bring the approval card back — choose once, this session, or always.",
   "chatView.permissionReviewSuggestionTitle": "Switch to LLM permission review",
   "chatView.permissionReviewSuggestionAllowAlways": "You used always allow.",
@@ -2180,7 +2179,6 @@ export const en = {
   "composerPlaceholder.openingConversation": "Opening a new conversation…",
   "composerBusyEnter.steerAction": "Steer the running response",
   "composerBusyEnter.queueAction": "Send after it finishes",
-  "composerPlaceholder.approvalHeldHint": "Messages wait until you answer the approval card",
   "composerPlaceholder.defaultHint": "Type, {pasteShortcut}, or /",
 
   // composerProjectSelector
@@ -7088,6 +7086,7 @@ export const en = {
   "toolApprovalDialog.unknown": "Unknown",
   "toolApprovalDialog.dialogDescription": "A tool request in the current conversation loop that requires user approval before execution.",
   "toolApprovalDialog.pendingCount": "{count} more pending",
+  "toolApprovalDialog.waitingForApproval": "Waiting for your approval",
   "toolApprovalDialog.tileToolSource": "Tool / Source",
   "toolApprovalDialog.sourcePrefix": "Source",
   "toolApprovalDialog.pluginPrefix": "Extension",

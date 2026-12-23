@@ -1,6 +1,5 @@
-import { chatSurface } from "./chat-surface.js";
 import type React from "react";
-import { KeyRound, ShieldQuestion, Store } from "lucide-react";
+import { KeyRound, Store } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { imageInputRecoveryMessage } from "../../../shared/model-capability-settings.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
@@ -419,7 +418,6 @@ export function ChatComposerDock({
       data-composer-surface="main"
     >
       <div className={`${dockColumnClass} px-3`} data-testid="composer-queue-dock">
-        <ApprovalWaitingBand pendingApprovals={pendingApprovals} />
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={onMessageQueueSendNow}
@@ -527,7 +525,6 @@ export function ChatComposerDock({
           placeholder={departurePending && composerReadOnly ? t("composerPlaceholder.openingConversation") : computeComposerPlaceholder({
             hasApiKey,
             streaming,
-            awaitingApproval: pendingApprovals.length > 0,
             suggestedReplies,
             subscriptionUnavailable: runtimeUnavailable,
             subscriptionPending: runtimePending,
@@ -616,32 +613,6 @@ export function ComposerVisionUnsupportedHint({ llmModel }: { llmModel: string }
       data-testid="composer-vision-unsupported-hint"
     >
       {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}
-    </div>
-  );
-}
-
-/**
- * The dock strip for a turn parked on an approval. It sits in the tile whose
- * conversation asked, beside the queue it explains: the approval card is drawn
- * in that tile's own overlay lane, away from the composer, so the dock alone
- * would show a turn that has simply stopped moving and a queue that never
- * drains. Its frame follows the queue card below it; the icon carries the warning state.
- */
-function ApprovalWaitingBand({ pendingApprovals }: { pendingApprovals: readonly ApprovalRequest[] }) {
-  const { t } = useTranslation();
-  if (pendingApprovals.length === 0) return null;
-  const tools = [...new Set(pendingApprovals.map((req) => req.toolName))].join(", ");
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className={`${chatSurface()} mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-micro text-foreground`}
-      data-testid="approval-waiting-band"
-      data-tool-names={tools}
-      data-signal="approval"
-    >
-      <ShieldQuestion className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
-      <span className="min-w-0 truncate">{t("chatView.approvalWaitingBand", { tools })}</span>
     </div>
   );
 }
