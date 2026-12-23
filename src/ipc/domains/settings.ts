@@ -214,14 +214,24 @@ function sameLlmSettings(left: LLMSettings, right: LLMSettings): boolean {
   return canonicalStringify(left) === canonicalStringify(right);
 }
 
+type ChatLoopDeps = Pick<IpcDeps, "conversationLoop" | "sideChatConversationLoop" | "paneChatLoops">;
+
+function chatLoops({ conversationLoop, sideChatConversationLoop, paneChatLoops }: ChatLoopDeps) {
+  return [conversationLoop, sideChatConversationLoop, ...(paneChatLoops?.all() ?? [])].filter((loop) => loop !== undefined);
+}
+
 /** Keep main and side-chat provider instances on the same persisted settings. */
-async function refreshChatRuntimeProviders(
-  deps: Pick<IpcDeps, "conversationLoop" | "sideChatConversationLoop" | "paneChatLoops">,
-): Promise<void> {
+async function refreshChatRuntimeProviders(deps: ChatLoopDeps): Promise<void> {
   // Refresh each binding even if another one fails. ConversationLoop clears its provider before
   // rebuilding, so this leaves no stale API-key transport live under a subscription selection.
-  const loops = [deps.conversationLoop, deps.sideChatConversationLoop, ...(deps.paneChatLoops?.all() ?? [])];
-  const results = await Promise.allSettled(loops.map(async (loop) => loop?.refreshProvider()));
+  const results = await Promise.allSettled(chatLoops(deps).map(async (loop) => {
+    try {
+      await loop.refreshProvider();
+    } catch (error) {
+      // A conversation on its own route does not run on these settings: its next turn reports the failure, the change stands.
+      if (!loop.conversationRoute) throw error;
+    }
+  }));
   const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failure) throw failure.reason;
 }
@@ -627,12 +637,11 @@ export function registerSettingsHandlers(deps: IpcDeps, hooks?: SettingsHandlerH
       : null;
     const routeChanged = !sameActiveChatRuntime(previousLlm.activeChatRuntime, activeChatRuntime);
     if (routeChanged) {
-      // A provider selection is an authentication-boundary change. Abort both interactive loops before exposing
-      // the new selection so a prior API tool round cannot issue another request after subscription activation.
+      // A provider selection is an authentication-boundary change. Abort every loop that follows Settings before
+      // exposing the new selection so a prior API tool round cannot issue another request after subscription activation.
+      // A turn on the conversation's own route does not use this selection and keeps running.
       const reason = new Error("active chat runtime changed");
-      conversationLoop.abortCurrentTurn?.(reason);
-      deps.sideChatConversationLoop?.abortCurrentTurn?.(reason);
-      for (const paneLoop of deps.paneChatLoops?.all() ?? []) paneLoop.abortCurrentTurn?.(reason);
+      for (const loop of chatLoops(deps)) if (!loop.conversationRoute) loop.abortCurrentTurn?.(reason);
     }
     const permissionManager = conversationLoop.permissionManager;
     const reconfiguration = permissionManager?.beginChatRuntimeReviewerReconfiguration(routeChanged);

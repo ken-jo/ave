@@ -4,6 +4,8 @@ import { ToolRegistry } from "../../../tools/registry.js";
 import { ConversationLoop } from "../../conversation-loop.js";
 import type { LLMProvider, ProviderConfig, StreamEvent, StreamTurnParams } from "../../llm/types.js";
 import { t } from "../../../i18n/index.js";
+import { en } from "../../../i18n/messages/en.js";
+import { ko } from "../../../i18n/messages/ko.js";
 import { llmModelListCacheKey } from "../../../shared/llm-model-list.js";
 import { contextBudgetForCurrentRuntime } from "../compaction.js";
 import type { ActiveChatRuntime } from "../../../shared/subscription-runtime.js";
@@ -209,6 +211,12 @@ describe("/model", () => {
     const result = await loop.handleCommand("model", "gpt-5.5-codex-mini", "user-keyboard");
     expect(result.text).toBe(t("be_conversationLoop.cmdModelSet", { model: "gpt-5.5-codex-mini" }));
     expect(loop.conversationRoute).toMatchObject({ model: "gpt-5.5-codex-mini" });
+  });
+
+  it.each(["en", "ko"] as const)("says in %s that the choice outlasts a change of the shown model, and how to undo it", (locale) => {
+    for (const key of ["cmdModelSet", "cmdModelSetUnverifiedDeployment"] as const) {
+      expect((locale === "en" ? en : ko)[`be_conversationLoop.${key}`]).toContain("/model default");
+    }
   });
 
   it("rejects a model the Codex catalog does not offer, and refuses when the catalog is unreachable", async () => {

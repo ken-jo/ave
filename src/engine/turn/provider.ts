@@ -160,7 +160,10 @@ export async function buildProvider(
     if (hasMarketplaceProviderPresetSelection && !marketplaceProviderPreset) {
       return null;
     }
-    const apiKey = await deps.settingsService.getSecret(
+    const readKey = (key: string) => route
+      ? deps.settingsService.getSecret(key, { forConversationRoute: true })
+      : deps.settingsService.getSecret(key);
+    const apiKey = await readKey(
       marketplaceProviderPreset
         ? marketplaceProviderPresetSecretKey(marketplaceProviderPreset.providerId)
         : secretKeyFor(vendor),
@@ -267,7 +270,7 @@ export async function buildProvider(
       return new FallbackProvider(
         primary,
         chain,
-        async (v) => (await deps.settingsService.getSecret(secretKeyFor(v))) ?? "",
+        async (v) => (await readKey(secretKeyFor(v))) ?? "",
         createLoopProvider,
         routeRetirement,
       );

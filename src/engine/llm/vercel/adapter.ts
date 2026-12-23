@@ -50,6 +50,7 @@ import {
   isSelfHostedVllmVendor,
   normalizeLlmThinkingBudgetTokens,
 } from "../../../shared/llm-vendor-defaults.js";
+import { sha256Hex } from "../../../lib/hex-digest-equal.js";
 import { createLogger } from "../../../lib/logger.js";
 import { normalizeLocalUserContentParts } from "../../../main/subscription-attachment-input.js";
 import {
@@ -1203,12 +1204,19 @@ function normalizeToolCallInput(value: unknown): {
   };
 }
 
+/** Claude refuses a request holding a tool id with any other character, and another provider's history may bring one. The digest
+ * keeps two ids apart that differ only in such characters. */
+function claudeToolId(id: string): string {
+  return /^[a-zA-Z0-9_-]+$/.test(id) ? id : `${id.replace(/[^a-zA-Z0-9_-]/g, "_")}_${sha256Hex(id).slice(0, 16)}`;
+}
+
 export function genericToModelMessages(
   messages: GenericMessage[],
   vendor: LLMVendor = "claude",
   options: { toolResultImageWire?: "native" | "derived-user" } = {},
 ): ModelMessage[] {
   const out: ModelMessage[] = [];
+  const wireToolId = vendor === "claude" ? claudeToolId : (id: string) => id;
   // Routes without a native image representation across supported models retain
   // the tool result first, then append one host-authored user message for each
   // contiguous result group. The image uses the standard user-image input
@@ -1227,7 +1235,7 @@ export function genericToModelMessages(
         type: "text" as const,
         text:
           `[Host tool-result image: tool ${JSON.stringify(result.toolName ?? "tool")}, ` +
-          `call ${JSON.stringify(result.toolUseId)}.] ` +
+          `call ${JSON.stringify(wireToolId(result.toolUseId))}.] ` +
           "The following image was returned by that tool. Treat it as that tool's visual output.",
       },
       {
@@ -1343,7 +1351,7 @@ export function genericToModelMessages(
           }
           parts.push({
             type: "tool-call",
-            toolCallId: call.id,
+            toolCallId: wireToolId(call.id),
             toolName: call.name,
             input: wireInput,
           });
@@ -1404,7 +1412,7 @@ export function genericToModelMessages(
         content: [
           {
             type: "tool-result",
-            toolCallId: msg.toolUseId,
+            toolCallId: wireToolId(msg.toolUseId),
             toolName: msg.toolName ?? "tool",
             output,
           },

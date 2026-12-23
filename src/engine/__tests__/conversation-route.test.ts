@@ -1,12 +1,13 @@
-import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
-import type { LLMSettings } from "../../data/settings-store.js";
+import { SettingsService, type LLMSettings } from "../../data/settings-store.js";
 import { t } from "../../i18n/index.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { MemoryReviewerService } from "../../memory/memory-reviewer-service.js";
@@ -416,6 +417,51 @@ describe("a conversation route that cannot be used", () => {
     await loop.setConversationRoute(api("openai", HARD));
     await send(loop, "Hello?");
     expect(last().to).toBe("openai");
+  });
+
+  describe("with the real settings store", () => {
+    const store = (settings: object) => {
+      writeFileSync(join(dir, "ave-settings.json"), JSON.stringify(settings));
+      const plain = (value: string) => ({ encoding: "plain-development", value });
+      writeFileSync(join(dir, "ave-secrets.json"), JSON.stringify({
+        version: 1, entries: { "llm.apiKey.claude": plain("claude-key"), "llm.apiKey.openai": plain("openai-key") },
+      }), { mode: 0o600 });
+      return new SettingsService({ userDataPath: dir, encryption: unavailableSecretEncryption, secretPolicy: "development" });
+    };
+    const routed = async (settingsService: SettingsService) => {
+      const { requests, deps } = host();
+      const loop = new ConversationLoop({ ...deps(), settingsService });
+      await loop.whenProviderReady();
+      const route = systemSubagentRouteIdentity(settingsService.get("llm"), "openai");
+      assert(route);
+      await loop.setConversationRoute({ kind: "api", vendor: "openai", model: HARD, route });
+      return { loop, requests };
+    };
+
+    it("reads the key of a routed conversation while the Settings model is retired, and of nothing else", async () => {
+      const settingsService = store({ llm: {
+        provider: "claude", vendors: { claude: { model: EASY }, openai: { model: HARD } },
+        modelListCache: { x: {
+          vendor: "claude", endpoint: "https://api.anthropic.com/v1/models", models: ["newer-model"], complete: true, fetchedAt: "2026-10-13T00:00:00.000Z",
+        } },
+      } });
+      expect(settingsService.get("llm").retiredProvider).toMatchObject({ reason: "unlisted" });
+      const { loop, requests } = await routed(settingsService);
+      await send(loop, "Hello?");
+      expect(requests.at(-1)).toMatchObject({ to: "openai", apiKey: "openai-key", params: { model: HARD } });
+
+      await expect(settingsService.getSecret("llm.apiKey.openai")).resolves.toBeNull();
+      await loop.setConversationRoute(undefined);
+      expect(loop.hasProvider()).toBe(false);
+    });
+
+    it("keeps every key back while the provider in Settings was removed", async () => {
+      const settingsService = store({ llm: { provider: "copilot", vendors: { openai: { model: HARD } } } });
+      expect(settingsService.get("llm").retiredProvider).toBe("copilot");
+      const { loop, requests } = await routed(settingsService);
+      await expect(send(loop, "Hello?")).rejects.toThrow(`openai/${HARD}`);
+      expect(requests).toEqual([]);
+    });
   });
 
   it("sends neither the conversation nor the key once the provider's address changed", async () => {

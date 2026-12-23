@@ -53,6 +53,7 @@ import {
   activeLlmRouteModel,
   getLlmVendorSettings,
   isRetiredLLMVendor,
+  isRetiredLlmModelMarker,
   LLM_VENDORS,
   RETIRED_LLM_VENDOR_IDS,
   type LLMVendor,
@@ -2022,14 +2023,15 @@ export class SettingsService {
     this.secretStateChanged(key);
   }
 
-  /** Decrypt and return a stored secret value. */
-  async getSecret(key: string): Promise<string | null> {
-    if (this.isRetiredLlmCredential(key) || !this.secretReadable(key)) return null;
+  /** Decrypt and return a stored secret value. `forConversationRoute`: the read is for a conversation on a model of its own. */
+  async getSecret(key: string, options?: { forConversationRoute?: boolean }): Promise<string | null> {
+    const fenced = () => this.isRetiredLlmCredential(key, options?.forConversationRoute);
+    if (fenced() || !this.secretReadable(key)) return null;
     try {
       const credentialKey = this.providerContentCredentialKey(key);
       const value = await this.secretStore.get(credentialKey);
       // Readability may change while decryption is pending; re-check so a withheld key is never handed out.
-      return this.isRetiredLlmCredential(key) || !this.secretReadable(key) || credentialKey !== this.providerContentCredentialKey(key) ? null : value;
+      return fenced() || !this.secretReadable(key) || credentialKey !== this.providerContentCredentialKey(key) ? null : value;
     } catch (err) {
       log.warn("secret read failed: %s", (err as Error).message);
       throw err;
@@ -2080,9 +2082,12 @@ export class SettingsService {
     this.secretStateChanged(key);
   }
 
-  private isRetiredLlmCredential(key: string): boolean {
+  private isRetiredLlmCredential(key: string, forConversationRoute = false): boolean {
+    const { retiredProvider } = this.settings.llm;
+    // An unlisted model stops only what runs on it; a conversation on its own route has its own retirement check.
+    if (forConversationRoute && isRetiredLlmModelMarker(retiredProvider)) return false;
     // Cover every host consumer before a credential is retrieved. An accepted provider choice releases this fence.
-    return Boolean(this.settings.llm.retiredProvider)
+    return Boolean(retiredProvider)
       && (key.startsWith("llm.apiKey.") || key.startsWith("llm.marketplaceProvider."));
   }
 
