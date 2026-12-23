@@ -8,6 +8,7 @@ import {
   PluginDirectoryReadGrantError,
   type PluginDirectoryReadGrantDirectory,
 } from "./plugin-directory-read-grant-types.js";
+import { bindDirectoryOpen } from "./windows-directory-hold.js";
 
 export interface HeldPluginDirectoryReadRoot {
   readonly directory: PluginDirectoryReadGrantDirectory;
@@ -19,9 +20,6 @@ export interface HeldPluginDirectoryReadRoot {
 
 const VOLUME_NAME_GUID = 1;
 const VOLUME_NAME_DOS = 0;
-const DIRECTORY_ACCESS = 0x1 | 0x80 | 0x100000; // FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE
-const DIRECTORY_SHARE = 0x1 | 0x2; // FILE_SHARE_READ | FILE_SHARE_WRITE
-const DIRECTORY_FLAGS = 0x02000000 | 0x00200000; // FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT
 
 function directoryComponents(path: string): readonly string[] {
   if (!/^[a-z]:\\/iu.test(path)) throw new PluginDirectoryReadGrantError("plugin-read-root-not-fixed");
@@ -50,7 +48,7 @@ export function holdPluginDirectoryReadRoot(path: string): HeldPluginDirectoryRe
   } catch (error) {
     throw new PluginDirectoryReadGrantError("plugin-read-root-unverified", { cause: error });
   }
-  const open = kernel.func("intptr_t __stdcall CreateFileW(str16, uint32_t, uint32_t, void *, uint32_t, uint32_t, void *)");
+  const open = bindDirectoryOpen(kernel);
   const attributes = kernel.func("int __stdcall GetFileInformationByHandleEx(intptr_t, int, void *, uint32_t)");
   const finalPath = kernel.func("uint32_t __stdcall GetFinalPathNameByHandleW(intptr_t, void *, uint32_t, uint32_t)");
   const close = kernel.func("int __stdcall CloseHandle(intptr_t)");
@@ -65,9 +63,8 @@ export function holdPluginDirectoryReadRoot(path: string): HeldPluginDirectoryRe
     }
   };
   const retain = (name: string): number | bigint => {
-    // Listing access participates in sharing checks. Omitting delete sharing pins each component's name.
-    const handle = open(name, DIRECTORY_ACCESS, DIRECTORY_SHARE, null, 3, DIRECTORY_FLAGS, null);
-    if (!handle || handle === -1 || handle === -1n) throw unverified();
+    const handle = open(name);
+    if (handle === undefined) throw unverified();
     handles.push(handle);
     return handle;
   };

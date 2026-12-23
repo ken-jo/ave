@@ -250,6 +250,12 @@ vi.mock("../../shared/windows-boot-path-facts.js", async (importOriginal) => ({
     try { return check(); } finally { warm.depth -= 1; }
   },
 }));
+vi.mock("../../permissions/windows-directory-hold.js", async importOriginal => {
+  const actual = await importOriginal<typeof import("../../permissions/windows-directory-hold.js")>();
+  // The native open does not see the synthetic drive.
+  return { ...actual, holdGitFolders: vi.fn((roots: readonly string[], open?: Parameters<typeof actual.holdGitFolders>[1]) =>
+    actual.holdGitFolders(roots, roots.some(root => h.synthetic.test(root)) ? () => () => {} : open)) };
+});
 vi.mock("../../permissions/windows-confinement-evidence.js", () => {
   const observation = { backend: "container" };
   return { observeWindowsBackend: vi.fn(() => observation), reportWindowsBackendLoss: vi.fn() };
@@ -272,6 +278,7 @@ import { forgetIssuedContainerHome, recordIssuedContainerHome } from "../../perm
 import { decisionMemo } from "../../shared/local-path-io.js";
 import * as windowsDriveLocality from "../../shared/windows-drive-locality.js";
 import * as windowsPathFacts from "../../shared/windows-path-facts.js";
+import { holdGitFolders } from "../../permissions/windows-directory-hold.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity } from "../../permissions/shell-working-directory-identity.js";
 
 // The container route goes away: no capability, announced as a status change.
@@ -1137,6 +1144,37 @@ describe("prepareMxcShellLaunch", () => {
       // Environment keys alias each other on Windows; restore defined values after all removals.
       roots.forEach((key, index) => { if (previous[index] !== undefined) process.env[key] = previous[index]; });
     }
+  });
+
+  it("holds the write roots' Git folders from before the policy is read until the job has ended", async () => {
+    relay();
+    const events: string[] = [];
+    vi.mocked(holdGitFolders).mockImplementationOnce(roots => {
+      events.push(`hold ${roots.join()}`);
+      return () => { events.push("release"); };
+    });
+    h.assertHome.mockImplementation(() => { if (events.at(-1) !== "policy") events.push("policy"); });
+    const lifecycle = createContainedShellLifecycle();
+    await prepareMxcShellLaunch(INPUT, lifecycle);
+    expect(events).toEqual([`hold ${WS}`, "policy"]);
+    let end!: () => void;
+    lifecycle.jobStarted(new Promise<void>(resolve => { end = resolve; }));
+    lifecycle.revoke();
+    const disposed = lifecycle.dispose();
+    await new Promise(resolve => { setTimeout(resolve, 20); });
+    expect(events).not.toContain("release");
+    end();
+    expect(await disposed).toEqual([]);
+    expect(events.at(-1)).toBe("release");
+    h.assertHome.mockReset();
+  });
+
+  it("refuses the launch when a Git folder cannot be held", async () => {
+    relay();
+    vi.mocked(holdGitFolders).mockImplementationOnce(() => { throw new Error("not held"); });
+    const lifecycle = createContainedShellLifecycle();
+    await expect(prepareMxcShellLaunch(INPUT, lifecycle)).rejects.toThrow("not held");
+    expect(await lifecycle.dispose()).toEqual([]);
   });
 
   it("opens the invocation's own listener and points the container's only network path at it", async () => {
