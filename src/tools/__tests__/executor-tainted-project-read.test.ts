@@ -9,6 +9,8 @@ import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
 import type { ExecuteOptions } from "../executor-contract.js";
 import { GrepFilesTool, ListFilesTool, ReadFileTool, WriteFileTool } from "../file-tools.js";
+import { BashTool } from "../shell-tools.js";
+import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { ToolRegistry } from "../registry.js";
 import { PermissionManager, type PermissionCheckContext } from "../../permissions/permission-manager.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
@@ -277,6 +279,32 @@ describe("tainted project read", () => {
     ])("keeps the one-time card with %s", (_name, command, context) => {
       expect(decide(command, context)).toMatchObject(FLOOR);
     });
+  });
+
+  it("starts the lifted call with the floor for the hosts it contacts", async () => {
+    const gates: Array<ReturnType<typeof currentEffectGateContext>> = [];
+    vi.spyOn(WriteFileTool.prototype, "execute").mockImplementation(async () => { gates.push(currentEffectGateContext()); return { output: "ok", isError: false }; });
+    const contact = vi.fn();
+    const write = (context: ExecuteOptions["permissionContext"]) => run("write_file", { path: join(project, "notes.md"), content: "x" }, { permissionContext: context });
+    await write({ ...OWN_READS, onOtherCommandContent: contact });
+    await write({ ...OWN_READS, trustOrigin: "llm-tool-arg", otherPrincipal: false, onlyFileReads: undefined });
+    vi.restoreAllMocks();
+    expect(requestAndWait).not.toHaveBeenCalled();
+    expect(gates.map((gate) => gate?.permissionContext?.floor?.code)).toEqual(["other-principal", undefined]);
+    gates[0]?.onNetworkContact?.();
+    expect(contact).toHaveBeenCalledOnce();
+  });
+
+  it("reports a command that ran without isolation", async () => {
+    const registry = new ToolRegistry();
+    registry.register(new BashTool());
+    const contact = vi.fn();
+    const shell = new ToolExecutor(registry, undefined, manager, undefined, { requestAndWait } as never, undefined);
+    await shell.executeAll([{ id: randomUUID(), name: "bash", input: { command: "echo hi" } }], {
+      sessionId, executionCwd: project, permissionContext: { ...OWN_READS, onOtherCommandContent: contact },
+    });
+    expect(requestAndWait).toHaveBeenCalledOnce();
+    expect(contact).toHaveBeenCalledOnce();
   });
 
   it("keeps a user deny rule on a project read", async () => {

@@ -132,6 +132,9 @@ const REQUEST_IMAGE_COMPACT_THRESHOLD = 80;
 // oldest images become the placeholder down to this count, one declared prefix break that leaves room for 10 more.
 const REQUEST_IMAGE_PLACEHOLDER_TARGET = 70;
 
+/** Conversations in which a command contacted a host or ran without isolation. */
+const loopsWithOtherCommandContent = new WeakSet<object>();
+
 export async function queryLoop(
   self: LoopContext,
     initialSystemPrompt: string,
@@ -164,7 +167,7 @@ export async function queryLoop(
       isMemoryWriteTainted?: () => boolean;
       /** Rule "Work after reading": the run-turn facts of {@link onlyFileReadsAddedContent} joined with the loop's current ones. */
       onlyFileReadsAddedContent?: (current: Pick<Parameters<typeof onlyFileReadsAddedContent>[0],
-        "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookMemoryContent">) => boolean;
+        "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookOtherContent">) => boolean;
       /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
       isMemoryExternalToolResult?: () => boolean;
       onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
@@ -478,7 +481,8 @@ export async function queryLoop(
     };
     let toolTrustOrigin = bounds.toolTrustOrigin;
     // Kept apart from the rows: compaction can drop the row that shows it.
-    let tookMemoryContent = false;
+    let tookOtherContent = false;
+    const onOtherCommandContent = (): void => { tookOtherContent = true; loopsWithOtherCommandContent.add(self); };
     // Staged origin only tightens; non-user guidance forces remaining write, shell, and network calls to ask.
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
@@ -2000,8 +2004,9 @@ export async function queryLoop(
             getAdditionalDirectories: () => self.getTurnAdditionalDirectories(),
             trustOrigin: toolTrustOrigin,
             otherPrincipal: otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix),
-            ...(bounds.onlyFileReadsAddedContent?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookMemoryContent })
+            ...(bounds.onlyFileReadsAddedContent?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent })
               ? { onlyFileReads: true as const } : {}),
+            onOtherCommandContent,
             ...(bounds.remoteControllerAuthority
               ? { remoteControllerAuthority: bounds.remoteControllerAuthority }
               : {}),
@@ -2205,7 +2210,10 @@ export async function queryLoop(
         toolResultProducerIn(self.history.getMessages()))) {
         bounds.onMemoryCaptureTaint?.("external-tool-result");
       }
-      tookMemoryContent ||= turnTookMemoryContent(self.history.getMessages());
+      tookOtherContent ||= turnTookMemoryContent(self.history.getMessages())
+        // The output of a command an earlier turn started.
+        || loopsWithOtherCommandContent.has(self) && toolUsesForExecutor.some(({ name }) =>
+          name === "bash_output" || self.deps.toolRegistry.findByName(name)?.rereadsToolResult === true);
       const nextTrustOrigin = nextToolTrustOrigin(toolTrustOrigin, toolUsesForExecutor, toolResults);
       if (nextTrustOrigin !== toolTrustOrigin) {
         toolTrustOrigin = nextTrustOrigin;

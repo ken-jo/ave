@@ -27,7 +27,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
 import { isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
-import { continuedTurnTookExternalContent, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
+import { continuedTurnHeldOtherContent, continuedTurnTookExternalContent, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
@@ -192,6 +192,7 @@ async function runTurnInSpan(
       && continuedTurnTookExternalContent(self.history.getMessages(), (name) => self.deps.toolRegistry.findByName(name))) {
       memoryCaptureTaint.add("external-tool-result");
     }
+    const resumedOtherContent = options.resumesInterruptedTurn === true && continuedTurnHeldOtherContent(self.history.getMessages());
     // An admitted, session-bound remote controller is the user (owner decision 2026-11-02): its turn enters the permission tree with keyboard provenance.
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
     const toolTrustOrigin = turnStartToolTrustOrigin(permissionInputOrigin, turnInput, attachmentParts);
@@ -744,7 +745,7 @@ async function runTurnInSpan(
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
           onlyFileReadsAddedContent: (current) => onlyFileReadsAddedContent({
-            ...current, inputOrigin, keyboardVerified: userKeyboardVerified, startTrustOrigin: toolTrustOrigin,
+            ...current, tookOtherContent: current.tookOtherContent || resumedOtherContent, inputOrigin, keyboardVerified: userKeyboardVerified, startTrustOrigin: toolTrustOrigin,
             delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent",
             remoteControllerAuthority: options.remoteControllerAuthority, taintReasons: memoryCaptureTaint,
           }),

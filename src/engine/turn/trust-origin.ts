@@ -2,7 +2,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
 import { isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
-import { isStagedTurnSource, stagedOriginForInput } from "../../shared/staged-origins.js";
+import { isStagedTurnSource, parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -97,27 +97,46 @@ export function onlyFileReadsAddedContent(turn: {
   approvalReasonPrefix: string | undefined;
   stagedOrigin: string | null;
   taintReasons: ReadonlySet<MemoryCaptureTaintReason>;
-  tookMemoryContent: boolean;
+  /** Saved memory, a command that contacted a host or ran without isolation, or such content in a turn this one resumes. */
+  tookOtherContent: boolean;
 }): boolean {
   // A queued message is the user's own and carries no fresh keyboard proof.
   const queued = turn.inputOrigin === "queue-auto";
   return (turn.keyboardVerified || queued) && !turn.delegated && turn.remoteControllerAuthority === undefined
     && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
     && turn.trustOrigin === "file-content" && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin)
-    && [...turn.taintReasons].every((reason) => queued && reason === "non-keyboard-origin") && !turn.tookMemoryContent;
+    && [...turn.taintReasons].every((reason) => queued && reason === "non-keyboard-origin") && !turn.tookOtherContent;
 }
 
 const MEMORY_CONTENT_TOOLS = new Set(["memory_search", "memory_read"]);
+const COMMAND_TOOLS = new Set(["bash", "powershell", "bash_output"]);
+
+/** The rows of the turn at the end of the history, with the interrupted turns it resumes. */
+function continuedTurnRows(messages: readonly GenericMessage[]): readonly GenericMessage[] {
+  return messages.slice(Math.max(0, messages.findLastIndex((message) => isTurnStartMessage(message) && message.meta?.resumesInterruptedTurn !== true)));
+}
 
 /** Whether the running turn, with the interrupted turns it resumes, called a tool that returns saved memory. */
 export function turnTookMemoryContent(messages: readonly GenericMessage[]): boolean {
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message === undefined) continue;
-    if (isTurnStartMessage(message) && message.meta?.resumesInterruptedTurn !== true) return false;
-    if (message.role === "assistant" && message.toolCalls?.some((call) => MEMORY_CONTENT_TOOLS.has(call.name))) return true;
-  }
-  return false;
+  return continuedTurnRows(messages).some((message) => message.role === "assistant" && message.toolCalls?.some((call) => MEMORY_CONTENT_TOOLS.has(call.name)) === true);
+}
+
+/** Whether a user-role row holds only what the user typed or a fixed text of the host. */
+function isUserOrHostRow({ content, meta }: Extract<GenericMessage, { role: "user" }>): boolean {
+  if (meta?.resumesInterruptedTurn || meta?.reasoningNudge || meta?.hostInputKind === "stop-hook-feedback") return true;
+  if (meta?.compactBoundary || meta?.hostInputKind || meta?.importedTrigger || meta?.withinTurn && !meta.userGuidance) return false;
+  return typeof content === "string" && parseStagedEnvelope(content) === null && initialToolTrustOrigin("user-keyboard", content) === "llm-tool-arg";
+}
+
+/**
+ * For "Work after reading": whether the interrupted turns a resumed turn continues held content of another principal in their input.
+ * No row records what a command contacted, so a command counts, and so does a start that compaction removed.
+ */
+export function continuedTurnHeldOtherContent(messages: readonly GenericMessage[]): boolean {
+  const rows = continuedTurnRows(messages);
+  return rows[0] === undefined || !isTurnStartMessage(rows[0]) || rows[0].meta?.resumesInterruptedTurn === true
+    || rows.some((message) => message.role === "user" ? !isUserOrHostRow(message)
+      : message.role === "assistant" && message.toolCalls?.some((call) => COMMAND_TOOLS.has(call.name)) === true);
 }
 
 const hostRunResults = new WeakMap<ToolResult, { use: ToolUseBlock; origin: ToolTrustOrigin }>();
@@ -285,18 +304,13 @@ export function toolResultProducerIn(messages: readonly GenericMessage[]): ToolR
 
 /**
  * Whether the turn a resumed turn continues already called an external-content tool: the assistant rows after the last turn-start
- * row. A resumed turn carries the interrupted turn's results in context, so it inherits the memory taint (owner decision 2026-12-21).
+ * row that does not itself resume a turn. A resumed turn carries the interrupted turn's results in context, so it inherits the memory taint (owner decision 2026-12-21).
  */
 export function continuedTurnTookExternalContent(
   messages: readonly GenericMessage[],
   findTool: (name: string) => Tool | undefined,
 ): boolean {
   const producerOf = toolResultProducerIn(messages);
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message === undefined) continue;
-    if (isTurnStartMessage(message)) return false;
-    if (message.role === "assistant" && message.toolCalls?.some((call) => callTookExternalContent(call, findTool, producerOf))) return true;
-  }
-  return false;
+  return continuedTurnRows(messages).some((message) =>
+    message.role === "assistant" && message.toolCalls?.some((call) => callTookExternalContent(call, findTool, producerOf)) === true);
 }

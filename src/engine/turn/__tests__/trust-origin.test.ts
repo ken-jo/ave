@@ -170,7 +170,7 @@ describe("run trust", () => {
 describe("onlyFileReadsAddedContent", () => {
   const turn = {
     inputOrigin: "user-keyboard", keyboardVerified: true, delegated: false, remoteControllerAuthority: undefined, startTrustOrigin: "llm-tool-arg",
-    trustOrigin: "file-content", approvalReasonPrefix: undefined, stagedOrigin: null, taintReasons: new Set(), tookMemoryContent: false,
+    trustOrigin: "file-content", approvalReasonPrefix: undefined, stagedOrigin: null, taintReasons: new Set(), tookOtherContent: false,
   } satisfies Parameters<typeof onlyFileReadsAddedContent>[0];
 
   it("holds for a turn the user typed or queued", () => {
@@ -188,7 +188,7 @@ describe("onlyFileReadsAddedContent", () => {
     ["an approval reason", { approvalReasonPrefix: "A remote agent asked for this." }],
     ["a staged source", { stagedOrigin: "app:cards" }],
     ["external tool output", { taintReasons: new Set(["external-tool-result"]) }],
-    ["saved memory", { tookMemoryContent: true }],
+    ["saved memory", { tookOtherContent: true }],
   ])("does not hold with %s", (_name, change) => {
     expect(onlyFileReadsAddedContent({ ...turn, ...change } as typeof turn)).toBe(false);
   });

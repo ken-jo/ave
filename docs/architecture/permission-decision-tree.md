@@ -281,11 +281,13 @@ Notes that are part of the contract:
   principal, for a built-in write inside the working folder or project roots that a checkpoint can restore and for a
   shell command the active sandbox contains whose working directory and every path it names lie in those folders. The call then takes the decision it had before the read, in every mode and
   with every rule. The floor stays, once only, for:
-  - a turn that also holds web, browser, extension, other-agent, app, skill or saved-memory content, or resumes a turn that did;
+  - a turn that also holds web, browser, extension, other-agent, app, skill or saved-memory content, or resumes a turn that did
+    or that ran a command; a command that contacted a host or ran without isolation counts as such content for the rest of the turn;
   - a turn that starts with pasted text, an attachment or another staged source, or has an approval-reason prefix;
   - a turn the user did not type or queue: a routine, a template stage, a sub-agent, a remote controller, a headless run;
   - a target with a secret name, any other 질문† target, an exfiltration signal, a request to leave the sandbox;
-  - any read or write outside those folders, and a command with a path outside them or one its text does not show (a variable, a substitution, a glob).
+  - any read or write outside those folders, and a command with a path outside them or one its text does not show (a variable, a substitution, a glob);
+  - every host a covered command contacts, in every mode and also for a host allowed earlier: the start is lifted, the contact is not.
 
   A conversation allow for a shell command still needs untainted input (see the no-confinement floor), so it does not
   answer for a command after a read. Work from the user's own computer follows when that kind of controller exists.

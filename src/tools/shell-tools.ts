@@ -3160,6 +3160,7 @@ function ambientShellEgressContext(): ShellEgressContext {
     toolApprovalWait: captureToolApprovalWait(),
     onNoApprover: captureEffectNoApprover(),
     permissionContext: gate?.permissionContext,
+    onNetworkContact: gate?.onNetworkContact,
     workspaceRoot: currentToolExecutionCwd(),
     approvalSurface: gate !== undefined && !gate.headless && gate.approvalSurface !== "unavailable" ? "interactive" : "unavailable",
   };

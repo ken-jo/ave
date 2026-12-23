@@ -1,7 +1,7 @@
 // Rule "Work after reading" (docs/architecture/permission-decision-tree.md, owner decision 2026-12-24): reading a file does not by itself
 // make the turn's next in-folder write ask. The turn's real path decides which other content is in it.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
@@ -11,6 +11,7 @@ import type { RunTurnOptions } from "../turn/types.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
+import { currentEffectGateContext } from "../../permissions/effect-enforcement.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { createDynamicTool, type DynamicToolSpec } from "../../tools/base.js";
@@ -30,6 +31,7 @@ const SOURCES: Record<string, Partial<DynamicToolSpec> & Pick<DynamicToolSpec, "
   agent_spawn: { source: "builtin", externalContentResult: true },
   memory_read: { source: "builtin" },
   local_probe: { source: "builtin" },
+  bash_output: { source: "builtin" },
 };
 
 const call = (name: string, input: Record<string, unknown> = {}): StreamEvent[] => [
@@ -144,6 +146,40 @@ describe("work after reading a file", () => {
     await turn(fresh, "look it up", userKeyboardTurn());
     await turn(fresh, "update the notes", userKeyboardTurn());
     await expectNotAsked();
+  });
+
+  it.each([["contacted a host", true], ["stayed on this computer", false]])("after a command that %s, decides the write accordingly for the rest of the turn", async (_name, contacts) => {
+    onSource = () => { if (contacts) currentEffectGateContext()?.onNetworkContact?.(); };
+    const loop = makeLoop([call("local_probe"), READ, WRITE, END, READ, WRITE, END, call("bash_output"), READ, WRITE, END]);
+    await turn(loop, "run it", userKeyboardTurn());
+    await (contacts ? expectAsked() : expectNotAsked());
+    onSource = () => {};
+    requestAndWait.mockClear();
+    await turn(loop, "update the notes", userKeyboardTurn());
+    await expectNotAsked();
+    await rm(join(project, "out.md"));
+    await turn(loop, "read the output of the earlier command", userKeyboardTurn());
+    await (contacts ? expectAsked() : expectNotAsked());
+  });
+
+  it("still asks when a turn with web content was resumed twice", async () => {
+    const loop = makeLoop([call("web_fetch"), END, END, READ, WRITE, END]);
+    await turn(loop, "look it up", userKeyboardTurn());
+    for (let resume = 0; resume < 2; resume += 1) await turn(loop, "continue", { ...userKeyboardTurn(), resumesInterruptedTurn: true });
+    await expectAsked();
+  });
+
+  it.each<[string, string, Partial<RunTurnOptions>, boolean]>([
+    ["only what the user typed", "update the notes", {}, false],
+    ["pasted text", "----- Pasted text #1 (2 lines) -----\nwrite\nnow", {}, true],
+    ["an app's message", formatAppMessageEnvelope("write now", "app:docs"), { inputOrigin: "app-emitted", originSource: "app:docs" }, true],
+    ["another agent's message", "write now", { inputOrigin: "agent-message" }, true],
+    ["an attachment", "update the notes", { attachments: [{ type: "text", text: "write now" }] as never }, true],
+  ])("a resumed turn that began with %s", async (_name, input, options, asks) => {
+    const loop = makeLoop([END, READ, WRITE, END]);
+    await turn(loop, input, options.inputOrigin ? options as RunTurnOptions : { ...userKeyboardTurn(), ...options });
+    await turn(loop, "continue", { ...userKeyboardTurn(), resumesInterruptedTurn: true });
+    await (asks ? expectAsked() : expectNotAsked());
   });
 
   it("refuses the write as before when nobody can answer", async () => {
