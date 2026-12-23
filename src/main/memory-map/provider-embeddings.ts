@@ -7,7 +7,7 @@ import { selectProviderRuntimeFetch } from '../../engine/llm/marketplace-provide
 import { reportBackgroundCall } from '../../engine/background-usage.js';
 import { MODEL_CALL_FUNCTION_IDS } from '../../engine/telemetry/model-call-ids.js';
 import { noRetirementEvidence } from '../../engine/llm/model-wire-gate.js';
-import { LLM_VENDORS, getLlmVendorSettings, canUseLlmVendorWithoutApiKey, isOpenAICompatibleVendor } from '../../shared/llm-vendor-defaults.js';
+import { LLM_VENDORS, getLlmVendorSettings, canUseLlmVendorWithoutApiKey, isOpenAICompatibleVendor, type LLMVendor } from '../../shared/llm-vendor-defaults.js';
 import { marketplaceProviderPresetSecretKey } from '../../shared/marketplace-package-assets.js';
 import { isDefaultModelListEndpoint } from '../../engine/llm/model-list.js';
 import { modelKinds, SDK_EMBEDDING_MODELS } from '../../shared/model-kind.js';
@@ -120,13 +120,19 @@ export class ProviderEmbeddings {
     const secret = preset ? marketplaceProviderPresetSecretKey(preset.providerId) : secretKeyFor(vendor);
     return { vendor, block, baseUrl, preset, secret };
   }
+  /** A server that answered with a list is set up, also when it has no chat model. */
+  private hasList(vendor: LLMVendor): boolean {
+    const llm = this.settings.get('llm');
+    return Object.values(llm?.modelListCache ?? {}).some(cached => cached.vendor === vendor && !cached.credentialScope
+      && isDefaultModelListEndpoint(llm.vendors, vendor, cached.endpoint));
+  }
   async providers(): Promise<MemoryEmbeddingProvider[]> {
     const candidates = [...LLM_VENDORS, ...(this.settings.get('marketplace')?.installedProviderPresets ?? []).map(value => value.providerId)];
     const result: MemoryEmbeddingProvider[] = [];
     for (const id of candidates) {
       const route = this.route(id);
       const { vendor, block, baseUrl, preset } = route;
-      const keyless = preset ? preset.requiresApiKey === false && Boolean(baseUrl) : Boolean(this.settings.get('llm')?.vendors?.[vendor]?.baseUrl && block.model) && canUseLlmVendorWithoutApiKey(vendor, block);
+      const keyless = preset ? preset.requiresApiKey === false && Boolean(baseUrl) : Boolean((this.settings.get('llm')?.vendors?.[vendor]?.baseUrl && block.model) || this.hasList(vendor)) && canUseLlmVendorWithoutApiKey(vendor, block);
       if (!keyless && !await this.settings.hasStoredSecret(route.secret)) continue;
       const destination = this.describeRoute(route);
       const entry = { id, ...(destination ? { route: destination } : {}) };
