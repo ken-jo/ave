@@ -38,6 +38,9 @@ import {
 import { BashAstValidator } from "../main/bash-ast-validator.js";
 import { PythonRuntimeBootstrapper } from "../main/python-runtime.js";
 import { createLogger, initFileLogSink } from "../lib/logger.js";
+import { setBackgroundUsageRecorder } from "../engine/background-usage.js";
+import { BackgroundUsageLog } from "../engine/background-usage-log.js";
+import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import { LOG_RETENTION_DAYS, LOG_MAX_BYTES, reprunePersistedRetention,
 } from "../lib/log-file-sink.js";
 import { aveHome } from "../shared/ave-home.js";
@@ -58,6 +61,8 @@ export interface CoreServices {
   memoryManager: MemoryManager;
   /** Id-only record of injected/searched/read memories for the main store. */
   memoryUsageLog: MemoryUsageLog;
+  /** Token counts of the model calls Ave makes outside conversation turns. */
+  backgroundUsageLog: BackgroundUsageLog;
   memoryCaptureService: MemoryCaptureService;
   /** Live save notices and the in-process undo records behind them. */
   memorySaveNotices: MemorySaveNotices;
@@ -131,6 +136,8 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
 
     await settingsService.deleteRetiredLlmVendorApiKeys();
   }
+  // Before the first request this host makes for the person.
+  await host.followProxySetting(settingsService);
   applyBootPiiRedactionPolicy(settingsService);
 
   // Apply persisted UI locale before native surfaces are created.
@@ -168,6 +175,11 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
   }
   // Same aveDir as the main store: usage rows sit beside the memories they name.
   const memoryUsageLog = new MemoryUsageLog({ aveDir: memoryManager.getDir() });
+  const backgroundUsageLog = new BackgroundUsageLog({
+    dir: openFeatureNamespace("usage", undefined, { role: "ordinary" }).dir,
+    settings: settingsService,
+  });
+  setBackgroundUsageRecorder((call) => backgroundUsageLog.record(call));
   const memorySaveNotices = new MemorySaveNotices(memoryManager);
   // Notices carry memory titles, so they go to host main windows only; each window's strip keeps its own conversation's.
   memorySaveNotices.setSink((event) => {
@@ -214,6 +226,7 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
     settingsService,
     memoryManager,
     memoryUsageLog,
+    backgroundUsageLog,
     memoryCaptureService,
     memorySaveNotices,
     toolRegistry,

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
+import { ConversationModelContext, type ConversationModel } from "../../hooks/use-conversation-model.js";
 import "../../../../../test/renderer/setup.js";
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, fireEvent, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { buildHostShellExecutionPlan, getHostShellExecutionPlanAuditProjection } from "../../../../permissions/host-shell-execution-plan.js";
 import { ComposerSandboxRow, ComposerStatusRow, InputActionBar, TurnControlButton } from "../InputActionBar.js";
@@ -38,7 +39,8 @@ const codingPreset: RolePreset = { id: "coding", name: "코딩", systemPromptAdd
 // ThinkingButton (now part of the unified bar) reads its depth from the renderer api on mount.
 const getSettings = vi.fn();
 const updateSettings = vi.fn();
-const hasApiKey = vi.fn(async () => false);
+const hasApiKey = vi.fn(async (_vendor?: string) => false);
+const listLlmModels = vi.fn<AveApi["listLlmModels"]>(async () => ({ ok: false, error: "model-list-fetch-failed" }));
 const onSettingsUpdated = vi.fn((_listener: (settings: ReturnType<typeof fakeAppSettings>) => void) => () => {});
 const subscriptionUseApiForChat = vi.fn<AveApi["subscriptionUseApiForChat"]>(async () => ({ ok: true }));
 const subscriptionUseForChat = vi.fn<AveApi["subscriptionUseForChat"]>();
@@ -89,6 +91,7 @@ vi.mock("../../api-client.js", () => ({
       return () => { subscriptionStatusChanged = null; };
     },
     hasApiKey,
+    listLlmModels,
   }),
 }));
 
@@ -146,7 +149,7 @@ const flattenItems = (items: NativeMenuItem[]): NativeMenuItem[] =>
 type BarProps = Parameters<typeof InputActionBar>[0];
 type RowProps = Parameters<typeof ComposerStatusRow>[0];
 
-function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number) {
+function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number, conversation: ConversationModel | null = null) {
   const barProps: BarProps = {
     plugins: [],
     onSelectPlugin: vi.fn(),
@@ -182,7 +185,9 @@ function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number)
   return render(
     <TooltipProvider>
       <div data-testid="composer-frame" style={{ width }}>
-        <InputActionBar {...barProps} statusSlot={<ComposerStatusRow {...rowProps} />} />
+        <ConversationModelContext.Provider value={conversation}>
+          <InputActionBar {...barProps} statusSlot={<ComposerStatusRow {...rowProps} />} />
+        </ConversationModelContext.Provider>
       </div>
       <ComposerSandboxRow statusRow={rowProps.statusRow} />
     </TooltipProvider>,
@@ -874,6 +879,7 @@ describe("model card (status-row model cell)", () => {
     getSettings.mockReset();
     updateSettings.mockReset();
     hasApiKey.mockReset().mockResolvedValue(false);
+    listLlmModels.mockReset().mockResolvedValue({ ok: false, error: "model-list-fetch-failed" });
     subscriptionUseApiForChat.mockReset().mockResolvedValue({ ok: true });
     subscriptionUseForChat.mockReset().mockImplementation(async (provider) => ({ ok: true, status: signedIn(provider) }));
     // The one signed-in plan of this suite; the others are not installed.
@@ -999,6 +1005,21 @@ describe("model card (status-row model cell)", () => {
       llm: { ...base.llm, activeChatRuntime: { kind: "subscription", provider: "codex", ...(model ? { model } : {}) } },
     };
   };
+
+  it.each([true, false])("gives a pick to an open conversation, else to Settings (open: %s)", async (picksHere) => {
+    getSettings.mockResolvedValue(settingsWithPins());
+    updateSettings.mockImplementation(async () => settingsWithPins());
+    const choose = vi.fn(async () => null);
+    const card = await openPicker(renderBar({}, undefined, {
+      value: null, choose,
+      view: { sessionId: "s", own: null, pick: null, automatic: false, movesUp: false, auto: "setup", picksHere, hard: "qwen3.8-27b-gguf", easy: null },
+    }));
+    const row = await findOption(card, "api:openai-compatible::qwen3.8-27b-nvfp4");
+    await act(async () => { fireEvent.click(row); });
+    if (picksHere) expect(choose).toHaveBeenCalledExactlyOnceWith({ kind: "api", vendor: "openai-compatible", model: "qwen3.8-27b-nvfp4" });
+    else expect(choose).not.toHaveBeenCalled();
+    expect(updateSettings).toHaveBeenCalledTimes(picksHere ? 0 : 1);
+  });
 
   it("opens on the favorites, in their order, with the model in use marked", async () => {
     const card = await openPicker(renderBar());
@@ -1174,6 +1195,103 @@ describe("model card (status-row model cell)", () => {
       provider: "openai-compatible", marketplaceProviderPresetId: "",
       vendors: { "openai-compatible": { model: "qwen3.8-27b-nvfp4" } },
     } });
+  });
+
+  /** A keyless endpoint that is set up, with no model saved and no list ever fetched. */
+  const settingsWithoutList = () => {
+    const base = settingsWithPins();
+    return {
+      ...base,
+      activeChatModel: { ...base.activeChatModel, model: "" },
+      llm: {
+        ...base.llm,
+        vendors: { ...base.llm.vendors, "openai-compatible": { ...base.llm.vendors["openai-compatible"], model: "" } },
+        modelListCache: {},
+        pinnedModels: [],
+      },
+    };
+  };
+  const ENDPOINT_LIST = {
+    ok: true as const, vendor: "openai-compatible", endpoint: "http://llm.example.test/v1/models",
+    models: ["served-model"], fetchedAt: "2026-08-27T00:00:00.000Z",
+  };
+  const closePicker = async (view: ReturnType<typeof renderBar>) => {
+    fireEvent.keyDown(view.getByTestId("model-quick-picker"), { key: "Escape" });
+    await waitFor(() => expect(view.queryByTestId("model-quick-picker")).toBeNull());
+  };
+
+  it("asks an endpoint for the list nobody has fetched, once per opening, and shows how that went", async () => {
+    getSettings.mockResolvedValue(settingsWithoutList());
+    const reply = deferred<Awaited<ReturnType<AveApi["listLlmModels"]>>>();
+    listLlmModels.mockReturnValueOnce(reply.promise);
+    const view = renderBar();
+    await act(async () => {});
+    expect(listLlmModels).not.toHaveBeenCalled();
+    const card = await openPicker(view);
+    await waitFor(() => expect(listLlmModels).toHaveBeenCalledTimes(1));
+    expect(listLlmModels).toHaveBeenCalledWith(expect.objectContaining({ vendor: "openai-compatible", baseUrl: "http://llm.example.test/v1" }));
+    const status = within(card).getByText(t("modelPicker.loading")).closest("[role='status']");
+    expect(status).not.toBeNull();
+    expect(card).not.toHaveTextContent(t("llmTab.chatAwaitingCatalogue"));
+
+    await act(async () => { reply.resolve({ ok: false, error: "model-list-fetch-failed" }); });
+    // The same live region changes its text, so a screen reader announces the failure once.
+    expect(within(card).getByText(t("llmTab.chatCatalogueFailed")).closest("[role='status']")).toBe(status);
+    expect(card).not.toHaveTextContent(t("modelPicker.loading"));
+    await act(async () => { onSettingsUpdated.mock.lastCall?.[0](settingsWithoutList() as never); });
+    expect(listLlmModels).toHaveBeenCalledTimes(1);
+
+    await closePicker(view);
+    listLlmModels.mockResolvedValueOnce(ENDPOINT_LIST);
+    await findOption(await openPicker(view), "api:openai-compatible::served-model");
+    expect(listLlmModels).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks a provider with a stored key and no list", async () => {
+    const base = settingsWithoutList();
+    getSettings.mockResolvedValue({ ...base, llm: { ...base.llm, provider: "openai" }, activeChatModel: { kind: "api", vendor: "openai", model: "" } });
+    hasApiKey.mockImplementation(async (vendor) => vendor === "openai");
+    const view = renderBar();
+    await openPicker(view);
+    await waitFor(() => expect(listLlmModels).toHaveBeenCalledWith(expect.objectContaining({ vendor: "openai" })));
+    expect(listLlmModels.mock.calls.filter(([request]) => request.vendor === "openai")).toHaveLength(1);
+  });
+
+  it("joins a list request that is still running when the picker is opened again", async () => {
+    getSettings.mockResolvedValue(settingsWithoutList());
+    const reply = deferred<Awaited<ReturnType<AveApi["listLlmModels"]>>>();
+    listLlmModels.mockReturnValue(reply.promise);
+    const view = renderBar();
+    await openPicker(view);
+    await closePicker(view);
+    const card = await openPicker(view);
+    expect(card).toHaveTextContent(t("modelPicker.loading"));
+    await act(async () => { reply.resolve(ENDPOINT_LIST); });
+    await findOption(card, "api:openai-compatible::served-model");
+    expect(listLlmModels).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks nothing for a listed provider, a missing key, a gateway chat is not on or a signed-out plan", async () => {
+    const base = settingsWithGateway();
+    const { "openai-compatible\nhttp://llm.example.test/v1\n": listed } = base.llm.modelListCache;
+    getSettings.mockResolvedValue({
+      ...base, llm: { ...base.llm, modelListCache: { "openai-compatible\nhttp://llm.example.test/v1\n": listed } },
+    });
+    hasApiKey.mockImplementation(async (vendor) => vendor === "marketplace-provider:example-gateway");
+    subscriptionRuntimeStatus.mockImplementation(async (provider) => ({ ok: true, status: { ...signedIn(provider), connection: "signed-out" } }));
+    const view = renderBar();
+    await openPicker(view);
+    await view.findByTestId(`model-picker-tab:${GATEWAY_ROW}`);
+    await act(async () => {});
+    expect(listLlmModels).not.toHaveBeenCalled();
+    view.unmount();
+
+    getSettings.mockResolvedValue({ ...settingsWithoutList(), llm: { ...settingsWithoutList().llm, provider: "openai" }, activeChatModel: { kind: "api", vendor: "openai", model: "" } });
+    hasApiKey.mockResolvedValue(false);
+    const keyless = renderBar();
+    await openPicker(keyless);
+    expect(await keyless.findByTestId("model-picker-connect")).toBeInTheDocument();
+    expect(listLlmModels).not.toHaveBeenCalled();
   });
 
   it("closes on the model already in use without saving it again", async () => {

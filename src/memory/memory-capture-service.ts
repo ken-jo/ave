@@ -291,10 +291,14 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
     };
   }
 
-  async runOnIdle(): Promise<void> {
+  /** Reviews what is waiting. `signal` ends the pass: the open request is cancelled and its text waits for the next one. */
+  async runOnIdle(signal?: AbortSignal): Promise<void> {
     if (this.closed) return;
     if (this.running) return this.running;
-    this.running = this.drain().finally(() => {
+    const cancel = () => { for (const controller of this.controllers) controller.abort(); };
+    signal?.addEventListener("abort", cancel, { once: true });
+    this.running = this.drain(signal).finally(() => {
+      signal?.removeEventListener("abort", cancel);
       this.running = null;
     });
     return this.running;
@@ -319,8 +323,8 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
     this.eligibleTurns.clear();
   }
 
-  private async drain(): Promise<void> {
-    while (!this.closed && this.pending.length > 0) {
+  private async drain(signal?: AbortSignal): Promise<void> {
+    while (!this.closed && !signal?.aborted && this.pending.length > 0) {
       const pending = this.pending.shift();
       if (!pending) continue;
       try {
@@ -332,6 +336,10 @@ export class MemoryCaptureService implements AutomaticMemoryCaptureSubmitter {
         const result = await this.reviewAndStore(pending);
         log.info("automatic capture %s: %s", result.status, result.status === "skipped" ? result.reason : result.entry.id ?? "memory");
       } catch (error) {
+        if (signal?.aborted && !this.closed) {
+          this.pending.unshift(pending);
+          return;
+        }
         // Never fall back to raw input when the reviewer or provider fails.
         log.warn("automatic capture reviewer failed: %s", (error as Error).message);
       }

@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { LLMSettingsPatch, SettingsService } from "../../data/settings-store.js";
 import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { mergeLlmPatch } from "../../data/settings-normalization.js";
@@ -7,7 +7,8 @@ import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
-import type { LLMProvider } from "../llm/types.js";
+import { type BackgroundCall, setBackgroundUsageRecorder } from "../background-usage.js";
+import type { LLMProvider, StructuredOutputRequest } from "../llm/types.js";
 import { unusedProviderFetch } from "../../__tests__/support/network-fetch-stubs.js";
 
 const { createProvider, streamTurn } = vi.hoisted(() => {
@@ -21,6 +22,7 @@ vi.mock("../llm/provider-factory.js", () => ({
   createProvider, secretKeyFor: (vendor: string) => `llm.apiKey.${vendor}`,
 }));
 
+import { ConversationLoop } from "../conversation-loop.js";
 import { createSystemSubagentProviderPlan, resolveSystemSubagentRoute, systemSubagentLlmSettings, systemSubagentModelOptions } from "../system-subagent-route.js";
 import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 
@@ -67,6 +69,30 @@ function fixture() {
 beforeEach(() => vi.clearAllMocks());
 
 describe("system subagent routes", () => {
+  it("reports a suggested reply with the settings of its own model", async () => {
+    const { deps, settings, selection } = fixture();
+    settings.llm.compactionModelSelection = selection("summary-a");
+    settings.llm.marketplaceProviderPresetId = "summary-b";
+    createProvider.mockReturnValueOnce({
+      vendor: "openai-compatible", streamTurn,
+      generateStructured: async ({ onUsage }: StructuredOutputRequest) => {
+        onUsage?.({ inputTokens: 9, outputTokens: 1 });
+        return { suggestions: ["Next"] };
+      },
+    } as never);
+    const recorded: BackgroundCall[] = [];
+    setBackgroundUsageRecorder((call) => recorded.push(call));
+    onTestFinished(() => setBackgroundUsageRecorder(undefined));
+    const publish = vi.fn();
+    const loop = ConversationLoop.prototype as unknown as { publishSuggestedReply(...args: unknown[]): Promise<void> };
+    const controller = new AbortController();
+    await loop.publishSuggestedReply.call({ deps }, { provider: { vendor: "openai" }, model: "chat-model" },
+      "hi", "a long answer", publish, controller, controller.signal, () => true);
+
+    expect(publish).toHaveBeenCalledWith("Next");
+    expect(recorded).toMatchObject([{ model: "summary-model", llm: { marketplaceProviderPresetId: "summary-a" } }]);
+  });
+
   it("calls a configured provider independently of the active subscription", async () => {
     const { deps, settings, selection } = fixture();
     const selected = selection("summary-a");

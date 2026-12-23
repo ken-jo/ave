@@ -1,3 +1,5 @@
+import type { ReportedProblem } from "../../../shared/error-report.js";
+import { ReportProblemButton } from "./ReportProblem.js";
 import { Component, type ReactNode, type ErrorInfo } from "react";
 import { Button } from "../../../components/ui/button.js";
 import { t } from "../../../i18n/runtime.js";
@@ -16,7 +18,7 @@ interface Props {
 
   onReset?: (error: Error | undefined) => void;
 }
-interface State { hasError: boolean; error: Error | undefined }
+interface State { hasError: boolean; error: Error | undefined; viewStack?: string }
 
 export class ErrorBoundary extends Component<Props, State> {
   state: State = { hasError: false, error: undefined };
@@ -26,6 +28,7 @@ export class ErrorBoundary extends Component<Props, State> {
   componentDidCatch(error: Error, info: ErrorInfo) {
     const scope = this.props.boundaryName ?? "<root>";
     console.error(`[ave] render error in boundary='${scope}':`, error, info);
+    this.setState({ viewStack: info.componentStack ?? undefined });
   }
   private handleRetry = () => {
     const capturedError = this.state.error;
@@ -43,6 +46,7 @@ export class ErrorBoundary extends Component<Props, State> {
   };
   render() {
     if (this.state.hasError) {
+      const problem: ReportedProblem = { kind: "display", error: this.state.error, viewStack: this.state.viewStack };
       const showRetry = typeof this.props.onReset === "function";
       if (this.props.compact) {
         return (
@@ -52,6 +56,7 @@ export class ErrorBoundary extends Component<Props, State> {
               <Button variant="link" size="sm" className="text-micro h-auto p-0" onClick={this.handleRetry}>{t("errorBoundary.retryButton")}</Button>
             )}
             <Button variant="link" size="sm" className="text-micro h-auto p-0" onClick={() => window.location.reload()}>{t("errorBoundary.reloadButton")}</Button>
+            <ReportProblemButton problem={problem} variant="link" className="text-micro h-auto p-0" />
           </div>
         );
       }
@@ -63,6 +68,7 @@ export class ErrorBoundary extends Component<Props, State> {
               <Button variant="link" size="sm" className="text-micro h-auto p-0" onClick={this.handleRetry}>{t("errorBoundary.retryButton")}</Button>
             )}
             <Button variant="link" size="sm" className="text-micro h-auto p-0" onClick={() => window.location.reload()}>{t("errorBoundary.reloadButton")}</Button>
+            <ReportProblemButton problem={problem} variant="link" className="text-micro h-auto p-0" />
           </div>
         </div>
       );

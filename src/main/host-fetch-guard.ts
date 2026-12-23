@@ -217,6 +217,8 @@ export interface HostFetchHopOptions {
   authorizeHop?: (hop: { url: URL; method: string; body: BodyInit | null | undefined; headers: Headers; index: number; serverRedirect: boolean }) => Promise<void>;
   // Recheck synchronous authority immediately before transport and again after any deferred body preparation at handoff.
   assertSendAllowed?: () => void;
+  // Told when a hop is handed to the transport, after every check passed.
+  onHandedOff?: () => void;
   // Audit sink for an allowed hop (hop >= 1; the caller logged hop 0).
   auditHop?: (hop: { method: string; effect: Effect; hop: number }) => void;
   // Audit sink for a denied hop — same shape the caller uses for hop 0.
@@ -249,6 +251,7 @@ export async function runHostFetchHops(options: HostFetchHopOptions): Promise<Re
     credentialUse,
     authorizeHop,
     assertSendAllowed,
+    onHandedOff,
   } = options;
   const requestedPolicy = init.redirect;
   const policy: "error" | "manual" | "follow" =
@@ -333,6 +336,7 @@ export async function runHostFetchHops(options: HostFetchHopOptions): Promise<Re
         assertHopAllowed();
         credentialUse?.assertLive("before-send");
         handedOff = true;
+        try { onHandedOff?.(); } catch { /* an observer never changes the request */ }
         if (hop > 0) {
           auditHop?.({ method: METHODS.includes(method) ? method : "OTHER", effect: methodEffect(method), hop });
         }

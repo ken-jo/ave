@@ -56,7 +56,7 @@ for (const mode of ['dark', 'light'] as const) {
     { name: 'narrow', width: 620 },
   ]) {
     const locale = mode === 'dark' ? 'en' : 'ko';
-    test(`model dropdown is trigger-aligned and uses the available height (${mode}, ${sizeName}, ${locale})`, async ({
+    test(`model dropdown fits its field or the window and uses the available height (${mode}, ${sizeName}, ${locale})`, async ({
       app,
       mainWindow,
     }, testInfo) => {
@@ -173,11 +173,15 @@ for (const mode of ['dark', 'light'] as const) {
       const trigger = metrics.trigger!;
       expect(metrics.itemCount).toBe(MODEL_IDS.length);
 
-      expect(Math.abs(popup.left - trigger.left)).toBeLessThanOrEqual(1);
-      expect(Math.abs(popup.width - trigger.width)).toBeLessThanOrEqual(1);
+      // Provider tabs and names side by side need more room than a narrow field has; then the popup is wider and moves into the window.
+      expect(popup.width).toBeGreaterThanOrEqual(Math.max(trigger.width, 370) - 1);
+      if (sizeName === 'wide') {
+        expect(Math.abs(popup.left - trigger.left)).toBeLessThanOrEqual(1);
+        expect(Math.abs(popup.width - trigger.width)).toBeLessThanOrEqual(1);
+      }
 
-      expect(popup.right).toBeLessThanOrEqual(metrics.innerWidth + 1);
-      expect(popup.left).toBeGreaterThanOrEqual(-1);
+      expect(popup.right).toBeLessThanOrEqual(metrics.innerWidth - 7);
+      expect(popup.left).toBeGreaterThanOrEqual(7);
       expect(metrics.docScrollWidth).toBeLessThanOrEqual(metrics.innerWidth + 1);
 
       expect(popup.height).toBeGreaterThanOrEqual(MIN_POPUP_HEIGHT);
