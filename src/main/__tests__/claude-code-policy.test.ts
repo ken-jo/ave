@@ -95,7 +95,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
   "claude-code-subscription-client.ts": {
     "resolveClaudeCodeSubscriptionExecutable": "36bc9fe7fcd9e3e16e2c6ed000dc51c93ecc2607d95bdb612e6475e493cd82a9",
     "find": "423114f24c195722d763a4ca8f22b5ff077414ef21e21c5a4ef50787eee7a231",
-    "qualify": "e16569c774921ca2582cd137faab6658f957fb4d6c5e1047b1db395ea6f20297"
+    "qualify": "b6c4458eb5ee86f099d9c2656804140dc0a8049ac0c3e93df8a8abfbb531728a"
   },
   "claude-code-conversation-runtime.ts": {
     "streamTurn": "fdd5463310806c21f042acb5ef6e46b7c7344d206f21245a2a30fd64142e73ee"
@@ -111,7 +111,7 @@ const TRANSPORT_FS_OWNER_DIGESTS: Readonly<Record<string, Readonly<Record<string
 };
 
 const TRANSPORT_FS_OPERANDS: Readonly<Record<string, Readonly<Record<string, readonly string[]>>>> = {
-  "claude-code-subscription-client.ts": { realpath: ["candidate"], stat: ["executable"], access: ["executable"], lstat: ["candidate"], rm: ["home"] },
+  "claude-code-subscription-client.ts": { realpath: ["candidate"], stat: ["executable"], access: ["executable"], lstat: ["candidate"], rm: ["probeHome"] },
   "claude-code-conversation-runtime.ts": { rm: ["configPath"] },
   "claude-code-stream.ts": {},
   "claude-code-executable.ts": {},
@@ -464,9 +464,9 @@ describe("subscription launch policy", () => {
     ["global environment alias", 'const token = globalThis["process"]["env"].TOKEN;', "global runtime aliases"],
     ["alternate runtime alias", "const runtime = Bun; const token = runtime.env.TOKEN;", "alternate runtime aliases"],
     ["global alternate runtime alias", "const runtime = globalThis.Bun;", "global runtime aliases"],
-    ["approved cleanup name with a literal", 'class Client { async qualify() { const home = "/home/example/.claude"; await fs.rm(home); } }', "review path provenance"],
-    ["approved cleanup name from the real home", 'class Client { async qualify() { const home = join(homedir(), ".claude"); await fs.rm(home); } }', "review path provenance"],
-    ["approved cleanup name from another identifier", "class Client { async qualify() { const home = sensitivePath; await fs.rm(home); } }", "review path provenance"],
+    ["approved cleanup name with a literal", 'class Client { async qualify() { const probeHome = "/home/example/.claude"; await fs.rm(probeHome); } }', "review path provenance"],
+    ["approved cleanup name from the real home", 'class Client { async qualify() { const probeHome = join(homedir(), ".claude"); await fs.rm(probeHome); } }', "review path provenance"],
+    ["approved cleanup name from another identifier", "class Client { async qualify() { const probeHome = sensitivePath; await fs.rm(probeHome); } }", "review path provenance"],
     ["approved executable name from another identifier", "async function resolveClaudeCodeSubscriptionExecutable() { const executable = sensitivePath; await fs.stat(executable); }", "review path provenance"],
     ["script helper dependency", 'import { copySubscriptionPackageArtifact } from "./subscription-package-artifact.js";', "unreviewed dependency"],
     ["interpreter prefix at spawn", "const arguments = [...runtime.args];", "must not inject interpreter or loader"],

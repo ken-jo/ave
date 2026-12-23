@@ -613,10 +613,10 @@ export class ClaudeCodeSubscriptionClient {
     const incompatible = () => new ClaudeCodeSubscriptionError("claude-code-runtime-incompatible");
     // A probe that ran and exited non-zero is an answer about the binary (an old CLI without `auth`, a different program named `claude`); one that could not
     // run, timed out or was cancelled rejects instead and is retried.
-    const home = await createPrivateTempDirectory(join(this.runtimeTempDir, "probe-"));
+    const probeHome = await createPrivateTempDirectory(join(this.runtimeTempDir, "probe-"));
     try {
       const probe = async (args: readonly string[]): Promise<string> => {
-        const output = await this.runCaptured(args, PROBE_TIMEOUT_MS, { anyExitCode: true, probe: { executable, home } });
+        const output = await this.runCaptured(args, PROBE_TIMEOUT_MS, { anyExitCode: true, probe: { executable, home: probeHome } });
         if (output.code !== 0) throw incompatible();
         return output.stdout;
       };
@@ -631,7 +631,7 @@ export class ClaudeCodeSubscriptionClient {
       if (missingClaudeCodeAuthCommands(authHelp).length > 0) throw incompatible();
       return version;
     } finally {
-      await fs.rm(home, { recursive: true, force: true });
+      await fs.rm(probeHome, { recursive: true, force: true });
     }
   }
 
