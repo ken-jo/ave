@@ -698,6 +698,24 @@ describe("auto-updater", () => {
     expect(service._testOnly.getState()).toEqual(state);
   });
 
+  it("signs its own session in to the proxy before a check and before a download, and asks nothing when that fails", async () => {
+    const calls: string[] = [];
+    const netSession = {} as Electron.Session;
+    const updater = Object.assign(fakeUpdater(), { netSession,
+      checkForUpdates: async () => { calls.push("check"); updater.emit("update-available", { version: "9.0.0", files: [] }); },
+      downloadUpdate: async () => { calls.push("download"); } });
+    const signInToProxy = vi.fn(async (session: Electron.Session) => { expect(session).toBe(netSession); calls.push("sign in"); });
+    const service = createTestAutoUpdater(fakeWindow().win, updater, { signInToProxy });
+    onTestFinished(service.stop);
+    await service.triggerCheck();
+    await service._testOnly.downloadNow();
+    expect(calls).toEqual(["sign in", "check", "sign in", "download"]);
+    signInToProxy.mockRejectedValue(new Error("refused"));
+    expect(await service._testOnly.downloadNow()).toMatchObject({ ok: false });
+    await service.triggerCheck();
+    expect(calls).toHaveLength(4);
+  });
+
   it("retries only the stable candidate when its download fails after a concurrent prerelease offer", async () => {
     const { NsisUpdater } = createRequire(import.meta.url)("electron-updater/out/NsisUpdater.js") as {
       NsisUpdater: new (options: null, app: { version: string }) => UpdaterLike & {

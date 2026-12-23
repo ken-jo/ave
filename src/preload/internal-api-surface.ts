@@ -701,14 +701,8 @@ export function buildInternalApiSurface() {
     upstreamProxyGet: async () => ipcRenderer.invoke(PERMISSIONS.upstreamProxyGet),
     updateSecuritySettings: async (patch: import("../shared/security-settings.js").SecuritySettingsPatch) =>
       ipcRenderer.invoke(PERMISSIONS.updateSecuritySettings, { patch, intent: ipcUserKeyboardIntent() }),
-    /** MUTATING: change the upstream proxy setting (user-gesture intent attached). */
-    upstreamProxySet: async (patch: {
-      mode?: "off" | "system" | "manual";
-      manualUrl?: string;
-      bypass?: string;
-      resolvesNames?: boolean;
-      clearCredentials?: boolean;
-    }) => ipcRenderer.invoke(PERMISSIONS.upstreamProxySet, { ...patch, intent: ipcUserKeyboardIntent() }),
+    /** MUTATING: change Ave's proxy setting, or test it with `checkOnly` (user-gesture intent attached). */
+    upstreamProxySet: async (patch: import("../shared/upstream-proxy.js").UpstreamProxyPatch) => ipcRenderer.invoke(PERMISSIONS.upstreamProxySet, { ...patch, intent: ipcUserKeyboardIntent() }),
     homeTrustReview: async () => ipcRenderer.invoke(PERMISSIONS.homeTrustReview),
     /** Hint event: the home content review changed in main without a review action. Listeners re-read `homeTrustReview`. */
     onHomeTrustReviewChanged: (cb: () => void) => {

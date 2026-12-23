@@ -8,6 +8,7 @@ import { join } from "node:path";
 
 import { bootstrap as bootstrapHost, type BootLaunch } from "./boot.js";
 import { session } from "electron";
+import { desktopProxy } from "./boot/desktop-proxy-sessions.js";
 import { applyEnvironmentProxy } from "./boot/desktop-environment-proxy.js";
 import { createDesktopBootHost } from "./boot/desktop-host-runtime.js";
 
@@ -27,7 +28,7 @@ export async function bootstrap(
   if (isAppQuitRequested()) return null;
   // Before the first request, so no connection opens on the other route.
   await applyEnvironmentProxy(() => session.defaultSession);
-  const host = createDesktopBootHost(projectRoot);
+  const host = createDesktopBootHost(projectRoot, desktopProxy());
   const start = () => bootstrapHost(projectRoot, mainWindow, getMainWindow, launch, host, startupSignal, onSandboxCheckStarted);
   if (process.platform !== "win32") return start();
   const lease = leaseDesktopFacts && launch === "interactive" && mainWindow !== null

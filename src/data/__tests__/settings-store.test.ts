@@ -274,7 +274,7 @@ describe("SettingsService upstream proxy (main-owned)", () => {
 
   it("defaults to the system settings and is not written by patch()", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    expect(service.get("upstreamProxy")).toEqual({ mode: "system", manualUrl: "", bypass: "", resolvesNames: false });
+    expect(service.get("upstreamProxy")).toEqual({ mode: "system", manualUrl: "", bypass: "", resolvesNames: false, widenedFrom: null });
     await service.patch({ upstreamProxy: { mode: "manual", manualUrl: "http://p.test:1" } } as never);
     expect(service.get("upstreamProxy").mode).toBe("system");
   });
@@ -284,7 +284,7 @@ describe("SettingsService upstream proxy (main-owned)", () => {
       upstreamProxy: { mode: "manual", manualUrl: " http://user:secret@proxy.test:3128 ", bypass: 7, resolvesNames: "yes" },
     }), "utf-8");
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    expect(service.get("upstreamProxy")).toEqual({ mode: "manual", manualUrl: "http://proxy.test:3128", bypass: "", resolvesNames: false });
+    expect(service.get("upstreamProxy")).toEqual({ mode: "manual", manualUrl: "http://proxy.test:3128", bypass: "", resolvesNames: false, widenedFrom: "manual" });
     writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify({ upstreamProxy: { mode: "pac" } }), "utf-8");
     expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("upstreamProxy").mode).toBe("system");
   });
@@ -293,17 +293,35 @@ describe("SettingsService upstream proxy (main-owned)", () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
     const changed = vi.fn();
     service.onChanged("upstreamProxy", changed);
-    await service.set("upstreamProxy", { mode: "off", manualUrl: "", bypass: "", resolvesNames: false });
+    await service.set("upstreamProxy", { mode: "manual", manualUrl: "http://proxy.test:80", bypass: "", resolvesNames: false, widenedFrom: null });
     expect(changed).toHaveBeenCalledTimes(1);
-    expect(service.get("upstreamProxy").mode).toBe("off");
+    expect(service.get("upstreamProxy").mode).toBe("manual");
   });
 
   it.each([" * ", "\t* ", " ", "*"])("preserves bypass text %j across save and reload", async (bypass) => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
-    await service.set("upstreamProxy", { mode: "manual", manualUrl: "http://proxy.test:80", bypass, resolvesNames: false });
+    await service.set("upstreamProxy", { mode: "manual", manualUrl: "http://proxy.test:80", bypass, resolvesNames: false, widenedFrom: null });
     expect(service.get("upstreamProxy").bypass).toBe(bypass);
     const reloaded = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
     expect(reloaded.get("upstreamProxy").bypass).toBe(bypass);
+  });
+
+  it.each([
+    [{ mode: "off" }, { mode: "system", widenedFrom: "off" }],
+    [{ mode: "manual", manualUrl: "http://proxy.test:80" }, { mode: "manual", widenedFrom: "manual" }],
+    [{ mode: "system" }, { mode: "system", widenedFrom: null }],
+    [undefined, { mode: "system", widenedFrom: null }],
+    // Written by this version: a proxy entered here is no change to tell about.
+    [{ mode: "manual", manualUrl: "http://proxy.test:80", widenedFrom: null }, { mode: "manual", widenedFrom: null }],
+  ])("tells a person who had a sandbox-only proxy or \"off\" once, from %j", async (upstreamProxy, expected) => {
+    writeFileSync(join(userDataPath, "ave-settings.json"), JSON.stringify({ ...(upstreamProxy ? { upstreamProxy } : {}) }), "utf-8");
+    const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath });
+    expect(service.get("upstreamProxy")).toMatchObject(expected);
+    // Still pending after another setting was saved, gone once it was seen.
+    await service.patch({ diagnostics: { ...service.get("diagnostics"), logRetentionDays: 9 } });
+    expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("upstreamProxy")).toMatchObject(expected);
+    await service.set("upstreamProxy", { ...service.get("upstreamProxy"), widenedFrom: null });
+    expect(new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath }).get("upstreamProxy")).toMatchObject({ mode: expected.mode, widenedFrom: null });
   });
 });
 

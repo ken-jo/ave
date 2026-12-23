@@ -22,6 +22,7 @@ import {
   Rocket,
   Keyboard,
   Network,
+  Waypoints,
   ListChecks,
   ChevronLeft,
   ChevronRight,
@@ -35,6 +36,7 @@ import type { AveApi } from "./types.js";
 import { RolesTab } from "./tabs/RolesTab.js";
 import { PermissionsTab } from "./tabs/PermissionsTab.js";
 import { DiagnosticsTab } from "./tabs/DiagnosticsTab.js";
+import { ProxyTab } from "./tabs/ProxyTab.js";
 import { RemoteSurfacesTab } from "./tabs/RemoteSurfacesTab.js";
 import { UsageDashboard } from "./components/UsageDashboard.js";
 import { LlmTab } from "./tabs/LlmTab.js";
@@ -92,6 +94,7 @@ const SETTINGS_NAV: { group: string; items: SettingsNavItem[] }[] = [
   {
     group: "settingsContent.groupConnections",
     items: [
+      { value: "proxy", icon: Waypoints, labelKey: SETTINGS_TAB_LABEL_KEYS.proxy },
       { value: "remote-surfaces", icon: Network, labelKey: SETTINGS_TAB_LABEL_KEYS["remote-surfaces"] },
     ],
   },
@@ -714,6 +717,7 @@ export function SettingsContent({
               collapsed rows, so it has to open the right one before arrival
               goes looking for the anchor. */}
           <TabsContent data-settings-panel="remote-surfaces" forceMount={filterActive ? true : undefined} value="remote-surfaces" className={tabContentCls}><RemoteSurfacesTab api={api} sectionTarget={activeSectionTarget} /></TabsContent>
+          <TabsContent data-settings-panel="proxy" forceMount={filterActive ? true : undefined} value="proxy" className={tabContentCls}><ProxyTab /></TabsContent>
           <TabsContent data-settings-panel="roles" forceMount={filterActive ? true : undefined} value="roles" className={tabContentCls}><RolesTab api={api} /></TabsContent>
           <TabsContent data-settings-panel="usage" forceMount={filterActive ? true : undefined} value="usage" className={tabContentCls}>
             <UsageDashboard

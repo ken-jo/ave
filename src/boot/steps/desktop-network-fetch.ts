@@ -1,26 +1,61 @@
 /** Use the desktop network stack for OS proxy resolution and trust-store support. */
-import { net } from "electron";
+import type { DesktopProxy } from "../desktop-proxy.js";
+import { net, type Session } from "electron";
 import { Readable } from "node:stream";
 import type { BootHost } from "../host-runtime.js";
 import { REDIRECT_STATUSES, type HostFetchTransport } from "../../main/host-fetch-guard.js";
 
-export function createDesktopNetworkFetch(): Pick<BootHost, "networkFetch" | "singleHopNetworkFetch"> {
+/** The part of the proxy setting a request needs. */
+export type RequestProxy = Pick<DesktopProxy, "attach" | "credentials" | "version">;
+
+export function createDesktopNetworkFetch(proxy: RequestProxy): Pick<BootHost, "networkFetch" | "singleHopNetworkFetch"> {
   const electronNetFetch = net.fetch.bind(net);
+  // The setting this session last signed in for, and the sign-in under way: parallel requests share it, so a wrong password is sent once.
+  let signedIn: number | undefined;
+  let signingIn: Promise<void> | undefined;
   const createElectronFetch = (fetchImpl: typeof electronNetFetch): typeof fetch =>
     (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
       const normalizedInput = input instanceof URL ? input.toString() : input;
-      return fetchImpl(normalizedInput as string | Request, {
-        ...(init ?? {}),
-        bypassCustomProtocolHandlers: true,
-      });
+      const send = () => fetchImpl(normalizedInput as string | Request, { ...(init ?? {}), bypassCustomProtocolHandlers: true });
+      if (!await proxy.credentials()) return send();
+      // `net.fetch` never asks for a proxy password; it uses the one a request in this session signed in with.
+      const { origin } = new URL(typeof normalizedInput === "string" ? normalizedInput : normalizedInput.url);
+      const signInOnce = () => signingIn ??= (async () => {
+        const { version } = proxy;
+        await signInToProxy(`${origin}/`, proxy);
+        signedIn = version;
+      })().finally(() => { signingIn = undefined; });
+      if (signedIn !== proxy.version) await signInOnce();
+      const response = await send();
+      const repeatable = init?.body === undefined || init.body === null || typeof init.body === "string";
+      if (response.status !== 407) return response;
+      // The proxy asks again. A body that was used up cannot be sent twice; the next request signs in.
+      signedIn = undefined;
+      if (!repeatable) return response;
+      await signInOnce();
+      return send();
     }) as typeof fetch;
   const networkFetch = createElectronFetch(electronNetFetch);
 
-  return { networkFetch, singleHopNetworkFetch: createSingleHopFetch() };
+  return { networkFetch, singleHopNetworkFetch: createSingleHopFetch(proxy) };
+}
+
+/** One `HEAD` without a key. The session then remembers the proxy's password until the setting changes. */
+export function signInToProxy(url: string, proxy: Pick<RequestProxy, "attach">, session?: Session): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const request = net.request({ url, method: "HEAD", redirect: "manual", bypassCustomProtocolHandlers: true, credentials: "omit", ...(session ? { session } : {}) });
+    proxy.attach(request, (error) => { reject(error); request.abort(); });
+    const done = () => { resolve(); request.abort(); };
+    request.on("redirect", done);
+    request.on("response", done);
+    // Not the proxy's question: the request itself reports what is wrong.
+    request.on("error", () => resolve());
+    request.end();
+  });
 }
 
 /** Return redirects without following them, regardless of init.redirect; callers recheck policy on every hop. */
-function createSingleHopFetch(): HostFetchTransport {
+function createSingleHopFetch(proxy: RequestProxy): HostFetchTransport {
   const send = async (input: Parameters<typeof fetch>[0], init: RequestInit = {}, beforeSend: () => void = () => {}): Promise<Response> => {
     const url =
       input instanceof URL ? input.toString()
@@ -40,6 +75,7 @@ function createSingleHopFetch(): HostFetchTransport {
         // Public data downloads must not inherit cached session authentication.
         ...(init.credentials === "omit" ? { credentials: "omit" as const } : {}),
       });
+      proxy.attach(request, (error) => { settle(reject, error); request.abort(); });
       let handoffStarted = false;
       const handoff = (sendHeaders: () => void): void => {
         try {

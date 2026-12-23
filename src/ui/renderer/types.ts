@@ -21,7 +21,7 @@ import type { AdminPolicyDiagnostic } from "../../shared/policy-editability.js";
 // Types extracted from src/renderer.tsx.
 // Pure type declarations — no React runtime, no hook state, no side effects.
 
-import type { UpstreamProxyPatch, UpstreamProxyView } from "../../shared/upstream-proxy.js";
+import type { ProxyCheckResult, UpstreamProxyPatch, UpstreamProxyView } from "../../shared/upstream-proxy.js";
 import type { PluginUiExtensionView } from "../../shared/plugin-ui-view.js";
 import type { PluginInstallResultPayload } from "../../contract/app-contract.js";
 import type { ChatStreamEvent, ChatEntry } from "../../lib/chat-stream-state.js";
@@ -1463,10 +1463,11 @@ export type AvePermissionApi = {
   /** Read-only: the upstream proxy setting (no credential values) and the effective upstream for https://example.com. */
   updateSecuritySettings: (patch: import("../../shared/security-settings.js").SecuritySettingsPatch) => Promise<AppSettings | IpcErrorResult>;
   upstreamProxyGet: () => Promise<UpstreamProxyView | IpcErrorResult>;
-  /** MUTATING: change the upstream proxy setting; resolves to the new view or a refusal. */
+  /** MUTATING: change the proxy setting; resolves to the new view, or to a check's result with `checkOnly`, or a refusal. */
   upstreamProxySet: (patch: UpstreamProxyPatch) => Promise<
     /** `credentialsRemoved`: the stored credentials belonged to the previous proxy and were removed. */
-    | { ok: true; view: UpstreamProxyView; credentialsRemoved?: true }
+    | { ok: true; view: UpstreamProxyView; credentialsRemoved?: true; check?: ProxyCheckResult }
+    | { ok: true; view?: undefined; check: ProxyCheckResult }
     | { ok: false; error: string; message: string }
     | IpcErrorResult
   >;

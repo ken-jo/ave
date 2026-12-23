@@ -49,6 +49,8 @@ const egressRuntimeMock = vi.hoisted(() => ({
   listEgressGrants: vi.fn(async (): Promise<unknown[]> => []),
   revokeEgressGrant: vi.fn(async (_target: unknown): Promise<{ removed: boolean; closed: number; durabilitySyncFailed?: true }> => ({ removed: true, closed: 0 })),
 }));
+const { checkProxyMock } = vi.hoisted(() => ({ checkProxyMock: vi.fn<typeof import("../../../main/proxy-check.js").checkProxy>(async () => "ok") }));
+vi.mock("../../../main/proxy-check.js", async (importOriginal) => ({ ...await importOriginal<typeof import("../../../main/proxy-check.js")>(), checkProxy: checkProxyMock }));
 vi.mock("../../../permissions/egress-runtime.js", () => egressRuntimeMock);
 
 vi.mock("../../../permissions/policy-store.js", async (importOriginal) => {
@@ -1267,7 +1269,7 @@ describe("state-mutating permission channels refuse non-host frames", () => {
     [PERMISSIONS.approvalRespond, { requestId: "approval-1", choice: "allow-once" }],
     [PERMISSIONS.policySet, { patch: { requireExplicitApproval: false }, intent: USER_INTENT }],
     [PERMISSIONS.egressGrantRevoke, { scope: "always", host: "github.com", port: 443, intent: USER_INTENT }],
-    [PERMISSIONS.upstreamProxySet, { mode: "off", intent: USER_INTENT }],
+    [PERMISSIONS.upstreamProxySet, { mode: "system", intent: USER_INTENT }],
     [
       PERMISSIONS.userApprovalRecord,
       {
@@ -1785,11 +1787,12 @@ describe("shell egress grants in Settings", () => {
 /** The settings reads/writes the upstream proxy handlers use, in memory. */
 function upstreamSettingsFake(initial: Partial<import("../../../shared/upstream-proxy.js").UpstreamProxySettings> = {}) {
   const secrets = new Map<string, string>();
-  let upstreamProxy = { mode: "system", manualUrl: "", bypass: "", resolvesNames: false, ...initial };
+  let upstreamProxy = { mode: "system", manualUrl: "", bypass: "", resolvesNames: false, widenedFrom: null, ...initial };
   return {
     secrets,
     service: {
       get: vi.fn((key: string) => {
+        if (key === "llm") return { provider: "openai", vendors: {} };
         if (key !== "upstreamProxy") throw new Error(`unexpected settings read: ${key}`);
         return structuredClone(upstreamProxy);
       }),
@@ -1807,6 +1810,8 @@ function upstreamSettingsFake(initial: Partial<import("../../../shared/upstream-
 
 describe("upstream proxy in Settings", () => {
   let windowSender: { mainFrame: { url: string } } | undefined;
+
+  beforeEach(() => { checkProxyMock.mockClear(); });
 
   async function setupUpstream(initial: Parameters<typeof upstreamSettingsFake>[0] = {}) {
     const ctx = await setup();
@@ -1831,7 +1836,7 @@ describe("upstream proxy in Settings", () => {
     for (const name of Object.keys(saved)) delete process.env[name];
     try {
       expect(await invoke(PERMISSIONS.upstreamProxyGet)).toEqual({
-        settings: { mode: "system", manualUrl: "", bypass: "", resolvesNames: false },
+        settings: { mode: "system", manualUrl: "", bypass: "", resolvesNames: false, widenedFrom: null },
         hasCredentials: false,
         diagnostic: {
           url: "https://example.com/",
@@ -1859,8 +1864,10 @@ describe("upstream proxy in Settings", () => {
         diagnostic: { source: "manual", routes: [{ kind: "http", endpoint: "proxy.test:3128", credentials: true }] },
       },
     });
-    expect(JSON.stringify(result)).not.toMatch(/alice|p%40ss|p@ss/u);
-    expect(service.set).toHaveBeenCalledWith("upstreamProxy", { mode: "manual", manualUrl: "http://proxy.test:3128", bypass: " .lan, 10.0.0.0/8 ", resolvesNames: false });
+    expect(result).toMatchObject({ view: { username: "alice" } });
+    expect(JSON.stringify([result, await invoke(PERMISSIONS.upstreamProxyGet)])).not.toMatch(/p%40ss|p@ss/u);
+    expect(JSON.stringify(service.set.mock.calls)).not.toMatch(/alice|p@ss/u);
+    expect(service.set).toHaveBeenCalledWith("upstreamProxy", { mode: "manual", manualUrl: "http://proxy.test:3128", bypass: " .lan, 10.0.0.0/8 ", resolvesNames: false, widenedFrom: null });
     expect(JSON.parse(secrets.get("upstreamProxy.manualCredentials")!)).toEqual({ username: "alice", password: "p@ss", origin: "http://proxy.test:3128" });
     expect(events).toContainEqual({ event: "upstream_proxy_changed", mode: "manual" });
     expect(JSON.stringify(events)).not.toMatch(/alice|p@ss|proxy\.test/u);
@@ -1924,6 +1931,66 @@ describe("upstream proxy in Settings", () => {
     expect(secrets.has("upstreamProxy.manualCredentials")).toBe(true);
   });
 
+  const FIELDS = { mode: "manual", manualUrl: "http://proxy.test:3128", username: "alice", password: "s3cret" };
+
+  it("tests a password before it is stored and stores nothing when the proxy refuses it", async () => {
+    const { service, secrets, events } = await setupUpstream();
+    checkProxyMock.mockResolvedValueOnce("password-rejected");
+    const refused = await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...FIELDS, intent: USER_INTENT });
+    expect(refused).toMatchObject({ ok: false, error: "proxy-password-rejected" });
+    expect(checkProxyMock).toHaveBeenCalledOnce();
+    expect(checkProxyMock).toHaveBeenCalledWith(expect.objectContaining({ host: "proxy.test", port: 3128 }), { username: "alice", password: "s3cret" }, "api.openai.com:443");
+    expect(service.set).not.toHaveBeenCalled();
+    expect(secrets.size).toBe(0);
+    // A proxy that is down does not keep the person from saving.
+    checkProxyMock.mockResolvedValueOnce("unreachable");
+    const saved = await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...FIELDS, intent: USER_INTENT });
+    expect(saved).toMatchObject({ ok: true, check: "unreachable", view: { hasCredentials: true, username: "alice" } });
+    expect(JSON.stringify([refused, saved, events])).not.toContain("s3cret");
+  });
+
+  it("keeps the stored password while the field is empty, and drops it for another address", async () => {
+    const { secrets } = await setupUpstream();
+    const stored = () => secrets.get("upstreamProxy.manualCredentials");
+    await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...FIELDS, intent: USER_INTENT });
+    checkProxyMock.mockClear();
+    const blank = { ...FIELDS, password: undefined };
+    await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...blank, bypass: ".lan", intent: USER_INTENT });
+    expect(JSON.parse(stored() ?? "{}")).toMatchObject({ username: "alice", password: "s3cret" });
+    expect(checkProxyMock).not.toHaveBeenCalled();
+    // A new address never gets the earlier proxy's password.
+    expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...blank, manualUrl: "http://other.test:3128", intent: USER_INTENT }))
+      .toMatchObject({ ok: true, credentialsRemoved: true, view: { hasCredentials: false } });
+    expect(stored()).toBeUndefined();
+    expect(checkProxyMock).not.toHaveBeenCalled();
+    // An empty name removes both; a password alone is refused.
+    await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...FIELDS, intent: USER_INTENT });
+    expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...blank, username: "", intent: USER_INTENT })).toMatchObject({ ok: true, view: { hasCredentials: false } });
+    expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...FIELDS, username: "", intent: USER_INTENT })).toMatchObject({ ok: false, error: "invalid-proxy-credentials" });
+  });
+
+  it("checks the entered values with the stored password and stores nothing", async () => {
+    const { service } = await setupUpstream();
+    await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...FIELDS, intent: USER_INTENT });
+    service.set.mockClear();
+    checkProxyMock.mockClear();
+    checkProxyMock.mockResolvedValueOnce("password-rejected");
+    expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...FIELDS, password: undefined, checkOnly: true, intent: USER_INTENT }))
+      .toEqual({ ok: true, check: "password-rejected" });
+    expect(checkProxyMock).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ password: "s3cret" }), "api.openai.com:443");
+    // The stored password never goes to an address that is only being tried out.
+    await fromAppWindow(PERMISSIONS.upstreamProxySet, { ...FIELDS, password: undefined, manualUrl: "http://other.test:3128", checkOnly: true, intent: USER_INTENT });
+    expect(checkProxyMock).toHaveBeenLastCalledWith(expect.objectContaining({ host: "other.test" }), undefined, "api.openai.com:443");
+    expect(service.set).not.toHaveBeenCalled();
+    expect(service.setSecret).toHaveBeenCalledOnce();
+  });
+
+  it("remembers that the wider use of the proxy was seen", async () => {
+    const { service } = await setupUpstream({ widenedFrom: "off" });
+    expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { acknowledgeWidened: true, intent: USER_INTENT })).toMatchObject({ ok: true, view: { settings: { widenedFrom: null } } });
+    expect(service.set).toHaveBeenCalledOnce();
+  });
+
   it("treats a stored entry without its origin, or bound to another proxy, as no credentials", async () => {
     const { secrets } = await setupUpstream({ mode: "manual", manualUrl: "http://proxy.test:3128" });
     secrets.set("upstreamProxy.manualCredentials", JSON.stringify({ username: "u", password: "p" }));
@@ -1938,13 +2005,13 @@ describe("upstream proxy in Settings", () => {
   it("toggles the trusted resolves-names opt-in and the mode", async () => {
     const { service } = await setupUpstream();
     expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { resolvesNames: true, intent: USER_INTENT })).toMatchObject({ ok: true, view: { settings: { resolvesNames: true } } });
-    expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { mode: "off", intent: USER_INTENT })).toMatchObject({ ok: true, view: { settings: { mode: "off" }, diagnostic: { source: "off", routes: [{ kind: "direct" }] } } });
+    expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { mode: "system", intent: USER_INTENT })).toMatchObject({ ok: true, view: { settings: { mode: "system" } } });
     expect(service.set).toHaveBeenCalledTimes(2);
   });
 
   it("refuses without user intent, and refuses invalid input before writing anything", async () => {
     const { service } = await setupUpstream();
-    expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { mode: "off" })).toMatchObject({ ok: false, error: "user-keyboard-required" });
+    expect(await fromAppWindow(PERMISSIONS.upstreamProxySet, { mode: "system" })).toMatchObject({ ok: false, error: "user-keyboard-required" });
     for (const [payload, error] of [
       [{ mode: "pac" }, "invalid-upstream-proxy-mode"],
       [{ resolvesNames: "yes" }, "invalid-upstream-proxy-resolves-names"],
@@ -1963,7 +2030,7 @@ describe("upstream proxy in Settings", () => {
   it("accepts a change only from the main frame of one of Ave's windows", async () => {
     const { service, appWindows } = await setupUpstream();
     const handler = handlers.get(PERMISSIONS.upstreamProxySet)!;
-    const payload = { mode: "off", intent: USER_INTENT };
+    const payload = { mode: "system", intent: USER_INTENT };
     const mainFrame = (appWindows[0].webContents as unknown as { mainFrame: { url: string } }).mainFrame;
     // A host-renderer URL in a subframe of the window, or in another webContents.
     expect(await handler({ sender: appWindows[0].webContents, senderFrame: { url: mainFrame.url } }, payload)).toEqual(UNAUTHORIZED_FRAME);

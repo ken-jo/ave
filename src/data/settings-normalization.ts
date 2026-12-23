@@ -1098,6 +1098,8 @@ export function normalizeUpstreamProxy(input: unknown): UpstreamProxySettings {
   }
   if (typeof obj.bypass === "string" && obj.bypass.length <= 8192) result.bypass = obj.bypass;
   if (typeof obj.resolvesNames === "boolean") result.resolvesNames = obj.resolvesNames;
+  const before = Object.hasOwn(obj, "widenedFrom") ? obj.widenedFrom : obj.mode;
+  if (before === "off" || (before === "manual" && result.manualUrl !== "")) result.widenedFrom = before;
   return result;
 }
 

@@ -267,7 +267,6 @@ export async function upstreamRoutesFor(
   if (host === undefined || host !== destination.host || !isValidRelayHost(host) || !Number.isInteger(port) || port < 1 || port > 65535) {
     return answer("off", [], { reason: "the destination is not a canonical host and port" });
   }
-  if (settings.mode === "off") return answer("off", [DIRECT]);
   // Local destinations stay on this host independently of the bypass syntax.
   const localDestination = host === "localhost" || isLoopbackAddress(host);
 
@@ -325,6 +324,35 @@ export async function upstreamRoutesFor(
   return answer("system", entries, { skipped });
 }
 
+// The manual proxy's credentials it refused last. Nothing sends them again until a new password is saved or a check succeeds, so a changed password locks no account.
+let rejected: string | undefined;
+
+const credentialKey = (host: string, port: number, authorization: string): string => `${host}\n${port}\n${authorization}`;
+
+export function basicAuthorization(auth: { username: string; password: string }): string {
+  return `Basic ${Buffer.from(`${auth.username}:${auth.password}`).toString("base64")}`;
+}
+
+// Only for a 407 to a request that carried `authorization`; a 407 to one without it is the proxy's normal first question.
+export function markProxyCredentialsRejected(host: string, port: number, authorization: string): void {
+  rejected = credentialKey(host, port, authorization);
+}
+
+export function clearRejectedProxyCredentials(): void {
+  rejected = undefined;
+}
+
+export function proxyCredentialsRejected(host: string, port: number, auth: { username: string; password: string }): boolean {
+  return rejected === credentialKey(host, port, basicAuthorization(auth));
+}
+
+// Checked on every answer, also a cached one. A password in an environment variable is outside the setting and is not held back.
+function withoutRejected(result: UpstreamRouteAnswer): UpstreamRouteAnswer {
+  if (result.source !== "manual") return result;
+  const refused = result.routes.some((route) => route.kind !== "direct" && route.auth && proxyCredentialsRejected(route.host, route.port, route.auth));
+  return refused ? { ...result, routes: [], reason: "the proxy did not accept the user name or password" } : result;
+}
+
 // The route hook for the sandbox runtime, with a short per-destination cache (the OS configuration does not change between two connections a second apart, and a PAC evaluation is not free). Electron has no proxy-change event, so the TTL bounds how long an OS change takes to apply; a Settings change clears the cache at once (UpstreamProxyRouter.invalidate).
 export interface UpstreamProxyRouter {
   router: EgressRelayRouter;
@@ -372,7 +400,7 @@ export function createUpstreamProxyRouter(input: UpstreamProxyRouterDeps): Upstr
     for (let attempt = 0; attempt < 8; attempt += 1) {
       const started = generation;
       const result = await lookupOnce(destination);
-      if (generation === started) return result;
+      if (generation === started) return withoutRejected(result);
     }
     return answer("off", [], { reason: "the upstream proxy configuration changed too often", transient: true });
   };

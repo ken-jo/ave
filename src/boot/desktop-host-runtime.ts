@@ -29,13 +29,14 @@ import { getBrowserWorkspaceService } from "../main/browser/browser-workspace-de
 import { desktopDeviceCode, desktopOAuthLogin } from "./desktop-device-code.js";
 import { desktopPluginWindows } from "./desktop-plugin-windows.js";
 import type { BootHost } from "./host-runtime.js";
+import type { DesktopProxy } from "./desktop-proxy.js";
 import { desktopResourcePath } from "../main/desktop-resource-path.js";
 import { queryWindowsDocumentsDirectory } from "../main/windows-path-kind-launcher.js";
 import { relaunchDesktopHost } from "./desktop-relaunch.js";
 import { settingsFilePath } from "../data/settings-store.js";
 import { protectRuntimeSettingsPath } from "../permissions/sensitive-paths.js";
 
-export function createDesktopBootHost(projectRoot: string): BootHost {
+export function createDesktopBootHost(projectRoot: string, proxy: DesktopProxy): BootHost {
   const openLogin: OpenOAuthLogin = desktopOAuthLogin((url, options) => {
     const parent = getPrimaryMainWindow();
     if (!parent || parent.isDestroyed()) throw new Error("OAuth login requires a main window");
@@ -55,7 +56,7 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
   let capture: AudioCaptureService | undefined;
   const dock = desktopFloatingDock(() => new ElectronFloatingDockSurface(hostDockThemeSource));
   const resolveProxy = desktopProxy(url => session.defaultSession.resolveProxy(url));
-  const providers = createProviderTransport({ resolveProxy, configuredEndpointCa: () => tls.getCACertificates("system") });
+  const providers = createProviderTransport({ proxySetting: () => proxy.setting(), resolveProxy, configuredEndpointCa: () => tls.getCACertificates("system") });
   const host: BootHost = {
     execPath: process.execPath,
     userDataPath: app.getPath("userData"),
@@ -64,9 +65,10 @@ export function createDesktopBootHost(projectRoot: string): BootHost {
     systemLocale: app.getPreferredSystemLanguages()[0] ?? "en",
     isPackaged: app.isPackaged,
     encryption: desktopEncryption(desktopSecretEncryption),
-    ...createDesktopNetworkFetch(),
+    ...createDesktopNetworkFetch(proxy),
     providerFetch: providers.providerFetch,
     resolveProviderRoutes: providers.resolveProviderRoutes,
+    followProxySetting: (source) => proxy.follow(source, providers.invalidateRoutes),
     resolveProxy,
     exit: (code) => app.exit(code),
     relaunch: () => relaunchDesktopHost(app),

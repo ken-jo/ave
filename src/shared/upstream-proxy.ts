@@ -1,9 +1,9 @@
-/** Only host-renderer permission channels may change upstream routing; generic settings updates reject it and snapshots omit it. */
+/** The one proxy setting for all of Ave's own traffic. Only host-renderer permission channels may change it; generic settings updates reject it and snapshots omit it. */
 
-/** `off`: always direct. `system`: environment variables, else the OS settings. `manual`: {@link UpstreamProxySettings.manualUrl}. */
-export type UpstreamProxyMode = "off" | "system" | "manual";
+/** `system`: environment variables, else the OS settings. `manual`: {@link UpstreamProxySettings.manualUrl}. */
+export type UpstreamProxyMode = "system" | "manual";
 
-export const UPSTREAM_PROXY_MODES: readonly UpstreamProxyMode[] = ["off", "system", "manual"];
+export const UPSTREAM_PROXY_MODES: readonly UpstreamProxyMode[] = ["system", "manual"];
 
 export interface UpstreamProxySettings {
   mode: UpstreamProxyMode;
@@ -13,6 +13,11 @@ export interface UpstreamProxySettings {
   bypass: string;
   /** Forward unresolved names only with explicit upstream trust; they remain unverified and conversation-scoped. */
   resolvesNames: boolean;
+  /**
+   * What the person had while this setting covered sandboxed commands only, until they saw that it covers everything now.
+   * A stored setting without the field predates the change.
+   */
+  widenedFrom: "manual" | "off" | null;
 }
 
 export const DEFAULT_UPSTREAM_PROXY: UpstreamProxySettings = {
@@ -20,6 +25,7 @@ export const DEFAULT_UPSTREAM_PROXY: UpstreamProxySettings = {
   manualUrl: "",
   bypass: "",
   resolvesNames: false,
+  widenedFrom: null,
 };
 
 export const UPSTREAM_PROXY_CREDENTIALS_SECRET = "upstreamProxy.manualCredentials";
@@ -55,6 +61,8 @@ export interface UpstreamProxyDiagnostic {
 export interface UpstreamProxyView {
   settings: UpstreamProxySettings;
   hasCredentials: boolean;
+  /** The stored user name, never the password. */
+  username?: string;
   diagnostic: UpstreamProxyDiagnostic;
 }
 
@@ -64,5 +72,16 @@ export interface UpstreamProxyPatch {
   manualUrl?: string;
   bypass?: string;
   resolvesNames?: boolean;
+  /** Empty removes the stored user name and password. */
+  username?: string;
+  /** Left out: the stored password stays. */
+  password?: string;
   clearCredentials?: boolean;
+  /** The person saw that the setting covers everything now. */
+  acknowledgeWidened?: true;
+  /** Test these values and store nothing. */
+  checkOnly?: true;
 }
+
+/** `blocked`: the proxy answered but does not connect to the tested address. */
+export type ProxyCheckResult = "ok" | "blocked" | "unreachable" | "password-needed" | "password-rejected";
