@@ -44,7 +44,7 @@ import { writePermissionSettingsFixture } from "../../../__tests__/support/permi
 import { initializeAveHomeFixture } from "../../../__tests__/support/ave-home-privacy.js";
 import { setFixtureOwner } from "../../../__tests__/support/fixture-owner.js";
 import * as directoryReadGrantStore from "../../../permissions/plugin-directory-read-grant-store.js";
-import { _resetAveHomePrivacyForTest } from "../../../shared/ave-home.js";
+import { _resetAveHomePrivacyForTest, setAveHomePrivacyAtBoot } from "../../../shared/ave-home.js";
 import { windowsSubstrateFor } from "../../../boot/steps/windows-sandbox-plan.js";
 import { createBoundHostApiDispatchTable } from "../../isolation/bound-host-api-table.js";
 import { createValidationHost } from "../../../__tests__/support/plugin-validation/validation-host.js";
@@ -388,7 +388,7 @@ describe("approved folder list of a Windows extension", () => {
     try {
       setFixtureOwner(root);
       vi.stubEnv("AVE_HOME", join(root, "home"));
-      await initializeAveHomeFixture(join(root, "home"));
+      setAveHomePrivacyAtBoot({ enforcement: "win32-dacl", home: join(root, "home"), sid: "S-1-5-21-1000" });
       const { approved, createPlugin } = await start(true, "missing", stored);
       expect(approved).toEqual(stored.map(({ canonicalPath }) => canonicalPath));
       await expect(createPlugin({ pluginRoot: root, pluginDataDir: root } as never)).rejects.toThrow(refusal);
