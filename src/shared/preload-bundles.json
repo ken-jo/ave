@@ -20,6 +20,13 @@
     "sandbox": true,
     "runsIn": "floating dock window"
   },
+  "remoteEnvironmentRelay": {
+    "entry": "src/remote-environment-relay-preload.ts",
+    "file": "remote-environment-relay-preload.cjs",
+    "build": "webpack",
+    "sandbox": true,
+    "runsIn": "the window without a picture of a computer that opened this one"
+  },
   "audioCaptureWindowPreload": {
     "entry": "src/audio-capture-window-preload.cjs",
     "file": "audio-capture-window-preload.cjs",

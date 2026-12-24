@@ -1,3 +1,4 @@
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { trackInvocationCorrelations, collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedWindowsPathFacts(await original()));
@@ -1403,6 +1404,9 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       await harness.run("in-project", "pwd", { context: { trustOrigin: "agent-message" } });
       await harness.run("in-project", "pwd", { context: { trustOrigin: "tailnet-surface" } });
       expect(harness.execute).toHaveBeenCalledTimes(4);
+      // The owner over a remote connection is no other than the person at the desk.
+      await harness.run("in-project", "pwd", { context: { remoteControllerAuthority: remoteConnectionFixture().in("in-project") } });
+      expect(harness.execute).toHaveBeenCalledTimes(5);
       expect(existsSync(harness.permissionsFile)).toBe(false);
     } finally {
       harness.dispose();

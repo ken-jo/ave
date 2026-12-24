@@ -3,15 +3,15 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { RemoteEnvironmentAdmission, RemoteEnvironmentSession } from "../main/remote-environment-admission.js";
 import type { TailnetShareActorId } from "../main/tailnet-pairing-share-store.js";
+import { REMOTE_PAGE_TOKEN_HEADER } from "../shared/remote-environment-wire.js";
 
 export const REMOTE_ENVIRONMENT_PATH = "/environment/";
-const REMOTE_ENVIRONMENT_PAGE_TOKEN_HEADER = "x-ave-page";
 const COOKIE_NAME = "__Host-ave_environment";
 /** Pictures travel inside a message. */
 const MAX_BODY_BYTES = 32 * 1024 * 1024;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 
-interface RemoteEnvironmentRequest {
+export interface RemoteEnvironmentRequest {
   /** Below `/environment/`; empty for the page itself. */
   readonly path: string;
   readonly session: RemoteEnvironmentSession;
@@ -96,7 +96,7 @@ export async function routeRemoteEnvironment(req: IncomingMessage, res: ServerRe
     return refuse(403, "same-origin-required");
   }
   if (req.method !== "GET" && req.method !== "POST") return refuse(405, "method-not-allowed");
-  if (req.method === "POST" && header(req, REMOTE_ENVIRONMENT_PAGE_TOKEN_HEADER) !== session.pageToken) return refuse(403, "page-token-required");
+  if (req.method === "POST" && header(req, REMOTE_PAGE_TOKEN_HEADER) !== session.pageToken) return refuse(403, "page-token-required");
   const body = await readBody(req);
   if (body === null) return refuse(413, "too-large");
   // The pairing may have ended, or another view taken over, while it arrived.

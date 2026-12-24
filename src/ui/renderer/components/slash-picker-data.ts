@@ -1,3 +1,4 @@
+import { isRemoteMainWindow, refusedFromAfar } from "../utils/main-window-role.js";
 import { Terminal, Zap, Puzzle, Server, Sparkles, MessageSquareText, FileText, type LucideIcon } from "lucide-react";
 import { t } from "../../../i18n/runtime.js";
 import type { QuickAction } from "./command-actions.js";
@@ -102,11 +103,21 @@ function normalizeSlashQuery(query: string): string {
   return query.trim().toLowerCase();
 }
 
+/** Carried out by the window itself; the others need the keyboard of the computer that holds the conversation. */
+const LOAD_COMMAND = "/load";
+
+/** True for a typed command that an opened screen cannot give; the person is told. Sent on, it would reach the model as plain text. */
+export function commandRefusedFromAfar(text: string): boolean {
+  const [name = ""] = text.trim().split(/\s/u);
+  return name !== LOAD_COMMAND && SLASH_COMMANDS.some(({ cmd }) => cmd === name) && refusedFromAfar();
+}
+
 /** Filter the built-in commands by a normalized query, matching either the raw command string or its translated label. */
 export function filterSlashCommands(query: string): SlashCommand[] {
   const q = normalizeSlashQuery(query);
-  if (!q) return SLASH_COMMANDS;
-  return SLASH_COMMANDS.filter(
+  const commands = isRemoteMainWindow() ? SLASH_COMMANDS.filter(({ cmd }) => cmd === LOAD_COMMAND) : SLASH_COMMANDS;
+  if (!q) return commands;
+  return commands.filter(
     ({ cmd, labelKey }) => cmd.includes(q) || t(labelKey).toLowerCase().includes(q),
   );
 }

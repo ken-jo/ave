@@ -310,7 +310,7 @@ export async function launchSeededElectron(opts: {
   launchArgs?: readonly string[];
   /** A disposable build root's entry; the checkout's build by default. */
   mainEntry?: string;
-  prepareHome?: (aveHome: string) => void | Promise<void>;
+  prepareHome?: (aveHome: string, userDataDir: string) => void | Promise<void>;
   /** Takes over directory cleanup and the launched app; see {@link SeededLaunchOwner}. */
   owner?: SeededLaunchOwner;
   onLaunched?: (app: ElectronApplication) => void;
@@ -369,7 +369,7 @@ export async function launchSeededElectron(opts: {
       "utf-8",
     );
 
-    await opts.prepareHome?.(aveHome);
+    await opts.prepareHome?.(aveHome, userDataDir);
     await ownSeededWindowsHome(tempHome);
     owner?.starting();
     app = await launchElectron({

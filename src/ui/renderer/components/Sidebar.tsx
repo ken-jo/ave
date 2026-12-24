@@ -55,6 +55,7 @@ import {
 } from "../../../shared/side-panel.js";
 import type { SidebarQueueCount } from "../hooks/use-sidebar-queue-counts.js";
 import { useShortcutHint } from "../hooks/use-shortcuts.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 
 // A nav row draws the same glyph the pane header draws for the view it opens — one map, so a row and the header it
 // produces cannot disagree.
@@ -915,6 +916,8 @@ export function Sidebar({
     onAddProject: () => void addFlow.addProject(),
     onRemoveProject,
   }), [allProjectList, projectSelection, recentProjectRoots, projectName, isProjectPinned, onSelectProjectRoot, onSelectAllProjects, addFlow, onRemoveProject]);
+  // Pages, files, plans, memory, search and settings stay at the computer itself.
+  const remote = isRemoteMainWindow();
   const menuOpenChange = (from: "rail" | "header") => (open: boolean) => setMenuFrom(open ? from : null);
   const launchLabel = (kind: SidebarLaunchKind) => kind === "chat"
     ? t("mainToolbar.newChat")
@@ -1094,12 +1097,12 @@ export function Sidebar({
       launchers={(
         <>
           {launcher("chat", <MessageSquarePlus className="h-4 w-4" />, "sidebar-new-chat")}
-          {launcher("web", <WebViewIcon className="h-4 w-4" />, "sidebar-web")}
+          {remote ? null : launcher("web", <WebViewIcon className="h-4 w-4" />, "sidebar-web")}
           {launcher("terminal", <TerminalViewIcon className="h-4 w-4" />, "sidebar-terminal")}
-          {launcher("folder", <FolderViewIcon className="h-4 w-4" />, "sidebar-folder")}
+          {remote ? null : launcher("folder", <FolderViewIcon className="h-4 w-4" />, "sidebar-folder")}
         </>
       )}
-      views={(
+      views={remote ? null : (
         <>
           {railView("work-board", "toolbar-work-board", WorkBoardIcon, activeView === "work-board")}
           {railView("routines", "sidebar-routines", RoutinesIcon, activeView === "routines")}
@@ -1166,7 +1169,7 @@ export function Sidebar({
           ) : null}
         </>
       )}
-      footer={(
+      footer={remote ? null : (
         <>
           {gettingStartedEntry}
           <RailButton
@@ -1378,6 +1381,7 @@ export function Sidebar({
           </div>
         </ScrollArea>
         {/* The work board and memory stay under the list, outside its scroller (case 18). */}
+        {remote ? null : <>
         <div className="mx-2 h-px shrink-0 bg-border" aria-hidden="true" />
         <PlateList selectedId={activeView} className="mx-2 my-1.5 shrink-0 space-y-0.5" plateClassName="rounded-nested" data-testid="sidebar-card-footer">
           <NavItem
@@ -1399,6 +1403,7 @@ export function Sidebar({
             data-testid="sidebar-card-memory"
           />
         </PlateList>
+        </>}
       </div>
       ) : null}
     </aside>

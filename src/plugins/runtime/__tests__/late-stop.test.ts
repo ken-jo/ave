@@ -55,7 +55,13 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
       files: ["entry.mjs", "plugin.json"], installedAt: new Date(0).toISOString(),
     });
     await writeInstallReceipt(testDir, receipt);
-    const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot },
+    return boot();
+  }
+
+  /** One start of Ave on what the test directory holds. */
+  async function boot() {
+    const pluginsRoot = join(testDir, "plugins");
+    const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath: join(pluginsRoot, "registry.json"), pluginsRoot },
       { installReceiptCacheRoot: testDir, onRuntimeUpdated: updated });
     const lifecycle = new PluginBundleLifecycle({
       pluginRuntime: runtime, receiptCacheRoot: testDir,
@@ -334,7 +340,7 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
   /** Switched off, then on, while the old process outlives every stop attempt: the switch-on is kept. */
   async function keepSwitchOn() {
     const { runtime } = await start();
-    const { inStop, confirmStop } = holdStop(runtime);
+    const { inStop, confirmStop, refuse } = holdStop(runtime);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const off = expect(runtime.setPluginEnabled(ID, false)).rejects.toThrow("generation retirement failed");
     await inStop;
@@ -348,9 +354,51 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     vi.useRealTimers();
     expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false, enableKept: true });
     expect(updated).toHaveBeenCalledExactlyOnceWith(ID);
-    expect(await storedEnabled()).toBe(false);
-    return { runtime, confirmStop };
+    expect(await storedEnabled()).toBe(true);
+    return { runtime, confirmStop, refuse };
   }
+
+  it("is on after the next start of Ave when Ave quits before a kept switch-on was carried out", async () => {
+    const { runtime, confirmStop } = await keepSwitchOn();
+    const quit = runtime.stopAll();
+    confirmStop();
+    await quit;
+    expect(await storedEnabled()).toBe(true);
+    const next = await boot();
+    expect(card(next.runtime)).toMatchObject({ loadStatus: "loaded", active: true });
+  }, 20_000);
+
+  it("is off, and saved as off, when the old process of a kept switch-on fails to end", async () => {
+    const { runtime, refuse } = await keepSwitchOn();
+    refuse(new Error("stop failed"));
+    await vi.waitFor(async () => expect(await storedEnabled()).toBe(false), { timeout: 10_000 });
+    expect(card(runtime)).toMatchObject({ loadStatus: "failed", active: false });
+    expect(card(runtime)?.enableKept).not.toBe(true);
+  }, 20_000);
+
+  it("starts nothing else for a kept switch-on before the old process ends", async () => {
+    const { runtime, confirmStop } = await keepSwitchOn();
+    await expect(runtime.addPlugin(ID)).rejects.toThrow("shutdown is unconfirmed");
+    await expect(runtime.restartPlugin(ID)).rejects.toThrow("shutdown is unconfirmed");
+    expect(card(runtime)).toMatchObject({ active: false, enableKept: true });
+    confirmStop();
+    await vi.waitFor(() => expect(card(runtime)).toMatchObject({ loadStatus: "loaded", active: true }), { timeout: 10_000 });
+  }, 20_000);
+
+  it("is off, now and after the next start of Ave, when the start of a kept switch-on is refused", async () => {
+    const { runtime, confirmStop } = await keepSwitchOn();
+    const entry = join(testDir, "plugins", ID, "entry.mjs");
+    const installed = await readFile(entry, "utf8");
+    await writeFile(entry, `${installed}\n// changed after the install`);
+    confirmStop();
+    await vi.waitFor(async () => expect(await storedEnabled()).toBe(false), { timeout: 10_000 });
+    expect(card(runtime)).toMatchObject({ loadStatus: "disabled", active: false });
+    expect(card(runtime)?.enableKept).toBeUndefined();
+    await runtime.stopAll();
+    await writeFile(entry, installed);
+    const next = await boot();
+    expect(card(next.runtime)).toMatchObject({ loadStatus: "disabled", active: false });
+  }, 20_000);
 
   it("keeps a switch-on made while the switched-off process is still ending, and carries it out at the end", async () => {
     const { runtime, confirmStop } = await keepSwitchOn();
@@ -366,6 +414,7 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     updated.mockClear();
     await runtime.setPluginEnabled(ID, false);
     expect(card(runtime)).toMatchObject({ loadStatus: "failed", active: false, enableKept: false });
+    expect(await storedEnabled()).toBe(false);
     expect(updated).toHaveBeenCalledExactlyOnceWith(ID);
     const stateChanges = vi.fn<(pluginId: string, enabled: boolean) => void>();
     runtime.subscribePluginStateChange(stateChanges);
