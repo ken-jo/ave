@@ -179,7 +179,14 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
     onWorkspaceRootRemoved(tunnelChanged);
     if (hasStoredTunnelPeers()) await tunnel.load();
   }
-  const tunnelSource = tunnel && { peer: tunnel.peer, subscribe(listener: () => void) { tunnelListeners.add(listener); } };
+  const tunnelSource = tunnel && {
+    peer: tunnel.peer,
+    isClosed(id: string) {
+      const { state, incoming } = tunnel.state();
+      return state !== "open" && incoming.some((computer) => computer.id === id);
+    },
+    subscribe(listener: () => void) { tunnelListeners.add(listener); },
+  };
   // Without its side a permission given over Tailscale stays as it is, and so does a job that waits under it.
   const tailscaleSource: WorkSource = { ...work, isAway: (id) => tailscale === undefined && work.current().some(({ computerId }) => computerId === id) };
   const jobs = await openOwnComputerJobs({ runner: jobRunner, ways: tunnelSource ? [tailscaleSource, tunnelSource] : [tailscaleSource], changed });

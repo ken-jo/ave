@@ -305,25 +305,35 @@ describe("jobs over the tunnel", () => {
     return { ...sides, job, read };
   }
 
-  const ends: Array<[string, string, (sides: Sides) => unknown]> = [
+  const ends: Array<[string, string, (sides: Sides) => unknown, "closed"?]> = [
     ["a new pairing withdraws its folder", "folder-gone", ({ pair, shop }) => pair(shop)],
     ["its project is removed from Ave", "folder-gone", ({ reports }) => removeAllowedDirectoryPersist(reports.path)],
     ["the computer is cut off", "no-answer", ({ office, id }) => office.tunnel.cut(id)],
     ["the other computer cuts the connection", "not-paired", ({ laptop, id }) => laptop.tunnel.cut(id)],
     ["the other computer gives the permission up", "no-answer", ({ laptop, id }) => expect(laptop.sent.leave(id)).resolves.toBe(true)],
-    ["the way closes", "no-answer", ({ office }) => office.tunnel.close()],
-    ["the time is over", "no-answer", () => { vi.advanceTimersByTime(60 * 60_000 + 10_000); }],
+    ["the way closes", "no-answer", ({ office }) => office.tunnel.close(), "closed"],
+    ["the time is over", "no-answer", () => { vi.advanceTimersByTime(60 * 60_000 + 10_000); }, "closed"],
   ];
-  it.each(phases.flatMap((phase) => ends.map(([name, heard, endIt]) => ({ phase, name, heard, endIt }))))("ends a job that $phase when $name", async ({ phase, heard, endIt }) => {
+  it.each(phases.flatMap((phase) => ends.map(([name, heard, endIt, why = "cut"]) => ({ phase, name, heard, endIt, why }))))("ends a job that $phase when $name", async ({ phase, heard, endIt, why }) => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
     const sides = await jobThat(phase);
     const { office, job, read } = sides;
     await endIt(sides);
-    await vi.waitFor(() => expect(office.saved(job.id)).toMatchObject({ state: A2ATaskState.CANCELED, note: t("ownComputerJob.cut"), text: "" }));
+    await vi.waitFor(() => expect(office.saved(job.id)).toMatchObject({ state: A2ATaskState.CANCELED, note: t(`ownComputerJob.${why}`), text: "" }));
     expect(office.runs.map(({ authority }) => authority.isCurrent())).toEqual(phase === "waits" ? [] : [false]);
     expect(office.stopped).toEqual(phase === "waits" ? [] : [job.id]);
     expect(JSON.stringify(office.saved(job.id))).not.toContain("too late");
     await expect(read()).resolves.toEqual({ ok: false, error: heard });
+  });
+
+  it("tells the other computer that the connection was closed, once it is open again without a new key", async () => {
+    const { office, read, send } = await jobThat("runs");
+    await office.tunnel.close();
+    await office.tunnel.open(1);
+    await expect(read()).resolves.toMatchObject({ ok: true, job: { phase: "stopped", note: t("ownComputerJob.closed") } });
+    await expect(send("m2")).resolves.toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(office.runs).toHaveLength(2));
+    expect(office.runs[1]?.authority.isCurrent()).toBe(true);
   });
 
   it.each(phases)("ends a job that %s when the app quits, and says so", async (phase) => {

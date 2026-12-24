@@ -3983,6 +3983,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "ownComputerJob.folderGone": "더 이상 허용된 폴더가 아닙니다.",
   "ownComputerJob.failed": "일을 실행하지 못했습니다.",
   "ownComputerJob.cut": "더 이상 허용되지 않아 중단했습니다.",
+  "ownComputerJob.closed": "그 컴퓨터에서 연결이 닫혀 일을 중단했습니다.",
   "ownComputerJob.stoppedHere": "그 컴퓨터에서 중단했습니다.",
   "ownComputerJob.stopped": "중단했습니다.",
   "ownComputerJob.asking": "그 컴퓨터에서 답을 기다립니다.",

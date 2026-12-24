@@ -69,6 +69,7 @@ const STOP_NOTES = {
   here: "ownComputerJob.stoppedHere",
   there: "ownComputerJob.stopped",
   cut: "ownComputerJob.cut",
+  closed: "ownComputerJob.closed",
   quit: "ownComputerJob.interrupted",
 } as const;
 
@@ -238,7 +239,8 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
         continue;
       }
       // Ave quits, or the way it came over did not outlive the restart: nobody took the permission away.
-      const reason = closed || !(cameUnder.has(job.id) || away.has(job.id)) ? "quit" : "cut";
+      const reason = closed || !(cameUnder.has(job.id) || away.has(job.id)) ? "quit"
+        : ways.some((way) => way.isClosed?.(job.computerId)) ? "closed" : "cut";
       void stop(job.id, reason).catch((err: unknown) => log.error({ err }, "own computer jobs were not saved"));
     }
     startWaiting();

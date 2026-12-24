@@ -3981,6 +3981,7 @@ export const en = {
   "ownComputerJob.folderGone": "The folder is no longer released.",
   "ownComputerJob.failed": "The job could not be run.",
   "ownComputerJob.cut": "Stopped because this work is no longer permitted.",
+  "ownComputerJob.closed": "The connection was closed on that computer, so the job was stopped.",
   "ownComputerJob.stoppedHere": "Stopped on that computer.",
   "ownComputerJob.stopped": "Stopped.",
   "ownComputerJob.asking": "Waits for an answer on that computer.",
