@@ -53,6 +53,7 @@ const LAUNCH_FILES = [
   "main/managed-child-processes.ts",
   // Starts the app's own runtime on a fixed absolute entry for unconfined local inference; no program is looked up.
   "main/memory-map/inference-child-win32.ts",
+  "main/ngrok-tunnel.ts", // The person's own ngrok: absolute program from the resolver, started only by their click.
   "main/process-group-reaper.ts",
   "main/python-runtime.ts",
   "main/tailnet-cli.ts",

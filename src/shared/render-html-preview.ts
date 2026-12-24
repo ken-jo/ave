@@ -94,7 +94,7 @@ function isSafeCssTokenValue(value: string): boolean {
   );
 }
 
-function normalizeThemeTokens(candidate: unknown): RenderHtmlThemeTokens | undefined {
+export function normalizeThemeTokens(candidate: unknown): RenderHtmlThemeTokens | undefined {
   if (!candidate || typeof candidate !== "object") return undefined;
   const input = candidate as Record<string, unknown>;
   const out: RenderHtmlThemeTokens = {};

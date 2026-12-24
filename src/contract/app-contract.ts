@@ -340,6 +340,17 @@ export const CHANNELS = {
     install: "ave:cli-command:install",
     remove: "ave:cli-command:remove",
   },
+  // Local-owner-only link sharing of one artifact. INTERNAL: it opens a public address, so only a click in the app window may
+  // drive it; no Local API, CLI, MCP or tailnet caller, tool or rendered page can.
+  artifactShare: {
+    snapshot: "ave:artifact-share:snapshot",
+    start: "ave:artifact-share:start",
+    stop: "ave:artifact-share:stop",
+    stopOther: "ave:artifact-share:stop-other",
+    ngrokInstalled: "ave:artifact-share:ngrok-installed",
+    // Main → renderer only. Carries no data; the window reads a fresh snapshot.
+    changed: "ave:artifact-share:changed",
+  },
   // Local-owner-only arming of the desk-armed away answerer. INTERNAL for the
   // same reasons as the two above, and additionally because arming is the one
   // gesture that lets an approval be answered while nobody is watching: it is a
@@ -1038,6 +1049,9 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   // Installing or removing the `ave` command changes the user PATH: same rule.
   [CHANNELS.cliCommand.install]: "required",
   [CHANNELS.cliCommand.remove]: "required",
+  // Opening a public address: same rule. Stopping one's own share needs no gesture.
+  [CHANNELS.artifactShare.start]: "required",
+  [CHANNELS.artifactShare.stopOther]: "required",
   // Steering or stopping a running work-board execution is the local user's
   // own action (permission-decision-tree.md S→T): a consumed keyboard gesture,
   // refused without one rather than downgraded to another principal.

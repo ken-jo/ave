@@ -42,6 +42,7 @@ import { serializePermissionJudgeSettingsPatch, type PermissionJudgeSettings } f
 import { mcpApiSurface } from "./mcp-api-surface.js";
 import { buildTelegramConnectionApiSurface } from "./telegram-connection-api-surface.js";
 import { buildCliCommandApiSurface } from "./cli-command-api-surface.js";
+import { buildArtifactShareApiSurface } from "./artifact-share-api-surface.js";
 import { buildTailnetObserverApiSurface } from "./tailnet-observer-api-surface.js";
 import { buildGitMarketplaceApiSurface } from "./git-marketplace-api-surface.js";
 import { buildPluginStudioApiSurface } from "./plugin-studio-api-surface.js";
@@ -207,6 +208,7 @@ export function buildInternalApiSurface() {
   installedContent: buildInstalledContentApiSurface(),
   telegramConnection: buildTelegramConnectionApiSurface(),
   cliCommand: buildCliCommandApiSurface(),
+  artifactShare: buildArtifactShareApiSurface(),
   documentEngine: buildDocumentEngineApiSurface(),
   localModels: buildLocalModelsApiSurface(),
   onSubscriptionRuntimeStatusUpdated: (
