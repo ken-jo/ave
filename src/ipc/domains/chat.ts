@@ -1633,6 +1633,9 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       if (!resolved.authorized || !resolved.project) return PROJECT_NOT_ALLOWED;
       if (group.inputQueue?.current().snapshot().rows.length) return { ok: false as const, error: "queue-not-empty" as const };
       const { project } = resolved;
+      // Choosing the project of a chat nobody has written in replaces it; the model picked there goes along.
+      const picked = conversationLoop.modelPick?.pinned && conversationLoop.getHistory().length === 0
+        && (project.projectRoot ?? null) !== conversationLoop.getSessionProjectRoot() ? { route: conversationLoop.nextConversationRoute } : undefined;
       // Keep queue admission closed while the outgoing session is settling.
       group.resetting = true;
       try {
@@ -1646,6 +1649,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
             ...(project.projectName ? { projectName: project.projectName } : {}),
           });
         }
+        if (picked) await conversationLoop.setConversationRoute(picked.route);
         if (isPrimaryGroup(group) && !preserveResumeTarget) await memoryManager.sessions.markMainActiveFresh();
         return { ok: true as const };
       } finally {

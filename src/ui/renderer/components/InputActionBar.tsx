@@ -961,6 +961,7 @@ function ModelQuickPicker({
             onRefusal={setRefusal}
             onPicked={() => changeOpen(false)}
             onOpenProvider={() => openSettings(MODEL_PROVIDERS_SECTION)}
+            onOpenSettings={() => openSettings(MODEL_CHOOSER_SECTION)}
           />
         ) : null}
         {reasoningAvailable ? (

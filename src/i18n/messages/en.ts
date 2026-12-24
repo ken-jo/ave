@@ -4314,6 +4314,7 @@ export const en = {
 
   // modelPicker
   "modelPick.automatic": "Auto",
+  "modelPick.changeInSettings": "Change in Settings",
   "modelPick.chosen": "You chose {model}",
   "modelPick.connect": "Connect",
   "modelPick.duration": "Time taken",
@@ -4329,6 +4330,7 @@ export const en = {
   "modelPick.judge": "Judged by",
   "modelPick.keep": "Keep {model}",
   "modelPick.newChats": "New chats start with the chat model from Settings",
+  "modelPick.newChatsToo": "New chats will start with this model too",
   "modelPick.onThisComputer": "{model} · this computer",
   "modelPick.raised.answerWasWrong": "You said the last answer was wrong · {model} from this answer on",
   "modelPick.raised.attachment": "The model for easy tasks cannot take images · {model} from this answer on",

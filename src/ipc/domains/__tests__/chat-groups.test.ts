@@ -890,6 +890,26 @@ describe("ave:chat:* with chat groups", () => {
     expect(memoryManager.sessions.markMainActiveFresh).not.toHaveBeenCalled();
   });
 
+  it("takes the model picked in an empty chat along when its project is chosen, and into no other new chat", async () => {
+    const { invoke, main } = await registerWithGroups();
+    const route = { kind: "subscription", provider: "codex", model: "plan-large" };
+    const setConversationRoute = vi.fn(async () => undefined);
+    const start = async (over: object) => {
+      setConversationRoute.mockClear();
+      Object.assign(main, {
+        modelPick: { pinned: true }, nextConversationRoute: route, setConversationRoute, getSessionProjectRoot: () => "/projects/other",
+        getHistory: () => ({ length: 0, getMessages: () => [] }),
+      }, over);
+      await expect(invoke(CHANNELS.chat.new, undefined, MAIN_CHAT_GROUP_ID)).resolves.toEqual({ ok: true });
+      return setConversationRoute.mock.calls;
+    };
+    expect(await start({})).toEqual([[route]]);
+    expect(await start({ modelPick: undefined })).toEqual([]);
+    expect(await start({ getHistory: () => ({ length: 2, getMessages: () => [] }) })).toEqual([]);
+    const { projectRoot } = main.newConversation.mock.lastCall![1] as { projectRoot: string };
+    expect(await start({ getSessionProjectRoot: () => projectRoot })).toEqual([]);
+  });
+
   it("releasing the primary keeps its loop and hands it a blank conversation", async () => {
     const { invoke, main, onLoopCleaned, memoryManager } = await registerWithGroups();
     expect(await invoke(CHANNELS.chat.groupRelease, MAIN_CHAT_GROUP_ID)).toEqual({ ok: true, released: true });

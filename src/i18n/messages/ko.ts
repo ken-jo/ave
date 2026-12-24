@@ -4316,6 +4316,7 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // modelPicker
   "modelPick.automatic": "자동",
+  "modelPick.changeInSettings": "설정에서 바꾸기",
   "modelPick.chosen": "직접 고름 · {model}",
   "modelPick.connect": "연결하기",
   "modelPick.duration": "걸린 시간",
@@ -4331,6 +4332,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "modelPick.judge": "판단한 모델",
   "modelPick.keep": "{model} 유지",
   "modelPick.newChats": "새 대화는 설정의 채팅 모델로 시작합니다",
+  "modelPick.newChatsToo": "새 대화도 이 모델로 시작합니다",
   "modelPick.onThisComputer": "{model} · 이 컴퓨터",
   "modelPick.raised.answerWasWrong": "앞 답이 틀렸다는 말로 판단 · 이 답변부터 {model}",
   "modelPick.raised.attachment": "쉬운 작업 모델은 이미지를 받지 못함 · 이 답변부터 {model}",
