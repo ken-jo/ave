@@ -422,6 +422,7 @@ export interface ReviewerDispatchResult {
 
 type ReviewerAssessmentResult = Omit<ReviewerDispatchResult, "judge">;
 const CONTAINED_REPOSITORY_CREATION_REASON = "The isolated shell cannot create a git repository (git init or git clone). Resend with executionMode: \"host\" and a justification.";
+const CONTAINED_CLONE_INTO_FOLDER_REASON = "The isolated shell cannot clone into the working folder itself, because it holds protected names there and the folder is never empty. Clone into a new subfolder, or resend with executionMode: \"host\" and a justification.";
 const REVIEWER_RECONFIGURATION_ERROR = "Permission reviewer reconfiguration did not complete; automatic review is unavailable.";
 
 interface JudgeDispatchResult {
@@ -2402,6 +2403,10 @@ export class PermissionManager {
     if ((shellPaths?.createsRepository || powerShellPaths?.createsRepository) && isolationHoldsRepositories
       && !brokerGuestRoute && context.disposableSubstrate === undefined && !headless && !unattended && hostPlan?.executionRequest !== "host") {
       admissionDenial ??= { code: "contained-host-required", reason: CONTAINED_REPOSITORY_CREATION_REASON };
+    }
+    if (process.platform === "linux" && shellExecution.runsSandboxed && !brokerGuestRoute && context.disposableSubstrate === undefined
+      && shellPaths?.clonedInto?.some((folder) => folder === analysisCwd || shellExecution.allowedDirectories?.includes(folder))) {
+      admissionDenial ??= { code: "contained-host-required", reason: CONTAINED_CLONE_INTO_FOLDER_REASON };
     }
     if (unknownProtectedWrite) floor ??= { code: "protected-path", reason: unknownProtectedWrite };
     const hostBoundWriteTargets = shellExecution.environmentSnapshot !== undefined && shellPaths?.resolvedWriteTargetsOnly === true;

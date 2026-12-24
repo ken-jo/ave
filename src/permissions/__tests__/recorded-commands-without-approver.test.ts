@@ -144,6 +144,21 @@ describe("a new repository on this computer", () => {
     expect(decide(false, {}).decision).toBe("allow");
   });
 
+  it.skipIf(process.platform === "win32")("refuses a clone into the working folder itself under Linux isolation, with the cause and the way", () => {
+    const cwd = realpathSync.native(resources.makeTmpDir("ave-new-repository-"));
+    const manager = new PermissionManager(join(cwd, "permissions.json"));
+    manager.setMode("allow");
+    const decide = (command: string, runsSandboxed: boolean) => manager.checkDetailed("bash", "builtin", "shell", null, {
+      ruleSubject: { kind: "shell", dialect: "bash", command, cwd }, sessionId: "new-repository", shellExecution: { runsSandboxed }, ...NOBODY });
+    vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+    try {
+      expect(decide("git clone https://example.com/a.git .", true)).toMatchObject({ decision: "deny", reasonCode: "contained-host-required", reason: expect.stringContaining("Clone into a new subfolder") });
+      expect(decide("git clone https://example.com/a.git", true).decision).not.toBe("deny");
+      expect(decide("git init .", true).decision).not.toBe("deny");
+      expect(decide("git clone https://example.com/a.git .", false).reasonCode).not.toBe("contained-host-required");
+    } finally { vi.restoreAllMocks(); }
+  });
+
   it("counts only a repository of the folder itself", () => {
     expect(inFolder("git init", (cwd) => mkdirSync(join(cwd, ".git")))).toMatchObject(protectedPath);
     expect(inFolder("git init", (cwd) => writeFileSync(join(cwd, ".git"), "gitdir: elsewhere"))).toMatchObject(protectedPath);
