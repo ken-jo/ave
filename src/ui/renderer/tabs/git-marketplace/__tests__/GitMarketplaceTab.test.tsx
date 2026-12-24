@@ -133,7 +133,7 @@ describe("GitMarketplaceTab browse", () => {
       const card = await screen.findByTestId(`git-marketplace:card:unbound:${kind}:${name}`);
       const actions = within(card).getAllByRole("button").filter((button) => !(button as HTMLButtonElement).disabled);
       expect(actions.map((button) => button.textContent)).toEqual(buttons);
-      expect(within(card).queryByText("다시 설치한 뒤 API 키를 쓰는 제공자라면 키를 다시 입력하세요.") !== null).toBe(keyAgain);
+      expect(within(card).queryByText("API 키를 쓰는 제공자는 다시 설치한 뒤 키를 다시 입력해야 합니다.") !== null).toBe(keyAgain);
       if (reinstallSourceId) {
         fireEvent.click(within(card).getByRole("button", { name: "다시 설치" }));
         await waitFor(() => expect(fake.market.packageDetail).toHaveBeenCalledWith({ sourceId: "team", kind, name }));

@@ -46,17 +46,6 @@ describe("marketplace changes", () => {
     expect(result.current).toBe("inventory");
   });
 
-  it.each([
-    [["provider:fixture-router"], "packages"],
-    [["provider:fixture-router", "agent-plugin:notes"], "unsettled"],
-  ])("tells whether every withheld package can be settled (%j)", async (named, expected) => {
-    const { result } = renderHook(useMarketplaceContentRecovery);
-    await act(async () => {
-      await ensureInstalledContent({ installedContent: bridge(view({ marketplaceRecoveryPackages: named, marketplaceRepairPackages: ["provider:fixture-router"] })) });
-    });
-    expect(result.current).toBe(expected);
-  });
-
   it("keeps the newer repair view when an older IPC response arrives last", async () => {
     const { result } = renderHook(useMarketplaceContentRecovery);
     const api = bridge(view());
@@ -64,7 +53,7 @@ describe("marketplace changes", () => {
     let changed = () => {};
     api.onChanged = (listener) => { changed = listener; return () => {}; };
     vi.mocked(api.installed).mockReturnValueOnce(old.promise)
-      .mockResolvedValueOnce({ ok: true, content: view({ marketplaceRecoveryPackages: ["provider:fixture-router"], marketplaceRepairPackages: ["provider:fixture-router"] }) });
+      .mockResolvedValueOnce({ ok: true, content: view({ marketplaceRecoveryPackages: ["provider:fixture-router"] }) });
     const opening = ensureInstalledContent({ installedContent: api });
     await act(async () => { changed(); });
     expect(result.current).toBe("packages");

@@ -82,6 +82,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
   const { t } = useTranslation();
   const initials = entry.displayName.replace(/[^A-Za-z0-9가-힣]/gu, "").slice(0, 2) || entry.key.kind.slice(0, 2);
   const bound = entry.key.sourceId !== null;
+  const { reinstallSourceId } = entry;
   const repair = useInstalledContent().marketplaceRepairPackages?.includes(`${entry.key.kind}:${entry.key.name}`);
   return (
     <div
@@ -133,8 +134,8 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
           <span className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))}>{stateLabel(t, entry.state)}</span>
         ) : (
           <span className="ml-auto flex items-center gap-1.5">
-            {repair && entry.reinstallSourceId !== undefined && (
-              <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={() => onReinstall(entry.reinstallSourceId!)}>
+            {repair && reinstallSourceId !== undefined && (
+              <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={() => onReinstall(reinstallSourceId)}>
                 {t("gitMarketplace.action.reinstall")}
               </Button>
             )}
