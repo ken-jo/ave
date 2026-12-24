@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { checkShareStart } from "../../main/artifact-share/share-input.js";
 import { renderHtmlPageAddress, renderHtmlThemeRule } from "../../shared/render-html-preview.js";
 import { createRenderHtmlTool, type RenderHtmlResult } from "../render-html.js";
@@ -69,4 +69,27 @@ it.each([
 ])("a shared $kind follows the look of the visitor", (content) => {
   colors(checkShareStart({ mode: "private", minutes: 60, title: "Page", content })?.document.html ?? "");
   expect(getComputedStyle(document.documentElement).getPropertyValue("color-scheme")).toBe("light dark");
+});
+
+it("a page cannot open the print dialog, and keeps its other commands", async () => {
+  const view = document.defaultView as Window & typeof globalThis;
+  const print = vi.fn();
+  const command = vi.fn(() => true);
+  view.print = print;
+  view.Document.prototype.execCommand = command;
+  for (const page of await drawn("<script>print(); document.execCommand('Print'); document.title = String(document.execCommand('copy', false, 'x'));</script>", light)) {
+    colors(page);
+    expect(document.title).toBe("true");
+    expect(print).not.toHaveBeenCalled();
+    expect(command.mock.calls).toEqual([["copy", false, "x"]]);
+    command.mockClear();
+    view.print = print;
+    view.Document.prototype.execCommand = command;
+  }
+});
+
+it("a page may have a function of its own called print", async () => {
+  const [page] = await drawn("<script>function print(text) { document.title = text; } print('own');</script>", light);
+  colors(page);
+  expect(document.title).toBe("own");
 });

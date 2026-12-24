@@ -123,6 +123,13 @@ function buildRenderHtmlCspMeta(allowScripts: boolean): string {
   return `<meta http-equiv="Content-Security-Policy" content="${escapeHtml(directives)}">`;
 }
 
+/** A print dialog of the system holds the whole app until it is answered, so a page's print does nothing. Runs before the page's first script. */
+const NO_PRINT_SCRIPT = "<script>{const run=Document.prototype.execCommand;window.print=()=>{};"
+  + "Document.prototype.execCommand=function(name,...rest){return String(name).toLowerCase()!==\"print\"&&run.call(this,name,...rest)}}</script>";
+
+/** What every page with scripts starts with. */
+const SCRIPTED_PAGE_START = `<!doctype html><html><head>${buildRenderHtmlCspMeta(true)}${NO_PRINT_SCRIPT}`;
+
 function extractTagInner(html: string, tagName: "head" | "body"): string | null {
   const match = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, "i").exec(html);
   return match?.[1] ?? null;
@@ -151,15 +158,14 @@ export function wrapRenderHtmlDocument(
     themeTokens?: RenderHtmlThemeTokens;
   } = {},
 ): string {
-  const cspMeta = buildRenderHtmlCspMeta(options.allowScripts ?? false);
+  const start = options.allowScripts ? SCRIPTED_PAGE_START : `<!doctype html><html><head>${buildRenderHtmlCspMeta(false)}`;
   const themeStyle = buildRenderHtmlThemeStyle(options.themeTokens);
   const { head, body } = extractRenderHtmlDocumentParts(html);
-  return `<!doctype html><html><head>${cspMeta}${themeStyle}${head}</head><body>${body}</body></html>`;
+  return `${start}${themeStyle}${head}</head><body>${body}</body></html>`;
 }
 
 /** Every page address starts like this, so main can tell a page that carries its policy from any other document. */
-export const RENDER_HTML_ADDRESS_START =
-  `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><html><head>${buildRenderHtmlCspMeta(true)}`)}`;
+export const RENDER_HTML_ADDRESS_START = `data:text/html;charset=utf-8,${encodeURIComponent(SCRIPTED_PAGE_START)}`;
 
 /** The address of a rendered page: the whole document, so that showing it asks nobody for anything. */
 export function renderHtmlPageAddress(html: string, themeTokens?: RenderHtmlThemeTokens): string {
