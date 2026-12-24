@@ -64,6 +64,9 @@ jobs:
         steps.jobs.outputs.packaged_smoke_linux != 'false') ||
         (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule' }}
       shards: ${{ steps.plan.outputs.shards }}
+      # Every shard, but for a test-only pull request only as many as its suites need.
+      windows_shards: ${{ steps.windows-plan.outputs.shards }}
+      macos_shards: ${{ steps.plan.outputs.test_only == 'true' && '[1]' || '[1,2]' }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
       test_only: ${{ steps.plan.outputs.test_only }}
       # scripts/plan-vitest-tiers.mjs selects the opt-in tiers; a docs-only change selects none.
@@ -183,6 +186,7 @@ jobs:
           done
           echo "::warning::No usable main run timings. Using committed Windows timings."
       - name: Plan Windows regressions
+        id: windows-plan
         if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         env:
@@ -762,6 +766,8 @@ jobs:
           WINDOWS_ARM64_PATH_KIND: ${{ needs.build.outputs.windows_arm64_path_kind }}
           WINDOWS_ARM64_PATH_KIND_RESULT: ${{ needs.windows-arm64-path-kind.result }}
           MACOS_RESULT: ${{ needs.macos-permission-tests.result }}
+          WINDOWS_SHARDS: ${{ needs.build.outputs.windows_shards }}
+          MACOS_SHARDS: ${{ needs.build.outputs.macos_shards }}
           LINUX_RESULT: ${{ needs.linux-confinement-tests.result }}
           LINUX_X64: ${{ needs.build.outputs.linux_confinement_x64 }}
           LINUX_X64_RESULT: ${{ needs.linux-confinement-x64.result }}
@@ -884,6 +890,19 @@ jobs:
               exit 1
             fi
           done
+          # A matrix result alone does not prove that every planned shard ran.
+          if [ "$PLATFORM_CHECKS" = "true" ] &&
+             ! jq -e --argjson windows "${WINDOWS_SHARDS:-[]}" --argjson macos "${MACOS_SHARDS:-[]}" '
+               [["Windows tests", $windows], ["macOS permission path tests", $macos]] as $planned
+               | map(.jobs[]) as $jobs
+               | all($planned[]; . as [$name, $shards]
+                 | ($shards | length) > 0 and $shards == [range(1; ($shards | length) + 1)]
+                   and ([$jobs[] | select(.name | startswith($name + " (")) | [.name, .status, .conclusion]] | sort)
+                     == ([$shards[] | ["\($name) (\(.))", "completed", "success"]] | sort))
+             ' <<< "$job_pages" > /dev/null; then
+            echo "::error::Windows shards '$WINDOWS_SHARDS' or macOS shards '$MACOS_SHARDS' lack exactly one successful job each"
+            exit 1
+          fi
           if [ "$PLATFORM_CHECKS" = "false" ] && [ "$LINUX_X64" != "false" ]; then
             echo "::error::Linux shell container boundary (x64) selection=$LINUX_X64 without platform checks"
             exit 1
@@ -1294,7 +1313,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+        shard: ${{ fromJSON(needs.build.outputs.windows_shards) }}
     env:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.cache/bun
       AVE_UV_DOWNLOAD_CACHE_DIR: ${{ github.workspace }}/.cache/uv-archives
@@ -1304,6 +1323,7 @@ jobs:
       # 45 s tests timed out.
       AVE_VITEST_MAX_WORKERS: "2"
       AVE_WINDOWS_TEST_SHARD: ${{ matrix.shard }}
+      AVE_WINDOWS_TEST_SHARDS: ${{ strategy.job-total }}
       AVE_WINDOWS_TEST_TIERS: ${{ needs.build.outputs.windows_tiers }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1977,7 +1997,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: ${{ fromJSON(needs.build.outputs.macos_shards) }}
     env:
       # Keep bun's package cache and Electron's download cache in the
       # workspace, under the cache keys below.
@@ -2136,7 +2156,7 @@ jobs:
       - *download-test-only-plan-after-docs-impact
       - name: Run macOS permission regressions
         timeout-minutes: 15
-        if: steps.docs-impact.outputs.docs_only != 'true' && (needs.build.outputs.test_only != 'true' || matrix.shard == 1)
+        if: steps.docs-impact.outputs.docs_only != 'true'
         working-directory: ave
         env:
           AVE_CI_TEST_ONLY_PLAN: ${{ needs.build.outputs.test_only == 'true' && format('{0}/ci-plan/ci-plan.json', runner.temp) || '' }}
