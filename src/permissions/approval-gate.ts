@@ -425,6 +425,8 @@ export type ApprovalRequestInput = Omit<
   // policy epoch it was offered at. Memory only, this conversation only.
   readonly shellConversationSubject?: string;
   readonly shellConversationPolicyEpoch?: string;
+  // Host-only: the conversation that keeps this card's "for this conversation" answer when a helper of it asks; read as the answer is stored.
+  readonly answerSessionId?: () => string | undefined;
   // Host-only: this request types one command into the user's own host terminal. Only the desktop window answers it (no remote, plugin,
   // parked observer or away answer), it is never remembered and offers no rule saves. Set by the
   // executor from the sealed terminal target, never by a renderer.
@@ -1000,6 +1002,7 @@ interface PendingEntry {
   // Host-only: the floor a "This session" save on this card answers (never sent to the renderer).
   floorSessionGrant?: FloorSessionGrant & { policyEpoch: string; plan: NonNullable<ApprovalRequestInput["hostShellExecutionPlan"]> };
   shellConversationGrant?: { readonly subject: string; readonly policyEpoch: string };
+  answerSessionId?: ApprovalRequestInput["answerSessionId"];
   hostShellExecutionPlan?: import("./host-shell-execution-plan.js").HostShellExecutionPlan;
   verifiedShellCommand?: import("./verified-shell-command.js").VerifiedShellCommand;
   invocationToolUseId?: string;
@@ -1820,6 +1823,7 @@ export class ApprovalGate implements ApprovalPort {
       floorSessionPolicyEpoch,
       shellConversationSubject,
       shellConversationPolicyEpoch,
+      answerSessionId,
       hostTerminal,
       hostTerminalAfterExternalContent: _requestedAfterExternalContent,
       homeFolderRefused: _requestedHomeFolderRefused,
@@ -1891,11 +1895,15 @@ export class ApprovalGate implements ApprovalPort {
         ...(target === undefined ? {} : { target }), ...(canonicalTarget === undefined ? {} : { canonicalTarget }) };
     }
     const ruleAsk = pendingRuleAsk(req, this);
-    const forceExplicit = ruleAsk !== undefined || requestedForceExplicit || childProvenance !== undefined || requestedOutput !== undefined;
+    // A helper of a conversation answers to it, so its card offers what the conversation's own does; any other child asks for once.
+    const forceExplicit = ruleAsk !== undefined || requestedForceExplicit || childProvenance !== undefined && answerSessionId === undefined || requestedOutput !== undefined;
     if ((requestedUserOwnedSurface !== undefined && (!isUserOwnedSurface(requestedUserOwnedSurface) || !req.sessionId)) ||
       (requestedSurfaceReviewFallback !== undefined && (requestedSurfaceReviewFallback !== true || requestedUserOwnedSurface === undefined))) {
       return rejectBeforeAnswer("Invalid user-owned surface approval");
     }
+    // A card the host forces to the person may still offer the conversation, never always; every other reason to force a card keeps it at once.
+    const conversationAnswerOffered = ruleAsk === undefined && requestedOutput === undefined && (childProvenance === undefined || answerSessionId !== undefined)
+      && req.allowedChoices?.includes("allow-session") === true && !req.allowedChoices.includes("allow-always");
     const userOwnedSurface = !forceExplicit && req.category === "tool" && (req.kind === undefined || req.kind === "tool" || req.kind === "out-of-allowed-dir")
       ? requestedUserOwnedSurface : undefined;
     if (requestedUserOwnedSurface !== undefined && req.evaluationContext?.headless === true) {
@@ -2191,7 +2199,7 @@ export class ApprovalGate implements ApprovalPort {
           }
         : {}),
       allowedChoices:
-        ruleAsk?.conversation ? ["allow-once", "allow-session", "deny-once"]
+        ruleAsk?.conversation || conversationAnswerOffered ? ["allow-once", "allow-session", "deny-once"]
           : userOwnedSurface !== undefined || hostTerminal !== undefined || forceExplicit
             ? ["allow-once", "deny-once"]
             : req.allowedChoices,
@@ -2461,6 +2469,7 @@ export class ApprovalGate implements ApprovalPort {
         ...(gitBashExecutable === undefined ? {} : { gitBashExecutable }),
         ...(floorSessionGrant !== undefined && shellRule?.sessionAllowed === true ? { floorSessionGrant } : {}),
         ...(shellConversationGrant !== undefined && shellRule?.conversationAllowed === true ? { shellConversationGrant } : {}),
+        ...(answerSessionId === undefined ? {} : { answerSessionId }),
         verifiedShellCommand,
         hostShellExecutionPlan: gitBashPlan ?? hostShellExecutionPlan,
         ...(invocationToolUseId === undefined ? {} : { invocationToolUseId }),
@@ -3077,6 +3086,8 @@ export class ApprovalGate implements ApprovalPort {
     persistentAllowAllowed: boolean;
     runStage: ApprovalRequest["runStage"];
     sessionId: string | undefined;
+    /** Whose answer "for this conversation" is: the conversation a helper works for, otherwise the asking session. */
+    answerSessionId: string | undefined;
     projectCwd: string | undefined;
     shellRule: ShellRuleApproval | undefined;
     shellRuleProjectRoot?: ProjectRuleRootBinding;
@@ -3106,6 +3117,7 @@ export class ApprovalGate implements ApprovalPort {
       persistentAllowAllowed: entry.persistentAllowAllowed,
       runStage: entry.runStage,
       sessionId: entry.sessionId,
+      answerSessionId: entry.answerSessionId?.() ?? entry.sessionId,
       projectCwd: entry.projectCwd,
       shellRule: entry.shellRule,
       ...(entry.shellRuleProjectRoot === undefined ? {} : { shellRuleProjectRoot: entry.shellRuleProjectRoot }),

@@ -332,6 +332,86 @@ describe("the boot pass", () => {
   });
 });
 
+describe("the second try after a check that gave no answer in time", () => {
+  const failure = (name: string, extra: Partial<BootInstallReport["failed"][number]> = {}): BootInstallReport["failed"][number] =>
+    ({ key: { kind: "plugin", name, source: "ave" }, message: "could not check the drive", ...extra });
+  const late = failure("local-indexer", { checkTimeout: "gave no answer (ETIMEDOUT)" });
+
+  function boots(...reports: BootInstallReport["failed"][]) {
+    const applyBootInstalls = vi.fn(async () => ({ report: { ...EMPTY_REPORT, failed: reports.shift() ?? [] }, notice: null }));
+    const h = harness({ service: { applyBootInstalls } });
+    const statuses = () => vi.mocked(h.input.publishStatus).mock.calls.map(([status]) => status);
+    return { h, applyBootInstalls, statuses };
+  }
+
+  it("runs the boot installs once more after 30 seconds, and stays installing until then", async () => {
+    const { h, applyBootInstalls, statuses } = boots([late], []);
+    const background = startMarketplaceBackground(h.input);
+    await background.started;
+    expect(statuses()).toEqual([{ phase: "start" }]);
+    await vi.advanceTimersByTimeAsync(29_000);
+    expect(applyBootInstalls).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(applyBootInstalls).toHaveBeenCalledTimes(2);
+    expect(statuses().at(-1)).toEqual({ phase: "complete", installed: [], failed: [] });
+    background.stop();
+  });
+
+  it("reports a second failure and does not try again", async () => {
+    const { h, applyBootInstalls, statuses } = boots([late], [late], [late]);
+    const background = startMarketplaceBackground(h.input);
+    await background.started;
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(applyBootInstalls).toHaveBeenCalledTimes(2);
+    expect(statuses().at(-1)).toEqual({
+      phase: "complete", installed: [], failed: [{ id: "local-indexer", error: "could not check the drive", reason: "check-timeout" }],
+    });
+    background.stop();
+  });
+
+  it.each([
+    ["any other failure", [failure("meeting")]],
+    ["a start that needs approval", [failure("meeting", { consentRequired: "no-backend" })]],
+    ["a check without an answer beside another failure", [late, failure("meeting")]],
+    ["a check without an answer beside a start that needs approval", [late, failure("meeting", { consentRequired: "no-backend" })]],
+  ])("reports %s at once and leaves the retry to the person", async (_name, failed) => {
+    const { h, applyBootInstalls, statuses } = boots(failed);
+    const background = startMarketplaceBackground(h.input);
+    await background.started;
+    expect(statuses().at(-1)).toMatchObject({ phase: "complete", failed: failed.map((item) => ({ id: item.key.name })) });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(applyBootInstalls).toHaveBeenCalledOnce();
+    background.stop();
+  });
+
+  it("is cancelled by a stop, and replaced by a retry of the person", async () => {
+    const stopped = boots([late]);
+    const first = startMarketplaceBackground(stopped.h.input);
+    await first.started;
+    first.stop();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(stopped.applyBootInstalls).toHaveBeenCalledOnce();
+
+    const retried = boots([late], [late]);
+    const second = startMarketplaceBackground(retried.h.input);
+    await second.started;
+    await second.retryBootInstalls();
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(retried.applyBootInstalls).toHaveBeenCalledTimes(2);
+    expect(retried.statuses().at(-1)).toMatchObject({ phase: "complete", failed: [{ id: "local-indexer" }] });
+    second.stop();
+  });
+
+  it("logs what gave no answer", async () => {
+    const { h } = boots([late]);
+    const background = startMarketplaceBackground(h.input);
+    await background.started;
+    expect(vi.mocked(h.input.log.warn).mock.calls.flat().join("\n"))
+      .toContain("plugin/local-indexer@ave: could not check the drive (cause: gave no answer (ETIMEDOUT))");
+    background.stop();
+  });
+});
+
 describe("the update list", () => {
   it("publishes nothing waiting only for the user while notices are off, and still keeps the status", async () => {
     const h = harness({ settings: { updateNotices: false } });

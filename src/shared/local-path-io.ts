@@ -2,6 +2,7 @@ import { accessSync, type BigIntStats, constants, type Dir, existsSync, lstatSyn
 import { resolve, sep, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type DriveIdentity, queryDriveIdentity } from "./windows-drive-locality.js";
+import { windowsPathKindHelperTimeoutIn } from "./windows-path-kind-errors.js";
 import { classifyWindowsSpelling, normalizeWindowsPathSpelling, windowsVolumeRoot } from "./windows-path-spelling.js";
 
 /*
@@ -221,7 +222,11 @@ function driveIdentity(drive: string, decision: Decision): DriveIdentity {
         ? queryDriveIdentity(drive)
         : queryDriveIdentity(drive, decision.resourcePath);
       if (!identity.local && identity.unavailable !== undefined) {
-        throw Object.assign(refused(identity.root), { cause: identity.unavailable });
+        const inTime = windowsPathKindHelperTimeoutIn(identity.unavailable) ? " in time" : "";
+        throw Object.assign(refused(identity.root), {
+          message: `Ave could not check${inTime} whether drive ${drive} is on this computer, so it did not use it.`,
+          cause: identity.unavailable,
+        });
       }
     } catch (error) {
       if (typeof error === "object" && error !== null) driveQueryFailures.set(error, drive);

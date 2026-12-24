@@ -199,7 +199,7 @@ function planCardRule(
     if (edited !== undefined) return fail("one-shot-not-recordable", "This request can only allow this command for this conversation");
     if (answer.displayedVerdictAtApproval !== snapshot.verdictAtApproval) return fail("verdict-mismatch");
     if (!permissionManager) return fail("no-permission-manager");
-    const sessionId = snapshot.sessionId;
+    const sessionId = snapshot.answerSessionId;
     if (sessionId === undefined) return fail("missing-session", "This request has no conversation session");
     const assertConversationGrantCurrent = (): void => {
       if (permissionManager.getPolicyEpoch() !== conversationGrant.policyEpoch) throw new Error("The approval changed before the conversation allow could be saved");

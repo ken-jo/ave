@@ -1254,7 +1254,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
         await recordApproval(snapshot.toolName, canonicalArgs, snapshot.source, {
           decision,
           scope,
-          ...(scope === "session" || scope === "run" ? { sessionId: snapshot.sessionId } : {}),
+          ...(scope === "session" || scope === "run" ? { sessionId: scope === "session" ? snapshot.answerSessionId : snapshot.sessionId } : {}),
           ...(snapshot.projectCwd === undefined || scope === "global" || scope === "run" ? {} : { projectCwd: snapshot.projectCwd }),
           verdictAtApproval,
           nlJustification: typeof nlJustification === "string" ? nlJustification : null,

@@ -33,6 +33,7 @@ import { createReadToolResultChunkTool } from "../tools/tool-result-chunk.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "../permissions/stage-workspace-binding.js";
 import { isUnattendedReadTool } from "../tools/base.js";
 import type { Tool } from "../tools/base.js";
+import type { ConversationAnswers } from "../tools/executor-contract.js";
 import { TOOL_SEARCH_TOOL_NAME, type ToolRegistry } from "../tools/registry.js";
 import { type MemoryManager } from "../memory/memory-manager.js";
 import { errorMessage } from "../shared/error-message.js";
@@ -235,6 +236,8 @@ export interface SubAgentSpawnInput {
   includeModePreamble?: boolean;
   /** Trusted host execution mode; never accepted from the child model. */
   background?: boolean;
+  /** Host-only: what the person allowed in the conversation this run helps; absent for work of a phone, another computer, a schedule or a template. */
+  conversationAnswers?: ConversationAnswers;
   /** Host-only: the instructions quote data that came from files, so the child's first turn starts at that trust origin. */
   hostInputTaint?: "file-content";
   /** Host-only: marks the child as one stage of an unattended workflow run. Minted by the stage scheduler, never by a model or a renderer. */
@@ -1001,7 +1004,7 @@ export function makeSubAgentApprovalAdapter<T extends ApprovalPort & PendingAnsw
       ...safeReq,
       // Child provenance makes the gate require explicit consent. A regular host-shell ask
       // must carry the matching one-shot choices while retaining its exact native binding.
-      ...(provenance !== null && safeReq.hostShellExecutionPermitBinding !== undefined &&
+      ...(provenance !== null && safeReq.answerSessionId === undefined && safeReq.hostShellExecutionPermitBinding !== undefined &&
         !safeReq.forceExplicit && safeReq.allowedChoices === undefined
         ? { forceExplicit: true, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false }
         : {}),
@@ -3137,6 +3140,7 @@ export class SubAgentRunner {
         }
         // The other projects of this computer are not part of what was permitted.
         if (input.ownComputer) childDeps.getAdditionalDirectories = () => [];
+        childDeps.helpedConversation = input.conversationAnswers;
         const child = new ConversationLoop(childDeps);
         childForAbort = child;
         child.initializeConversation(
@@ -3585,6 +3589,7 @@ export class SubAgentRunner {
     originSessionId?: string,
     spawnId?: string,
     background = false,
+    conversationAnswers?: ConversationAnswers,
   ): Promise<SubAgentSpawnResult> {
     return await this.resumeWithPolicy(
       resumeId,
@@ -3594,6 +3599,8 @@ export class SubAgentRunner {
       originSessionId,
       spawnId,
       background,
+      undefined,
+      conversationAnswers,
     );
   }
 
@@ -3847,6 +3854,7 @@ export class SubAgentRunner {
     spawnId?: string,
     background = false,
     executionPolicy?: SubAgentExecutionPolicy,
+    conversationAnswers?: ConversationAnswers,
   ): Promise<SubAgentSpawnResult> {
     // In-flight lock: fail-closed if a resume for THIS session is already running. Checked before any load so
     // two concurrent resumes cannot both read the same pre-increment metadata (lost-update on the counters).
@@ -3893,6 +3901,7 @@ export class SubAgentRunner {
       spawnId,
       background,
       executionPolicy,
+      conversationAnswers,
       attempt,
     ));
     attempt.promise = runPromise;
@@ -3915,6 +3924,7 @@ export class SubAgentRunner {
     spawnId: string | undefined,
     background: boolean,
     executionPolicy: SubAgentExecutionPolicy | undefined,
+    conversationAnswers: ConversationAnswers | undefined,
     attempt: InFlightResumeAttempt & { releaseCheckpointChild?: () => void },
   ): Promise<SubAgentSpawnResult> {
     const cancellation = new AbortController();
@@ -4168,6 +4178,7 @@ export class SubAgentRunner {
       includeAgentSend: true,
     });
 
+    childDeps.helpedConversation = conversationAnswers;
     child = new ConversationLoop(childDeps);
     child.replaceSessionIdentity(resumeId);
     // Rebuild the live route for this identity without carrying a window through suspension.

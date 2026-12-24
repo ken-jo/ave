@@ -11,6 +11,7 @@ import { ConversationLoop, type ConversationLoopDeps } from "../conversation-loo
 import type { GenericMessage } from "../llm/types.js";
 import { SUMMARY_TEMPLATE_HEADERS_V1 } from "../structured-compact.js";
 import { makeConversationLoopDeps, makeConversationLoopMemoryManager } from "./conversation-loop-test-helpers.js";
+import { answeredModelList } from "../../shared/__tests__/fake-llm-settings.js";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -33,6 +34,7 @@ it("keeps an untitled conversation's first-request title through real compaction
   const llm = structuredClone(DEFAULT_SETTINGS.llm);
   llm.provider = "claude";
   llm.vendors.claude = { ...getLlmVendorSettings(llm.vendors, "claude"), model: "chat-model", contextWindow: 4_096 };
+  llm.modelListCache = answeredModelList("claude", undefined, undefined, "chat-model");
   const get = deps.settingsService.get.bind(deps.settingsService);
   deps.settingsService = { ...deps.settingsService, get: (key: string) => key === "llm" ? llm : get(key as never) } as ConversationLoopDeps["settingsService"];
   const loop = new ConversationLoop(deps);

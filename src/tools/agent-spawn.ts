@@ -356,6 +356,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               originSessionId,
               spawnId,
               background,
+              ctx.conversationAnswers,
             )
           : await runner.spawn(
               {
@@ -365,6 +366,7 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
                 originSessionId,
                 background,
                 projectRoot: ctx.cwd,
+                ...(ctx.conversationAnswers && { conversationAnswers: ctx.conversationAnswers }),
               },
               callbacks,
             );

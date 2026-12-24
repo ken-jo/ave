@@ -213,6 +213,7 @@ describe("ave:mcp:call-tool — allowed calls take the gated backend", () => {
     expect(callFromApp).toHaveBeenCalledWith("acme_open", { id: 7 }, {
       appSessionId: "mcp-app:acme-cards:0:0",
       expectedGenerationId: LOOPBACK_GENERATION,
+      pagePluginId: "acme-cards",
     });
     expect(invokePluginTool).not.toHaveBeenCalled();
   });
@@ -248,6 +249,7 @@ describe("ave:mcp:call-tool — allowed calls take the gated backend", () => {
     expect(callFromApp).toHaveBeenCalledWith("acme_open", {}, {
       appSessionId: "mcp-app:acme-cards:0:0",
       expectedGenerationId: LOOPBACK_GENERATION,
+      pagePluginId: "acme-cards",
     });
   });
 
@@ -273,6 +275,7 @@ describe("ave:mcp:call-tool — allowed calls take the gated backend", () => {
       appSessionId: "mcp-app:acme-cards:0:0",
       origin: "mcp-app",
       expectedGenerationId: LOOPBACK_GENERATION,
+      pagePluginId: "acme-cards",
     });
     expect(callFromApp).toHaveBeenCalledWith(
       "acme_write",
@@ -281,6 +284,7 @@ describe("ave:mcp:call-tool — allowed calls take the gated backend", () => {
         appSessionId: "mcp-app:acme-cards:0:0",
         operationGrantToken: "host-one-shot-token",
         expectedGenerationId: LOOPBACK_GENERATION,
+        pagePluginId: "acme-cards",
       },
     );
   });
@@ -305,6 +309,7 @@ describe("ave:mcp:call-tool — allowed calls take the gated backend", () => {
       appSessionId: "mcp-app:acme-cards:0:0",
       origin: "mcp-app",
       expectedGenerationId: LOOPBACK_GENERATION,
+      pagePluginId: "acme-cards",
     });
     expect(callFromApp).toHaveBeenCalledWith(
       "acme_write",
@@ -313,6 +318,7 @@ describe("ave:mcp:call-tool — allowed calls take the gated backend", () => {
         appSessionId: "mcp-app:acme-cards:0:0",
         operationGrantToken: "host-one-shot-token",
         expectedGenerationId: LOOPBACK_GENERATION,
+        pagePluginId: "acme-cards",
       },
     );
   });

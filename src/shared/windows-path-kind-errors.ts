@@ -32,10 +32,20 @@ export function windowsPathKindHelperUnavailable(message: string, code?: string)
 
 /** True when `error` or any error in its cause chain carries the marker, so a wrapper never hides a helper failure. */
 export function isWindowsPathKindHelperUnavailable(error: unknown): boolean {
+  return helperFailureIn(error) !== undefined;
+}
+
+/** The helper failure in `error`'s cause chain when the helper did not answer in time; one that is missing or could not start is not. */
+export function windowsPathKindHelperTimeoutIn(error: unknown): Error | undefined {
+  const failure = helperFailureIn(error);
+  return failure?.code === "ETIMEDOUT" ? failure : undefined;
+}
+
+function helperFailureIn(error: unknown): NodeJS.ErrnoException | undefined {
   const seen = new Set<unknown>();
   for (let current = error; typeof current === "object" && current !== null && !seen.has(current); current = (current as { cause?: unknown }).cause) {
-    if ((current as Record<symbol, unknown>)[HELPER_UNAVAILABLE] === true) return true;
+    if ((current as Record<symbol, unknown>)[HELPER_UNAVAILABLE] === true) return current as NodeJS.ErrnoException;
     seen.add(current);
   }
-  return false;
+  return undefined;
 }

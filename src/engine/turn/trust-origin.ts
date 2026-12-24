@@ -87,28 +87,52 @@ export function otherPrincipalOf(origin: ToolTrustOrigin, approvalReasonPrefix?:
  * other principal in it than the content its own built-in file reads returned. Pasted text and attachments make the turn start
  * tainted. Web and extension results count when their tool ran: a call the host refused first brought nothing in. The memory rule still counts it.
  */
-export function onlyFileReadsAddedContent(turn: {
-  inputOrigin: ChatInputOrigin;
-  keyboardVerified: boolean;
-  /** A run under owner-away or routine authority, or the turn of a sub-agent that is not itself such a job. */
-  delegated: boolean;
-  remoteControllerAuthority: RemoteControllerAuthority | undefined;
+export function onlyFileReadsAddedContent(turn: PersonsTurn & {
   startTrustOrigin: ToolTrustOrigin;
   trustOrigin: ToolTrustOrigin;
-  approvalReasonPrefix: string | undefined;
-  stagedOrigin: string | null;
   taintReasons: ReadonlySet<MemoryCaptureTaintReason>;
   /** Web or extension content, saved memory, a command that contacted a host or ran without isolation, or such content in a turn this one resumes. */
   tookOtherContent: boolean;
 }): boolean {
-  // A queued message is the user's own and carries no fresh keyboard proof.
-  const queued = turn.inputOrigin === "queue-auto";
+  const helps = isHelpersTurn(turn);
+  return (helps || isPersonsTurn(turn)) && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
+    && turn.trustOrigin === "file-content"
+    && [...turn.taintReasons].every((reason) => reason === "external-tool-result" || (helps || turn.inputOrigin === "queue-auto") && reason === "non-keyboard-origin") && !turn.tookOtherContent;
+}
+
+/**
+ * Whether what the person allowed for the conversation still holds in this turn, whatever files, pages or extensions it read (owner decision
+ * 2026-12-24). Not in a turn another agent, a phone or a job started, nor once an agent's message is in it.
+ */
+export function conversationAnswersHold(turn: PersonsTurn & {
+  trustOrigin: ToolTrustOrigin;
+}): boolean {
+  return (isHelpersTurn(turn) || isPersonsTurn(turn)) && !isOwnComputerJob(turn.remoteControllerAuthority) && turn.trustOrigin !== "agent-message";
+}
+
+interface PersonsTurn {
+  inputOrigin: ChatInputOrigin;
+  keyboardVerified: boolean;
+  /** A run under owner-away or routine authority, or the turn of a sub-agent that is not itself such a job. */
+  delegated: boolean;
+  /** A sub-agent that such a turn started works for the same conversation. */
+  helper: boolean;
+  remoteControllerAuthority: RemoteControllerAuthority | undefined;
+  approvalReasonPrefix: string | undefined;
+  stagedOrigin: string | null;
+}
+
+function isHelpersTurn(turn: PersonsTurn): boolean {
+  return turn.helper && turn.inputOrigin === "llm-tool-arg" && turn.remoteControllerAuthority === undefined
+    && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin);
+}
+
+function isPersonsTurn(turn: PersonsTurn): boolean {
   // The user wrote the job on another of their computers, or sent the turn over their remote connection; any other remote controller keeps the floor.
   const ownComputer = isOwnComputerJob(turn.remoteControllerAuthority) || isRemoteConnection(turn.remoteControllerAuthority);
-  return (turn.keyboardVerified || queued || ownComputer) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
-    && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
-    && turn.trustOrigin === "file-content" && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin)
-    && [...turn.taintReasons].every((reason) => reason === "external-tool-result" || queued && reason === "non-keyboard-origin") && !turn.tookOtherContent;
+  // A queued message is the user's own and carries no fresh keyboard proof.
+  return (turn.keyboardVerified || turn.inputOrigin === "queue-auto" || ownComputer) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
+    && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin);
 }
 
 /**
@@ -226,6 +250,7 @@ export class RunTrustCell {
       ...options,
       permissionContext: {
         ...base,
+        ...(base.conversationAnswers && { conversationAnswers: { ...base.conversationAnswers, onlyFileReads: false } }),
         trustOrigin,
         // The caller already decided the initial principal. Derive new evidence only after an inner advance.
         otherPrincipal: base.otherPrincipal === true || options.approvalReasonPrefix !== undefined ||

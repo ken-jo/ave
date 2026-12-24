@@ -1624,6 +1624,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "bootstrapStatusPill.pendingReview": "익스텐션 소스 파일을 검토해야 설치할 수 있습니다.",
   "bootstrapStatusPill.skippedE2eIsolated": "격리된 테스트 모드에서는 매니지드 익스텐션 부트스트랩을 실행하지 않습니다.",
   "bootstrapStatusPill.singlePluginFailed": "{id} 익스텐션을 설치하지 못했습니다.",
+  "bootstrapStatusPill.checkTimeout": "Ave가 드라이브를 제시간에 확인하지 못해 {names} 익스텐션을 설치하지 못했습니다.",
   "bootstrapStatusPill.multiplePluginsFailed": "익스텐션 {count}개를 설치하지 못했습니다.",
   "bootstrapStatusPill.pendingReviewDetail": "검토하기 전에는 다시 시도해도 같은 결과입니다. 설정 > {tabPermissions} > {homeTrustTitle}에서 검토하세요.",
   "bootstrapStatusPill.consentRequired": "{names}을(를) 격리해서 실행할 수 없어 설치하지 않았습니다.",
