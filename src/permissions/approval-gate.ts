@@ -809,11 +809,11 @@ function sameHostShellExecutionPermitBinding(
 
 // The Plan-B binding is deliberately renderer-invisible, but it must describe exactly the shell action the renderer is asked to approve. Otherwise an in-process caller could present a benign request while retaining a binding for a different plain-host spawn. Normalize only the schema-relevant shell fields so an omitted default timeout has the same meaning on both sides.
 /**
- * A command that its plan does not prove isolated, of any card kind. Isolation is turned off at this computer only (owner decision
- * 2026-12-24), so a paired one allows no more than this command.
+ * A command card whose plan does not prove isolation. A rule that lets it run so is made at this computer only (owner decision
+ * 2026-12-24). An extension tool that declares itself a shell has no command rule; its allows are ordinary ones.
  */
-function runsWithoutIsolation({ toolCategory, executionPlan }: Pick<ApprovalRequest, "toolCategory" | "executionPlan">): boolean {
-  return toolCategory === "shell" && executionPlan?.sandboxed !== true;
+function runsWithoutIsolation({ toolCategory, executionPlan, shellRule }: Pick<ApprovalRequest, "toolCategory" | "executionPlan" | "shellRule">): boolean {
+  return toolCategory === "shell" && shellRule !== undefined && executionPlan?.sandboxed !== true;
 }
 
 function matchesHostShellExecutionPermitBindingRequest(

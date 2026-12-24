@@ -649,10 +649,11 @@ async function runToolInvocationAttempt(
       args: AuditToolCallArgs,
     ): Promise<void> => {
       const registeredTool = services.toolRegistry.findByName(toolUse.name);
+      const fromOtherController = permissionContext?.remoteControllerAuthority !== undefined && !isRemoteConnection(permissionContext.remoteControllerAuthority);
       const invocationRef = registeredTool && permissionContext?.trustOrigin && makeRecentlyDeniedInvocationRef(toolUse.input, {
         cwd: executionCwd, toolUseId: toolUse.id,
         pluginId: registeredTool.pluginId, mcpServerId: registeredTool.mcpServerId,
-        replayOrigin: { trustOrigin: permissionContext.trustOrigin, remoteController: permissionContext.remoteControllerAuthority !== undefined,
+        replayOrigin: { trustOrigin: permissionContext.trustOrigin, remoteController: fromOtherController,
           otherPrincipal: permissionContext.otherPrincipal === true || approvalReasonPrefix !== undefined || permissionContext.floor?.code === "other-principal" || isStagedTurnSource(overlayTriggerOrigin),
           ...(isStagedTurnSource(overlayTriggerOrigin) ? { overlayTriggerOrigin: overlayTriggerOrigin! } : {}),
         },
@@ -668,7 +669,9 @@ async function runToolInvocationAttempt(
           const result = await services.executeReplay({ ...toolUse, id: randomUUID(), input: structuredClone(inputSnapshot) }, {
             sessionId, executionCwd, replayRootBinding, approvalReasonPrefix,
             ...(invocationRef.replayOrigin!.overlayTriggerOrigin === undefined ? {} : { overlayTriggerOrigin: invocationRef.replayOrigin!.overlayTriggerOrigin }),
-            permissionContext: { ...permissionContext!, trustOrigin: invocationRef.replayOrigin!.trustOrigin, otherPrincipal: invocationRef.replayOrigin!.otherPrincipal, headless: false, ownerUnattended: false, approvalSurface: undefined, manualRerun: true },
+            permissionContext: { ...permissionContext!,
+              // The person at this computer runs it again; the owner's connection that sent it may have ended.
+              ...(fromOtherController ? {} : { remoteControllerAuthority: undefined }), trustOrigin: invocationRef.replayOrigin!.trustOrigin, otherPrincipal: invocationRef.replayOrigin!.otherPrincipal, headless: false, ownerUnattended: false, approvalSurface: undefined, manualRerun: true },
           });
           if ("is_error" in result && result.is_error) throw new Error("The manual rerun was denied or failed");
           return result;

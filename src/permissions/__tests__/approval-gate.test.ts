@@ -2252,6 +2252,16 @@ describe("a conversation shown on a paired computer", () => {
     await waiting;
   });
 
+  it("offers there every allow for an extension tool that declares itself a shell", async () => {
+    const { laptop, gate, answer, away } = setup();
+    const waiting = gate.requestAndWait(makeRequest({ id: "extension-shell", sessionId, toolName: "run_job", source: "plugin", toolCategory: "shell" }));
+    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
+    expect(card?.noSavedAllow).toBeUndefined();
+    expect(gate.connectionHolding("extension-shell", away)).toBeUndefined();
+    await answer(away, card);
+    await waiting;
+  });
+
   it("asks there for the input that an extension wants during a turn", async () => {
     const { desk, laptop, gate, answer, away } = setup();
     const waiting = runWithAgentObservationTurn({ sessionId, turnId: "turn" }, () =>
