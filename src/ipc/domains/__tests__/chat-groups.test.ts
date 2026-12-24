@@ -1511,6 +1511,10 @@ describe("ave:chat:* across several main windows", () => {
       expect(moves(desk)).toEqual([{ chatGroupId: MAIN_CHAT_GROUP_ID, sessionId, movedTo: { computer: "Laptop" } }]);
       expect(approvalSurfaceRegistry.resolve(sessionId)).toBe(testSurface(remote.window.webContents));
       expect(appState.hasConversations(remote.window.webContents as never)).toBe(true);
+      expect(appState.hasRunningConversation(remote.window.webContents as never)).toBe(true);
+      main.hasActiveTurn = () => false;
+      expect(appState.hasRunningConversation(remote.window.webContents as never)).toBe(false);
+      main.hasActiveTurn = () => true;
       expect(main.abortCurrentTurn).not.toHaveBeenCalled();
       expect(main.sessionId).toBe(sessionId);
       await vi.waitFor(() => expect(onLoopCleaned).toHaveBeenCalledWith("window-20:main"));

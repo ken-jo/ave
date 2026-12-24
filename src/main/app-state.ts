@@ -138,13 +138,18 @@ export function isSecondaryMainWindowContents(contents: unknown): boolean {
 // Which renderer shows a conversation. Installed by the chat IPC domain, which owns the chat groups; it answers the renderer whose tile holds
 // `sessionId`, or null when no tile holds it.
 type SessionContentsLookup = (sessionId: string) => WebContents | null;
-let conversationsIn: ((contents: WebContents) => boolean) | null = null;
-export function setConversationsIn(value: ((contents: WebContents) => boolean) | null): void {
+type ConversationsIn = (contents: WebContents) => { readonly begun: boolean; readonly running: boolean };
+let conversationsIn: ConversationsIn | null = null;
+export function setConversationsIn(value: ConversationsIn | null): void {
   conversationsIn = value;
 }
 /** Whether a window still shows a conversation that has begun. */
 export function hasConversations(contents: WebContents): boolean {
-  return conversationsIn?.(contents) ?? false;
+  return conversationsIn?.(contents).begun ?? false;
+}
+/** Whether a turn runs in a conversation of a window. */
+export function hasRunningConversation(contents: WebContents): boolean {
+  return conversationsIn?.(contents).running ?? false;
 }
 let sessionContentsLookup: SessionContentsLookup | null = null;
 export function setSessionContentsLookup(value: SessionContentsLookup | null): void {

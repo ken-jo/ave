@@ -5,7 +5,7 @@ import type { RemoteUse } from "../../../shared/own-computers.js";
 export function describeRemoteUse(t: ReturnType<typeof useTranslation>["t"], { connected, conversations, terminals }: RemoteUse): string {
   return [
     connected && t("connections.inUse"),
-    conversations && t("connections.conversationOpen"),
+    conversations && t(connected ? "connections.conversationOpen" : "connections.conversationRunning"),
     terminals > 0 && t("connections.terminalsOpen", { count: terminals }),
   ].filter(Boolean).join(" · ");
 }

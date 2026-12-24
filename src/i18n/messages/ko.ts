@@ -2239,6 +2239,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "connections.jobWaiting": "차례를 기다리는 중",
   "connections.inUse": "지금 사용 중",
   "connections.conversationOpen": "대화 열림",
+  "connections.conversationRunning": "대화 진행 중",
   "connections.terminalsOpen": "터미널 {count}개 열림",
   "connections.usedFrom": "{name}에서 사용 중",
   "connections.openFrom": "{name}에서 연 작업 있음",

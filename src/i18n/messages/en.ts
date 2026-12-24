@@ -2237,6 +2237,7 @@ export const en = {
   "connections.jobWaiting": "Waiting its turn",
   "connections.inUse": "In use now",
   "connections.conversationOpen": "conversation open",
+  "connections.conversationRunning": "conversation running",
   "connections.terminalsOpen": "terminals open: {count}",
   "connections.usedFrom": "In use from {name}",
   "connections.openFrom": "Work open from {name}",

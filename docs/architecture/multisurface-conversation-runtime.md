@@ -478,7 +478,8 @@ come down one stream. Both pass a hidden window of the opened computer
 - **The clipboard.** The page may write to the clipboard of the computer in front and
   never read it. Text is pasted by the person's own paste; pictures and files are not.
 - **The opened computer says so.** The title band and the row of the connection name who
-  works here and what is open: a conversation, terminals, also after the view closed.
+  works here and what is open: a conversation, terminals. After the view closed they name
+  what is left of it, a turn that still runs and open terminals, and go when nothing is.
   Both end the connection.
 
 ### Jobs from another of the owner's computers

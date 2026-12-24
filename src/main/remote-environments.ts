@@ -18,7 +18,7 @@ import type { MainWindow } from "./main-window-host.js";
 import type { RemoteEnvironment } from "./remote-environment-admission.js";
 import { sendScreenDocument, sendScreenFile } from "./remote-environment-files.js";
 import { settingsForRemoteScreen } from "./remote-environment-settings.js";
-import { hasConversations } from "./app-state.js";
+import { hasConversations, hasRunningConversation } from "./app-state.js";
 import { openRemoteWindow } from "./remote-environment-window.js";
 import { RemoteTerminalOutput } from "./remote-terminal-output.js";
 import { countRunningTerminals, holdTerminalOutput } from "./terminal/pty-manager.js";
@@ -39,6 +39,7 @@ const OF_THE_PAGE: ReadonlySet<string> = new Set([
 const UNSEEN_MS = 10 * 60_000;
 /** How soon the change of what is open shows at this computer. */
 const USE_CHANGE_MS = 250;
+const CLOSED_VIEW_CHECK_MS = 2_000;
 type CallAnswer = { readonly value: unknown } | { readonly error: string };
 type WithoutPlace<T> = T extends unknown ? Omit<T, "at"> : never;
 
@@ -97,8 +98,11 @@ class OpenScreen {
 
   /** What is open from the other computer; null when nothing is. */
   use(): RemoteUse | null {
-    if (this.window.isDestroyed() || (!this.stream && !this.keepsWork())) return null;
-    return { connected: this.stream !== null, conversations: hasConversations(this.window.webContents), terminals: countRunningTerminals(this.window.id) };
+    if (this.window.isDestroyed()) return null;
+    const connected = this.stream !== null;
+    const conversations = connected ? hasConversations(this.window.webContents) : hasRunningConversation(this.window.webContents);
+    const terminals = countRunningTerminals(this.window.id);
+    return connected || conversations || terminals > 0 ? { connected, conversations, terminals } : null;
   }
 
   /** A new page starts here; what the one before it missed is of no use to it. */
@@ -200,7 +204,10 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
     if (useChecked) return;
     useChecked = setTimeout(() => {
       useChecked = undefined;
-      const present = JSON.stringify([...byContents.values()].map((screen) => [screen.environment.id, screen.use()]));
+      const uses = [...byContents.values()].map((screen) => [screen.environment.id, screen.use()] as const);
+      // Nothing tells when the last turn of a closed view has ended.
+      if (uses.some(([, use]) => use && !use.connected && use.conversations)) setTimeout(checkUse, CLOSED_VIEW_CHECK_MS).unref();
+      const present = JSON.stringify(uses);
       if (present === useTold) return;
       useTold = present;
       for (const listener of listeners) listener();

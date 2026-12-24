@@ -163,6 +163,8 @@ describe("the list", () => {
     await show({ incoming: [{ ...STUDIO, use: { connected: false, conversations: false, terminals: 1 } }] });
     expect(row()).toHaveTextContent("터미널 1개 열림");
     expect(row()).not.toHaveTextContent("사용 중");
+    await show({ incoming: [{ ...STUDIO, use: { connected: false, conversations: true, terminals: 0 } }] });
+    expect(row()).toHaveTextContent("대화 진행 중");
     fireEvent.click(screen.getByRole("button", { name: "studio 원격 연결 끊기" }));
     expect(await answerDialog("끊기")).toContain("거기서 시작한 대화 차례가 중단됩니다");
     await waitFor(() => expect(own.cut).toHaveBeenLastCalledWith("i1"));

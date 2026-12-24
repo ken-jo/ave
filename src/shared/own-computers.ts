@@ -31,6 +31,7 @@ export interface OwnComputersSnapshot {
 export interface RemoteUse {
   /** Its window shows this computer now. */
   readonly connected: boolean;
+  /** One is open in its window, or, once that window is closed, a turn still runs in one. */
   readonly conversations: boolean;
   readonly terminals: number;
 }

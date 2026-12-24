@@ -838,8 +838,11 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     const holder = activeGroupHolding(sessionId);
     return (holder && contentsOf(holder)) ?? null;
   });
-  setConversationsIn((contents) => chatGroupRuntimes(lifecycle?.active()).some((group) => group.place?.sender === contents
-    && (group.surfaceRuntime.activity.isBusy() || group.loop.hasActiveTurn() || group.loop.getHistory().length > 0)));
+  setConversationsIn((contents) => {
+    const groups = [...chatGroupRuntimes(lifecycle?.active())].filter((group) => group.place?.sender === contents);
+    const running = groups.some((group) => group.surfaceRuntime.activity.isBusy() || group.loop.hasActiveTurn());
+    return { running, begun: running || groups.some((group) => group.loop.getHistory().length > 0) };
+  });
   // A connected schedule's turn, through the host-submitted path goal revival uses. It runs only in a free tile (the main conversation
   // counts, with or without a window; an ask follows the approval gate's usual surface rules); a busy tile is skipped, never queued. The
   // routine wiring's policy context carries the withheld session authority into runStreamedTurn, and ConversationLoop.runTurn keeps it

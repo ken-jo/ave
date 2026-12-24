@@ -248,11 +248,34 @@ describe("the screen of an opened computer", () => {
     expect(changed).toHaveBeenCalledTimes(4);
   });
 
+  it("names after its view closed only a conversation whose turn still runs, and nothing once it has ended", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => { setConversationsIn(null); vi.useRealTimers(); });
+    let running = true;
+    setConversationsIn(() => ({ begun: true, running }));
+    const { environments, windows, open } = setup();
+    const changed = vi.fn();
+    environments.subscribe(changed);
+    const { stream } = await open();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(environments.use("laptop")).toEqual({ connected: true, conversations: true, terminals: 0 });
+    stream.res.destroy();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(environments.use("laptop")).toEqual({ connected: false, conversations: true, terminals: 0 });
+    changed.mockClear();
+    running = false;
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(changed).toHaveBeenCalledOnce();
+    expect(environments.use("laptop")).toBeNull();
+    // The window itself still waits for the page to come back.
+    expect(windows[0]?.gone).toBe(false);
+  });
+
   it("ends the window of a closed view once no conversation is left in it", async () => {
     vi.useFakeTimers();
     onTestFinished(() => { setConversationsIn(null); vi.useRealTimers(); });
     let left = true;
-    setConversationsIn(() => left);
+    setConversationsIn(() => ({ begun: left, running: false }));
     const { windows, open, post } = setup();
     const { stream } = await open();
     await vi.advanceTimersByTimeAsync(60 * 60_000);
