@@ -2300,8 +2300,8 @@ otherwise requires explicit approval and locks user-policy editing; see
 | `ave:marketplace:sources:reveal` | `id` (a folder source's; never a path) | `null`, after the shell shows the folder |
 | `ave:marketplace:catalog:list` | `{ kind?; sourceId?; query?; installedOnly? }` | `CatalogRow[]` |
 | `ave:marketplace:package:detail` | `PackageKey` | `PackageDetail` (versions, compatibility, provenance, authority, rung preview) |
-| `ave:marketplace:install:plan` | `PackageKey & { version? }` | `InstallPlan` (includes `snapshotCommit`, `versionCommit`) |
-| `ave:marketplace:install:execute` | `{ planId }` | `InstallResult` |
+| `ave:marketplace:install:plan` | `PackageKey & { version? }` | `InstallPlan` (includes `snapshotCommit`, `versionCommit`; for an extension, `backgroundWork` read from the staged package, which the plan keeps for the install) |
+| `ave:marketplace:install:execute` | `(planId, componentConsents?, shownBackgroundWork?)` | `InstallResult`; the shown `backgroundWork.reviewSha256` approves that background work, and without it none is approved |
 | `ave:marketplace:update:plan` | `PackageKey` | `UpdatePlan` (commit range, authority delta, pending rewrite) |
 | `ave:marketplace:uninstall` | `PackageKey` | `UninstallResult` |
 | `ave:marketplace:direct:preview` | `{ input; subdir?; ref? } \| { serverJson: string } \| { mcpConfig: string }` | `DirectPackagePreview` |

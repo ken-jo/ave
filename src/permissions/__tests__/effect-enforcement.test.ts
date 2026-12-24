@@ -287,7 +287,7 @@ describe("standalone frames run only the approved background scope", () => {
   });
 });
 
-describe("standalone frames take only the asks the enable card answers", () => {
+describe("standalone frames take only the asks an approved background scope answers", () => {
   const standalone = (toolName: string) => ({ headless: false, standalone: true, toolName }) as const;
   const asking = (result: Record<string, unknown>) => {
     const real = permissionManager.checkDetailed.bind(permissionManager);
