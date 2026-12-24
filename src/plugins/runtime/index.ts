@@ -84,6 +84,7 @@ import type { FloatingDockErrorCode, ResolvedFloatingSurface } from "../../main/
 import type { InvocationOrigin } from "./origin-chain.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
+import { retryOnFileLock } from "../../lib/transient-fs-lock-retry.js";
 
 const log = createLogger("plugin-runtime");
 
@@ -7933,6 +7934,16 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     });
   }
 
+  /**
+   * Save a kept switch-on that did not take place as off. Nobody repeats this save, so one locked registry file must not
+   * leave it on for the next start of Ave. The caller holds the install lock, which a new switch-on waits for. Quitting keeps it on.
+   */
+  private saveKeptEnableAsOff(pluginId: string): Promise<void> {
+    return retryOnFileLock(async () => {
+      if (!this.isShuttingDown()) await this.savePluginEnabled(this.getPluginInstallClaim(pluginId) ?? null, false);
+    }, 3);
+  }
+
   private async changePluginEnabled(
     pluginId: string, enabled: boolean, retirementOnly = false, kept?: { readonly enable: boolean },
   ): Promise<void> {
@@ -8199,7 +8210,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
               });
             } catch (error) {
               // The switch shows off after a refused start, so a start of Ave must not bring it back on. Quitting is no refusal.
-              if (savedOn && !persisted && !this.isShuttingDown()) await this.savePluginEnabled(installClaim, false);
+              if (savedOn && !persisted) await this.saveKeptEnableAsOff(canonicalPluginId);
               throw error;
             }
             this.inactivePluginIds.delete(canonicalPluginId);
@@ -8252,7 +8263,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
         await withPluginInstallLock(canonicalPluginId, async () => {
           if (!awaited.enable || this.isShuttingDown()) return;
           awaited.enable = false;
-          await this.savePluginEnabled(this.getPluginInstallClaim(canonicalPluginId) ?? null, false);
+          await this.saveKeptEnableAsOff(canonicalPluginId);
         });
         throw error;
       }).finally(() => {
