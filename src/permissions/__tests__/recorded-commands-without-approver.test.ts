@@ -1,7 +1,8 @@
 // Commands an agent sent in runs nobody attended (heredoc bodies shortened), each refused then although the mode was Allow.
 import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { join, resolve } from "node:path";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { configureHostResources } from "../../main/host-resources.js";
 import { PermissionManager } from "../permission-manager.js";
 import { PermissionTestResources } from "./test-resources.js";
 
@@ -11,7 +12,10 @@ vi.mock("../../workload/runtime.js", async original => ({
 }));
 
 const resources = new PermissionTestResources();
+beforeAll(() => configureHostResources({ resourcePath: resolve("resources"), isPackaged: false }));
 afterEach(() => resources.cleanup());
+// The recorded commands name Linux folders. Windows has none of them outside a guest, `/tmp` included.
+const WINDOWS = process.platform === "win32";
 
 const AFTER_A_READ: [string, string][] = [
   ["a calendar file", "cat > /app/meeting_scheduled.ics << 'EOF'\nBEGIN:VCALENDAR\nATTENDEE;CN=Alice;RSVP=TRUE:mailto:alice@example.com\nEND:VCALENDAR\nEOF\nls -l /app/meeting_scheduled.ics && cat /app/meeting_scheduled.ics"],
@@ -45,7 +49,7 @@ describe("recorded commands that were refused without a read", () => {
     expect(check(BRACED_FOLDERS, { ...guest, ...who }).decision).toBe("allow");
   });
 
-  it.each([[NOBODY], [{ ...NOBODY, ...READ }], [{}]])("both run on this computer without isolation, where the folder is read here", (who) => {
+  it.skipIf(WINDOWS).each([[NOBODY], [{ ...NOBODY, ...READ }], [{}]])("both run on this computer without isolation, where the folder is read here", (who) => {
     const folder = join(realpathSync.native(resources.makeTmpDir("ave-recorded-bare-")), "git");
     const here = BARE_REPOSITORY.replaceAll(" /git", ` ${folder}`);
     expect(check(here, { ...ROUTES["no isolation"], ...who }).decision).toBe("allow");
@@ -81,7 +85,7 @@ describe("a new repository on this computer", () => {
 
   const COMMIT = "git add . && git -c user.email=t@t -c user.name=t commit -qm main";
   const holding = (folder: string) => (cwd: string) => { mkdirSync(join(cwd, folder, ".git"), { recursive: true }); };
-  it.each<[string, (cwd: string) => void]>([
+  it.each<[string, (cwd: string) => void]>(([
     ["git clone ssh://git@localhost/git/project repo", nothing], ["git clone -q --depth 1 -b main https://example.test/a/project.git", nothing], ["git clone --bare /srv/project store", nothing],
     [`set -e\nrm -rf e2e && mkdir e2e && cd e2e\ngit clone ssh://git@localhost/git/project repo 2>&1 | tail -1\ncd repo\ngit config user.email t@t; git config user.name t\ngit checkout -b main 2>/dev/null || git checkout main\n${COMMIT}\ngit push origin main 2>&1 | tail -2`, nothing],
     [`set -e\ngit init -q work && cd work\ngit remote add origin ssh://git@localhost/git/project\n${COMMIT}\ngit branch -M main\ngit push -qu origin main`, nothing],
@@ -89,7 +93,7 @@ describe("a new repository on this computer", () => {
     [`set -e\nD=$(mktemp -d)\ncd "$D"\ngit init -q .\n${COMMIT}`, nothing], ["cd \"$(mktemp -d)\" && git init", holding(".")], ["git clone /srv/project \"$(mktemp -d /tmp/look.XXXXXX)/copy\"", nothing],
     ["rm -rf again; mkdir again; cd again; git init", holding("again")], ["rm -rf again/ && mkdir -p again && cd again && git init && git commit -qm x", holding("again")],
     [`set -e\nrm -rf again\ngit init -q again\ncd again\n${COMMIT}`, holding("again")],
-  ])("%s asks nobody in Allow mode", (command, prepare) => {
+  ] as [string, (cwd: string) => void][]).filter(([command]) => !WINDOWS || !/\/tmp\/ave|\(mktemp -d\)/u.test(command)))("%s asks nobody in Allow mode", (command, prepare) => {
     expect(inFolder(command, prepare)).toMatchObject({ decision: "allow" });
     expect(inFolder(command, prepare, "auto").decision).toBe("ask");
   });
@@ -174,7 +178,7 @@ describe("a new repository on this computer", () => {
   });
 });
 
-describe.each(Object.entries(ROUTES))("recorded commands on %s", (_route, route) => {
+describe.each(Object.entries(ROUTES).filter(([route]) => !WINDOWS || route !== "no isolation"))("recorded commands on %s", (_route, route) => {
   it.each(AFTER_A_READ)("%s runs in Allow mode, before and after a file was read, with and without a person", (_name, command) => {
     for (const who of [NOBODY, { headless: true }, {}]) {
       expect(check(command, { ...route, ...who, trustOrigin: "llm-tool-arg" }).decision).toBe("allow");
