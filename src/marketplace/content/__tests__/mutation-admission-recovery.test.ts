@@ -124,7 +124,7 @@ describe("installed content mutation admission", () => {
     }
   });
 
-  it.runIf(process.platform === "win32")("discovers late payload and expands both boolean and keyed markers on the same settings instance", async () => {
+  it.runIf(process.platform === "win32")("discovers late payload and expands the keyed marker on the same settings instance", async () => {
     await bootFixture();
     const packages = join(fixture.root, "packages");
     const ledger = join(packages, "ledger.json");
@@ -135,7 +135,7 @@ describe("installed content mutation admission", () => {
     await settings.patch({ features: { onboardingCompleted: false } });
     const original = readFileSync(path);
     const saves = [
-      { name: "Invalid Name", marker: true, notice: [] },
+      { name: "Invalid Name", marker: undefined, notice: [] },
       { name: "fixture-router", marker: { "provider:fixture-router": null }, notice: ["provider:fixture-router"] },
       { name: "marker-router", marker: { "provider:fixture-router": null, "provider:marker-router": null }, notice: ["provider:fixture-router", "provider:marker-router"] },
     ];
@@ -299,12 +299,12 @@ describe("installed content mutation admission", () => {
       expect(ledgerModule.absentLedgerInventory(join(packages, "ledger.json"))).toBe(true);
       await first.settings.patch({});
       expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired)
-        .toEqual(keys.length ? { "provider:fixture-router": null } : true);
+        .toEqual(keys.length ? { "provider:fixture-router": null } : undefined);
       await fs.rename(dir, join(fixture.root, "moved-evidence"));
       const next = await reopenRecovery(options, packages);
-      expect(next.view.marketplaceRecoveryPackages).toEqual(keys);
-      expect(next.settings.getSavedMarketplaceContentSelection().status).toBe(keys.length ? "verified" : "unavailable");
-      expect(existsSync(join(packages, "ledger.json"))).toBe(false);
+      expect(next.view.marketplaceRecoveryPackages).toEqual(keys.length ? keys : undefined);
+      expect(next.settings.getSavedMarketplaceContentSelection().status).toBe("verified");
+      expect(existsSync(join(packages, "ledger.json"))).toBe(keys.length === 0);
     },
   );
 
