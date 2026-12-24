@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 
-const ngrok = vi.hoisted(() => ({ startNgrokTunnel: vi.fn(), stopNgrokTunnel: vi.fn(async () => undefined) }));
+const ngrok = vi.hoisted(() => ({ isNgrokInstalled: vi.fn(() => true), startNgrokTunnel: vi.fn(), stopNgrokTunnel: vi.fn(async () => undefined) }));
 vi.mock("../ngrok-tunnel.js", () => ngrok);
 
 import { ngrokComputerHost } from "../own-computer-ngrok.js";

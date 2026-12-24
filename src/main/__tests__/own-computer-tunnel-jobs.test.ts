@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
@@ -227,7 +227,8 @@ describe("own computers while sharing over Tailscale is off", () => {
     const folder = join(aveHome(), "secrets");
     const { office, laptop, id } = await connectedAfter((unused) => {
       expect(unused.isAsyncEncryptionAvailable).not.toHaveBeenCalled();
-      expect(readdirSync(folder)).toEqual([]);
+      // Only on Windows does a start of Ave itself make the folder, empty.
+      expect(existsSync(folder) ? readdirSync(folder) : []).toEqual([]);
     });
     expect(office.isAsyncEncryptionAvailable).toHaveBeenCalledOnce();
     expect(laptop.tunnel.state().outgoing).toHaveLength(1);
