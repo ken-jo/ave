@@ -107,7 +107,7 @@ describe("the model of one conversation", () => {
     const pick: ModelPick = { first: { reason: "easy", messageId: "1", model: "claude-sonnet-4-5" } };
     expect(conversationModelView(settingsService, loopOf({ route: easy, pick, rows: 2 }))).toMatchObject({
       own: { active: { kind: "api", vendor: "claude", model: "claude-sonnet-4-5" }, projection: { vendor: "claude", model: "claude-sonnet-4-5" }, reasoning: { vendor: "claude", model: "claude-sonnet-4-5", thinkingBudgetTokens: expect.any(Number) } },
-      automatic: true, picksHere: true, hard: "gpt-5.4", easy: null,
+      automatic: true, hard: "gpt-5.4", easy: null,
     });
     expect(conversationModelView(settingsService, loopOf({ route: easy, pick: { ...pick, pinned: true }, rows: 2 })))
       .toMatchObject({ automatic: false, movesUp: false });
@@ -117,10 +117,10 @@ describe("the model of one conversation", () => {
   });
 
   it("sends a composer pick to an open conversation, and to Settings while the chat is empty and nothing chooses for it", () => {
-    expect(conversationModelView(settingsService, loopOf({ rows: 2 }))).toMatchObject({ own: null, automatic: false, picksHere: true });
-    expect(conversationModelView(settingsService, loopOf())).toMatchObject({ automatic: false, picksHere: false });
+    expect(conversationModelView(settingsService, loopOf({ rows: 2 }))).toMatchObject({ own: null, automatic: false });
+    expect(conversationModelView(settingsService, loopOf())).toMatchObject({ automatic: false });
     sections.orchestrator = byTask;
-    expect(conversationModelView(settingsService, loopOf())).toMatchObject({ automatic: true, picksHere: true });
+    expect(conversationModelView(settingsService, loopOf())).toMatchObject({ automatic: true });
   });
 
   it("turns a choice into a route, or refuses it", () => {
