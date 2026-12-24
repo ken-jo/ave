@@ -25,7 +25,7 @@ export function HtmlPreview({ payload, toolUseId, sessionId, justFinished }: {
   return (
     <div className="mt-2 overflow-hidden rounded border bg-background" data-testid="html-preview-card">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2">
-        <span className="min-w-0 flex-[1_1_8rem] truncate text-sm font-semibold text-foreground">{payload.title ?? t("htmlPreview.previewTitle")}</span>
+        <span className="min-w-0 flex-[1_1_8rem] truncate text-body-sm font-semibold text-foreground">{payload.title ?? t("htmlPreview.previewTitle")}</span>
         <Button type="button" size="sm" variant="outline" disabled={!opener} onClick={() => opener?.open(toolUseId, payload)} data-testid="html-preview-open">
           <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
           <span>{t("htmlPreview.openButton")}</span>
