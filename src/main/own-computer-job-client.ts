@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { A2A_JSONRPC_VERSION, A2AJsonRpcErrorDefinition, A2AJsonRpcMethod } from "../shared/a2a-wire.js";
 import { A2ARole, A2ATaskState, isA2ATaskState } from "../shared/a2a.js";
 import { isRecord } from "../shared/is-record.js";
-import type { SentJob, SentJobAnswer } from "../shared/own-computers.js";
+import type { SentJob, SentJobAnswer, WorkFolder } from "../shared/own-computers.js";
 import type { ComputerWay } from "./own-computer-way.js";
 
 const MAX_TEXT_BYTES = 48 * 1024;
@@ -25,6 +25,10 @@ function jobFrom(task: unknown): SentJob | null {
 }
 
 export interface OwnComputerJobClient {
+  /** The folders this computer may hand work to there. Null: no answer. */
+  folders(computerId: string): Promise<readonly WorkFolder[] | "not-permitted" | null>;
+  /** Give the permission up. False: not reached. */
+  leave(computerId: string): Promise<boolean>;
   /** Safe to repeat with the same `messageId`: the other computer starts it once. */
   send(computerId: string, folderId: string, messageId: string, text: string): Promise<SentJobAnswer>;
   read(computerId: string, folderId: string, jobId: string): Promise<SentJobAnswer>;
@@ -48,7 +52,18 @@ export function createOwnComputerJobClient(way: Pick<ComputerWay, "send">): OwnC
     const job = jobFrom(isRecord(result) && "task" in result ? result.task : result);
     return job ? { ok: true, job } : { ok: false, error: "refused" };
   };
+  const isFolder = (value: unknown): value is WorkFolder => isRecord(value) && typeof value.id === "string" && typeof value.name === "string";
   return {
+    async folders(computerId) {
+      const answer = await way.send(computerId, { method: "GET", path: "/a2a/" });
+      if (answer?.status === 401 || answer?.status === 403) return "not-permitted";
+      const folders = answer?.status === 200 && isRecord(answer.body) && Array.isArray(answer.body.folders) ? answer.body.folders : null;
+      return folders?.every(isFolder) ? folders.map(({ id, name }) => ({ id, name })) : null;
+    },
+    async leave(computerId) {
+      const answer = await way.send(computerId, { method: "POST", path: "/a2a/", body: { leave: true } });
+      return answer !== null && [200, 401, 403].includes(answer.status);
+    },
     send: async (computerId, folderId, messageId, text) => Buffer.byteLength(JSON.stringify(text)) > MAX_TEXT_BYTES ? { ok: false, error: "too-long" }
       : call(computerId, folderId, A2AJsonRpcMethod.SEND_MESSAGE, {
         message: { messageId, role: A2ARole.USER, parts: [{ text }] }, configuration: { returnImmediately: true },

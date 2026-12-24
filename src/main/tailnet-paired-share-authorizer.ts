@@ -43,7 +43,7 @@ export interface TailnetPairedShareAuthorization {
   readonly pairedShare: TailnetPairingShareBinding;
   readonly pairedShareGuard: TailnetPairedShareGuard;
   readonly permission: TailnetSharePermission;
-  readonly expiresAt: number;
+  readonly expiresAt: number | null;
 }
 
 export interface TailnetPairedShareAuthorizer {

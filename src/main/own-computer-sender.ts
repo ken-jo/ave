@@ -5,7 +5,7 @@ import { isRecord } from "../shared/is-record.js";
 import { agreePairing, commitmentHolds, isRaw32Bytes, newPairingKeyPair, newPairingNonce } from "./own-computer-keys.js";
 import type { OwnComputerList } from "./own-computer-list.js";
 import type { OwnComputerRecords } from "./own-computer-records.js";
-import type { OwnComputerPairingFailure } from "../shared/own-computers.js";
+import type { OwnComputerOpenFailure, OwnComputerPairingFailure } from "../shared/own-computers.js";
 import { isUuid } from "./tailnet-pairing-binding.js";
 
 const log = createLogger("own-computers");
@@ -14,7 +14,7 @@ const KEYS_NAME = "own-computer-keys-v1";
 const KEYS_MAX_BYTES = 64 * 1024;
 const POLL_MS = 2_000;
 
-type OwnComputerPath = "request" | "confirm" | "status" | "withdraw" | "self" | "leave";
+type OwnComputerPath = "request" | "confirm" | "status" | "withdraw" | "self" | "open" | "leave";
 /** One request to another computer of the person; null when no usable answer came. */
 export type SendToOwnComputer = (origin: string, path: OwnComputerPath, body: object, key?: string) => Promise<{ readonly status: number; readonly body: Record<string, unknown> } | null>;
 
@@ -37,6 +37,8 @@ export interface OwnComputerSender {
   state(id: string): OutgoingState;
   /** Where a paired computer answers now, and the key it knows this one by. */
   access(id: string): Promise<{ readonly origin: string; readonly key: string } | null>;
+  /** The address that opens a paired computer as a work environment, once and for a minute. */
+  open(id: string): Promise<{ readonly ok: true; readonly name: string; readonly url: string } | { readonly ok: false; readonly error: OwnComputerOpenFailure }>;
   cut(id: string): Promise<boolean>;
 }
 
@@ -134,6 +136,13 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
     records.changed();
   };
 
+  const access: OwnComputerSender["access"] = async (id) => {
+    const computer = records.current().outgoing.find((entry) => entry.id === id);
+    const key = keys()[id];
+    const target = computer && key ? (await computers())?.others.find(({ nodeId }) => nodeId === computer.nodeId) : undefined;
+    return target?.online && key ? { origin: target.origin, key } : null;
+  };
+
   return {
     async start(nodeId) {
       if (pairing) cancel();
@@ -183,11 +192,20 @@ export function createOwnComputerSender({ records, computers, secrets, send, now
 
     state: (id) => states.get(id) ?? "offline",
 
-    async access(id) {
+    access,
+
+    async open(id) {
       const computer = records.current().outgoing.find((entry) => entry.id === id);
-      const key = keys()[id];
-      const target = computer && key ? (await computers())?.others.find(({ nodeId }) => nodeId === computer.nodeId) : undefined;
-      return target?.online && key ? { origin: target.origin, key } : null;
+      if (!computer || keys()[id] === undefined) return { ok: false, error: "not-paired" };
+      const target = await access(id);
+      if (!target) return { ok: false, error: "offline" };
+      const answer = await send(target.origin, "open", {}, target.key);
+      if (answer === null) return { ok: false, error: "no-answer" };
+      if (answer.status === 401) return { ok: false, error: "not-paired" };
+      if (answer.status === 403 && answer.body.error === "needs-consent") return { ok: false, error: "needs-consent" };
+      const { ticket } = answer.body;
+      if (answer.status !== 200 || !isRaw32Bytes(ticket)) return { ok: false, error: "not-available" };
+      return { ok: true, name: computer.name, url: `${target.origin}/environment/enter?ticket=${ticket}` };
     },
 
     async cut(id) {

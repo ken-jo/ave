@@ -1,14 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "../../../i18n/react.js";
-import { SettingsPageHeader } from "../components/PageShell.js";
+import { Button } from "../../../components/ui/button.js";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "../../../components/ui/tabs.js";
+import { SettingsPageHeader, SettingsSection } from "../components/PageShell.js";
 import { ConnectionRow, type ConnectionRowState } from "../components/ConnectionRow.js";
 import { LocalApiSurfacesSection } from "./LocalApiSurfacesSection.js";
 import {
   MessagingConnectionsSection,
   messagingConnectionRowForSection,
 } from "./MessagingConnectionsSection.js";
-import { OwnComputersSection } from "./OwnComputersSection.js";
+import { ConnectionList } from "./ConnectionList.js";
+import { Row, Rows } from "./connection-rows.js";
+import { GrantWorkDialog } from "./GrantWorkDialog.js";
+import { AddComputerDialog, EnvironmentRequestCard, PairingRequestCard } from "./OwnComputerPairing.js";
 import { TailnetAccessContent } from "./TailnetAccessContent.js";
+import { countConnections, useConnections } from "./use-connections.js";
 import type { AveApi } from "../types.js";
 import type { TailnetObserverSnapshot } from "../../../shared/tailnet-observer-config.js";
 
@@ -23,7 +29,29 @@ export interface RemoteSurfacesTabProps {
    * for still folded away.
    */
   sectionTarget?: string | null;
+  /** The settings search looks at what is drawn, so it needs every tab at once. */
+  showAll?: boolean;
 }
+
+type ConnectionTab = "manage" | "remote" | "work" | "other";
+const TABS: readonly { readonly id: ConnectionTab; readonly labelKey: string }[] = [
+  { id: "manage", labelKey: "connections.tabManage" },
+  { id: "remote", labelKey: "connections.remote" },
+  { id: "work", labelKey: "connections.work" },
+  { id: "other", labelKey: "connections.other" },
+];
+
+/** Which tab holds each anchor the registry lists for this page. */
+const TAB_FOR_SECTION: Readonly<Record<string, ConnectionTab>> = Object.freeze({
+  "remote-own-computers": "manage",
+  "remote-environment": "remote",
+  "remote-tailnet": "remote",
+  "remote-tailnet-observer": "remote",
+  "remote-work": "work",
+  "remote-messaging-connections": "other",
+  "remote-telegram": "other",
+  "remote-local-api": "other",
+});
 
 const TAILNET_ROW = "connection:tailnet";
 const LOCAL_API_ROW = "connection:local-api";
@@ -80,9 +108,13 @@ function tailnetRowState(snapshot: TailnetObserverSnapshot): ConnectionRowState 
 }
 
 /** Connection rows open independently, collapse after success, and stay open with errors after failure. */
-export function RemoteSurfacesTab({ api, sectionTarget = null }: RemoteSurfacesTabProps) {
+export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }: RemoteSurfacesTabProps) {
   const { t } = useTranslation();
   const [expandedRowIds, setExpandedRowIds] = useState<readonly string[]>([]);
+  const [tab, setTab] = useState<ConnectionTab>("manage");
+  const [adding, setAdding] = useState(false);
+  const [granting, setGranting] = useState(false);
+  const { connections, failed, refresh, change } = useConnections(api);
   const [readings, setReadings] = useState<HostSurfaceReadings>(UNREAD);
 
   const toggleRow = useCallback((rowId: string) => {
@@ -97,6 +129,8 @@ export function RemoteSurfacesTab({ api, sectionTarget = null }: RemoteSurfacesT
 
   useEffect(() => {
     if (sectionTarget === null) return;
+    const holder = TAB_FOR_SECTION[sectionTarget];
+    if (holder !== undefined) setTab(holder);
     const row = ROW_FOR_SECTION[sectionTarget] ?? messagingConnectionRowForSection(sectionTarget);
     // Not every anchor on this tab belongs to a row. One that does not is already in the DOM, and arrival will find it on its
     // own.
@@ -147,51 +181,159 @@ export function RemoteSurfacesTab({ api, sectionTarget = null }: RemoteSurfacesT
     [readings.localApi, readings.localApiGatesOn, t],
   );
 
+  const computers = connections?.computers ?? null;
+  // From here the request keeps the dialog open, so it closes by itself once the other computer allowed it.
+  const isAsking = computers !== null && computers.asking !== null;
+  useEffect(() => { if (isAsking) setAdding(false); }, [isAsking]);
+  // Whatever was added is found in the list.
+  const paired = computers?.outgoing.length ?? 0;
+  const pairedBefore = useRef(paired);
+  const wasAsking = useRef(false);
+  useEffect(() => {
+    if (connections === null) return;
+    if (paired > pairedBefore.current && wasAsking.current) setTab("manage");
+    pairedBefore.current = paired;
+    wasAsking.current = isAsking;
+  }, [connections, isAsking, paired]);
+
+  const counts = connections === null ? { remote: 0, work: 0, other: 0 } : countConnections(connections);
+  const request = computers?.request ?? null;
+  const environmentRequest = computers?.environmentRequest ?? null;
+  const canPermit = computers?.incoming.filter(({ id }) => !computers.work.some(({ computerId }) => computerId === id)) ?? [];
+  const openTab = (next: ConnectionTab) => {
+    setTab(next);
+    void refresh();
+  };
+  const panel = (id: ConnectionTab, children: ReactNode) => (
+    <TabsContent value={id} forceMount={showAll ? true : undefined} className="mt-5 grid gap-3" onFocusCapture={() => { if (showAll) setTab(id); }} data-testid={`connections-panel-${id}`}>
+      {children}
+    </TabsContent>
+  );
+  const listed = (count: number) => count === 0 ? null : (
+    <p className="text-micro text-muted-foreground">
+      {t("connections.listed", { count })}{" "}
+      <button type="button" className="rounded-sm underline underline-offset-2 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring" onClick={() => openTab("manage")}>{t("connections.showList")}</button>
+    </p>
+  );
+
   return (
     <div className="space-y-4" data-testid="remote-surfaces-tab">
       <SettingsPageHeader
         title={t("settingsContent.tabRemoteSurfaces")}
         description={t("remoteSurfacesTab.pageDescription")}
       />
-      <OwnComputersSection api={api} onSetUpTailscale={() => setExpandedRowIds((open) => open.includes(TAILNET_ROW) ? open : [...open, TAILNET_ROW])} />
-      <h3 className="pt-3 text-body font-semibold leading-6">{t("ownComputers.otherConnections")}</h3>
-      <div
-        className="flex flex-col gap-3"
-        data-testid="remote-connections-list"
-      >
-        <ConnectionRow
-          label={t("remoteSurfacesTab.tailnetSectionTitle")}
-          state={readings.tailnet}
-          endpoint={readings.tailnetOrigin}
-          expanded={expandedRowIds.includes(TAILNET_ROW)}
-          onToggle={() => toggleRow(TAILNET_ROW)}
-          testId={TAILNET_ROW}
-        >
-          <TailnetAccessContent api={api} onCompleted={() => closeRow(TAILNET_ROW)} />
-        </ConnectionRow>
-
-        <MessagingConnectionsSection
-          api={api}
-
-          expandedRowIds={expandedRowIds}
-          onToggleRow={toggleRow}
-          onRowCompleted={closeRow}
+      {request ? (
+        <PairingRequestCard
+          key={request.id}
+          request={request}
+          onAllow={async () => { if (await change(() => api.ownComputers.allow(request.id))) setTab("manage"); }}
+          onDecline={() => change(() => api.ownComputers.decline(request.id))}
         />
+      ) : null}
+      {environmentRequest ? (
+        <EnvironmentRequestCard
+          key={environmentRequest.id}
+          name={environmentRequest.name}
+          onAllow={() => change(() => api.ownComputers.allowEnvironment(environmentRequest.id))}
+          onDecline={() => change(() => api.ownComputers.declineEnvironment(environmentRequest.id))}
+        />
+      ) : null}
+      {failed ? <p role="alert" className="text-body-sm text-destructive">{t("ownComputers.changeFailed")}</p> : null}
+      <Tabs value={tab} onValueChange={(next) => openTab(next as ConnectionTab)}>
+        <TabsList aria-label={t("settingsContent.tabRemoteSurfaces")} className="h-auto max-w-full flex-wrap justify-start">
+          {TABS.map(({ id, labelKey }) => <TabsTrigger key={id} value={id} data-testid={`connections-tab-${id}`}>{t(labelKey)}</TabsTrigger>)}
+        </TabsList>
 
-        {/* Last, and this desktop's own setting rather than a vendor — but the
-            place a person looks for "what can reach this machine" is this one
-            list, so it is a row in it. */}
-        <ConnectionRow
-          label={t("localApiSurfaces.sectionTitle")}
-          state={readings.localApi}
-          endpoint={localApiSubline}
-          expanded={expandedRowIds.includes(LOCAL_API_ROW)}
-          onToggle={() => toggleRow(LOCAL_API_ROW)}
-          testId={LOCAL_API_ROW}
-        >
-          <LocalApiSurfacesSection />
-        </ConnectionRow>
-      </div>
+        {/* Drawn before the first answer: a link to this page looks for its anchor at once. */}
+        {panel("manage", (
+          <div data-settings-section="remote-own-computers" tabIndex={-1} className="outline-none">
+            {connections ? <ConnectionList api={api} connections={connections} change={change} onAddRemote={() => openTab("remote")} onAddWork={() => openTab("work")} onOpenOther={() => openTab("other")} /> : null}
+          </div>
+        ))}
+
+        {panel("remote", (
+          <SettingsSection data-settings-section="remote-environment" title={t("connections.remoteTitle")} description={t("connections.remoteDescription")}>
+            <div className="flex flex-col gap-3">
+              {connections ? <Rows>
+                {computers?.available ? (
+                  <Row name={t("connections.addComputerRow")} detail={t("connections.addComputerHint")}>
+                    <Button type="button" size="sm" variant="outline" onClick={() => { setAdding(true); void refresh(); }} data-testid="own-computers-add">{t("ownComputers.add")}</Button>
+                  </Row>
+                ) : (
+                  <Row name={t("connections.needsTailscale")} detail={t("connections.needsTailscaleHint")}>
+                    <Button type="button" size="sm" variant="outline" onClick={() => setExpandedRowIds((open) => open.includes(TAILNET_ROW) ? open : [...open, TAILNET_ROW])}>{t("ownComputers.setUpTailscale")}</Button>
+                  </Row>
+                )}
+              </Rows> : null}
+              <ConnectionRow
+                label={t("remoteSurfacesTab.tailnetSectionTitle")}
+                state={readings.tailnet}
+                endpoint={readings.tailnetOrigin}
+                expanded={expandedRowIds.includes(TAILNET_ROW)}
+                onToggle={() => toggleRow(TAILNET_ROW)}
+                testId={TAILNET_ROW}
+              >
+                <TailnetAccessContent api={api} onCompleted={() => closeRow(TAILNET_ROW)} />
+              </ConnectionRow>
+              {listed(counts.remote)}
+            </div>
+          </SettingsSection>
+        ))}
+
+        {/* The second way to reach a computer gets its rows in this section, and its choice in GrantWorkDialog. */}
+        {panel("work", (
+          <SettingsSection data-settings-section="remote-work" title={t("connections.workTitle")} description={t("connections.workDescription")}>
+            <div className="grid gap-3">
+              {connections ? <Rows>
+                <Row name={t("connections.giveRow")} detail={t("connections.giveHint")} />
+                <Row name={t("connections.takeRow")} detail={t(canPermit.length > 0 ? "connections.takeHint" : computers?.incoming.length ? "connections.takeAllPermitted" : "connections.takeNeedsRemote")}>
+                  {canPermit.length > 0 ? <Button type="button" size="sm" variant="outline" onClick={() => setGranting(true)} data-testid="grant-work">{t("connections.grant")}</Button> : null}
+                </Row>
+              </Rows> : null}
+              {listed(counts.work)}
+            </div>
+          </SettingsSection>
+        ))}
+
+        {panel("other", (
+          <div className="flex flex-col gap-3" data-testid="remote-connections-list">
+            <MessagingConnectionsSection
+              api={api}
+              expandedRowIds={expandedRowIds}
+              onToggleRow={toggleRow}
+              onRowCompleted={closeRow}
+            />
+            {/* Last, and this desktop's own setting rather than a vendor. */}
+            <ConnectionRow
+              label={t("localApiSurfaces.sectionTitle")}
+              state={readings.localApi}
+              endpoint={localApiSubline}
+              expanded={expandedRowIds.includes(LOCAL_API_ROW)}
+              onToggle={() => toggleRow(LOCAL_API_ROW)}
+              testId={LOCAL_API_ROW}
+            >
+              <LocalApiSurfacesSection />
+            </ConnectionRow>
+            {listed(counts.other)}
+          </div>
+        ))}
+      </Tabs>
+
+      <AddComputerDialog api={api} available={computers?.available ?? null} asking={computers?.asking ?? null} open={adding} onOpenChange={setAdding} change={change} />
+      {granting && computers ? (
+        <GrantWorkDialog
+          computers={canPermit}
+          projects={computers.projects}
+          onClose={() => setGranting(false)}
+          onAllow={async (computerId, folderIds) => {
+            const result = await api.ownComputers.allowWork(computerId, folderIds).catch(() => null);
+            if (result?.ok !== true) return false;
+            setGranting(false);
+            openTab("manage");
+            return true;
+          }}
+        />
+      ) : null}
     </div>
   );
 }

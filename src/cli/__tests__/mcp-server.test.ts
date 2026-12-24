@@ -93,7 +93,7 @@ describe("ave mcp server", () => {
     expect((await client.listTools()).tools.length).toBeGreaterThan(0);
     const result = await client.callTool({ name: "conversation_list", arguments: {} });
     expect(result.isError).toBe(true);
-    expect((result.content as { text: string }[])[0].text).toMatch(/^Ave is not reachable\. Is it running with Settings › Remote surfaces › Local API server on\?$/);
+    expect((result.content as { text: string }[])[0].text).toMatch(/^Ave is not reachable\. Is it running with Settings › Connections › Local API server on\?$/);
   });
 
   it("serves the guide and each skill doc as resources, byte for byte", async () => {

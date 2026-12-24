@@ -87,6 +87,8 @@ export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
   proxy: ["proxy-connection"],
   "remote-surfaces": [
     "remote-own-computers",
+    "remote-environment",
+    "remote-work",
     "remote-tailnet",
     "remote-tailnet-observer",
     "remote-messaging-connections",

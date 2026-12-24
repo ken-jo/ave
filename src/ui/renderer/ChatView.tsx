@@ -79,6 +79,8 @@ import { ContentSearchContext } from "./components/ProgressiveContent.js";
 import { TranscriptRenderer } from "./components/TranscriptRenderer.js";
 import { ChatTranscript } from "./components/ChatTranscript.js";
 import { ChatComposerDock } from "./components/ChatComposerDock.js";
+import { GivenJobCard, WorkerChoice } from "./components/GivenWork.js";
+import { useGivenWork } from "./hooks/use-given-work.js";
 import { ComposerContextNotice } from "./components/ComposerContextNotice.js";
 import type { ProjectErrorReporter } from "./hooks/use-add-project-folder.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
@@ -728,6 +730,24 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const chatSubmitBlocked = pendingApprovals.length > 0;
   const canSubmitApprovalSentence = approvalSentenceInterceptSubmit !== undefined
     && appSource === undefined && isApprovalSentenceInput(question);
+  // Another computer can do the next message. It gets the text and nothing else, so a draft with more in it is held back.
+  const { choice: workChoice, jobs: givenJobs, give: giveWork, refusal: workRefusal } = useGivenWork(api, currentSessionId);
+  const onlyText = attachments.length === 0 && appSource === undefined;
+  const canGiveWork = workChoice.gone === null && workChoice.worker?.state === "connected" && onlyText;
+  const givingHeldBack = workChoice.worker !== null && !canGiveWork;
+  const interceptSubmit = useCallback((text: string): boolean => {
+    if (approvalSentenceInterceptSubmit?.(text)) return true;
+    if (!canGiveWork || !text.trim()) return false;
+    void giveWork(text).then((refused) => {
+      if (refused) setQuestion((current) => current ? `${refused.text}\n\n${current}` : refused.text);
+    });
+    return true;
+  }, [approvalSentenceInterceptSubmit, canGiveWork, giveWork, setQuestion]);
+  const shownJobs = useRef(givenJobs.length);
+  useEffect(() => {
+    if (givenJobs.length > shownJobs.current) scrollChatToBottom("smooth");
+    shownJobs.current = givenJobs.length;
+  }, [givenJobs.length, scrollChatToBottom]);
   const {
     store: messageQueueStore,
     hasUnsentQueueInput,
@@ -762,14 +782,15 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     setAttachments,
     restoreAppDraft,
     onAsk,
-    guide: messageQueueGuide,
+    // The turn that runs here gets nothing that was written for another computer.
+    guide: workChoice.worker ? undefined : messageQueueGuide,
     onAbort,
     isSubmitLocked,
     isDepartureLocked: chatSubmitBlocked ? undefined : isDepartureLocked,
     onQueueInterrupt,
-    interceptSubmit: sessionChangePending ? undefined : approvalSentenceInterceptSubmit,
-    draftInterceptedOnSubmit: canSubmitApprovalSentence,
-    chatSubmitBlocked: sessionChangePending || chatSubmitBlocked,
+    interceptSubmit: sessionChangePending ? undefined : interceptSubmit,
+    draftInterceptedOnSubmit: canSubmitApprovalSentence || canGiveWork,
+    chatSubmitBlocked: sessionChangePending || chatSubmitBlocked || givingHeldBack,
   });
   useLayoutEffect(() => {
     if (!unsentQueueInputReader) return;
@@ -860,6 +881,14 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     onImageAttachmentLimitExceeded: emitImageAttachmentLimitExceeded,
     onPastedTextClipped: emitPastedTextClipped,
   });
+
+  // What comes back is looked at here, so the next message goes to this computer again.
+  const { choose: chooseWorker } = workChoice;
+  const putJobResult = (text: string): boolean => {
+    const attached = attachPastedText(text);
+    if (attached) chooseWorker(null);
+    return attached;
+  };
 
   // Register the composer once per group through refs.
   const attachPastedTextRef = useRef(attachPastedText);
@@ -1012,11 +1041,12 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
             {transcriptEntries}
           </ContentSearchContext.Provider> : transcriptEntries}
           {trailingMemoryNotices.length > 0 ? renderMemoryNotices(trailingMemoryNotices) : null}
+          {givenJobs.map((job) => <GivenJobCard key={job.id} given={job} api={api.ownComputers} onUseResult={putJobResult} />)}
         </>}
         chatEndRef={chatEndRef}
         streaming={streaming}
         emptyState={
-          emptyConversation && hasApiKey === true ? (
+          emptyConversation && hasApiKey === true && givenJobs.length === 0 ? (
             <SuggestedTasksPanel onChoose={handleChooseSuggestedTask} />
           ) : null
         }
@@ -1065,6 +1095,8 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
             </div>
           )}
         </>}
+        workerChoice={<WorkerChoice choice={workChoice} onlyText={onlyText} refusal={workRefusal} />}
+        givesWork={workChoice.worker !== null}
         emptyConversation={emptyConversation}
         onOpenSettings={onOpenSettings}
         workflowApi={workflowApi}
@@ -1101,7 +1133,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         trackStaging={trackStaging}
         acceptsPendingDraft={acceptsPendingDraft}
         newChatNotice={newChatNotice}
-        composerSubmitBlocked={(chatSubmitBlocked || queueHeld) && !canSubmitApprovalSentence}
+        composerSubmitBlocked={((chatSubmitBlocked || queueHeld) && !canSubmitApprovalSentence && !canGiveWork) || givingHeldBack}
         suggestedReplies={suggestedReplies}
         commandActions={commandActions}
         plugins={plugins}

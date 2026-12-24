@@ -12,7 +12,7 @@ export function OwnComputerRequestNotice({ api, onOpen }: { api: AveApi; onOpen:
   useEffect(() => {
     const refresh = async () => {
       const result = await api.ownComputers.snapshot().catch(() => null);
-      setName(result?.ok ? result.snapshot.request?.name : undefined);
+      setName(result?.ok ? (result.snapshot.request ?? result.snapshot.environmentRequest)?.name : undefined);
     };
     void refresh();
     return api.ownComputers.onChanged(() => { void refresh(); });

@@ -20,7 +20,7 @@ async function renderSettings(settings = DEFAULT_SETTINGS) {
   Object.assign(api, {
     telegramConnection: { snapshot: vi.fn(async () => ({ ok: false, error: "connection-unavailable" })), onChanged: vi.fn(() => () => undefined) },
     tailnetObserver: { snapshot: vi.fn(async () => ({ ok: false, error: "observer-unavailable" })) },
-    tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })) },
+    tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })), onChanged: vi.fn(() => () => {}) },
     getUsageRange: vi.fn(async () => { throw new Error("Usage fixture unavailable"); }),
   });
   const { ns } = makeMockAveNamespace();
@@ -210,13 +210,13 @@ describe("settings in-place editor", () => {
     watch.disconnect();
     // Every panel was loaded by the first search, so mounting them again asks no store for credentials or the judge, and
     // reads the settings document only where a section re-reads it on purpose: permissions refreshes its whole view after each
-    // change, and remote surfaces re-reads gates that have no change event whenever a row opens or closes.
+    // change, and the connections page re-reads gates that have no change event when it opens and whenever a row opens or closes.
     expect(view.api.hasApiKey.mock.calls.length).toBe(before.hasApiKey);
     expect(view.api.hasWebApiKey.mock.calls.length).toBe(before.hasWebApiKey);
     expect(view.ns.permission.judgeGet.mock.calls.length - before.judgeGet).toBe(0);
     expect(view.api.getSettingsDefaults.mock.calls.length).toBe(before.defaults);
     expect(Object.values(view.mcp).map((read) => read.mock.calls.length)).toEqual(before.mcp);
-    expect(settingsReaders.filter((stack) => !/(PermissionsTab|RemoteSurfacesTab)\.tsx/.test(stack))).toEqual([]);
+    expect(settingsReaders.filter((stack) => !/(PermissionsTab|RemoteSurfacesTab)\.tsx|use-connections\.ts/.test(stack))).toEqual([]);
     expect(lockEngaged).toBe(false);
   });
 });

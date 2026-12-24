@@ -29,6 +29,8 @@ interface PairingRequest {
   readonly own: PairingKeyPair;
   readonly nonce: string;
   readonly expiresAt: number;
+  /** Its card says that allowing opens this whole computer. Fixed now, so that no consent is kept for a sentence nobody saw. */
+  readonly environment: boolean;
   readonly state: "unconfirmed" | "waiting" | "saving" | "allowed" | "declined";
   readonly digits?: string;
   readonly keyDigest?: string;
@@ -39,6 +41,8 @@ interface WaitingPairingRequest {
   readonly id: string;
   readonly name: string;
   readonly digits: string;
+  /** The card must say that allowing opens this whole computer. */
+  readonly environment: boolean;
 }
 
 export interface OwnComputerReceiver {
@@ -48,26 +52,37 @@ export interface OwnComputerReceiver {
   withdraw(id: unknown, actorId: TailnetShareActorId): void;
   /** The pairing id. Nothing keeps it: each request is checked again once it arrived whole. */
   authenticate(key: string, actorId: TailnetShareActorId): string | null;
+  /** For a request that belongs to a pairing without showing its key again. False once it ended or for another account. */
+  use(id: string, actorId: TailnetShareActorId): boolean;
   /** Null once cut off or expired. Asking does not count as a use. */
   pairedName(id: string): string | null;
   cut(id: string, reason: "here" | "there" | "expired" | "account-changed"): Promise<boolean>;
   waiting(): WaitingPairingRequest | null;
-  /** Pairs, and permits nothing further. */
+  /** Pairs, and permits nothing beyond what its card said. */
   allow(id: string): Promise<boolean>;
   decline(id: string): boolean;
+  /** True once the person allowed this paired computer to open this one; otherwise asks for it here. */
+  mayOpenEnvironment(id: string): boolean;
+  /** An already paired computer that wants to open this one. */
+  environmentRequest(): { readonly id: string; readonly name: string } | null;
+  allowEnvironment(id: string): Promise<boolean>;
+  declineEnvironment(id: string): boolean;
   /** End what is unused for too long, and what another account allowed on this computer. */
   prune(): void;
 }
 
-export function createOwnComputerReceiver({ records, computers, ownerActorId, now = Date.now }: {
+export function createOwnComputerReceiver({ records, computers, ownerActorId, offersEnvironment = false, now = Date.now }: {
   readonly records: OwnComputerRecords;
   readonly computers: () => Promise<OwnComputerList | null>;
+  /** Paired computers can open this one as a work environment. */
+  readonly offersEnvironment?: boolean;
   readonly ownerActorId: () => TailnetShareActorId | null;
   readonly now?: () => number;
 }): OwnComputerReceiver {
   const requests = new Map<string, PairingRequest>();
   let recentRequests: number[] = [];
   let expiry: NodeJS.Timeout | undefined;
+  let environmentAskedBy: string | null = null;
 
   const live = (): PairingRequest | undefined => {
     for (const [id, request] of requests) if (request.expiresAt <= now()) requests.delete(id);
@@ -127,7 +142,7 @@ export function createOwnComputerReceiver({ records, computers, ownerActorId, no
       const nonce = newPairingNonce();
       const facts = { askingKey: publicKey, receivingKey: own.publicKey, askingNodeId: nodeId, receivingNodeId: list.self.nodeId };
       const id = randomUUID();
-      requests.set(id, { id, name: asking.name, actorId, facts, own, nonce, expiresAt: now() + UNCONFIRMED_LIFETIME_MS, state: "unconfirmed" });
+      requests.set(id, { id, name: asking.name, actorId, facts, own, nonce, expiresAt: now() + UNCONFIRMED_LIFETIME_MS, environment: offersEnvironment, state: "unconfirmed" });
       return { ok: true, id, publicKey: own.publicKey, commitment: pairingCommitment(facts, nonce) };
     },
 
@@ -175,6 +190,13 @@ export function createOwnComputerReceiver({ records, computers, ownerActorId, no
       return computer.id;
     },
 
+    use(id, actorId) {
+      const computer = incoming(id);
+      if (!computer || computer.actorId !== actorId || expired(computer)) return false;
+      used(id);
+      return true;
+    },
+
     pairedName(id) {
       const computer = incoming(id);
       return computer && !expired(computer) ? computer.name : null;
@@ -184,7 +206,7 @@ export function createOwnComputerReceiver({ records, computers, ownerActorId, no
 
     waiting() {
       const request = live();
-      return request?.state === "waiting" && request.digits !== undefined ? { id: request.id, name: request.name, digits: request.digits } : null;
+      return request?.state === "waiting" && request.digits !== undefined ? { id: request.id, name: request.name, digits: request.digits, environment: request.environment } : null;
     },
 
     async allow(id) {
@@ -194,7 +216,7 @@ export function createOwnComputerReceiver({ records, computers, ownerActorId, no
       const at = now();
       const computer: IncomingComputer = {
         id: randomUUID(), nodeId, name: request.name, actorId: request.actorId, keyDigest: request.keyDigest,
-        pairedAt: at, lastUsedAt: at,
+        pairedAt: at, lastUsedAt: at, ...(request.environment ? { environment: true } : {}),
       };
       // Pairing again replaces the computer's earlier key.
       const before = records.current().incoming;
@@ -216,6 +238,38 @@ export function createOwnComputerReceiver({ records, computers, ownerActorId, no
       if (request?.state !== "waiting") return false;
       settle(request, { state: "declined" });
       log.info({ computer: request.name }, "own computer refused");
+      return true;
+    },
+
+    mayOpenEnvironment(id) {
+      const computer = incoming(id);
+      if (!computer || expired(computer)) return false;
+      if (computer.environment) return true;
+      if (environmentAskedBy !== id) {
+        environmentAskedBy = id;
+        records.changed();
+      }
+      return false;
+    },
+
+    environmentRequest() {
+      const computer = environmentAskedBy === null ? undefined : incoming(environmentAskedBy);
+      return computer && !computer.environment ? { id: computer.id, name: computer.name } : null;
+    },
+
+    async allowEnvironment(id) {
+      const computer = incoming(id);
+      if (environmentAskedBy !== id || !computer || computer.actorId !== ownerActorId()) return false;
+      await records.change({ incoming: records.current().incoming.map((entry) => entry.id === id ? { ...entry, environment: true } : entry) });
+      environmentAskedBy = null;
+      log.info({ computer: computer.name }, "own computer may open this one");
+      return true;
+    },
+
+    declineEnvironment(id) {
+      if (environmentAskedBy !== id) return false;
+      environmentAskedBy = null;
+      records.changed();
       return true;
     },
 
