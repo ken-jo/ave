@@ -150,7 +150,7 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     await cleanupTmpDir(base);
   });
 
-  async function run(command: string, start: "asked" | "allowed" = "asked") {
+  async function run(command: string, additionalDirectories: string[] = [], start: "asked" | "allowed" = "asked") {
     const cards = approval.cards().length;
     const requests: Parameters<typeof mxc.openMxcRequestTransport>[0][] = [];
     const transport = vi.spyOn(mxc, "openMxcRequestTransport").mockImplementation(async (request) => {
@@ -173,7 +173,7 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
       const [result] = await new ToolExecutor(registry, undefined, permissions, undefined, approval.gate).executeAll(
         [{ id: "read", name: "powershell", input: { command } }],
         { sessionId: SESSION, executionCwd: project,
-          permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories: [] } } as never);
+          permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories } } as never);
       return { content: String(result?.content), isError: result?.is_error === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length,
         cards: approval.cards().length - cards };
     } finally { transport.mockRestore(); }
@@ -209,14 +209,14 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     }],
   ] as const)("in %s", (_kind, hold) => {
     it("grants the folder and nothing of the repository around it", async () => {
-      expect(granted(await run("Get-Content notes.txt", "allowed"))).toEqual(expect.arrayContaining([root, join(root, ".git")]));
+      expect(granted(await run("Get-Content notes.txt", [], "allowed"))).toEqual(expect.arrayContaining([root, join(root, ".git")]));
       const release = hold();
       try {
-        const own = await run("Get-Content notes.txt", "allowed");
+        const own = await run("Get-Content notes.txt", [], "allowed");
         expect(own).toMatchObject({ isError: false, launches: 1, content: expect.stringContaining("payload output") });
         expect(granted(own)).toEqual([project]);
         for (const path of ["..\\docs\\a.md", "..\\.git\\config"]) {
-          const beside = await run(`Get-Content ${path}`, "allowed");
+          const beside = await run(`Get-Content ${path}`, [], "allowed");
           expect(granted(beside).filter(open => open !== project), path).toEqual([]);
         }
       } finally { release(); }
@@ -238,6 +238,38 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
       expect(await run(command)).toMatchObject({ ...refused, content: expect.stringContaining("A shell held to its folder cannot take the repository around it") });
     } finally { release?.(); }
     expect(release).toBeDefined();
+  });
+
+  it.each([
+    ["the repository", false, () => root],
+    ["a folder above it", false, () => dirname(root)],
+    ["a folder of it beside the project", false, () => join(root, "docs")],
+    ["a linked worktree", true, () => root],
+  ])("starts with an added folder that overlaps the surrounding repository, and opens what that folder opens alone: %s", async (_label, linked, added) => {
+    root = join(base, "work", "repo");
+    mkdirSync(root, { recursive: true });
+    git("init", "-q", "--", root);
+    if (linked) {
+      git("-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+        "commit", "-q", "--allow-empty", "-m", "seed");
+      const worktree = join(base, "work", "linked");
+      git("-C", root, "worktree", "add", "-q", "-b", "linked", worktree);
+      root = worktree;
+    }
+    project = join(root, "app");
+    for (const directory of [project, join(root, "docs")]) mkdirSync(directory);
+    writeFileSync(join(project, "notes.txt"), "fixture");
+    enabled = false;
+    const alone = await run("Get-Content notes.txt", [added()]);
+    enabled = true;
+    const both = await run("Get-Content notes.txt", [added()]);
+    for (const result of [alone, both]) expect(result).toMatchObject({ isError: false, launches: 1, content: "payload output" });
+    // Each command gets a fresh HOME of its own, whose name differs.
+    const opened = ({ filesystem }: typeof both) => JSON.parse(JSON.stringify(filesystem).replace(/ave-sandbox-home-[0-9a-f]+/gu, "ave-sandbox-home"));
+    expect(opened(both)).toEqual(opened(alone));
+    const { readwritePaths = [], readonlyPaths = [], deniedPaths = [] } = both.filesystem ?? {};
+    const metadata = join(root, ".git");
+    if ([...readwritePaths, ...readonlyPaths].some(path => metadata.startsWith(`${path}\\`))) expect(deniedPaths).toContain(metadata);
   });
 
   it("reads a linked worktree without its store", async () => {
