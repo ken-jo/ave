@@ -92,6 +92,8 @@ test("a chat turn edits and runs an isolated command after reading without a car
     const composer = page.locator('[data-composer-surface="main"] [data-testid="composer-textarea"]');
     const dock = page.getByTestId(TEST_IDS.approvalDock);
     const finished = page.getByTestId("chat-main-column").getByText("All steps finished.", { exact: true });
+    // The model's answer to a helper's report, which the end of the helper brings into the conversation.
+    const reviewed = page.getByTestId("chat-main-column").getByText("No tool call.", { exact: true });
     const cards: string[] = [];
     const answerCardsUntil = async (count: number, startCommand = false) => {
       await expect(async () => {
@@ -148,6 +150,7 @@ test("a chat turn edits and runs an isolated command after reading without a car
     writeFileSync(source, "const a = 1;\n");
     rmSync(join(project, "build"), { recursive: true });
     await page.evaluate(() => window.ave.permission.setMode("strict"));
+    const answers = await finished.count();
     await composer.fill("Please start a helper");
     await composer.press("Enter");
     await expect(async () => {
@@ -162,6 +165,10 @@ test("a chat turn edits and runs an isolated command after reading without a car
     }).toPass({ timeout: 60_000 });
     expect(cards).toEqual(["agent_spawn", "bash", "edit_file"]);
     expect(readFileSync(source, "utf8")).toBe("const a = 2;\n");
+    // Both have ended: the turn that started the helper gave its answer, and the helper's report was answered.
+    await expect(finished).toHaveCount(answers + 1, { timeout: 60_000 });
+    await expect(reviewed).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId("composer-cancel-button")).toHaveCount(0);
 
     // What was answered on the helper's card is the conversation's answer.
     cards.length = 0;
