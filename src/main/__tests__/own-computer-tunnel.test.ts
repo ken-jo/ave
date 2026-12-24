@@ -276,7 +276,7 @@ describe("the projects a tunnel can release", () => {
         encryptStringAsync: async (value) => Buffer.from(value),
         decryptStringAsync: async (value) => ({ shouldReEncrypt: false, result: value.toString() }),
       },
-      jobRunner: () => undefined,
+      jobRunner: () => undefined, keepConversation: async () => undefined,
       tunnelHost: { computerName: "office", start: () => Promise.reject(new Error("not started")) },
     });
     const names = () => tunnel?.state().folders.map(({ name }) => name);
