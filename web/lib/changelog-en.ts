@@ -22,6 +22,46 @@ type EnBlock =
   | { kind: "list"; items: EnItem[] };
 
 const EN: Record<string, EnBlock[]> = {
+  "v0.17.2": [
+    {
+      kind: "h3",
+      text: "Fixes for extensions and the marketplace"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Extension updates arrive again",
+          points: [
+            "After the official marketplace had changed, Ave could pause marketplace installs and stop finding updates for installed extensions, even after a restart.",
+            "Ave recovers by itself once you have this version.",
+            "An installation that still has a model provider or connection chosen before 0.15 can stay paused; a fix is planned for the next version."
+          ]
+        },
+        {
+          title: "Local Indexer reads your folders on Windows",
+          points: [
+            "With the default settings, a folder you added was refused as not approved, and there was nowhere to approve it.",
+            "Needs Local Indexer 0.8.7 or later."
+          ]
+        },
+        {
+          title: "Extension updates ask less often",
+          points: [
+            "A higher required Ave version that yours already meets is no longer a reason to ask again.",
+            "It still asks when an extension wants new permissions."
+          ]
+        },
+        {
+          title: "Approval cards show which file an extension sends",
+          points: [
+            "The card shows the size, type and name instead of a long block of encoded text.",
+            "The full content is still under Review details."
+          ]
+        }
+      ]
+    }
+  ],
   "v0.17.1": [
     {
       kind: "h3",
