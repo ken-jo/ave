@@ -10,8 +10,8 @@ import { createLogger } from "../lib/logger.js";
 import { isRecord } from "../shared/is-record.js";
 import { type MainLayoutSnapshot, parseMainLayout } from "../shared/main-layout.js";
 import { parseTerminalDataEvent, parseTerminalExitEvent } from "../shared/terminal-session.js";
-import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS, REMOTE_EVENTS } from "../shared/remote-environment-access.js";
-import { decodeRemote, encodeRemote, ONLY_AT_THIS_COMPUTER, type RemoteCall, type RemoteStreamLine } from "../shared/remote-environment-wire.js";
+import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS, REMOTE_EVENTS, REMOTE_PRESSED_CALLS } from "../shared/remote-environment-access.js";
+import { decodeRemote, encodeRemote, ONLY_AT_THIS_COMPUTER, REMOTE_PRESS_HEADER, REMOTE_PRESS_PATH, type RemoteCall, type RemoteStreamLine } from "../shared/remote-environment-wire.js";
 import type { RemoteUse } from "../shared/own-computers.js";
 import type { AppearanceSettings } from "../shared/appearance-settings.js";
 import type { MainWindow } from "./main-window-host.js";
@@ -20,6 +20,7 @@ import { sendScreenDocument, sendScreenFile } from "./remote-environment-files.j
 import { settingsForRemoteScreen } from "./remote-environment-settings.js";
 import { hasConversations, hasRunningConversation } from "./app-state.js";
 import { openRemoteWindow } from "./remote-environment-window.js";
+import { notePressFromAfar } from "./remote-press.js";
 import { RemoteTerminalOutput } from "./remote-terminal-output.js";
 import { countRunningTerminals, holdTerminalOutput } from "./terminal/pty-manager.js";
 
@@ -29,6 +30,8 @@ const log = createLogger("remote-environment");
 const MAX_KEPT_BYTES = 8 * 1024 * 1024;
 const ALIVE_EVERY_MS = 15_000;
 const MAX_KEPT_MESSAGES = 200;
+/** How long a call may be on its way after its press: it carries the whole artifact. */
+const PRESS_WAITS_MS = 60_000;
 /** What a page arranges for itself; nothing of it is saved at this computer. */
 const OF_THE_PAGE: ReadonlySet<string> = new Set([
   "activeView", "sidebarState", "sidebarWidth", "sidePanelWidth", "sidePanelFileTreeWidth", "sidePanelSplitPreviewPercent",
@@ -58,6 +61,8 @@ class OpenScreen {
   private stream: ServerResponse | null = null;
   /** The name each unanswered call asked for; only its answer leaves this computer. */
   readonly unanswered = new Map<string, string>();
+  /** The last press at the other computer and the one call it was made for. */
+  press: { readonly id: string; readonly at: number } | null = null;
   /** The page that may ask, and the number of its last call that was carried out. */
   page = "";
   done = 0;
@@ -327,6 +332,10 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
       if (channel === CHANNELS.terminal.spawn && asked.replay !== false) screen.terminals.opening(asked.tabId);
       if (channel === CHANNELS.terminal.kill) screen.terminals.close(asked.tabId);
     }
+    if (REMOTE_PRESSED_CALLS.has(channel) && screen.press?.id === id) {
+      if (Date.now() - screen.press.at <= PRESS_WAITS_MS) notePressFromAfar(screen.window.webContents, channel);
+      screen.press = null;
+    }
     screen.unanswered.set(id, channel);
     screen.window.webContents.send(CHANNELS.remoteEnvironment.call, { id, channel, args } satisfies RemoteCall);
   };
@@ -359,6 +368,11 @@ export function createRemoteEnvironments({ appearance, openWindow = openRemoteWi
     }
     if (path === "seen") {
       screen.acknowledge(Number(body.toString("utf8")));
+      return answer(204);
+    }
+    if (path === REMOTE_PRESS_PATH) {
+      if (req.headers[REMOTE_PRESS_HEADER] === undefined) return answer(403);
+      screen.press = { id: body.toString("utf8"), at: Date.now() };
       return answer(204);
     }
     if (path !== "call") return answer(404);

@@ -32,6 +32,25 @@ describe("useChatState", () => {
     expect(result.current.entries).toMatchObject([loaded[0], { kind: "assistant", text: "answer" }]);
   });
 
+  it.each([
+    ["its summary", { type: "turn_summary", streamId: 3, turnDurationMs: 9, toolCount: 0, cumulativeToolMs: 0, tokensIn: 1, freshInputTokens: 1, tokensOut: 1 }, ["user", "assistant"]],
+    ["a notice", { type: "compact_failed", streamId: 3 }, ["user", "assistant", "system"]],
+  ])("shows a conversation that moved here although the end of its last turn, %s, came before its history", async (_what, late, rows) => {
+    const { api, emitChatStream } = makeMockAveApi();
+    const history = deferred<unknown>();
+    api.chatGetHistory.mockReturnValueOnce(history.promise);
+    const bound = api as unknown as AveApi;
+    const { result } = renderHook(() => {
+      const chat = useChatState(bound, () => {});
+      useCurrentSession(bound, { applyInitialSession: chat.applyInitialSession, applyLoadedSession: chat.applyLoadedSession });
+      return chat;
+    });
+    act(() => emitChatStream(late));
+    expect(result.current.entries).toHaveLength(1);
+    await act(async () => history.resolve({ sessionId: "moved", messages: [{ role: "user", content: "question", messageId: "q" }, { role: "assistant", content: "answer", messageId: "a" }] }));
+    await waitFor(() => expect(result.current.entries.map(({ kind }) => kind)).toEqual(rows));
+  });
+
   it.each(["replace", "refuse", "switch"])("joins a pending replay from live history and handles %s", async action => {
     const { api, emitChatStream } = makeMockAveApi();
     api.chatGetHistory.mockResolvedValueOnce({

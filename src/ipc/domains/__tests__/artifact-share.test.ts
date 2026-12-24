@@ -5,6 +5,7 @@ import { hostFrameEvent } from "../../../__tests__/test-helpers.js";
 import { CHANNELS } from "../../../contract/app-contract.js";
 import type { ArtifactShareSnapshot, ArtifactShareStartResult } from "../../../shared/artifact-share.js";
 import { securitySettingsGestures } from "../../security-settings-gesture.js";
+import { notePressFromAfar } from "../../../main/remote-press.js";
 
 const handlers = new Map<string, (...args: unknown[]) => unknown>();
 vi.mock("electron", () => ({
@@ -59,6 +60,16 @@ describe("artifact share IPC", () => {
     expect(service.start).toHaveBeenCalledWith(expect.objectContaining({ mode: "private", minutes: 60 }));
     expect(await call(channels.start, event, { share, intent })).toEqual({ ok: false, error: "user-keyboard-required" });
     expect(service.start).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts once on a press at a paired computer that opened this one", async () => {
+    const { event } = await register();
+    notePressFromAfar(event.sender as never, channels.start);
+    expect(await call(channels.stopOther, event, { intent })).toEqual({ ok: false, error: "user-keyboard-required" });
+    expect(await call(channels.start, event, { share, intent })).toEqual({ ok: true });
+    expect(await call(channels.start, event, { share, intent })).toEqual({ ok: false, error: "user-keyboard-required" });
+    expect(service.start).toHaveBeenCalledTimes(1);
+    expect(stopTunnel).not.toHaveBeenCalled();
   });
 
   it("starts nothing without a native click, even when the page claims one", async () => {

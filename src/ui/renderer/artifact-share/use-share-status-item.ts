@@ -1,6 +1,7 @@
 import { Link } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ToolbarStatusItem } from "../components/ToolbarStatusIndicator.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 import { artifactShareApi, dismissShareNotice, openShareDialog, useArtifactShare } from "./share-store.js";
 import { useTimeLeft } from "./use-time-left.js";
 
@@ -37,7 +38,7 @@ export function useShareStatusItem(): ToolbarStatusItem | null {
     return { ...base, tone: "warning", label: t("artifactShare.endedTitle"), message: t(`artifactShare.ended.${snapshot.reason}`), actions: [{ ...show, label: t("artifactShare.show") }], dismiss };
   }
   if (installing) {
-    return { ...base, tone: "info", label: t("artifactShare.setupWaiting"), message: t("ngrokSetup.installTitle"), actions: [{ ...show, label: t("artifactShare.continue") }], dismiss };
+    return { ...base, tone: "info", label: t("artifactShare.setupWaiting"), message: t(isRemoteMainWindow() ? "ngrokSetup.installTitleFromAfar" : "ngrokSetup.installTitle"), actions: [{ ...show, label: t("artifactShare.continue") }], dismiss };
   }
   return null;
 }

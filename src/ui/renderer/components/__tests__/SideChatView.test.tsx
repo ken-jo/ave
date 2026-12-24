@@ -833,7 +833,7 @@ describe("SideChatView — the main composer's input system", () => {
 
   it("on a Mac, ⌘⏎ interrupts and sends while ⌃⏎ does nothing", async () => {
     // The case above runs as a non-Mac renderer; this one pins the Mac wiring of the same registry row.
-    (window as unknown as { avePlatform?: unknown }).avePlatform = { isDarwin: true, windowControls: "native" };
+    const keyboard = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh; Intel Mac OS X 10_15_7");
     try {
       const { api, emit, spies, acceptTurn } = makeApi();
       renderView(api);
@@ -854,7 +854,7 @@ describe("SideChatView — the main composer's input system", () => {
       expect(spies.abort).toHaveBeenCalledTimes(1);
       expect(spies.send.mock.calls[1][0]).toBe("now instead");
     } finally {
-      delete (window as unknown as { avePlatform?: unknown }).avePlatform;
+      keyboard.mockRestore();
     }
   });
 

@@ -7,6 +7,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
 import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
 import { later, MODEL, startModel } from "./answering-model.js";
+import { writePretendNgrok } from "./pretend-ngrok.js";
 import { startServe } from "./pretend-serve.js";
 import { startScriptedModel } from "./scripted-model.js";
 import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, setWindowSize, type SeededElectronContext, teardownSeededElectron } from "./seeded-electron.js";
@@ -34,6 +35,7 @@ async function withTwoComputers(officeSettings: ReturnType<typeof buildE2eBaseSe
   await mkdir(bin, { recursive: true });
   // Only a path for the CLI lookup; the fixture entry answers for it.
   await writeFile(join(bin, process.platform === "win32" ? "tailscale.exe" : "tailscale"), "", { mode: 0o700 });
+  await writePretendNgrok(bin, testInfo.outputPath("tunnels.txt"));
   const ports = { laptop: await freePort(), office: await freePort() };
   const projects = ["shop-api", "reports", "ml-train"].map((name) => testInfo.outputPath("projects", name));
   for (const project of projects) await mkdir(project, { recursive: true });
@@ -298,6 +300,7 @@ test("one computer works in the other: conversation, card, terminal, a broken li
     "Write the file": { call: ["write_file", { path: outside, content: "written there\n" }], text: "The file is written." },
     "Run Git Bash": { call: ["bash", { command: "uname -s" }], text: "Git Bash has answered." },
     "Give a link": { text: "Read [the page](https://site.example.test/page)." },
+    "Make a page": { call: ["render_html", { title: "Sales page", html: "<h1>Sales of the office</h1><input>" }], text: "The page is made." },
     "A long one": { begin: "It begins well.", text: untilCut.value },
   });
   const settings = buildLlmSettings("openai-compatible", MODEL);
@@ -406,6 +409,51 @@ test("one computer works in the other: conversation, card, terminal, a broken li
       await composer.fill("");
       await say("Give a link");
       await staysThere(() => there.getByRole("link", { name: "the page" }).click());
+
+      // A page made there runs here, in this Ave's closed session for such pages.
+      await say("Make a page");
+      await expect(there.getByText("The page is made.")).toBeVisible();
+      await expect(async () => {
+        const open = there.getByTestId("html-preview-open");
+        if (!await open.isVisible()) await there.getByRole("button", { name: /^작업 완료/u }).last().click();
+        await open.click({ timeout: 2_000 });
+      }).toPass();
+      await expect.poll(() => laptop.app.evaluate(({ session, webContents }) => {
+        const page = webContents.getAllWebContents().find((contents) => contents.getType() === "webview" && contents.session === session.fromPartition("ave-render-html"));
+        return page?.executeJavaScript("document.body.innerText") as Promise<string> | undefined;
+      })).toContain("Sales of the office");
+      await there.screenshot({ path: testInfo.outputPath("made-page.png") });
+      // That screen cannot have this computer's clipboard put into the page's field, where it could read it.
+      await laptop.app.evaluate(({ clipboard }) => { clipboard.writeText("made-up value"); });
+      expect(await there.evaluate(async () => {
+        const page = document.querySelector("webview") as unknown as Record<"paste" | "pasteAndMatchStyle", () => void> & {
+          focus: () => void; executeJavaScript: (code: string) => Promise<string>; sendInputEvent: (event: object) => Promise<void>;
+        };
+        page.focus();
+        await page.executeJavaScript("document.querySelector('input').focus()");
+        page.paste();
+        page.pasteAndMatchStyle();
+        await page.sendInputEvent({ type: "char", keyCode: "x" });
+        await new Promise((resolve) => { setTimeout(resolve, 500); });
+        return await page.executeJavaScript("document.querySelector('input').value");
+      })).toBe("");
+      // The office opens a link to it on the press here, which this computer's main process vouches for.
+      expect(await office.app.evaluate(() => process.env.PATH ?? "")).toBe(
+        [testInfo.outputPath("cli"), ...(process.platform === "win32" ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32")] : ["/usr/bin", "/bin"])].join(delimiter));
+      await there.getByTestId("share-artifact-private").click();
+      const share = there.getByTestId("artifact-share-dialog");
+      if (process.platform === "win32") {
+        await expect(share.getByTestId("ngrok-install-guide")).toContainText("연결한 컴퓨터에 ngrok을 설치하세요");
+        await share.getByRole("button", { name: "취소" }).click();
+      } else {
+        await share.getByTestId("artifact-share-start").click();
+        await expect(share.getByTestId("artifact-share-link")).toContainText("https://made-up.example/");
+        expect(await office.page.evaluate(async () => (await window.aveApi.artifactShare?.snapshot())?.state)).toBe("running");
+        await share.getByTestId("artifact-share-dialog-stop").click();
+        await expect(share.getByTestId("artifact-share-ended")).toBeVisible();
+        await share.getByRole("button", { name: "닫기" }).last().click();
+      }
+      await there.getByTestId("chat-side-panel-close").click();
 
       // Copying there writes to this computer's clipboard, and pasting takes from it; the page cannot read it.
       const paste = () => laptop.app.evaluate(({ webContents }, url) => {

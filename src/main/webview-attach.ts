@@ -72,9 +72,9 @@ function configureRenderHtmlWebviewAttach(input: {
   event: { preventDefault: () => void };
   webPreferences: Record<string, unknown>;
   params: Record<string, string>;
-}): "ignored" | "enforced" | "blocked" {
+}, addressStart = RENDER_HTML_ADDRESS_START): "ignored" | "enforced" | "blocked" {
   if (input.params.partition !== RENDER_HTML_PARTITION) return "ignored";
-  if (!renderHtmlPartitionClosedOff() || !input.params.src?.startsWith(RENDER_HTML_ADDRESS_START) || input.params.allowpopups) {
+  if (!renderHtmlPartitionClosedOff() || !input.params.src?.startsWith(addressStart) || input.params.allowpopups) {
     input.event.preventDefault();
     return "blocked";
   }
@@ -83,6 +83,12 @@ function configureRenderHtmlWebviewAttach(input: {
   // A page that opens by itself must not take the caret out of the message box.
   input.webPreferences.focusOnNavigation = false;
   return "enforced";
+}
+
+/** The window of an opened computer holds rendered pages and no other guest. Its screen comes from that computer's Ave, whose version may write
+ * another page policy than this one, so the closed partition alone holds the page here. */
+export function configureRemoteWindowWebviewAttach(input: Parameters<typeof configureRenderHtmlWebviewAttach>[0]): void {
+  if (configureRenderHtmlWebviewAttach(input, "data:text/html") === "ignored") input.event.preventDefault();
 }
 
 export type MainWindowWebviewAttachResult =
