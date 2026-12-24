@@ -72,11 +72,8 @@ test("a key made on one computer connects the other, and both pages show and end
       }
     };
     const list = (page: Page) => page.getByTestId("connection-list");
-    /** A look at the page asks the other computer; over ngrok that is at most once a minute. */
-    const laptopHears = (text: string) => expect.poll(async () => {
-      await pages.laptop.evaluate(() => window.aveApi.ownComputers.snapshot());
-      return list(pages.laptop).textContent();
-    }, { timeout: 100_000, intervals: [1_000] }).toContain(text);
+    /** The open page asks the other computer by itself. */
+    const laptopHears = (text: string) => expect(list(pages.laptop)).toContainText(text, { timeout: 40_000 });
 
     await expect(list(pages.office)).toContainText("연결된 것이 없습니다");
     await expect(list(pages.office)).toContainText("전에 Tailscale로 연결한 컴퓨터가 있다면");
@@ -185,23 +182,43 @@ test("a key made on one computer connects the other, and both pages show and end
     await shoot("office", "12-closed");
     await laptopHears("닿지 않음");
     await shoot("laptop", "13-unreached");
+    // What is handed over meanwhile goes there by itself soon after it opens again.
+    await closeInlineSettings(laptop.app, pages.laptop);
+    const composer = pages.laptop.getByTestId(TEST_IDS.composerTextarea);
+    const who = pages.laptop.getByRole("combobox", { name: "누가 합니까" });
+    const job = pages.laptop.getByTestId("given-job");
+    await list(pages.office).getByRole("button", { name: "이 컴퓨터 열기" }).click();
+    await grant.getByRole("button", { name: "열기", exact: true }).click();
+    await expect(grant).toHaveCount(0, { timeout: 30_000 });
+    await expect(who.locator("option", { hasText: "office · ngrok · 닿지 않음" })).toHaveCount(0, { timeout: 30_000 });
+    await who.selectOption({ label: "office · ngrok" });
+    await composer.fill("Sum up May");
+    await list(pages.office).getByRole("button", { name: "이 컴퓨터 닫기" }).click();
+    await expect(list(pages.office)).toContainText("닫혀 있음", { timeout: 20_000 });
+    await pages.laptop.getByRole("button", { name: "맡기기", exact: true }).click();
+    await expect(job.getByRole("heading")).toContainText("office에 보내는 중", { timeout: 30_000 });
+    await expect(job.getByRole("button", { name: "다시 시도" })).toBeVisible({ timeout: 30_000 });
+    await shoot("laptop", "19-waiting-job");
     await list(pages.office).getByRole("button", { name: "이 컴퓨터 열기" }).click();
     await shoot("office", "14-reopen");
     await grant.getByRole("button", { name: "열기", exact: true }).click();
     await expect(grant).toHaveCount(0, { timeout: 30_000 });
+    await expect(job.getByRole("heading")).not.toContainText("보내는 중", { timeout: 20_000 });
+    await expect(job.getByRole("button", { name: "다시 시도" })).toHaveCount(0);
+    // No model is set up in this app, so the job is over at once.
+    await job.getByRole("button", { name: "닫기", exact: true }).click({ timeout: 30_000 });
+    await expect(job).toHaveCount(0);
+    await openInlineSettings(laptop.app, pages.laptop, "remote-surfaces");
     await laptopHears("연결됨 · reports");
 
     // Cut from the other side while a message is on its way there: the page and the job say that it is refused.
     await closeInlineSettings(laptop.app, pages.laptop);
-    const composer = pages.laptop.getByTestId(TEST_IDS.composerTextarea);
-    const who = pages.laptop.getByRole("combobox", { name: "누가 합니까" });
     await who.selectOption({ label: "office · ngrok" });
     await composer.fill("Sum up June");
     await officeCut.click();
     await pages.office.getByTestId("connection-question").getByRole("button", { name: "끊기" }).click();
     await expect(officeCut).toHaveCount(0);
     await pages.laptop.getByRole("button", { name: "맡기기", exact: true }).click();
-    const job = pages.laptop.getByTestId("given-job");
     await expect(job.getByRole("status")).toHaveText("지금은 받지 않음 · 그 컴퓨터에서 끊었다면 새 연결 키가 필요합니다", { timeout: 30_000 });
     await expect(who.locator("option", { hasText: "office · ngrok · 지금은 받지 않음" })).toHaveCount(1);
     await shoot("laptop", "15-refused-job");
