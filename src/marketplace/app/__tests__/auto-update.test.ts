@@ -200,7 +200,7 @@ describe("the update review (§18.7.3)", () => {
     expect(install.mock.lastCall?.[1].backgroundConsent).toBe(first.backgroundWork?.reviewSha256);
 
     // The catalog carries no alerts, so a release that adds one shows it only through the staged package.
-    harness.installers.plugin.backgroundWork = async () => ({ work: llm, reviewSha256: first.backgroundWork?.reviewSha256 ?? "", allowed: true });
+    harness.installers.plugin.backgroundWork = async () => ({ work: llm, allowed: false });
     await edit(pluginFiles({ capabilities: ["notes:read", "background:call-llm"], alerts: true }));
     const wider = await harness.service.planUpdate(KEY);
     expect(wider.consentDelta).toEqual([]);
@@ -216,7 +216,7 @@ describe("the update review (§18.7.3)", () => {
     expect(install.mock.lastCall?.[1]).not.toHaveProperty("backgroundConsent");
     const shown = (await harness.service.planUpdate(KEY)).backgroundWork;
     if (!shown) throw new Error("the update review lists no background work");
-    harness.installers.plugin.backgroundWork = async () => ({ work: shown.work, reviewSha256: shown.reviewSha256, allowed: true });
+    harness.installers.plugin.backgroundWork = async () => ({ work: shown.work, allowed: true });
     expect((await harness.service.planUpdate(KEY)).backgroundWork).toMatchObject({ allowed: true });
   });
 

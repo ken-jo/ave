@@ -3273,13 +3273,17 @@ Key boundaries:
   `openExternalUrl` and the auth methods. Storage reads need no approval.
   The approval is keyed by the extension id, the install source pinned at
   install (the marketplace source and package path, or for a local development
-  install the manifest it installed) and the hash of the canonical declared set,
-  and it is bound to the registry install stamp it was given for (the origin's, or
+  install the manifest it installed). It records the list of what was allowed,
+  and is bound to the registry install stamp it was given for (the origin's, or
   for a local development install the stamp its entry gets when first installed
   and keeps across an in-place reinstall). A version-only update keeps it and
   moves it to the update's new stamp once the registry commits that stamp and the
   update's generation publishes, so an update that rolls back keeps the old one; a
-  scope or source change is unapproved again. The install and update review
+  source change is unapproved again. An effect is allowed when it is in the saved
+  list and in the running version's declaration, so an update that adds work
+  leaves only the added part open and one that removes work leaves nothing open. A
+  record from before the list was saved holds only the hash of the declared set and
+  allows exactly that set until the next approval. The install and update review
   reads the declared set from the staged package, since the catalog carries no
   alert kinds or suggestion sources. Main holds the hash of the source and set
   with the plan and sends it with the list. The page returns the hash it showed
@@ -3288,9 +3292,9 @@ Key boundaries:
   same. The consent also answers for the extension while its install runs, so the
   startup work it does in `onPublished` is inside it, and a failed install records
   nothing. A generation still preparing cannot perform any of these effects,
-  approved or not. An install that returns no shown hash (a default or required install,
-  an automatic update, a repair) approves nothing. The pin is the declared-scope hash (owner
-  2026-12-21). Uninstall drops it and disable keeps it; boot
+  approved or not. An install that returns no shown hash (a default or required
+  install, an automatic update, a repair) approves nothing new. Uninstall drops the
+  approval and disable keeps it; boot
   also drops any approval whose extension the registry no longer names or names
   for another install (none while any entry fails to load). An approval for an
   earlier install never approves a reinstall, so a removal that failed to save is
@@ -3304,14 +3308,13 @@ Key boundaries:
   a secret read still denies). An own-storage write
   also passes the application-home floor, because extension storage sits in the
   app home and the host confines the path. Any other ask is denied. An
-  extension whose declared set nobody allowed (a default or required install, a
-  wider automatic update, an install from before this approval) still runs, and
-  no dialog asks about it. Each window keeps one inbox entry for it while it is
-  enabled, and its settings list what it does by itself, say whether that is
+  extension with declared work nobody allowed (a default or required install, a
+  wider automatic update, an install from before this approval) still runs, what
+  was allowed keeps working, and no dialog asks about the rest. Each window keeps
+  one inbox entry for it while it is enabled, and its settings list what it does by itself, say whether that is
   allowed, and hold the one button that allows it; the entry opens those
-  settings. The first declared effect refused in a run for that reason raises a
-  notice that names the stopped work and opens the same settings. An effect
-  outside the declared set raises none, since nothing can allow it. Allowing it
+  settings. When part of the work is allowed, the entry speaks only of the new part and
+  the settings mark it in the list. A refused effect raises no notice of its own. Allowing it
   in settings restarts the running, enabled extension so its startup runs inside
   the approved scope; a second Allow of the same scope restarts nothing. The
   restart is best-effort: a failed restart (a local build, a queued all-plugin

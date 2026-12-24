@@ -3,7 +3,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import { localeText } from "../../../alerts/render.js";
 import type { PluginBackgroundWork } from "../../../shared/plugin-background-work.js";
 
-/** What an extension does by itself, in plain words. With `installed`, each part the installed version does not have is marked new. */
+/** What an extension does by itself, in plain words. With `installed` (what the installed version does, or what is already allowed), each part it lacks is marked new. */
 export function BackgroundWorkList({ work, installed = null }: { work: PluginBackgroundWork; installed?: PluginBackgroundWork | null }) {
   const { t, locale } = useTranslation();
   const isNew = (known: (before: PluginBackgroundWork) => boolean) => installed !== null && !known(installed);

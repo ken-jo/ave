@@ -47,16 +47,16 @@ export function PluginBackgroundWorkSection({ pluginId, revision }: { pluginId: 
   };
 
   if (!review) return null;
-  const { approved, reviewSha256, work } = review;
+  const { approved, reviewSha256, work, allowedWork } = review;
   return (
     <>
       <Separator />
       <div className="space-y-2" data-testid={`plugin-config:background-work:${pluginId}`}>
         <p className="text-tiny font-medium uppercase tracking-wide text-muted-foreground">{t("backgroundWork.title")}</p>
-        <div className="text-dense"><BackgroundWorkList work={work} /></div>
+        <div className="text-dense"><BackgroundWorkList work={work} installed={allowedWork} /></div>
         <div className="flex items-center justify-between gap-3">
           <p className="min-w-0 text-dense text-muted-foreground">
-            {t(approved ? "backgroundWork.stateAllowed" : reviewSha256 === null ? "backgroundWork.stateUnpinned" : "backgroundWork.statePending")}
+            {t(approved ? "backgroundWork.stateAllowed" : reviewSha256 === null ? "backgroundWork.stateUnpinned" : allowedWork ? "backgroundWork.statePendingNew" : "backgroundWork.statePending")}
           </p>
           {!approved && reviewSha256 !== null && (
             <Button size="sm" className="h-7 shrink-0 px-2 text-micro" disabled={saving} onClick={() => void allow(reviewSha256)}>

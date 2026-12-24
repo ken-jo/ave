@@ -466,6 +466,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       declared: subject.declared,
       approved: store.isApproved(subject),
       work: subject.work,
+      allowedWork: store.allowedWork(subject),
     };
   });
 

@@ -336,6 +336,7 @@ describe("plugin background effects IPC", () => {
     expect(shown).toEqual({
       ok: true, pluginId: "plugin-config", name: "Config", reviewSha256: expect.stringMatching(/^[a-f0-9]{64}$/u), declared: true, approved: false,
       work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [], suggestions: [], llm: false, workers: false },
+      allowedWork: null,
     });
     state.manifest = manifestWith(["api.example.test", "upload.example.test"]);
     expect(await invoke("ave:plugins:background-effects:approve", { pluginId: "plugin-config", reviewSha256: shown.reviewSha256 }))

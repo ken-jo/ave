@@ -1413,6 +1413,7 @@ describe("PluginConfigTab — auth UI", () => {
       ? {
         ok: true as const, pluginId, name: "Digest Plugin", reviewSha256: hash, declared: true, approved,
         work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [{ id: "digest", label: { en: "Morning digest" } }], suggestions: [], llm: false, workers: false },
+        allowedWork: null,
       }
       : { ok: false as const, error: "background-effects-unavailable" });
     const approvePluginBackgroundEffects = vi.fn(async (input: { pluginId: string; reviewSha256: string }) => {
@@ -1475,7 +1476,8 @@ describe("PluginConfigTab — auth UI", () => {
     const cards = vi.fn(async () => [makePluginCard({ id: "digest-plugin", name: "Digest Plugin", description: "Morning digest" })]);
     const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => ({
       ok: true as const, pluginId, reviewSha256: approved ? "a".repeat(64) : "b".repeat(64), declared: true, approved,
-      work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [], suggestions: [], llm: false, workers: false },
+      work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [], suggestions: [], llm: true, workers: false },
+      allowedWork: approved ? null : { networkHosts: [], networkReason: null, alerts: [], suggestions: [], llm: true, workers: false },
     }));
     Object.defineProperty(window, "ave", {
       value: {
@@ -1513,6 +1515,8 @@ describe("PluginConfigTab — auth UI", () => {
     approved = false;
     act(() => refresh?.());
     expect(await within(row).findByRole("button", { name: "허용" })).toBeEnabled();
+    expect(row).toHaveTextContent("새로 추가된 작업은 아직 허용하지 않아 멈춰 있습니다.");
+    expect(within(row).getByTestId("background-work:new").closest("li")).toHaveTextContent("api.example.test");
   });
 
   it("says why an extension from an unknown source cannot be allowed, and offers no button", async () => {
@@ -1520,6 +1524,7 @@ describe("PluginConfigTab — auth UI", () => {
     const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => ({
       ok: true as const, pluginId, name: "Digest Plugin", reviewSha256: null, declared: true, approved: false,
       work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [], suggestions: [], llm: false, workers: false },
+      allowedWork: null,
     }));
     Object.defineProperty(window, "ave", {
       value: {

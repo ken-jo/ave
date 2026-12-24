@@ -1549,17 +1549,19 @@ describe("HostApi incarnation authority", () => {
     await expect(fetchWithLease(await childFor(manifestOf("1.1.0"), entryFrom("example-source", "2026-11-02T00:00:00.000Z"))))
       .resolves.toBe("ok");
     expect(transport).toHaveBeenCalledTimes(2);
-    // A changed scope or another source under the same id is not covered until approved itself.
-    const widened = manifestOf("1.2.0", ["api.openai.com", "upload.example.test"]);
+    // An update that adds a destination keeps the allowed one working and opens only the new one.
+    const widened = manifestOf("1.2.0", ["api.openai.com", "93.184.216.34"]);
     const widenedChild = await childFor(widened);
-    await expect(fetchWithLease(widenedChild)).rejects.toThrow();
+    await expect(fetchWithLease(widenedChild)).resolves.toBe("ok");
+    await expect(widenedChild.hostApi.hostFetch!("https://93.184.216.34/upload")).rejects.toThrow("outside the background effects the user allowed");
+    expect(transport).toHaveBeenCalledTimes(3);
     const otherSource = entryFrom("other-source");
     await expect(fetchWithLease(await childFor(first, otherSource))).rejects.toThrow();
-    expect(transport).toHaveBeenCalledTimes(2);
-    approvals.approve(backgroundEffectSubject(widened, source));
-    await expect(fetchWithLease(widenedChild)).resolves.toBe("ok");
-    await expect(fetchWithLease(child)).rejects.toThrow();
     expect(transport).toHaveBeenCalledTimes(3);
+    approvals.approve(backgroundEffectSubject(widened, source));
+    await expect(widenedChild.hostApi.hostFetch!("https://93.184.216.34/upload")).resolves.toBeInstanceOf(Response);
+    await expect(fetchWithLease(child)).resolves.toBe("ok");
+    expect(transport).toHaveBeenCalledTimes(5);
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 

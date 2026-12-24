@@ -17,17 +17,19 @@ interface PendingWork {
   name: string;
   /** No pinned source: nothing can allow it, so the entry asks for a reinstall. */
   unpinned: boolean;
+  /** The rest of its work is allowed; only what an update added is open. */
+  onlyNew: boolean;
 }
 
-function PendingWorkNotice({ pluginId, name, unpinned, onOpenPluginSettings }: PendingWork & { onOpenPluginSettings: (pluginId: string) => void }) {
+function PendingWorkNotice({ pluginId, name, unpinned, onlyNew, onOpenPluginSettings }: PendingWork & { onOpenPluginSettings: (pluginId: string) => void }) {
   const { t } = useTranslation();
   const history = useContext(NotificationHistoryContext);
   const id = `background-work:${pluginId}`;
   const notice = useMemo<NoticeInput>(() => ({
     severity: "warning",
-    message: t(unpinned ? "backgroundWork.noticeUnpinned" : "backgroundWork.noticePending", { name }),
+    message: t(unpinned ? "backgroundWork.noticeUnpinned" : onlyNew ? "backgroundWork.noticePendingNew" : "backgroundWork.noticePending", { name }),
     actions: [{ key: "open", label: t("backgroundWork.openSettings"), run: () => onOpenPluginSettings(pluginId) }],
-  }), [name, onOpenPluginSettings, pluginId, t, unpinned]);
+  }), [name, onOpenPluginSettings, onlyNew, pluginId, t, unpinned]);
   useBannerNotice(id, notice);
   // Allowed, turned off or uninstalled: nothing is left to say, so the entry goes instead of staying as history.
   useEffect(() => () => history?.clear(id), [history, id]);
@@ -52,7 +54,7 @@ export function BackgroundWorkNotices({ cards, onOpenPluginSettings }: {
     void Promise.all(cards.filter((card) => card.active === true).map(async (card): Promise<PendingWork[]> => {
       // The host refuses unallowed work whatever this list says, so a failed read only leaves the entry out.
       const result = await Promise.resolve().then(() => getApi().getPluginBackgroundEffects(card.id)).catch(() => null);
-      return result?.ok && result.declared && !result.approved ? [{ pluginId: card.id, name: result.name, unpinned: result.reviewSha256 === null }] : [];
+      return result?.ok && result.declared && !result.approved ? [{ pluginId: card.id, name: result.name, unpinned: result.reviewSha256 === null, onlyNew: result.allowedWork !== null }] : [];
     })).then((found) => { if (current) setPending(found.flat()); });
     return () => { current = false; };
   }, [allowed, cards]);

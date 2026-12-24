@@ -856,9 +856,9 @@ export type AvePreloadApi = {
     | { ok: true; pluginId: string; localId: string; kind: "hook" | "mcpServer"; approved: boolean }
     | { ok: false; error: string; message?: string }
   >;
-  /** What the running plugin does by itself; `reviewSha256` is null when nothing can allow it (nothing declared, or no pinned source). */
+  /** What the running plugin does by itself; `allowedWork` is the part already allowed, and `reviewSha256` is null when nothing can allow it (nothing declared, or no pinned source). */
   getPluginBackgroundEffects: (pluginId: string) => Promise<
-    | { ok: true; pluginId: string; name: string; reviewSha256: string | null; declared: boolean; approved: boolean; work: PluginBackgroundWork }
+    | { ok: true; pluginId: string; name: string; reviewSha256: string | null; declared: boolean; approved: boolean; work: PluginBackgroundWork; allowedWork: PluginBackgroundWork | null }
     | { ok: false; error: string }
   >;
   /** Approve the reviewed background effects; a source or scope that changed since review answers `background-effects-review-stale`. */

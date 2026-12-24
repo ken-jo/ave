@@ -148,10 +148,10 @@ export function pluginInstaller(deps: IpcDeps, gated: ReturnType<typeof whileRun
       recordDigest: item.recordDigest,
     })),
     running: (name) => bundles().getActive(name) !== undefined,
-    backgroundWork: async (name) => {
+    backgroundWork: async (name, staged) => {
       const store = deps.pluginBackgroundEffects;
       const subject = await store?.currentSubject(name);
-      return store && subject ? { work: subject.work, reviewSha256: subject.reviewSha256, allowed: store.isApproved(subject) } : null;
+      return store && subject ? { work: subject.work, allowed: store.isApproved({ ...subject, ...staged }) } : null;
     },
     install: async (plan, options) => {
       const pluginId = plan.name;

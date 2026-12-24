@@ -24,6 +24,9 @@ export interface PluginBackgroundEffects {
   readonly workers: boolean;
 }
 
+/** The part of a declaration a person allowed. */
+type AllowedEffects = Omit<PluginBackgroundEffects, "ownStorage">;
+
 function canonicalList(values: readonly string[], normalize: (value: string) => string = (value) => value): string[] {
   return [...new Set(values.map(normalize).filter((value) => value.length > 0))].sort();
 }
@@ -59,7 +62,7 @@ function hasBackgroundEffects(effects: PluginBackgroundEffects): boolean {
     || effects.llm || effects.workers;
 }
 
-/** Hashes only the canonical declared set, so a version-only update keeps the approval and a scope change re-asks. */
+/** Hashes only the canonical declared set; it names what a review showed. */
 export function backgroundEffectScopeSha256(effects: PluginBackgroundEffects): string {
   const canonical = {
     v: 1,
@@ -134,19 +137,21 @@ function sourceReviewSha256(pluginId: string, source: string | null, scopeSha256
   return createHash("sha256").update(JSON.stringify([pluginId, source, scopeSha256])).digest("hex");
 }
 
+/** What a staged package declares and the source it will be installed from. */
+export type StagedBackgroundScope = Pick<PluginBackgroundEffectSubject, "source" | "scopeSha256" | "effects" | "work" | "declared" | "reviewSha256">;
+
 /** The review a staged package will have once it is installed from `origin`; null when it declares nothing to allow. */
-export function stagedBackgroundReview(pluginId: string, document: unknown, origin: PackageSource): { reviewSha256: string; work: PluginBackgroundWork } | null {
+export function stagedBackgroundReview(pluginId: string, document: unknown, origin: PackageSource): StagedBackgroundScope | null {
   const manifest = { ...flattenAgentPluginsManifest(document), id: pluginId } as PluginManifest;
   const effects = declaredBackgroundEffects(manifest);
   if (!hasBackgroundEffects(effects)) return null;
-  return {
-    reviewSha256: sourceReviewSha256(pluginId, packageSource(origin), backgroundEffectScopeSha256(effects)),
-    work: declaredBackgroundWork(manifest),
-  };
+  const source = packageSource(origin);
+  const scopeSha256 = backgroundEffectScopeSha256(effects);
+  return { source, scopeSha256, effects, work: declaredBackgroundWork(manifest), declared: true, reviewSha256: sourceReviewSha256(pluginId, source, scopeSha256) };
 }
 
 /** Whether a standalone effect's own target is one the manifest declares; the gate keeps own-storage writes inside that storage. */
-export function withinBackgroundScope(effects: PluginBackgroundEffects, methodPath: string, target: string | undefined): boolean {
+export function withinBackgroundScope(effects: AllowedEffects, methodPath: string, target: string | undefined): boolean {
   switch (methodPath) {
     case "hostFetch": {
       if (typeof target !== "string") return false;
@@ -172,6 +177,8 @@ interface ApprovalRecord {
   pluginId: string;
   source: string;
   scopeSha256: string;
+  /** Everything allowed for this source. A record from before this list names only the hash, and allows just that exact scope. */
+  allowed?: AllowedEffects;
   installedAt?: string;
 }
 
@@ -186,16 +193,50 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function isAllowedEffects(value: unknown): value is AllowedEffects {
+  if (!isPlainObject(value)) return false;
+  const lists = [value.networkDestinations, value.alertKinds, value.suggestionSources];
+  return lists.every((list) => Array.isArray(list) && list.every((entry) => typeof entry === "string"))
+    && typeof value.llm === "boolean" && typeof value.workers === "boolean";
+}
+
+/** What a person allowed before stays allowed beside what is allowed now. */
+function mergeAllowed(before: AllowedEffects | null, { networkDestinations, alertKinds, suggestionSources, llm, workers }: AllowedEffects): AllowedEffects {
+  return {
+    networkDestinations: canonicalList([...(before?.networkDestinations ?? []), ...networkDestinations]),
+    alertKinds: canonicalList([...(before?.alertKinds ?? []), ...alertKinds]),
+    suggestionSources: canonicalList([...(before?.suggestionSources ?? []), ...suggestionSources]),
+    llm: before?.llm === true || llm,
+    workers: before?.workers === true || workers,
+  };
+}
+
+/** The part of the declared work that is allowed. */
+function workWithin(work: PluginBackgroundWork, allowed: AllowedEffects): PluginBackgroundWork {
+  return {
+    ...work,
+    networkHosts: work.networkHosts.filter((host) => urlHostMatchesAllowList(host, allowed.networkDestinations)),
+    alerts: work.alerts.filter(({ id }) => allowed.alertKinds.includes(id)),
+    suggestions: work.suggestions.filter((source) => allowed.suggestionSources.includes(source)),
+    llm: work.llm && allowed.llm,
+    workers: work.workers && allowed.workers,
+  };
+}
+
+const workParts = (work: PluginBackgroundWork): number =>
+  work.networkHosts.length + work.alerts.length + work.suggestions.length + Number(work.llm) + Number(work.workers);
+
 function parseApprovals(value: unknown): Map<string, ApprovalRecord> | null {
   if (!isPlainObject(value) || value.version !== 2 || !Array.isArray(value.approvals)) return null;
   const approvals = new Map<string, ApprovalRecord>();
   for (const record of value.approvals) {
     if (!isPlainObject(record)) return null;
-    const { pluginId, source, scopeSha256, installedAt } = record;
+    const { pluginId, source, scopeSha256, installedAt, allowed } = record;
     if (typeof pluginId !== "string" || !pluginId || typeof source !== "string" || !source
       || typeof scopeSha256 !== "string" || !SHA256.test(scopeSha256)
-      || (installedAt !== undefined && (typeof installedAt !== "string" || !installedAt))) return null;
-    approvals.set(pluginId, approvalRecord(pluginId, source, scopeSha256, installedAt ?? null));
+      || (installedAt !== undefined && (typeof installedAt !== "string" || !installedAt))
+      || (allowed !== undefined && !isAllowedEffects(allowed))) return null;
+    approvals.set(pluginId, { ...approvalRecord(pluginId, source, scopeSha256, installedAt ?? null), ...(allowed === undefined ? {} : { allowed }) });
   }
   return approvals;
 }
@@ -210,7 +251,8 @@ function sameInstall(record: ApprovalRecord, subject: PluginBackgroundEffectSubj
 }
 
 /**
- * One approval per plugin, bound to its install source, declared scope and the install it was given for; an unreadable file
+ * One approval per plugin, bound to its install source and the install it was given for. It lists what was allowed, so an
+ * update that adds work leaves only the added part open, and one that removes work leaves nothing open. An unreadable file
  * approves nothing and never stops boot. A removal whose write failed leaves the old record on disk, and its older install stamp
  * keeps it from approving a reinstall.
  */
@@ -264,12 +306,31 @@ export class PluginBackgroundEffectApprovals {
   }
 
   /** Another install stamp is approved only for a record this process already matched, so an update is not denied before it moves. */
-  isApproved(subject: PluginBackgroundEffectSubject): boolean {
+  private allowedEffects(subject: PluginBackgroundEffectSubject): AllowedEffects | null {
+    if (!subject.declared || subject.source === null) return null;
+    if (this.installConsents.get(subject.pluginId) === subject.reviewSha256) return subject.effects;
     const record = this.approvals.get(subject.pluginId);
-    return subject.declared && subject.source !== null
-      && (this.installConsents.get(subject.pluginId) === subject.reviewSha256
-        || record?.source === subject.source && record.scopeSha256 === subject.scopeSha256
-          && (sameInstall(record, subject) || this.current.has(subject.pluginId)));
+    if (record?.source !== subject.source || !(sameInstall(record, subject) || this.current.has(subject.pluginId))) return null;
+    return record.allowed ?? (record.scopeSha256 === subject.scopeSha256 ? subject.effects : null);
+  }
+
+  /** Whether this one effect was allowed; the caller has already checked that the running version declares it. */
+  allows(subject: PluginBackgroundEffectSubject, methodPath: string, target: string | undefined): boolean {
+    const allowed = this.allowedEffects(subject);
+    return allowed !== null && withinBackgroundScope(allowed, methodPath, target);
+  }
+
+  /** The part of what this version declares that is allowed; null when none of it is. */
+  allowedWork(subject: PluginBackgroundEffectSubject): PluginBackgroundWork | null {
+    const allowed = this.allowedEffects(subject);
+    const work = allowed && workWithin(subject.work, allowed);
+    return work && workParts(work) > 0 ? work : null;
+  }
+
+  /** Whether everything this version declares is allowed, so nothing is left to ask. */
+  isApproved(subject: PluginBackgroundEffectSubject): boolean {
+    const work = this.allowedWork(subject);
+    return work !== null && workParts(work) === workParts(subject.work);
   }
 
   /**
@@ -285,9 +346,9 @@ export class PluginBackgroundEffectApprovals {
       try {
         const subject = await this.currentSubject(pluginId);
         if (subject?.committed && subject.reviewSha256 === reviewSha256) this.approve(subject);
-        else log.warn({ pluginId }, "the installed background scope is not the one shown before the install; it stays unapproved");
+        else log.warn({ pluginId }, "the installed background scope is not the one shown before the install; nothing new is approved");
       } catch (error) {
-        log.warn({ pluginId, err: errorMessage(error) }, "the install consent was not recorded; the background scope stays unapproved");
+        log.warn({ pluginId, err: errorMessage(error) }, "the install consent was not recorded; nothing new is approved");
       }
       return result;
     } finally {
@@ -300,8 +361,10 @@ export class PluginBackgroundEffectApprovals {
       throw new Error("A background effect approval needs a declared scope from a pinned install source");
     }
     if (subject.installedAt === "") throw new Error("A background effect approval needs a non-empty install stamp");
-    const next = new Map(this.approvals).set(subject.pluginId,
-      approvalRecord(subject.pluginId, subject.source, subject.scopeSha256, subject.installedAt));
+    const next = new Map(this.approvals).set(subject.pluginId, {
+      ...approvalRecord(subject.pluginId, subject.source, subject.scopeSha256, subject.installedAt),
+      allowed: mergeAllowed(this.allowedEffects(subject), subject.effects),
+    });
     this.persist(next);
     this.approvals = next;
     this.unsaved = false;
@@ -344,14 +407,13 @@ export class PluginBackgroundEffectApprovals {
     }
     if (this.subjects.get(pluginId)?.at(-1) !== read) return;
     const record = this.approvals.get(subject.pluginId);
-    if (!record || record.source !== subject.source || record.scopeSha256 !== subject.scopeSha256) return;
+    if (!record || record.source !== subject.source || !(record.allowed || record.scopeSha256 === subject.scopeSha256)) return;
     if (sameInstall(record, subject)) {
       this.current.add(subject.pluginId);
       return;
     }
     if (!this.current.has(subject.pluginId) || !subject.committed || !subject.installedAt) return;
-    const next = new Map(this.approvals).set(subject.pluginId,
-      approvalRecord(record.pluginId, record.source, record.scopeSha256, subject.installedAt));
+    const next = new Map(this.approvals).set(subject.pluginId, { ...record, installedAt: subject.installedAt });
     this.approvals = next;
     this.save(next, "background effect approval was not moved to the updated install");
   }

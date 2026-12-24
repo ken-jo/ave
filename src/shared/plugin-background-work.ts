@@ -15,6 +15,6 @@ export interface PluginBackgroundWorkReview {
   work: PluginBackgroundWork;
   /** What the installed version declares, so a review can mark what is new; null when none is running. */
   installed: PluginBackgroundWork | null;
-  /** This exact source and scope is already allowed. */
+  /** Everything in `work` is already allowed for this source. */
   allowed: boolean;
 }

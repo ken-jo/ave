@@ -1659,12 +1659,8 @@ export class MarketplaceService implements RetirementEntryLookup {
     const review = stagedBackgroundReview(held.plan.name, staged.manifestDocument, held.plan);
     if (!review) return null;
     held.backgroundReview = review.reviewSha256;
-    const installed = await this.options.installers.plugin.backgroundWork(held.plan.name);
-    return {
-      ...review,
-      installed: installed?.work ?? null,
-      allowed: installed?.allowed === true && installed.reviewSha256 === review.reviewSha256,
-    };
+    const installed = await this.options.installers.plugin.backgroundWork(held.plan.name, review);
+    return { reviewSha256: review.reviewSha256, work: review.work, installed: installed?.work ?? null, allowed: installed?.allowed === true };
   }
 
   async planUpdate(key: PackageKeyView): Promise<UpdatePlanView> {

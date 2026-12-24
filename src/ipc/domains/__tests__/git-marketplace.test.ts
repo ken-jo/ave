@@ -838,7 +838,7 @@ describe("git marketplace IPC boundary", () => {
     } as never);
     expect(whileStarting).toBe(approved);
     expect(store.isApproved(subjectOf(installed, true))).toBe(approved);
-    await expect(port.backgroundWork("calendar")).resolves.toMatchObject({ allowed: approved });
+    await expect(port.backgroundWork("calendar", subjectOf(installed, true))).resolves.toMatchObject({ allowed: approved });
   });
 
   it("reports the boot pass skipped in an isolated E2E run, and never builds the marketplace", async () => {

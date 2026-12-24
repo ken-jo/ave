@@ -216,7 +216,7 @@ export interface CreateHostApiFactoryDeps {
   /** Host-secret evidence contract: marketplace design, host-secret grant conditions. */
   grantEvidence: GrantEvidenceReader;
   /** Absent approvals deny every standalone effect. */
-  backgroundEffectApprovals?: Pick<PluginBackgroundEffectApprovals, "isApproved" | "bindSubject" | "followInstall">;
+  backgroundEffectApprovals?: Pick<PluginBackgroundEffectApprovals, "allows" | "bindSubject" | "followInstall">;
 }
 
 /** Invoked once per plugin during startAll. */
@@ -488,7 +488,7 @@ export function createHostApiFactory(
       }
       const standaloneScope = async (methodPath: string, target: string | undefined): Promise<boolean> => {
         if (!withinBackgroundScope(backgroundEffects, methodPath, target)) return false;
-        return deps.backgroundEffectApprovals?.isApproved(await backgroundSubject()) === true;
+        return deps.backgroundEffectApprovals?.allows(await backgroundSubject(), methodPath, target) === true;
       };
       let boundApi: PluginHostApi;
       const credentialPayloadInits = new WeakSet<HostFetchInit>();

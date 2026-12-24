@@ -208,7 +208,7 @@ describe("the background consent an install gives", () => {
   it("reviews a staged package under the hash its install will have, alert kinds and suggestions included", () => {
     const review = stagedBackgroundReview("sample", document(), origin());
     const { reviewSha256, work } = backgroundEffectSubject(declaring({ networkAccess: { allowedDomains: ["api.example.test"], reasoning: "Fetches digests." } } as Partial<PluginManifest>), marketplaceEntry());
-    expect(review).toEqual({ reviewSha256, work });
+    expect(review).toMatchObject({ reviewSha256, work });
     expect(review?.work).toEqual({
       networkHosts: ["api.example.test"], networkReason: "Fetches digests.", alerts: [{ id: "digest", label: { en: "Morning digest" } }],
       suggestions: ["overlay:sample-routine"], llm: false, workers: false,
@@ -345,13 +345,17 @@ describe("background effect approvals", () => {
     const subject = backgroundEffectSubject(declaring(), marketplaceEntry());
     new PluginBackgroundEffectApprovals(path).approve(subject);
     expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
-      version: 2, approvals: [{ pluginId: "sample", source: subject.source, scopeSha256: subject.scopeSha256, installedAt: origin().installedAt }],
+      version: 2, approvals: [{
+        pluginId: "sample", source: subject.source, scopeSha256: subject.scopeSha256, installedAt: origin().installedAt,
+        allowed: { networkDestinations: ["api.example.test"], alertKinds: ["digest"], suggestionSources: ["overlay:sample-routine"], llm: false, workers: false },
+      }],
     });
     expect(new PluginBackgroundEffectApprovals(path).isApproved(subject)).toBe(true);
     const record = { pluginId: "sample", source: subject.source, scopeSha256: subject.scopeSha256 };
     for (const body of [
       "{", JSON.stringify({ version: 1, approvals: [] }), JSON.stringify({ version: 2, approvals: [{ ...record, scopeSha256: "x" }] }),
       JSON.stringify({ version: 2, approvals: [{ ...record, installedAt: 7 }] }), JSON.stringify({ version: 2, approvals: [record] }),
+      JSON.stringify({ version: 2, approvals: [{ ...record, installedAt: origin().installedAt, allowed: { networkDestinations: "*" } }] }),
     ]) {
       writeFileSync(path, body);
       expect(new PluginBackgroundEffectApprovals(path).isApproved(subject)).toBe(false);
@@ -505,6 +509,94 @@ describe("an approval and the install it was given for", () => {
     expect(readFileSync(path, "utf8")).toBe(before);
     // A stampless install the registry has committed is still the one it was approved for.
     expect(new PluginBackgroundEffectApprovals(path).isApproved(unstamped(true))).toBe(true);
+  });
+});
+
+describe("what an update leaves open", () => {
+  const T1 = "2026-11-01T00:00:00.000Z";
+  const T2 = "2026-11-02T00:00:00.000Z";
+  const T3 = "2026-11-03T00:00:00.000Z";
+  const kind = (id: string) => ({ ...ALERTS.kinds[0], id, label: { en: id } });
+  const version = (installedAt: string, kinds: string[], hosts = ["mail.example.test"], sourceId = "example-source") => backgroundEffectSubject(manifest({
+    networkAccess: { allowedDomains: hosts }, alerts: { ...ALERTS, kinds: kinds.map(kind), suggestions: [] },
+  } as unknown as Partial<PluginManifest>), marketplaceEntry({ installedAt, sourceId }), true);
+  /** An automatic update: the new version binds and its generation publishes, and nobody answers anything. */
+  const update = async (store: PluginBackgroundEffectApprovals, subject: ReturnType<typeof version>) => {
+    store.bindSubject("sample", async () => subject);
+    store.followInstall("sample");
+    await settleMacrotask();
+  };
+  const MAIL = "https://mail.example.test/sync";
+
+  it("opens only the alert an automatic update adds, across a restart, and closes it with one Allow", async () => {
+    const path = approvalsFile();
+    const store = new PluginBackgroundEffectApprovals(path);
+    store.approve(version(T1, ["digest"]));
+    const wider = version(T2, ["digest", "urgent"]);
+    await update(store, wider);
+    const restarted = new PluginBackgroundEffectApprovals(path);
+    restarted.retain(new Map([["sample", T2]]));
+    for (const session of [store, restarted]) {
+      expect(session.allows(wider, "hostFetch", MAIL)).toBe(true);
+      expect(session.allows(wider, "raiseAlert", "digest")).toBe(true);
+      expect(session.allows(wider, "raiseAlert", "urgent")).toBe(false);
+      expect(session.isApproved(wider)).toBe(false);
+      expect(session.allowedWork(wider)).toMatchObject({ networkHosts: ["mail.example.test"], alerts: [{ id: "digest" }] });
+    }
+    restarted.approve(wider);
+    expect(restarted.isApproved(wider)).toBe(true);
+    expect(restarted.allows(wider, "raiseAlert", "urgent")).toBe(true);
+  });
+
+  it("asks nothing when an update only removes work, or brings back what was allowed before", async () => {
+    const store = new PluginBackgroundEffectApprovals(approvalsFile());
+    store.approve(version(T1, ["digest", "urgent"]));
+    const smaller = version(T2, ["digest"]);
+    await update(store, smaller);
+    expect(store.isApproved(smaller)).toBe(true);
+    // The person allows something else in between; what they allowed before is still not asked again.
+    store.approve(version(T2, ["digest"], ["mail.example.test", "files.example.test"]));
+    const back = version(T3, ["digest", "urgent"]);
+    await update(store, back);
+    expect(store.isApproved(back)).toBe(true);
+  });
+
+  it("counts a host as allowed when an allowed host already covers it, and never the other way round", () => {
+    const store = new PluginBackgroundEffectApprovals();
+    store.approve(version(T1, [], ["example.test"]));
+    expect(store.isApproved(version(T1, [], ["mail.example.test"]))).toBe(true);
+    store.revoke("sample");
+    store.approve(version(T1, [], ["mail.example.test"]));
+    const wider = version(T1, [], ["example.test"]);
+    expect(store.isApproved(wider)).toBe(false);
+    expect(store.allows(wider, "hostFetch", MAIL)).toBe(true);
+    expect(store.allows(wider, "hostFetch", "https://files.example.test/")).toBe(false);
+  });
+
+  it("allows nothing from another source", async () => {
+    const store = new PluginBackgroundEffectApprovals();
+    store.approve(version(T1, ["digest"]));
+    const other = version(T2, ["digest"], undefined, "other-source");
+    await update(store, other);
+    expect(store.allowedWork(other)).toBeNull();
+    expect(store.allows(other, "hostFetch", MAIL)).toBe(false);
+  });
+
+  it("keeps a record that holds only a hash to that exact scope, until the next approval saves the list", async () => {
+    const path = approvalsFile();
+    const approved = version(T1, ["digest"]);
+    new PluginBackgroundEffectApprovals(path).approve(approved);
+    writeFileSync(path, JSON.stringify({ version: 2, approvals: [{ pluginId: "sample", source: approved.source, scopeSha256: approved.scopeSha256, installedAt: T1 }] }));
+    const store = new PluginBackgroundEffectApprovals(path);
+    store.retain(new Map([["sample", T1]]));
+    expect(store.isApproved(approved)).toBe(true);
+    const wider = version(T2, ["digest", "urgent"]);
+    await update(store, wider);
+    expect(store.allows(wider, "hostFetch", MAIL)).toBe(false);
+    store.approve(wider);
+    const smaller = version(T3, ["digest"]);
+    await update(store, smaller);
+    expect(store.isApproved(smaller)).toBe(true);
   });
 });
 
