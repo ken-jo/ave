@@ -90,7 +90,7 @@ import type {
   RationaleRequiredExecuteOneOutcome,
   RationaleResumeExecutionContext,
 } from "./invocation-runner.js";
-import type { ResolvedPluginOperation } from "./plugin-operation-governance.js";
+import { isOwnExtensionPageTool, type ResolvedPluginOperation } from "./plugin-operation-governance.js";
 import type { PluginOperationPrincipal } from "../permissions/plugin-operation-grant.js";
 import { errorMessage } from "../shared/error-message.js";
 import { exactRulePassesUnsandboxedShellAsk, isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
@@ -440,6 +440,7 @@ export async function authorizeToolInvocation(
             shellReadOnlyProven: context.shellReadOnlyProven,
             shellEscalated: context.shellEscalated,
             mcpReadOnlyHint: tool.mcpReadOnlyHint === true && (source !== "plugin" || invocationCategory === "read"),
+            ...(isOwnExtensionPageTool(tool, invocationPermissionContext.extensionPage) ? { ownExtensionPage: true as const } : {}),
             unattendedInvokedEffect: tool.unattendedEffect ?? "unknown",
             unattendedCallInput: auditInput,
             invocationSubject: finalInput, invocationCwd: executionCwd,

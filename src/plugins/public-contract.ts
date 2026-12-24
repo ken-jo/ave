@@ -451,8 +451,8 @@ export interface PluginAuthStatus {
  * A tool a plugin exposes — the pure MCP `Tool` object (manifest == wire, §2.1/§2.2).
  * `inputSchema`/`outputSchema` use JSON Schema dialect 2020-12 (the RC default when
  * `$schema` is omitted). Ave authoring subset of the pinned MCP `Tool`: the
- * only authorable annotation is `readOnlyHint`. It classifies the tool, never
- * grants authority for nested host effects. Other annotations are rejected.
+ * authorable annotations are `readOnlyHint` and `destructiveHint`. They classify the
+ * tool, never grant authority for nested host effects. Other annotations are rejected.
  */
 export interface Tool {
   /** LLM/UI tool name. Must match `^[a-zA-Z_][a-zA-Z0-9_]*$` (≤64). */
@@ -477,11 +477,15 @@ export interface Tool {
     required?: string[];
     additionalProperties?: boolean;
   };
-  /** Declare only tools that perform reads without mutations.
+  /** Declare `readOnlyHint` only for tools that perform reads without mutations, and
+   * `destructiveHint` for tools whose effect cannot be undone: only a written `true` counts,
+   * and it keeps the approval card when the plugin's own page calls the tool. Declaring both
+   * as `true` is refused. A manifest with `destructiveHint` sets `requires.minAppVersion` to
+   * the first release that knows it.
    * @optional
    * @additionalProperties false
    */
-  annotations?: { readOnlyHint?: boolean };
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
   /** MCP icons (2025-11-25). @optional */
   icons?: Array<{ src: string; mimeType?: string; sizes?: string }>;
   /**

@@ -7936,6 +7936,9 @@
           "annotations": {
             "additionalProperties": false,
             "properties": {
+              "destructiveHint": {
+                "type": "boolean"
+              },
               "readOnlyHint": {
                 "type": "boolean"
               }

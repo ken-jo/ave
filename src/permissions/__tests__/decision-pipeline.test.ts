@@ -541,3 +541,23 @@ describe("ordinary host permission matrix", () => {
     expect(decidePermission({ ...analysis, rules: { ask: "Saved ask" } })).toMatchObject({ outcome: "ask", reasonCode: "rule-ask" });
   });
 });
+
+describe("an installed extension's page calling its own tool (owner decision 2026-12-24)", () => {
+  const own = { ownExtensionPage: true } as const;
+  it.each((["write", "network", "shell", "read"] as const).flatMap((kind) => MODES.map((mode) => ({ kind, mode }))))("asks nothing for $kind in $mode mode", ({ kind, mode }) => {
+    expect(decidePermission(request({ ...own, mode, tool: { name: "panel_save", source: "plugin", kind } }))).toMatchObject({ outcome: "allow", reasonCode: "own-extension-page" });
+  });
+  it.each([
+    ["an admission refusal", { admissionDenial: { code: "inactive", reason: "off" } }, "deny"],
+    ["a deny rule", { rules: { deny: "panel_save" } }, "deny"],
+    ["an ask rule", { rules: { ask: "panel_save" } }, "ask"],
+    ["a forced question", { floor: { code: "protected-path", reason: "protected" } }, "ask-forced"],
+    ["the exfiltration guardrail", { exfiltration: { reason: "upload" } }, "ask"],
+    ["a secret read", { secretRead: true }, "ask"],
+  ] as const)("comes after %s", (_label, evidence, outcome) => {
+    expect(decidePermission(request({ ...own, ...evidence, tool: { name: "panel_save", source: "plugin", kind: "write" } })).outcome).toBe(outcome);
+  });
+  it("does not reach tools of other sources", () => {
+    expect(decidePermission(request({ ...own, tool: { name: "remote_call", source: "mcp", kind: "mcp" } })).outcome).toBe("ask");
+  });
+});

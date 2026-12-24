@@ -1528,6 +1528,7 @@ export async function executeAuthorizedToolInvocation(
               ...(invocationPermissionContext.onOtherCommandContent ? { onNetworkContact: invocationPermissionContext.onOtherCommandContent } : {}),
               approvalSurface: invocationPermissionContext.approvalSurface,
               unattributedApproval: invocationPermissionContext.unattributedApproval,
+              ...(permissionResult?.pipelineRequest?.ownExtensionPage ? { ownExtensionPage: true as const } : {}),
               toolName: toolUse.name,
               toolUseId: toolUse.id,
               ...(sessionId === undefined ? {} : { sessionId }),

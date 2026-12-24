@@ -152,6 +152,8 @@ export interface ToolPermissionContext {
   newRepositories?: { controls: readonly string[] };
   /** Host-derived app identity and optional opaque one-shot grant. Never copied into tool metadata. */
   pluginOperation?: PluginOperationInvocationContext;
+  /** The installed extension whose own page makes this call; bound by the host, never by the page. */
+  extensionPage?: { readonly pluginId: string; readonly generationId: string };
   /** Host-owned stale-card binding checked against the final resolved registry Tool. */
   expectedMcpServerId?: string;
   /** Recent user-authored intent for reviewer context only. */

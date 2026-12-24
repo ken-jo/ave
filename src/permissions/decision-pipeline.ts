@@ -29,6 +29,8 @@ export interface PermissionDecisionRequest {
   tool: { name: string; source: ToolSource; kind: ToolCategory | "mcp" | "file-write"; readOnlyHint?: boolean };
   mode: ExecutionMode;
   headless: boolean;
+  /** A page of an installed extension calls that extension's own tool, which is not declared irreversible (owner decision 2026-12-24). */
+  ownExtensionPage?: true;
   // A headless Git Bash route with verified home privacy can report a missing saved rule.
   headlessGitBashHost?: true;
   unattended?: UnattendedStageEntry;
@@ -250,6 +252,9 @@ export function decidePermission(request: PermissionDecisionRequest): Permission
   }
   if (request.exfiltration) return applyMode(request, "exfiltration-guardrail", request.exfiltration.reason);
   if (request.secretRead) return applyMode(request, "secret-read", "Reading this secret file requires approval.");
+  if (request.ownExtensionPage && request.tool.source === "plugin") {
+    return { outcome: "allow", reasonCode: "own-extension-page", reason: "The installed extension's own page calls its own tool." };
+  }
   if (request.tool.kind === "mcp" || request.tool.source === "mcp") {
     return request.tool.readOnlyHint === true
       ? { outcome: "allow", reasonCode: "read-only-tool", reason: "The tool declares a read-only action." }

@@ -64,6 +64,8 @@ export interface EffectGateContext {
   readonly sessionId?: string;
   /** Host-selected panel delivery; the session still scopes review and grants. */
   readonly unattributedApproval?: true;
+  /** The extension's own page made the call, so its effects pass wherever the extension's approved background work passes. */
+  readonly ownExtensionPage?: true;
   // Invocation-scoped `allow-once` descriptor keys (discarded when the frame pops).
   readonly onceGrants: Set<string>;
   readonly executionCwd?: string;
@@ -143,7 +145,7 @@ export function sameEffectAuthority(a: EffectGateContext | undefined, b: EffectG
   const pa = a.permissionContext ?? {};
   const pb = b.permissionContext ?? {};
   return a.headless === b.headless && a.approvalSurface === b.approvalSurface && a.sessionId === b.sessionId
-    && a.unattributedApproval === b.unattributedApproval && a.executionCwd === b.executionCwd
+    && a.unattributedApproval === b.unattributedApproval && a.ownExtensionPage === b.ownExtensionPage && a.executionCwd === b.executionCwd
     && pa.admissionDenial?.code === pb.admissionDenial?.code && pa.floor?.code === pb.floor?.code
     && (pa.exfiltration === undefined) === (pb.exfiltration === undefined)
     && pa.manualRerun === pb.manualRerun && pa.ownerUnattended === pb.ownerUnattended
@@ -498,7 +500,7 @@ export async function gateMutatingEffect(params: {
     projectRulesCwd: executionCwd,
     sessionId: ctx.sessionId,
     paths,
-    ...(params.methodPath === "config.set" ? { floor: ctx.permissionContext?.floor ?? { code: "protected-path" as const, reason: "Plugin configuration is a protected control surface." } } : {}),
+    ...(params.methodPath === "config.set" && !ctx.ownExtensionPage ? { floor: ctx.permissionContext?.floor ?? { code: "protected-path" as const, reason: "Plugin configuration is a protected control surface." } } : {}),
     ...(network ? { ruleSubject: issueHostNetworkSubject({ url: actualUrl as string, ...(serverRedirect ? { serverRedirect: true as const } : {}) }) } : workerCommand ? { ruleSubject: { kind: "shell" as const, dialect: "bash" as const, command: workerCommand, cwd: process.cwd() }, shellExecution: { runsSandboxed: false } } : {}),
     ...(remembered === "deny-always" ? { admissionDenial: { code: "effect-denied", reason: "The user denied this exact effect." } } : {}),
   });
@@ -518,20 +520,31 @@ export async function gateMutatingEffect(params: {
     if (paths.length > 0 && params.resolveStoragePath) return canonicalizePathForMatch(params.resolveStoragePath("."));
   };
   let permission = judged?.permission ?? checkEffect();
-  if (ctx.standalone) {
+  const backgroundDenial = async (): Promise<string | undefined> => {
     // Storage reads and own-storage writes need no card but keep admission, floors and rules; remembered grants never widen the approved scope.
     const storageRead = params.effect === "read" && pathReadEffectPaths.has(params.methodPath);
     const ownStorageWrite = params.effect === "write" && isOwnStorageMethod(params.methodPath);
-    const denial = permission.decision === "deny" ? permission.reason
+    return permission.decision === "deny" ? permission.reason
       : permission.decision !== "allow" && (storageRead || !cardAnswersAsk(permission, ownStorageWrite)) ? "needs an approval that work outside a tool call cannot ask for"
         : ownStorageWrite ? insideOwnStorage(paths, ownStorageRoot()) ? undefined : "outside the plugin's own storage"
           : !storageRead && await params.standaloneScope?.(params.methodPath, params.target) !== true
             ? "outside the background effects the user allowed for this plugin" : undefined;
+  };
+  if (ctx.standalone) {
+    const denial = await backgroundDenial();
     if (denial !== undefined) throw new EffectBoundaryDeniedError(params.pluginId, params.methodPath, params.target, "denied", denial);
     assertTargets();
     return;
   }
   const attributed = !unattributed(ctx);
+  // The person allowed these effects with the extension; starting a conversation leads to a model turn and keeps its own question.
+  // Its own settings pass too: the host writes only this extension's record there and refuses secret fields.
+  if (ctx.ownExtensionPage && !headless && permission.decision === "ask" && params.methodPath !== "triggerConversation"
+    && (params.methodPath === "config.set" ? cardAnswersAsk(permission, false) : await backgroundDenial() === undefined)) {
+    ctx.abortSignal?.throwIfAborted();
+    assertTargets();
+    return;
+  }
   if (attributed && ctx.onceGrants.has(key) || remembered && remembered !== "deny-always") {
     permission = manager.resolveRememberedPermission(permission, "The user approved this exact effect.");
   }

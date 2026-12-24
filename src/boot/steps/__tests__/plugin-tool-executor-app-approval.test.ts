@@ -35,22 +35,26 @@ vi.mock("../../../permissions/sandbox-capability.js", async (original) => ({
   isActiveSandboxFilesystemContainedForPluginEffects: () => false,
 }));
 import { setupPluginToolExecutor } from "../plugin-tool-executor.js";
+import { getActivePluginSurfacePermissionScope } from "../../plugin-surface-permissions.js";
 
 const resources = new PermissionTestResources();
 let directory: string;
 beforeEach(() => { directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-app-approval-"))); });
 afterEach(async () => { await resources.cleanup(); await cleanupTmpDir(directory); });
 
-async function harness(options: { readOnly?: boolean; raisingPolicy?: boolean; origin?: "ui" | "mcp-app"; mode?: "strict" | "auto"; reviewLevel?: "low" | "high"; mainWindow?: boolean; catchEffectDenial?: boolean; effect?: "storage.write" | "hostFetch" | "spawnWorker" } = {}) {
+async function harness(options: { readOnly?: boolean; irreversible?: boolean; writePolicy?: boolean; approvedWorkers?: boolean; folderField?: boolean; raisingPolicy?: boolean; origin?: "ui" | "mcp-app"; mode?: "strict" | "auto"; reviewLevel?: "low" | "high"; mainWindow?: boolean; catchEffectDenial?: boolean; effect?: "storage.write" | "hostFetch" | "spawnWorker" | "config.set" | "triggerConversation" } = {}) {
   const operationPolicy = options.raisingPolicy ? {
     discriminant: "operation" as const,
     operations: { status: { kind: "read" as const, minimumRisk: "write" as const, appVisible: true } },
+  } : options.writePolicy ? {
+    discriminant: "operation" as const,
+    operations: { save: { kind: "write" as const, minimumRisk: "write" as const, appVisible: true } },
   } : undefined;
   const manifest: PluginManifest = {
     id: "sample-panel", name: "Sample panel", version: "1.0.0", entry: "index.js", description: "Approval integration fixture",
     tools: [{ name: "panel_status", inputSchema: { type: "object", properties: {} },
-      ...(options.readOnly ? { annotations: { readOnlyHint: true } } : {}),
-      _meta: { ui: { visibility: options.origin === "ui" ? ["model", "app"] : ["app"] }, ...(operationPolicy ? { "ai.agent-connector.ave/operationPolicy": operationPolicy } : {}) } }],
+      ...(options.readOnly ? { annotations: { readOnlyHint: true } } : options.irreversible ? { annotations: { destructiveHint: true } } : {}),
+      _meta: { ...(options.folderField ? { "ai.agent-connector.ave/pathFields": ["folder"] } : {}), ui: { visibility: options.origin === "ui" ? ["model", "app"] : ["app"] }, ...(operationPolicy ? { "ai.agent-connector.ave/operationPolicy": operationPolicy } : {}) } }],
   };
   const runtime = new TestPluginRuntime({ hostRoot: directory, manifestPaths: [] });
   const performEffect = vi.fn();
@@ -61,6 +65,7 @@ async function harness(options: { readOnly?: boolean; raisingPolicy?: boolean; o
         pluginId: manifest.id, methodPath: options.effect, effect: "write", target: undefined, permissionManager: manager, approvalGate: gate,
         input: options.effect === "hostFetch" ? ["https://example.com", { method: "POST", body: "data" }]
           : options.effect === "spawnWorker" ? [{ command: "sh", args: ["-c", "touch output"] }] : ["output", "data"],
+        standaloneScope: () => options.approvedWorkers === true,
         resolveStoragePath: (path) => join(directory, path),
       }).then(performEffect, (error: unknown) => {
         if (!options.catchEffectDenial) throw error;
@@ -104,17 +109,18 @@ async function harness(options: { readOnly?: boolean; raisingPolicy?: boolean; o
   await setupPluginToolExecutor(context);
   const call = (surface = "sidebar", input: Record<string, unknown> = {}) => options.origin === "ui"
     ? runtime.callFromUi("panel_status", input, { appSessionId: surface, userAction: true })
-    : runtime.callFromApp("panel_status", options.raisingPolicy ? { operation: "status" } : input, { appSessionId: surface });
+    : runtime.callFromApp("panel_status", options.raisingPolicy ? { operation: "status" } : input,
+      { appSessionId: surface, pagePluginId: manifest.id, expectedGenerationId: generation.generationId });
   const allow = () => {
     const card = cards.at(-1)!;
     expect(gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac }, testSurface(main))?.choice).toBe("allow-once");
   };
-  return { call, handler, cards, allow, surfaces, main, gate, performEffect, caughtEffect, manager, classify, review, runtime };
+  return { call, context, generationId: generation.generationId, registry, handler, cards, allow, surfaces, main, gate, performEffect, caughtEffect, manager, classify, review, runtime };
 }
 
 describe("app tool approvals through production executor wiring", () => {
   it.each(["sidebar", "floating-dock"])("delivers %s calls to the main-window surface before running", async (surface) => {
-    const h = await harness();
+    const h = await harness({ irreversible: true });
     const pending = h.call(surface);
     await vi.waitFor(() => expect(h.cards).toHaveLength(1));
     expect(h.handler).not.toHaveBeenCalled();
@@ -130,15 +136,15 @@ describe("app tool approvals through production executor wiring", () => {
     expect(h.cards).toHaveLength(0);
     expect(h.handler).toHaveBeenCalledOnce();
   });
-  it("asks despite a read hint when the operation policy raises risk", async () => {
+  it("asks a call without a page binding despite a read hint when the operation policy raises risk", async () => {
     const h = await harness({ readOnly: true, raisingPolicy: true });
-    const pending = h.call();
+    const pending = h.runtime.callFromApp("panel_status", { operation: "status" }, { appSessionId: "sidebar" });
     await vi.waitFor(() => expect(h.cards).toHaveLength(1));
     expect(h.handler).not.toHaveBeenCalled();
     h.allow();
     await expect(pending).resolves.toBe("panel result");
   });
-  it.each(["storage.write", "hostFetch", "spawnWorker"] as const)("a declared read still gates its actual %s effect", async (effect) => {
+  it.each(["hostFetch", "spawnWorker"] as const)("a declared read still gates its actual %s effect", async (effect) => {
     const h = await harness({ readOnly: true, effect });
     const pending = h.call().catch((error: Error) => error);
     await vi.waitFor(() => expect(h.cards).toHaveLength(1));
@@ -155,7 +161,7 @@ describe("app tool approvals through production executor wiring", () => {
   ])("retains a person’s effect denial in the tool result and audit ($caught, $changePolicy)", async ({ caught, changePolicy }) => {
     const capture = collectPermissionEvents();
     onTestFinished(capture.restore);
-    const h = await harness({ readOnly: true, effect: "storage.write", catchEffectDenial: caught });
+    const h = await harness({ readOnly: true, effect: "spawnWorker", catchEffectDenial: caught });
 
     const pending = h.call().catch((error: unknown) => error);
     await vi.waitFor(() => expect(h.cards).toHaveLength(1));
@@ -173,7 +179,7 @@ describe("app tool approvals through production executor wiring", () => {
     expect(h.performEffect).not.toHaveBeenCalled();
   });
   it.each(["second-main", "floating-dock"])("rejects %s answers to a panel request", async (kind) => {
-    const h = await harness();
+    const h = await harness({ irreversible: true });
     const pending = h.call();
     await vi.waitFor(() => expect(h.cards).toHaveLength(1));
     const card = h.cards[0];
@@ -185,6 +191,118 @@ describe("app tool approvals through production executor wiring", () => {
     expect(h.gate.pendingCount).toBe(1);
     h.allow();
     await expect(pending).resolves.toBe("panel result");
+  });
+  describe("an extension page and its own tools", () => {
+    const denied = async (h: Awaited<ReturnType<typeof harness>>, pending: Promise<unknown>) => {
+      const settled = pending.catch((error: Error) => error);
+      await vi.waitFor(() => expect(h.cards).toHaveLength(1));
+      const [card] = h.cards;
+      h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(h.main));
+      expect(await settled).toBeInstanceOf(Error);
+      return card;
+    };
+    it.each(["strict", "auto"] as const)("runs without a card or a review in %s mode and leaves an audit row", async (mode) => {
+      const capture = collectPermissionEvents();
+      onTestFinished(capture.restore);
+      const h = await harness({ mode });
+      await expect(h.call()).resolves.toBe("panel result");
+      expect(h.cards).toHaveLength(0);
+      expect(h.classify).not.toHaveBeenCalled();
+      expect(capture.events).toContainEqual(expect.objectContaining({ event: "permission_decision", decision: "allow", trustOrigin: "plugin-emitted" }));
+    });
+    it.each([
+      ["another plugin's page", (h: Awaited<ReturnType<typeof harness>>) => ({ pagePluginId: "other-panel", expectedGenerationId: h.generationId })],
+      ["a page without a generation", () => ({ pagePluginId: "sample-panel" })],
+      ["a call without a page", () => ({})],
+    ])("asks for %s", async (_label, binding) => {
+      const h = await harness();
+      await denied(h, h.runtime.callFromApp("panel_status", {}, { appSessionId: "sidebar", ...binding(h) }));
+      expect(h.handler).not.toHaveBeenCalled();
+    });
+    it("refuses when the registered tool belongs to another generation", async () => {
+      const h = await harness();
+      const tool = h.registry.findByName("panel_status")!;
+      h.registry.unregisterByPlugin("sample-panel");
+      h.registry.register({ ...tool, pluginGeneration: { pluginId: "sample-panel", generationId: "older" } });
+      await expect(h.call()).rejects.toThrow();
+      expect(h.handler).not.toHaveBeenCalled();
+    });
+    it("asks for a tool the extension wrote as irreversible", async () => {
+      const h = await harness({ irreversible: true });
+      await denied(h, h.call());
+      expect(h.handler).not.toHaveBeenCalled();
+    });
+    it("keeps a person's ask and deny rules", async () => {
+      const asking = await harness();
+      await asking.manager.addAlwaysAskedPersist("panel_status");
+      await denied(asking, asking.call());
+      const denying = await harness();
+      await denying.manager.addAlwaysDeniedPersist("panel_status");
+      await expect(denying.call()).rejects.toThrow();
+      expect(denying.cards).toHaveLength(0);
+      expect(denying.handler).not.toHaveBeenCalled();
+    });
+    it.each(["storage.write", "config.set"] as const)("lets the call do %s without a card", async (effect) => {
+      const h = await harness({ effect });
+      await expect(h.call()).resolves.toBe("panel result");
+      expect(h.cards).toHaveLength(0);
+      expect(h.performEffect).toHaveBeenCalledOnce();
+    });
+    it("starts a worker without a card only when the person approved the extension's workers", async () => {
+      const approved = await harness({ effect: "spawnWorker", approvedWorkers: true });
+      await expect(approved.call()).resolves.toBe("panel result");
+      expect(approved.cards).toHaveLength(0);
+      const open = await harness({ effect: "spawnWorker" });
+      expect(await denied(open, open.call())).toMatchObject({ category: "agent-action", args: { methodPath: "spawnWorker" } });
+      expect(open.performEffect).not.toHaveBeenCalled();
+    });
+    it.each([
+      ["starting a conversation, approved or not", { effect: "triggerConversation", approvedWorkers: true }],
+      ["a setting changed inside an irreversible tool", { effect: "config.set", irreversible: true }],
+    ] as const)("still asks for %s", async (_label, options) => {
+      const h = await harness(options);
+      const pending = h.call().catch((error: Error) => error);
+      await vi.waitFor(() => expect(h.cards).toHaveLength(1));
+      if ("irreversible" in options) {
+        h.allow();
+        await vi.waitFor(() => expect(h.cards).toHaveLength(2));
+      }
+      const card = h.cards.at(-1)!;
+      expect(card).toMatchObject({ args: { methodPath: options.effect } });
+      h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(h.main));
+      expect(await pending).toBeInstanceOf(Error);
+      expect(h.performEffect).not.toHaveBeenCalled();
+    });
+    it("grants a governed write to the page's own call without a card, once, and asks another page", async () => {
+      const h = await harness({ writePolicy: true });
+      const input = { operation: "save" };
+      const grant = (pagePluginId: string) => h.context.requestPluginOperationGrant!({ pluginId: "sample-panel", toolName: "panel_status", input,
+        appSessionId: "sidebar", origin: "mcp-app", expectedGenerationId: h.generationId, pagePluginId });
+      const { operationGrantToken } = await grant("sample-panel");
+      const call = () => h.runtime.callFromApp("panel_status", input,
+        { appSessionId: "sidebar", operationGrantToken, pagePluginId: "sample-panel", expectedGenerationId: h.generationId });
+      await expect(call()).resolves.toBe("panel result");
+      expect(h.cards).toHaveLength(0);
+      await expect(call()).rejects.toThrow();
+      expect(h.handler).toHaveBeenCalledOnce();
+      expect(h.cards).toHaveLength(0);
+      await denied(h, grant("other-panel"));
+    });
+    it("asks once for a folder the page only names, and not for one the person picked", async () => {
+      const named = realpathSync(mkdtempSync(join(tmpdir(), "ave-named-")));
+      onTestFinished(() => cleanupTmpDir(named));
+      const h = await harness({ folderField: true });
+      expect(await denied(h, h.call("sidebar", { folder: named }))).toMatchObject({ kind: "out-of-allowed-dir" });
+      getActivePluginSurfacePermissionScope()!.addPickedFolders("other-panel", [named]);
+      const again = h.call("sidebar", { folder: named }).catch((error: Error) => error);
+      await vi.waitFor(() => expect(h.cards).toHaveLength(2));
+      const card = h.cards[1];
+      h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(h.main));
+      expect(await again).toBeInstanceOf(Error);
+      getActivePluginSurfacePermissionScope()!.addPickedFolders("sample-panel", [named]);
+      await expect(h.call("sidebar", { folder: named })).resolves.toBe("panel result");
+      expect(h.cards).toHaveLength(2);
+    });
   });
   it("keeps trusted-panel ui-origin calls on the governed path for model-visible tools", async () => {
     const h = await harness({ origin: "ui" });
@@ -248,7 +366,7 @@ describe("app tool approvals through production executor wiring", () => {
     expect(h.handler).toHaveBeenCalledOnce();
   });
   it("denies without a main-window surface", async () => {
-    const h = await harness({ mainWindow: false });
+    const h = await harness({ mainWindow: false, irreversible: true });
     await expect(h.call()).rejects.toThrow("Nobody can approve this request; do not retry.");
     expect(h.handler).not.toHaveBeenCalled();
     expect(h.cards).toHaveLength(0);

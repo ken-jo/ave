@@ -1014,7 +1014,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
             appSessionId,
             origin: "mcp-app",
             ...(grantTarget.expectedGenerationId
-              ? { expectedGenerationId: grantTarget.expectedGenerationId }
+              ? { expectedGenerationId: grantTarget.expectedGenerationId, pagePluginId: serverId }
               : {}),
           })
         : undefined;
