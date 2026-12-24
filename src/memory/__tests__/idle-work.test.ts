@@ -81,9 +81,9 @@ it.each([
   // The same sources are not paid for a second time.
   const again = wire(openMemoryStore(dir));
   await again.coordinator.runOnIdle();
-  expect(again.review).not.toHaveBeenCalled();
+  expect(again.tasks()).not.toContain("preference");
   expect(store.getUserPreferences()).toBe("# User Preferences\n- Mine\n");
-  expect(readIdleWork(store, {})).toEqual([]);
+  expect(readIdleWork(store, {}).filter((entry) => entry.kind === "preferences")).toEqual([]);
 });
 
 it("leaves a profile alone once its rewrite was cut off, until the person changes it", async () => {
@@ -114,16 +114,32 @@ it("does not ask for a Korean profile that would not fit in the answer", async (
   expect(tasks()).not.toContain("preference");
 });
 
-it("keeps whole lines of an overview that was cut off", async () => {
+it.each([
+  ["cut off", () => { throw new CutOffAnswerError("- Answer in Korean.\n- Deploy on Friday only if"); }],
+  ["empty", () => "  "],
+])("writes no overview from an answer that is %s, and tries the same notes again after the pause", async (_case, badAnswer) => {
   await save("Language", "Answer in Korean.");
-  await wire(store, (task, prompt, options) => {
-    if (task !== "consolidation") return goodAnswer(task, prompt, options);
-    throw new CutOffAnswerError("- Answer in Korean.\n- Deploy on Friday only if");
-  }).coordinator.runOnIdle();
-  const overview = readdirSync(join(dir, "memories")).map((name) => join(dir, "memories", name))
-    .filter((path) => path.endsWith(".md")).map((path) => readFileSync(path, "utf8")).find((text) => text.includes("# Long-term Memory Overview"));
-  expect(overview).toContain("- Answer in Korean.");
-  expect(overview).not.toContain("Deploy on Friday");
+  let bad = true;
+  const { coordinator, tasks } = wire(store, (task, prompt, options) =>
+    task === "consolidation" && bad ? badAnswer() : goodAnswer(task, prompt, options));
+  const overviews = () => readdirSync(join(dir, "memories")).filter((name) => name.endsWith(".md"))
+    .filter((name) => readFileSync(join(dir, "memories", name), "utf8").includes("# Long-term Memory Overview"));
+  const calls = () => tasks().filter((task) => task === "consolidation").length;
+  const clock = vi.spyOn(Date, "now");
+  try {
+    const start = Date.now();
+    await coordinator.runOnIdle();
+    await coordinator.runOnIdle();
+    expect(calls()).toBe(1);
+    expect(overviews()).toEqual([]);
+    bad = false;
+    clock.mockReturnValue(start + 61 * 60_000);
+    await coordinator.runOnIdle();
+    expect(calls()).toBe(2);
+    expect(overviews()).toHaveLength(1);
+  } finally {
+    clock.mockRestore();
+  }
 });
 
 it("sends nothing for a profile edited outside Ave, which waits for the person's review", async () => {
