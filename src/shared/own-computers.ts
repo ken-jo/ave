@@ -18,7 +18,9 @@ interface OwnComputersNgrok {
   /** Null while it is not open, and when it stays open until it is stopped. */
   readonly until: number | null;
   /** To be entered on the other computer, once. */
-  readonly key: { readonly line: string; readonly until: number } | null;
+  readonly key: { readonly line: string; readonly until: number; readonly isRenewal: boolean } | null;
+  /** Connected computers, by name, that know only an earlier address of this one and need a new key. */
+  readonly moved: readonly string[];
   /** What a key can release. */
   readonly folders: readonly WorkFolder[];
 }
@@ -31,8 +33,8 @@ export interface OwnComputersSnapshot {
   readonly ngrok: OwnComputersNgrok | null;
   /** Null while Tailscale on this computer gives no list. */
   readonly available: readonly { readonly nodeId: string; readonly name: string; readonly online: boolean; readonly paired: boolean }[] | null;
-  /** Computers this one asked. Over ngrok `ended` means that it refuses, which is no proof: the entry stays and can connect again. Only over Tailscale can one be opened. `isOld`: it answered a while ago and is being asked now. */
-  readonly outgoing: readonly { readonly id: string; readonly way: OwnComputerWay; readonly name: string; readonly state: "connected" | "offline" | "ended"; readonly isOld: boolean; readonly origin: string | null }[];
+  /** Computers this one asked. Over ngrok `ended` means that it refuses, which is no proof: the entry stays and can connect again. Only over Tailscale can one be opened. `isOld`: it answered a while ago and is being asked now. `isGone`: nothing is open at the address it had. */
+  readonly outgoing: readonly { readonly id: string; readonly way: OwnComputerWay; readonly name: string; readonly state: "connected" | "offline" | "ended"; readonly isOld: boolean; readonly isGone?: boolean; readonly origin: string | null }[];
   /** Computers allowed here, with the folders they may work in and what they have open, which only one over Tailscale can. `isNew`: it paired over ngrok and the person has not confirmed seeing it. */
   readonly incoming: readonly { readonly id: string; readonly way: OwnComputerWay; readonly name: string; readonly lastUsedAt: number; readonly folders: readonly string[]; readonly isNew: boolean; readonly use: RemoteUse | null }[];
   /** Computers permitted to hand work to this one, by pairing id. Over ngrok the pairing is the permission, so `cut` and `endWork` each end both. */
@@ -45,7 +47,7 @@ export interface OwnComputersSnapshot {
     readonly undoable: number;
   }[];
   /** Computers that take work from this one, with their folders as last heard. */
-  readonly workers: readonly { readonly computerId: string; readonly way: OwnComputerWay; readonly name: string; readonly folders: readonly WorkFolder[]; readonly state: "connected" | "offline" | "ended" }[];
+  readonly workers: readonly { readonly computerId: string; readonly way: OwnComputerWay; readonly name: string; readonly folders: readonly WorkFolder[]; readonly state: "connected" | "offline" | "ended"; readonly isGone?: boolean }[];
   /** What the person can choose from when permitting work. */
   readonly projects: readonly { readonly id: string; readonly name: string; readonly path: string }[];
   /** The pairing this computer asks for. */
@@ -126,7 +128,8 @@ export interface OwnComputersApi {
   /** Settles once it is over. Also gives up an opening. */
   closeNgrok(): Promise<OwnComputersMutationResult>;
   /** Replaces the key before it. */
-  newNgrokKey(folderIds: readonly string[]): Promise<OwnComputersMutationResult>;
+  /** Null: for a computer that is connected already. It keeps its folders and gets the new address. */
+  newNgrokKey(folderIds: readonly string[] | null): Promise<OwnComputersMutationResult>;
   dropNgrokKey(): Promise<OwnComputersMutationResult>;
   /** Pair with the computer whose line this is. */
   connectNgrok(line: string): Promise<NgrokConnectResult>;

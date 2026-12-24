@@ -25,6 +25,8 @@ export interface IncomingTunnelPeer extends TunnelPeer {
   readonly lastUsedAt: number;
   /** The person has seen that this computer paired. */
   readonly noticed: boolean;
+  /** This computer's own address when the other one last came. */
+  readonly origin?: string;
 }
 
 /** A computer this one may hand work to. */
@@ -39,9 +41,10 @@ interface TunnelPeers {
 
 const isPeer = (value: unknown): value is Record<string, unknown> => isRecord(value) && isUuid(value.id)
   && typeof value.name === "string" && isRaw32Bytes(value.publicKey) && isNonNegativeSafeInteger(value.pairedAt);
+const isOrigin = (value: unknown): boolean => typeof value === "string" && tunnelOrigin(value) === value;
 const isIncoming = (value: unknown): boolean => isPeer(value) && isStringArray(value.folders)
-  && isNonNegativeSafeInteger(value.lastUsedAt) && typeof value.noticed === "boolean";
-const isOutgoing = (value: unknown): boolean => isPeer(value) && typeof value.origin === "string" && tunnelOrigin(value.origin) === value.origin;
+  && isNonNegativeSafeInteger(value.lastUsedAt) && typeof value.noticed === "boolean" && (value.origin === undefined || isOrigin(value.origin));
+const isOutgoing = (value: unknown): boolean => isPeer(value) && isOrigin(value.origin);
 
 export interface TunnelPeerStore {
   /** Reads what is stored, once; until then nothing is listed and nothing can be changed. Can be tried again after it failed. */

@@ -54,7 +54,7 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
     await tunnel?.close();
     return tunnel?.state().state === "closed";
   });
-  change(newNgrokKey, ({ tunnel }, { folderIds }) => Array.isArray(folderIds) && folderIds.every(isId) && (tunnel?.newKey(folderIds) ?? false));
+  change(newNgrokKey, ({ tunnel }, { folderIds }) => (folderIds === null || Array.isArray(folderIds) && folderIds.every(isId)) && (tunnel?.newKey(folderIds) ?? false));
   change(dropNgrokKey, ({ tunnel }) => {
     tunnel?.dropKey();
     return tunnel !== null;

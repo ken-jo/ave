@@ -26,18 +26,21 @@ afterEach(async () => {
   vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   routes.clear();
+  Object.assign(address, { office: "office.example.test", moves: false });
   hooks.length = 0;
 });
 setupCommittedAveHome("own-computer-jobs-");
 
+/** The office gets another address at each opening once `moves` is set. */
+const address = { office: "office.example.test", moves: false };
 const hostOf = (computerName: string): OwnComputerTunnelHost => ({
   computerName, isInstalled: () => true,
   async start({ port }) {
-    const hostname = `${computerName}.example.test`;
-    routes.set(hostname, port);
-    return { publicBaseUrl: `https://${hostname}`, stopped: new Promise(() => undefined) };
+    if (address.moves) address.office = `office-${routes.size + port}.example.test`;
+    routes.set(address.office, port);
+    return { publicBaseUrl: `https://${address.office}`, stopped: new Promise(() => undefined) };
   },
-  async stop() { routes.delete(`${computerName}.example.test`); },
+  async stop() { routes.delete(address.office); },
 });
 
 type Run = Parameters<JobRunner["runOwnComputerJob"]>[0] & { end(summary: string): void; fail(error: string): void; refuse(tool: string): void };
@@ -100,14 +103,14 @@ function createLaptop(kept = new Map<string, string>()) {
   const secrets: SecretStore = { read: (key) => kept.get(key) ?? null, write: (key, value) => { kept.set(key, value); } };
   const wire: Array<{ readonly action: string; readonly sent: Buffer; readonly status: number; readonly answer: Buffer }> = [];
   const net = { pretendRefusal: false, offset: 0 };
-  const post = async (action: string, body: Buffer) => {
-    const response = await fetch(`http://127.0.0.1:${routes.get("office.example.test") ?? 1}/ave/tunnel/v1/${action}`, { method: "POST", body: new Uint8Array(body) }).catch(() => null);
+  const post = async (action: string, body: Buffer, hostname = address.office) => {
+    const response = await fetch(`http://127.0.0.1:${routes.get(hostname) ?? 1}/ave/tunnel/v1/${action}`, { method: "POST", body: new Uint8Array(body) }).catch(() => null);
     return response && { status: response.status, body: Buffer.from(await response.arrayBuffer()) };
   };
   const tunnel = createOwnComputerTunnel({
     secrets: async () => secrets, folders: () => [], changed: () => undefined, host: hostOf("laptop"), now: () => Date.now() + net.offset,
-    async post(_origin, action, body) {
-      const answer = await post(action, body);
+    async post(origin, action, body) {
+      const answer = await post(action, body, new URL(origin).hostname);
       if (!answer) return null;
       wire.push({ action, sent: body, status: answer.status, answer: answer.body });
       if (action !== "message" || !net.pretendRefusal) return answer;
@@ -336,6 +339,23 @@ describe("jobs over the tunnel", () => {
     await expect(send("m2")).resolves.toMatchObject({ ok: true });
     await vi.waitFor(() => expect(office.runs).toHaveLength(2));
     expect(office.runs[1]?.authority.isCurrent()).toBe(true);
+  });
+
+  it("reports the true end of a job at a new address, and starts none twice", async () => {
+    address.moves = true;
+    const { office, laptop, id, read, send, reports } = await jobThat("runs");
+    await office.tunnel.close();
+    await office.tunnel.open(1);
+    await expect(read()).resolves.toEqual({ ok: false, error: "no-answer" });
+    expect(office.tunnel.newKey(null)).toBe(true);
+    await expect(laptop.tunnel.connect(office.tunnel.state().key?.line ?? "")).resolves.toBe("paired");
+    expect(laptop.tunnel.state().outgoing.map((computer) => computer.id)).toEqual([id]);
+    const ended = { ok: true, job: { phase: "stopped", note: t("ownComputerJob.closed") } };
+    await expect(read()).resolves.toMatchObject(ended);
+    // Handed over a second time because its answer was lost.
+    await expect(send()).resolves.toMatchObject(ended);
+    expect(office.runs).toHaveLength(1);
+    expect(office.tunnel.state().incoming).toMatchObject([{ id, folders: expect.arrayContaining([reports.name]) }]);
   });
 
   it.each(phases)("ends a job that %s when the app quits, and says so", async (phase) => {

@@ -16,7 +16,7 @@ import { createOwnComputers } from "../own-computers.js";
 
 const { overTailscale, overTunnel, list } = vi.hoisted(() => ({
   overTailscale: vi.fn(async (_origin: string, _request: { readonly path: string }): Promise<null> => null),
-  overTunnel: vi.fn(async (_origin: string, _action: string, _body: Buffer): Promise<{ status: number; body: Buffer } | null> => null),
+  overTunnel: vi.fn(async (_origin: string, _action: string, _body: Buffer): Promise<{ status: number; body: Buffer } | "gone" | null> => null),
   list: vi.fn(async () => {
     const office = { nodeId: "n1", name: "office", online: true, origin: "https://office.example.ts.net" };
     return { self: { ...office, nodeId: "n0", name: "laptop" }, others: [office] };
@@ -38,18 +38,23 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  account.isFixed = false;
   overTailscale.mockClear();
 });
 setupCommittedAveHome("own-computer-ways-");
 
+/** Another address at each opening, unless it is fixed; an address that is not the open one leads nowhere. */
+const account = { isFixed: false, openings: 0 };
 const hostOf = (computerName: string, start?: OwnComputerTunnelHost["start"]): OwnComputerTunnelHost => ({
-  computerName, isInstalled: () => true, stop: async () => undefined,
+  computerName, isInstalled: () => true, stop: async () => { overTunnel.mockImplementation(async () => "gone"); },
   start: start ?? (async ({ port }) => {
-    overTunnel.mockImplementation(async (_origin, action, body) => {
+    const publicBaseUrl = `https://${computerName}${account.isFixed ? "" : `-${++account.openings}`}.example.test`;
+    overTunnel.mockImplementation(async (origin, action, body) => {
+      if (origin !== publicBaseUrl) return "gone";
       const response = await fetch(`http://127.0.0.1:${port}/ave/tunnel/v1/${action}`, { method: "POST", body: new Uint8Array(body) }).catch(() => null);
       return response && { status: response.status, body: Buffer.from(await response.arrayBuffer()) };
     });
-    return { publicBaseUrl: `https://${computerName}.example.test`, stopped: new Promise(() => undefined) };
+    return { publicBaseUrl, stopped: new Promise(() => undefined) };
   }),
 });
 
@@ -123,7 +128,7 @@ describe("one computer over both ways", () => {
     expect(snapshot).toMatchObject({ tailscale: true, ngrok: { state: "closed", installed: true, failure: null, until: null, key: null, folders: [] } });
     expect(snapshot.outgoing).toEqual([
       expect.objectContaining({ id: laptop.desk, way: "tailscale", name: "office" }),
-      { id: overNgrok, way: "ngrok", name: "office", state: "connected", isOld: false, origin: null },
+      { id: overNgrok, way: "ngrok", name: "office", state: "connected", isOld: false, isGone: false, origin: null },
     ]);
     expect(snapshot.workers.map(({ computerId, way }) => [computerId, way])).toEqual([[laptop.desk, "tailscale"], [overNgrok, "ngrok"]]);
   });
@@ -270,6 +275,90 @@ describe("one computer over both ways", () => {
       else await expect(laptop.openNgrok(1)).resolves.toBe(true);
       await vi.waitFor(() => expect(laptop.given.jobs("c1")).toMatchObject([{ job: { phase: "running" }, reached: true }]));
       expect(office.taken).toHaveLength(1);
+    });
+  });
+
+  describe("after the other computer closed and opened again", () => {
+    const reopen = async (office: Awaited<ReturnType<typeof createOffice>>) => {
+      await office.tunnel.close();
+      await expect(office.tunnel.open(1)).resolves.toBeNull();
+    };
+    const renewalOf = ({ tunnel }: Awaited<ReturnType<typeof createOffice>>) => {
+      expect(tunnel.newKey(null)).toBe(true);
+      const { key } = tunnel.state();
+      assert(key);
+      expect(key.isRenewal).toBe(true);
+      return key.line;
+    };
+
+    it("needs nothing at the same address", async () => {
+      account.isFixed = true;
+      const { office, laptop, overNgrok, give } = await connected();
+      await office.tunnel.close();
+      await give(overNgrok);
+      await expect(office.tunnel.open(1)).resolves.toBeNull();
+      expect(office.tunnel.state().moved).toEqual([]);
+      await laptop.given.askNow(overNgrok);
+      expect(laptop.given.jobs("c1")).toMatchObject([{ job: { phase: "running" }, reached: true }]);
+      expect(office.taken).toHaveLength(1);
+    });
+
+    it("is renewed by a new key at another address: the same entry on both sides, and every waiting job goes there once", async () => {
+      const { office, laptop, overNgrok, give } = await connected();
+      const [before] = office.tunnel.state().incoming;
+      assert(before);
+      expect(office.tunnel.noticed(before.id)).toBe(true);
+      await office.tunnel.close();
+      await give(overNgrok);
+      await give(overNgrok);
+      expect((await laptop.snapshot()).outgoing.find(({ id }) => id === overNgrok)).toMatchObject({ state: "offline", isGone: true });
+      expect((await laptop.snapshot()).workers.find(({ computerId }) => computerId === overNgrok)).toMatchObject({ isGone: true });
+      await expect(office.tunnel.open(1)).resolves.toBeNull();
+      expect(office.tunnel.state().moved).toEqual(["laptop"]);
+      await laptop.given.askNow(overNgrok);
+      expect(office.taken).toEqual([]);
+
+      await expect(laptop.connect(renewalOf(office))).resolves.toEqual({ ok: true });
+      await vi.waitFor(() => { expect(laptop.given.jobs("c1").every(({ job, reached }) => job !== null && reached)).toBe(true); });
+      expect(laptop.given.jobs("c1").map(({ computerId }) => computerId)).toEqual([overNgrok, overNgrok]);
+      expect(new Set(office.taken.map(({ messageId }) => messageId)).size).toBe(2);
+      expect(office.taken).toHaveLength(2);
+      const { incoming, moved, key } = office.tunnel.state();
+      expect(incoming).toEqual([{ ...before, isNew: false, lastUsedAt: expect.any(Number) }]);
+      expect({ moved, key }).toEqual({ moved: [], key: null });
+      const { outgoing } = await laptop.snapshot();
+      expect(outgoing.filter(({ way }) => way === "ngrok")).toMatchObject([{ id: overNgrok, name: "office", state: "connected", isGone: false }]);
+    });
+
+    it("tells of every opening at another address until that computer has the new one", async () => {
+      const { office, laptop } = await connected();
+      await reopen(office);
+      await reopen(office);
+      expect(office.tunnel.state().moved).toEqual(["laptop"]);
+      await expect(laptop.connect(renewalOf(office))).resolves.toEqual({ ok: true });
+      expect(office.tunnel.state().moved).toEqual([]);
+      await reopen(office);
+      expect(office.tunnel.state().moved).toEqual(["laptop"]);
+    });
+
+    it("gives a renewing key to nobody else, whatever name that one says", async () => {
+      const { office } = await connected();
+      await reopen(office);
+      const { incoming } = office.tunnel.state();
+      const kept = new Map<string, string>();
+      const stranger = createOwnComputerTunnel({
+        host: hostOf("laptop", () => Promise.reject(new Error("not opened"))), folders: () => [], changed: () => undefined,
+        secrets: async () => ({ read: (name) => kept.get(name) ?? null, write: (name, value) => { kept.set(name, value); } }),
+        post: overTunnel,
+      });
+      await expect(stranger.connect(renewalOf(office))).resolves.toBe("refused");
+      expect(office.tunnel.state()).toMatchObject({ incoming, key: null, moved: ["laptop"] });
+      expect(stranger.state().outgoing).toEqual([]);
+    });
+
+    it("makes no renewing key while no computer is connected", async () => {
+      const office = await createOffice();
+      expect(office.tunnel.newKey(null)).toBe(false);
     });
   });
 

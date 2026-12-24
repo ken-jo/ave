@@ -49,6 +49,18 @@ describe("a job card", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("takes the new key of a computer whose address leads nowhere", async () => {
+    const connectNgrok = vi.fn(async () => ({ ok: true as const }));
+    render(<GivenJobCard given={{ ...GIVEN, job: null, reached: false }} worker={{ ...OFFICE, way: "ngrok", state: "offline", isGone: true }} api={{ connectNgrok } as unknown as OwnComputersApi} onUseResult={vi.fn()} />);
+    expect(screen.getByRole("status")).toHaveTextContent("그 컴퓨터가 닫혀 있거나 주소가 바뀌었습니다. 그 컴퓨터의 새 연결 키를 넣어 주세요.");
+    fireEvent.click(screen.getByRole("button", { name: "연결 키 입력" }));
+    const dialog = await screen.findByTestId("connect-by-key-dialog");
+    fireEvent.change(within(dialog).getByRole("textbox"), { target: { value: "key host" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "연결" }));
+    await waitFor(() => expect(connectNgrok).toHaveBeenCalledExactlyOnceWith("key host"));
+    await waitFor(() => expect(screen.queryByTestId("connect-by-key-dialog")).toBeNull());
+  });
+
   it.each([[null, "office에 보내는 중"], [JOB, "office에서 하는 중"]])("says of an open job that the other computer refuses, not that it is out of reach", (job, title) => {
     const card = (state: "ended" | "offline") => <GivenJobCard given={{ ...GIVEN, job, reached: false }} worker={{ ...OFFICE, way: "ngrok", state }} api={{} as OwnComputersApi} onUseResult={vi.fn()} />;
     const { rerender } = render(card("ended"));

@@ -8,11 +8,11 @@ import type { PeerAnswer, PeerRequest } from "./own-computer-way.js";
 
 const log = createLogger("own-computer-tunnel");
 
-/** One request to a tunnel address; null when nothing usable came back. */
-export type PostToTunnel = (origin: string, action: "pair" | "session" | "message", body: Buffer) => Promise<{ readonly status: number; readonly body: Buffer } | null>;
+/** One request to a tunnel address; null when nothing usable came back, `gone` when the tunnel service says that nothing is open there. */
+export type PostToTunnel = (origin: string, action: "pair" | "session" | "message", body: Buffer) => Promise<{ readonly status: number; readonly body: Buffer } | "gone" | null>;
 
 /** `refused`: it answers but does not take this computer. The tunnel service could pretend that, so nothing is deleted for it. */
-type Unanswered = "offline" | "refused";
+type Unanswered = "offline" | "refused" | "gone";
 type PeerState = "connected" | Unanswered;
 /** Longer than any wait between two questions while somebody looks. */
 const OLD_ANSWER_MS = 90_000;
@@ -23,7 +23,7 @@ interface KeptSession {
 }
 
 export interface TunnelSender {
-  pair(line: string): Promise<"paired" | "bad-key" | "not-saved" | Unanswered>;
+  pair(line: string): Promise<"paired" | "bad-key" | "not-saved" | "offline" | "refused">;
   send(id: string, request: PeerRequest): Promise<PeerAnswer | null>;
   state(id: string): PeerState;
   /** It answered, but that is a while ago and says little about now. */
@@ -49,6 +49,7 @@ export function createTunnelSender({ store, post, computerName, changed, paired,
   const startSession = async (peer: OutgoingTunnelPeer): Promise<OutgoingTunnelSession | Unanswered> => {
     const { message, finish } = startTunnelSession(store.identity(), peer.publicKey);
     const answer = await post(peer.origin, "session", message);
+    if (answer === "gone") return answer;
     if (answer?.status !== 200) return answer?.status === 401 ? "refused" : "offline";
     try {
       return finish(answer.body);
@@ -80,6 +81,10 @@ export function createTunnelSender({ store, post, computerName, changed, paired,
     const sealed = session.seal(request);
     if (sealed === null) return { status: 413, body: { error: "request-too-large" } };
     const answer = await post(peer.origin, "message", sealed.message);
+    if (answer === "gone") {
+      forget(peer.id, kept);
+      return answer;
+    }
     if (answer?.status === 401) {
       forget(peer.id, kept);
       return mayRetry ? exchange(peer, request, false) : "refused";
@@ -104,6 +109,8 @@ export function createTunnelSender({ store, post, computerName, changed, paired,
     if (peer === undefined) return { status: 401, body: { error: "not-paired" } };
     const answer = await exchange(peer, request);
     const isUnanswered = typeof answer === "string";
+    // Connected anew in the meantime: this is about the old address.
+    if (isUnanswered && outgoing(id)?.origin !== peer.origin) return null;
     setState(id, isUnanswered ? answer : "connected");
     // A refusal carries no proof of who made it. And a computer cut off in the meantime is not heard any more.
     return isUnanswered || outgoing(id) === undefined ? null : answer;
@@ -124,6 +131,7 @@ export function createTunnelSender({ store, post, computerName, changed, paired,
       }
       const { message, finish } = startTunnelPairing(target.psk, { publicKey: store.identity().publicKey.toString("base64url"), name: computerName });
       const answer = await post(target.origin, "pair", message);
+      if (answer === "gone") return "offline";
       if (answer?.status !== 200) return answer?.status === 401 ? "refused" : "offline";
       let found: ReturnType<typeof finish>;
       try {
@@ -131,7 +139,9 @@ export function createTunnelSender({ store, post, computerName, changed, paired,
       } catch {
         return "refused";
       }
-      const peer: OutgoingTunnelPeer = { ...found, origin: target.origin, pairedAt: now() };
+      // The same long-term key is the same computer: it is renewed, not listed twice.
+      const before = store.current().outgoing.find(({ publicKey }) => publicKey === found.publicKey);
+      const peer: OutgoingTunnelPeer = { ...found, name: before?.name ?? found.name, origin: target.origin, pairedAt: now() };
       try {
         store.change({ outgoing: [...store.current().outgoing.filter(({ publicKey }) => publicKey !== peer.publicKey), peer] });
       } catch (err) {

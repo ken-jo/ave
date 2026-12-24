@@ -35,13 +35,13 @@ export function WorkKeyDialog({ keyLine, onNewKey, onDrop, onClose }: {
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
       <DialogContent className="sm:max-w-md" data-testid="work-key-dialog">
         <DialogHeader>
-          <DialogTitle>{t(live ? "connections.keyTitle" : "connections.keyOverTitle")}</DialogTitle>
+          <DialogTitle>{t(!live ? "connections.keyOverTitle" : live.isRenewal ? "connections.renewKeyTitle" : "connections.keyTitle")}</DialogTitle>
           <DialogDescription>{t(live ? "connections.keyWhere" : "connections.keyOver")}</DialogDescription>
         </DialogHeader>
         {live ? (
           <>
             <code className="block select-all break-all rounded-lg bg-muted px-3 py-3 font-mono text-body-sm" data-testid="work-key-line">{live.line}</code>
-            <p className="text-body-sm">{t("connections.keyWarning")}</p>
+            <p className="text-body-sm">{t(live.isRenewal ? "connections.renewKeyNote" : "connections.keyWarning")}</p>
             <p className="text-micro text-muted-foreground">{t("connections.waitingLeft", { left: left ?? "" })}</p>
           </>
         ) : null}

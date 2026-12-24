@@ -43,7 +43,7 @@ interface Question {
   readonly run: () => Promise<unknown>;
 }
 
-export function ConnectionList({ api, connections, change, onAddRemote, onAddWork, onOpenThis, onOpenOther }: {
+export function ConnectionList({ api, connections, change, onAddRemote, onAddWork, onOpenThis, onEnterKey, onOpenOther }: {
   api: AveApi;
   connections: Connections;
   change: Change;
@@ -51,6 +51,8 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
   onAddWork: () => void;
   /** Open this computer again over ngrok. */
   onOpenThis: () => void;
+  /** Enter the key of a computer whose address is another one now. */
+  onEnterKey: () => void;
   onOpenOther: () => void;
 }) {
   const { t, locale } = useTranslation();
@@ -88,7 +90,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
       return { ok: result.ok || result.error === "own-computers-rejected" };
     });
     if (count === 0) void run();
-    else setQuestion({ title: t("connections.closeQuestion"), text: t("connections.closeStops", { count }), action: t("connections.close"), run });
+    else setQuestion({ title: t("connections.closeQuestion"), text: `${t("connections.closeStops", { count })} ${t("connections.reopenNeedsKey")}`, action: t("connections.close"), run });
   };
   const askNow = async (id: string) => {
     setAsked(id);
@@ -161,14 +163,19 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
             ], () => own.leaveWork(computerId))}
           </Row>
         ))}
-        {outgoing.filter(isOverNgrok).map(({ id, name, way, state, isOld }) => (
-          <Row key={id} name={name} kind={t("connections.kindGives")} way={way} detail={line(t(isOld || asked === id ? "connections.asking" : NGROK_STATE_KEYS[state]), workers.find(({ computerId }) => computerId === id)?.folders.map((folder) => folder.name).join(", ") ?? null)} live={state === "connected" && !isOld}>
-            {state === "connected" ? null : action(t("connections.askNow"), t("connections.askNowNamed", { name }), () => { void askNow(id); }, asked !== null)}
-            {cut(name, t("connections.workOverNgrok"), t("connections.cutWorkerQuestion", { name }), [
-              state === "connected" && t("connections.cutNgrokWorker"), t("connections.cutNeedsNewKey"), state === "offline" && t("connections.cutNgrokStaysThere", { name }),
-            ], () => own.cut(id))}
-          </Row>
-        ))}
+        {outgoing.filter(isOverNgrok).map(({ id, name, way, state, isOld, isGone }) => {
+          const said = t(isOld || asked === id ? "connections.asking" : isGone ? "connections.goneThere" : NGROK_STATE_KEYS[state]);
+          const folders = workers.find(({ computerId }) => computerId === id)?.folders.map((folder) => folder.name).join(", ") ?? null;
+          return (
+            <Row key={id} name={name} kind={t("connections.kindGives")} way={way} detail={isGone ? line(folders, said) : line(said, folders)} live={state === "connected" && !isOld}>
+              {isGone ? action(t("connections.enterKey"), t("connections.enterKeyNamed", { name }), onEnterKey) : null}
+              {state === "connected" ? null : action(t("connections.askNow"), t("connections.askNowNamed", { name }), () => { void askNow(id); }, asked !== null)}
+              {cut(name, t("connections.workOverNgrok"), t("connections.cutWorkerQuestion", { name }), [
+                state === "connected" && t("connections.cutNgrokWorker"), t("connections.cutNeedsNewKey"), state === "offline" && t("connections.cutNgrokStaysThere", { name }),
+              ], () => own.cut(id))}
+            </Row>
+          );
+        })}
         {work.filter(isOverTailscale).map(({ computerId, way, folders }) => {
           const name = incoming.find(({ id }) => id === computerId)?.name ?? "";
           const open = openJobs((id) => id === computerId);
@@ -185,7 +192,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
             name={t("connections.thisComputer")}
             kind={t("connections.kindTakesByKey")}
             way="ngrok"
-            detail={ngrok.state === "open" ? openUntil : t(THIS_COMPUTER_KEYS[ngrok.state])}
+            detail={ngrok.state === "open" ? line(openUntil, overNgrok.length > 0 ? t("connections.reopenNeedsKey") : null) : t(THIS_COMPUTER_KEYS[ngrok.state])}
             live={ngrok.state === "open"}
           >
             {ngrok.state === "closing" ? null

@@ -331,7 +331,7 @@ it.each([["remote-own-computers", "연결 관리"], ["remote-environment", "원�
 
 describe("the way over ngrok", () => {
   type Ngrok = NonNullable<OwnComputersSnapshot["ngrok"]>;
-  const NGROK: Ngrok = { state: "closed", installed: true, failure: null, until: null, key: null, folders: PROJECTS.map(({ id, name }) => ({ id, name })) };
+  const NGROK: Ngrok = { state: "closed", installed: true, failure: null, until: null, key: null, moved: [], folders: PROJECTS.map(({ id, name }) => ({ id, name })) };
   const OPEN: Ngrok = { ...NGROK, state: "open", until: Date.now() + 60 * 60_000 };
   const LINE = "0000-1111 made-up.example";
   const STUDIO_NGROK = { ...STUDIO, id: "g1", way: "ngrok" as const, folders: ["reports"] };
@@ -370,7 +370,7 @@ describe("the way over ngrok", () => {
     expect(own.openNgrok).toHaveBeenCalledWith(24);
     expect(await dialog.findByRole("status")).toHaveTextContent("여는 중");
     expect(dialog.getByTestId("grant-work-submit")).toBeDisabled();
-    await show({ ngrok: { ...OPEN, key: { line: LINE, until: Date.now() + 600_000 } } });
+    await show({ ngrok: { ...OPEN, key: { line: LINE, until: Date.now() + 600_000, isRenewal: false } } });
     await opening.settle({ ok: true });
     await waitFor(() => expect(own.newNgrokKey).toHaveBeenCalledWith(["p2"]));
     const key = within(await screen.findByTestId("work-key-dialog"));
@@ -484,7 +484,7 @@ describe("the way over ngrok", () => {
 
   it("takes the key away when its time is over, though nothing announces it, and makes the next for the same folders", async () => {
     const until = Date.now() + 600_000;
-    const { own, show } = await grantDialog({ ngrok: { ...OPEN, key: { line: LINE, until } } });
+    const { own, show } = await grantDialog({ ngrok: { ...OPEN, key: { line: LINE, until, isRenewal: false } } });
     fireEvent.click(screen.getByRole("checkbox", { name: "reports" }));
     fireEvent.click(screen.getByRole("button", { name: "키 만들기" }));
     await screen.findByTestId("work-key-line");
@@ -504,7 +504,7 @@ describe("the way over ngrok", () => {
   it("copies the whole line, finds a waiting key again and discards it", async () => {
     const writeText = vi.fn(async () => undefined);
     vi.stubGlobal("navigator", Object.assign(Object.create(window.navigator), { clipboard: { writeText } }));
-    const { own } = await open({ ...EMPTY, ngrok: { ...OPEN, key: { line: LINE, until: Date.now() + 600_000 } } });
+    const { own } = await open({ ...EMPTY, ngrok: { ...OPEN, key: { line: LINE, until: Date.now() + 600_000, isRenewal: false } } });
     goTo("A2A 연결");
     fireEvent.click(await screen.findByTestId("show-work-key"));
     fireEvent.click(await screen.findByTestId("work-key-copy"));
@@ -552,6 +552,52 @@ describe("the way over ngrok", () => {
       expect(own.askNow).toHaveBeenLastCalledWith("g2");
     }
     expect(own.askNow).toHaveBeenCalledTimes(2);
+  });
+
+  it("says that the address changed, makes a renewing key at a press, and takes both away once it is used", async () => {
+    const { own, show } = await open({ ...EMPTY, ngrok: OPEN, incoming: [STUDIO_NGROK] });
+    expect(screen.queryByTestId("own-computer-moved")).toBeNull();
+    await show({ ngrok: { ...OPEN, moved: ["studio"] } });
+    expect(screen.getByTestId("own-computer-moved")).toHaveTextContent("이 컴퓨터의 주소가 바뀌었습니다studio에 새 연결 키를 넣어야 다시 일을 맡길 수 있습니다.");
+    expect(own.newNgrokKey).not.toHaveBeenCalled();
+    own.newNgrokKey.mockImplementation(async () => {
+      await show({ ngrok: { ...OPEN, moved: ["studio"], key: { line: LINE, until: Date.now() + 600_000, isRenewal: true } } });
+      return { ok: true };
+    });
+    await act(async () => { fireEvent.click(screen.getByTestId("renew-work-key")); });
+    expect(own.newNgrokKey).toHaveBeenCalledExactlyOnceWith(null);
+    const dialog = await screen.findByTestId("work-key-dialog");
+    expect(within(dialog).getByTestId("work-key-line")).toHaveTextContent(LINE);
+    expect(dialog).toHaveTextContent("이미 연결한 컴퓨터만 쓸 수 있습니다. 허용한 폴더는 그대로입니다.");
+    expect(dialog).not.toHaveTextContent("이 키를 가진 사람은");
+    await show({ ngrok: OPEN });
+    await waitFor(() => expect(screen.queryByTestId("work-key-dialog")).toBeNull());
+    expect(screen.queryByTestId("own-computer-moved")).toBeNull();
+  });
+
+  it("offers a new renewing key when one is over, not a choice of folders", async () => {
+    const { own, show } = await open({ ...EMPTY, ngrok: { ...OPEN, moved: ["studio"] }, incoming: [STUDIO_NGROK] });
+    await act(async () => { fireEvent.click(screen.getByTestId("renew-work-key")); });
+    // Without a key in the answer it is over.
+    await show({});
+    const dialog = await screen.findByTestId("work-key-dialog");
+    await act(async () => { fireEvent.click(within(dialog).getByRole("button", { name: "새 키 만들기" })); });
+    expect(own.newNgrokKey.mock.calls).toEqual([[null], [null]]);
+    expect(screen.queryByTestId("grant-work-dialog")).toBeNull();
+  });
+
+  it("asks for the new key on the row of a computer whose address leads nowhere", async () => {
+    await open({ ...EMPTY, ngrok: OPEN, outgoing: [{ id: "g2", way: "ngrok", name: "office", state: "offline", isOld: false, isGone: true, origin: null }] });
+    expect(list()).toHaveTextContent("그 컴퓨터가 닫혀 있거나 주소가 바뀌었습니다. 그 컴퓨터의 새 연결 키를 넣어 주세요.");
+    fireEvent.click(screen.getByRole("button", { name: "office의 새 연결 키 입력" }));
+    expect(await screen.findByTestId("connect-by-key-dialog")).toBeInTheDocument();
+  });
+
+  it("says before closing that opening again may need a new key, once a computer is connected", async () => {
+    const { show } = await open({ ...EMPTY, ngrok: OPEN });
+    expect(list()).not.toHaveTextContent("새 연결 키가 필요할 수 있습니다");
+    await show({ incoming: [STUDIO_NGROK] });
+    expect(list()).toHaveTextContent("닫았다가 다시 열면 새 연결 키가 필요할 수 있습니다.");
   });
 
   it("looks again every 15 seconds while a computer is connected over ngrok, and not without one", async () => {

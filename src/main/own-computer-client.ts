@@ -68,9 +68,13 @@ export async function requestOwnComputer(origin: string, { method, path, body }:
 export const sendToOwnComputer: SendToOwnComputer = (origin, path, body, key) =>
   requestOwnComputer(origin, { method: "POST", path: `/tailnet/v4/peers/${path}`, body }, key);
 
+/** ngrok's documented error for an address at which no tunnel runs. */
+const NOTHING_OPEN = "ERR_NGROK_3200";
+
 export const postToTunnel: PostToTunnel = async (origin, action, body) => {
   // The second header is the documented way for a program past the page the tunnel service shows to browsers.
   const answer = await post(`${origin}${TUNNEL_PATH}${action}`, body, { "content-type": TUNNEL_CONTENT_TYPE, "ngrok-skip-browser-warning": "1" });
+  if (answer?.status === 404 && (answer.headers["ngrok-error-code"] === NOTHING_OPEN || answer.body.includes(NOTHING_OPEN))) return "gone";
   // Any other type comes from the tunnel service and not from the other computer.
   return answer?.headers["content-type"] === TUNNEL_CONTENT_TYPE ? answer : null;
 };

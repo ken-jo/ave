@@ -40,7 +40,7 @@ test("a key made on one computer connects the other, and both pages show and end
     launchEnv: {
       PATH: [bin, ...SYSTEM_PATH].join(":"),
       AVE_NGROK_FIXTURE_ENTRY: MAIN_ENTRY,
-      AVE_NGROK_FIXTURE_HOST: new URL(PUBLIC_URL).hostname,
+      AVE_NGROK_FIXTURE_NAME: "made-up",
       AVE_NGROK_FIXTURE_REPORT: report,
       AVE_NGROK_FIXTURE_COMPUTER: computer,
     },
@@ -116,7 +116,7 @@ test("a key made on one computer connects the other, and both pages show and end
     const key = pages.office.getByTestId("work-key-dialog");
     // Read from the page: this spec leaves the clipboard of the machine alone.
     const line = await key.getByTestId("work-key-line").textContent({ timeout: 30_000 }) ?? "";
-    expect(line).toMatch(/^[0-9A-Z-]+ made-up\.example$/);
+    expect(line).toMatch(/^[0-9A-Z-]+ made-up-\d+\.example$/);
     await shoot("office", "07-key");
     await key.getByRole("button", { name: "닫기", exact: true }).click();
     await expect(pages.office.getByTestId("show-work-key")).toBeVisible();
@@ -176,43 +176,59 @@ test("a key made on one computer connects the other, and both pages show and end
     expect(focused.top).toBeGreaterThanOrEqual(cardBottom);
     await pages.office.evaluate((testId) => { document.querySelector(`[data-testid="${testId}"]`)?.remove(); }, TEST_IDS.approvalLaneCard);
 
-    // Closed here, out of reach there; the connection stands.
-    await list(pages.office).getByRole("button", { name: "이 컴퓨터 닫기" }).click();
-    await expect(list(pages.office)).toContainText("닫혀 있음", { timeout: 20_000 });
-    await shoot("office", "12-closed");
-    await laptopHears("닿지 않음");
-    await shoot("laptop", "13-unreached");
-    // What is handed over meanwhile goes there by itself soon after it opens again.
+    // Closed while a message is on its way there: it waits, and both places say what is needed.
     await closeInlineSettings(laptop.app, pages.laptop);
     const composer = pages.laptop.getByTestId(TEST_IDS.composerTextarea);
     const who = pages.laptop.getByRole("combobox", { name: "누가 합니까" });
     const job = pages.laptop.getByTestId("given-job");
-    await list(pages.office).getByRole("button", { name: "이 컴퓨터 열기" }).click();
-    await grant.getByRole("button", { name: "열기", exact: true }).click();
-    await expect(grant).toHaveCount(0, { timeout: 30_000 });
-    await expect(who.locator("option", { hasText: "office · ngrok · 닿지 않음" })).toHaveCount(0, { timeout: 30_000 });
     await who.selectOption({ label: "office · ngrok" });
     await composer.fill("Sum up May");
+    await expect(list(pages.office)).toContainText("닫았다가 다시 열면 새 연결 키가 필요할 수 있습니다.");
     await list(pages.office).getByRole("button", { name: "이 컴퓨터 닫기" }).click();
     await expect(list(pages.office)).toContainText("닫혀 있음", { timeout: 20_000 });
     await pages.laptop.getByRole("button", { name: "맡기기", exact: true }).click();
     await expect(job.getByRole("heading")).toContainText("office에 보내는 중", { timeout: 30_000 });
-    await expect(job.getByRole("button", { name: "다시 시도" })).toBeVisible({ timeout: 30_000 });
+    const needsKey = "그 컴퓨터가 닫혀 있거나 주소가 바뀌었습니다. 그 컴퓨터의 새 연결 키를 넣어 주세요.";
+    await expect(job.getByRole("status")).toHaveText(needsKey, { timeout: 30_000 });
+    await expect(job.getByRole("button", { name: "다시 시도" })).toBeVisible();
+    await expect(job.getByRole("button", { name: "연결 키 입력" })).toBeVisible();
     await shoot("laptop", "19-waiting-job");
+    await shoot("office", "12-closed");
+    await openInlineSettings(laptop.app, pages.laptop, "remote-surfaces");
+    await laptopHears(needsKey);
+    await shoot("laptop", "13-unreached");
+
+    // Opened again it has another address, says so at once, and makes a key only at a press.
     await list(pages.office).getByRole("button", { name: "이 컴퓨터 열기" }).click();
     await shoot("office", "14-reopen");
     await grant.getByRole("button", { name: "열기", exact: true }).click();
     await expect(grant).toHaveCount(0, { timeout: 30_000 });
+    const moved = pages.office.getByTestId("own-computer-moved");
+    await expect(moved).toContainText("이 컴퓨터의 주소가 바뀌었습니다laptop에 새 연결 키를 넣어야");
+    await expect(key).toHaveCount(0);
+    await shoot("office", "20-moved");
+    await moved.getByRole("button", { name: "새 키 만들기" }).click();
+    const renewing = await key.getByTestId("work-key-line").textContent({ timeout: 30_000 }) ?? "";
+    expect(renewing.split(" ")[1]).not.toBe(line.split(" ")[1]);
+    await shoot("office", "21-renew-key");
+    // The same connection on both sides, and the job goes there by itself.
+    await list(pages.laptop).getByRole("button", { name: "office의 새 연결 키 입력" }).click();
+    await connect.getByRole("textbox").fill(renewing);
+    await submit.click();
+    await expect(connect).toHaveCount(0, { timeout: 30_000 });
+    await laptopHears("연결됨 · reports");
+    await expect(list(pages.laptop).getByRole("button", { name: "office A2A 연결(ngrok) 끊기" })).toHaveCount(1);
+    await expect(moved).toHaveCount(0);
+    await expect(key).toHaveCount(0);
+    await expect(paired).toHaveCount(0);
+    await expect(officeCut).toHaveCount(1);
+    await closeInlineSettings(laptop.app, pages.laptop);
     await expect(job.getByRole("heading")).not.toContainText("보내는 중", { timeout: 20_000 });
-    await expect(job.getByRole("button", { name: "다시 시도" })).toHaveCount(0);
     // No model is set up in this app, so the job is over at once.
     await job.getByRole("button", { name: "닫기", exact: true }).click({ timeout: 30_000 });
     await expect(job).toHaveCount(0);
-    await openInlineSettings(laptop.app, pages.laptop, "remote-surfaces");
-    await laptopHears("연결됨 · reports");
 
     // Cut from the other side while a message is on its way there: the page and the job say that it is refused.
-    await closeInlineSettings(laptop.app, pages.laptop);
     await who.selectOption({ label: "office · ngrok" });
     await composer.fill("Sum up June");
     await officeCut.click();

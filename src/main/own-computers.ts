@@ -252,7 +252,7 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
         void Promise.resolve(tailscale?.sender.check()).catch(warn).then(() => given.check()).catch(warn);
       }
       const outgoing = [...paired.outgoing, ...overNgrok?.outgoing.map(({ id, name, state, isOld }) => ({
-        id, name, way: "ngrok" as const, state: state === "refused" ? "ended" as const : state, isOld, origin: null,
+        id, name, way: "ngrok" as const, state: state === "refused" ? "ended" as const : state === "gone" ? "offline" as const : state, isOld, isGone: state === "gone", origin: null,
       })) ?? []];
       const fromNgrok = overNgrok?.incoming.map((computer) => ({ ...computer, way: "ngrok" as const, use: null })) ?? [];
       return {
@@ -261,7 +261,7 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
         incoming: [...paired.incoming, ...fromNgrok],
         tailscale: tailscale !== undefined,
         ngrok: tunnelHost && overNgrok ? {
-          state: overNgrok.state, installed: tunnelHost.isInstalled(), failure: overNgrok.failure, until: overNgrok.until, key: overNgrok.key,
+          state: overNgrok.state, installed: tunnelHost.isInstalled(), failure: overNgrok.failure, until: overNgrok.until, key: overNgrok.key, moved: overNgrok.moved,
           folders: overNgrok.folders.map(({ id, name }) => ({ id, name })),
         } : null,
         work: [
@@ -274,7 +274,7 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
         })),
         workers: given.workers().flatMap(({ computerId, name, folders }) => {
           const computer = outgoing.find(({ id }) => id === computerId);
-          return computer ? [{ computerId, way: computer.way, name, folders, state: computer.state }] : [];
+          return computer ? [{ computerId, way: computer.way, name, folders, state: computer.state, ...("isGone" in computer ? { isGone: computer.isGone } : {}) }] : [];
         }),
         projects: work.projects(),
       };

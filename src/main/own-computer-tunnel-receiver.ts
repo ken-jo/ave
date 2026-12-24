@@ -20,7 +20,8 @@ const MAX_RUNNING_REQUESTS = 8;
 interface OneTimeKey {
   readonly text: string;
   readonly psk: Buffer;
-  readonly folders: readonly string[];
+  /** Null: for a computer that is connected already and only needs the new address. Nobody else can use it. */
+  readonly folders: readonly string[] | null;
   readonly expiresAt: number;
 }
 
@@ -33,9 +34,10 @@ interface LiveSession {
 }
 
 export interface TunnelReceiver {
-  /** Null unless every folder can be released; replaces the key before it. */
-  newKey(folderIds: readonly string[]): string | null;
-  key(): { readonly text: string; readonly expiresAt: number } | null;
+  /** Null unless every folder can be released; replaces the key before it. Without folders it renews: name, folders and permission of
+   * the connected computer that uses it stay as they are. */
+  newKey(folderIds: readonly string[] | null): string | null;
+  key(): { readonly text: string; readonly expiresAt: number; readonly isRenewal: boolean } | null;
   dropKey(): void;
   pair(message: Buffer): Buffer | null;
   startSession(message: Buffer): Buffer | null;
@@ -44,14 +46,18 @@ export interface TunnelReceiver {
   peer(id: string): PairedPeer | null;
   /** The computers that may still hand work here. */
   peers(): readonly IncomingTunnelPeer[];
+  /** Those of them that know only another address than the one of now. */
+  moved(): readonly IncomingTunnelPeer[];
   noticed(id: string): boolean;
   cut(id: string, reason: "here" | "there" | "expired"): boolean;
   /** Ends the key and every session; the pairings stay. */
   close(): void;
 }
 
-export function createTunnelReceiver({ store, folders, computerName, answer, changed, now = Date.now }: {
+export function createTunnelReceiver({ store, origin, folders, computerName, answer, changed, now = Date.now }: {
   readonly store: TunnelPeerStore;
+  /** The address of now; null while there is none. */
+  readonly origin: () => string | null;
   readonly folders: () => PairedPeer["folders"];
   readonly computerName: string;
   readonly answer: AnswerPeer;
@@ -107,26 +113,33 @@ export function createTunnelReceiver({ store, folders, computerName, answer, cha
       },
     };
   };
-  const used = ({ id, lastUsedAt }: IncomingTunnelPeer) => {
+  const isMoved = (peer: IncomingTunnelPeer) => {
+    const address = origin();
+    return address !== null && peer.origin !== undefined && peer.origin !== address;
+  };
+  const used = (peer: IncomingTunnelPeer) => {
     const at = now();
-    if (at - lastUsedAt < LAST_USE_SAVE_MS) return;
-    store.change({ incoming: incoming().map((entry) => entry.id === id ? { ...entry, lastUsedAt: at } : entry) });
+    const address = origin() ?? peer.origin;
+    if (at - peer.lastUsedAt < LAST_USE_SAVE_MS && address === peer.origin) return;
+    const wasMoved = isMoved(peer);
+    store.change({ incoming: incoming().map((entry) => entry.id === peer.id ? { ...entry, lastUsedAt: at, origin: address } : entry) });
+    if (wasMoved) changed();
   };
 
   return {
     newKey(folderIds) {
-      const chosen = folders().filter(({ id }) => folderIds.includes(id));
-      if (chosen.length === 0 || chosen.length !== new Set(folderIds).size) return null;
+      const chosen = folderIds && folders().filter(({ id }) => folderIds.includes(id));
+      if (chosen ? chosen.length === 0 || chosen.length !== new Set(folderIds).size : incoming().length === 0) return null;
       const text = newOneTimeKey();
       const psk = pairingPsk(text);
       if (psk === null) return null;
-      oneTimeKey = { text, psk, folders: chosen.map(({ path }) => path), expiresAt: now() + ONE_TIME_KEY_LIFETIME_MS };
+      oneTimeKey = { text, psk, folders: chosen?.map(({ path }) => path) ?? null, expiresAt: now() + ONE_TIME_KEY_LIFETIME_MS };
       changed();
       return text;
     },
     key() {
       const key = liveKey();
-      return key && { text: key.text, expiresAt: key.expiresAt };
+      return key && { text: key.text, expiresAt: key.expiresAt, isRenewal: key.folders === null };
     },
     dropKey() {
       oneTimeKey = null;
@@ -147,9 +160,17 @@ export function createTunnelReceiver({ store, folders, computerName, answer, cha
         return null;
       }
       const at = now();
+      // Its long-term key, proven in the exchange, says which computer it is; its name says nothing.
+      const before = current((entry) => entry.publicKey === publicKey);
+      if (key.folders === null && !before) {
+        changed();
+        return null;
+      }
       // Pairing again replaces the computer's earlier entry, under the same id.
-      const before = incoming().find((entry) => entry.publicKey === publicKey);
-      const peer: IncomingTunnelPeer = { id: before?.id ?? randomUUID(), name, publicKey, folders: key.folders, pairedAt: at, lastUsedAt: at, noticed: false };
+      const peer: IncomingTunnelPeer = {
+        id: before?.id ?? randomUUID(), name: before?.name ?? name, publicKey, folders: key.folders ?? before?.folders ?? [], pairedAt: at, lastUsedAt: at,
+        noticed: key.folders === null && before?.noticed === true, origin: origin() ?? undefined,
+      };
       try {
         const reply = attempt.answer({ publicKey: own, name: computerName, id: peer.id });
         store.change({ incoming: [...incoming().filter((entry) => entry.publicKey !== publicKey), peer] });
@@ -221,6 +242,7 @@ export function createTunnelReceiver({ store, folders, computerName, answer, cha
       return peer ? permitted(peer) : null;
     },
     peers: () => incoming().filter(({ lastUsedAt }) => now() - lastUsedAt < OWN_COMPUTER_UNUSED_LIMIT_MS),
+    moved: () => incoming().filter((peer) => now() - peer.lastUsedAt < OWN_COMPUTER_UNUSED_LIMIT_MS && isMoved(peer)),
     noticed(id) {
       if (!incoming().some((peer) => peer.id === id)) return false;
       store.change({ incoming: incoming().map((peer) => peer.id === id ? { ...peer, noticed: true } : peer) });

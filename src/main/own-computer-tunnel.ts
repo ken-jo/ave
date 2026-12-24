@@ -64,7 +64,9 @@ interface TunnelState {
   /** Null while it is not open, and when it stays open until it is stopped. */
   readonly until: number | null;
   /** `key host`, to be entered on the other computer once. */
-  readonly key: { readonly line: string; readonly until: number } | null;
+  readonly key: { readonly line: string; readonly until: number; readonly isRenewal: boolean } | null;
+  /** The connected computers that know only an earlier address, by name. */
+  readonly moved: readonly string[];
   /** What a key can release. */
   readonly folders: PairedPeer["folders"];
   /** `isNew`: it paired and the person has not confirmed seeing it. */
@@ -83,8 +85,8 @@ export interface OwnComputerTunnel {
   open(time: unknown): Promise<NgrokOpenFailure | { readonly code: "not-allowed" } | null>;
   /** Settles when an opening in progress and the closing are over; `state` tells whether it worked. */
   close(): Promise<void>;
-  /** False unless the way is open and every folder can be released. Replaces the key before it. */
-  newKey(folderIds: readonly string[]): boolean;
+  /** False unless the way is open and every folder can be released. Replaces the key before it. Null renews a connected computer. */
+  newKey(folderIds: readonly string[] | null): boolean;
   dropKey(): void;
   /** Pair with the computer whose line this is. */
   connect(line: string): ReturnType<TunnelSender["pair"]>;
@@ -106,7 +108,7 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, paire
   const store = createTunnelPeerStore(secrets);
   const { computerName } = host;
   let answer: AnswerPeer = async () => ({ status: 404, body: { error: "not-found" } });
-  const receiver = createTunnelReceiver({ store, folders, computerName, changed, now, answer: (peer, request) => answer(peer, request) });
+  const receiver = createTunnelReceiver({ store, origin: () => openWay()?.origin ?? null, folders, computerName, changed, now, answer: (peer, request) => answer(peer, request) });
   const sender = createTunnelSender({ store, post, computerName, changed, paired, now });
 
   let way: OpenWay | null = null;
@@ -188,7 +190,8 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, paire
         state: closing ? "closing" : opening ? "opening" : isCloseFailed ? "close-failed" : opened ? "open" : "closed",
         failure,
         until: opened?.until ?? null,
-        key: opened && key ? { line: connectionLine(opened.origin, key.text), until: key.expiresAt } : null,
+        key: opened && key ? { line: connectionLine(opened.origin, key.text), until: key.expiresAt, isRenewal: key.isRenewal } : null,
+        moved: receiver.moved().map(({ name }) => name),
         folders: projects,
         incoming: receiver.peers().map(({ id, name, folders: paths, lastUsedAt, noticed }) => ({
           id, name, lastUsedAt, isNew: !noticed, folders: projects.filter(({ path }) => paths.includes(path)).map((folder) => folder.name),

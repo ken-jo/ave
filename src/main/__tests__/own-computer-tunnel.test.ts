@@ -157,6 +157,22 @@ describe("two computers and a tunnel between them", () => {
     expect(log.length).toBeGreaterThan(0);
   });
 
+  it.each(["header", "page"])("hears from the %s of the tunnel service that nothing is open at the address", async (where) => {
+    const { office, laptop, there } = await connected();
+    await office.close();
+    const service = createServer((_req, res) => {
+      res.writeHead(404, { "content-type": "text/html", ...(where === "header" ? { "ngrok-error-code": "ERR_NGROK_3200" } : {}) });
+      res.end(where === "page" ? "<p>The endpoint is offline. ERR_NGROK_3200</p>" : "");
+    });
+    await new Promise<void>((resolve) => { service.listen(0, "127.0.0.1", resolve); });
+    cleanups.push(() => new Promise((resolve) => { service.close(resolve); }));
+    const at = service.address();
+    assert(typeof at === "object" && at);
+    routes.set(office.hostname, at.port);
+    await expect(laptop.way.send(there.id, { method: "GET", path: "/a2a/f2" })).resolves.toBeNull();
+    expect(laptop.state().outgoing).toMatchObject([{ id: there.id, state: "gone" }]);
+  });
+
   it("takes a page of the tunnel service for no answer", async () => {
     const { office, laptop, there } = await connected();
     await office.close();

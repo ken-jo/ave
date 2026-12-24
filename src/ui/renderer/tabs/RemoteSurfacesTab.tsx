@@ -203,6 +203,20 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
   const key = ngrok?.key ?? null;
   const keyLeft = useKeyLeft(key?.until ?? null);
   // The key on show was used: who came with it is above the tabs, and in the list.
+  const moved = ngrok?.moved ?? [];
+  const [isRenewing, setIsRenewing] = useState(false);
+  const renewKey = async () => {
+    setIsRenewing(true);
+    if (!await change(() => api.ownComputers.newNgrokKey(null))) return;
+    await refresh();
+    setWorkDialog("key");
+  };
+  const movedCount = moved.length;
+  const movedBefore = useRef(movedCount);
+  useEffect(() => {
+    if (movedCount < movedBefore.current && isRenewing && workDialog === "key") setWorkDialog(null);
+    movedBefore.current = movedCount;
+  }, [movedCount, isRenewing, workDialog]);
   const newcomers = computers?.incoming.filter(({ isNew }) => isNew) ?? [];
   const newcomerCount = newcomers.length;
   const newcomersBefore = useRef(newcomerCount);
@@ -256,6 +270,13 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
           onDecline={() => change(() => api.ownComputers.declineEnvironment(environmentRequest.id))}
         />
       ) : null}
+      {moved.length > 0 ? (
+        <section aria-labelledby="own-computer-moved" className="grid gap-3 rounded-lg bg-card p-4 text-body-sm shadow-(--depth-plane)" data-testid="own-computer-moved">
+          <h3 id="own-computer-moved" className="font-semibold">{t("connections.movedTitle")}</h3>
+          <p role="status">{t("connections.movedText", { names: moved.join(", ") })}</p>
+          <div><Button type="button" size="sm" onClick={() => { void renewKey(); }} data-testid="renew-work-key">{t("connections.newKey")}</Button></div>
+        </section>
+      ) : null}
       {newcomers.map((computer) => (
         <PairedByKeyCard
           key={computer.id}
@@ -274,7 +295,7 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
         {/* Drawn before the first answer: a link to this page looks for its anchor at once. */}
         {panel("manage", (
           <div data-settings-section="remote-own-computers" tabIndex={-1} className="outline-none">
-            {connections ? <ConnectionList api={api} connections={connections} change={change} onAddRemote={() => openTab("remote")} onAddWork={() => openTab("work")} onOpenThis={() => setWorkDialog("reopen")} onOpenOther={() => openTab("other")} /> : null}
+            {connections ? <ConnectionList api={api} connections={connections} change={change} onAddRemote={() => openTab("remote")} onAddWork={() => openTab("work")} onOpenThis={() => setWorkDialog("reopen")} onEnterKey={() => setWorkDialog("connect")} onOpenOther={() => openTab("other")} /> : null}
           </div>
         ))}
 
@@ -366,7 +387,7 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
       {workDialog === "key" ? (
         <WorkKeyDialog
           keyLine={key}
-          onNewKey={() => setWorkDialog("new-key")}
+          onNewKey={() => { if (isRenewing) void renewKey(); else setWorkDialog("new-key"); }}
           onDrop={() => {
             setWorkDialog(null);
             void change(() => api.ownComputers.dropNgrokKey());
@@ -383,6 +404,7 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
           refresh={refresh}
           onKey={(folderIds) => {
             setKeyFolders(folderIds);
+            setIsRenewing(false);
             // The key is in the next answer; without it the dialog would say that it is over.
             void refresh().then(() => setWorkDialog("key"));
           }}

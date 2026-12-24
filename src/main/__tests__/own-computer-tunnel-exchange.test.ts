@@ -34,7 +34,7 @@ async function computers() {
   const officeStore = createTunnelPeerStore(async () => officeSecrets);
   await officeStore.load();
   const answer = vi.fn(async (_peer: PairedPeer, request: PeerRequest): Promise<PeerAnswer> => ({ status: 200, body: { echo: request.body } }));
-  const office = createTunnelReceiver({ store: officeStore, folders: () => FOLDERS, computerName: "office", answer, changed: () => undefined, now });
+  const office = createTunnelReceiver({ store: officeStore, origin: () => null, folders: () => FOLDERS, computerName: "office", answer, changed: () => undefined, now });
   const passed: Sent[] = [];
   const tunnel: { before?: (sent: Sent) => void; after?: (sent: Sent) => Awaited<ReturnType<PostToTunnel>> | undefined } = {};
   const deliver = async (action: Sent["action"], body: Buffer) =>

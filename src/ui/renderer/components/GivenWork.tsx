@@ -7,6 +7,7 @@ import { NativeSelect, NativeSelectOption } from "../../../components/ui/native-
 import { useTranslation } from "../../../i18n/react.js";
 import type { GivenJob, OwnComputersApi } from "../../../shared/own-computers.js";
 import type { WorkChoice, WorkRefusal } from "../hooks/use-given-work.js";
+import { ConnectByKeyDialog } from "../tabs/WorkKeyDialogs.js";
 
 /** Over ngrok a refusal is no proof that the connection ended, so nothing says that it did. */
 const isRefusing = ({ way, state }: WorkChoice["workers"][number]) => way === "ngrok" && state === "ended";
@@ -37,6 +38,7 @@ export function WorkerChoice({ choice: { workers, worker, folder, gone, choose }
     : gone === "not-permitted" && worker.way === "ngrok" ? t("givenWork.chooseAgain", { name: worker.name })
     : gone ? t(REFUSAL_KEYS[gone], { name: worker.name })
     : isRefusing(worker) ? t("connections.refusedThere")
+    : worker.isGone ? t("connections.goneThere")
     : worker.state !== "connected" ? t("givenWork.unreachable", { name: worker.name })
     : t(onlyText ? "givenWork.textOnly" : "givenWork.textOnlyBlocked");
   return (
@@ -98,6 +100,7 @@ export function GivenJobCard({ given, worker, api, onGiveAgain, onUseResult }: {
   const { t } = useTranslation();
   const [used, setUsed] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [isEntering, setIsEntering] = useState(false);
   const [isAsking, setIsAsking] = useState(false);
   const { id, computerId, computerName: name, folder, text, job, reached, failure } = given;
   // The connection ended before the other computer confirmed the job. A new one does not carry it on.
@@ -107,6 +110,7 @@ export function GivenJobCard({ given, worker, api, onGiveAgain, onUseResult }: {
   const note = isUndelivered ? t("givenWork.undelivered", { name })
     : failure ? t(FAILURE_KEYS[failure], { name })
     : isOpen && !reached && worker && isRefusing(worker) ? t("connections.refusedThere")
+    : isOpen && !reached && worker?.isGone ? t("connections.goneThere")
     : isOpen && !reached ? t(job ? "givenWork.lost" : "givenWork.notSent", { name })
     // While it runs the note is its last step, a tool, or a sentence of the other computer, which stays as it is.
     : job?.note ? phase === "running" ? getToolDisplayName(job.note) : job.note : null;
@@ -143,8 +147,9 @@ export function GivenJobCard({ given, worker, api, onGiveAgain, onUseResult }: {
                 void change(() => api.closeGivenJob(id));
               }}>{t("givenWork.giveAgain")}</Button>
             ) : null}
+            {isOpen && !reached && worker?.isGone ? <Button type="button" size="sm" onClick={() => setIsEntering(true)}>{t("connections.enterKey")}</Button> : null}
             {isOpen && !reached ? (
-              <Button type="button" size="sm" disabled={isAsking} onClick={() => {
+              <Button type="button" size="sm" variant={worker?.isGone ? "outline" : "default"} disabled={isAsking} onClick={() => {
                 setIsAsking(true);
                 void change(() => api.askNow(computerId)).finally(() => setIsAsking(false));
               }}>{t(isAsking ? "connections.asking" : "connections.askNow")}</Button>
@@ -153,6 +158,7 @@ export function GivenJobCard({ given, worker, api, onGiveAgain, onUseResult }: {
           </div>
         </div>
       </section>
+      {isEntering ? <ConnectByKeyDialog connect={api.connectNgrok} onConnected={() => setIsEntering(false)} onClose={() => setIsEntering(false)} /> : null}
     </div>
   );
 }
