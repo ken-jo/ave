@@ -375,7 +375,7 @@ describe("ConversationLoop onTurnSummary", () => {
     installModelCatalog({ ...catalog, providers: {
       ...catalog.providers,
       [catalogProvider]: { models: { ...catalog.providers[catalogProvider]!.models,
-        "declared-model": { id: "declared-model", limits: { context: 128_000 } },
+        "declared-model": { id: "declared-model", limits: { context: 128_000 }, reasoning: { supported: false } },
       } },
     } });
     const settings = fakeLlmSettings({ provider: vendor, model });
@@ -800,10 +800,11 @@ describe("ConversationLoop onTurnSummary", () => {
       // A listing stored under the proxy's own address is not the configured route's listing:
       // it selects no wire and prices nothing here.
       settings.modelListCache = {
+        ...settings.modelListCache,
         [llmModelListCacheKey("openai", proxy)]: {
           vendor: "openai", baseUrl: proxy, endpoint: `${proxy}/models`, models: [model],
           modelEntries: [{ id: model, supportedParameters: ["reasoning_effort"], pricing: { prompt: "0.000003", completion: "0.000004" } }],
-          fetchedAt: "2026-10-13T00:00:00.000Z",
+          fetchedAt: new Date().toISOString(),
         },
       };
       vi.stubEnv("OPENAI_BASE_URL", proxy);
@@ -832,7 +833,7 @@ describe("ConversationLoop onTurnSummary", () => {
           [llmModelListCacheKey("openai", baseUrl)]: {
             vendor: "openai", baseUrl, endpoint: `${baseUrl}/models`, models: [model],
             modelEntries: [{ id: model, pricing: { prompt: "0.000003", completion: "0.000004" } }],
-            fetchedAt: "2026-10-13T00:00:00.000Z",
+            fetchedAt: new Date().toISOString(),
           },
         };
       }
@@ -850,7 +851,7 @@ describe("ConversationLoop onTurnSummary", () => {
         [llmModelListCacheKey("openai", baseUrl)]: {
           vendor: "openai", baseUrl, endpoint: listedAt, models: [model],
           modelEntries: [{ id: model, pricing: { prompt: "0.000003", completion: "0.000004" } }],
-          fetchedAt: "2026-10-13T00:00:00.000Z",
+          fetchedAt: new Date().toISOString(),
         },
       };
       return settings;
@@ -895,7 +896,7 @@ describe("ConversationLoop onTurnSummary", () => {
         [llmModelListCacheKey("openai", "")]: {
           vendor: "openai", endpoint: listedAt, models: [model],
           modelEntries: [{ id: model, pricing: { prompt: "0.000003", completion: "0.000004" } }],
-          fetchedAt: "2026-10-13T00:00:00.000Z",
+          fetchedAt: new Date().toISOString(),
         },
       };
       const transport = vi.fn<typeof fetch>(async () => chatAnswer(model));
@@ -978,7 +979,7 @@ describe("ConversationLoop onTurnSummary", () => {
         [llmModelListCacheKey("openai", primaryUrl)]: {
           vendor: "openai", baseUrl: primaryUrl, endpoint: `${primaryUrl}/models`, models: [model],
           modelEntries: [{ id: model, pricing: { prompt: "0.000001", completion: "0.000002" } }],
-          fetchedAt: "2026-10-13T00:00:00.000Z",
+          fetchedAt: new Date().toISOString(),
         },
       };
       const primary: LLMProvider = {
