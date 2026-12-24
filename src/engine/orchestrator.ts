@@ -1,6 +1,6 @@
 // Picks the model of a conversation by its task. It decides which model answers and nothing else: no permission reads any of this.
 import type { ChatRouteRef } from "../shared/chat-route.js";
-import type { DecisionModelEntry } from "../shared/decision-model.js";
+import { mayReceiveContent, type DecisionModelEntry } from "../shared/decision-model.js";
 import { parseFileMentionReferences } from "../shared/file-mention-reference.js";
 import {
   activeOrchestrator, ORCHESTRATOR_MESSAGE_CHARS, ORCHESTRATOR_THRESHOLD, type LeaveReason, type MisfitReason, type ModelPick, type RaiseReason,
@@ -35,6 +35,8 @@ interface TaskMessage {
   messageId: string;
   text: string;
   profile?: string;
+  /** Another agent wrote it for a sub-agent: the judge gets the text alone. */
+  isDelegated?: true;
   hasImages: boolean;
   /** The size of the request this message alone makes. Measured only when a pick needs it. */
   requestTokens: () => number;
@@ -42,7 +44,7 @@ interface TaskMessage {
 }
 
 /** All the judge gets: the message, the names of attached files, whether a project is open and the agent profile. Paths stay here. */
-function judgeState(self: ConversationLoop, { text, profile }: TaskMessage): string {
+function judgeState(self: ConversationLoop, { text, profile, isDelegated }: TaskMessage): string {
   const files = new Set<string>();
   const named = (path: string) => {
     const name = path.split(/[\\/]/).filter(Boolean).at(-1) ?? "";
@@ -55,6 +57,7 @@ function judgeState(self: ConversationLoop, { text, profile }: TaskMessage): str
   }
   message = message.replace(/\[File #\d+ — path: ([^\n]*?)\](?=\s|\[|$)/g, (_marker, path: string) => `[File: ${named(path)}]`);
   if (self.deps.settingsService.get("privacy")?.piiRedactEnabled === true) message = redactForLLM(message).redacted;
+  if (isDelegated) return JSON.stringify({ message: message.slice(0, ORCHESTRATOR_MESSAGE_CHARS) });
   return JSON.stringify({
     message: message.slice(0, ORCHESTRATOR_MESSAGE_CHARS),
     files: [...files],
@@ -115,6 +118,19 @@ export function judgeTask(self: ConversationLoop, isFirstMessage: boolean, messa
   const misfit = misfitOf(self, self.conversationRoute, message);
   if (misfit && !misfitOf(self, undefined, message)) return quietly(leaveEasy(self, message.messageId, misfit, message.signal).then(() => undefined));
   return orchestrator?.raise ? quietly(judgeLater(self, orchestrator.judge, message)) : undefined;
+}
+
+/**
+ * Settles the model of a sub-agent before its first request, by the text its parent wrote. Asked once: a continued sub-agent keeps its
+ * model. Text that may carry outside content goes to a service only with the agreement for tool results.
+ */
+export function judgeDelegated(self: ConversationLoop, fromOutside: boolean, message: TaskMessage): Promise<void> | undefined {
+  const orchestrator = orchestratorOf(self);
+  if (!orchestrator || self.modelPick || self.conversationRoute) return undefined;
+  const { easy, judge } = orchestrator;
+  if (!fromOutside || mayReceiveContent(judge, "tool-results")) return quietly(pickFirst(self, easy, judge, message));
+  const model = chatRouteModelName(self.deps.settingsService, undefined);
+  return quietly(self.applyModelPick({ first: { reason: "outside-text", messageId: message.messageId, model } }));
 }
 
 /** The message a pick was made for was replaced: the pick goes, and with it the easy model. False when the hard one cannot be used. */
