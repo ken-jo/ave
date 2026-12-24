@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleepForReal } from "node:timers/promises";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
+import { eventually, SLOW_DISK_TIMEOUTS, writesEnded } from "../../__tests__/support/feature-writes.js";
 import { NO_REMOTE_ENVIRONMENTS } from "../../__tests__/support/no-remote-environments.js";
 import type { SecretEncryption } from "../../data/secret-document-store.js";
 import { createHostSecretStore } from "../../lib/host-secret-store.js";
@@ -32,37 +33,11 @@ vi.mock("../../shared/abortable-deadline.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../shared/abortable-deadline.js")>(),
   sleep: (ms: number, signal?: AbortSignal) => sleepForReal(ms, undefined, { signal }),
 }));
-const writes = vi.hoisted(() => new Set<Promise<void>>());
 vi.mock("../storage/feature-namespace.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../storage/feature-namespace.js")>();
-  return {
-    ...original,
-    openFeatureNamespace: (...args: Parameters<typeof original.openFeatureNamespace>) => {
-      const namespace = original.openFeatureNamespace(...args);
-      const { writeJson } = namespace;
-      return Object.assign(namespace, {
-        writeJson: (name: string, value: unknown) => {
-          const write = writeJson(name, value).finally(() => { writes.delete(write); });
-          writes.add(write);
-          return write;
-        },
-      });
-    },
-  };
+  const { countWrites } = await import("../../__tests__/support/feature-writes.js");
+  return countWrites(await importOriginal());
 });
-
-/** A write goes to the Ave home of its moment, so one that is left over would land in the next test. One that waits for another starts right after it. */
-async function writesEnded() {
-  do {
-    await Promise.allSettled(writes);
-    await new Promise((resolve) => setImmediate(resolve));
-  } while (writes.size > 0);
-}
-
-/** One write has taken four seconds on a Windows machine in CI. A test has several such waits. */
-const WAIT_MS = 15_000;
-vi.setConfig({ testTimeout: 4 * WAIT_MS, hookTimeout: 4 * WAIT_MS });
-const eventually = <T>(check: () => T | Promise<T>) => vi.waitFor(check, WAIT_MS);
+vi.setConfig(SLOW_DISK_TIMEOUTS);
 
 const FOLDER = { id: "0f".repeat(12), name: "reports", path: "D:/work/reports" };
 const encryption: SecretEncryption = {
