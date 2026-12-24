@@ -10,13 +10,13 @@ const MAX_CONTENT_CHARS = 14 * 1024 * 1024;
 const MAX_TITLE_CHARS = 200;
 const IMAGE_DATA_URL = /^data:image\/(?:png|jpeg|gif|webp|avif|bmp|svg\+xml|x-icon|vnd\.microsoft\.icon);base64,[A-Za-z0-9+/]+={0,2}$/u;
 
-const MARKDOWN_STYLE = `<style>:root{color-scheme:light dark}html,body{background:#fff;color:#0a0e12}
+const MARKDOWN_STYLE = `<style>:root{color-scheme:light dark!important}html,body{background:#fff;color:#0a0e12}
 body{font:16px/1.65 system-ui,sans-serif;overflow-wrap:anywhere}main{max-width:46rem;margin:0 auto;padding:2rem 1.25rem}
 img,svg{max-width:100%;height:auto}pre{overflow:auto;padding:.9rem;border-radius:.5rem;background:#80808020}code{font-family:ui-monospace,Consolas,monospace;font-size:.9em}
 table{border-collapse:collapse;display:block;overflow:auto}th,td{border:1px solid #80808060;padding:.35rem .7rem}blockquote{margin-inline:0;padding-inline-start:1rem;border-inline-start:3px solid #80808080}
 @media(prefers-color-scheme:dark){html,body{background:#0d1117;color:#f6fbff}a{color:#58a6ff}}</style>`;
 
-const IMAGE_STYLE = "<style>:root{color-scheme:light dark}html,body{height:100%;background:#808080}body{display:grid;place-items:center}img{max-width:100%;max-height:100vh}</style>";
+const IMAGE_STYLE = "<style>:root{color-scheme:light dark!important}html,body{height:100%;background:#808080}body{display:grid;place-items:center}img{max-width:100%;max-height:100vh}</style>";
 
 /** The one document a share serves, built once from what the person saw. It refers to nothing outside itself. */
 export interface SharedDocument {

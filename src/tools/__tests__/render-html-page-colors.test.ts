@@ -62,3 +62,11 @@ it.each([
     }
   }
 });
+
+it.each([
+  { kind: "markdown", html: "<p>x</p>" },
+  { kind: "image", dataUrl: "data:image/png;base64,AAAA" },
+])("a shared $kind follows the look of the visitor", (content) => {
+  colors(checkShareStart({ mode: "private", minutes: 60, title: "Page", content })?.document.html ?? "");
+  expect(getComputedStyle(document.documentElement).getPropertyValue("color-scheme")).toBe("light dark");
+});
