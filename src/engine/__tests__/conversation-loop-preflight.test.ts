@@ -1117,9 +1117,9 @@ describe("a long turn against a model with its own tokenizer", () => {
     const summaries = async (perOther: number) => {
       vi.mocked(compactWithBoundary).mockReset().mockImplementation(async ({ messages }) => {
         const result = makeSyntheticCompactResult(messages);
-        const question = messages.find((message) => message.role === "user" && message.meta?.compactBoundary !== true);
-        const [boundary, ...recent] = result.newHistory;
-        return { ...result, newHistory: [boundary!, question!, ...recent.filter((message) => message !== question)] };
+        const question = messages.filter((message) => message.role === "user" && message.meta?.compactBoundary !== true).slice(0, 1);
+        const recent = result.newHistory.slice(1).filter((message) => !question.includes(message));
+        return { ...result, newHistory: [...result.newHistory.slice(0, 1), ...question, ...recent] };
       });
       const { loop } = await makeToolLoopSetup(1_000, 0);
       (loop as unknown as { provider: LLMProvider }).provider = new MeteredProvider({ window: 100_000, perOther, toolRounds: 14 });

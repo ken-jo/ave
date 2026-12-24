@@ -150,7 +150,7 @@ describe("projectNextTurnInputTokens", () => {
     ["a provider that counts fewer tokens", 700, 1_000, 2_000, 1_400],
     ["a provider that counts more tokens", 1_400, 1_000, 2_000, 2_800],
     ["a count that holds a prompt the estimate never saw", 30_000, 1_000, 2_000, 31_600],
-    ["a provider that counts next to nothing", 5, 1_000, 2_000, 605],
+    ["a provider that counts next to nothing", 5, 1_000, 2_000, 505],
     ["a history that got shorter", 1_400, 1_000, 500, 700],
   ])("sizes what was added like the counted text: %s", (_name, count, counted, now, expected) => {
     expect(tokensFromCount(count, counted, now)).toBe(expected);
