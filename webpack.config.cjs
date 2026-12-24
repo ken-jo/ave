@@ -1,5 +1,6 @@
 const path = require("node:path");
 const { EsbuildPlugin } = require("esbuild-loader");
+const MinimizerPlugin = require("minimizer-webpack-plugin");
 const { SourceMapDevToolPlugin } = require("webpack");
 
 const isProduction = process.env.NODE_ENV !== "development";
@@ -124,9 +125,10 @@ const renderer = {
   },
   optimization: {
     minimize: isProduction,
-    ...(rendererMinifier === "esbuild" ? {
-      minimizer: [new EsbuildPlugin({ target: "es2022", format: "esm", legalComments: "inline" })],
-    } : {}),
+    // Named, because webpack 5.114 minifies with its own printer by default, and that build of React rendered an empty window without an error.
+    minimizer: [rendererMinifier === "esbuild"
+      ? new EsbuildPlugin({ target: "es2022", format: "esm", legalComments: "inline" })
+      : new MinimizerPlugin({ minify: MinimizerPlugin.terserMinify, minimizerOptions: { compress: { passes: 2 } } })],
     splitChunks: {
       chunks: "initial",
       cacheGroups: {
