@@ -937,6 +937,7 @@ describe("preload contextBridge world shape lock", () => {
         },
         "avePlatform": {
           "isDarwin": "boolean",
+          "platform": "string",
           "windowControls": "string",
         },
         "aveWindow": {

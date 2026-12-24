@@ -272,8 +272,8 @@ describe("permitting work", () => {
     await waitFor(() => expect(tab("연결 관리")).toHaveAttribute("aria-selected", "true"));
   });
 
-  it.each([["Win32", true], ["MacIntel", false]] as const)("says on %s whether programs in the user folder start", async (platform, isTold) => {
-    vi.spyOn(window.navigator, "platform", "get").mockReturnValue(platform);
+  it.each([["Windows NT 10.0", true], ["Macintosh", false]] as const)("says on %s whether programs in the user folder start", async (platform, isTold) => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(platform);
     await open({ ...EMPTY, incoming: [STUDIO], projects: PROJECTS });
     goTo("A2A 연결");
     fireEvent.click(await screen.findByTestId("grant-work"));

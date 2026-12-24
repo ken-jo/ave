@@ -10,7 +10,6 @@ import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { validateExternalUrl } from "../../../shared/external-url.js";
-import { isDarwin } from "../api-client.js";
 import { matchesShortcut } from "../hooks/use-shortcuts.js";
 import type { TerminalBehaviorSettings } from "../../../shared/appearance-settings.js";
 import { terminalClipboardAction, terminalCommandJump, terminalPlatform } from "./terminal-keys.js";
@@ -590,7 +589,7 @@ export class LiveTerminal {
 
   /** A link opens only on a modifier-click (Cmd on macOS, Ctrl elsewhere), so selecting or clicking terminal text never navigates, and only to http or https. */
   private activateLink(event: MouseEvent, target: string): void {
-    if (!(isDarwin() ? event.metaKey : event.ctrlKey)) return;
+    if (!(terminalPlatform() === "darwin" ? event.metaKey : event.ctrlKey)) return;
     const validated = validateExternalUrl(target);
     if (validated.ok) this.view?.openLink?.(validated.url);
   }
@@ -611,7 +610,7 @@ export class LiveTerminal {
     hint.className = "text-muted-foreground";
     const openable = validateExternalUrl(target).ok && this.view?.openLink !== undefined;
     tip.dataset.openable = String(openable);
-    hint.textContent = openable ? this.t("ptyTerminal.linkOpenHint", { modifier: isDarwin() ? "⌘" : "Ctrl" }) : this.t("ptyTerminal.linkBlocked");
+    hint.textContent = openable ? this.t("ptyTerminal.linkOpenHint", { modifier: terminalPlatform() === "darwin" ? "⌘" : "Ctrl" }) : this.t("ptyTerminal.linkBlocked");
     tip.replaceChildren(url, hint);
     host.appendChild(tip);
     // Below the pointer, or above it when the row is near the bottom edge; always inside the terminal's box.

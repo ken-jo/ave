@@ -4,10 +4,14 @@ import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import type { ArtifactShareApi, ArtifactShareSnapshot, ArtifactShareStartResult } from "../../../../shared/artifact-share.js";
-import { NGROK_INSTALL_GUIDANCE } from "../../../../shared/ngrok-setup.js";
+import { NGROK_INSTALL_GUIDANCE, NGROK_INSTALL_PAGES } from "../../../../shared/ngrok-setup.js";
+import { windowControlsPlacement } from "../../../../shared/shell-geometry.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
+import { NgrokInstallGuide } from "../../components/NgrokInstallGuide.js";
+import { terminalPlatform } from "../../components/terminal-keys.js";
 import { ToolbarStatusIndicator } from "../../components/ToolbarStatusIndicator.js";
 import { handleTerminalAtRequests } from "../../utils/app-shell-requests.js";
+import { fileManagerRevealKey } from "../../utils/file-manager-reveal-key.js";
 import { ArtifactShareDialog } from "../ArtifactShareDialog.js";
 import { ShareArtifactButtons } from "../ShareArtifactButtons.js";
 import { renderedMarkdownContent } from "../share-markdown.js";
@@ -89,6 +93,40 @@ it("speaks of the opened computer in its window", async () => {
   } finally {
     window.history.replaceState(null, "", "/");
   }
+});
+
+describe.each([
+  { laptop: "Macintosh; Intel Mac OS X 10_15_7", platform: "win32", keyboard: "darwin", reveal: "folderView.revealExplorer" },
+  { laptop: "Windows NT 10.0; Win64; x64", platform: "darwin", keyboard: "win32", reveal: "folderView.revealFinder" },
+] as const)("a $platform computer opened from a laptop with $laptop", ({ laptop, platform, keyboard, reveal }) => {
+  const own = window.avePlatform;
+  beforeEach(() => {
+    window.history.replaceState(null, "", "/environment/?aveWindow=remote");
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(laptop);
+    window.avePlatform = { platform, isDarwin: platform === "darwin", windowControls: windowControlsPlacement(platform) };
+  });
+  afterEach(() => {
+    window.history.replaceState(null, "", "/");
+    vi.restoreAllMocks();
+    window.avePlatform = own;
+  });
+
+  it("installs ngrok the way of the opened computer", async () => {
+    const openPage = vi.spyOn(window.aveApi, "openExternalUrl").mockResolvedValue(undefined as never);
+    render(<NgrokInstallGuide checking={false} onCheckAgain={() => {}} />);
+    const guide = screen.getByTestId("ngrok-install-guide");
+    const offered = NGROK_INSTALL_GUIDANCE.commands.flatMap((entry, commandIndex) =>
+      within(guide).queryByTestId(`ngrok-setup:run-command:${commandIndex}`) ? [entry] : []);
+    expect(offered).toEqual([expect.objectContaining({ platforms: [platform] })]);
+    expect(guide.textContent).toContain(offered[0]!.command);
+    await userEvent.click(within(guide).getByRole("button", { name: t("ngrokSetup.openDownloadPage") }));
+    expect(openPage).toHaveBeenLastCalledWith(NGROK_INSTALL_PAGES[platform].download);
+  });
+
+  it("names the opened computer's file manager and keeps the laptop's terminal keys", () => {
+    expect(fileManagerRevealKey()).toBe(reveal);
+    expect(terminalPlatform()).toBe(keyboard);
+  });
 });
 
 describe("sharing an artifact", () => {

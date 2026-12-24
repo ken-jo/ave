@@ -179,6 +179,7 @@ import { TEST_IDS } from "../../shared/test-ids.js";
 import { EnterScope } from "../../components/ui/motion/enter-scope.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { MemoryFixTarget } from "./components/MemoryFixCard.js";
+import { hostPlatform } from "./utils/host-platform.js";
 
 /** A canvas not laid out yet measures 0x0 — that is "unmeasured", not "no room". */
 /** The onboarding registry key a pane's Settings view registers under. */
@@ -2635,7 +2636,7 @@ export function App() {
     };
 
     if (view === "memory") {
-      const MemoryMapView = /Windows/i.test(navigator.userAgent) ? MemoryViewWin32 : MemoryView;
+      const MemoryMapView = hostPlatform() === "win32" ? MemoryViewWin32 : MemoryView;
       return viewPane("memory", (
         <>
         <GuideShownMark milestone="knowledge-view" shown={paneShown} />

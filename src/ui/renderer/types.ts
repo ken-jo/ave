@@ -2017,6 +2017,8 @@ export interface AveUiApi {
 
 /** The preload platform bridge (`window.avePlatform`). */
 export type AvePlatformApi = {
+  /** The system of the computer this Ave runs on, also in the window of an opened computer. */
+  platform: NodeJS.Platform;
   isDarwin: boolean;
   /** Where the window buttons sit (`shared/shell-geometry.ts`). */
   windowControls: WindowControlsPlacement;

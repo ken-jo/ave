@@ -83,7 +83,7 @@ describe("terminal behaviour settings", () => {
   });
 
   it("describes the Windows default shell instead of a login shell", async () => {
-    const platformName = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+    const platformName = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
     try {
       theme.appearance = { terminal: { ...DEFAULT_TERMINAL_BEHAVIOR, shell: "C:\\Tools\\nu.exe" } };
       render(<TerminalBehaviorFields />);

@@ -14,6 +14,7 @@ import { useNotifySaved } from "../context/SavedToastContext.js";
 import { useTheme } from "../theme/index.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { SELECTED_ROW_RAISE } from "../components/sidebar/SelectionPlate.js";
+import { hostPlatform } from "../utils/host-platform.js";
 
 const CURSOR_LABELS: Record<TerminalCursorStyle, string> = {
   block: "appearanceTab.terminalCursorBlock",
@@ -49,7 +50,7 @@ export function TerminalBehaviorFields() {
   };
   const shellValid = isTerminalShellPath(shellDraft.trim());
   // Windows terminals start PowerShell by default, not a login shell.
-  const windows = window.navigator.platform === "Win32";
+  const windows = hostPlatform() === "win32";
   const commitShell = (): void => {
     const shell = shellDraft.trim();
     if (!isTerminalShellPath(shell) || shell === shown.shell) return;

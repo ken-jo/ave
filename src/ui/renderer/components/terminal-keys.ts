@@ -6,8 +6,6 @@
  *            and Ctrl+Shift+C / Ctrl+Shift+V do the same.
  *   Linux:   Ctrl+Shift+C copies, Ctrl+Shift+V and Shift+Insert paste; Ctrl+C and Ctrl+V stay the shell's.
  */
-import { isDarwin } from "../api-client.js";
-
 export type TerminalPlatform = "darwin" | "win32" | "linux";
 export type TerminalClipboardAction = "copy" | "paste";
 
@@ -20,9 +18,9 @@ interface ClipboardKey {
   readonly metaKey: boolean;
 }
 
-/** The platform the window runs on; the preload bridge only tells macOS apart. */
+/** The system of the keyboard: the computer the user sits at, also in the window of an opened computer (`hostPlatform` names that one). */
 export function terminalPlatform(): TerminalPlatform {
-  if (isDarwin()) return "darwin";
+  if (/Macintosh|Mac OS X/i.test(navigator.userAgent)) return "darwin";
   return /Windows/i.test(navigator.userAgent) ? "win32" : "linux";
 }
 
