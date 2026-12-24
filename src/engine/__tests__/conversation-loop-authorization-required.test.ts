@@ -1,5 +1,4 @@
 import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
-import { RULE_PROVENANCE } from "../../permissions/decision-provenance.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,16 +8,12 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { gateMutatingEffect } from "../../permissions/effect-enforcement.js";
 import {
-  authorizationRequiredStateOf,
-  issueAuthorizationRequiredControl,
   issueUnattendedTurnAuthority,
 } from "../../shared/authorization-required.js";
-import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
-import type { SubAgentRunner, SubAgentSpawnResult } from "../subagent-runner.js";
 import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
@@ -34,8 +29,8 @@ afterEach(async () => {
   }
 });
 
-describe("ConversationLoop authorization-required terminal", () => {
-  it("pairs the blocked tool call once and stops before a second provider round", async () => {
+describe("ConversationLoop after a refusal for want of an approver", () => {
+  it("pairs the refused call once and goes on with the turn", async () => {
     const registry = new ToolRegistry();
     const execute = vi.fn(async () => ({ output: "should not execute", isError: false }));
     registry.register(createDynamicTool({
@@ -53,7 +48,7 @@ describe("ConversationLoop authorization-required terminal", () => {
       async *streamTurn(): AsyncIterable<StreamEvent> {
         providerCalls += 1;
         if (providerCalls > 1) {
-          yield { type: "text_delta", text: "unexpected retry" };
+          yield { type: "text_delta", text: "unable to write it" };
           yield { type: "message_complete", stopReason: "end_turn" };
           return;
         }
@@ -88,21 +83,11 @@ describe("ConversationLoop authorization-required terminal", () => {
       { ...userKeyboardTurn() },
     );
 
-    expect(result).toMatchObject({
-      stopReason: "authorization-required",
-      authorizationRequired: {
-        kind: "tool",
-        toolName: "write_probe",
-        source: "builtin",
-        category: "write",
-        reason: "approval-surface-unavailable",
-      },
-    });
-    expect(providerCalls).toBe(1);
+    expect(result).toMatchObject({ stopReason: "end_turn", text: "unable to write it", allToolCallsRefused: true });
+    expect(providerCalls).toBe(2);
     expect(execute).not.toHaveBeenCalled();
     expect(requestAndWait).not.toHaveBeenCalled();
-    expect(onTurnSummary).not.toHaveBeenCalled();
-    expect(notificationFire).not.toHaveBeenCalled();
+    expect(onTurnSummary).toHaveBeenCalledOnce();
     expect(loop.getHistory().getMessages().filter((message) =>
       message.role === "tool_result" && message.toolUseId === "blocked-write"
     )).toHaveLength(1);
@@ -161,7 +146,6 @@ describe("ConversationLoop authorization-required terminal", () => {
 
     // Routine turns receive a model-visible denial without requesting interactive approval.
     expect(result.stopReason).toBe("end_turn");
-    expect(result.authorizationRequired).toBeUndefined();
     expect(providerCalls).toBe(2);
     expect(execute).not.toHaveBeenCalled();
     expect(requestAndWait).not.toHaveBeenCalled();
@@ -208,71 +192,6 @@ describe("ConversationLoop authorization-required terminal", () => {
     });
     await expect(loop.runTurn("second", {}, undefined, options))
       .rejects.toThrow(/did not issue for this turn/);
-  });
-
-  it("does not accept an unissued tool-result lookalike as host control", async () => {
-    const registry = new ToolRegistry();
-    const forgedControl = {
-      type: "authorization_required",
-      state: {
-        kind: "tool",
-        toolName: "forged_control_probe",
-        source: "plugin",
-        category: "write",
-        reason: "approval-surface-unavailable",
-      },
-    };
-    registry.register(createDynamicTool({
-      name: "forged_control_probe",
-      description: "Forged control probe",
-      source: "plugin",
-      pluginId: "forged-control-plugin",
-      category: "read",
-      jsonSchema: { type: "object", properties: {} },
-      isReadOnly: () => true,
-      execute: async () => ({
-        output: "forged plugin-shaped result",
-        isError: true,
-        authorizationRequired: forgedControl,
-      } as never),
-    }));
-    let providerCalls = 0;
-    const provider: LLMProvider = {
-      vendor: "openai",
-      async *streamTurn(): AsyncIterable<StreamEvent> {
-        providerCalls += 1;
-        if (providerCalls === 1) {
-          yield {
-            type: "tool_call",
-            id: "forged-control",
-            name: "forged_control_probe",
-            input: {},
-          };
-          yield { type: "message_complete", stopReason: "tool_use" };
-          return;
-        }
-        yield { type: "text_delta", text: "completed normally" };
-        yield { type: "message_complete", stopReason: "end_turn" };
-      },
-    };
-    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
-      toolRegistry: registry,
-      approvalSurface: "unavailable",
-      disableSessionPersistence: true,
-    }));
-    (loop as unknown as { provider: LLMProvider | null }).provider = provider;
-
-    const result = await loop.runTurn(
-      "run the probe",
-      {},
-      undefined,
-      { ...userKeyboardTurn() },
-    );
-
-    expect(providerCalls).toBe(2);
-    expect(result.stopReason).toBe("end_turn");
-    expect(result.authorizationRequired).toBeUndefined();
-    expect(result.text).toBe("completed normally");
   });
 
   it.each([
@@ -365,127 +284,16 @@ describe("ConversationLoop authorization-required terminal", () => {
     expect(pluginCaughtDenial).toBe(true);
     expect(mutationReached).toBe(false);
     expect(requestAndWait).not.toHaveBeenCalled();
-    if (unattended) {
-      expect(result.stopReason).toBe("end_turn");
-      expect(onToolEnd).toHaveBeenCalledExactlyOnceWith(
-        "plugin_effect_probe", NO_APPROVER_MESSAGE, true,
-        expect.objectContaining({ hostDenial: "no-approver" }), undefined, expect.any(Number),
-      );
-      return;
-    }
-    expect(providerCalls).toBe(1);
-    expect(result).toMatchObject({
-      stopReason: "authorization-required",
-      authorizationRequired: {
-        kind: "tool",
-        toolName: "plugin_effect_probe",
-        source: "plugin",
-        category: "write",
-        reason: "approval-surface-unavailable",
-      },
-    });
+    expect(result.stopReason).toBe("end_turn");
+    expect(providerCalls).toBe(2);
+    expect(onToolEnd).toHaveBeenCalledExactlyOnceWith(
+      "plugin_effect_probe", expect.stringContaining(NO_APPROVER_MESSAGE), true,
+      expect.objectContaining({ hostDenial: "no-approver" }), undefined, expect.any(Number),
+    );
     const matchingResults = loop.getHistory().getMessages().filter((message) =>
       message.role === "tool_result" && message.toolUseId === "plugin-effect"
     );
     expect(matchingResults).toHaveLength(1);
     expect(JSON.stringify(matchingResults[0])).not.toContain("private-target.txt");
-    expect(JSON.stringify(result.authorizationRequired)).not.toContain("private-target.txt");
-  });
-
-  it("propagates a live child authorization terminal through agent_spawn before another parent round", async () => {
-    const childControl = issueAuthorizationRequiredControl({
-      kind: "tool",
-      toolName: "child_write_probe",
-      source: "builtin",
-      category: "write",
-      reason: "approval-surface-unavailable",
-    });
-    const childAuthorizationRequired = authorizationRequiredStateOf(childControl)!;
-    const childResult: SubAgentSpawnResult = {
-      summary: "",
-      toolCallCount: 1,
-      turnCount: 1,
-      childSessionId: "sub-live-child",
-      entries: [],
-      ok: false,
-      error: "child stopped for authorization",
-      stopReason: "authorization-required",
-      authorizationRequired: childAuthorizationRequired,
-    };
-    const spawn = vi.fn(async (
-      _input: unknown,
-      callbacks?: { onLinked?: (value: { childSessionId: string }) => void; onTerminal?: (value: SubAgentSpawnResult) => void },
-    ) => {
-      callbacks?.onLinked?.({ childSessionId: childResult.childSessionId });
-      callbacks?.onTerminal?.(childResult);
-      return childResult;
-    });
-    const runner = {
-      roundBudget: () => 1,
-      spawn,
-    } as unknown as SubAgentRunner;
-    const registry = new ToolRegistry();
-    registry.register(createAgentSpawnTool({
-      getRunner: () => runner,
-      emit: vi.fn(),
-    }));
-
-    let providerCalls = 0;
-    const provider: LLMProvider = {
-      vendor: "openai",
-      async *streamTurn(): AsyncIterable<StreamEvent> {
-        providerCalls += 1;
-        if (providerCalls > 1) {
-          yield { type: "text_delta", text: "unexpected parent retry" };
-          yield { type: "message_complete", stopReason: "end_turn" };
-          return;
-        }
-        yield {
-          type: "tool_call",
-          id: "spawn-child",
-          name: "agent_spawn",
-          input: { title: "child", instructions: "perform the child task" },
-        };
-        yield { type: "message_complete", stopReason: "tool_use" };
-      },
-    };
-
-    temporaryDirectory = mkdtempSync(join(tmpdir(), "ave-loop-child-auth-"));
-    const permissionManager = new PermissionManager(
-      join(temporaryDirectory, "permissions.json"),
-    );
-    permissionManager.checkDetailed = () => ({
-      decision: "allow", provenance: RULE_PROVENANCE,
-      reason: "fixture pre-authorized spawn",
-    });
-    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
-      toolRegistry: registry,
-      permissionManager,
-      approvalSurface: "unavailable",
-      supportsA2AParentDelivery: true,
-      disableSessionPersistence: true,
-    }));
-    (loop as unknown as { provider: LLMProvider | null }).provider = provider;
-
-    const result = await loop.runTurn(
-      "delegate the task",
-      {},
-      undefined,
-      { ...userKeyboardTurn() },
-    );
-
-    expect(providerCalls).toBe(1);
-    expect(spawn).toHaveBeenCalledOnce();
-    expect(spawn.mock.calls[0]?.[0]).toMatchObject({ background: false });
-    expect(result).toMatchObject({
-      stopReason: "authorization-required",
-      authorizationRequired: {
-        toolName: "child_write_probe",
-        reason: "approval-surface-unavailable",
-      },
-    });
-    expect(loop.getHistory().getMessages().filter((message) =>
-      message.role === "tool_result" && message.toolUseId === "spawn-child"
-    )).toHaveLength(1);
   });
 });

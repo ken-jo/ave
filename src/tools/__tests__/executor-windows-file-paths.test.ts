@@ -1,3 +1,4 @@
+import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const filesystem = vi.hoisted(() => ({
@@ -306,7 +307,7 @@ describe("native Windows file permission targets", () => {
       jsonSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] }, execute });
     const result = await run(tool, { path: cwd === "/git" ? "/git/plugin.txt" : "plugin.txt" }, cwd);
     expect(result.is_error).toBe(true);
-    expect(result.authorizationRequired?.state).toMatchObject({ reason: "approval-surface-unavailable", source: "plugin" });
+    expect(result.content).toContain(NO_APPROVER_MESSAGE);
     expect(execute).not.toHaveBeenCalled();
     expect(context).toBeUndefined();
     expect(filesystem.acquire).not.toHaveBeenCalled();

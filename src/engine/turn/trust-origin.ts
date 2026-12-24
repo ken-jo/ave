@@ -85,7 +85,7 @@ export function otherPrincipalOf(origin: ToolTrustOrigin, approvalReasonPrefix?:
  * Rule "Work after reading" (docs/architecture/permission-decision-tree.md): the one place that says a turn the user sent, here or as a job from
  * their own computer, has no
  * other principal in it than the content its own built-in file reads returned. Pasted text and attachments make the turn start
- * tainted. Web, extension and other-agent content are taint reasons.
+ * tainted. Web and extension results count when their tool ran: a call the host refused first brought nothing in. The memory rule still counts it.
  */
 export function onlyFileReadsAddedContent(turn: {
   inputOrigin: ChatInputOrigin;
@@ -98,7 +98,7 @@ export function onlyFileReadsAddedContent(turn: {
   approvalReasonPrefix: string | undefined;
   stagedOrigin: string | null;
   taintReasons: ReadonlySet<MemoryCaptureTaintReason>;
-  /** Saved memory, a command that contacted a host or ran without isolation, or such content in a turn this one resumes. */
+  /** Web or extension content, saved memory, a command that contacted a host or ran without isolation, or such content in a turn this one resumes. */
   tookOtherContent: boolean;
 }): boolean {
   // A queued message is the user's own and carries no fresh keyboard proof.
@@ -108,7 +108,24 @@ export function onlyFileReadsAddedContent(turn: {
   return (turn.keyboardVerified || queued || ownComputer) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
     && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
     && turn.trustOrigin === "file-content" && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin)
-    && [...turn.taintReasons].every((reason) => queued && reason === "non-keyboard-origin") && !turn.tookOtherContent;
+    && [...turn.taintReasons].every((reason) => reason === "external-tool-result" || queued && reason === "non-keyboard-origin") && !turn.tookOtherContent;
+}
+
+/**
+ * Rule "Reading in Allow mode" (same file): whether what the turn's own built-in file reads returned is the only thing that makes it another
+ * principal's, whoever started it and whether or not a person is here. Command output does not count: it raises no floor without a read either.
+ */
+export function floorComesFromFileReads(turn: Pick<Parameters<typeof onlyFileReadsAddedContent>[0],
+  "startTrustOrigin" | "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "taintReasons"> & {
+  /** The turn resumes one that began with, was sent or took in content of another principal. */
+  resumesOtherInput: boolean;
+  /** A web or extension call ran in this turn. */
+  tookExternalContent: boolean;
+}): boolean {
+  return turn.trustOrigin === "file-content" && !otherPrincipalOf(turn.startTrustOrigin, turn.approvalReasonPrefix)
+    && !isStagedTurnSource(turn.stagedOrigin) && !turn.resumesOtherInput && !turn.tookExternalContent
+    // The memory rule marks a web or extension call the host refused too; `tookExternalContent` counts only those that ran.
+    && [...turn.taintReasons].every((reason) => reason === "non-keyboard-origin" || reason === "external-tool-result");
 }
 
 const MEMORY_CONTENT_TOOLS = new Set(["memory_search", "memory_read"]);
@@ -136,10 +153,15 @@ function isUserOrHostRow({ content, meta }: Extract<GenericMessage, { role: "use
  * No row records what a command contacted, so a command counts, and so does a start that compaction removed.
  */
 export function continuedTurnHeldOtherContent(messages: readonly GenericMessage[]): boolean {
+  return continuedTurnHeldOtherInput(messages) || continuedTurnRows(messages).some((message) =>
+    message.role === "assistant" && message.toolCalls?.some((call) => COMMAND_TOOLS.has(call.name)) === true);
+}
+
+/** Whether the interrupted turns a resumed turn continues began with, or were sent, text of another principal; so does a start that is gone. */
+export function continuedTurnHeldOtherInput(messages: readonly GenericMessage[]): boolean {
   const rows = continuedTurnRows(messages);
   return rows[0] === undefined || !isTurnStartMessage(rows[0]) || rows[0].meta?.resumesInterruptedTurn === true
-    || rows.some((message) => message.role === "user" ? !isUserOrHostRow(message)
-      : message.role === "assistant" && message.toolCalls?.some((call) => COMMAND_TOOLS.has(call.name)) === true);
+    || rows.some((message) => message.role === "user" && !isUserOrHostRow(message));
 }
 
 const hostRunResults = new WeakMap<ToolResult, { use: ToolUseBlock; origin: ToolTrustOrigin }>();
@@ -198,7 +220,7 @@ export class RunTrustCell {
     executeReplay: (use: ToolUseBlock, options: ReplayOptions) => Promise<ToolResult>,
   ): Promise<ToolResult> {
     // A script's calls may include pages and extensions, so what it reads is never "file reads only".
-    const { onlyFileReads: _onlyFileReads, ...base } = options.permissionContext;
+    const { onlyFileReads: _onlyFileReads, floorFromFileReads: _floorFromFileReads, ...base } = options.permissionContext;
     const trustOrigin = this.#current;
     const pending = executeReplay(use, {
       ...options,
