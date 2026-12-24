@@ -19,11 +19,11 @@ const file = join(folder, "setup.json");
 const invoke = (channel: string, event: unknown = hostFrameEvent()) =>
   handlers.get(channel)?.(event, { intent: { inputOrigin: "user-keyboard", userActivation: true } });
 
-const PRIVATE = ["sk-private-key", "person:secret", "private.example.test", "/Users/person", "2026-11-11", "llm.apiKey", "judge-of-permissions", "from-the-future"];
+const PRIVATE = ["sk-private-key", "person:secret", "private.example.test", "/Users/example", "2026-11-11", "llm.apiKey", "judge-of-permissions", "from-the-future"];
 const route = { vendor: "openai-compatible", baseUrl: "https://person:secret@private.example.test/v1", credentialScope: "llm.apiKey.openai-compatible" };
 const settings = {
   orchestrator: {
-    mode: "by-task", raise: false, easy: { kind: "api", vendor: "openai-compatible", model: "/Users/person/models/light.gguf", route },
+    mode: "by-task", raise: false, easy: { kind: "api", vendor: "openai-compatible", model: "/Users/example/models/light.gguf", route },
     judge: { vendor: "openai-compatible", model: "maker/judge", route, wire: "systemone" }, addedLater: "from-the-future",
   },
   safetyFilter: { on: true, web: true, extensions: false, hideFrom: 0.8, unchecked: "hide", judge: { vendor: "openai-compatible", model: "filter", route, wire: "systemone" } },
