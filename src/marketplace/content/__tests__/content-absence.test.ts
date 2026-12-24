@@ -330,7 +330,7 @@ describe("content inventory loss", () => {
       expect(existsSync(ledger)).toBe(true);
       const manager = makeManager();
       const read = contentLedgerOrigins(ledger, () => restarted.getSavedMarketplaceContentSelection(), "retained", restarted, () => manager.hasRetainedAgentPluginOAuth());
-      const outcome = await read("fixture-source").then(() => "read", (error: Error) => error.message);
+      const outcome = await read().then(() => "read", (error: Error) => error.message);
       expect(outcome).toBe(owner === "an MCP server" ? "read" : "Content provenance unavailable");
       expect(await settings.getSecret(OAUTH_KEY)).toBe("fixture-grant");
     }));
