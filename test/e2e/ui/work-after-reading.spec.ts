@@ -170,6 +170,13 @@ test("a chat turn edits and runs an isolated command after reading without a car
     await expect(reviewed).toHaveCount(1, { timeout: 60_000 });
     await expect(page.getByTestId("composer-cancel-button")).toHaveCount(0);
 
+    // Undoing the turn that started the helper takes the helper's edit back.
+    await page.getByText("Please start a helper", { exact: true }).hover();
+    await page.getByTitle("Return here", { exact: true }).last().click();
+    await page.getByRole("dialog").getByRole("button", { name: "Restore code only", exact: true }).click();
+    await expect(page.getByRole("dialog")).toBeHidden();
+    expect(readFileSync(source, "utf8")).toBe("const a = 1;\n");
+
     // What was answered on the helper's card is the conversation's answer.
     cards.length = 0;
     const before = await finished.count();
