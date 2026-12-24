@@ -3502,7 +3502,7 @@ describe("ToolExecutor — Layer 1 allowed-directories", () => {
 
     expect(executeSpy).not.toHaveBeenCalled();
     expect(results[0].is_error).toBe(true);
-    expect(results[0].content).toBe("Nobody can approve this request; do not retry.");
+    expect(results[0].content).toContain("Nobody can approve this request; do not retry. Cause: The target is outside the working and allowed folders.");
     // Headless directory requests must never dispatch a renderer dialog.
     expect(wc.send).not.toHaveBeenCalled();
   });

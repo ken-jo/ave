@@ -57,23 +57,3 @@ it("a run whose stored source the authority function refuses spawns nothing", as
     await h.cleanup();
   }
 });
-
-it("a stage whose tool ask has no approval surface fails and its gate never opens", async () => {
-  const h = await stageRunHarness();
-  try {
-    const version = await h.confirm([stageOf("a"), stageOf("b", { inputs: ["a"] })]);
-    const id = await h.addItem(version);
-    const run = h.start(id, h.local(version));
-    const [a] = await h.untilLive(1);
-    a.finish({ ok: false, summary: "approval required", error: "approval required", stopReason: "authorization-required" });
-    expect(await run).toMatchObject({ status: "awaiting_approval" });
-    const item = await h.item(id);
-    expect(item.stageRuns).toMatchObject([{ stageId: "a", status: "failed", failure: "denied-tool" }, { stageId: "b", status: "waiting" }]);
-    expect(item.stageRuns?.[0].gate).toBeUndefined();
-    expect(h.events.some(event => event.phase === "stage_gate")).toBe(false);
-    expect(h.events.some(event => event.phase === "stage_failed" && event.stageId === "a")).toBe(true);
-    expect(h.children).toHaveLength(1);
-  } finally {
-    await h.cleanup();
-  }
-});

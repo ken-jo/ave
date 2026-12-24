@@ -1,16 +1,19 @@
-/** Calls the user denied in the current turn. A later identical call in the same turn is refused without a new card; a new turn, or a
- * message delivered into the running turn, starts empty. */
+/** Calls refused in the current turn. One the user denied is refused again without a new card. One nobody could approve is checked anew each time
+ * and only counted. A new turn, or a message delivered into the running turn, starts empty. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { selectDeclaredPathValues } from "../../shared/dotted-field-value.js";
 import { resolveToolPathForPermission } from "../../shared/tool-path-resolution.js";
 
-const turnDenials = new AsyncLocalStorage<Set<string>>();
+const turnDenials = new AsyncLocalStorage<{ denied: Set<string>; unanswered: Map<string, number> }>();
+
+/** So many identical refusals end the turn: the model is not finding another way, and a run may have no round limit. */
+export const UNANSWERED_REPEAT_LIMIT = 3;
 
 /** Run one turn with its own, initially empty, record of denied calls. */
 export function runWithTurnDenials<T>(run: () => Promise<T>): Promise<T> {
-  return turnDenials.run(new Set(), run);
+  return turnDenials.run({ denied: new Set(), unanswered: new Map() }, run);
 }
 
 /** The identity of a call: its tool, each path field with its targets in the permission matching form (case and separators
@@ -45,15 +48,35 @@ export function deniedCallKey(call: {
 
 /** True when the user denied this exact call earlier in the turn the caller runs inside. */
 export function deniedEarlierInTurn(key: string): boolean {
-  return turnDenials.getStore()?.has(key) === true;
+  return turnDenials.getStore()?.denied.has(key) === true;
 }
 
 /** Record that the user denied this call in the turn the caller runs inside; outside a turn nothing is recorded. */
 export function noteDeniedInTurn(key: string): void {
-  turnDenials.getStore()?.add(key);
+  turnDenials.getStore()?.denied.add(key);
 }
 
 /** A message entered the running turn (the user's guidance after a denial, say): earlier denials no longer stand for it. */
 export function clearTurnDenials(): void {
-  turnDenials.getStore()?.clear();
+  const refused = turnDenials.getStore();
+  refused?.denied.clear();
+  refused?.unanswered.clear();
+}
+
+/** A call as the model wrote it, in the folder it was made for. */
+const unansweredCallKey = (source: string, call: { name: string; input: Record<string, unknown> }, cwd: string): string =>
+  `${deniedCallKey({ source, toolName: call.name, input: call.input, pathFields: [], cwd, canonicalTargets: [] })}:${cwd}`;
+
+/** Record one more refusal of this exact call for want of an approver and return how many there are since something could last change. */
+export function noteUnansweredInTurn(...call: Parameters<typeof unansweredCallKey>): number {
+  const key = unansweredCallKey(...call);
+  const counts = turnDenials.getStore()?.unanswered;
+  const count = (counts?.get(key) ?? 0) + 1;
+  counts?.set(key, count);
+  return count;
+}
+
+/** A call that can change something ran, so the next check may decide otherwise: count from the start. */
+export function clearUnansweredInTurn(): void {
+  turnDenials.getStore()?.unanswered.clear();
 }

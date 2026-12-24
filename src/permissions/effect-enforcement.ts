@@ -80,8 +80,7 @@ export function verifyStorageEffectTargets(): void {
   const seal = storageTargetSeal.getStore();
   if (seal) holdEffectTargets(seal);
 }
-const authorizationRequiredLatch = new WeakMap<EffectGateContext, (permission: PermissionCheckResult) => void>();
-const noApproverLatch = new WeakMap<EffectGateContext, () => void>();
+const noApproverLatch = new WeakMap<EffectGateContext, (permission?: PermissionCheckResult) => void>();
 export type EffectApprovalRefusal = Extract<PendingAnswerVerdict, { kind: "recheck-failed" | "denied" }>
   | { readonly kind: "host-refused"; readonly reason: string }
   | { readonly kind: "person-denied"; readonly reason: string; readonly provenance: AnsweredProvenance };
@@ -96,15 +95,10 @@ const poppedFrames = new WeakSet<EffectGateContext>();
 export function runWithEffectGateContext<T>(
   context: Omit<EffectGateContext, "onceGrants">,
   fn: () => Promise<T>,
-  onAuthorizationRequired?: (permission: PermissionCheckResult) => void,
-  onNoApprover?: () => void,
+  onNoApprover?: (permission?: PermissionCheckResult) => void,
   onApprovalRefusal?: (verdict: EffectApprovalRefusal) => void,
 ): Promise<T> {
   const frame: EffectGateContext = { ...context, onceGrants: new Set<string>() };
-  if (onAuthorizationRequired) {
-    // Keep the host-owned terminal latch off the context returned by currentEffectGateContext. An in-process adapter may inspect that context, but cannot manufacture a terminal control without reaching an actual host-classified write chokepoint.
-    authorizationRequiredLatch.set(frame, onAuthorizationRequired);
-  }
   if (onNoApprover) noApproverLatch.set(frame, onNoApprover);
   if (onApprovalRefusal) approvalRefusalLatch.set(frame, onApprovalRefusal);
   const pop = () => {
@@ -567,10 +561,7 @@ export async function gateMutatingEffect(params: {
   }
   if (permission.decision === "deny" || headless) {
     const absentApprover = permission.reasonCode === "no-approver";
-    if (absentApprover && attributed) noApproverLatch.get(ctx)?.();
-    if (isNoApproverDenial(permission.reasonCode) && attributed && !ctx.headless && ctx.approvalSurface === "unavailable") {
-      authorizationRequiredLatch.get(ctx)?.(permission);
-    }
+    if (isNoApproverDenial(permission.reasonCode) && attributed) noApproverLatch.get(ctx)?.(permission);
     throw new EffectBoundaryDeniedError(params.pluginId, params.methodPath, params.target,
       absentApprover ? ctx.headless ? "headless" : "approval-unavailable" : "denied", permission.reason);
   }

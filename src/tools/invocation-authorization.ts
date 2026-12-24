@@ -1,5 +1,5 @@
 import type { ApprovalPort } from "../permissions/approval-gate.js";
-import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
+import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import type { CommandRoute } from "../shared/agent-observation.js";
 import { assertIssuedConversationShellRoute } from "../permissions/host-shell-execution-plan-issuance.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
@@ -48,11 +48,11 @@ import {
 } from "../shared/chat-origin.js";
 import type { ApprovalPurposeSuggestion } from "../shared/permission-review-status.js";
 import { t } from "../i18n/index.js";
-import { headlessNoApproverNotice } from "./headless-denial-notice.js";
+import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
 import { fileTargetSealFailureKey } from "../permissions/target-seal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
-import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn } from "./pipeline/turn-denials.js";
+import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn, noteUnansweredInTurn } from "./pipeline/turn-denials.js";
 import { toolInvocationShutdownStarted } from "./invocation-ledger.js";
 import { createLogger } from "../lib/logger.js";
 import {
@@ -96,7 +96,6 @@ import { errorMessage } from "../shared/error-message.js";
 import { exactRulePassesUnsandboxedShellAsk, isGitBashHostPlan } from "../shared/unsandboxed-shell-ask.js";
 import { EXACT_HOST_RULE_REASON_CODE, GIT_BASH_HOST_RULE_REASON_CODE, NO_APPROVER_MESSAGE, offersFloorSessionAllow, type PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
 import { completeVerifiedShellRepositoryProbe } from "../permissions/verified-shell-command.js";
-import { issueAuthorizationRequiredControl } from "../shared/authorization-required.js";
 import { screenEgressRequest } from "../permissions/reviewer/risk-classifier.js";
 import { isCanonicalWebFetchTool } from "./web-fetch.js";
 
@@ -263,11 +262,12 @@ export async function authorizeToolInvocation(
   ): Promise<ToolResult> {
     emitToolStart(callbacks, toolUse.name, finalInput, meta);
     const explicitAsk = endMeta.hostDenial === "no-approver" && permission.reasonCode === RULE_ASK_NO_APPROVER_CODE;
+    const unanswered = endMeta.hostDenial === "no-approver" && !explicitAsk;
     const notice = explicitAsk ? t("be_executor.headlessExplicitAsk")
-      : endMeta.hostDenial === "no-approver" && permission.reason === NO_APPROVER_MESSAGE
-        ? headlessNoApproverNotice(toolUse.name, source, message)
-        : message;
-    const completionMeta: typeof meta = explicitAsk ? { ...endMeta, hostDenialReason: RULE_ASK_NO_APPROVER_CODE } : endMeta;
+      : unanswered ? unansweredNotice(toolUse.name, source, permission, hostShellExecutionPlanAudit) : message;
+    if (endMeta.hostDenial === "no-approver") message = unansweredRefusal(message, permission);
+    const completionMeta: typeof meta = explicitAsk ? { ...endMeta, hostDenialReason: RULE_ASK_NO_APPROVER_CODE }
+      : unanswered ? { ...endMeta, hostDenialReason: "no-approver" } : endMeta;
     callbacks?.onToolEnd?.(toolUse.name, notice, true, completionMeta, undefined, durationMs);
     await auditCurrentToolCall(
       sessionId, toolUse.name, source, trust, finalInput, message, true, startTime,
@@ -280,6 +280,7 @@ export async function authorizeToolInvocation(
       is_error: true,
       hostRefused: true,
       refusedBeforeRun: true,
+      ...(endMeta.hostDenial === undefined ? {} : { unansweredRefusals: noteUnansweredInTurn(source, toolUse, executionCwd) }),
       durationMs,
     });
   }
@@ -308,81 +309,6 @@ export async function authorizeToolInvocation(
   // explicit host request, carried by identity to the permit mint.
   let hostShellAllowRuleDecision: PermissionCheckResult | undefined;
 
-  const returnAuthorizationRequired = async (
-    blockedPermission: PermissionCheckResult,
-  ): Promise<ToolResult> => {
-    if (abortSignal?.aborted) {
-      return withHostShellExecutionPlan(
-        await returnUserAbort(abortDeps(finalInput)),
-      );
-    }
-    try {
-      await auditCurrentPermissionAsk(
-        toolUse.name,
-        source,
-        invocationCategory,
-        finalInput,
-        blockedPermission,
-        executionCwd,
-        invocationPermissionContext,
-        targetFilePath,
-      );
-    } catch (error) {
-      log.warn(
-        "authorization-required permission ask audit failed: %s",
-        errorMessage(error),
-      );
-    }
-    const hostExecution = hostShellRequiresExplicitApproval;
-    const message = NO_APPROVER_MESSAGE;
-    const durationMs = Date.now() - startTime;
-    emitToolStart(callbacks, toolUse.name, finalInput, meta);
-    callbacks?.onToolEnd?.(
-      toolUse.name,
-      message,
-      true,
-      meta,
-      undefined,
-      durationMs,
-    );
-    await auditCurrentToolCall(
-      sessionId,
-      toolUse.name,
-      source,
-      trust,
-      finalInput,
-      message,
-      true,
-      startTime,
-      blockedPermission.reasonCode === RULE_ASK_NO_APPROVER_CODE ? blockedPermission : refusal(NO_APPROVER_MESSAGE, HOST_PROVENANCE),
-      Infinity,
-      invocationPermissionContext,
-      invocationCategory,
-      executionCwd,
-    );
-    return withHostShellExecutionPlan({
-      tool_use_id: toolUse.id,
-      content: message,
-      is_error: true,
-      hostRefused: true,
-      refusedBeforeRun: true,
-      authorizationRequired: issueAuthorizationRequiredControl({
-        kind: hostExecution ? "host-execution" : "tool",
-        toolName: toolUse.name,
-        source,
-        category: invocationCategory,
-        reason: hostExecution
-          ? "host-execution-authorization-required"
-          : "approval-surface-unavailable",
-        ...(hostShellExecutionPlanAudit &&
-            invocationPermissionContext.disposableSubstrate === undefined
-          ? { executionPlan: hostShellExecutionPlanAudit }
-          : {}),
-      }),
-      durationMs,
-    });
-  };
-
   // Normalize host facts before the shared policy decision.
   const metaOverride = source === "builtin" && tool.category === "meta"
     ? tool.decisionOverride
@@ -394,10 +320,9 @@ export async function authorizeToolInvocation(
     ? terminalCommandScopeOf(invocationPermissionContext.approvalMemory)
     : undefined;
   const otherPrincipal = invocationPermissionContext.otherPrincipal === true || approvalReasonPrefix !== undefined;
-  const floor = context.floor ?? (otherPrincipal ? {
-    code: "other-principal" as const,
-    reason: "another principal's request requires local allow-once approval",
-  } : undefined);
+  const floor = context.floor ?? (otherPrincipal
+    ? otherPrincipalFloor("another principal's request requires local allow-once approval", approvalReasonPrefix === undefined ? invocationPermissionContext.floorFromFileReads : undefined)
+    : undefined);
   let hostTerminalRuleVersions: AuthorizedInvocation["hostTerminalRuleVersions"];
   let checkCurrentHostTerminalPermission: AuthorizedInvocation["checkCurrentHostTerminalPermission"];
   let checkCurrentPermission: (() => PermissionCheckResult) | undefined;
@@ -865,10 +790,6 @@ export async function authorizeToolInvocation(
     const unattendedReview = permissionResult.pipelineRequest?.unattended !== undefined &&
       permissionResult.reviewer?.route === "headless" && permissionResult.reviewer.verdict === undefined;
     if (permissionResult.decision === "deny" && !unattendedReview) {
-      if (isNoApproverDenial(permissionResult.reasonCode) && invocationPermissionContext.headless !== true &&
-          invocationPermissionContext.approvalSurface === "unavailable") {
-        return returnAuthorizationRequired(permissionResult);
-      }
       const msg = permissionResult.reasonCode === HEADLESS_HOST_RULE_REQUIRED_CODE ? permissionResult.reason
         : t("be_executor.permBlockDeny", { name: toolUse.name, source, trust, reason: permissionResult.reason });
       const hostDenial = permissionResult.reasonCode === HEADLESS_HOST_RULE_REQUIRED_CODE ? HEADLESS_HOST_RULE_REQUIRED_CODE
@@ -922,10 +843,6 @@ export async function authorizeToolInvocation(
         if (reviewerResult.allowed) {
           permissionResult = reviewerResult.permissionResult;
         } else {
-          if (reviewerResult.permissionResult.reasonCode === "no-approver" && invocationPermissionContext.headless !== true &&
-              invocationPermissionContext.approvalSurface === "unavailable") {
-            return returnAuthorizationRequired(reviewerResult.permissionResult);
-          }
           return finishAuthorizationRefusal(reviewerResult.message, reviewerResult.permissionResult,
             isNoApproverDenial(reviewerResult.permissionResult.reasonCode) ? { endMeta: { ...meta, hostDenial: "no-approver" } } : undefined);
         }
@@ -1005,7 +922,7 @@ export async function authorizeToolInvocation(
           provenance: authorized.value.provenance,
           };
       } else if (invocationPermissionContext.approvalSurface === "unavailable") {
-        return returnAuthorizationRequired(permissionResult);
+        return finishAuthorizationRefusal(NO_APPROVER_MESSAGE, permissionResult, { endMeta: { ...meta, hostDenial: "no-approver" } });
       } else if (services.approvalGate) {
         // The user already denied this exact call in this turn: refuse it without asking again.
         const deniedCall = deniedCallKey({

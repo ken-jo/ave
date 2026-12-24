@@ -1,3 +1,4 @@
+import { otherPrincipalFloor } from "../permissions/decision-pipeline.js";
 import type { InvocationTerminal } from "./invocation-ledger.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { raceWithAbort } from "../shared/abortable-deadline.js";
@@ -129,7 +130,7 @@ export async function runScriptHook(
     headless: context.headless, ownerUnattended: context.ownerUnattended, approvalSurface: context.approvalSurface,
     remoteControllerAuthority: context.remoteControllerAuthority,
     abortSignal: controller.signal,
-    floor: context.floor ?? (context.otherPrincipal ? { code: "other-principal", reason: "This principal requires local approval for the action." } : inherited?.floor),
+    floor: context.floor ?? (context.otherPrincipal ? otherPrincipalFloor("This principal requires local approval for the action.", context.floorFromFileReads) : inherited?.floor),
   }, async () => {
     controller.signal.throwIfAborted();
     const options = { abortSignal: controller.signal, cwd: currentToolExecutionCwd() ?? process.cwd() };
