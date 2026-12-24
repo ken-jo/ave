@@ -97,7 +97,7 @@ first, then the model the person picked for the parent conversation (`pinned`), 
 it takes over as its own; what a judge chose for the parent does not carry over. It is
 not judged either when the person keeps the conversation's sub-agents on the model in
 Settings (`subAgentsOnHard`), when nobody is there, or when the task came from another computer or agent service. If the parent's
-turn had read outside content, a judge at a service gets the task only with the
+conversation may hold outside content, from any turn or in a summary, a judge at a service gets the task only with the
 agreement for tool results; else the sub-agent takes the model in Settings and says
 why. A continued sub-agent keeps its model. Its tools, rules and limits do not depend
 on the model.

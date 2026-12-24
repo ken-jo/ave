@@ -341,7 +341,10 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
           toolScope,
           profileModel: profile?.model,
           profileMode: profile?.mode,
-          delegatedTask: { text: instructions, fromOutside: ctx.metadata?.memoryWriteTainted !== false },
+          // The taint of memory writes covers this turn alone; the parent may repeat what it read in an earlier one.
+          delegatedTask: {
+            text: instructions, fromOutside: ctx.metadata?.memoryWriteTainted !== false || ctx.metadata?.earlierOutsideContent !== false,
+          },
         };
         const activePluginIds = ctx.metadata?.activePluginIds;
         const run = async () => stageSpawn

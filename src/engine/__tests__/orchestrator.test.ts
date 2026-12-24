@@ -26,7 +26,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import { PARENT_ALL_TOOL_SCOPE, SubAgentRunner, type SubAgentSpawnInput } from "../subagent-runner.js";
 import { createProvider } from "../llm/provider-factory.js";
-import type { StreamEvent } from "../llm/types.js";
+import type { GenericMessage, StreamEvent } from "../llm/types.js";
 import { resumeJudge, wakeLocalJudge } from "../orchestrator.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { recordModelCallUsage } from "../telemetry/model-call-usage.js";
@@ -829,6 +829,15 @@ describe("a sub-agent gets its model by its task", () => {
     const { sessions } = memoryManager;
     return { ...context, parent, runner, spawn, sessions };
   };
+  const webFetch = () => createDynamicTool({
+    name: "web_fetch", description: "web", source: "builtin", category: "read", isReadOnly: () => true, arbitraryEgress: true, externalContentResult: true,
+    jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "page", isError: false }),
+  });
+  /** A finished turn that called one tool. */
+  const turnWith = (name: string): GenericMessage[] => [
+    { role: "user", content: "Look." }, { role: "assistant", content: "", toolCalls: [{ id: "before", name, input: {} }] },
+    { role: "tool_result", toolUseId: "before", toolName: name, content: "text" }, { role: "assistant", content: "Read it." },
+  ];
   const service = (entry: DecisionModelEntry, consents: Partial<DecisionModelEntry> = {}): DecisionModelEntry =>
     ({ ...entry, runsOnThisComputer: false, consentedAt: "2026-12-01T00:00:00.000Z", ...consents });
 
@@ -976,13 +985,10 @@ describe("a sub-agent gets its model by its task", () => {
   });
 
   it("knows from the parent's turn whether the text may come from outside", async () => {
-    const { entry, sections, script, toolRegistry, parent, runner, models } = await delegating();
+    const { entry, sections, sessions, script, toolRegistry, parent, runner, models } = await delegating();
     sections.decisionModels = [service(entry)];
     toolRegistry.register(createAgentSpawnTool({ getRunner: () => runner, emit: () => {} }));
-    toolRegistry.register(createDynamicTool({
-      name: "web_fetch", description: "web", source: "builtin", category: "read", isReadOnly: () => true, arbitraryEgress: true, externalContentResult: true,
-      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "page", isError: false }),
-    }));
+    toolRegistry.register(webFetch());
     const calls = (name: string, input: Record<string, unknown>): StreamEvent[] => [
       { type: "tool_call", id: `call-${name}-${script.length}`, name, input },
       { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 40, outputTokens: 4 } },
@@ -997,6 +1003,34 @@ describe("a sub-agent gets its model by its task", () => {
     await send(parent, "Look on the web.");
     expect(messages()).toEqual(["Clean up.", TASK]);
     expect(models.every((model) => model === HARD)).toBe(true);
+    // It still knows the page in a turn that read nothing.
+    script.push(delegate());
+    await send(parent, "Good, hand it out.");
+    expect(messages()).toEqual(["Clean up.", TASK]);
+    const child = sessions.loadSessionMetadata(runner.listPersistedSpawnsForOrigin(parent.getSessionId())[0]?.childSessionId ?? "");
+    expect(child?.modelPick?.first?.reason).toBe("outside-text");
+  });
+
+  it.each<[string, GenericMessage[], boolean]>([
+    ["nothing", [{ role: "user", content: "Hello." }, { role: "assistant", content: "Hi." }], true],
+    ["a tool of this computer", turnWith("read_item"), true],
+    ["a page", turnWith("web_fetch"), false],
+    ["a page some turns ago", [...turnWith("web_fetch"), ...turnWith("read_item")], false],
+    ["an attachment", [{ role: "user", content: [{ type: "text", text: "See this." }, { type: "text", text: "attached page" }] }, { role: "assistant", content: "Seen." }], false],
+    ["a summary, which no longer tells what was read", [{ role: "user", content: "Summary so far.", meta: { compactBoundary: true } }], false],
+  ])("asks a service about a task when the turns before hold %s", async (_name, before, isAsked) => {
+    const { entry, sections, script, toolRegistry, parent, runner } = await delegating();
+    sections.decisionModels = [service(entry)];
+    toolRegistry.register(createAgentSpawnTool({ getRunner: () => runner, emit: () => {} }));
+    toolRegistry.register(webFetch());
+    for (const message of before) parent.getHistory().append(message);
+    script.push([
+      { type: "tool_call", id: "spawn", name: "agent_spawn", input: { title: "Search", instructions: TASK } },
+      { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 40, outputTokens: 4 } },
+    ]);
+    await send(parent, "Hand it out.");
+    expect(asked.some(({ state }) => state.includes(TASK))).toBe(isAsked);
+    expect(runner.listPersistedSpawnsForOrigin(parent.getSessionId())).toHaveLength(1);
   });
 
   it("runs one whose judge stays silent on the hard model", async () => {
