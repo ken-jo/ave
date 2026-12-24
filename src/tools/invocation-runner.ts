@@ -2983,6 +2983,16 @@ async function runToolInvocationAttempt(
           effect: canonicalFileTool !== undefined ? canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) : requiredTier(invocationCategory) };
       });
     });
+    // A guest's file has no host target. With nobody here to ask, an edit is judged by the guest path it spells.
+    const guestFolder = brokeredFileRouteSelected && invocationPermissionContext.headless === true && isProjectFileEdit({ name: tool.name, source })
+      ? brokeredFileCapability : undefined;
+    let guestEditPaths: readonly string[] = [];
+    if (guestFolder !== undefined) {
+      const { resolveBrokeredWorkloadPath } = await import("../workload/runtime.js");
+      try { guestEditPaths = declaredPaths.map((path) => resolveBrokeredWorkloadPath(guestFolder, path)); }
+      catch { return await denyUnresolvedFileTargets("Cannot resolve write target"); }
+      invocationPermissionContext.paths = guestEditPaths.map((path) => ({ lexical: path, canonical: path, runtimePath: path, effect: "write" as const }));
+    }
     if (canonicalFileTool?.name === "delete_file") {
       const criticalTarget = canonicalTargets.map((target) => criticalDeleteTargetFor({ lexical: target.filePath, canonical: target.canonicalPath }, [executionCwd])).find((target) => target !== undefined);
       if (criticalTarget) invocationPermissionContext.floor = { code: "critical-delete", reason: "Deleting this root requires a fresh human approval.", target: criticalTarget };
@@ -3078,7 +3088,11 @@ async function runToolInvocationAttempt(
       // in-project write is not rejected by the matching form's lowercased drive
       // letter. The matching form stays on the membership test above.
       : insideProject ? await isCodeCheckpointAvailable(await Promise.all(canonicalTargets.map((target) => checkpointMutationIdentity(target.filePath)))) : undefined;
-    const fileWritePolicy = isCanonicalFileTool(tool) && invocationCategory === "write" ? { insideProject, checkpointAvailable, directoryApproved: false } : undefined;
+    const fileWritePolicy = isCanonicalFileTool(tool) && invocationCategory === "write" ? {
+      insideProject: insideProject || guestFolder !== undefined && guestEditPaths.length > 0
+        && guestEditPaths.every((path) => path.startsWith(`${guestFolder.workload.cwd.replace(/\/$/u, "")}/`)),
+      checkpointAvailable, directoryApproved: false,
+    } : undefined;
 
     // A saved Edit scope grants only the sealed file targets of this call.
     // It never becomes a session directory grant or widens a plugin's scope.

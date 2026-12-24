@@ -411,6 +411,23 @@ describe("executor canonical file workload-broker route", () => {
     expect(broker.execute).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["/git/src/a.txt", true, "allow"], ["notes.md", true, "allow"],
+    ["/etc/passwd", false, "allow"], ["../outside.txt", false, "allow"], ["/git/.git/config", false, "allow"], ["/git/.env", false, "allow"], ["/git/AGENTS.md", false, "allow"],
+    ["/git/src/a.txt", false, "strict"],
+  ] as const)("a run without a person writing %s in the guest: %s in %s mode", async (path, written, mode) => {
+    broker.execute.mockResolvedValue({ output: "written", isError: false });
+    const registry = new ToolRegistry();
+    registry.register(new WriteFileTool());
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode(mode);
+    const [result] = await new ToolExecutor(registry, undefined, manager).executeAll([{ id: "w", name: "write_file", input: { path, content: "x" } }], {
+      executionCwd: "/git", sessionId: "unattended", permissionContext: { trustOrigin: "user-keyboard", approvalSurface: "unavailable", headless: true, ownerUnattended: true },
+    });
+    expect(result?.is_error === true, result?.content).toBe(!written);
+    expect(broker.execute).toHaveBeenCalledTimes(written ? 1 : 0);
+  });
+
   it("does not grant broker authority to a plugin tool that copies a canonical file-tool name and schema", async () => {
     let receivedContext: ToolExecutionContext | undefined;
     const lookalike = createDynamicTool({

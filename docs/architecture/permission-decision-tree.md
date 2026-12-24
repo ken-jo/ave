@@ -327,10 +327,11 @@ Notes that are part of the contract:
   - A reviewer error or a tripped breaker goes straight to the card. 질문† and deny outcomes never reach this choice.
   - The choice grants no execution authority by itself. The breaker counts one denial per request, after the
     choice resolves.
-- **A refusal without an approver goes back to the model (owner decision 2026-12-24):** "승인할 사람이 없어 거부된 호출은 이유와 함께 모델에게 돌려주고, 차례는 계속된다. 같은 호출은 다시 시도하지 않는다."
   - Basis: Codex's escalation request, where the model sends a `justification` with `require_escalated`, the
     reviewer re-judges with it, and otherwise the request goes to the user (owner reference 2026-10-30). Ave adds a
     verified user quote and host facts as the only trusted evidence.
+- **A refusal without an approver goes back to the model (owner decision 2026-12-24):** "승인할 사람이 없어 거부된 호출은 이유와 함께 모델에게 돌려주고, 차례는 계속된다. 같은 호출은 다시 시도하지 않는다."
+- **File edits in Allow mode without a person (owner decision 2026-12-24):** "허용 모드에서는 사람이 없어도 작업 폴더와 허락한 폴더 안의 파일 수정을 저장된 승인 없이 한다. 보호 파일과 비밀 파일은 지금처럼 거부한다."
 - A headless request that needs a human is denied without a deferred approval, and the model is told not to retry.
   Recently denied is history; a user-initiated rerun starts a new decision.
   A stage session of a schedule-started template run does not reach `Q`; it uses the unattended lane, where a call
