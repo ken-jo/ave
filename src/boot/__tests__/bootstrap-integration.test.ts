@@ -510,6 +510,12 @@ vi.mock("../../plugins/orphan-uninstall-sweeper.js", () => ({
     return { swept: [], failed: [] };
   }),
 }));
+vi.mock("../../plugins/leftover-stage-sweeper.js", () => ({
+  sweepLeftoverStageDirs: vi.fn(async () => {
+    h.rec("leftoverStagesSwept");
+    throw new Error("plugins folder cannot be listed");
+  }),
+}));
 vi.mock("../../plugins/plugin-storage-layout.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../plugins/plugin-storage-layout.js")>(),
   sweepPluginSocketDiscardDirs: vi.fn(async () => {
@@ -942,6 +948,8 @@ describe("bootstrap() integration lock", () => {
     assertBefore("retirementsRecovered", "startPlugins");
     // Finish boot sweeps before any confined process can write into trees scheduled for deletion.
     assertBefore("tombstonesSwept", "startPlugins");
+    // A failed sweep does not stop boot; the tombstone sweep deletes what it renamed.
+    assertBefore("leftoverStagesSwept", "tombstonesSwept");
     assertBefore("socketDiscardSwept", "startPlugins");
     // Copy state from data/ to storage/ before confined processes start; plugin loading refuses unmigrated roots.
     assertBefore("hostStorageMigrated", "initPluginRuntime");
