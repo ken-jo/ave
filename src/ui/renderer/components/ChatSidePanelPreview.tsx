@@ -20,6 +20,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
+import { ShareArtifactButtons } from "../artifact-share/ShareArtifactButtons.js";
 import { Badge } from "../../../components/ui/badge.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -307,6 +308,7 @@ export function PreviewBody({
         <div className="flex flex-wrap gap-2">
           <OpenInDefaultAppButton path={target.path} />
           <CopyButton value={rawText} />
+          <ShareArtifactButtons title={target.title} content={() => ({ kind: "image", dataUrl: target.dataUrl })} />
         </div>
       </div>
     );
@@ -376,9 +378,10 @@ export function BrowserDocumentViewer({ target }: { target: Extract<ChatPreviewT
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background" data-testid="chat-side-panel-browser-viewer">
-      <div className="flex min-h-9 shrink-0 items-center gap-2 border-b bg-muted/(--opacity-muted) px-3 text-dense text-muted-foreground">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b bg-muted/(--opacity-muted) px-3 text-dense text-muted-foreground">
         <Code2 className="h-3.5 w-3.5 shrink-0" />
-        <span className="min-w-0 truncate">{target.payload.title ?? target.title}</span>
+        <span className="min-w-0 flex-1 truncate">{target.payload.title ?? target.title}</span>
+        <ShareArtifactButtons title={target.payload.title ?? target.title} content={() => ({ kind: "html", html: target.payload.html, allowScripts: true })} />
       </div>
       <iframe
         data-testid="chat-side-panel-browser-frame"

@@ -41,6 +41,7 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
   ["lib/llm-status-message.ts", ["useChatState."]], // status line
   ["main.ts", ["be_main.ipcLoadError"]], // desktop startup dialog
   ["main/auto-updater.ts", ["common.", "mainDialog."]], // update dialogs
+  ["main/artifact-share/visitor-page.ts", ["artifactShareVisitor."]], // the page a visitor of a shared artifact sees
   ["main/browser/browser-download-staging.ts", ["browserDownload.unsupportedVolume", "browserDownload.volumeUnknown"]], // download refusals, logged for people
   ["main/browser/browser-page-context-menu.ts", ["browserContextMenu."]], // native page context menu
   ["main/browser/browser-workspace-desktop.ts", ["browserWorkspace.permissionPrompt."]], // native site-permission dialog

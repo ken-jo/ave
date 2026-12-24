@@ -85,6 +85,7 @@ import { registerOwnComputersHandlers } from "./domains/own-computers.js";
 import { registerTailnetSharingHandlers } from "./domains/tailnet-sharing.js";
 import { registerTelegramConnectionHandlers } from "./domains/telegram-connection.js";
 import { registerCliCommandHandlers } from "./domains/cli-command.js";
+import { registerArtifactShareHandlers } from "./domains/artifact-share.js";
 import type { IpcDeps } from "./types.js";
 import type { AppServices } from "../boot/types.js";
 
@@ -185,6 +186,7 @@ export function registerIpcHandlers(
   registerTailnetObserverHandlers(deps);
   registerTelegramConnectionHandlers(deps);
   registerCliCommandHandlers();
+  registerArtifactShareHandlers(deps);
   // Dev IPC is *not* registered in packaged builds — the channels never
   // exist on `ipcMain`, so a compromised renderer/preload cannot probe them.
   if (!getIsPackaged()) {
