@@ -4,7 +4,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
 import type { SettingsService } from "../../../data/settings-store.js";
 import { createProviderTransport } from "../../../main/provider-transport.js";
-import { llmModelListCacheKey } from "../../../shared/llm-model-list.js";
+import { llmModelListCacheKey, type LlmModelListEntry } from "../../../shared/llm-model-list.js";
 import type { DecisionModelEntry, DecisionModelRef, DecisionWire } from "../../../shared/decision-model.js";
 import { getLlmVendorSettings, type LLMVendor } from "../../../shared/llm-vendor-defaults.js";
 import { systemSubagentCurrentRouteIdentity } from "../../system-subagent-route.js";
@@ -241,12 +241,20 @@ describe("decide on a connected route", () => {
 });
 
 describe("a chat model as the judge", () => {
-  const chatAnswer = (content: string) => answer({
+  const chatAnswer = (content: string, thought?: string) => answer({
     id: "1", object: "chat.completion", created: 1, model: "judge",
-    choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content } }],
+    choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content, ...(thought ? { reasoning: thought } : {}) } }],
     usage: { prompt_tokens: 200, completion_tokens: 9, total_tokens: 209 },
   });
-  const judge = () => connected("openai-compatible", "chat", { baseUrl: `${origin}/v1` });
+  const judge = (listed?: Partial<LlmModelListEntry>) => {
+    const vendor = "openai-compatible";
+    const baseUrl = `${origin}/v1`;
+    const connection = connected(vendor, "chat", { baseUrl });
+    if (listed) connection.llm.modelListCache[llmModelListCacheKey(vendor, baseUrl)] = {
+      vendor, baseUrl, endpoint: `${baseUrl}/models`, models: ["judge"], modelEntries: [{ id: "judge", ...listed }], fetchedAt: "2026-12-01T00:00:00.000Z",
+    };
+    return connection;
+  };
 
   it("answers the same questions without inventing a distribution", async () => {
     respond = chatAnswer('{"q0":0.2,"q1":"c1"}');
@@ -262,13 +270,58 @@ describe("a chat model as the judge", () => {
     expect(recordModelCallUsage).toHaveBeenCalledTimes(2);
   });
 
+  const inSchema = { supportedParameters: ["response_format", "structured_outputs"] };
+
   it.each([["prose", "It looks easy to me."], ["an unknown option", '{"q0":0.2,"q1":"c7"}'], ["a missing answer", '{"q0":0.2}']])(
-    "never turns %s into an answer", async (_name, content) => {
+    "never turns %s into an answer, with the answer's schema sent or not", async (_name, content) => {
       respond = chatAnswer(content);
-      const { deps, entry } = judge();
-      await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason: "invalid" });
-      expect(recordModelCallUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usage: { inputTokens: 200, outputTokens: 9 } }));
+      for (const listed of [undefined, inSchema]) {
+        const { deps, entry } = judge(listed);
+        await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason: "invalid" });
+        expect(recordModelCallUsage).toHaveBeenLastCalledWith(expect.objectContaining({ usage: { inputTokens: 200, outputTokens: 9 } }));
+      }
+      expect(recordModelCallUsage).toHaveBeenCalledTimes(2);
     });
+
+  it("sends the answer's schema only to a model whose provider lists that it takes one", async () => {
+    respond = chatAnswer('{"q0":0.2,"q1":"c1"}');
+    for (const listed of [inSchema, { supportedParameters: ["response_format"] }, undefined]) {
+      const { deps, entry } = judge(listed);
+      await expect(decide(deps, entry, request)).resolves.toMatchObject({ kind: "answers", answers: { size: { choice: "hard" } } });
+    }
+    expect(received.map(({ body }) => body.response_format)).toEqual([
+      { type: "json_schema", json_schema: expect.objectContaining({ strict: true, schema: expect.objectContaining({ required: ["q0", "q1"], additionalProperties: false }) }) },
+      { type: "json_object" },
+      { type: "json_object" },
+    ]);
+  });
+
+  it.each<[string, Partial<LlmModelListEntry> | undefined, string | undefined]>([
+    ["always reasons", { reasoningCanBeOff: false }, undefined],
+    ["may answer without reasoning", { reasoningCanBeOff: true }, "none"],
+    ["is not described", undefined, "none"],
+  ])("asks for no reasoning unless that is known to be refused: a model that %s", async (_name, listed, effort) => {
+    // As a model that always reasons refuses the field, and puts its thoughts beside the answer without it.
+    respond = (response) => received.at(-1)?.body.reasoning_effort === "none" && effort === undefined
+      ? answer({ error: { message: "Reasoning is mandatory for this endpoint and cannot be disabled." } }, 400)(response)
+      : chatAnswer('{"q0":0.2,"q1":"c1"}', 'First I thought {"q0":0.9,"q1":"c0"}')(response);
+    const { deps, entry } = judge(listed);
+    await expect(decide(deps, entry, request)).resolves.toMatchObject({ kind: "answers", answers: { steers: { probability: 0.2 }, size: { choice: "hard" } } });
+    expect(received[0]?.body.reasoning_effort).toBe(effort);
+    // No limit of ours cuts an answer that comes after thoughts.
+    expect(received[0]?.body).not.toHaveProperty("max_tokens");
+  });
+
+  it.each([
+    ["claude", "claude-haiku-4-5", { thinking: { type: "disabled" } }],
+    ["openai", "gpt-5-mini", { reasoning: { effort: "minimal" } }],
+    ["gemini", "gemini-2.5-flash", { generationConfig: { thinkingConfig: { thinkingBudget: 0 } } }],
+  ] as const)("keeps %s from reasoning in that vendor's own words", async (vendor, model, body) => {
+    const send = vi.fn(async (..._args: Parameters<typeof fetch>) => new Response("{}", { status: 500 }));
+    const { deps, entry } = connected(vendor, "chat", { key: "secret-key", model, providerFetch: () => send });
+    await decide(deps, entry, request);
+    expect(JSON.parse(String(send.mock.calls[0]?.[1]?.body))).toMatchObject(body);
+  });
 
   it("asks the vendor not to store the request", async () => {
     const send = vi.fn(async (..._args: Parameters<typeof fetch>) => new Response("{}", { status: 500 }));

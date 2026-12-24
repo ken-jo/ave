@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { PreviewTableDocument } from "../../shared/preview-document.js";
 import type { PreviewPageDocument } from "../../shared/preview-page-document.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { OpenDocumentInputSchema, ReadDocumentInputSchema } from "../document-tool-input.js";
 import { documentToolFailure, formatDocumentToolOutput } from "../document-tool-output.js";
 
@@ -20,7 +20,7 @@ function page(text: string): PreviewPageDocument {
 function bounded(output: string): void {
   expect(output.length).toBeLessThanOrEqual(6000);
   expect(Buffer.byteLength(output)).toBeLessThanOrEqual(16 * 1024);
-  expect(estimateTokens(output)).toBeLessThanOrEqual(1800);
+  expect(budgetTokens(output)).toBeLessThanOrEqual(1800);
   expect(output.split("\n").length).toBeLessThanOrEqual(100);
   expect(() => JSON.parse(output)).not.toThrow();
 }

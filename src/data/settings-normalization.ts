@@ -385,6 +385,7 @@ function normalizeCachedModelListEntries(
     if (remoteHost) entry.remoteHost = remoteHost;
     if (supportedParameters) entry.supportedParameters = supportedParameters;
     if (reasoningEfforts) entry.reasoningEfforts = reasoningEfforts;
+    if (typeof record.reasoningCanBeOff === "boolean") entry.reasoningCanBeOff = record.reasoningCanBeOff;
     if (record.imageInput === true) entry.imageInput = true;
     if (pricing) entry.pricing = pricing;
     if (tags) entry.tags = tags;

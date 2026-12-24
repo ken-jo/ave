@@ -25,6 +25,8 @@ import { UnifiedModelSelect } from "./UnifiedModelSelect.js";
 const SECTION = "agent-safety-filter";
 const percent = (part: number) => Math.round(part * 100);
 
+const LIMIT_SECONDS = TOOL_TIMEOUT_POLICY.safetyFilterMs / 1000;
+
 /** Which model reads web pages and tool results before the agent does, and what happens to what it finds. */
 export function SafetyFilterSection({ api, settings, onOpenProviders }: { api: AveApi; settings: AppSettings | null | undefined; onOpenProviders: () => void }) {
   const { t } = useTranslation();
@@ -103,7 +105,7 @@ function SafetyFilterRows({ api, appSettings, filter, onOpenProviders }: { api: 
       : t("safetyFilter.judgeSends", { destination: judge.ref.route
         ? destinationOf(judgeOption, { kind: "api", ...judge.ref, route: judge.ref.route }) : judgeOption.providerLabel });
   const { answeredMs } = filter;
-  const answered = answeredMs === null || busy ? "" : t(answeredMs > TOOL_TIMEOUT_POLICY.safetyFilterMs ? "safetyFilter.tooSlow" : "agentSetup.answered", { seconds: (answeredMs / 1000).toFixed(1) });
+  const answered = answeredMs === null || busy ? "" : t(answeredMs > TOOL_TIMEOUT_POLICY.safetyFilterMs ? "safetyFilter.tooSlow" : "agentSetup.answered", { seconds: (answeredMs / 1000).toFixed(1), limit: LIMIT_SECONDS });
   return (
     <SettingsSection data-settings-section="agent-safety-filter" title={t("safetyFilter.title")} description={t("safetyFilter.description")}
       actions={(
@@ -174,7 +176,7 @@ function SafetyFilterRows({ api, appSettings, filter, onOpenProviders }: { api: 
           </SetupRow>
         </div>
         <div className={rowClass}>
-          <SetupRow labelFor={`${id}-unchecked`} label={t("safetyFilter.unchecked")} detail={t("safetyFilter.uncheckedDetail")}>
+          <SetupRow labelFor={`${id}-unchecked`} label={t("safetyFilter.unchecked")} detail={t("safetyFilter.uncheckedDetail", { limit: LIMIT_SECONDS })}>
             <NativeSelect id={`${id}-unchecked`} value={settings.unchecked} disabled={!shown} data-testid="safety-filter-unchecked" data-setting-id="safetyFilter.unchecked"
               onChange={(event) => { void save({ unchecked: event.target.value === "hide" ? "hide" : "pass" }); }}>
               <NativeSelectOption value="pass">{t("safetyFilter.uncheckedPass")}</NativeSelectOption>
