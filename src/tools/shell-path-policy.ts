@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
-import { dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
+import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
 import { gitRevisionOperandIndices } from "../permissions/rules/git-readonly-argv.js";
 import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookScript, WINDOWS_WORKBOOK_LITERAL_REQUIRED } from "../main/host-script-runtime.js";
 import { t } from "../i18n/index.js";
@@ -2094,16 +2094,25 @@ function findShellPathPolicyViolationInDecision(
   observeDirectory = observeWindowsShellDirectories,
 ): ShellPathPolicyViolation | null {
   const repositories = { attempted: false, created: new Set<string>() };
-  // Allow mode: a folder this command removed whole holds no repository either, whatever it held before.
-  const removedFolders: string[] = [];
   const reportUnboundWrite = (raw: string): void => {
     const reason = `The write target lacks a deterministic host environment binding: ${raw}`;
     if (targetProof && facts.holdsNoRepository !== undefined) targetProof.unboundWrite ??= reason;
     else onUnknownWrite?.(reason);
   };
-  const holdsNoRepositoryBefore = facts.holdsNoRepository;
-  const holdsNoRepository: ShellExecutionFacts["holdsNoRepository"] = holdsNoRepositoryBefore === undefined ? undefined
-    : (folder, bare) => removedFolders.some((removed) => folder === removed || folder.startsWith(removed + (facts.guestPosixPaths ? "/" : sep))) || holdsNoRepositoryBefore(folder, bare);
+  /** Allow mode: a folder the command removed whole before holds no repository either, whatever it held. */
+  const holdsNoRepositoryNow = (removedFolders: readonly string[]): ShellExecutionFacts["holdsNoRepository"] => {
+    const before = facts.holdsNoRepository;
+    if (before === undefined || removedFolders.length === 0) return before;
+    const removed = removedFolders.flatMap((path) => {
+      if (facts.guestPosixPaths) return [path];
+      // Removing a link leaves the folder it names, so only a path that is its own place counts.
+      try {
+        const own = join(resolveShellFilesystemPath(hostDirname(path), cwd), hostBasename(path));
+        return resolveShellFilesystemPath(path, cwd) === own ? [own] : [];
+      } catch { return []; }
+    });
+    return (folder, bare) => removed.some((path) => folder === path || folder.startsWith(path + (facts.guestPosixPaths ? "/" : sep))) || before(folder, bare);
+  };
   const { enclosingReadRoot } = facts;
   const native = windowsNativeInvocationFor(facts.windowsNativeInvocation, command, cwd, "bash");
   const canonicalize = createShellPathCanonicalizer();
@@ -2338,20 +2347,10 @@ function findShellPathPolicyViolationInDecision(
           if (nested.unproven) unresolvedEvidence ??= nested.unproven;
         }
       }
-      if (holdsNoRepository !== undefined && verb === "rm" && projectedCwd !== null && !argv.includes(undefined)) {
-        const letters = argv.slice(1).filter((argument) => /^-[A-Za-z]+$/u.test(argument ?? "")).join("");
-        if (/r/iu.test(letters) && letters.includes("f")) {
-          for (const operand of argv.slice(1)) {
-            if (!operand || operand.startsWith("-")) continue;
-            try { removedFolders.push(facts.guestPosixPaths ? resolveGuestShellPath(operand, projectedCwd) : resolveShellFilesystemPath(operand, projectedCwd)); }
-            catch { /* A place that cannot be named is not known to be removed. */ }
-          }
-        }
-      }
       let implicitGitCommand: string | undefined;
       if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {
         const unknownTarget = inspectImplicitGitWriteTargets(argv, projectedCwd, projectedEnvironment, checkPath, (command) => { implicitGitCommand = command; },
-          { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository, repositories, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; } });
+          { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: holdsNoRepositoryNow(event.removedFolders ?? []), repositories, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; } });
         if (unknownTarget) onUnknownWrite?.(unknownTarget);
       }
       // Text checks protect startup config paths and refuse selector overrides without rewriting commands.

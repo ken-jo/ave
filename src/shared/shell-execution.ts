@@ -29,6 +29,8 @@ export interface ShellCommandEvent {
   dialect: "bash" | "posix";
   /** Set on a host fault path continued past its starting directory: only write operands of this command are checked. */
   faultWritesOnly?: true;
+  /** Allow mode: folders this command surely removed before, by the path as written, with nothing since that could have put something there. */
+  removedFolders?: readonly string[];
   testExpression?: ShellTestExpression;
   inputRedirect?: ShellRedirect;
   inspectNested(
@@ -128,6 +130,8 @@ interface ShellState {
   /** A fault path past its starting directory: reads and directory checks no longer apply, writes still do. */
   faultWritesOnly?: true;
   errexit?: true;
+  /** Folders an `rm -rf` of this path removed, each with the change count at that moment. */
+  removed?: readonly { folder: string; at: number }[];
 }
 type ExitStatus = "success" | "failure" | "unknown";
 interface BreakControl { kind: "break"; levels: number; boundary: number }
@@ -148,8 +152,11 @@ export function assertStableShellEnvironmentVariable(
   }
 }
 function stateKey(state: ShellState): string {
-  return JSON.stringify([state.cwd, state.dialect, state.unicodeEscapes, state.prefixAssignmentRhs, state.inputRedirect?.source, [...state.variables].sort(), [...state.arrays].sort(), [...state.exported].sort(), [...state.readonlyVariables].sort(), [...state.unsetVariables].sort(), [...state.functions].map(([name, body]) => [name, body.source]), state.errexit, state.cdFault !== undefined, state.faultWritesOnly]);
+  return JSON.stringify([state.cwd, state.dialect, state.unicodeEscapes, state.prefixAssignmentRhs, state.inputRedirect?.source, [...state.variables].sort(), [...state.arrays].sort(), [...state.exported].sort(), [...state.readonlyVariables].sort(), [...state.unsetVariables].sort(), [...state.functions].map(([name, body]) => [name, body.source]), state.errexit, state.cdFault !== undefined, state.faultWritesOnly, state.removed]);
 }
+/** Commands that put no existing repository, and no link to one, where a removed folder was. */
+const LEAVES_REMOVED_FOLDERS: ReadonlySet<string> = new Set(["rm", "mkdir", "git", "touch", "chmod", "chown", "ls", "cat", "head", "tail", "wc", "grep", "date", "sleep",
+  "echo", "printf", "tr", "true", "false", ":", "pwd", "cd", "test", "[", "break", "set", "export", "readonly", "unset", "read"]);
 function decline(reason: string, word?: ShellWord): never {
   throw new ShellExecutionError(reason, word?.source.raw);
 }
@@ -218,6 +225,20 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
   initial.variables.set("PWD", initialCwd ?? undefined);
   // Filesystem effects cross process scopes; after possible mutation, pre-execution stat cannot prove a later chdir outcome. Keep this flag analysis-local.
   let filesystemMayChange = false;
+  // Counts the commands, in any branch or subshell, that could fill a removed folder again; a removal counts only while it stands still.
+  let refills = 0;
+  // `rm -rf X` as a plain statement counts as done: like the shell, the analysis goes on after `;`. A branch the script takes on its failure does not have it.
+  const removedBy = (argv: readonly (string | undefined)[], state: ShellState): { folder: string; at: number }[] => {
+    const operands = argv.slice(1);
+    const letters = operands.filter((argument) => /^-[A-Za-z]+$/u.test(argument ?? "")).join("");
+    if (state.cwd === null || operands.includes(undefined) || !/r/iu.test(letters) || !letters.includes("f")) return [];
+    const { cwd: from } = state;
+    return operands.flatMap((operand) => {
+      if (!operand || operand.startsWith("-") || /(?:^|[\\/])\.{0,2}[\\/]*$/u.test(operand.replace(/[\\/]+$/u, ""))) return [];
+      const folder = guest ? resolveGuestShellPath(operand, from) : pathResolve(from, operand);
+      return from === folder || from.startsWith(`${folder}${guest ? "/" : sep}`) ? [] : [{ folder, at: refills }];
+    });
+  };
   // Host cd forks: those taken after a possible filesystem change share one budget; the others have their own cap.
   let flaggedCdForks = 0;
   let unflaggedCdForks = 0;
@@ -515,6 +536,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       unsetVariables: Object.freeze([...commandState.unsetVariables]),
       dialect: state.dialect,
       ...(commandState.faultWritesOnly ? { faultWritesOnly: true as const } : {}),
+      ...(commandState.removed ? { removedFolders: commandState.removed.filter(({ at }) => at === refills).map(({ folder }) => folder) } : {}),
       inputRedirect: standardInputRedirect(node.redirects, state.inputRedirect),
       ...(testAnalysis?.ok ? { testExpression: testAnalysis.expression } : {}),
       inspectNested(text, dialect, nestedContext, origin) {
@@ -564,6 +586,10 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     }
     if (!functionBody && (!shellBuiltin || !["echo", "printf", "tr", "true", "false", ":", "pwd", "cd", "test", "[", "break", "set", "export", "readonly", "unset", "read"].includes(verb))) {
       filesystemMayChange = true;
+    }
+    if (facts.holdsNoRepository !== undefined) {
+      if (!LEAVES_REMOVED_FOLDERS.has(head)) refills += 1;
+      else if (head === "rm" && effective.wrappers.length === 0) state.removed = [...state.removed ?? [], ...removedBy(argv, commandState)];
     }
     const knownArgv = argv.map((argument) => argument ?? "");
     if (["eval", "source", ".", "exec", "builtin", "shopt", "trap", "alias", "unalias", "pushd", "popd", "continue", "return", "shift", "getopts", "mapfile", "readarray", "let", "enable", "hash"].includes(verb)) decline(`unsupported execution-state operation: ${verb}`, effective.words[0]);
@@ -767,8 +793,10 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         for (const left of walk(node.left, state, depth + 1, { ...context, condition: true })) {
           if (left.control) { results.push(left); continue; }
           const desired = node.kind === "and" ? "success" : "failure";
-          if (left.status !== desired) results.push({ state: left.state, status: desired === "success" ? "failure" : "success" });
-          if (left.status === desired || left.status === "unknown") results.push(...walk(node.right, left.state, depth + 1, context));
+          // Where the left side may have failed, its removal may not have happened.
+          const failed = left.status === "unknown" ? { ...left.state, removed: state.removed } : left.state;
+          if (left.status !== desired) results.push({ state: node.kind === "and" ? failed : left.state, status: desired === "success" ? "failure" : "success" });
+          if (left.status === desired || left.status === "unknown") results.push(...walk(node.right, node.kind === "or" ? failed : left.state, depth + 1, context));
         }
         return uniqueResults(results);
       }
@@ -777,7 +805,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         for (const condition of walk(node.condition, state, depth + 1, { ...context, condition: true })) {
           if (condition.control) { results.push(condition); continue; }
           if (condition.status !== "failure") results.push(...walk(node.consequent, condition.state, depth + 1, context));
-          if (condition.status !== "success") results.push(...walk(node.alternate, condition.state, depth + 1, context));
+          if (condition.status !== "success") results.push(...walk(node.alternate, { ...condition.state, removed: state.removed }, depth + 1, context));
         }
         return uniqueResults(results);
       }
@@ -788,7 +816,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         if (!result.length && state.cdFault) return [{ state, status: node.kind === "background" ? "success" : "unknown" }];
         return result.map((entry) => ({ state, status: node.kind === "background" ? "success" : entry.status }));
       }
-      case "negate": return walk(node.body, state, depth + 1, { ...context, condition: true }).map((result) => result.control ? result : ({ ...result, status: result.status === "success" ? "failure" : result.status === "failure" ? "success" : "unknown" }));
+      case "negate": return walk(node.body, state, depth + 1, { ...context, condition: true }).map((result) => result.control ? result : ({ state: { ...result.state, removed: state.removed }, status: result.status === "success" ? "failure" : result.status === "failure" ? "success" : "unknown" }));
       case "pipeline":
         node.statements.forEach((statement, index) => {
           const results = walk(statement, { ...cloneState(state), inputRedirect: index === 0 ? state.inputRedirect : undefined, pipeline: node.statements, fromPipe: index > 0 }, depth + 1, freshExecutionContext(context));

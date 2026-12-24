@@ -1,5 +1,5 @@
 // Commands an agent sent in runs nobody attended (heredoc bodies shortened), each refused then although the mode was Allow.
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionManager } from "../permission-manager.js";
@@ -87,6 +87,7 @@ describe("a new repository on this computer", () => {
     [`set -e\ngit init -q work && cd work\ngit remote add origin ssh://git@localhost/git/project\n${COMMIT}\ngit branch -M main\ngit push -qu origin main`, nothing],
     [`set -e\nD=/tmp/ave-recorded-none/pushtest\nrm -rf "$D"; mkdir -p "$D"\ncd "$D"\ngit init -q .\n${COMMIT}`, nothing],
     [`set -e\nD=$(mktemp -d)\ncd "$D"\ngit init -q .\n${COMMIT}`, nothing], ["cd \"$(mktemp -d)\" && git init", holding(".")], ["git clone /srv/project \"$(mktemp -d /tmp/look.XXXXXX)/copy\"", nothing],
+    ["rm -rf again; mkdir again; cd again; git init", holding("again")], ["rm -rf again/ && mkdir -p again && cd again && git init && git commit -qm x", holding("again")],
     [`set -e\nrm -rf again\ngit init -q again\ncd again\n${COMMIT}`, holding("again")],
   ])("%s asks nobody in Allow mode", (command, prepare) => {
     expect(inFolder(command, prepare)).toMatchObject({ decision: "allow" });
@@ -97,6 +98,11 @@ describe("a new repository on this computer", () => {
     ["git clone x repo", holding("repo")], ["git clone --template=mine x repo", nothing], ["git clone -c core.hooksPath=/tmp/h x repo", nothing], ["git clone -u ./serve x repo", nothing],
     ["git init app && cd app && git config core.sshCommand ./run", nothing], ["git init app && cd app && git submodule add x y", nothing], ["git init app && git commit -qm x", holding(".")],
     ["cd app && git commit -qm x", holding("app")], ["rm -r app; git init app", holding("app")], ["rm -rf other; git init app", holding("app")],
+    ["rm -rf .; git init", holding(".")], ["rm -rf app/..; git init app", holding("app")], ["rm -rf app/.; git init app", holding("app")], ["cd app; rm -rf ../app; git init", holding("app")],
+    ["if test -f x; then rm -rf app; fi; git init app", holding("app")], ["false && rm -rf app; git init app", holding("app")], ["rm -rf app || true; git init app", holding("app")],
+    ["rm -rf app || git init app", holding("app")], ["! rm -rf app && git init app", holding("app")], ["rm -rf app; ln -s other app; git init app", holding("app")],
+    ["rm -rf app; (mv other app); git init app", holding("app")], ["(rm -rf app); git init app", holding("app")], ["rm -rf app & git init app", holding("app")],
+    ["rm -rf link; cd app; git init", (cwd) => { holding("app")(cwd); symlinkSync(join(cwd, "app"), join(cwd, "link")); }],
     ["TMPDIR=$WHERE; cd \"$(mktemp -d)\" && git init", nothing], ["mktemp() { echo app; }; cd \"$(mktemp -d)\" && git init", nothing],
     ["git init app && cp hook app/.git/hooks/pre-commit", nothing], ["D=.git; mkdir -p \"$D/hooks\"", nothing], ["D=.git; git init app; mkdir -p \"$D/hooks\"", nothing], ["D=/tmp/x; mkdir -p \"$D\"", nothing], ["F=.git/config; echo x > \"$F\"", nothing],
   ])("%s still asks", (command, prepare) => {
