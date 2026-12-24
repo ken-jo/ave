@@ -112,7 +112,7 @@ export function ConnectByKeyDialog({ connect, onConnected, onClose }: {
         </label>
         {problem ? <p role="alert" className="text-body-sm text-destructive">{t(problem)}</p> : null}
         <DialogFooter className="sm:justify-start">
-          <Button type="button" disabled={busy || line.trim() === ""} onClick={() => { void submit(); }}>
+          <Button type="button" className="gap-1.5" disabled={busy || line.trim() === ""} onClick={() => { void submit(); }}>
             {busy ? <Loader size={14} /> : null}
             {t(busy ? "connections.connecting" : "connections.connect")}
           </Button>

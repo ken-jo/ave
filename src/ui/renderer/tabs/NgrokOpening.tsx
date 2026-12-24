@@ -73,12 +73,13 @@ export function NgrokOpening({ ngrok, problem, time, onTime, busy, checking, onC
             size="sm"
             value={String(time)}
             onValueChange={(value) => onTime(OPEN_TIMES.find((entry) => String(entry.time) === value)?.time ?? time)}
-            options={OPEN_TIMES.map((entry) => ({ value: String(entry.time), label: t(entry.labelKey), disabled: busy }))}
+            options={OPEN_TIMES.map((entry) => ({ value: String(entry.time), label: t(entry.labelKey), disabled: busy || ngrok.state === "closing" }))}
           />
         </div>
       )}
       <p className="text-micro text-muted-foreground">{t("connections.openHow")}</p>
       {busy ? <p role="status" className="text-body-sm text-muted-foreground">{t("connections.opening")}</p>
+        : ngrok.state === "closing" ? <p role="status" className="text-body-sm text-muted-foreground">{t("connections.closing")}</p>
         : problem === null ? null
         : problem === "not-installed" ? <NgrokInstallGuide checking={checking} onCheckAgain={onCheckAgain} onRun={onRun} />
         : problem === "not-signed-in" ? <NgrokSignInHelp testId="work-ngrok-sign-in" />

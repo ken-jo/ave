@@ -393,12 +393,19 @@ describe("the way over ngrok", () => {
   });
 
   it("gives up an opening when the dialog is closed, and makes no key afterwards", async () => {
-    const { own, dialog } = await grantDialog();
+    const { own, show, dialog } = await grantDialog();
     fireEvent.click(dialog.getByRole("checkbox", { name: "reports" }));
     const opening = pending<{ ok: true }>();
     own.openNgrok.mockReturnValueOnce(opening.promise);
     fireEvent.click(dialog.getByRole("button", { name: "열고 키 만들기" }));
     fireEvent.click(dialog.getByRole("button", { name: "취소" }));
+    expect(own.closeNgrok).toHaveBeenCalledOnce();
+    // ngrok can take a while to end; until then there is nothing to press.
+    await show({ ngrok: { ...NGROK, state: "closing" } });
+    fireEvent.click(screen.getByTestId("grant-work"));
+    expect(screen.getByRole("status")).toHaveTextContent("닫는 중");
+    expect(screen.getByTestId("grant-work-submit")).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "취소" }));
     expect(own.closeNgrok).toHaveBeenCalledOnce();
     await opening.settle({ ok: true });
     expect(own.newNgrokKey).not.toHaveBeenCalled();

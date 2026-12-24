@@ -102,7 +102,7 @@ export function GrantWorkDialog({ own, computers, projects, ngrok, purpose, fold
     : isByKey && problem === "close-failed" ? <Button type="button" variant="danger" disabled={busy} onClick={() => { void end(own.closeNgrok); }}>{t("connections.closeAgain")}</Button>
     : reopen && isOpen ? null
     : (
-      <Button type="button" disabled={isWaiting} onClick={() => { void submit(); }} data-testid="grant-work-submit">
+      <Button type="button" className="gap-1.5" disabled={isWaiting} onClick={() => { void submit(); }} data-testid="grant-work-submit">
         {isWaiting ? <Loader size={14} /> : null}
         {t(actionKey)}
       </Button>
