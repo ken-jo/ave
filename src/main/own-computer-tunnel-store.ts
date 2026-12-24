@@ -1,5 +1,6 @@
 /** This computer's long-term key and the computers it is paired with through a tunnel, as one entry of the host secret store. */
 import { randomBytes } from "node:crypto";
+import { hasHostSecret } from "../lib/host-secret-store.js";
 import { noiseKeyPair, type NoiseKeyPair } from "../lib/noise.js";
 import type { SecretStore } from "../lib/protected-secret-store.js";
 import { isRecord, isStringArray } from "../shared/is-record.js";
@@ -43,6 +44,8 @@ const isIncoming = (value: unknown): boolean => isPeer(value) && isStringArray(v
 const isOutgoing = (value: unknown): boolean => isPeer(value) && typeof value.origin === "string" && tunnelOrigin(value.origin) === value.origin;
 
 export interface TunnelPeerStore {
+  /** Reads what is stored, once; until then nothing is listed and nothing can be changed. Can be tried again after it failed. */
+  readonly load: () => Promise<void>;
   readonly identity: () => NoiseKeyPair;
   readonly current: () => TunnelPeers;
   /** Throws when it was not saved; then nothing changed. */
@@ -51,22 +54,47 @@ export interface TunnelPeerStore {
   readonly remove: (id: string) => void;
 }
 
-/** An entry of another shape is an error, never a new key. */
-export function openTunnelPeerStore(secrets: SecretStore): TunnelPeerStore {
-  const saved = secrets.read(ENTRY_NAME, ENTRY_MAX_BYTES);
+export const hasStoredTunnelPeers = (): boolean => hasHostSecret(ENTRY_NAME);
+
+export function createTunnelPeerStore(openSecrets: () => Promise<SecretStore>): TunnelPeerStore {
+  let secrets: SecretStore | null = null;
+  let loading: Promise<void> | null = null;
   let peers: TunnelPeers = { incoming: [], outgoing: [] };
   let privateKey: string | null = null;
-  if (saved !== null) {
+  /** An entry of another shape is an error, never a new key. */
+  const read = async () => {
+    const opened = await openSecrets();
+    const saved = opened.read(ENTRY_NAME, ENTRY_MAX_BYTES);
+    if (saved === null) {
+      secrets = opened;
+      return;
+    }
     const value: unknown = JSON.parse(saved);
     if (!isRecord(value) || !isRaw32Bytes(value.privateKey) || !Array.isArray(value.incoming) || !value.incoming.every(isIncoming)
       || !Array.isArray(value.outgoing) || !value.outgoing.every(isOutgoing)) throw new Error("own-computer-tunnel-invalid");
     privateKey = value.privateKey;
     peers = { incoming: value.incoming as IncomingTunnelPeer[], outgoing: value.outgoing as OutgoingTunnelPeer[] };
-  }
+    secrets = opened;
+  };
   let identity: NoiseKeyPair | null = null;
-  const key = () => privateKey ??= randomBytes(32).toString("base64url");
-  const save = (next: TunnelPeers) => secrets.write(ENTRY_NAME, JSON.stringify({ privateKey: key(), ...next }));
+  const loaded = () => {
+    if (secrets === null) throw new Error("own-computer-tunnel-not-loaded");
+    return secrets;
+  };
+  const key = () => {
+    loaded();
+    privateKey ??= randomBytes(32).toString("base64url");
+    return privateKey;
+  };
+  const save = (next: TunnelPeers) => loaded().write(ENTRY_NAME, JSON.stringify({ privateKey: key(), ...next }));
   return {
+    load() {
+      loading ??= read().catch((err: unknown) => {
+        loading = null;
+        throw err;
+      });
+      return loading;
+    },
     identity: () => identity ??= noiseKeyPair(Buffer.from(key(), "base64url")),
     current: () => peers,
     change(patch) {

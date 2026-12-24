@@ -71,7 +71,7 @@ function instance(name: string, start?: OwnComputerTunnelHost["start"]) {
   const changed = vi.fn();
   const projects = vi.fn(() => FOLDERS);
   const tunnel = createOwnComputerTunnel({
-    secrets, folders: projects, changed, now: () => Date.now() + clock.offset,
+    secrets: async () => secrets, folders: projects, changed, now: () => Date.now() + clock.offset,
     host: {
       computerName: name,
       start: start ?? (async ({ port }) => {

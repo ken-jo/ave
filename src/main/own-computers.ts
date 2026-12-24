@@ -20,6 +20,7 @@ import { createOwnComputerReceiver, type OwnComputerReceiver } from "./own-compu
 import { openOwnComputerRecords, type OwnComputerRecords } from "./own-computer-records.js";
 import { createOwnComputerSender, type OwnComputerSender } from "./own-computer-sender.js";
 import { createOwnComputerTunnel, type OwnComputerTunnel, type OwnComputerTunnelHost } from "./own-computer-tunnel.js";
+import { hasStoredTunnelPeers } from "./own-computer-tunnel-store.js";
 import { createRemoteEnvironmentAdmission } from "./remote-environment-admission.js";
 import { openWorkPermissions, type WorkPermissions } from "./work-permissions.js";
 import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runtime.js";
@@ -138,13 +139,18 @@ const NO_TAILSCALE = { available: null, outgoing: [], incoming: [], canOpen: fal
 
 export async function createOwnComputers({ authorizer, encryption, jobRunner, keepConversation, tunnelHost, answerEnvironment, createViews }: OwnComputersOptions): Promise<OwnComputers> {
   const records = await openOwnComputerRecords();
-  const secrets = await createHostSecretStore(encryption);
+  let opened: Promise<SecretStore> | null = null;
+  /** The one place that opens it. Not at every start: opening creates its key, also for a person who uses neither way. */
+  const secrets = () => opened ??= createHostSecretStore(encryption).catch((err: unknown) => {
+    opened = null;
+    throw err;
+  });
   let checkedAt = 0;
 
   const listeners = new Set<() => void>();
   const changed = () => { for (const listener of [...listeners]) listener(); };
   records.subscribe(changed);
-  const tailscale = authorizer && createTailscaleSide({ authorizer, records, secrets, permitted: (id) => work.peer(id), answerEnvironment, createViews });
+  const tailscale = authorizer && createTailscaleSide({ authorizer, records, secrets: await secrets(), permitted: (id) => work.peer(id), answerEnvironment, createViews });
   const work: WorkPermissions = await openWorkPermissions({
     connectedName: ({ computerId }) => tailscale?.receiver.pairedName(computerId) ?? null,
     folderPaths: () => registeredWorkspaceRoots().filter(({ isDefault }) => !isDefault).map(({ path }) => path),
@@ -158,7 +164,10 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
     }
   };
   const tunnel = tunnelHost === undefined ? null : createOwnComputerTunnel({ host: tunnelHost, secrets, folders: work.projects, changed: tunnelChanged });
-  if (tunnel !== null) onWorkspaceRootRemoved(tunnelChanged);
+  if (tunnel !== null) {
+    onWorkspaceRootRemoved(tunnelChanged);
+    if (hasStoredTunnelPeers()) await tunnel.load();
+  }
   const tunnelSource = tunnel && { peer: tunnel.peer, subscribe(listener: () => void) { tunnelListeners.add(listener); } };
   const jobs = await openOwnComputerJobs({ runner: jobRunner, ways: tunnelSource ? [work, tunnelSource] : [work], changed });
   tunnelSource?.subscribe(changed);

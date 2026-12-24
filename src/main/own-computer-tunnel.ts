@@ -18,7 +18,7 @@ import { startTunnelIngress } from "./own-computer-tunnel-ingress.js";
 import { connectionLine, tunnelOrigin } from "./own-computer-tunnel-key.js";
 import { createTunnelReceiver } from "./own-computer-tunnel-receiver.js";
 import { createTunnelSender, type PostToTunnel, type TunnelSender } from "./own-computer-tunnel-sender.js";
-import { openTunnelPeerStore } from "./own-computer-tunnel-store.js";
+import { createTunnelPeerStore } from "./own-computer-tunnel-store.js";
 import type { AnswerPeer, ComputerWay, PairedPeer } from "./own-computer-way.js";
 
 const log = createLogger("own-computer-tunnel");
@@ -73,6 +73,8 @@ interface TunnelState {
 
 export interface OwnComputerTunnel {
   readonly way: ComputerWay;
+  /** List the stored pairings; without it they are listed at the first use. */
+  load(): Promise<void>;
   state(): TunnelState;
   /** What a computer may use now, for work that outlives its request; null once that ended, and while the way is not open. */
   peer(id: string): PairedPeer | null;
@@ -94,13 +96,14 @@ export interface OwnComputerTunnel {
 
 export function createOwnComputerTunnel({ host, secrets, folders, changed, post = postToTunnel, now = Date.now }: {
   readonly host: OwnComputerTunnelHost;
-  readonly secrets: SecretStore;
+  /** Opened when a person first uses the way, or by `load`. */
+  readonly secrets: () => Promise<SecretStore>;
   readonly folders: () => PairedPeer["folders"];
   readonly changed: () => void;
   readonly post?: PostToTunnel;
   readonly now?: () => number;
 }): OwnComputerTunnel {
-  const store = openTunnelPeerStore(secrets);
+  const store = createTunnelPeerStore(secrets);
   const { computerName } = host;
   let answer: AnswerPeer = async () => ({ status: 404, body: { error: "not-found" } });
   const receiver = createTunnelReceiver({ store, folders, computerName, changed, now, answer: (peer, request) => answer(peer, request) });
@@ -128,6 +131,7 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, post 
   };
 
   const start = async (until: number | null) => {
+    await store.load();
     const ingress = await startTunnelIngress(receiver);
     const timer = setInterval(() => { if (until !== null && now() >= until) void close(); }, END_CHECK_MS);
     timer.unref();
@@ -168,6 +172,7 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, post 
       send: sender.send,
       receive(next) { answer = next; },
     },
+    load: store.load,
     state() {
       const opened = openWay();
       const key = opened && receiver.key();

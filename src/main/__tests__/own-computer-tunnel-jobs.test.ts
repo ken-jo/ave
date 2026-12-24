@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
@@ -68,9 +68,10 @@ async function createOffice() {
     },
     listRunStatuses: () => now.asks ? [{ status: "waiting" } as ReturnType<JobRunner["listRunStatuses"]>[number]] : [],
   };
+  const isAsyncEncryptionAvailable = vi.fn(async () => true);
   const computers = await createOwnComputers({
     encryption: {
-      isAsyncEncryptionAvailable: async () => true,
+      isAsyncEncryptionAvailable,
       getSelectedStorageBackend: () => "unknown",
       encryptStringAsync: async (value) => Buffer.from(value),
       decryptStringAsync: async (value) => ({ shouldReEncrypt: false, result: value.toString() }),
@@ -88,7 +89,7 @@ async function createOffice() {
     const file: { jobs: Array<{ id: string; state: string }> } = JSON.parse(readFileSync(join(aveHome(), "tailnet-sharing", "own-computer-jobs.json"), "utf8"));
     return file.jobs.find((job) => job.id === id);
   };
-  return { ...computers, tunnel, runs, now, stopped, paths, saved };
+  return { ...computers, tunnel, runs, now, stopped, paths, saved, isAsyncEncryptionAvailable };
 }
 
 /** The computer that hands work over, with everything it puts on the wire. */
@@ -101,7 +102,7 @@ function createLaptop(kept = new Map<string, string>()) {
     return response && { status: response.status, body: Buffer.from(await response.arrayBuffer()) };
   };
   const tunnel = createOwnComputerTunnel({
-    secrets, folders: () => [], changed: () => undefined, host: hostOf("laptop"), now: () => Date.now() + net.offset,
+    secrets: async () => secrets, folders: () => [], changed: () => undefined, host: hostOf("laptop"), now: () => Date.now() + net.offset,
     async post(_origin, action, body) {
       const answer = await post(action, body);
       if (!answer) return null;
@@ -115,8 +116,11 @@ function createLaptop(kept = new Map<string, string>()) {
   return { tunnel, kept, wire, net, post, sent: createOwnComputerJobClient(tunnel.way) };
 }
 
-async function connected() {
+const connected = () => connectedAfter(() => undefined);
+
+async function connectedAfter(started: (office: Awaited<ReturnType<typeof createOffice>>) => void) {
   const office = await createOffice();
+  started(office);
   const laptop = createLaptop();
   const folders = office.tunnel.state().folders;
   const [shop, reports] = ["shop-api", "reports"].map((name) => folders.find((folder) => folder.name === name));
@@ -170,6 +174,22 @@ describe("own computers while sharing over Tailscale is off", () => {
     expect(office.work.current()).toEqual(agreed["work-permissions.json"].permissions);
     expect(readOwnComputers).not.toHaveBeenCalled();
     for (const [name, content] of Object.entries(agreed)) expect(JSON.parse(readFileSync(join(folder, name), "utf8")), name).toEqual(content);
+  });
+
+  it("opens the secret store when the way is first used, and at the start only for a stored pairing", async () => {
+    const folder = join(aveHome(), "secrets");
+    const { office, laptop, id } = await connectedAfter((unused) => {
+      expect(unused.isAsyncEncryptionAvailable).not.toHaveBeenCalled();
+      expect(readdirSync(folder)).toEqual([]);
+    });
+    expect(office.isAsyncEncryptionAvailable).toHaveBeenCalledOnce();
+    expect(laptop.tunnel.state().outgoing).toHaveLength(1);
+    office.close();
+    await office.tunnel.close();
+
+    const again = await createOffice();
+    expect(again.isAsyncEncryptionAvailable).toHaveBeenCalledOnce();
+    expect(again.tunnel.state().incoming).toMatchObject([{ id, name: "laptop" }]);
   });
 });
 
@@ -265,6 +285,7 @@ describe("jobs over the tunnel", () => {
     for (const hook of hooks.splice(1)) hook();
     await laptop.tunnel.close();
     const again = createLaptop(laptop.kept);
+    await again.tunnel.load();
     await expect(again.sent.send(id, reports.id, "m1", TASK)).resolves.toMatchObject({ ok: true, job: { id: job.id } });
     if (phase === "waits") await again.sent.send(id, reports.id, "m2", TASK);
     const run = await vi.waitFor(() => { const found = office.runs.find((entry) => entry.id === job.id); assert(found); return found; });

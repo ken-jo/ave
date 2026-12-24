@@ -6,7 +6,7 @@ import { connectionLine, newOneTimeKey, pairingPsk, readConnectionLine, tunnelOr
 import { answerTunnelSession, startTunnelSession, TUNNEL_CONTENT_MAX_BYTES } from "../own-computer-tunnel-messages.js";
 import { createTunnelReceiver, ONE_TIME_KEY_LIFETIME_MS, TUNNEL_SESSION_LIFETIME_MS } from "../own-computer-tunnel-receiver.js";
 import { createTunnelSender, type PostToTunnel } from "../own-computer-tunnel-sender.js";
-import { openTunnelPeerStore } from "../own-computer-tunnel-store.js";
+import { createTunnelPeerStore } from "../own-computer-tunnel-store.js";
 import { WORK_NOT_PERMITTED, type PairedPeer, type PeerAnswer, type PeerRequest } from "../own-computer-way.js";
 
 const ORIGIN = "https://office.example.test";
@@ -27,11 +27,12 @@ function secretStore(): SecretStore & { isFull: boolean } {
 }
 
 /** An office computer, laptops, and a tunnel between them that records and may change what passes. */
-function computers() {
+async function computers() {
   const clock = { at: 1_000_000_000_000 };
   const now = () => clock.at;
   const officeSecrets = secretStore();
-  const officeStore = openTunnelPeerStore(officeSecrets);
+  const officeStore = createTunnelPeerStore(async () => officeSecrets);
+  await officeStore.load();
   const answer = vi.fn(async (_peer: PairedPeer, request: PeerRequest): Promise<PeerAnswer> => ({ status: 200, body: { echo: request.body } }));
   const office = createTunnelReceiver({ store: officeStore, folders: () => FOLDERS, computerName: "office", answer, changed: () => undefined, now });
   const passed: Sent[] = [];
@@ -49,7 +50,7 @@ function computers() {
   };
   const computer = (name = "laptop") => {
     const secrets = secretStore();
-    const store = openTunnelPeerStore(secrets);
+    const store = createTunnelPeerStore(async () => secrets);
     return { secrets, store, sender: createTunnelSender({ store, post, computerName: name, changed: () => undefined, now }) };
   };
   const line = (folderIds = ["f2"]) => {
@@ -61,7 +62,7 @@ function computers() {
 }
 
 async function paired() {
-  const net = computers();
+  const net = await computers();
   const laptop = net.computer();
   await expect(laptop.sender.pair(net.line())).resolves.toBe("paired");
   const [there] = laptop.store.current().outgoing;
@@ -113,7 +114,7 @@ describe("pairing through a tunnel", () => {
   });
 
   it("refuses a wrong key as often as it comes, and still takes the right one", async () => {
-    const net = computers();
+    const net = await computers();
     const line = net.line();
     for (let attempt = 0; attempt < 20; attempt++) {
       await expect(net.computer().sender.pair(connectionLine(ORIGIN, newOneTimeKey()))).resolves.toBe("refused");
@@ -123,7 +124,7 @@ describe("pairing through a tunnel", () => {
   });
 
   it("takes a key once, and not again when its first message is repeated", async () => {
-    const net = computers();
+    const net = await computers();
     const line = net.line();
     await expect(net.computer().sender.pair(line)).resolves.toBe("paired");
     await expect(net.computer("other").sender.pair(line)).resolves.toBe("refused");
@@ -136,7 +137,7 @@ describe("pairing through a tunnel", () => {
   });
 
   it("refuses a key after ten minutes, when withdrawn, after a newer one, and when the way closed", async () => {
-    const net = computers();
+    const net = await computers();
     const expectRefused = (line: string) => expect(net.computer().sender.pair(line)).resolves.toBe("refused");
     const expired = net.line();
     net.clock.at += ONE_TIME_KEY_LIFETIME_MS;
@@ -155,7 +156,7 @@ describe("pairing through a tunnel", () => {
   });
 
   it("believes no answer that was changed or came from somebody without the key", async () => {
-    const net = computers();
+    const net = await computers();
     const laptop = net.computer();
     net.tunnel.after = ({ answer }) => answer ? { status: 200, body: tampered(answer) } : undefined;
     await expect(laptop.sender.pair(net.line())).resolves.toBe("refused");
@@ -165,7 +166,7 @@ describe("pairing through a tunnel", () => {
   });
 
   it("needs a folder that can be released, and uses the key up when the pairing cannot be saved", async () => {
-    const net = computers();
+    const net = await computers();
     for (const ids of [[], ["unknown"], ["f1", "unknown"]]) expect(net.office.newKey(ids)).toBeNull();
     const line = net.line();
     net.officeSecrets.isFull = true;
@@ -188,7 +189,7 @@ describe("pairing through a tunnel", () => {
   });
 
   it("shows a name without characters that change how it reads", async () => {
-    const net = computers();
+    const net = await computers();
     await net.computer("\u202Eoffice\u0000 PC").sender.pair(net.line());
     expect(net.office.peers()[0]?.name).toBe("office PC");
   });
@@ -401,7 +402,9 @@ describe("the end of a pairing", () => {
     const { laptop, there, office, officeSecrets } = await paired();
     expect(laptop.sender.cut(there.id)).toBe(true);
     await vi.waitFor(() => expect(office.peers()).toEqual([]));
-    expect(openTunnelPeerStore(officeSecrets).current().incoming).toEqual([]);
+    const stored = createTunnelPeerStore(async () => officeSecrets);
+    await stored.load();
+    expect(stored.current().incoming).toEqual([]);
     await expect(laptop.sender.send(there.id, { method: "GET", path: "/a2a/f2" })).resolves.toMatchObject({ status: 401 });
   });
 
@@ -418,13 +421,15 @@ describe("the end of a pairing", () => {
 
   it("does not come from a restart: key pair and pairings are read back", async () => {
     const { laptop, there, post, now } = await paired();
-    const again = createTunnelSender({ store: openTunnelPeerStore(laptop.secrets), post, computerName: "laptop", changed: () => undefined, now });
+    const store = createTunnelPeerStore(async () => laptop.secrets);
+    await store.load();
+    const again = createTunnelSender({ store, post, computerName: "laptop", changed: () => undefined, now });
     await expect(again.send(there.id, { method: "POST", path: "/peers/self" })).resolves.toEqual({ status: 200, body: { folders: [{ id: "f2", name: "reports" }] } });
   });
 
-  it("does not hide a damaged entry behind a new key", () => {
+  it("does not hide a damaged entry behind a new key", async () => {
     const secrets = secretStore();
     secrets.write("own-computer-tunnel-v1", JSON.stringify({ privateKey: "short", incoming: [], outgoing: [] }));
-    expect(() => openTunnelPeerStore(secrets)).toThrow("own-computer-tunnel-invalid");
+    await expect(createTunnelPeerStore(async () => secrets).load()).rejects.toThrow("own-computer-tunnel-invalid");
   });
 });

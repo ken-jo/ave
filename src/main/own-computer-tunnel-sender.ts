@@ -107,6 +107,12 @@ export function createTunnelSender({ store, post, computerName, changed, now = D
     async pair(line) {
       const target = readConnectionLine(line);
       if (target === null) return "bad-key";
+      try {
+        await store.load();
+      } catch (err) {
+        log.error({ err }, "the key for own computers could not be read");
+        return "not-saved";
+      }
       const { message, finish } = startTunnelPairing(target.psk, { publicKey: store.identity().publicKey.toString("base64url"), name: computerName });
       const answer = await post(target.origin, "pair", message);
       if (answer?.status !== 200) return answer?.status === 401 ? "refused" : "offline";
