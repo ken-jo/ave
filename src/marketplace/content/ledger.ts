@@ -1401,7 +1401,7 @@ export class ContentLedger {
     });
   }
 
-  /** A refused install leaves no revision and no repair of its own, provided the settings on disk never selected it. */
+  /** A refused install or removal leaves no revision and no repair of its own, provided the settings on disk never selected it. */
   async discardRefusedRevision(entry: LedgerEntry): Promise<boolean> {
     const key = ledgerKey(entry.kind, entry.name);
     const installId = entry.origin.installId;

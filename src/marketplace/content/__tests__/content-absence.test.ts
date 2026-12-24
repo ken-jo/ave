@@ -599,6 +599,25 @@ describe("content inventory loss", () => {
         expect(next.content.list()).toEqual([]);
       }));
 
+      it.each(["gone", "damaged"])("names a provider whose removal was refused when the settings file is %s later", (state) => withHome(async () => {
+        await writeSettings({});
+        const { content } = await reopenRecovery(options(), packages());
+        await content.install(other(), {});
+        const rows = () => JSON.parse(readFileSync(join(packages(), "ledger.json"), "utf8")).settingsRevisions;
+        const before = rows();
+        let checks = 0;
+        await expect(content.uninstall("provider", "other-router", EMPTY_MARKETPLACE_POLICY, undefined, () => {
+          // The first check precedes every write.
+          if (++checks > 1) throw new Error("refused");
+        })).rejects.toThrow("refused");
+        expect(rows()).toEqual(before);
+        expect((await reopenRecovery(options(), packages())).content.list().map((entry) => entry.name)).toEqual(["other-router"]);
+        if (state === "gone") await fs.rm(settingsFilePath(fixture.root));
+        else await damageSettings();
+        await saveTimes((await reopenRecovery(options(), packages())).settings, 3);
+        expect((await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
+      }));
+
       it.each(["readable", "gone"])("leaves nothing behind when a first install is refused beside %s settings", (state) => withHome(async () => {
         await writeSettings({});
         await reopenRecovery(options(), packages());

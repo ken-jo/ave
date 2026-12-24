@@ -494,10 +494,7 @@ export class ContentStore {
         await this.ledger.collectLeftover(entry);
         return { action, entry };
       } catch (error) {
-        const discarded = admission && await this.ledger.discardRefusedRevision(entry).catch((error: unknown) => {
-          log.warn({ err: errorMessage(error) }, "Refused settings revision retained");
-          return false;
-        });
+        const discarded = admission && await this.discardRefused(entry);
         const retained = discarded && !this.ledger.selectionDurable
           || this.ledger.list(entry.kind, undefined, "retained").some((row) => row.origin.installId === installId);
         if (!retained) {
@@ -505,6 +502,13 @@ export class ContentStore {
         }
         throw error;
       }
+    });
+  }
+
+  private async discardRefused(entry: LedgerEntry): Promise<boolean> {
+    return this.ledger.discardRefusedRevision(entry).catch((error: unknown) => {
+      log.warn({ err: errorMessage(error) }, "Refused settings revision retained");
+      return false;
     });
   }
 
@@ -628,12 +632,18 @@ export class ContentStore {
         };
         await this.ledger.stageSettingsRevision(removal, validateSettingsSelection, admission?.repairBasis);
       }
-      const activation = await this.options.activation.deactivate(target, loaded && "content" in loaded ? loaded.content : null,
-        entry ? this.packageDir(entry) : undefined, select,
-        removal ? () => { validateSettingsSelection?.(removal); validateRemoval?.(); } : undefined, removal);
-      if (this.ledger.lifecycle(kind, name).state !== "removed") {
-        if (validateSettingsSelection) throw new Error("Content removal selection missing");
-        await select?.();
+      let activation: Awaited<ReturnType<typeof this.options.activation.deactivate>>;
+      try {
+        activation = await this.options.activation.deactivate(target, loaded && "content" in loaded ? loaded.content : null,
+          entry ? this.packageDir(entry) : undefined, select,
+          removal ? () => { validateSettingsSelection?.(removal); validateRemoval?.(); } : undefined, removal);
+        if (this.ledger.lifecycle(kind, name).state !== "removed") {
+          if (validateSettingsSelection) throw new Error("Content removal selection missing");
+          await select?.();
+        }
+      } catch (error) {
+        if (removal) await this.discardRefused(removal);
+        throw error;
       }
       if (!entry || admission || !this.ledger.selectionDurable) return target;
       if (activation) this.removeWhenRetired(entry, activation.retired);
