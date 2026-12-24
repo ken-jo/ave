@@ -9,7 +9,7 @@ export const DEFAULT_ARTIFACT_SHARE_MINUTES: ArtifactShareMinutes = 60;
 
 /** What the person saw at the click. It is copied then, so a later change of the file or the chat is never shared. */
 export type ArtifactShareContent =
-  | { kind: "html"; html: string; allowScripts: boolean; themeTokens?: RenderHtmlThemeTokens }
+  | { kind: "html"; html: string; themeTokens?: RenderHtmlThemeTokens }
   | { kind: "markdown"; html: string }
   | { kind: "image"; dataUrl: string };
 

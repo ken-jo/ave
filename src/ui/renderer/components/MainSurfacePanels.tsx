@@ -3,7 +3,7 @@ import { EmptyState } from "../../../components/ui/empty-state.js";
 import { TerminalFileReviewBadge } from "./TerminalFileReviewBadge.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { FileDiff, MessageSquare, PanelRightClose, PanelRightOpen, X } from "lucide-react";
+import { FileDiff, MessageSquare, PanelRightClose, PanelRightOpen, PanelsTopLeft, X } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { useTranslation } from "../../../i18n/react.js";
@@ -14,6 +14,8 @@ import { useBrowserSurface, useGuestNavigation, type GuestNavigation } from "../
 import type { MainSurface } from "../preview/main-surfaces.js";
 import { HEADER_BUTTON_CLASS, PaneFrame, usePanePanelSlot } from "./PaneFrame.js";
 import { DockedPanelColumn, useDockedPanelMotion, WorkPanelCard } from "./DockedWorkPanel.js";
+import { HtmlPageView } from "./HtmlPageView.js";
+import { PageOpenerContext, useOwnPage } from "../preview/open-page.js";
 import { TerminalChangesView } from "./TerminalChangesView.js";
 import { useTerminalFileReviewState } from "../preview/terminal-file-review.js";
 import { usePanelWidth, SIDE_PANEL_WIDTH_PREF } from "../hooks/use-panel-width.js";
@@ -94,7 +96,7 @@ export function hostOf(url: string | null): string | null {
 
 type FrameProps = Omit<ComponentProps<typeof PaneFrame>, "title" | "icon" | "children" | "description" | "asideSlot">;
 
-type SurfacePanelTab = "chat" | "changes";
+type SurfacePanelTab = "chat" | "changes" | "page";
 const PANEL_TAB_CLASS = "flex h-8 min-w-0 items-center gap-1 rounded-md px-2 text-micro transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary";
 
 /** The composer group of the chat docked to a surface pane; a terminal block attached from that pane can go to it. */
@@ -135,10 +137,15 @@ function SurfaceWorkPanel({
   const columnRef = useRef<HTMLDivElement | null>(null);
   const onWidthChange = useCallback((px: number) => { setWidth(px); }, [setWidth]);
   const onWidthCommit = useCallback((px: number) => { setWidth(px); commitWidth(Math.max(SIDE_PANEL_MIN_RESERVE, px)); }, [setWidth, commitWidth]);
+  const pageOf = useRef(surface.tabId);
+  const own = useOwnPage(() => { pageOf.current = surface.tabId; onTab("page"); });
   if (!slot?.panel || !motion.present) return null;
+  // A page belongs to the chat it was opened from; the pane may hold another surface by now.
+  const page = own.page && pageOf.current === surface.tabId ? own.page : null;
   // From afar this conversation cannot run, so only the changes are here.
   const hasChat = !isRemoteMainWindow();
-  const shownTab = changesTab === null ? "chat" : hasChat ? tab : "changes";
+  const wantedTab = hasChat ? tab : "changes";
+  const shownTab = (wantedTab === "changes" && changesTab === null) || (wantedTab === "page" && !page) ? "chat" : wantedTab;
   const tabButton = (id: SurfacePanelTab, label: ReactNode, icon: ReactNode) => (
     <button type="button" role="tab" aria-selected={shownTab === id} data-testid={`pane-work-panel-tab-${id}`}
       className={`${PANEL_TAB_CLASS} ${shownTab === id ? "bg-primary/(--opacity-subtle) text-primary" : "text-muted-foreground hover:bg-muted/(--opacity-muted) hover:text-foreground"}`}
@@ -158,6 +165,8 @@ function SurfaceWorkPanel({
               {hasChat ? tabButton("chat", t("chatTab.title"), <MessageSquare className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />) : null}
               {changesTab !== null ? tabButton("changes", <>{t("terminalFileReview.tab")}<span className="tabular-nums">{changesTab}</span></>,
                 <FileDiff className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />) : null}
+              {page ? tabButton("page", <span className="max-w-40 truncate" title={page.title}>{page.title}</span>,
+                <PanelsTopLeft className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />) : null}
             </div>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -174,16 +183,25 @@ function SurfaceWorkPanel({
           {/* The chat stays mounted under the changes view: its draft, transcript and pending cards survive the switch.
               Keyed by the tab: a pane that comes to hold another surface shows that surface's own conversation. */}
           <div className={shownTab === "chat" ? "flex min-h-0 flex-1 flex-col" : "hidden"}>
-            {hasChat ? <SideChatView
-              key={surface.tabId}
-              api={api}
-              boundSurface={surface}
-              runtime={runtime}
-              chatGroupId={surfacePaneChatGroup(paneId)}
-              composerVisible={tileShown && open && shownTab === "chat"}
-              onSessionsChanged={onSessionsChanged}
-            /> : null}
+            {hasChat ? <PageOpenerContext.Provider value={own.opener}>
+              <SideChatView
+                key={surface.tabId}
+                api={api}
+                boundSurface={surface}
+                runtime={runtime}
+                chatGroupId={surfacePaneChatGroup(paneId)}
+                composerVisible={tileShown && open && shownTab === "chat"}
+                onSessionsChanged={onSessionsChanged}
+              />
+            </PageOpenerContext.Provider> : null}
           </div>
+          {/* The page stays mounted, too: unmounted it would start over. Hidden by visibility, so its guest keeps a size. */}
+          {page ? (
+            <div className={shownTab === "page" ? "min-h-0 flex-1" : "pointer-events-none invisible absolute inset-0"}
+              aria-hidden={shownTab === "page" ? undefined : true} data-testid="pane-work-panel-page">
+              <HtmlPageView target={page} />
+            </div>
+          ) : null}
           {shownTab === "changes" ? <TerminalChangesView api={api} tabId={surface.tabId} visible={open} /> : null}
         </div>
       </WorkPanelCard>

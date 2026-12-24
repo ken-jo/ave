@@ -544,6 +544,60 @@ describe("SurfacePane", () => {
 });
 
 describe("SurfacePane chat and Getting Started's first reply", () => {
+  it("opens a page of the pane chat in a tab beside it, and drops the tab with the surface", async () => {
+    const previousAve = window.ave;
+    (window as unknown as { ave: unknown }).ave = makeMockAveNamespace().ns;
+    onTestFinished(() => { (window as unknown as { ave: unknown }).ave = previousAve; });
+    const { api } = makeMockAveApi({ sideChat: true });
+    const sideChat = api.sideChat as unknown as { send: Mock; onStream: Mock };
+    const handlers = new Set<(event: ChatStreamEvent) => void>();
+    sideChat.onStream.mockImplementation((handler: (event: ChatStreamEvent) => void) => {
+      handlers.add(handler);
+      return () => handlers.delete(handler);
+    });
+    const emit = (event: ChatStreamEvent) => act(() => { for (const handler of [...handlers]) handler(event); });
+    const approvals = approvalSurfaceStub();
+    const ui = (tabId: string) => (
+      <TooltipProvider>
+        <ApprovalSurfaceProvider value={approvals}>
+          <SurfacePane tileShown chatOpen onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal: terminalApi() } as never}
+            surface={{ tabId, kind: "terminal", ordinal: 2, url: null, projectRoot: "/ws" }} paneId="group-2" frame={{}} onNavigate={() => {}} />
+        </ApprovalSurfaceProvider>
+      </TooltipProvider>
+    );
+    const view = render(ui("terminal:90page"));
+    const panel = await screen.findByTestId("pane-work-panel");
+    fireEvent.change(await within(panel).findByTestId("composer-textarea"), { target: { value: "hello" } });
+    await act(async () => { fireEvent.click(within(panel).getByTestId("composer-send-button")); });
+    await waitFor(() => expect(sideChat.send).toHaveBeenCalledOnce());
+    const request = sideChat.send.mock.calls[0]?.[3] as string;
+    await emit({ type: "user_message", streamId: 1, sessionId: "00000000-0000-4000-8000-000000000001", sendRequestId: request });
+    const call = { name: "render_html", groupId: "g", toolUseId: "tu-page", streamId: 1 };
+    await emit({ type: "tool_start", ...call });
+    await emit({ type: "tool_end", ...call, result: JSON.stringify({ kind: "ave.render_html", title: "매출 보고서", html: "<p>보고서</p>" }) });
+    const open = await within(panel).findByTestId("html-preview-open");
+    // Beside a terminal nothing takes the chat's place by itself.
+    expect(within(panel).queryByTestId("html-page-view")).toBeNull();
+
+    fireEvent.click(open);
+    expect(within(panel).getByTestId("html-page-view")).toHaveTextContent("매출 보고서");
+    expect(within(panel).getByTestId("pane-work-panel-tab-page")).toHaveAttribute("aria-selected", "true");
+    // The same guest goes on, out of sight, while the chat is up.
+    const guest = within(panel).getByTestId("html-page-webview");
+    const host = within(panel).getByTestId("pane-work-panel-page");
+    fireEvent.click(within(panel).getByTestId("pane-work-panel-tab-chat"));
+    expect(host).toHaveClass("invisible");
+    expect(host).toHaveAttribute("aria-hidden", "true");
+    fireEvent.click(within(panel).getByTestId("pane-work-panel-tab-page"));
+    expect(host).not.toHaveClass("invisible");
+    expect(within(panel).getByTestId("html-page-webview")).toBe(guest);
+
+    view.rerender(ui("terminal:91other"));
+    expect(screen.queryByTestId("html-page-view")).toBeNull();
+    expect(screen.queryByTestId("pane-work-panel-tab-page")).toBeNull();
+    expect(screen.getByTestId("pane-work-panel-tab-chat")).toHaveAttribute("aria-selected", "true");
+  });
+
   it("holds a pane chat reply's credit while the split tree hides its tile, and gives it once the tile is drawn", async () => {
     const credited = vi.fn();
     onTestFinished(onReplyShown(credited));

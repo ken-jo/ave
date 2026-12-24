@@ -183,9 +183,3 @@ export const EXEC_MODE_OPTIONS: { value: ExecutionMode; readonly label: string; 
     get description() { return t("constants.execModeAllowDesc"); },
   },
 ];
-
-// Keep in sync with src/tools/render-html.ts — the server already clamps, but reloaded history could deliver forged/NaN
-// values and we must not trust them at render time.
-export const RENDER_HTML_MIN_HEIGHT = 80;
-export const RENDER_HTML_MAX_HEIGHT = 1200;
-export const RENDER_HTML_DEFAULT_HEIGHT = 400;

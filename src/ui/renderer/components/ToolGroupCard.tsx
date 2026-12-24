@@ -306,7 +306,7 @@ function SingleToolInline({
   const { open: expanded, toggle } = useExpansion(control);
   const open = expanded || !!reveal;
   const previousToolRef = useRef({ toolUseId: tool.toolUseId, status: tool.status });
-  const shouldAutoOpenHtml =
+  const htmlJustFinished =
     previousToolRef.current.toolUseId === tool.toolUseId &&
     previousToolRef.current.status === "running" &&
     tool.status === "done";
@@ -340,8 +340,6 @@ function SingleToolInline({
     tool.name === "render_html" && tool.status === "done"
       ? parseRenderHtmlResult(tool.result)
       : null;
-  const htmlNeedsJavaScript =
-    htmlPayload != null && /<script\b|on[a-z]+\s*=|javascript:/i.test(htmlPayload.html);
   const fileDiff: FileEditDiffData | null = extractFileEditDiff(tool);
   return (
     <div ref={transcriptRow(control)} data-chat-entry-index={entryIndex} data-transcript-row={control.key} className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
@@ -405,9 +403,9 @@ function SingleToolInline({
         <div className="space-y-2 border-t px-3 py-2">
           <HtmlPreview
             payload={htmlPayload}
-            requiresScripts={htmlNeedsJavaScript}
-            autoOpen={shouldAutoOpenHtml}
-            autoOpenKey={tool.toolUseId}
+            toolUseId={tool.toolUseId}
+            sessionId={sessionId}
+            justFinished={htmlJustFinished}
           />
         </div>
       )}
@@ -452,7 +450,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
   const previousStatusesRef = useRef<Map<string, string>>(
     new Map(tools.map((tool) => [tool.toolUseId, tool.status])),
   );
-  const autoOpenHtmlToolIds = useMemo(
+  const finishedHtmlToolIds = useMemo(
     () => new Set(
       tools
         .filter((tool) =>
@@ -508,10 +506,6 @@ export const ToolGroupCard = memo(function ToolGroupCard({
   const mcpAppPreviews = tools.filter(
     (t) => t.status === "done" && t.uiPayload != null,
   );
-
-  function previewNeedsJavaScript(payload: RenderHtmlPayload): boolean {
-    return /<script\b|on[a-z]+\s*=|javascript:/i.test(payload.html);
-  }
 
   return (
     <div ref={transcriptRow(control)} data-chat-entry-index={entryIndex} data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
@@ -635,9 +629,9 @@ export const ToolGroupCard = memo(function ToolGroupCard({
             <div key={p.toolUseId} className="space-y-2">
               <HtmlPreview
                 payload={p.payload}
-                requiresScripts={previewNeedsJavaScript(p.payload)}
-                autoOpen={autoOpenHtmlToolIds.has(p.toolUseId)}
-                autoOpenKey={p.toolUseId}
+                toolUseId={p.toolUseId}
+                sessionId={sessionId}
+                justFinished={finishedHtmlToolIds.has(p.toolUseId)}
               />
             </div>
           ))}

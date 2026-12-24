@@ -84,7 +84,7 @@ export function createRemoteEnvironmentViews(sender: Pick<OwnComputerSender, "op
       // Not "persist:": the session cookie goes with the window.
       const own = session.fromPartition(`remote-environment:${pairingId}`);
       // The tailnet reaches the computer; a proxy of this one, set by hand, by the system or by a PAC file, does not. Nothing else is loaded here.
-      await desktopProxy().goDirect(own);
+      await desktopProxy().setOwnProxy(own, { mode: "direct" });
       own.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }, ({ url }, answer) => answer({ cancel: new URL(url).origin !== origin }));
       // Its copy buttons write to this computer's clipboard. Reading it, and everything else, stays refused.
       const mayWrite = (permission: string, from: string | undefined, isMainFrame: boolean) =>

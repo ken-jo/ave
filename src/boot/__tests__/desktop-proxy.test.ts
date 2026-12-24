@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PROXY_USER, proxySettingFake } from "../../__tests__/support/password-proxy.js";
 import { clearRejectedProxyCredentials } from "../../permissions/upstream-proxy.js";
+import { installHtmlPreviewPartitionBlock } from "../../main/html-preview-partition.js";
 import { DesktopProxy } from "../desktop-proxy.js";
 
 const fakeSession = () => ({
@@ -52,6 +53,37 @@ describe("the proxy setting on Electron sessions", () => {
     expect(main.closeAllConnections).toHaveBeenCalledTimes(2);
     expect(proxy.version).toBeGreaterThan(version);
     expect(onChange).toHaveBeenCalledOnce();
+  });
+
+  it.each(["before", "after"])("never reaches the session of rendered pages, set up %s the setting is followed", async (order) => {
+    const page = {
+      ...fakeSession(), webRequest: { onBeforeRequest: vi.fn() }, setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(),
+      setDevicePermissionHandler: vi.fn(), on: vi.fn(),
+    };
+    const main = fakeSession();
+    const ordinary = fakeSession();
+    const proxy = new DesktopProxy(() => main, () => undefined);
+    const setting = proxySettingFake(3128);
+    proxy.addSession(ordinary);
+    const setUp = () => installHtmlPreviewPartitionBlock(proxy, {
+      fromPartition: () => { proxy.addSession(page); return page as unknown as Electron.Session; },
+    });
+    if (order === "before") await setUp();
+    await proxy.follow(setting, () => undefined);
+    if (order === "after") await setUp();
+    const closing = { proxyRules: "http://127.0.0.1:9", proxyBypassRules: "<-loopback>" };
+    expect(page.setProxy).toHaveBeenLastCalledWith(closing);
+    expect(ordinary.setProxy).toHaveBeenLastCalledWith(expect.objectContaining(FIXED));
+
+    const calls = page.setProxy.mock.calls.length;
+    setting.state.setting.mode = "system";
+    setting.changed();
+    await vi.waitFor(() => expect(ordinary.setProxy).toHaveBeenLastCalledWith({ mode: "system" }));
+    setting.state.setting.mode = "manual";
+    setting.changed();
+    await vi.waitFor(() => expect(ordinary.setProxy).toHaveBeenLastCalledWith(expect.objectContaining(FIXED)));
+    expect(page.setProxy).toHaveBeenCalledTimes(calls);
+    expect(page.setProxy).toHaveBeenLastCalledWith(closing);
   });
 
   it("leaves open connections alone when neither the route nor the password changed", async () => {

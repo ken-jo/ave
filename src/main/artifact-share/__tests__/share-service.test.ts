@@ -15,7 +15,7 @@ vi.mock("../../../lib/logger.js", () => {
 });
 
 function shareInput(mode: ArtifactShareMode, minutes: number | null = 15): CheckedShareStart {
-  const checked = checkShareStart({ mode, minutes, title: "Page", content: { kind: "html", html: "<p>shown</p>", allowScripts: false } });
+  const checked = checkShareStart({ mode, minutes, title: "Page", content: { kind: "html", html: "<p>shown</p>" } });
   if (!checked) throw new Error("not shareable");
   return checked;
 }
