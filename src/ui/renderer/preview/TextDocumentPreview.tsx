@@ -5,6 +5,8 @@ import { useTranslation } from "../../../i18n/react.js";
 import type { ObservationBinding, AgentObservationEvent, DocumentObservationStatus } from "../../../shared/agent-observation.js";
 import type { ChatPreviewTarget } from "./preview-targets.js";
 import { defaultAppOpenErrorKey, resolveIpcErrorKey } from "../format-ipc-error.js";
+import { ShareArtifactButtons } from "../artifact-share/ShareArtifactButtons.js";
+import { renderedMarkdownContent } from "../artifact-share/share-markdown.js";
 import { FileInfoCard } from "./FileInfoCard.js";
 import { PreviewContent, resolvePreviewRenderer } from "./preview-renderers.js";
 import { PreviewDocumentFooter, PreviewDocumentHeader, PreviewDocumentLiveStrip, pathParts, previewFormatLabel, workspaceRelativePath } from "./preview-document-chrome.js";
@@ -43,6 +45,7 @@ export function TextDocumentPreview({ target, sessionId, observe }: {
   observe: boolean;
 }) {
   const { t } = useTranslation();
+  const container = useRef<HTMLDivElement>(null);
   const { startLine, endLine } = target;
   const selected = startLine !== undefined && endLine !== undefined;
   const inlineText = selected ? undefined : target.inlineText;
@@ -157,7 +160,9 @@ export function TextDocumentPreview({ target, sessionId, observe }: {
   const changes = new Map(state.phase === "ok" ? state.changes.map((change) => [change.line, change]) : []);
   const lineCount = inlineText !== undefined ? inlineText.split(/\r\n|\r|\n/).length
     : state.phase === "ok" && !state.image ? state.lineCount : undefined;
-  return <div className="space-y-2" data-testid="chat-side-panel-file-preview">
+  const image = state.phase === "ok" ? state.image : undefined;
+  const sharesMarkdown = state.phase === "ok" && inlineText === undefined && passiveKind === "markdown" && !sourceVisible && !state.truncated;
+  return <div ref={container} className="space-y-2" data-testid="chat-side-panel-file-preview">
     <PreviewDocumentHeader path={state.phase === "ok" ? state.path : target.path} workspaceRoot={target.workspaceRoot}
       canOpenExternal={target.canOpenExternal || (inlineText === undefined && !selected && state.phase === "ok" && previewSupportsExternalOpen(state.path))}
       copyValue={copyValue} copyContent onReload={inlineText === undefined ? () => setRevision((current) => current + 1) : undefined}
@@ -189,6 +194,10 @@ export function TextDocumentPreview({ target, sessionId, observe }: {
           </span>;
         })}
       </pre> : <PreviewContent descriptor={{ text: state.content, path: state.path }} onRendered={acknowledgeRendered} />}
+    {image || sharesMarkdown ? <div className="flex flex-wrap gap-2">
+      <ShareArtifactButtons title={pathParts(target.path).name}
+        content={() => image ? { kind: "image", dataUrl: image.dataUrl } : renderedMarkdownContent(container.current)} />
+    </div> : null}
     <PreviewDocumentFooter><span>{previewFormatLabel(target.path)}{lineCount !== undefined ? ` · ${t("chatPreviewRail.documentLineCount", { count: lineCount })}` : ""}</span>
       {state.phase === "ok" && state.truncated ? <Badge variant="outline" className="px-1 py-0 text-tiny" data-testid="chat-side-panel-file-truncated">{t("chatPreviewRail.filePreviewTruncated")}</Badge> : null}
     </PreviewDocumentFooter>

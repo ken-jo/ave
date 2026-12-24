@@ -56,8 +56,8 @@ describe("stage workspace session contract", () => {
     expect(bashSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(1);
     // The parser and the workload each capture the session once and use it for both policies.
     expect(powershellSection.match(/const sessionId = boundarySessionOf\(ctx\);/gu)).toHaveLength(2);
-    // The workload also checks that its prepared read belongs to the calling session.
-    expect(powershellSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(3);
+    // The workload also checks that its prepared read belongs to the calling session, and whether that session is held to its folder.
+    expect(powershellSection.match(/boundarySessionOf\(ctx\)/gu)).toHaveLength(4);
     expect(shellTools.match(/deriveSandboxWritePaths\(\{[\s\S]*?\}, sessionId\)/gu)).toHaveLength(3);
     const windowsRunner = powershellSection.slice(powershellSection.indexOf("async function spawnPowerShellInMxc("), powershellSection.indexOf("async function spawnPowerShell("));
     expect(windowsRunner.match(/createAveHomeBoundarySnapshot\(/gu)).toEqual(["createAveHomeBoundarySnapshot("]);
@@ -69,7 +69,7 @@ describe("stage workspace session contract", () => {
     const prepareRead = powershellSection.slice(powershellSection.indexOf("export async function prepareContainedPowerShellVariableRead("), powershellSection.indexOf("export async function parsePowerShellAstBeforeCard("));
     expect(prepareRead.match(/createAveHomeBoundarySnapshot\(/gu)).toEqual(["createAveHomeBoundarySnapshot("]);
     expect(prepareRead).toContain("const boundary = createAveHomeBoundarySnapshot(pinned.sessionId);");
-    expect(prepareRead).toContain("const policy = boundary.run(() => observeMxcShellFilesystem({");
+    expect(prepareRead).toContain("const policy = withWindowsRuntimePathFacts(() => boundary.run(() => observeMxcShellFilesystem({");
     expect(prepareRead).toContain("cwdIdentity, filesystem, scan, boundary, policy, refusal,");
     expect(powershellSection).toContain("pinnedContainerParses.set(parsed, { parse: parsed, capability, sessionId });");
     expect(powershellSection).toContain("protectedRead.sessionId !== boundarySessionOf(ctx)");

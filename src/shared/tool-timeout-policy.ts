@@ -47,6 +47,7 @@ export const TOOL_TIMEOUT_POLICY = {
   // A fresh local identity probe bounds synchronous remote authority checks.
   tailnetIdentityProbeMs: 5_000,
   tailnetPortHintMs: 2_000,
+  tailnetOwnComputerRequestMs: 15_000,
   // The path-kind helper answers drive and Documents queries from the OS in milliseconds; this bound only ends a stalled start.
   windowsPathKindQueryMs: 15_000,
   // Confirming a missing admin policy file is a few lstat calls; a healthy boot spends about 50 ms on the whole approval-gate step, helper
@@ -184,6 +185,14 @@ export const TOOL_TIMEOUT_POLICY = {
   // Provider header and streaming-idle waits share this budget; generation-only gateways may legitimately stay silent beyond page-fetch deadlines.
   modelStreamIdleCeilingMs: 300_000,
   suggestedRepliesMs: 15_000,
+  // The connection test of a decision model; a server on this computer may first load several gigabytes.
+  decisionModelCheckMs: 60_000,
+  /** Judging how hard a task is, before the turn starts; the user never waits longer for it. */
+  orchestratorMs: 1_000,
+  /** Checking one tool result, before the model reads it. */
+  safetyFilterMs: 800,
+  /** Finding the passage to show the person; the turn does not wait for it. */
+  safetyFilterPassageMs: 10_000,
   // Permission-rationale model work is separate from normal tool execution and interactive user waits.
   rationaleGenerationMs: 15_000,
   skillMemoryReviewMs: 60_000,

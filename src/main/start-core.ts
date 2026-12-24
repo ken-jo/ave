@@ -54,7 +54,7 @@ export function startCore(
       },
       ...desktop,
     }),
-    startTailnetSurface: (desktop?: Pick<TailnetStart, "tailnetPairedSharingRuntime" | "log">) => maybeStartTailnetObserverServer({
+    startTailnetSurface: (desktop?: Pick<TailnetStart, "tailnetPairedSharingRuntime" | "ownComputers" | "ownComputerJobs" | "remoteEnvironment" | "log">) => maybeStartTailnetObserverServer({
       ...shared,
       encryption,
       getCurrentConversationId: () => services.conversationLoop.getSessionId(),

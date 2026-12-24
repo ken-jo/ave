@@ -23,6 +23,7 @@ import { McpAppView } from "./McpAppView.js";
 import { isToolResultStubContent } from "../../../shared/tool-result-stub.js";
 import { CompactedToolResult } from "./CompactedToolResult.js";
 import { ToolPayloadBlock } from "./ToolPayloadBlock.js";
+import { groupMark, SafetyFilterBadge, SafetyFilterNote } from "./SafetyFilterNote.js";
 import { DocumentToolLink } from "./DocumentToolLink.js";
 import { ScheduleToolResultLine } from "./schedule/ScheduleChatChip.js";
 import { WorkflowTemplateProposalCard } from "./work-board/WorkflowTemplateProposalCard.js";
@@ -305,7 +306,7 @@ function SingleToolInline({
   const { open: expanded, toggle } = useExpansion(control);
   const open = expanded || !!reveal;
   const previousToolRef = useRef({ toolUseId: tool.toolUseId, status: tool.status });
-  const shouldAutoOpenHtml =
+  const htmlJustFinished =
     previousToolRef.current.toolUseId === tool.toolUseId &&
     previousToolRef.current.status === "running" &&
     tool.status === "done";
@@ -328,6 +329,8 @@ function SingleToolInline({
           compactedResultText={tool.result}
           sessionId={sessionId}
         />
+        {tool.safetyFilter ? <div className="px-3 pb-1.5"><SafetyFilterBadge mark={tool.safetyFilter} /></div> : null}
+        <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open />
         <AttachedPermissionReview review={review} className="px-3 pb-1.5" />
       </>
     );
@@ -337,8 +340,6 @@ function SingleToolInline({
     tool.name === "render_html" && tool.status === "done"
       ? parseRenderHtmlResult(tool.result)
       : null;
-  const htmlNeedsJavaScript =
-    htmlPayload != null && /<script\b|on[a-z]+\s*=|javascript:/i.test(htmlPayload.html);
   const fileDiff: FileEditDiffData | null = extractFileEditDiff(tool);
   return (
     <div ref={transcriptRow(control)} data-chat-entry-index={entryIndex} data-transcript-row={control.key} className="min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground">
@@ -367,7 +368,7 @@ function SingleToolInline({
         {isRunning ? (
           <Loader size={12} />
         ) : (
-          <ToolStatusBadge status={tool.status} />
+          tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
         )}
         {isRunning
           ? <RunningDurationBadge startedAt={tool.startedAt} />
@@ -375,6 +376,7 @@ function SingleToolInline({
         {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
       </div>
       <WorkflowOutputRefusal tool={tool} />
+      <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={open} />
       <LiveToolOutput tool={tool} />
       <BrowserCodeIsolationNotice tool={tool} />
       <ToolBrowserPreview tool={tool} />
@@ -401,9 +403,9 @@ function SingleToolInline({
         <div className="space-y-2 border-t px-3 py-2">
           <HtmlPreview
             payload={htmlPayload}
-            requiresScripts={htmlNeedsJavaScript}
-            autoOpen={shouldAutoOpenHtml}
-            autoOpenKey={tool.toolUseId}
+            toolUseId={tool.toolUseId}
+            sessionId={sessionId}
+            justFinished={htmlJustFinished}
           />
         </div>
       )}
@@ -448,7 +450,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
   const previousStatusesRef = useRef<Map<string, string>>(
     new Map(tools.map((tool) => [tool.toolUseId, tool.status])),
   );
-  const autoOpenHtmlToolIds = useMemo(
+  const finishedHtmlToolIds = useMemo(
     () => new Set(
       tools
         .filter((tool) =>
@@ -498,15 +500,12 @@ export const ToolGroupCard = memo(function ToolGroupCard({
     })
     .filter((entry): entry is { toolUseId: string; data: FileEditDiffData } => entry !== null);
 
+  const worst = groupMark(tools);
   const latestPreviewTool = [...tools].reverse().find((tool) => tool.status === "done" && tool.browserPreview !== undefined);
   // MCP Apps §3.2 — collect tools that carry a uiPayload
   const mcpAppPreviews = tools.filter(
     (t) => t.status === "done" && t.uiPayload != null,
   );
-
-  function previewNeedsJavaScript(payload: RenderHtmlPayload): boolean {
-    return /<script\b|on[a-z]+\s*=|javascript:/i.test(payload.html);
-  }
 
   return (
     <div ref={transcriptRow(control)} data-chat-entry-index={entryIndex} data-transcript-row={control.key} className={`min-w-0 w-full max-w-full rounded-md text-dense text-muted-foreground${enter ? " ave-anim-message-in" : ""}`}>
@@ -538,6 +537,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
             {groupStatus === "error" ? t("toolGroupCard.hasErrors") : t("toolGroupCard.done")}
           </Badge>
         )}
+        {!open && worst ? <SafetyFilterBadge mark={worst} /> : null}
         {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
       </button>
       {tools.map(tool => <WorkflowOutputRefusal key={tool.toolUseId} tool={tool} />)}
@@ -573,12 +573,13 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                   {tool.status === "running" ? (
                     <Loader size={12} />
                   ) : (
-                    <ToolStatusBadge status={tool.status} />
+                    tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
                   )}
                   {tool.status === "running"
                     ? <RunningDurationBadge startedAt={tool.startedAt} />
                     : <ToolDurationBadge durationMs={tool.durationMs} />}
                 </div>
+                <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={isExpanded} />
                 <LiveToolOutput tool={tool} />
                 <BrowserCodeIsolationNotice tool={tool} inset="px-2" />
                 <ToolBrowserPreview tool={tool} inset="px-2" />
@@ -628,9 +629,9 @@ export const ToolGroupCard = memo(function ToolGroupCard({
             <div key={p.toolUseId} className="space-y-2">
               <HtmlPreview
                 payload={p.payload}
-                requiresScripts={previewNeedsJavaScript(p.payload)}
-                autoOpen={autoOpenHtmlToolIds.has(p.toolUseId)}
-                autoOpenKey={p.toolUseId}
+                toolUseId={p.toolUseId}
+                sessionId={sessionId}
+                justFinished={finishedHtmlToolIds.has(p.toolUseId)}
               />
             </div>
           ))}

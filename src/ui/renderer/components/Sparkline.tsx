@@ -10,7 +10,10 @@ export function Sparkline({ points, width = 260, height = 48 }: { points: number
     .join(" ");
   return (
     <svg width={width} height={height} className="block">
-      <path d={path} fill="none" stroke="currentColor" strokeWidth={1.5} className="text-primary" />
+      {points.length === 1
+        // A line needs two days.
+        ? <circle cx={width / 2} cy={height / 2} r={3} fill="currentColor" className="text-primary" />
+        : <path d={path} fill="none" stroke="currentColor" strokeWidth={1.5} className="text-primary" />}
     </svg>
   );
 }

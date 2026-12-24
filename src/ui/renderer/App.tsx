@@ -1,3 +1,4 @@
+import { ProxyWidenedNotice } from "./components/ProxyWidenedNotice.js";
 import { isSecondaryMainWindow } from "./utils/main-window-role.js";
 import { isChatNewResetUnavailable, isRefusedChatHistory, type LiveChatHistory } from "../../shared/chat-history-types.js";
 import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } from "./components/project-home/composer-offer.js";
@@ -8,19 +9,23 @@ import { discardDeletedSessionDrafts } from "./state/refused-conversation-drafts
 import { registerProjectAdded, registerProjectListRefresh } from "./utils/project-list-signal.js";
 import { useTranslation } from "../../i18n/react.js";
 import { MAIN_CHAT_GROUP_ID, MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
+import { CrashNotice } from "./components/CrashNotice.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { disposeLiveTerminal } from "./preview/live-terminal-registry.js";
 import { TooltipProvider } from "../../components/ui/tooltip.js";
 import { ThemeProvider } from "./theme/index.js";
 import { OverlayContextProvider, type OverlayItem } from "./context/OverlayContext.js";
 import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-presence.js";
+import { OwnComputerRequestNotice } from "./components/OwnComputerRequestNotice.js";
 import { ReleaseNotice } from "./components/ReleaseNotice.js";
 import type { ReleaseScenarioId } from "../../shared/tour-contract.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
+import { ArtifactShareDialog } from "./artifact-share/ArtifactShareDialog.js";
 import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
 import { Sidebar, type SidebarLaunchKind } from "./components/Sidebar.js";
 import { MarketplaceAnnouncementBanner } from "./components/MarketplaceAnnouncementBanner.js";
+import { IdleMemoryNotice } from "./components/IdleMemoryNotice.js";
 import { DeprecatedModelNotice, RetiredProviderNotice } from "./components/RetiredProviderNotice.js";
 import { NoticeLiveRegion, NoticeToast } from "./components/StatusBar.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "./components/FloatingRightLane.js";
@@ -64,7 +69,7 @@ import { AgentBrowserPipLayer } from "./preview/AgentBrowserPipLayer.js";
 import { attachToComposer } from "./preview/composer-targets.js";
 import { FolderView } from "./components/folder-view/FolderView.js";
 import { stageTerminalCommand } from "./preview/live-terminal-registry.js";
-import { handleFolderViewAtRequests, handleSettingsSectionRequests, handleTerminalAtRequests } from "./utils/app-shell-requests.js";
+import { handleFolderViewAtRequests, handleSettingsSectionRequests, handleTerminalAtRequests, installCommandAt } from "./utils/app-shell-requests.js";
 import { requestModelPicker } from "./utils/model-picker-request.js";
 import { useMainLayout } from "./hooks/use-main-layout.js";
 import { useUnownedPanelTabs } from "./preview/unowned-panel-tabs.js";
@@ -79,7 +84,7 @@ import { useSessionList, useTurnAttention, type SessionSummary } from "./hooks/u
 import { isInlineViewKey, isInstanceViewKey, parseInlineViewKey, type InlineViewKey, type InstanceViewKey, type PluginViewKey } from "../../shared/view-key.js";
 import { COLLAPSED_RAIL_RESERVE, CONTENT_TITLE_INSET, NARROW_DEAD_BAND_PX, RAIL_BAND_LEAD, SHELL_GUTTER, sidebarPushThreshold } from "../../shared/shell-geometry.js";
 import { RecentlyDeniedDialog } from "./dialogs/RecentlyDeniedDialog.js";
-import { PluginBackgroundEffectsPrompt } from "./dialogs/PluginBackgroundEffectsPrompt.js";
+import { BackgroundWorkNotices } from "./components/BackgroundWorkNotices.js";
 import { WelcomeDialog } from "./components/WelcomeDialog.js";
 import { OnboardingEducation } from "./components/OnboardingEducation.js";
 import { GettingStartedRailButton } from "./components/sidebar/GettingStartedRailButton.js";
@@ -170,7 +175,6 @@ import { RemoveProjectDialog } from "./components/sidebar/RemoveProjectDialog.js
 import { formatIpcError } from "./format-ipc-error.js";
 import type { ProjectErrorReporter } from "./hooks/use-add-project-folder.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
-import { subscriptionRuntimeInstallCommand } from "../../shared/subscription-runtime.js";
 import { EnterScope } from "../../components/ui/motion/enter-scope.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { MemoryFixTarget } from "./components/MemoryFixCard.js";
@@ -328,7 +332,8 @@ export function App() {
   const { hydrated: workspaceHydrated } = useMainLayout(api, chatGroups, mainSurfaces);
   // Watch every terminal for attention notifications, including hidden terminals.
   const terminalNotificationTitle = useCallback(() => t("mainPanels.terminalNotificationTitle"), [t]);
-  useTerminalAttentionWatcher(api.terminal, terminalNotificationTitle);
+  const osNotificationsAllowed = useCallback(async () => (await api.getSettings()).alerts?.osNotificationsEnabled !== false, [api]);
+  useTerminalAttentionWatcher(api.terminal, terminalNotificationTitle, osNotificationsAllowed);
 
   /** Window controls address the focused tile, including search, streaming status and tour prefills. */
   // Split along the longer pixel dimension; tree fractions alone cannot identify it.
@@ -1224,7 +1229,7 @@ export function App() {
   // focused pane when the canvas has room, otherwise in that pane, as the folder view's own "open terminal here" does.
   // An install command from settings opens the same way, in the project folder.
   useEffect(() => handleTerminalAtRequests(({ dir, projectRoot: requestedProjectRoot, command, installCommand }) => {
-    const run = installCommand && subscriptionRuntimeInstallCommand(installCommand.runtimeId, installCommand.commandIndex);
+    const run = installCommand && installCommandAt(installCommand);
     const projectRoot = requestedProjectRoot ?? surfaceProjectRoot();
     if (!projectRoot) return;
     const terminal = mainSurfaces.create("terminal", { cwd: dir ?? projectRoot, projectRoot });
@@ -1496,6 +1501,10 @@ export function App() {
     retiredLlmProvider,
     deprecatedLlmModel,
     dismissDeprecatedLlmModel,
+    idleMemoryNoticeVisible,
+    idleMemoryNoticeUndelivered,
+    dueSoonReminderOn,
+    markIdleMemoryNotice,
     subscriptionRuntimePolicy,
     refresh: refreshLlmSettings,
     settingsLoaded,
@@ -1512,6 +1521,15 @@ export function App() {
     : llmReadyWithoutApiKey;
   // Hide billing/context projections until the authoritative runtime snapshot loads.
   const apiUsageProjectionAvailable = settingsLoaded && !subscriptionRuntimeSelected;
+  const handleIdleMemoryNoticeSeen = useCallback(() => {
+    void markIdleMemoryNotice("seen").catch(() => {
+      statusPushToast({ severity: "error", message: t("useSettingsOrchestration.saveFailed") });
+    });
+  }, [markIdleMemoryNotice, statusPushToast, t]);
+  // Not saved means not told: the idle work keeps waiting and the next session records it.
+  const handleIdleMemoryNoticeDelivered = useCallback(() => { void markIdleMemoryNotice("delivered").catch(() => {}); }, [markIdleMemoryNotice]);
+  const openIdleMemorySettings = useCallback(() => navigateToSettingsPath({ tab: "agent-setup", section: "agent-background" }), [navigateToSettingsPath]);
+  const openMemoryView = useCallback(() => setActiveView("memory"), [setActiveView]);
   const effectiveLlmReady = useMemo(
     () => {
       // Subscription readiness alone authorizes sending; pending or failed selections must not fall back to stale API keys.
@@ -1896,6 +1914,7 @@ export function App() {
   }, []);
   const { markReleaseSeen } = onboarding;
   // Seen is recorded once the notes are on screen, not on the click.
+  const openOwnComputers = useCallback(() => navigateToSettingsPath({ tab: "remote-surfaces", section: "remote-own-computers" }), [navigateToSettingsPath]);
   const openReleaseNotes = useCallback((id: ReleaseScenarioId) => navigateToSettingsPath(
     { tab: "getting-started", section: "getting-started-release-notes" },
     () => markReleaseSeen(id),
@@ -1931,6 +1950,7 @@ export function App() {
       case "work-board": handleViewSelectWithDoctor("work-board"); return;
       case "memory": handleViewSelectWithDoctor("memory"); return;
       case "marketplace": navigateToSettingsPath({ tab: "marketplace", section: "marketplace-inventory" }); return;
+      case "agent-setup": navigateToSettingsPath({ tab: "agent-setup" }); return;
       case "document-engine": navigateToSettingsPath({ tab: "about", section: "chat-documents" }); return;
     }
   }, [goToChat, handleViewSelectWithDoctor, navigateToSettingsPath, openProviderSettings, showInstanceView]);
@@ -1964,7 +1984,7 @@ export function App() {
     }
   }, [chatGroups.groups, dismissNewChatNotice, isNewChatGroupBusy, newChatNotice]);
 
-  const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening): Promise<boolean> => {
+  const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening, keepsPickedModel = false): Promise<boolean> => {
     if (!canLaunchNewChat()) return false;
     const groups = chatGroupsRef.current;
     const sourceId = groups.focusedId;
@@ -2078,6 +2098,7 @@ export function App() {
       let unavailable = false;
       const started = await tile.startNewChat(projectPayload, opening, {
         acceptsDraft: id === sourceId,
+        keepsPickedModel: keepsPickedModel && id === sourceId,
         preserveResumeTarget: id !== sourceId && id === MAIN_CHAT_GROUP_ID && !isSecondaryMainWindow(),
         isCurrent: () => isCurrent() && ownsFocus(),
         onUnavailable: () => { unavailable = true; },
@@ -2372,6 +2393,10 @@ export function App() {
   const onNewChatForProject = useCallback((project: { projectRoot?: string; projectName?: string }) => {
     void handleNewChat(project);
   }, [handleNewChat]);
+  /** The project chosen in the composer of an empty chat. */
+  const onChooseChatProject = useCallback((project: { projectRoot?: string; projectName?: string }) => {
+    void handleNewChat(project, undefined, true);
+  }, [handleNewChat]);
   const handleMarketplaceAnnouncementDismiss = useCallback(
     (id: number) => {
       dismissMarketplaceAnnouncement(id).catch((err) => {
@@ -2438,7 +2463,7 @@ export function App() {
     activeProject: activeProject ?? defaultWorkspaceProject,
     workspaceProjects,
     projectName: projectDisplayName,
-    onNewChatForProject,
+    onNewChatForProject: onChooseChatProject,
     onProjectError: handleProjectError,
     pendingAnswers,
   }), [
@@ -2458,7 +2483,7 @@ export function App() {
     commandActions, slashPickerOpen,
     interceptApprovalSentence,
     activeProject, defaultWorkspaceProject, workspaceProjects, projectDisplayName,
-    onNewChatForProject, handleProjectError,
+    onChooseChatProject, handleProjectError,
     pendingAnswers,
   ]);
 
@@ -2605,7 +2630,7 @@ export function App() {
         <GuideShownMark milestone="knowledge-view" shown={paneShown} />
         <GuideCue lesson="memory-v1" shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={`memory:${paneId}`} />
         <MemoryMapView
-          onOpenEmbeddingSettings={() => navigateToSettingsPath({ tab: "chat", section: "memory-embeddings" })}
+          onOpenEmbeddingSettings={() => navigateToSettingsPath({ tab: "agent-setup", section: "memory-embeddings" })}
           api={api}
           project={activeProject ?? defaultWorkspaceProject}
           defaultProject={defaultWorkspaceProject}
@@ -2916,7 +2941,13 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
+          <OwnComputerRequestNotice api={api} onOpen={openOwnComputers} />
+          <IdleMemoryNotice visible={idleMemoryNoticeVisible} dueSoonReminderOn={dueSoonReminderOn} onSeen={handleIdleMemoryNoticeSeen}
+            {...(idleMemoryNoticeUndelivered ? { onDelivered: handleIdleMemoryNoticeDelivered } : {})}
+            onOpenSettings={openIdleMemorySettings} onOpenMemory={openMemoryView} />
           <ReleaseNotice scenarioId={onboarding.releaseNotice} onOpen={openReleaseNotes} onDismiss={markReleaseSeen} />
+          <ProxyWidenedNotice />
+          <CrashNotice />
           <GettingStartedContext.Provider value={gettingStarted}>
           <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest
             ? onboarding.autoTip : null}>
@@ -3453,7 +3484,8 @@ export function App() {
             {/* App-level dialogs that remain available after removing setup flows. */}
             <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
-            <PluginBackgroundEffectsPrompt onNotice={statusPushToast} onOpenPluginSettings={openPluginSettings} />
+            <ArtifactShareDialog />
+            <BackgroundWorkNotices cards={pluginCards} onOpenPluginSettings={openPluginSettings} />
             <WelcomeDialog
               request={onboarding.welcomeRequest}
               workspaceReady={workspaceHydrated}

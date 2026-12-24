@@ -78,6 +78,8 @@ type ConversationState = {
   updatedAt: number | null;
   events: SharedConversationEventEnvelope[];
   assistantText: string;
+  /** What `assistantText` held when the current round began; a replacement covers only that round. */
+  earlierRoundsText: string;
   awaitingLocalApproval: boolean;
 };
 
@@ -211,6 +213,10 @@ export function createSharedConversationProjectionStore(
   };
 
   const onTimelineEvent = (envelope: PlatformConversationEventEnvelope) => {
+    if (envelope.event.kind === "assistant.round.completed") {
+      const current = states.get(envelope.conversationId);
+      if (current) current.earlierRoundsText = current.assistantText;
+    }
     const projected = projectSharedConversationEvent(envelope.event);
     if (!projected) return;
 
@@ -251,6 +257,7 @@ export function createSharedConversationProjectionStore(
       updatedAt: null,
       events: [],
       assistantText: "",
+      earlierRoundsText: "",
       awaitingLocalApproval: false,
     };
     touch(conversationId, state);
@@ -281,10 +288,14 @@ function applySnapshotProjection(
   switch (event.kind) {
     case "turn.started":
       state.assistantText = "";
+      state.earlierRoundsText = "";
       state.awaitingLocalApproval = false;
       return;
     case "assistant.text.delta":
       state.assistantText = appendBounded(state.assistantText, event.text, maxAssistantTextChars);
+      return;
+    case "assistant.text.replaced":
+      state.assistantText = appendBounded(state.earlierRoundsText, event.text, maxAssistantTextChars);
       return;
     case "approval.waiting-local":
       state.awaitingLocalApproval = true;

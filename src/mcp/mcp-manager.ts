@@ -767,8 +767,8 @@ export class McpManager {
     dropExtensionStart(mcpStdioStartKey(serverId));
   }
 
-  async connectServer(config: McpServerConfig, opts: { force?: boolean } = {}): Promise<void> {
-    return this.connectUserServer(config, opts.force ?? false);
+  async connectServer(config: McpServerConfig, opts: { force?: boolean; requested?: boolean } = {}): Promise<void> {
+    return this.connectUserServer(config, opts.force ?? false, undefined, undefined, opts.requested);
   }
 
   private assertSelectedLaunchCurrent(config: McpServerConfig, selected: McpSelection): void {
@@ -784,7 +784,7 @@ export class McpManager {
     }
   }
 
-  private async connectUserServer(input: McpServerConfig, force: boolean, authenticated?: McpOAuthSession, owner?: () => boolean): Promise<void> {
+  private async connectUserServer(input: McpServerConfig, force: boolean, authenticated?: McpOAuthSession, owner?: () => boolean, requested = false): Promise<void> {
     this.assertConfigRecoverable();
     if (!validMcpRoute(input)) throw new Error("invalid-mcp-route: Invalid server confinement setting");
     const config = structuredClone(input);
@@ -924,11 +924,11 @@ export class McpManager {
     if (!stageWindows) this.clients.set(config.id, client);
     let finalizePublication: Promise<void> | undefined;
     try {
-      if (image && owner) await client.connect(undefined, { hostChoice: { owner, image: image.identity } });
+      if (image && owner) await client.connect(undefined, { requested, hostChoice: { owner, image: image.identity } });
       else if (access) {
         const result = await runWithCeiling(signal => client.connect(signal), TOOL_TIMEOUT_POLICY.mcpRequestMaxMs, undefined, "MCP startup");
         if (!result.ok) throw result.error;
-      } else await client.connect();
+      } else await client.connect(undefined, { requested });
       if (epoch !== this.oauthEpoch(config.id)) throw new Error("MCP connection retired");
       if (config.transport === "stdio") this.processes.assertCurrent(client);
       if (oauthSession && oauthSession.getStatus() !== "authenticated") throw new Error("MCP authentication required");
@@ -972,10 +972,11 @@ export class McpManager {
       // A connect that another one overtook leaves the newer waiting start alone.
       if (!explicit && epoch === this.oauthEpoch(config.id) && isExtensionStartConsentRequired(err) && this.unconfinedStarts.get(config.id) === waitedAtEntry) {
         this.unconfinedStarts.set(config.id, config);
+        const recheck = err instanceof TrustedWindowsDesktopRequiredError ? err.recheck : () => probeExtensionStart();
         deferExtensionStart({ key: mcpStdioStartKey(config.id), identity: mcpStdioStartIdentity(config), kind: "mcp-stdio", label: config.id, cause: err.unconfinedCause,
           ...(err instanceof TrustedWindowsDesktopRequiredError
-            ? { trustedWindowsTakeover: err.admission, recheck: err.recheck }
-            : { recheck: () => probeExtensionStart() }),
+            ? { trustedWindowsTakeover: err.admission } : {}),
+          recheck,
           retry: async () => {
             if (this.unconfinedStarts.get(config.id) !== config) return;
             try {
@@ -985,7 +986,8 @@ export class McpManager {
               this.forgetUnconfinedStart(config.id);
               throw error;
             }
-            await this.connectServer(config, stageWindows ? { force } : undefined);
+            // A start that became confined runs without a question; any other one was approved just now.
+            await this.connectServer(config, { force: stageWindows && force, requested: recheck() !== "confined" });
           } });
       }
       logPermissionEvent("mcp_server_connect_failed", { sessionId: permissionLogId("mcp-manager"), serverId: permissionLogId(config.id, "token") }, "warn");
@@ -2623,8 +2625,8 @@ export class McpManager {
         const route = stdioRoute(true, false);
         if (route === "restart" || route === "checking") return { connected: false, pending: route };
       }
-      if (config.sandboxEnabled === false) await this.connectUserServer(config, true, undefined, owner);
-      else await this.connectServer(config, { force: true });
+      if (config.sandboxEnabled === false) await this.connectUserServer(config, true, undefined, owner, true);
+      else await this.connectServer(config, { force: true, requested: true });
       return { connected: true };
     } catch (error) {
       if ((change && !commitOff || approvedFingerprint && !change) && isStopFailure(error)) {
@@ -2692,7 +2694,7 @@ export class McpManager {
     return this.governance.validateServer(config);
   }
 
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision }): Promise<McpConfigMutationResult> {
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision }): Promise<McpConfigMutationResult> {
     // IPC type casts do not validate runtime payloads.
     if (!config?.id || typeof config.id !== "string") {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.invalidServerId")}`);
@@ -2775,7 +2777,7 @@ export class McpManager {
         return { connected: false, requiresTrust: true };
       }
       this.admitConfigEffect();
-      await this.connectServer(normalizedConfig, transaction?.replaceExisting ? { force: true } : undefined);
+      await this.connectServer(normalizedConfig, { force: transaction?.replaceExisting, requested: transaction?.requested });
       return { connected: true };
     } catch (err) {
       if (normalizedConfig.transport === "http" && normalizedConfig.auth === "oauth") {
@@ -2901,7 +2903,7 @@ export class McpManager {
         await this.killSwitch(id);
         return { connected: false, warning: requiresTrust ? "mcp-trust-required" : "mcp-owner-required" };
       }
-      await this.connectServer(updatedConfig, { force: true });
+      await this.connectServer(updatedConfig, { force: true, requested: true });
       return { connected: true };
     } catch (err) {
       const rawMsg = errorMessage(err);

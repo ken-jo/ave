@@ -12,7 +12,7 @@ const PUBLISHER = "publishDocumentEngineState";
 
 it("keeps synchronous child processes out of the macOS status publisher and private route verifier", () => {
   for (const path of [OWNER, "main/codex-executable-location.ts"]) {
-    expect(readFileSync(join(SRC, path), "utf8")).not.toMatch(/\b(?:spawnSync|execFileSync|execSync)\b/u);
+    expect(readFileSync(join(SRC, path), "utf8")).not.toMatch(/\b(?:spawnSync|execFileSync|execSync|spawnProcessSync|execProcessSync)\b/u);
   }
 });
 

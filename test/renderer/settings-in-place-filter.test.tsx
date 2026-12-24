@@ -20,7 +20,7 @@ async function renderSettings(settings = DEFAULT_SETTINGS) {
   Object.assign(api, {
     telegramConnection: { snapshot: vi.fn(async () => ({ ok: false, error: "connection-unavailable" })), onChanged: vi.fn(() => () => undefined) },
     tailnetObserver: { snapshot: vi.fn(async () => ({ ok: false, error: "observer-unavailable" })) },
-    tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })) },
+    tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })), onChanged: vi.fn(() => () => {}) },
     getUsageRange: vi.fn(async () => { throw new Error("Usage fixture unavailable"); }),
   });
   const { ns } = makeMockAveNamespace();
@@ -150,7 +150,7 @@ describe("settings in-place editor", () => {
     expect(view.ns.permission.dirDispatch).toHaveBeenCalledTimes(before);
   });
   it("shows only the changed actual setting rows inside a mixed section", async () => {
-    const settings = structuredClone(DEFAULT_SETTINGS); requiredFixture(settings.features).idlePreferenceRefresh = true;
+    const settings = structuredClone(DEFAULT_SETTINGS); requiredFixture(settings.features).idlePreferenceRefresh = false;
     const view = await renderSettings(settings);
     fireEvent.click(view.getByRole("button", { name: "Modified settings" }));
     const row = (id: string) => requiredFixture(view.container.querySelector<HTMLElement>(`[data-setting-row="${id}"]`));
@@ -163,8 +163,26 @@ describe("settings in-place editor", () => {
     await waitFor(() => expect(view.container.querySelector("fieldset.contents")).not.toBeDisabled());
     expect(_unregisteredSettingsControlsForTest(view.container)).toEqual([]);
     fireEvent.click(view.getByRole("button", { name: "Modified settings" }));
-    clickSettingsTab(view.container, "chat");
+    clickSettingsTab(view.container, "agent-setup");
     await waitFor(() => expect(row("features.idleMemoryConsolidation").hidden).toBe(false));
+  });
+  it("finds one row inside a section that holds others", async () => {
+    const settings = structuredClone(DEFAULT_SETTINGS);
+    settings.llm.compactionModelSelection = { vendor: "claude", model: "summary-model" };
+    const view = await renderSettings(settings);
+    const isShown = (section: string) => {
+      const node = requiredFixture(view.container.querySelector<HTMLElement>(`[data-settings-section="${section}"]`));
+      return node.closest("[hidden]") === null;
+    };
+    const expectOnlySummary = () => waitFor(() => {
+      expect(isShown("llm-compaction")).toBe(true);
+      expect(isShown("llm-memory-manager")).toBe(false);
+    });
+    fireEvent.click(view.getByRole("button", { name: "Modified settings" }));
+    await expectOnlySummary();
+    fireEvent.click(view.getByRole("button", { name: "Modified settings" }));
+    fireEvent.change(view.getByRole("searchbox", { name: "Search settings" }), { target: { value: "conversation summary" } });
+    await expectOnlySummary();
   });
   it("mounts the panels again for a second search without re-reading what the editor already holds", async () => {
     const view = await renderSettings();
@@ -192,13 +210,13 @@ describe("settings in-place editor", () => {
     watch.disconnect();
     // Every panel was loaded by the first search, so mounting them again asks no store for credentials or the judge, and
     // reads the settings document only where a section re-reads it on purpose: permissions refreshes its whole view after each
-    // change, and remote surfaces re-reads gates that have no change event whenever a row opens or closes.
+    // change, and the connections page re-reads gates that have no change event when it opens and whenever a row opens or closes.
     expect(view.api.hasApiKey.mock.calls.length).toBe(before.hasApiKey);
     expect(view.api.hasWebApiKey.mock.calls.length).toBe(before.hasWebApiKey);
     expect(view.ns.permission.judgeGet.mock.calls.length - before.judgeGet).toBe(0);
     expect(view.api.getSettingsDefaults.mock.calls.length).toBe(before.defaults);
     expect(Object.values(view.mcp).map((read) => read.mock.calls.length)).toEqual(before.mcp);
-    expect(settingsReaders.filter((stack) => !/(PermissionsTab|RemoteSurfacesTab)\.tsx/.test(stack))).toEqual([]);
+    expect(settingsReaders.filter((stack) => !/(PermissionsTab|RemoteSurfacesTab)\.tsx|use-connections\.ts/.test(stack))).toEqual([]);
     expect(lockEngaged).toBe(false);
   });
 });

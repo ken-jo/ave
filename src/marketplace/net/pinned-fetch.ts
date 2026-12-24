@@ -6,7 +6,11 @@ import { connect as netConnect, isIP, isIPv4, type Socket } from "node:net";
 import { Readable } from "node:stream";
 import { connect as tlsConnect, getCACertificates } from "node:tls";
 import { NetworkGuardError, classifyAddress, type AddressCheckedFetch } from "../../core/network-guard.js";
+import { errorMessage } from "../../shared/error-message.js";
 import { raceWithAbort } from "../../shared/abortable-deadline.js";
+import type { EgressRelayRoute } from "../../permissions/egress-relay/relay.js";
+import { basicAuthorization } from "../../permissions/upstream-proxy.js";
+import { DoorRefusal, refusedBy, signIn } from "../../main/proxy-door.js";
 import { MarketplaceError } from "../errors.js";
 
 type ProxyKind = "DIRECT" | "PROXY" | "HTTPS" | "SOCKS5" | "SOCKS4";
@@ -22,6 +26,8 @@ export interface PinnedFetchOptions {
   checkBeforeRequest?: (signal?: AbortSignal) => Promise<void>;
   lookup?: (host: string, signal?: AbortSignal) => Promise<readonly string[]>;
   resolveProxy?: (url: string, signal?: AbortSignal) => Promise<string>;
+  /** The proxy entered in Ave. While it answers, `resolveProxy` is not asked. */
+  enteredRoutes?: (url: string) => Promise<readonly EgressRelayRoute[] | undefined>;
   /** Trust uses bundled roots plus the OS certificate store unless explicitly supplied. */
   ca?: () => readonly string[];
 }
@@ -29,6 +35,13 @@ export interface PinnedFetchOptions {
 async function defaultLookup(host: string): Promise<readonly string[]> {
   const answers = await dns.lookup(host, { all: true, verbatim: true });
   return answers.map((answer) => answer.address);
+}
+
+type EnteredProxy = Exclude<EgressRelayRoute, { kind: "direct" }>;
+
+/** The entered proxy in the form that {@link routeFromPac} reads, so both take the same way. */
+function pacEntry(route: EgressRelayRoute): string {
+  return route.kind === "direct" ? "DIRECT" : `${route.kind === "https" ? "HTTPS" : "PROXY"} ${authority(route.host, route.port)}`;
 }
 
 let defaultCa: readonly string[] | null = null;
@@ -43,6 +56,10 @@ function bare(host: string): string {
 
 function proxyFailure(host: string, entry: string, message: string): MarketplaceError {
   return new MarketplaceError("SOURCE_UNREACHABLE", `${message} (${entry})`, { detail: { reason: "proxy", host, proxy: entry } });
+}
+
+function enteredProxyFailure(host: string, error: unknown): MarketplaceError {
+  return new MarketplaceError("SOURCE_UNREACHABLE", errorMessage(error), { detail: { reason: "entered-proxy", host } });
 }
 
 export function routeFromPac(pac: string, targetHost: string): ProxyRoute {
@@ -75,9 +92,17 @@ function abortError(): Error {
   return new DOMException("This operation was aborted", "AbortError");
 }
 
+/** A connection can end while it waits for its turn, and that is not announced again. */
+function endedWhileWaiting(socket: Socket, signal: AbortSignal | undefined): Error | undefined {
+  if (signal?.aborted) return abortError();
+  return socket.destroyed ? new Error("the proxy closed the connection before the request") : undefined;
+}
+
 /** Consume only proxy-handshake bytes, leaving subsequent response bytes in the socket. */
 function readBytes(socket: Socket, count: number | "head", signal: AbortSignal | undefined): Promise<Buffer> {
   return new Promise<Buffer>((resolve, reject) => {
+    const over = endedWhileWaiting(socket, signal);
+    if (over) return void reject(over);
     let buffered = Buffer.alloc(0);
     const done = (error: Error | null, value?: Buffer) => {
       socket.off("data", onData);
@@ -165,12 +190,27 @@ function authority(host: string, port: number): string {
   return `${name}:${port}`;
 }
 
-async function connectTunnel(socket: Socket, host: string, port: number, entry: string, signal: AbortSignal | undefined): Promise<void> {
+/** One request through the entered proxy; it waits while another one finds out whether the password is right. */
+async function askEntered<T extends { status: number }>(proxy: EnteredProxy, host: string, signal: AbortSignal | undefined, ask: () => Promise<T>): Promise<T> {
+  try {
+    return await raceWithAbort(signIn(proxy, ask), signal);
+  } catch (error) {
+    throw error instanceof DoorRefusal ? enteredProxyFailure(host, error) : error;
+  }
+}
+
+async function connectTunnel(socket: Socket, host: string, port: number, entry: string, signal: AbortSignal | undefined, entered?: EnteredProxy): Promise<void> {
   const target = authority(host, port);
-  socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n\r\n`);
-  const head = (await readBytes(socket, "head", signal)).toString("latin1");
-  const status = /^HTTP\/1\.[01] (\d{3})/u.exec(head);
-  if (!status || status[1] !== "200") throw proxyFailure(host, entry, `the proxy refused the tunnel to ${target}: ${head.split("\r\n")[0] ?? ""}`);
+  const password = entered?.auth ? `Proxy-Authorization: ${basicAuthorization(entered.auth)}\r\n` : "";
+  const ask = async () => {
+    socket.write(`CONNECT ${target} HTTP/1.1\r\nHost: ${target}\r\n${password}\r\n`);
+    const head = (await readBytes(socket, "head", signal)).toString("latin1");
+    return { head, status: Number(/^HTTP\/1\.[01] (\d{3})/u.exec(head)?.[1] ?? 0) };
+  };
+  const { head, status } = await (entered ? askEntered(entered, host, signal, ask) : ask());
+  if (status === 200) return;
+  if (entered) throw enteredProxyFailure(host, refusedBy(entered, status));
+  throw proxyFailure(host, entry, `the proxy refused the tunnel to ${target}: ${head.split("\r\n")[0] ?? ""}`);
 }
 
 async function socks5(socket: Socket, host: string, port: number, entry: string, signal: AbortSignal | undefined): Promise<void> {
@@ -212,18 +252,21 @@ function toResponse(response: IncomingMessage, method: string): Response {
   });
 }
 
-function exchange(socket: Socket, url: URL, absoluteForm: boolean, init: RequestInit): Promise<Response> {
+function exchange(socket: Socket, url: URL, absoluteForm: boolean, init: RequestInit, auth?: EnteredProxy["auth"]): Promise<Response> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
   const defaultPort = url.protocol === "https:" ? "443" : "80";
   headers.set("host", url.port && url.port !== defaultPort ? `${url.hostname}:${url.port}` : url.hostname);
   headers.set("connection", "close");
+  if (auth) headers.set("proxy-authorization", basicAuthorization(auth));
   const outgoing: Record<string, string> = {};
   headers.forEach((value, key) => {
     outgoing[key] = value;
   });
   return new Promise<Response>((resolve, reject) => {
     const signal = init.signal ?? undefined;
+    const over = endedWhileWaiting(socket, signal);
+    if (over) return void reject(over);
     const request = httpRequest({
       method,
       path: absoluteForm ? url.href : `${url.pathname}${url.search}`,
@@ -286,19 +329,32 @@ export function createPinnedFetch(options: PinnedFetchOptions = {}): AddressChec
     throw last;
   };
 
+  const enteredRoute = async (url: URL, signal: AbortSignal | undefined): Promise<EgressRelayRoute | undefined> => {
+    if (!options.enteredRoutes) return undefined;
+    try {
+      return (await raceWithAbort(options.enteredRoutes(url.href), signal))?.[0];
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      // Held back after a refusal, or unusable; never a reason to connect directly.
+      throw enteredProxyFailure(url.hostname, error);
+    }
+  };
+
   return async (rawUrl, init, select) => {
     const url = new URL(rawUrl);
     const https = url.protocol === "https:";
     const port = url.port ? Number(url.port) : https ? 443 : 80;
     const signal = init.signal ?? undefined;
     signal?.throwIfAborted();
-    const pac = options.resolveProxy ? await raceWithAbort(options.resolveProxy(url.href, signal), signal) : "DIRECT";
+    const entered = await enteredRoute(url, signal);
+    const pac = entered ? pacEntry(entered) : options.resolveProxy ? await raceWithAbort(options.resolveProxy(url.href, signal), signal) : "DIRECT";
     signal?.throwIfAborted();
     const entry = (pac.split(";")[0] ?? "").trim();
     const route = routeFromPac(pac, url.hostname);
 
     let socket: Socket;
     let absoluteForm = false;
+    const usedProxy = entered && entered.kind !== "direct" ? entered : undefined;
     if (route.kind === "DIRECT") {
       socket = await connectFirst(select(await resolve(url.hostname, signal)), port, signal);
     } else {
@@ -308,12 +364,26 @@ export function createPinnedFetch(options: PinnedFetchOptions = {}): AddressChec
       if (target !== null && target.length === 0) {
         throw new MarketplaceError("SOURCE_UNREACHABLE", `${url.hostname} has no IPv4 address for the SOCKS4 proxy`, { detail: { reason: "dns", host: url.hostname } });
       }
-      socket = await connectFirst(proxyAnswers(proxy.host, await resolve(proxy.host, signal)), proxy.port, signal);
+      const reach = async () => {
+        const plain = await connectFirst(proxyAnswers(proxy.host, await resolve(proxy.host, signal)), proxy.port, signal);
+        if (route.kind !== "HTTPS") return plain;
+        try {
+          return await tls(plain, proxy.host, trust(), signal);
+        } catch (error) {
+          plain.destroy();
+          throw error;
+        }
+      };
       try {
-        if (route.kind === "HTTPS") socket = await tls(socket, proxy.host, trust(), signal);
+        socket = await reach();
+      } catch (error) {
+        if (!usedProxy || signal?.aborted || error instanceof MarketplaceError) throw error;
+        throw enteredProxyFailure(url.hostname, new Error(`the configured proxy ${authority(proxy.host, proxy.port)} could not be reached: ${errorMessage(error)}`));
+      }
+      try {
         if (route.kind === "SOCKS5") await socks5(socket, url.hostname, port, entry, signal);
         else if (route.kind === "SOCKS4") await socks4(socket, target![0]!, port, url.hostname, entry, signal);
-        else if (https) await connectTunnel(socket, url.hostname, port, entry, signal);
+        else if (https) await connectTunnel(socket, url.hostname, port, entry, signal, usedProxy);
         else absoluteForm = true;
       } catch (error) {
         socket.destroy();
@@ -332,6 +402,18 @@ export function createPinnedFetch(options: PinnedFetchOptions = {}): AddressChec
       socket.destroy();
       throw error;
     }
-    return exchange(socket, url, absoluteForm, init);
+    if (!absoluteForm || !usedProxy) return exchange(socket, url, absoluteForm, init);
+    let response: Response;
+    try {
+      response = await askEntered(usedProxy, url.hostname, signal, () => exchange(socket, url, absoluteForm, init, usedProxy.auth));
+    } catch (error) {
+      socket.destroy();
+      throw error;
+    }
+    if (response.status === 407) {
+      await response.body?.cancel();
+      throw enteredProxyFailure(url.hostname, refusedBy(usedProxy, 407));
+    }
+    return response;
   };
 }

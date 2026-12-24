@@ -12,6 +12,8 @@
         "@ai-sdk/openai": "4.0.123",
         "@ai-sdk/openai-compatible": "~3.0.104",
         "@ai-sdk/otel": "^1.0.195",
+        "@ai-sdk/provider-utils": "~5.0.91",
+        "@ai-sdk/typesafe-ai": "3.0.50",
         "@ave/shell-parser-runtime": "file:resources/shell-parser",
         "@cosmos.gl/graph": "3.6.2",
         "@huggingface/tokenizers": "0.2.0",
@@ -164,6 +166,8 @@
     "@ai-sdk/provider": ["@ai-sdk/provider@4.0.40", "", { "dependencies": { "json-schema": "^0.4.0" } }, "sha512-NtOF+ZFG6L1LIADoPAWy3yKMJgUOMlnB26eF/Qo9G5rMT6QkorqjJ03jX+i0t0Qm8fpC6ZkL7cInn92r6cmngA=="],
 
     "@ai-sdk/provider-utils": ["@ai-sdk/provider-utils@5.0.91", "", { "dependencies": { "@ai-sdk/provider": "4.0.40", "@standard-schema/spec": "^1.1.0", "@workflow/serde": "4.1.0", "eventsource-parser": "^3.1.1" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-gNjTUeXwwvVjZuHLl8jYBmrimK8Z8ah7ZoLkZmvDlHXImUEvMfMKT3S2rQRG1jBPxXXRYFygmC5X1cNoeUnSTg=="],
+
+    "@ai-sdk/typesafe-ai": ["@ai-sdk/typesafe-ai@3.0.50", "", { "dependencies": { "@ai-sdk/provider": "4.0.40", "@ai-sdk/provider-utils": "5.0.91" }, "peerDependencies": { "zod": "^3.25.76 || ^4.1.8" } }, "sha512-S0793QQ3KmxobEJ/0r6ltPmO0F9pcmOTefVc3uvzwx0Kvin0Wv9mlVNKqvAC/7TF+/Xo/z2GXAVDLF53x0vR7A=="],
 
     "@alloc/quick-lru": ["@alloc/quick-lru@5.2.0", "", {}, "sha512-UrcABB+4bUrFABwbluTIBErXwvbsU/V7TZWfmbgJfbkwiBuziS9gxdODUyuiecfdGQ85jglMW6juS3+z5TsKLw=="],
 

@@ -4,7 +4,7 @@ The Telegram bridge lets one Telegram private DM reach one active Ave
 conversation. It is off until an owner turns it on, and it is intentionally
 separate from the loopback `/v1` API, A2A, and Tailnet services.
 
-It is configured in `Settings → Connections → Remote surfaces`, receives
+It is configured in `Settings → Connections → Other`, receives
 updates over an outbound long poll (`getUpdates`), opens no port and no public
 endpoint, and pairs through a one-time code sent to the bot. (An earlier
 environment-configured webhook deployment mode was removed; the desktop

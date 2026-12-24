@@ -120,7 +120,8 @@ type RationaleTaint =
   | "queue-auto"
   | "surface-user"
   | "tailnet-surface"
-  | "platform-bridge";
+  | "platform-bridge"
+  | "own-computer";
 
 export interface RationaleEligibilityProvenance {
   startedFromUserKeyboard: boolean;
@@ -814,11 +815,11 @@ function normalizeAndSealRiskVerdict(
 
 const TOOL_TRUST_ORIGINS: readonly string[] = [
   "user-keyboard", "plugin-emitted", "app-emitted", "mcp-prompt-emitted", "plugin-prompt-emitted",
-  "llm-tool-arg", "agent-message", "file-content", "queue-auto", "surface-user", "tailnet-surface", "platform-bridge",
+  "llm-tool-arg", "agent-message", "file-content", "queue-auto", "surface-user", "tailnet-surface", "platform-bridge", "own-computer",
 ];
 const RATIONALE_TAINTS: readonly string[] = [
   "none", "file-content", "app-emitted", "plugin-emitted",
-  "mcp-prompt-emitted", "plugin-prompt-emitted", "agent-message", "queue-auto", "surface-user", "tailnet-surface", "platform-bridge",
+  "mcp-prompt-emitted", "plugin-prompt-emitted", "agent-message", "queue-auto", "surface-user", "tailnet-surface", "platform-bridge", "own-computer",
 ];
 
 export function assertExactOwnKeys(value: object, expected: readonly string[], label: string): void {

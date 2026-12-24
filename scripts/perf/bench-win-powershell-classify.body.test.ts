@@ -46,20 +46,20 @@ const helperRuns = vi.hoisted(() => ({
   // Whole pinWindowsPaths calls from other modules: helper request plus the helper lock and image check around it.
   pins: [] as Array<{ at: number; ms: number }>, pinDepth: 0,
 }));
-vi.mock("node:child_process", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:child_process")>();
-  const execFileSync = ((file: string, ...rest: unknown[]) => {
+vi.mock("../../src/shared/sync-process.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../src/shared/sync-process.js")>();
+  const execProcessSync: typeof actual.execProcessSync = (file, ...rest) => {
     const started = performance.now();
     try {
-      return (actual.execFileSync as (file: string, ...args: unknown[]) => unknown)(file, ...rest);
+      return actual.execProcessSync(file, ...rest);
     } finally {
       if (/ave-path-kind\.exe$/iu.test(file)) {
         if (helperRuns.sessionDepth > 0) helperRuns.sessionSpawned = true;
         else helperRuns.runs.push({ at: started, ms: performance.now() - started, spawned: true, warm: false });
       }
     }
-  }) as typeof actual.execFileSync;
-  return { ...actual, execFileSync, default: { ...actual, execFileSync } };
+  };
+  return { ...actual, execProcessSync };
 });
 vi.mock("../../src/shared/windows-boot-path-facts.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../src/shared/windows-boot-path-facts.js")>();

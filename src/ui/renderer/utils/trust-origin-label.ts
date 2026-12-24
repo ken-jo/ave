@@ -17,6 +17,8 @@ export function trustOriginLabel(origin: string | undefined): string {
       return t("trustOriginLabel.tailnetSurface");
     case "platform-bridge":
       return t("trustOriginLabel.platformBridge");
+    case "own-computer":
+      return t("trustOriginLabel.ownComputer");
     case "agent-message":
       return t("trustOriginLabel.agentMessage");
     default:

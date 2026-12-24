@@ -8,7 +8,10 @@ import {
 } from "../../shared/subscription-runtime.js";
 import type { StreamCollectResult } from "./stream-collector.js";
 
-type CompletedSubscriptionRound = Extract<StreamCollectResult, { kind: "ok" }>;
+type CompletedSubscriptionRound = Pick<
+  Extract<StreamCollectResult, { kind: "ok" }>,
+  "text" | "thought" | "thinkingBlocks" | "toolCalls" | "subscriptionUsage"
+>;
 
 export interface SubscriptionUsageCollector {
   record(

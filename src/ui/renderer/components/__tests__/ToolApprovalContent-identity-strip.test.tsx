@@ -42,6 +42,16 @@ describe("ToolApprovalContent identity strip", () => {
     expect(primary.compareDocumentPosition(screen.getByTestId("approval-tool-identity")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
+  it("names the computer whose job asks, and only then", () => {
+    setLocale("ko");
+    // A coded reason hides the host's own sentence; the computer is named all the same.
+    const { unmount } = renderApproval({ ...baseRequest(), reasonCode: "protected-path", requestingComputer: "laptop" }, vi.fn());
+    expect(screen.getByTestId("approval-from-computer")).toHaveTextContent("laptop에서 맡긴 일");
+    unmount();
+    renderApproval(baseRequest(), vi.fn());
+    expect(screen.queryByTestId("approval-from-computer")).toBeNull();
+  });
+
   it.each(["write_file", "edit_file", "append_file"])("frames %s around its path", (toolName) => {
     renderApproval({ ...baseRequest(), toolName, toolCategory: "write", args: { path: "/workspace/report.md", content: "updated" } }, vi.fn());
     expect(screen.getByTestId("approval-action-title")).toHaveTextContent(t("toolApprovalDialog.fileActionTitle"));

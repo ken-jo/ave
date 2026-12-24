@@ -255,8 +255,10 @@ export interface ExecutionStageContext {
   turnMessageId: string | undefined;
   memoryWriteTainted: boolean | undefined;
   memoryExternalToolResult: true | undefined;
+  earlierOutsideContent: ExecuteOptions["earlierOutsideContent"];
   a2aCausalContext: A2AAgentCausalContext | undefined;
   toolResultChunkReader: ExecuteOptions["toolResultChunkReader"];
+  checkToolResult: ExecuteOptions["checkToolResult"];
   toolResultTokenCap: ExecuteOptions["toolResultTokenCap"];
   toolOutputCaptureFactory?: ExecuteOptions["toolOutputCaptureFactory"];
   executionCwd: string;
@@ -329,8 +331,10 @@ export async function executeAuthorizedToolInvocation(
     turnMessageId,
     memoryWriteTainted,
     memoryExternalToolResult,
+    earlierOutsideContent,
     a2aCausalContext,
     toolResultChunkReader,
+    checkToolResult,
     toolResultTokenCap: requestedToolResultTokenCap,
     toolOutputCaptureFactory,
     executionCwd,
@@ -533,6 +537,8 @@ export async function executeAuthorizedToolInvocation(
   let indeterminateSettlementTracked = false;
   let interruptionReason: "ceiling" | "user-abort" | undefined;
   let settledToolDetail: SettledToolDetail | undefined;
+  /** The host refused an effect of the call, so its text is the host's own. */
+  let isRefusalText = false;
   let holdOperationLeaseForFinalBoundary = false;
   let pluginAuthLifecycleSettled = false;
   const completePluginAuthSuccess = (result: unknown): void => {
@@ -965,6 +971,7 @@ export async function executeAuthorizedToolInvocation(
               ...(turnMessageId === undefined ? {} : { turnMessageId }),
               ...(memoryWriteTainted === undefined ? {} : { memoryWriteTainted }),
               ...(memoryExternalToolResult === undefined ? {} : { memoryExternalToolResult }),
+              ...(earlierOutsideContent === undefined ? {} : { earlierOutsideContent }),
               ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
               ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
               abortSignal: stepSignal,
@@ -1122,6 +1129,8 @@ export async function executeAuthorizedToolInvocation(
       ...(toolResultChunkReader
         ? { [TOOL_RESULT_CHUNK_READER_METADATA_KEY]: toolResultChunkReader }
         : {}),
+      // Without the answer the tool takes the text for outside content.
+      ...(toolUse.name === "agent_spawn" && tool.source === "builtin" && earlierOutsideContent?.() === false ? { earlierOutsideContent: false } : {}),
       ...(toolUse.name === "agent_send"
         && tool.source === "builtin"
         && spawnDepth === 1
@@ -1504,6 +1513,11 @@ export async function executeAuthorizedToolInvocation(
     };
     if (!await refreshRemoteControllerBoundToSession(invocationPermissionContext.remoteControllerAuthority, sessionId)) throw new Error("remote-controller-revoked");
     if (context.refreshApprovedInvocation && !await context.refreshApprovedInvocation()) throw new Error("Approval authority expired");
+    // Rule "Work after reading" lets the command start; a host it then contacts is decided with the floor of the turn.
+    const liftedFloor = invocationPermissionContext.onlyFileReads
+      ? { code: "other-principal" as const, reason: "This principal requires local approval for the action." } : undefined;
+    // Only a contained start keeps outside content away until a network contact reports it.
+    if (commandRoute !== undefined && commandRoute.kind !== "contained") invocationPermissionContext.onOtherCommandContent?.();
     let execution: ReturnType<Tool["execute"]>;
     try {
       execution = runWithToolExecutionCwd(executionCwd, () =>
@@ -1514,7 +1528,8 @@ export async function executeAuthorizedToolInvocation(
               ...(attendedHostDecision ? { assertShellAttendance } : {}),
               executionCwd,
               abortSignal: signal,
-              permissionContext: { admissionDenial: permissionResult?.pipelineRequest?.admissionDenial, floor: permissionResult?.pipelineRequest?.floor, exfiltration: permissionResult?.pipelineRequest?.exfiltration, manualRerun: invocationPermissionContext.manualRerun, ownerUnattended: invocationPermissionContext.ownerUnattended, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, permissionStoreError: invocationPermissionContext.permissionStoreError },
+              permissionContext: { admissionDenial: permissionResult?.pipelineRequest?.admissionDenial, floor: permissionResult?.pipelineRequest?.floor ?? liftedFloor, exfiltration: permissionResult?.pipelineRequest?.exfiltration, manualRerun: invocationPermissionContext.manualRerun, ownerUnattended: invocationPermissionContext.ownerUnattended, remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority, permissionStoreError: invocationPermissionContext.permissionStoreError },
+              ...(invocationPermissionContext.onOtherCommandContent ? { onNetworkContact: invocationPermissionContext.onOtherCommandContent } : {}),
               approvalSurface: invocationPermissionContext.approvalSurface,
               unattributedApproval: invocationPermissionContext.unattributedApproval,
               toolName: toolUse.name,
@@ -1700,6 +1715,7 @@ export async function executeAuthorizedToolInvocation(
   } else if (effectPermissionRefusal !== undefined) {
     permissionResult = effectPermissionRefusal;
     content = effectPermissionRefusal.reason;
+    isRefusalText = true;
     isError = true;
     terminationReason = "error";
   } else if (outcome.ok) {
@@ -1948,6 +1964,24 @@ export async function executeAuthorizedToolInvocation(
       );
     } else if (!holdOperationLeaseForFinalBoundary) {
       operationExecutionLease?.release();
+    }
+  }
+
+  // The safety filter reads what the tool brought back before hooks, history and the model do. It decides nothing about the call.
+  const isToolText = settledToolDetail !== undefined || (!isRefusalText && interruptionReason === undefined);
+  const checked = isToolText ? await checkToolResult?.({ name: toolUse.name, input: finalInput, content, tokenCap: resultTokenCap, signal: abortSignal }) : undefined;
+  if (checked) {
+    meta.safetyFilter = checked.mark;
+    if (checked.content !== undefined) {
+      content = checked.content;
+      settledToolDetail = undefined;
+    }
+    if (checked.held) {
+      image = undefined;
+      uiPayload = undefined;
+      rawResult = undefined;
+      // The saved full output is dropped with it, so no later read finds it.
+      outputArtifact = undefined;
     }
   }
 

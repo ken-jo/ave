@@ -22,6 +22,9 @@ import type {
   TailnetPairingDeviceStatus,
   TailnetSurfaceServer,
 } from "../api/tailnet-surface-server.js";
+import type { AnswerPaired } from "./own-computer-tailscale-way.js";
+import type { OwnComputerReceiver } from "./own-computer-receiver.js";
+import type { RemoteEnvironmentIngress } from "../api/tailnet-remote-environment.js";
 import type { TailnetWorkDecisions } from "./tailnet-work-decisions.js";
 import {
   DEFAULT_TAILNET_OBSERVER_PORT,
@@ -163,6 +166,9 @@ export interface StartTailnetObserverServerOptions {
   readonly tailnetControllerReceiptStore?: TailnetControllerReceiptStore;
   // Host-owned P2 pairing runtime. `null` explicitly means boot setup failed; the listener must not silently construct a distinct runtime for itself.
   readonly tailnetPairedSharingRuntime?: TailnetPairedSharingRuntime | null;
+  readonly ownComputers?: OwnComputerReceiver;
+  readonly ownComputerJobs?: AnswerPaired;
+  readonly remoteEnvironment?: RemoteEnvironmentIngress;
   readonly env?: NodeJS.ProcessEnv;
   readonly log?: (message: string) => void;
   // Where automatic own-device grants are recorded. The listener's log is a developer-facing stream; an admission that skipped the approval click belongs
@@ -701,6 +707,9 @@ async function startForBoot(
             },
           },
         }),
+    ...(options.ownComputers === undefined ? {} : { ownComputers: options.ownComputers }),
+    ...(options.remoteEnvironment === undefined ? {} : { remoteEnvironment: options.remoteEnvironment }),
+    ...(options.ownComputerJobs === undefined ? {} : { ownComputerJobs: options.ownComputerJobs }),
     ...(config.controllerEnabled
       ? {
           controller: {

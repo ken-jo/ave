@@ -20,8 +20,10 @@ is a separate, host-owned derived index:
 - use the overview in its own bounded prompt section (with a reserved share
   for global and exact-project scope), while the existing query-aware selection
   continues to provide detailed source notes;
-- make automatic LLM consolidation opt-in because it sends local source memory
-  to the configured model provider. Provider prompts do not contain local
+- automatic LLM consolidation is on by default (owner decision 2026-12-23; it
+  was opt-in before). It sends local source memory to the configured model
+  provider, so a notice says so once, and every change is listed and can be
+  undone. Provider prompts do not contain local
   source paths or filenames. Manual consolidation remains available.
 
 Generated overviews carry V1 optional derivation metadata with a canonical
@@ -30,7 +32,7 @@ pre-generation fingerprint while holding the memory-index lock. A changed
 source immediately hides the old overview from prompts until a later refresh
 succeeds.
 
-Idle maintenance is an in-process `IDLE_SCAN` opt-in while Ave is running,
+Idle maintenance is an in-process `IDLE_SCAN` listener while Ave is running,
 not a wall-clock or nightly cron. It handles only eligible active global and
 current-project raw sources, not every memory or `MEMORY.md`.
 
@@ -43,7 +45,7 @@ current-project raw sources, not every memory or `MEMORY.md`.
 3. Add a consolidation service that creates only derived overviews, with DLP,
    reference-data fencing, idle throttling, and no automatic deletion.
 4. Serialize idle preference refresh and consolidation through one coordinator
-   to avoid concurrent provider calls; default the new idle setting to off.
+   to avoid concurrent provider calls; the idle settings are on by default.
 5. Expose a manual, host-guarded refresh action and settings toggle, then cover
    storage, prompt, idle, IPC, and renderer contracts with focused tests.
 

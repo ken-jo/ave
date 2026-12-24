@@ -33,7 +33,7 @@ export function createMainWindowHost(options: BaseWindowConstructorOptions, pref
       params: params as unknown as Record<string, string>,
     });
     if (attach.result === "blocked" || attach.result === "refused") {
-      log.warn({ src: params.src, partition: params.partition, owner: attach.owner }, "blocked webview attach");
+      log.warn({ src: String(params.src ?? "").slice(0, 200), partition: params.partition, owner: attach.owner }, "blocked webview attach");
     }
     // A refused element never attaches again, so the document that mounted it must replace it; without this notice its tab
     // stays dead for every later address.

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { expect, test } from "@playwright/test";
+import { CHANNELS } from "../../../src/contract/app-contract.js";
+import { sendRendererEvent } from "./renderer-events.js";
 import { inspectBrowserTarget } from "./browser-native-target.js";
 import { launchUiLayerFixture } from "./browser-ui-layer-fixture.js";
 import { unscaledAreaCaptureSize } from "./browser-area-capture-size.js";
@@ -33,10 +35,16 @@ if (process.platform === "darwin" || process.platform === "win32") {
         assert(reopenedNotificationBounds);
         await clickExposedAction(fixture, [reopenedNotificationBounds]);
         await expect(notifications).toHaveCount(0);
+        await sendRendererEvent(fixture.app, page, CHANNELS.plugins.installResult, { slug: "inbox-focus-check", success: true });
+        await expect(page.getByTestId("notification-bell-unread")).toBeVisible();
         await bell.focus();
         await bell.press("Enter");
         await expect(notifications).toBeVisible();
         await expect(notifications).toBeFocused();
+        const notice = notifications.getByTestId("notification-history-row").filter({ hasText: "inbox-focus-check" });
+        await expect(notice).toBeVisible();
+        await page.keyboard.press("Enter");
+        await expect(notice).toBeVisible();
         await page.keyboard.press("Escape");
         await expect(notifications).toHaveCount(0);
         await expect(bell).toBeFocused();

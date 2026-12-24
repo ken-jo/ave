@@ -138,8 +138,6 @@ export interface PrepareMxcShellLaunchInput {
   /** Host-side policy evidence for the contained payload. Parser children do not request this scan. */
   readonly protectedReadScan?: MxcProtectedReadScan;
   readonly preparedReadPolicy?: ReturnType<typeof observeMxcShellFilesystem>;
-  /** Keep one warm path-facts session across the seal's synchronous build, the dispatch checks and the release verifies. Every pin still runs. Parser launches set it together with rowScope. */
-  readonly holdPathFactsSession?: boolean;
 }
 
 /**
@@ -359,8 +357,6 @@ const MXC_TIMEOUT_MARGIN_MS = 30_000;
  */
 export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, lifecycle: ContainedShellLifecycle): Promise<MxcShellLaunch> {
   const markTiming = input.markParserTiming ?? input.markTiming;
-  // Synchronous only: the session scope must not span an await.
-  const pathFacts = <T>(check: () => T): T => input.holdPathFactsSession === true ? withWindowsRuntimePathFacts(check) : check();
   const issuedHome = issuedContainerHome(input.sandboxHome);
   const capability = detectMxcShellCapability();
   if (capability === undefined) throw new Error("Container shell route is unavailable");
@@ -389,20 +385,27 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   }
   input.markParserTiming?.("launcher-verified");
   const { preparedReadPolicy } = input;
+  const held = unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) !== undefined;
+  // The first policy below already holds a repository that was handed over, so it is refused here and not only left out later.
+  if (held && input.enclosingRepository !== undefined) throw new Error("A shell held to its folder cannot take the repository around it");
   if (preparedReadPolicy !== undefined) {
     if (input.protectedReadScan === undefined || preparedReadPolicy.observation.home !== input.sandboxHome
         || preparedReadPolicy.observation.cwd !== resolvePathForPolicy(input.cwd)
         || JSON.stringify(preparedReadPolicy.observation.gitDiscovery) !== JSON.stringify(input.gitDiscovery)) {
       throw new Error("Contained read policy no longer matches the launch");
     }
-    preparedReadPolicy.seal.verify();
+    withWindowsRuntimePathFacts(() => preparedReadPolicy.seal.verify());
   }
   // A parser launch runs no command code.
   if (input.rowScope === undefined) lifecycle.defer(holdGitFolders(input.filesystem.allowWrite));
-  const baseline = preparedReadPolicy ?? pathFacts(() => observeMxcShellFilesystem(input, assertRuntimeRoot, issuedHome));
+  // An added folder that overlaps the repository keeps what it opens by itself; the repository is left out, also when the caller found it.
+  const { enclosingRepository: handedOver, ...withoutRepository } = input;
+  const overlapped = handedOver !== undefined && input.gitDiscovery !== undefined && input.protectedReadScan === undefined
+    && !enclosingRepositoryFitsWrites(handedOver, input.gitDiscovery.project, input.filesystem.allowWrite);
+  const baseline = preparedReadPolicy
+    ?? withWindowsRuntimePathFacts(() => observeMxcShellFilesystem(overlapped ? withoutRepository : input, assertRuntimeRoot, issuedHome));
   // The scan of a protected read covers exactly its prepared policy, so nothing may widen that policy here.
-  const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined || input.protectedReadScan !== undefined
-    || unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) ? undefined
+  const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined || input.protectedReadScan !== undefined || held ? undefined
     : input.enclosingRepository ?? await discoverEnclosingRepository(input.gitDiscovery.project, input.cwd, lifecycle.signal);
   assertAdmission();
   markTiming?.("sandbox-prep");
@@ -430,7 +433,8 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   if (accepted !== undefined && input.gitDiscovery !== undefined && hostSupportsVacantGitRows()
     && enclosingRepositoryFitsWrites(accepted, input.gitDiscovery.project, input.filesystem.allowWrite)) {
     try {
-      const candidate = observeMxcShellFilesystem({ ...input, enclosingRepository: accepted }, assertRuntimeRoot, issuedHome);
+      const candidate = withWindowsRuntimePathFacts(() =>
+        observeMxcShellFilesystem({ ...input, enclosingRepository: accepted }, assertRuntimeRoot, issuedHome));
       const candidateRequest = requestFor(candidate, accepted);
       if (selectMxcEnclosingRequest(request, candidateRequest) === candidateRequest) {
         // Each hold pins every named ancestor, including the linked carrier and common directory.
@@ -440,8 +444,10 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
           if (hold === undefined) throw new Error("Enclosing repository directory hold failed");
           holds.push(hold);
         }
-        accepted.verify();
-        candidate.seal.verify();
+        withWindowsRuntimePathFacts(() => {
+          accepted.verify();
+          candidate.seal.verify();
+        });
         if (holds.some(hold => !hold.isHeld())) throw new Error("Enclosing repository directory hold was lost");
         selected = candidate;
         request = candidateRequest;
@@ -461,7 +467,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     }
   }
   const { observation: { grants }, seal, assertGitPathsCurrent } = selected;
-  const assertDispatch = (sealed: boolean): void => pathFacts(() => withLocalityDecision(() => {
+  const assertDispatch = (sealed: boolean): void => withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
     assertAdmission();
     if (sealed) seal.verify();
     if (holds.some(hold => !hold.isHeld())) throw new Error("Enclosing repository directory hold was lost");
@@ -479,7 +485,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
       if (egress.active) input.assertDelivery?.();
     }),
     assertBeforeRelease: () => withLocalityDecision(() => {
-      if (input.protectedReadScan === undefined) pathFacts(() => seal.verify());
+      if (input.protectedReadScan === undefined) withWindowsRuntimePathFacts(() => seal.verify());
       else assertDispatch(true);
     }),
   });
@@ -515,15 +521,15 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
     proxyPort: listener.port,
     get watchedNotice() { return watchedNotice; },
     activate: (assertSpawnDirectory) => {
-      const assertStillValid = (): void => pathFacts(() => {
+      const assertStillValid = (): void => {
         assertDispatch(!piped);
         assertSpawnDirectory?.();
-      });
-      if (claim === undefined) withLocalityDecision(assertStillValid);
-      else withLocalityDecision(() => {
+      };
+      withWindowsRuntimePathFacts(() => withLocalityDecision(() => {
+        if (claim === undefined) { assertStillValid(); return; }
         assertGitPathsCurrent();
         claim.start(assertStillValid);
-      });
+      }));
       const observation = observeWindowsBackend("container", "shell");
       egress.activate();
       input.markParserTiming?.("seal-verified-at-activation");

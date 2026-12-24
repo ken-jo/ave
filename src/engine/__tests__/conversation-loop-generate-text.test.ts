@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
+import { finalizeAfterRoundCap } from "../turn/query-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams,
 } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT } from "../llm/output-token-limit.js";
+import { generateTextForRoute, generateTextOnCachedPrefix } from "../turn/provider.js";
 import { estimateTokens } from "../../shared/token-estimate.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
@@ -97,6 +99,18 @@ describe("ConversationLoop.generateText", () => {
     expect(result).toBe("안녕하세요");
   });
 
+  it("returns the final text when the provider takes a part back", async () => {
+    const events: StreamEvent[] = [
+      { type: "text_delta", text: "draft" },
+      { type: "text_replaced", text: "" },
+      { type: "text_delta", text: "answer" },
+      { type: "message_complete", stopReason: "end_turn" },
+    ];
+    await expect(buildLoop(new FakeProvider(events)).generateText("prompt")).resolves.toBe("answer");
+    await expect(finalizeAfterRoundCap({ provider: new FakeProvider(events), model: "m", systemPrompt: "s", messages: [] }))
+      .resolves.toMatchObject({ text: "answer" });
+  });
+
   it("결과의 선후행 공백을 trim 한다", async () => {
     const provider = new FakeProvider([
       { type: "text_delta", text: "  답변" },
@@ -169,6 +183,26 @@ describe("ConversationLoop.generateText", () => {
     expect(provider.streamClosed).toBe(true);
     expect(provider.observedOutputLimitAbort).toBe(true);
     expect(estimateTokens(result)).toBeLessThanOrEqual(12);
+  });
+
+  it("rejects an answer the provider ended at its limit when the caller needs a whole one", async () => {
+    const events: StreamEvent[] = [{ type: "text_delta", text: "- 결론부터\n- 금요일" }, { type: "message_complete", stopReason: "max_tokens" }];
+    await expect(buildLoop(new FakeProvider(events)).generateText("prompt", "system", undefined, { outputTokenLimit: 1_600, rejectCutOff: true }))
+      .rejects.toMatchObject({ name: "CutOffAnswerError", text: "- 결론부터\n- 금요일" });
+    await expect(buildLoop(new FakeProvider(events)).generateText("prompt", "system", undefined, { outputTokenLimit: 1_600 })).resolves.toContain("금요일");
+    await expect(buildLoop(new OutputCapAbortProvider()).generateText("prompt", "system", undefined, { outputTokenLimit: 5, rejectCutOff: true }))
+      .rejects.toMatchObject({ name: "CutOffAnswerError" });
+  });
+
+  it("carries the cut-off request through both compaction transports", async () => {
+    const events: StreamEvent[] = [{ type: "text_delta", text: "## Goal\n보고서" }, { type: "message_complete", stopReason: "max_tokens" }];
+    const provider = new FakeProvider(events);
+    const llm = fakeLlmSettings({ model: "gpt-5.4-mini" }) as unknown as Parameters<typeof generateTextForRoute>[1];
+    const cut = { name: "CutOffAnswerError", text: "## Goal\n보고서" };
+    await expect(generateTextOnCachedPrefix(provider, llm,
+      { systemPrompt: "system", messages: [], tools: [], model: "gpt-5.4-mini" }, "summarize", undefined, 4_000, undefined, true)).rejects.toMatchObject(cut);
+    await expect(generateTextForRoute(provider, llm, "summarize", "system", undefined,
+      { outputTokenLimit: 4_000, rejectCutOff: true })).rejects.toMatchObject(cut);
   });
 
   it("still throws when the caller-owned signal aborts a capped generation", async () => {

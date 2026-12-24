@@ -14,9 +14,8 @@ import {
 import { SettingsSection } from "../PageShell.js";
 import { useNotifySaved } from "../../context/SavedToastContext.js";
 import { PERMISSION_JUDGE_CACHE_KEY, useSettingsControls, useSettingsEditor } from "../../context/SettingsEditorContext.js";
-import {
-  SystemSubagentModelSelect,
-} from "../../tabs/LlmTab.js";
+import { useSavedModelListsChange } from "../../hooks/use-model-catalog.js";
+import { SystemSubagentModelSelect } from "../SystemSubagentModelSelect.js";
 
 type JudgeStage = PermissionJudgeSettings["chain"][number];
 type JudgeTransport = "builtin-llm" | "command" | "url";
@@ -35,7 +34,7 @@ function transportFor(stage: JudgeStage): JudgeTransport {
   return stage.provider === "builtin-llm" ? "builtin-llm" : stage.external?.url !== undefined ? "url" : "command";
 }
 
-export function PermissionJudgeContent({ reviewerModeInvalid = false }: { reviewerModeInvalid?: boolean }) {
+export function PermissionJudgeContent({ reviewerModeInvalid = false, onOpenProviders }: { reviewerModeInvalid?: boolean; onOpenProviders?: (() => void) | undefined }) {
   const { t } = useTranslation();
   const notifySaved = useNotifySaved();
   const [snapshot, setSnapshot] = useState<PermissionJudgeSnapshot | null>(null);
@@ -53,7 +52,8 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false }: { review
   const dirtyRef = useRef(false);
   const editRevisionRef = useRef(0);
   // The first read may take the judge answer the settings view already holds; a retry or a change event asks again.
-  const editorCache = useSettingsEditor()?.cache;
+  const editor = useSettingsEditor();
+  const editorCache = editor?.cache;
 
   useEffect(() => {
     if (busyRef.current) return;
@@ -92,6 +92,13 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false }: { review
     if (dirtyRef.current) setExternalChange(true);
     else setReadAttempt((attempt) => attempt + 1);
   }), []);
+
+  useSavedModelListsChange(editor?.settings, () => {
+    const read = () => window.ave.permission.judgeGet();
+    void (editorCache ? editorCache.load(PERMISSION_JUDGE_CACHE_KEY, read) : read()).then((result) => {
+      if (result.ok) setSnapshot((current) => current && { ...current, modelOptions: result.modelOptions });
+    }).catch(() => {});
+  });
 
   function reload() {
     dirtyRef.current = false;
@@ -264,6 +271,7 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false }: { review
                   : t("permissionJudge.followChatModel")}
                 placeholder={t("permissionJudge.followChatModel")}
                 unavailableLabel={t("permissionJudge.modelUnavailableFacts")}
+                onOpenProvider={onOpenProviders}
                 onChange={(model) => void persist({ model: model ?? null })}
               />
               <p className="text-micro text-muted-foreground">{t("permissionJudge.reviewerModelHelp")}</p>
@@ -343,6 +351,7 @@ export function PermissionJudgeContent({ reviewerModeInvalid = false }: { review
                               unsetLabel={t("permissionJudge.currentReviewer")}
                               placeholder={t("permissionJudge.currentReviewer")}
                               unavailableLabel={t("permissionJudge.modelUnavailableFacts")}
+                              onOpenProvider={onOpenProviders}
                               onChange={(model) => {
                                 const { model: _previousModel, ...rest } = stage;
                                 updateStage(index, model ? { ...rest, model } : rest);
