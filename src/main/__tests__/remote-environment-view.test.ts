@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const electron = vi.hoisted(() => ({ windows: [] as unknown[], cleared: vi.fn(async () => undefined), fromPartition: vi.fn() }));
+const electron = vi.hoisted(() => ({ windows: [] as unknown[], cleared: vi.fn(async () => undefined), fromPartition: vi.fn(), asking: vi.fn(), fetch: vi.fn(async () => undefined) }));
 
 const app = new EventEmitter();
 vi.mock("electron", () => ({
@@ -14,13 +14,14 @@ vi.mock("electron", () => ({
 
 import { proxySettingFake } from "../../__tests__/support/password-proxy.js";
 import { desktopProxy } from "../../boot/desktop-proxy-sessions.js";
+import { securitySettingsGestures } from "../../ipc/security-settings-gesture.js";
 import { createRemoteEnvironmentViews } from "../remote-environment-view.js";
 
 let loads: (url: string) => Promise<void>;
 
 class PageView {
   webContents = Object.assign(new EventEmitter(), {
-    setWindowOpenHandler: vi.fn(), loadURL: vi.fn((url: string) => loads(url)), focus: vi.fn(), isDestroyed: (): boolean => false, close: vi.fn(),
+    id: 7,    setWindowOpenHandler: vi.fn(), loadURL: vi.fn((url: string) => loads(url)), focus: vi.fn(), isDestroyed: (): boolean => false, close: vi.fn(),
   });
   readonly setBounds = vi.fn();
   constructor(readonly options: { webPreferences: Record<string, unknown> }) {}
@@ -54,7 +55,8 @@ beforeEach(() => {
   electron.windows.length = 0;
   loads = async () => undefined;
   electron.cleared.mockClear();
-  electron.fromPartition.mockReturnValue({ setProxy: vi.fn(async () => undefined), webRequest: { onBeforeRequest: vi.fn() }, setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(), clearStorageData: electron.cleared });
+  electron.fetch.mockClear();
+  electron.fromPartition.mockReturnValue({ setProxy: vi.fn(async () => undefined), fetch: electron.fetch, webRequest: { onBeforeRequest: electron.asking }, setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(), clearStorageData: electron.cleared });
 });
 
 describe("the window that shows an opened computer", () => {
@@ -84,6 +86,31 @@ describe("the window that shows an opened computer", () => {
     const event = { preventDefault: vi.fn() };
     shown()[0]?.page.webContents.emit("will-attach-webview", event, {}, { partition: "persist:ave-side-browser", src: "https://example.com/" });
     expect(event.preventDefault).toHaveBeenCalledOnce();
+  });
+
+  it("vouches once for a real press here, and never for what the screen says of itself", async () => {
+    await views().open("p1");
+    const contents = shown()[0]?.page.webContents as EventEmitter & { id: number };
+    securitySettingsGestures.observe(contents as never);
+    const ask = async (webContentsId: number | undefined = contents.id) => {
+      const answer = vi.fn();
+      electron.asking.mock.lastCall?.[1]({ url: "https://office.example.ts.net/environment/pressed?call=one", webContentsId }, answer);
+      await vi.waitFor(() => expect(answer).toHaveBeenCalledOnce());
+      return answer.mock.lastCall?.[0].cancel;
+    };
+    expect(await ask()).toBe(true);
+    expect(electron.fetch).not.toHaveBeenCalled();
+    contents.emit("before-mouse-event", {}, { type: "mouseUp" });
+    expect(await ask()).toBe(true);
+    expect(await ask()).toBe(true);
+    expect(electron.fetch).toHaveBeenCalledExactlyOnceWith("https://office.example.ts.net/environment/pressed",
+      { method: "POST", headers: { "sec-ave-press": "1" }, body: "one" });
+    // This process's own request, which has no page.
+    electron.asking.mock.lastCall?.[1]({ url: "https://office.example.ts.net/environment/pressed" }, (reply: { cancel: boolean }) => { expect(reply.cancel).toBe(false); });
+    contents.emit("before-input-event", {}, { type: "keyDown", isAutoRepeat: false });
+    contents.emit("blur");
+    expect(await ask()).toBe(true);
+    expect(electron.fetch).toHaveBeenCalledOnce();
   });
 
   it("lets the other computer's screen neither paste into a page nor press keys in it", async () => {

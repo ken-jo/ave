@@ -1,6 +1,5 @@
 /** What this window shares or is about to share. The share itself lives in the main process; the number is read from there each time. */
 import { useSyncExternalStore } from "react";
-import { refusedFromAfar } from "../utils/main-window-role.js";
 import type { ArtifactShareApi, ArtifactShareContent, ArtifactShareMinutes, ArtifactShareMode, ArtifactShareSnapshot, ArtifactShareStartResult } from "../../../shared/artifact-share.js";
 
 /** The artifact as the person saw it at the click. */
@@ -59,8 +58,6 @@ export function useArtifactShare(): ShareView {
 }
 
 export function openShareDialog(draft?: ShareDraft): void {
-  // A link opens at the computer that made the artifact, and only a click there opens it.
-  if (refusedFromAfar()) return;
   if (draft && view.snapshot.state === "ended") prepareShareAgain();
   update({ dialogOpen: true, installing: false, ...(draft ? { draft } : {}) });
 }

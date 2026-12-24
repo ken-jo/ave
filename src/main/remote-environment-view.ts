@@ -7,6 +7,8 @@ import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
 import { escapeHtml } from "../shared/escape-html.js";
 import { BAND_EDGE_PAD, BAND_LEAD_PAD_DARWIN, CHROME_BAND_HEIGHT, MAIN_WINDOW_MIN_WIDTH, TRAFFIC_LIGHT_POSITION } from "../shared/shell-geometry.js";
+import { REMOTE_PRESS_HEADER, REMOTE_PRESS_PATH } from "../shared/remote-environment-wire.js";
+import { securitySettingsGestures } from "../ipc/security-settings-gesture.js";
 import type { OwnComputerOpened } from "../shared/own-computers.js";
 import type { OwnComputerSender } from "./own-computer-sender.js";
 import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
@@ -96,7 +98,17 @@ export function createRemoteEnvironmentViews(sender: Pick<OwnComputerSender, "op
       const own = session.fromPartition(`remote-environment:${pairingId}`);
       // The tailnet reaches the computer; a proxy of this one, set by hand, by the system or by a PAC file, does not. Nothing else is loaded here.
       await desktopProxy().setOwnProxy(own, { mode: "direct" });
-      own.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }, ({ url }, answer) => answer({ cancel: new URL(url).origin !== origin }));
+      const pressed = `${origin}/environment/${REMOTE_PRESS_PATH}`;
+      own.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }, ({ url, webContentsId }, answer) => {
+        const to = new URL(url);
+        const contents = views.get(pairingId)?.page.webContents;
+        if (to.origin + to.pathname !== pressed || webContentsId !== contents?.id) return answer({ cancel: to.origin !== origin });
+        // The page only names a call. Whether the person pressed anything here is for this process to say, once for each press.
+        if (!contents || !securitySettingsGestures.spend(contents)) return answer({ cancel: true });
+        void own.fetch(pressed, { method: "POST", headers: { [REMOTE_PRESS_HEADER]: "1" }, body: to.searchParams.get("call") ?? "" })
+          .catch((err: unknown) => log.warn({ err }, "a press did not reach the opened computer"))
+          .finally(() => answer({ cancel: true }));
+      });
       // Its copy buttons write to this computer's clipboard. Reading it, and everything else, stays refused.
       const mayWrite = (permission: string, from: string | undefined, isMainFrame: boolean) =>
         permission === "clipboard-sanitized-write" && isMainFrame && from !== undefined && URL.canParse(from) && new URL(from).origin === origin;

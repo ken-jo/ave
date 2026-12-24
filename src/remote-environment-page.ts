@@ -3,10 +3,10 @@
 import { CHANNELS } from "./contract/app-contract.js";
 import { MAIN_WINDOW_ROLE_QUERY_KEY, REMOTE_MAIN_WINDOW_ROLE, REMOTE_REFUSAL_EVENT } from "./shared/main-window-role.js";
 import { parseTerminalDataEvent } from "./shared/terminal-session.js";
-import { REMOTE_REFUSALS_SAID } from "./shared/remote-environment-access.js";
+import { REMOTE_PRESSED_CALLS, REMOTE_REFUSALS_SAID } from "./shared/remote-environment-access.js";
 import { createRemoteCallLine } from "./shared/remote-call-line.js";
 import {
-  decodeRemote, ONLY_AT_THIS_COMPUTER, REMOTE_PAGE_START_META, REMOTE_PAGE_TOKEN_HEADER, type RemotePageStart, type RemoteStreamLine,
+  decodeRemote, ONLY_AT_THIS_COMPUTER, REMOTE_PAGE_START_META, REMOTE_PAGE_TOKEN_HEADER, REMOTE_PRESS_PATH, type RemotePageStart, type RemoteStreamLine,
 } from "./shared/remote-environment-wire.js";
 
 type Listener = (event: object, ...args: unknown[]) => void;
@@ -194,11 +194,17 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   // Its output is kept at the opened computer as long as the shell runs.
   if (channel === CHANNELS.terminal.keep) return Promise.resolve({ ok: true });
   if (channel === CHANNELS.terminal.input && !connected) return Promise.resolve({ ok: false, error: "not-connected" });
+  const pressed = REMOTE_PRESSED_CALLS.has(channel);
+  // Kept for a line that comes back, it would be carried out long after the press.
+  if (pressed && !connected) return Promise.reject(invokeError(channel, "not-connected"));
   calls += 1;
   const id = `${pagePrefix}-${calls}`;
   return new Promise((resolve, reject) => {
     waiting.set(id, { channel, resolve, reject });
-    ask({ id, channel, args });
+    const send = () => ask({ id, channel, args });
+    // Without the press the opened computer refuses the call.
+    if (pressed) void post(`${REMOTE_PRESS_PATH}?call=${id}`, "", line.signal).then(send, send);
+    else send();
   });
 }
 

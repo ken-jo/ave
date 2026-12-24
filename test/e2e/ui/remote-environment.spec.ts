@@ -7,6 +7,7 @@ import { createOwnComputerSender } from "../../../src/main/own-computer-sender.j
 import type { OwnComputerRecords } from "../../../src/main/own-computer-records.js";
 import { later, MODEL, startModel } from "./answering-model.js";
 import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
+import { writePretendNgrok } from "./pretend-ngrok.js";
 import { startServe } from "./pretend-serve.js";
 import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, teardownSeededElectron } from "./seeded-electron.js";
 
@@ -71,6 +72,7 @@ test("a paired computer opens this one, works and answers there as the remote us
   const bin = testInfo.outputPath("cli");
   await mkdir(bin, { recursive: true });
   await writeFile(join(bin, process.platform === "win32" ? "tailscale.exe" : "tailscale"), "", { mode: 0o700 });
+  const { started } = await writePretendNgrok(bin, testInfo.outputPath("tunnels.txt"));
   const port = await freePort();
   const office = await launchSeededElectron({
     mainEntry: fileURLToPath(new URL("./tailnet-phone-cli-fixture.mjs", import.meta.url)),
@@ -261,15 +263,18 @@ test("a paired computer opens this one, works and answers there as the remote us
       await expect(office.page.getByTestId("ask-user-question-card")).toHaveCount(0);
     });
 
-    await test.step("a page made there opens here, takes the keyboard, and stays while the line is broken", async () => {
-      await say("Make a page");
-      await expect(laptop.getByText("The page is made.")).toBeVisible();
+    const openMadePage = async () => {
       const open = laptop.getByTestId("html-preview-open");
       // Finished work folds itself away, and the page's card with it.
       await expect(async () => {
-        if (!await open.isVisible()) await laptop.getByRole("button", { name: /^작업 완료/u }).last().click();
+        if (!await open.isVisible()) await laptop.getByRole("button", { name: /^작업 완료/u }).last().click({ timeout: 2_000 });
         await open.click({ timeout: 2_000 });
       }).toPass();
+    };
+    await test.step("a page made there opens here, takes the keyboard, and stays while the line is broken", async () => {
+      await say("Make a page");
+      await expect(laptop.getByText("The page is made.")).toBeVisible();
+      await openMadePage();
       await expect(laptop.getByTestId("html-page-view")).toContainText("Sales page");
       const page = (script: string) => office.app.evaluate(({ webContents }, code) =>
         webContents.getAllWebContents().find((contents) => contents.getType() === "webview")?.executeJavaScript(code) as Promise<string>, script);
@@ -298,9 +303,58 @@ test("a paired computer opens this one, works and answers there as the remote us
       await composer.fill("");
       expect(await page("document.querySelector('p').textContent")).toBe("typed: twelvemore");
 
-      // A link to it opens only at the office.
+      await laptop.getByTestId("chat-side-panel-close").click();
+    });
+
+    await test.step("a link to the page is opened by the office, on a real press at the laptop alone, and both see and stop it", async () => {
+      await openMadePage();
       await laptop.getByTestId("share-artifact-private").click();
-      await expect(laptop.getByTestId("refused-from-afar")).toHaveText("연결한 컴퓨터 앞에서만 할 수 있습니다.");
+      const dialog = laptop.getByTestId("artifact-share-dialog");
+      await expect(dialog).toContainText("연결한 컴퓨터에서 ngrok 서버를 거쳐");
+      const startIt = dialog.getByTestId("artifact-share-start");
+      if (process.platform === "win32") {
+        // The stand-in is a shell script; the two-app run covers Windows.
+        await expect(dialog.getByTestId("ngrok-install-guide")).toContainText("연결한 컴퓨터에 ngrok을 설치하세요");
+        await dialog.getByRole("button", { name: "취소" }).click();
+        return;
+      }
+      expect(await office.app.evaluate(() => process.env.PATH?.split(":"))).toEqual([bin, "/usr/bin", "/bin"]);
+      // The page's own word is not enough: here nothing in front of it vouches for the press yet.
+      await startIt.click();
+      await expect(dialog.getByTestId("artifact-share-failure")).toBeVisible();
+      expect(await started()).toBe(0);
+
+      // What the laptop's own Ave does for its view.
+      await office.app.evaluate(({ session }) => {
+        const own = session.fromPartition("laptop");
+        own.webRequest.onBeforeRequest({ urls: ["http://*/*"] }, ({ url, webContentsId }, answer) => {
+          const to = new URL(url);
+          if (to.pathname !== "/environment/pressed" || webContentsId === undefined) return answer({ cancel: false });
+          void own.fetch(to.origin + to.pathname, { method: "POST", headers: { "sec-ave-press": "1" }, body: to.searchParams.get("call") ?? "" })
+            .finally(() => answer({ cancel: true }));
+        });
+      });
+      await startIt.click();
+      await expect(dialog.getByTestId("artifact-share-link")).toContainText("https://made-up.example/");
+      expect(await started()).toBe(1);
+      await laptop.screenshot({ path: testInfo.outputPath("laptop-share.png") });
+      // The title band of the office says so, behind its first notice.
+      const more = office.page.getByRole("button").filter({ has: office.page.getByTestId("toolbar-status-more") });
+      await more.click();
+      const officeSays = office.page.locator('[data-testid="toolbar-status-row"][data-status="artifact-share"]');
+      await expect(officeSays).toContainText("임시 번호 6자리를 둘 다 아는 사람만");
+      await office.page.screenshot({ path: testInfo.outputPath("office-share.png") });
+      await officeSays.getByTestId("artifact-share-stop").click();
+      await expect(dialog.getByTestId("artifact-share-ended")).toBeVisible();
+      await expect(more).toHaveCount(0);
+
+      await dialog.getByTestId("artifact-share-again").click();
+      await startIt.click();
+      await expect(more).toBeVisible();
+      await dialog.getByTestId("artifact-share-dialog-stop").click();
+      await expect(more).toHaveCount(0);
+      expect(await started()).toBe(2);
+      await dialog.getByRole("button", { name: "닫기" }).last().click();
       await laptop.getByTestId("chat-side-panel-close").click();
     });
 

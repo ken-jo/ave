@@ -7,6 +7,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
 import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
 import { later, MODEL, startModel } from "./answering-model.js";
+import { writePretendNgrok } from "./pretend-ngrok.js";
 import { startServe } from "./pretend-serve.js";
 import { startScriptedModel } from "./scripted-model.js";
 import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, type SeededElectronContext, teardownSeededElectron } from "./seeded-electron.js";
@@ -34,6 +35,7 @@ async function withTwoComputers(officeSettings: ReturnType<typeof buildE2eBaseSe
   await mkdir(bin, { recursive: true });
   // Only a path for the CLI lookup; the fixture entry answers for it.
   await writeFile(join(bin, process.platform === "win32" ? "tailscale.exe" : "tailscale"), "", { mode: 0o700 });
+  await writePretendNgrok(bin, testInfo.outputPath("tunnels.txt"));
   const ports = { laptop: await freePort(), office: await freePort() };
   const projects = ["shop-api", "reports", "ml-train"].map((name) => testInfo.outputPath("projects", name));
   for (const project of projects) await mkdir(project, { recursive: true });
@@ -427,7 +429,22 @@ test("one computer works in the other: conversation, card, terminal, a broken li
         await new Promise((resolve) => { setTimeout(resolve, 500); });
         return await page.executeJavaScript("document.querySelector('input').value");
       })).toBe("");
-      await staysThere(() => there.getByTestId("share-artifact-private").click());
+      // The office opens a link to it on the press here, which this computer's main process vouches for.
+      expect(await office.app.evaluate(() => process.env.PATH ?? "")).toBe(
+        [testInfo.outputPath("cli"), ...(process.platform === "win32" ? [join(process.env.SystemRoot ?? "C:\\Windows", "System32")] : ["/usr/bin", "/bin"])].join(delimiter));
+      await there.getByTestId("share-artifact-private").click();
+      const share = there.getByTestId("artifact-share-dialog");
+      if (process.platform === "win32") {
+        await expect(share.getByTestId("ngrok-install-guide")).toContainText("연결한 컴퓨터에 ngrok을 설치하세요");
+        await share.getByRole("button", { name: "취소" }).click();
+      } else {
+        await share.getByTestId("artifact-share-start").click();
+        await expect(share.getByTestId("artifact-share-link")).toContainText("https://made-up.example/");
+        expect(await office.page.evaluate(async () => (await window.aveApi.artifactShare?.snapshot())?.state)).toBe("running");
+        await share.getByTestId("artifact-share-dialog-stop").click();
+        await expect(share.getByTestId("artifact-share-ended")).toBeVisible();
+        await share.getByRole("button", { name: "닫기" }).last().click();
+      }
       await there.getByTestId("chat-side-panel-close").click();
 
       // Copying there writes to this computer's clipboard, and pasting takes from it; the page cannot read it.

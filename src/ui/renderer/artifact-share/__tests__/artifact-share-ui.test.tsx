@@ -4,7 +4,6 @@ import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import type { ArtifactShareApi, ArtifactShareSnapshot, ArtifactShareStartResult } from "../../../../shared/artifact-share.js";
-import { REMOTE_REFUSAL_EVENT } from "../../../../shared/main-window-role.js";
 import { NGROK_INSTALL_GUIDANCE } from "../../../../shared/ngrok-setup.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { ToolbarStatusIndicator } from "../../components/ToolbarStatusIndicator.js";
@@ -71,19 +70,24 @@ async function refuse(result: ArtifactShareStartResult) {
   await waitFor(() => expect(start).toHaveBeenCalled());
 }
 
-it("says in the window of an opened computer that sharing stays there, and opens no dialog", async () => {
-  const said = vi.fn();
-  window.addEventListener(REMOTE_REFUSAL_EVENT, said);
+it("speaks of the opened computer in its window", async () => {
   window.history.replaceState(null, "", "/environment/?aveWindow=remote");
   try {
+    start.mockResolvedValue({ ok: false, error: "not-signed-in" });
     render(<Surface />);
-    for (const mode of ["private", "public"]) await userEvent.click(screen.getByTestId(`share-artifact-${mode}`));
-    expect(said).toHaveBeenCalledTimes(2);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(start).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByTestId("share-artifact-private"));
+    const dialog = screen.getByTestId("artifact-share-dialog");
+    expect(dialog.textContent).toContain(t("artifactShare.relayFromAfar"));
+    await userEvent.click(screen.getByTestId("artifact-share-start"));
+    expect((await screen.findByTestId("artifact-share-sign-in")).textContent).toContain(t("ngrokSetup.signInNeededFromAfar"));
+    start.mockResolvedValue({ ok: false, error: "not-installed" });
+    await userEvent.click(screen.getByTestId("artifact-share-start"));
+    const guide = await screen.findByTestId("ngrok-install-guide");
+    expect(guide.textContent).toContain(t("ngrokSetup.installTitleFromAfar"));
+    expect(guide.textContent).toContain(t("ngrokSetup.restartHintFromAfar"));
+    expect(dialog.textContent).not.toContain("이 컴퓨터");
   } finally {
     window.history.replaceState(null, "", "/");
-    window.removeEventListener(REMOTE_REFUSAL_EVENT, said);
   }
 });
 

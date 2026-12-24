@@ -1,10 +1,11 @@
 // Share an artifact by link. Only the app window's own top frame may call, and opening an address or ending another feature's
-// connection spends a fresh native input; nothing outside the app can reach these channels.
+// connection spends a fresh native input, here or at a paired computer that opened this one; nothing else outside the app can reach these channels.
 import { ipcMain, type IpcMainInvokeEvent } from "electron";
 import { CHANNELS } from "../../contract/app-contract.js";
 import { registerShutdownHook } from "../../main/app-shutdown.js";
 import { checkShareStart } from "../../main/artifact-share/share-input.js";
 import { createArtifactShareService, type ArtifactShareService } from "../../main/artifact-share/share-service.js";
+import { takePressFromAfar } from "../../main/remote-press.js";
 import { isNgrokInstalled, startNgrokTunnel, stopNgrokTunnel } from "../../main/ngrok-tunnel.js";
 import { hasUserKeyboardIntent, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 import { auditUnauthorized, UNAUTHORIZED_FRAME, validateHostRendererSender } from "../gated.js";
@@ -40,7 +41,8 @@ export function registerArtifactShareHandlers(
     ipcMain.handle(channel, async (event, payload: unknown) => {
       if (!admitTopFrame(event, channel)) return UNAUTHORIZED_FRAME;
       const fields = fieldsOf(payload);
-      if (!hasUserKeyboardIntent(fields.intent) || !securitySettingsGestures.consume(event.sender, { channel, payload: null })) {
+      const pressed = () => securitySettingsGestures.consume(event.sender, { channel, payload: null }) !== null || takePressFromAfar(event.sender, channel);
+      if (!hasUserKeyboardIntent(fields.intent) || !pressed()) {
         return USER_KEYBOARD_REQUIRED;
       }
       return run(fields);

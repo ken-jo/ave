@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS } from "../../data/settings-defaults.js";
 import { REMOTE_CALLS, REMOTE_EMPTY_ANSWERS } from "../../shared/remote-environment-access.js";
 import { decodeRemote, encodeRemote } from "../../shared/remote-environment-wire.js";
 import { createRemoteEnvironments } from "../remote-environments.js";
+import { takePressFromAfar } from "../remote-press.js";
 
 const { CHANNELS, SETTINGS, PERMISSIONS } = contract;
 const main = vi.hoisted(() => ({ listeners: new Map<string, (event: object, ...args: unknown[]) => void>() }));
@@ -43,11 +44,11 @@ function setup() {
     environment: { id: "laptop", name: "Laptop", ended: pairing.signal, remoteUser: {} as never },
     pageToken: "token", replaced: new AbortController().signal,
   };
-  const post = async (path: string, body = "") => {
+  const post = async (path: string, body = "", headers: Record<string, string> = {}) => {
     const text = { value: "" };
     const res = Object.assign(new PassThrough(), { status: 0, writeHead(status: number) { this.status = status; return this; } });
     res.on("data", (part: Buffer) => { text.value += part.toString(); });
-    await environments.answer({ method: "POST", headers: {} } as never, res as unknown as ServerResponse, { path, session, body: Buffer.from(body) });
+    await environments.answer({ method: "POST", headers } as never, res as unknown as ServerResponse, { path, session, body: Buffer.from(body) });
     return { res, text, lines: () => text.value.split("\n").filter(Boolean).map((line) => decodeRemote(line) as Record<string, unknown>) };
   };
   let page = "";
@@ -84,6 +85,53 @@ const allNames = () => {
 const changedSettings = {
   ...DEFAULT_SETTINGS, activeChatModel: { kind: "none", reason: "no-model-selected" }, chat: { ...DEFAULT_SETTINGS.chat, systemPrompt: "mine alone" },
 };
+
+describe("a press at the other computer", () => {
+  const { start } = CHANNELS.artifactShare;
+  const setUpPressed = async () => {
+    const there = setup();
+    await there.open();
+    const taken = () => takePressFromAfar(there.windows[0]?.webContents as never, start);
+    const press = (id: string, headers = { "sec-ave-press": "1" }) => there.post("pressed", id, headers);
+    return { ...there, taken, press };
+  };
+
+  it("counts once, for the call it was made for", async () => {
+    const { press, call, taken } = await setUpPressed();
+    expect((await press(start)).res.status).toBe(204);
+    expect(taken()).toBe(false);
+    await call(start, { share: {} });
+    expect(taken()).toBe(true);
+    expect(taken()).toBe(false);
+    await call(start, { share: {} });
+    expect(taken()).toBe(false);
+  });
+
+  it("is not taken from the page's own word, for another call, or a minute later", async () => {
+    const { press, call, taken } = await setUpPressed();
+    expect((await press(start, {} as never)).res.status).toBe(403);
+    await call(start, {});
+    expect(taken()).toBe(false);
+    await press("another call");
+    await call(start, {});
+    expect(taken()).toBe(false);
+    const now = vi.spyOn(Date, "now");
+    onTestFinished(() => { now.mockRestore(); });
+    const at = Date.now();
+    await press(start);
+    now.mockReturnValue(at + 61_000);
+    await call(start, {});
+    expect(taken()).toBe(false);
+  });
+
+  it("opens nothing else that asks for a press", async () => {
+    const { press, call, windows } = await setUpPressed();
+    await press(CHANNELS.artifactShare.stopOther);
+    await call(CHANNELS.artifactShare.stopOther, {});
+    expect(windows[0]?.webContents.send).not.toHaveBeenCalled();
+    expect(takePressFromAfar(windows[0]?.webContents as never, CHANNELS.artifactShare.stopOther)).toBe(false);
+  });
+});
 
 describe("the screen of an opened computer", () => {
   beforeEach(() => main.listeners.clear());
