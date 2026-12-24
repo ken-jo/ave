@@ -1051,6 +1051,8 @@ export class SettingsService {
   }
   private pendingMarketplaceContent?: MarketplaceContentRecovery;
   private readonly managedMarketplace: boolean;
+  /** The load found a recovery marker and did not settle it: a save under a hold stores one again. */
+  private loadedMarker = false;
   private marketplaceSelection: MarketplaceContentSelection["status"];
   #committedMarketplaceSelectors: MarketplaceSettings["contentSelections"];
   private contentRepair = new Map<string, string | null>();
@@ -2348,12 +2350,13 @@ export class SettingsService {
       this.#committedMarketplaceSelectors = structuredClone(marketplace.contentSelections);
       let marketplaceSelection: MarketplaceContentSelection["status"] = "verified";
       const storedMarker: unknown = managed ? stored.marketplaceContentRecoveryRequired : undefined;
-      // Older versions stored a bare marker for any save under a hold. Unless the settings were damaged, every hold is derived again from
-      // disk, so a complete inventory settles it, in the file too: ignoring it would bring the hold back.
+      // Older versions stored a bare marker for any save under a hold. Unless the settings were damaged, a complete inventory settles it, in
+      // the file too: ignoring it would bring the hold back. Beside an incomplete one it can be all that holds, so it stays.
       const settledMarker = storedMarker === true && this.recoveryRecord !== undefined
         && !hasDamagedSettingsBackup(this.settingsPath) && contentInventoryAccounted(marketplaceLedgerPath());
       if (settledMarker) migrationWriteBack = true;
       const marker = settledMarker ? undefined : storedMarker;
+      this.loadedMarker = marker !== undefined;
       const markerEntries = isRecord(marker) ? Object.entries(marker) : [];
       const validMarkerEntries = markerEntries.filter(([key, id]) =>
         isSettingsContentKey(key) && (id === null || typeof id === "string" && CONTENT_INSTALL_ID.test(id)));
@@ -2800,7 +2803,7 @@ export class SettingsService {
     for (const [key, id] of selectionChanges) if (id !== null) repair.delete(key);
     if (repair.size > 0) omitMarketplaceContent(settings.marketplace, repair);
     const held = repair.size > 0 || !!hold || !!recovery && !recovery.absentLedger && this.isMarketplaceSelectionUnavailable();
-    const marker = repair.size ? Object.fromEntries(repair) : held && hasDamagedSettingsBackup(this.settingsPath) ? true : undefined;
+    const marker = repair.size ? Object.fromEntries(repair) : held && (this.loadedMarker || hasDamagedSettingsBackup(this.settingsPath)) ? true : undefined;
     const body = JSON.stringify({ ...settings, skillMemoryGeneration, marketplaceContentRecoveryRequired: marker }, null, 2);
     const repaired = selectionChanges.filter(([key, id]) => id !== null && this.recoveryRecord?.has(key)).map(([key]) => key);
     const pending = this.pendingMarketplaceContent;

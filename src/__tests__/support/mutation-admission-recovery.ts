@@ -341,7 +341,7 @@ export async function checkRecoveryMatrix(
   ]) if (!expected.has(key)) expected.set(key, null);
   const keys = [...expected.keys()].sort();
   const held = payload !== "absent";
-  const expectedMarker = keys.length ? Object.fromEntries(expected) : undefined;
+  const expectedMarker = keys.length ? Object.fromEntries(expected) : held && marker === "true" ? true : undefined;
   const observe = async (boot: Awaited<ReturnType<typeof reopenRecovery>>, retained: boolean) => {
     const free = !retained && !keys.length;
     expect(boot.view.marketplaceRecoveryPackages?.toSorted()).toEqual(free ? undefined : keys);
