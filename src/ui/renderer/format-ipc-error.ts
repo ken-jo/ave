@@ -182,6 +182,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "invalid-dynamic-menu": "formatIpcError.invalidPayload",
   "invalid-params": "formatIpcError.invalidParams",
   "invalid-input": "formatIpcError.invalidInput",
+  "input-invalid": "formatIpcError.invalidInput",
   "invalid-decision-model": "formatIpcError.invalidInput",
   "invalid-orchestrator": "formatIpcError.invalidInput",
   "invalid-safety-filter": "formatIpcError.invalidInput",

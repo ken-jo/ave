@@ -1,4 +1,16 @@
-import type { SubscriptionRuntimeId } from "../../../shared/subscription-runtime.js";
+import { NGROK_INSTALL_GUIDANCE } from "../../../shared/ngrok-setup.js";
+import { subscriptionRuntimeInstallCommand, type SubscriptionRuntimeId } from "../../../shared/subscription-runtime.js";
+
+/** An install command, named by its place in a shared table. */
+export type InstallCommandPlace =
+  | { runtimeId: SubscriptionRuntimeId; commandIndex: number }
+  | { program: "ngrok"; commandIndex: number };
+
+export function installCommandAt(place: InstallCommandPlace): string | undefined {
+  return "program" in place
+    ? NGROK_INSTALL_GUIDANCE.commands[place.commandIndex]?.command
+    : subscriptionRuntimeInstallCommand(place.runtimeId, place.commandIndex);
+}
 
 /** Requests a view deep in the tree makes to the app shell, which owns panes and surfaces. The shell registers the one
  * handler; a request made while no shell is mounted is refused (false), never queued. */
@@ -14,7 +26,7 @@ export type TerminalAtRequest =
   ))
   /** An install command the user chose to run. It is named by its place in the shared table, so no other text can be
    * submitted this way, and it starts in the project folder. */
-  | { installCommand: { runtimeId: SubscriptionRuntimeId; commandIndex: number }; dir?: never; projectRoot?: never; command?: never };
+  | { installCommand: InstallCommandPlace; dir?: never; projectRoot?: never; command?: never };
 
 let terminalAtHandler: ((request: TerminalAtRequest) => void) | null = null;
 
