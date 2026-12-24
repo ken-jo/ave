@@ -8,8 +8,8 @@ import { readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BrowserWindow, IpcMainInvokeEvent } from "electron";
-import * as ts from "typescript/unstable/ast";
-import { API } from "typescript/unstable/sync";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
 import {
@@ -84,7 +84,7 @@ function productionConstructionPaths(): ConstructionPath[] {
   writeFileSync(config, JSON.stringify({ compilerOptions: { noResolve: true, noLib: true, types: [] }, files }));
   const api = new API({ cwd: parseRoot });
   try {
-    const snapshot = api.updateSnapshot({ openProjects: [config] });
+    const snapshot = api.createSnapshot({ openProjects: [config] });
     const program = snapshot.getProjects()[0]?.program;
     if (!program) throw new Error("Production construction syntax project did not load");
     const sources = files.map((file) => {

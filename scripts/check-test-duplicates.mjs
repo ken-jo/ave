@@ -11,7 +11,7 @@ import {
   isIdentifier,
   isSourceFile,
   isVariableDeclaration,
-} from "typescript/unstable/ast";
+} from "typescript/ast";
 import { walkSourceFiles } from "./lib/source-walk.mjs";
 import { parseSourceFiles } from "./lib/ts7-ast.mjs";
 

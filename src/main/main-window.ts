@@ -32,6 +32,7 @@ import { computeInitialMainWindowBounds } from "./main-window-bounds.js";
 import { MAIN_WINDOW_MIN_HEIGHT, MAIN_WINDOW_MIN_WIDTH } from "../shared/shell-geometry.js";
 import { isAppUpdateInstallRequested } from "./app-update-install-intent.js";
 import { isBootstrapSplashUrl, loadBootstrapSplash } from "./bootstrap-splash.js";
+import { logInterfaceDrawn } from "./interface-drawn.js";
 import { requestNativeChromeRefresh } from "./native-window-coordinator.js";
 import { killTerminalsOwnedBy } from "./terminal/pty-manager.js";
 import { preloadPreferences } from "./preload-bundles.js";
@@ -373,6 +374,7 @@ export async function loadMainInterface(win: MainWindow, reason: string): Promis
     setPendingRendererReload(false);
     showMainWindowAfterLoad(win);
     log.info({ reason }, "main interface loaded");
+    if (!win.isDestroyed()) void logInterfaceDrawn(win.webContents, reason);
     return true;
   } catch (err) {
     log.error({ reason, err }, "failed to load index.html");

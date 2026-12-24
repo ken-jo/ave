@@ -14,7 +14,7 @@
 import { posix } from "node:path";
 import { isFullCheckGlobalInput, isMessageCatalogPath, MESSAGE_CATALOG_DIRECTORY } from "../lib/global-test-inputs.mjs";
 import { isCollectedVitestFile } from "../lib/vitest-collection.mjs";
-import * as ast from "typescript/unstable/ast";
+import * as ast from "typescript/ast";
 import { parseSourceTexts, withParsedSourceTexts } from "../lib/ts7-ast.mjs";
 import { createMessageConsumerReader } from "./pre-push-message-consumers.mjs";
 

@@ -15,7 +15,7 @@ import {
   isTemplateExpression,
   isVariableDeclaration,
   SyntaxKind,
-} from "typescript/unstable/ast";
+} from "typescript/ast";
 import { parseSourceFiles } from "./lib/ts7-ast.mjs";
 
 const rootArgIndex = process.argv.indexOf("--root");
