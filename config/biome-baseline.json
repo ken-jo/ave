@@ -210,7 +210,7 @@
     {
       "file": "src/__tests__/preload.test.ts",
       "category": "lint/complexity/useLiteralKeys",
-      "count": 69
+      "count": 67
     },
     {
       "file": "src/__tests__/preload.test.ts",
@@ -2155,7 +2155,7 @@
     {
       "file": "src/ipc/__tests__/window-domain.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 12
+      "count": 5
     },
     {
       "file": "src/ipc/__tests__/window-domain.test.ts",
@@ -2728,11 +2728,6 @@
       "count": 1
     },
     {
-      "file": "src/main/__tests__/acp-subscription-session-client.test.ts",
-      "category": "lint/style/useTemplate",
-      "count": 1
-    },
-    {
       "file": "src/main/__tests__/agent-plugin-instructions.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 3
@@ -2875,7 +2870,7 @@
     {
       "file": "src/main/__tests__/claude-code-executable.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 4
+      "count": 2
     },
     {
       "file": "src/main/__tests__/claude-code-policy.test.ts",
@@ -2906,11 +2901,6 @@
       "file": "src/main/__tests__/codex-conversation-runtime.test.ts",
       "category": "lint/suspicious/noConfusingVoidType",
       "count": 1
-    },
-    {
-      "file": "src/main/__tests__/codex-executable-artifact.test.ts",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 6
     },
     {
       "file": "src/main/__tests__/codex-executable-location.test.ts",
@@ -2960,7 +2950,7 @@
     {
       "file": "src/main/__tests__/codex-user-runtime.test.ts",
       "category": "lint/style/noNonNullAssertion",
-      "count": 42
+      "count": 28
     },
     {
       "file": "src/main/__tests__/configuration-boot-error.test.ts",
@@ -3736,11 +3726,6 @@
       "file": "src/main/codex-user-runtime.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
-    },
-    {
-      "file": "src/main/codex-user-runtime.ts",
-      "category": "lint/suspicious/noControlCharactersInRegex",
-      "count": 2
     },
     {
       "file": "src/main/content-asset-protocol.ts",
@@ -4526,11 +4511,6 @@
       "file": "src/marketplace/net/__tests__/pinned-fetch.test.ts",
       "category": "lint/style/noNonNullAssertion",
       "count": 2
-    },
-    {
-      "file": "src/marketplace/net/pinned-fetch.ts",
-      "category": "lint/complexity/useOptionalChain",
-      "count": 1
     },
     {
       "file": "src/marketplace/net/pinned-fetch.ts",
@@ -9944,11 +9924,6 @@
     },
     {
       "file": "src/ui/renderer/components/SideChatView.tsx",
-      "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 1
-    },
-    {
-      "file": "src/ui/renderer/components/SideChatView.tsx",
       "category": "lint/style/noNonNullAssertion",
       "count": 1
     },
@@ -10753,11 +10728,6 @@
       "count": 2
     },
     {
-      "file": "src/ui/renderer/components/permissions/UpstreamProxySettings.tsx",
-      "category": "lint/style/noNonNullAssertion",
-      "count": 4
-    },
-    {
       "file": "src/ui/renderer/components/permissions/UserOwnedSurfaceApprovalCard.tsx",
       "category": "lint/a11y/noStaticElementInteractions",
       "count": 1
@@ -11213,11 +11183,6 @@
       "count": 2
     },
     {
-      "file": "src/ui/renderer/hooks/use-settings.ts",
-      "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 1
-    },
-    {
       "file": "src/ui/renderer/hooks/use-side-chat.ts",
       "category": "lint/correctness/useExhaustiveDependencies",
       "count": 110
@@ -11445,7 +11410,7 @@
     {
       "file": "src/ui/renderer/tabs/LlmTab.tsx",
       "category": "lint/correctness/useExhaustiveDependencies",
-      "count": 3
+      "count": 2
     },
     {
       "file": "src/ui/renderer/tabs/LlmTab.tsx",
@@ -11455,7 +11420,7 @@
     {
       "file": "src/ui/renderer/tabs/LlmTab.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 10
+      "count": 9
     },
     {
       "file": "src/ui/renderer/tabs/LlmTab.tsx",
@@ -12595,7 +12560,7 @@
     {
       "file": "test/renderer/tile-scoped-surfaces.test.tsx",
       "category": "lint/style/noNonNullAssertion",
-      "count": 328
+      "count": 330
     },
     {
       "file": "test/renderer/usage-dashboard.test.tsx",
