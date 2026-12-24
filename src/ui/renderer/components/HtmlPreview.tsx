@@ -6,6 +6,7 @@ import {
   RENDER_HTML_THEME_TOKEN_NAMES,
   type RenderHtmlThemeTokens,
 } from "../../../shared/render-html-preview.js";
+import { ShareArtifactButtons } from "../artifact-share/ShareArtifactButtons.js";
 import type { RenderHtmlPayload } from "../types.js";
 import { useTranslation } from "../../../i18n/react.js";
 
@@ -83,8 +84,8 @@ export function HtmlPreview({
           {t("htmlPreview.separateWindow")} · {requiresScripts ? t("htmlPreview.jsWindowSetting") : t("htmlPreview.noJs")}
         </span>
       </div>
-      <div className="flex items-center justify-between gap-3 px-3 py-2">
-        <div className="min-w-0 text-dense text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-3 py-2">
+        <div className="min-w-0 flex-[1_1_12rem] text-dense text-muted-foreground">
           {openState === "opened"
             ? t("htmlPreview.windowOpened")
             : requiresScripts
@@ -94,6 +95,11 @@ export function HtmlPreview({
             <span className="ml-2 text-destructive">{errorMessage}</span>
           )}
         </div>
+        <div className="flex flex-wrap gap-2">
+        <ShareArtifactButtons
+          title={payload.title ?? t("htmlPreview.defaultTitle")}
+          content={() => ({ kind: "html", html: payload.html, allowScripts: requiresScripts || allowScripts, themeTokens: readRenderHtmlThemeTokens() })}
+        />
         <Button
           type="button"
           size="sm"
@@ -108,6 +114,7 @@ export function HtmlPreview({
           )}
           <span>{openState === "opened" ? t("htmlPreview.reopenButton") : t("htmlPreview.openButton")}</span>
         </Button>
+        </div>
       </div>
       {payload.warnings && payload.warnings.length > 0 && (
         <div className="border-t px-2 py-1 text-tiny text-warning">

@@ -12,6 +12,7 @@ import { RemoteA2AActionButton, useRemoteA2ATargets } from "./components/RemoteA
 import { ToolbarStatusPill } from "./components/ToolbarStatusPill.js";
 import { ToolbarStatusIndicator, type ToolbarStatusItem } from "./components/ToolbarStatusIndicator.js";
 import { bootstrapStatusItem, type BootstrapStatusProps } from "./components/bootstrap-status-item.js";
+import { useShareStatusItem } from "./artifact-share/use-share-status-item.js";
 import { pluginUpdatesItem, type PluginUpdatesProps } from "./components/plugin-updates-item.js";
 import type { WorkApprovalsProps } from "./components/work-approvals/WorkApprovalsList.js";
 import { NotificationBell } from "./components/NotificationBell.js";
@@ -99,7 +100,9 @@ export function MainToolbar({
   const zoomLevel = useZoomLevel();
   const hasCommands = hasDevTools || zoomLevel !== 0 || (remoteTargets?.length ?? 0) > 0;
   const appUpdate: AppUpdateProps = { state: appUpdateState, inFlight: appUpdateInFlight, onDownload: onDownloadAppUpdate, onInstall: onInstallAppUpdate, onSkip: onSkipAppUpdate };
+  const shareItem = useShareStatusItem();
   const statusItems = [
+    shareItem,
     bootstrapStatus ? bootstrapStatusItem(t, bootstrapStatus) : null,
     appUpdateItem(t, appUpdate),
     pluginUpdates ? pluginUpdatesItem(t, pluginUpdates) : null,

@@ -11,7 +11,8 @@ export interface Connections {
   readonly sharing: TailnetSharingSnapshot | null;
   /** Null unless an account is connected. */
   readonly telegram: TelegramConnectionSnapshot | null;
-  readonly localApi: boolean;
+  /** Its switches count at the next start only, so what runs can differ from what is saved. Null while it is off for both. */
+  readonly localApi: "on" | "until-restart" | "after-restart" | null;
 }
 
 /** Any owner's answer to a change; what it says beyond yes or no is not shown. */
@@ -21,23 +22,28 @@ export function useConnections(api: AveApi) {
   const [connections, setConnections] = useState<Connections | null>(null);
   const [failed, setFailed] = useState(false);
   const refresh = useCallback(async () => {
-    const [computers, sharing, telegram, settings] = await Promise.all([
+    const [computers, sharing, telegram, settings, app, forced] = await Promise.all([
       api.ownComputers.snapshot().catch(() => null),
       api.tailnetSharing.snapshot().catch(() => null),
       api.telegramConnection.snapshot().catch(() => null),
       api.getSettings().catch(() => null),
+      api.getAppInfo().catch(() => null),
+      api.envForcedSettings().catch((): readonly string[] => []),
     ]);
+    const isSaved = settings?.system?.localApiServer === true || settings?.features?.a2aLoopbackServer === true
+      || forced.includes("system.localApiServer") || forced.includes("features.a2aLoopbackServer");
+    const runs = app?.bootLocalApi ?? isSaved;
     setConnections({
       computers: computers?.ok ? computers.snapshot : null,
       sharing: sharing?.ok ? sharing.snapshot : null,
       telegram: telegram?.ok && telegram.snapshot.pairing !== null ? telegram.snapshot : null,
-      localApi: settings?.system?.localApiServer === true || settings?.features?.a2aLoopbackServer === true,
+      localApi: runs ? isSaved ? "on" : "until-restart" : isSaved ? "after-restart" : null,
     });
   }, [api]);
   useEffect(() => {
     const read = () => { void refresh(); };
     read();
-    const stops = [api.ownComputers.onChanged(read), api.tailnetSharing.onChanged(read), api.telegramConnection.onChanged(read)];
+    const stops = [api.ownComputers.onChanged(read), api.tailnetSharing.onChanged(read), api.telegramConnection.onChanged(read), api.onSettingsUpdated(read)];
     return () => { for (const stop of stops) stop(); };
   }, [api, refresh]);
 

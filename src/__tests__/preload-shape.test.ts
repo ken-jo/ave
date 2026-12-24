@@ -396,6 +396,8 @@ describe("preload contextBridge world shape lock", () => {
           "acknowledgeRoutineResult": "function",
           "addRoutine": "function",
           "addWorkBoardItem": "function",
+          "agentSetupExport": "function",
+          "agentSetupImport": "function",
           "alerts": [
             "cardClosed",
             "listKinds",
@@ -408,6 +410,14 @@ describe("preload contextBridge world shape lock", () => {
           "applyClaudeDesktopMcpImport": "function",
           "approvePluginBackgroundEffects": "function",
           "archiveWorkflowTemplate": "function",
+          "artifactShare": [
+            "ngrokInstalled",
+            "onChanged",
+            "snapshot",
+            "start",
+            "stop",
+            "stopOther",
+          ],
           "attachWorkflowTemplateSchedule": "function",
           "browserTabs": [
             "bindTab",

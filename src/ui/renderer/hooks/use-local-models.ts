@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { LocalModelError, LocalModelStatus, LocalModelStatusResult, OfferedModel } from "../../../shared/local-models.js";
 import type { ModelKind } from "../../../shared/model-kind.js";
 import type { AveApi } from "../types.js";
@@ -7,6 +7,18 @@ const PROGRESS_EVERY_MS = 700;
 
 /** Every view of this window that shows the server: what one learns, all show. */
 const views = new Set<(status: LocalModelStatus) => void>();
+let latest: LocalModelStatus | null = null;
+
+/** The downloaded models known to lack their safeguards, from what this window was told already. It asks nobody. */
+export function useKnownWithoutSafeguards(): ReadonlySet<string> {
+  const [status, setStatus] = useState(latest);
+  useEffect(() => {
+    views.add(setStatus);
+    setStatus(latest);
+    return () => { views.delete(setStatus); };
+  }, []);
+  return useMemo(() => new Set(status?.owned.filter(({ safeguardsRemoved }) => safeguardsRemoved).map(({ name }) => name)), [status]);
+}
 
 /** Finished downloads whose model is already in the saved list, across every view of this window. */
 const listedDownloads = new Set<string>();
@@ -29,7 +41,9 @@ export function useLocalModels(api: LocalModelsAccess): LocalModelsView {
   const take = useCallback(async (asked: Promise<LocalModelStatusResult>) => {
     const result = await asked.catch((): LocalModelStatusResult => ({ ok: false, error: "failed" }));
     setError(result.ok ? null : result.error);
-    if (result.ok) for (const show of views) show(result.status);
+    if (!result.ok) return;
+    latest = result.status;
+    for (const show of views) show(result.status);
   }, []);
   useEffect(() => {
     views.add(setStatus);

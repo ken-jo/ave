@@ -62,6 +62,7 @@ import type { GitRuntimeApi } from "../../shared/git-runtime.js";
 import type { InstalledContentApi } from "../../shared/installed-content.js";
 import type { TelegramConnectionOwnerApi } from "../../shared/telegram-connection.js";
 import type { CliCommandApi } from "../../shared/cli-command.js";
+import type { ArtifactShareApi } from "../../shared/artifact-share.js";
 import type { RolePreset } from "../../data/role-presets.js";
 import type {
   AssistantAgentSummary,
@@ -451,6 +452,8 @@ export type AvePreloadApi = {
   telegramConnection: TelegramConnectionOwnerApi;
   /** Settings › Local API: install or remove the `ave` command. */
   cliCommand: CliCommandApi;
+  /** Share an artifact by link. */
+  artifactShare: ArtifactShareApi;
 
   notifyPluginTheme: (payload: {
     bundleId: string;
@@ -466,6 +469,10 @@ export type AvePreloadApi = {
   /** Which model reads outside tool results first, and what it holds back. */
   safetyFilter: () => Promise<import("../../shared/safety-filter.js").SafetyFilterRead>;
   safetyFilterSet: (settings: import("../../shared/safety-filter.js").SafetyFilterSettings) => Promise<import("../../shared/safety-filter.js").SafetyFilterSet>;
+  /** Saves the agent setup where the person says, without keys, addresses or consents. */
+  agentSetupExport: () => Promise<import("../../shared/agent-setup-file.js").AgentSetupExport>;
+  /** Reads a setup file the person picks. Nothing changes until the page writes it. */
+  agentSetupImport: () => Promise<import("../../shared/agent-setup-file.js").AgentSetupImport>;
   heldResult: (result: { sessionId: string; id: string }) => Promise<import("../../shared/safety-filter.js").HeldResultRead>;
   /** Show the model a result that was held back, once, or keep it hidden. */
   heldResultAnswer: (result: { sessionId: string; id: string; answer: "shown" | "kept" }) => Promise<import("../../shared/safety-filter.js").HeldResultRead>;

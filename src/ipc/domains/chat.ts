@@ -1,5 +1,5 @@
 import type { ConversationModelReadResult, ConversationModelRequest, ConversationModelSetResult } from "../../shared/conversation-model.js";
-import { conversationModelView, routeOfChoice } from "../handlers/conversation-model.js";
+import { conversationModelView, isSubAgentChoice, routeOfChoice } from "../handlers/conversation-model.js";
 import { captureKeyboardSurface, surfaceForContents } from "../../main/approval-surfaces.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
 import { SHA256_HEX } from "../../lib/hex-digest-equal.js";
@@ -55,7 +55,7 @@ import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admi
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
 import { createLiveTurnFrames } from "../live-turn-frames.js";
-import type { ChatGroupMoved, ChatNewReply, LiveChatHistory, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
+import type { ChatGroupMoved, ChatNewOptions, ChatNewReply, LiveChatHistory, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
 import { undoIdleWork } from "../../memory/idle-work-log.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
@@ -1783,13 +1783,15 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
 
   const startThread = loopbackRequest("main", "thread/start", async ({ loop, options }) => {
     const group = groupAt(loop);
-    const { projectRoot, projectName, preserveResumeTarget } = options as unknown as ReturnType<typeof resolveChatNewProjectPayload> & { preserveResumeTarget: boolean };
+    const { projectRoot, projectName, preserveResumeTarget, keepsPickedModel } = options as unknown as ReturnType<typeof resolveChatNewProjectPayload> & Required<ChatNewOptions>;
     const conversationLoop = group.loop;
     const mutation = group.turns.trackSessionMutation(async () => {
       const resolved = resolveAuthorizedWorkspaceProject(projectRoot, projectName);
       if (!resolved.authorized || !resolved.project) return PROJECT_NOT_ALLOWED;
       if (group.inputQueue?.current().snapshot().rows.length) return { ok: false as const, error: "queue-not-empty" as const };
       const { project } = resolved;
+      const picked = keepsPickedModel && conversationLoop.modelPick?.pinned && conversationLoop.getHistory().length === 0
+        ? { route: conversationLoop.nextConversationRoute } : undefined;
       // Keep queue admission closed while the outgoing session is settling.
       group.resetting = true;
       try {
@@ -1803,6 +1805,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
             ...(project.projectName ? { projectName: project.projectName } : {}),
           });
         }
+        if (picked) await conversationLoop.setConversationRoute(picked.route);
         if (isPrimaryGroup(group) && !preserveResumeTarget) await memoryManager.sessions.markMainActiveFresh();
         return { ok: true as const };
       } finally {
@@ -1817,18 +1820,13 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       auditUnauthorized(CHANNELS.chat.new);
       throw new Error("unauthorized-frame");
     }
-    let preserveResumeTarget = false;
-    if (options !== undefined) {
-      if (!options || typeof options !== "object" || !("preserveResumeTarget" in options)
-        || typeof options.preserveResumeTarget !== "boolean") {
-        return { ok: false as const, error: "invalid-chat-new-options" };
-      }
-      preserveResumeTarget = options.preserveResumeTarget;
-    }
+    if (options !== undefined && (!options || typeof options !== "object")) return { ok: false as const, error: "invalid-chat-new-options" };
+    const { preserveResumeTarget = false, keepsPickedModel = false } = (options ?? {}) as Record<keyof ChatNewOptions, unknown>;
+    if (typeof preserveResumeTarget !== "boolean" || typeof keepsPickedModel !== "boolean") return { ok: false as const, error: "invalid-chat-new-options" };
     const parsed = resolveChatNewProjectPayload(rawProject, defaultWorkspaceProject().projectRoot);
     try {
       return await allocatingGroup(e, chatGroupId, CHANNELS.chat.new, async (group) => (await startThread({
-        deadlineMs: TURN_DEADLINE_MS, loop: bringMainGroupHome(group).address, options: wireObject({ ...parsed, preserveResumeTarget }),
+        deadlineMs: TURN_DEADLINE_MS, loop: bringMainGroupHome(group).address, options: wireObject({ ...parsed, preserveResumeTarget, keepsPickedModel }),
       })).reply as unknown as ChatNewReply);
     } catch (error) {
       if (error instanceof ChatGroupAddressError) return { ok: false as const, error: error.code };
@@ -2169,6 +2167,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     if ((choice as Partial<ConversationModelRequest["choice"]> | null)?.kind === "auto") {
       if (conversationModelView(settingsService, conversationLoop).auto !== "ready") return { ok: false, error: "invalid-args" };
       await conversationLoop.resumeModelPick();
+      return { ok: true };
+    }
+    if (isSubAgentChoice(choice)) {
+      await conversationLoop.pickSubAgentModels(choice.byTask);
       return { ok: true };
     }
     const chosen = routeOfChoice(settingsService, choice);

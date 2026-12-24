@@ -268,6 +268,8 @@ export interface PermissionCheckContext {
   // project roots, in a turn whose only extra principal is file content. Its other-principal floor lifts when no target is
   // a secret, protected, escaping or refused path.
   taintedProjectRead?: true;
+  // Rule "Work after reading": the turn's only other principal is what its own built-in file reads returned.
+  onlyFileReads?: true;
   exfiltration?: PermissionDecisionRequest["exfiltration"];
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   paths?: PermissionDecisionRequest["paths"];
@@ -2076,7 +2078,32 @@ export class PermissionManager {
     overlayTriggerOrigin: string | null | undefined,
     context: PermissionCheckContext,
   ): PermissionCheckResult {
-    return withLocalityDecision(() => this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, context));
+    const mayLift = context.onlyFileReads && context.floor?.code === "other-principal" && source === "builtin" && (category === "write" || category === "shell");
+    return withLocalityDecision(() => {
+      if (mayLift) {
+        const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, reportUnattendedDenials: false });
+        if (this.isWorkAfterReading(before.pipelineRequest, category, context)) return before;
+      }
+      return this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, context);
+    });
+  }
+
+  /** Rule "Work after reading": a restorable write in the working folder or an isolated command that stays in it takes the decision it had before the
+   * turn read a file. Any other call, and any with a floor of its own, a secret or an exfiltration signal, keeps the floor. */
+  private isWorkAfterReading(request: PermissionCheckResult["pipelineRequest"], category: ToolCategory, context: PermissionCheckContext): boolean {
+    if (!request || request.floor || request.admissionDenial || request.exfiltration || request.secretRead || request.manualRerun ||
+        request.headless && !isOwnComputerJob(context.remoteControllerAuthority) || request.unattended || request.routineTurn || request.ownerAway || request.userOwnedSurface) return false;
+    const workFolder = context.invocationCwd ?? context.projectRulesCwd;
+    if (workFolder === undefined) return false;
+    // A command can name any path, so every one it names must be known and lie in the working folders; a write has this fact already.
+    const members = category === "shell" ? [workFolder, ...sanitizeAllowedDirectories([...(context.projectDirectories ?? [])])].map((root) => createProjectMembership(root)) : [];
+    const inWorkFolders = (path: string): boolean => members.some((contains) => contains(path));
+    const covered = category === "write" ? request.fileWrite?.insideProject === true && request.fileWrite.checkpointAvailable
+      : request.shell?.sandboxed === true && !request.shell.escalated && !request.shell.unresolvedPath &&
+        inWorkFolders((context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder) &&
+        (request.paths ?? []).every((path) => [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every(inWorkFolders));
+    const evidenceFor = createPermissionPathEvidence(workFolder);
+    return covered && (request.paths ?? []).every((path) => evidenceFor(path).secret === null);
   }
 
   private evaluatePermissionInDecision(
@@ -2231,9 +2258,9 @@ export class PermissionManager {
       inspectHostFiles: !activeBrokerGuest,
       keyMaterialByName: unattended !== undefined && source === "builtin" && toolName === "grep_files",
     });
-    // Rule "Tainted project read": only an attended read lifts the floor; a protected name keeps it even though reads elsewhere skip that floor.
+    // Rule "Tainted project read": only an attended read, or a job from the user's own computer, lifts the floor; a protected name keeps it even though reads elsewhere skip that floor.
     if (context.taintedProjectRead && category === "read" && floor?.code === "other-principal" && floor === context.floor && !context.secretRead &&
-      !headless && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
+      (!headless || isOwnComputerJob(context.remoteControllerAuthority)) && unattended === undefined && !isStagedTurnSource(overlayTriggerOrigin ?? null) && context.paths !== undefined && context.paths.length > 0 &&
       context.paths.every((path) => {
         const evidence = withoutOwnStageFloor(evidenceForPath(path), path.runtimePath);
         return path.effect === "read" && !evidence.admissionDenial && !evidence.projectEscape && !evidence.protectedControl && evidence.secret === null &&
@@ -2549,7 +2576,9 @@ export class PermissionManager {
       conversationCwd !== undefined && command !== undefined && context.sessionId !== undefined && context.sessionId.length > 0 &&
       !headless && !unattended && !context.ownerUnattended && (context.remoteControllerAuthority === undefined || isRemoteConnection(context.remoteControllerAuthority)) &&
       context.hostTerminalTurn === undefined && context.userOwnedBrowser === undefined && !context.agentBrowser &&
-      (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)) &&
+      // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
+      (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)
+        || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined) &&
       !sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId)) &&
       admissionDenial === undefined && rules.deny === undefined && rules.ask === undefined && ruleAnalysisAsk === undefined &&
       !exfiltration && !secretRead && !shellAnalysisLimited && !ruleProofLimited && !context.manualRerun && !competingFloor &&
@@ -2627,7 +2656,7 @@ export class PermissionManager {
         ...(headlessProjectEdit ? { headlessEdit: { targetEligible: headlessEditTargetEligible, projectGrant: standingProjectGrant,
           ...(standingApprovalGeneration === undefined ? {} : { approvalGeneration: standingApprovalGeneration }),
         } } : {}) } } : {}),
-      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
+      ...(category === "shell" ? { shell: { sandboxed: shellExecution.runsSandboxed, readOnlyProven, unproven: shellAnalysisLimited || ruleProofLimited || shellPaths?.unproven != null || powerShellPaths?.unproven === true || !hostBoundWriteTargets && !readOnlyProven && (shellSignals?.outcome === "unproven" || Boolean(shellShape?.ok ? shellShape.ordinaryAsk : shellShape?.reason)), destructive: shellDestructive, escalated: context.shellEscalated, ...(shellPaths?.unproven != null || powerShellPaths?.unproven === true ? { unresolvedPath: true as const } : {}), ...(headlessTargetBlocked ? { headlessTargetBlocked: true as const } : {}), ...(headlessShellExecution ? { headlessExecution: true as const } : {}), ...(ordinaryHost ? { ordinaryHost: true as const } : {}), ...(verifiedHostRead ? { verifiedHostRead: true as const } : {}) } } : {}),
     };
     const result = this.pipelineResult(request, context, context.reportUnattendedDenials);
     if (result.decision === "allow" && result.reasonCode === "floor-session-allow" && requestedRuleSubject?.cwd !== undefined && context.hostShellExecutionPlan !== undefined) {

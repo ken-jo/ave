@@ -62,6 +62,7 @@ import { registerDecisionModelHandlers } from "./domains/decision-models.js";
 import { registerOrchestratorHandlers } from "./domains/orchestrator.js";
 import { registerLocalModelHandlers } from "./domains/local-models.js";
 import { registerSafetyFilterHandlers } from "./domains/safety-filter.js";
+import { registerAgentSetupHandlers } from "./domains/agent-setup.js";
 import { registerWindowHandlers } from "./domains/window.js";
 import { registerRoutineHandlers } from "./domains/routines.js";
 import { registerSessionTasksHandlers } from "./domains/session-tasks.js";
@@ -84,6 +85,7 @@ import { registerOwnComputersHandlers } from "./domains/own-computers.js";
 import { registerTailnetSharingHandlers } from "./domains/tailnet-sharing.js";
 import { registerTelegramConnectionHandlers } from "./domains/telegram-connection.js";
 import { registerCliCommandHandlers } from "./domains/cli-command.js";
+import { registerArtifactShareHandlers } from "./domains/artifact-share.js";
 import type { IpcDeps } from "./types.js";
 import type { AppServices } from "../boot/types.js";
 
@@ -162,6 +164,7 @@ export function registerIpcHandlers(
   registerOrchestratorHandlers(deps);
   registerLocalModelHandlers(deps);
   registerSafetyFilterHandlers(deps);
+  registerAgentSetupHandlers(deps);
   registerWindowHandlers(deps);
   registerRoutineHandlers(deps);
   registerSessionTasksHandlers(deps);
@@ -183,6 +186,7 @@ export function registerIpcHandlers(
   registerTailnetObserverHandlers(deps);
   registerTelegramConnectionHandlers(deps);
   registerCliCommandHandlers();
+  registerArtifactShareHandlers(deps);
   // Dev IPC is *not* registered in packaged builds — the channels never
   // exist on `ipcMain`, so a compromised renderer/preload cannot probe them.
   if (!getIsPackaged()) {

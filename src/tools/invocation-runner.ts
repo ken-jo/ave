@@ -508,6 +508,7 @@ async function runToolInvocationAttempt(
       turnMessageId,
       memoryWriteTainted,
       memoryExternalToolResult,
+      earlierOutsideContent,
       supportsA2AParentDelivery,
       approvalReasonPrefix,
       abortSignal,
@@ -3221,7 +3222,9 @@ async function runToolInvocationAttempt(
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
       toolName: tool.name, source, category: invocationCategory, trustOrigin: invocationPermissionContext.trustOrigin,
       approvalReasonPrefix, overlayTriggerOrigin,
-      remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority),
+      // The owner over their remote connection reads as at this computer, and a job from their own computer reads on in its folder.
+      remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined
+        && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
       floorCode: invocationPermissionContext.floor?.code,
       targetsClear: () => {
         const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];
@@ -3485,6 +3488,7 @@ async function runToolInvocationAttempt(
       turnMessageId,
       memoryWriteTainted,
       memoryExternalToolResult,
+      earlierOutsideContent,
       a2aCausalContext,
       toolResultChunkReader,
       checkToolResult,

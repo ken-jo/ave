@@ -908,7 +908,8 @@ export function ChatGroupSession({
           if (!isCurrent()) return false;
           let created: Awaited<ReturnType<typeof api.chatNew>>;
           try {
-            created = options?.preserveResumeTarget ? await api.chatNew(project, { preserveResumeTarget: true }) : await api.chatNew(project);
+            created = options?.preserveResumeTarget ? await api.chatNew(project, { preserveResumeTarget: true })
+              : options?.keepsPickedModel ? await api.chatNew(project, { keepsPickedModel: true }) : await api.chatNew(project);
           } catch {
             invalidateSession();
             const restored = await reconcileHeldSession(applyLoadedSession, options?.onBindingRead);

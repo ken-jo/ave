@@ -22,6 +22,42 @@ type EnBlock =
   | { kind: "list"; items: EnItem[] };
 
 const EN: Record<string, EnBlock[]> = {
+  "v0.17.1": [
+    {
+      kind: "h3",
+      text: "Fixes for problems in 0.17.0"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Kimi Code and Grok Build subscription models answer again",
+          points: [
+            "Messages and answers with line breaks were refused, and turns failed after the model used a tool."
+          ]
+        },
+        {
+          title: "An update no longer locks your extension selection",
+          points: [
+            "When Ave started without being able to verify the selection, saving the settings in their new form could lock it for good.",
+            "Ave now saves them at the next verified start or when you save yourself."
+          ]
+        },
+        {
+          title: "Fixed a freeze on Windows while another program reads the Ave window",
+          points: [
+            "If a program that uses screen reading features read the window at the moment Ave started one of its internal tools, the app could stop responding for good."
+          ]
+        },
+        {
+          title: "On Windows, Ave now tells you right away when a required component cannot load",
+          points: [
+            "Instead of staying on the start page or saying that the configuration cannot be trusted, it asks you to restart or reinstall, and closes."
+          ]
+        }
+      ]
+    }
+  ],
   "v0.17.0": [
     {
       kind: "h3",

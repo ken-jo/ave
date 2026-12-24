@@ -5,6 +5,7 @@
  */
 import type { SerializedHistoryMessage } from "./chat-history.js";
 import type { SessionKind } from "./session-lookup.js";
+import type { SubAgentModel } from "./subagent-events.js";
 
 /** A sub-agent row rebuilt from persisted metadata; live spawn events do not survive restart. */
 export interface RestoredSubAgentRow {
@@ -14,6 +15,7 @@ export interface RestoredSubAgentRow {
   modifiedAt: string;
   taskState?: string;
   toolUseId?: string;
+  model?: SubAgentModel;
 }
 
 /** The active loop's history. A refused read gets {@link RefusedChatHistory} instead. */
@@ -74,9 +76,11 @@ export function isChatNewResetUnavailable(error: Extract<ChatNewReply, { ok: fal
   return error === "streaming-active" || error === "queue-not-empty";
 }
 
-/** Keep the primary window resume target when New Chat automatically selects its tile. */
 export interface ChatNewOptions {
-  preserveResumeTarget: boolean;
+  /** Keep the primary window resume target when New Chat automatically selects its tile. */
+  preserveResumeTarget?: boolean;
+  /** The composer's project chooser replaces an empty chat; the model picked there goes along. */
+  keepsPickedModel?: boolean;
 }
 
 /** A tile lost its conversation to another one, or got one that was shown elsewhere. */

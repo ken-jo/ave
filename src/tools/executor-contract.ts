@@ -103,6 +103,10 @@ export interface ToolPermissionContext {
   manualRerun?: boolean;
   /** Host provenance; never inferred from argument text. */
   otherPrincipal?: boolean;
+  /** Host provenance: the content of the turn's own built-in file reads is its only other principal (rule "Work after reading"). */
+  onlyFileReads?: true;
+  /** The turn learns that a command contacted a host or ran without isolation, so its output can be another principal's. */
+  onOtherCommandContent?: () => void;
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   floor?: PermissionDecisionRequest["floor"];
   shellAnalysisLimited?: PermissionCheckContext["shellAnalysisLimited"];
@@ -207,6 +211,8 @@ export interface ExecuteOptions {
   memoryWriteTainted?: boolean;
   /** Set when the taint is external tool output taken in this turn, so memory tools name that reason (owner decision 2026-12-21). */
   memoryExternalToolResult?: true;
+  /** Whether earlier turns may hold outside content; asked only when a task is handed to a sub-agent. */
+  earlierOutsideContent?: () => boolean;
   supportsA2AParentDelivery?: boolean;
   approvalReasonPrefix?: string;
   a2aCausalContext?: A2AAgentCausalContext;

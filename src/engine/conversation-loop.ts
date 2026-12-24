@@ -641,6 +641,19 @@ export class ConversationLoop {
     return providerMatchesActiveChatRuntime(provider, llm) ? provider : null;
   }
 
+  get subAgentsOnHard(): boolean {
+    return this.deps.memoryManager.sessions.loadSessionMetadata(this.sessionId)?.subAgentsOnHard === true;
+  }
+
+  /** Whether the next sub-agents of this conversation get their model by their task. Those that run keep theirs. */
+  async pickSubAgentModels(byTask: boolean): Promise<void> {
+    const { sessions } = this.deps.memoryManager;
+    await sessions.saveSessionMetadata(this.sessionId, {
+      ...(sessions.loadSessionMetadata(this.sessionId) ?? { sessionKind: this.sessionKind }), subAgentsOnHard: byTask ? undefined : true,
+    });
+    this.#notifyModelPick();
+  }
+
   onModelPickChanged(listener: () => void): () => void {
     this.modelPickListeners.add(listener);
     return () => { this.modelPickListeners.delete(listener); };

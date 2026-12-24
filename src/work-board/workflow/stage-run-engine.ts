@@ -1666,6 +1666,8 @@ export function createStageRunEngine(deps: StageRunEngineDeps): StageRunEngine {
               profileMode: readOnly ? "plan" : "execute",
               includeModePreamble: false,
               profileModel: profile?.model,
+              // The work item and the template's goal, which an agent may have proposed: neither the host's rules nor the output of earlier stages.
+              delegatedTask: { text: [item.title, item.detail?.trim(), stage.goal].filter(Boolean).join("\n\n"), fromOutside: false },
               ...(budget ? { maxRounds: budget.rounds } : readOnly ? { maxRounds: READ_STAGE_ROUND_BUDGET } : {}),
               ...(claimRound ? { claimRound } : {}),
               ...(prompt.taint ? { hostInputTaint: prompt.taint } : {}),

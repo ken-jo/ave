@@ -23,7 +23,7 @@ const MASK_CHECK = "checkLinuxSocketNamespaceForMask";
 // Generic admission primitives also serve other backends and host launches.
 const OTHER_CONSUMERS: Readonly<Record<string, readonly string[]>> = {
   [MANAGED_SEAL]: [
-    "hooks/script-hook-runner.ts", "main/managed-child-processes.ts", "main/python-runtime.ts", "mcp/mcp-client.ts",
+    "hooks/script-hook-runner.ts", "main/managed-child-processes.ts", "main/ngrok-tunnel.ts", "main/python-runtime.ts", "mcp/mcp-client.ts",
     "permissions/mxc-policy-pipe.ts", "permissions/mxc-shell-supervisor-client.ts", "permissions/child-termination.ts",
     "permissions/windows-extension-launch.ts", "permissions/worker-spawn.ts",
   ],

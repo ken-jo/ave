@@ -82,7 +82,9 @@
     "docs/architecture/permission-decision-tree.md": [
       "src/api/app-command-cards.ts",
       "src/api/app-command-runner.ts",
+      "src/engine/__tests__/conversation-loop-work-after-reading.test.ts",
       "src/engine/safety-filter.ts",
+      "src/engine/turn/trust-origin.ts",
       "src/permissions/__tests__/decision-pipeline-cartesian.test.ts",
       "src/permissions/__tests__/decision-pipeline.test.ts",
       "src/permissions/__tests__/permission-decision-tree.test.ts",
@@ -96,7 +98,8 @@
       "src/permissions/extension-start-consent.ts",
       "src/permissions/linked-worktree-gitdir.ts",
       "src/permissions/mxc-ranked-holder-filesystem.ts",
-      "src/tools/tainted-project-read.ts"
+      "src/tools/tainted-project-read.ts",
+      "test/e2e/ui/work-after-reading.spec.ts"
     ],
     "docs/design/permission-review-scenario-board-v2.html": [
       "src/permissions/__tests__/permission-review-scenario-board.test.ts"

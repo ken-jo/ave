@@ -22,6 +22,8 @@ export interface ShellEgressContext {
   readonly toolApprovalWait?: ToolApprovalWait;
   readonly permissionContext?: EffectGateContext["permissionContext"];
   readonly onNoApprover?: () => void;
+  /** Called for every connection this call was let through to. */
+  readonly onNetworkContact?: () => void;
   // The conversation the call belongs to; undefined outside a conversation.
   readonly sessionId: string | undefined;
   // The conversation's working directory: what "This workspace" grants key on.

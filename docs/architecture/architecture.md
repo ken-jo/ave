@@ -972,6 +972,34 @@ pieces such as the Settings pipeline are handed in by the desktop host, so the
 headless host refuses what it cannot run. This section records only the boundary
 the rest of the host depends on.
 
+### Artifact link sharing
+
+Sharing one artifact by link has its own HTTP server (`src/main/artifact-share`),
+apart from every ingress above. It listens on a random loopback port, holds one
+document built from what the user saw at the click, and serves two paths under an
+unguessable prefix: Ave's page and, in a sandboxed frame without that page's
+origin, the document. It reads no files, answers only for the public host name
+and accepts only `GET`, `HEAD` and, in a private share, the number form. A private
+share answers with nothing of the artifact until the visitor has entered its
+random six-digit number; ten wrong numbers, counted over all visitors, end it. The
+number is shown in the user's window only: it is in no log, tool result or
+conversation.
+
+The user's own ngrok carries the address (`src/main/ngrok-tunnel.ts`). Ave neither
+installs it nor reads its configuration or token, and holds one tunnel at a time
+for the whole app. A share starts only with a native click in the app window; no
+tool, Local API, CLI, MCP or Tailnet caller reaches its channels. It ends when the
+user stops it, at the chosen time if there is one, when ngrok ends, or when Ave
+quits; it is never restarted under another address. The page
+passes through ngrok's servers, which can read it. ngrok's local API on this
+computer is open to the user's other programs; that is a known limit.
+
+Ave ends only the ngrok process it started: with the app also after a crash, by the
+job object on Windows and by the launch group's watcher elsewhere. The share server
+refuses every request but keeps its port until ngrok is gone, and a share whose
+ngrok does not end is shown as such, not as closed. Another ngrok on the computer
+is never looked for, used or ended.
+
 ## Project Identity
 
 Project identity is not inferred from `process.cwd()`. Ave is a desktop app,
@@ -2035,8 +2063,9 @@ as external as the tool that produced it; a result whose producer the session
 history does not name counts as external. `memory_write` and `memory_delete` refuse with that reason
 and tell the model the user can ask in a fresh turn, and automatic capture is
 skipped. `/remember` runs as a command turn that calls no tools, so it never
-carries this taint. The taint narrows memory only: the turn's permission trust
-origin and skill-memory evidence do not change. The taint is per turn, as the
+carries this taint. The taint does not change the turn's permission
+trust origin or skill-memory evidence. The permission rule "Work after reading" reads it:
+a turn that carries it keeps asking before work that follows a file read. The taint is per turn, as the
 owner decision states, so external content an earlier turn left in the
 conversation does not block a later turn; a turn that resumes an interrupted
 turn continues it and inherits the taint when the interrupted part called such
