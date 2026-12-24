@@ -38,7 +38,7 @@ import { SourceSyncer } from "../../sources/sync.js";
 import { McpInstaller } from "../mcp-installer.js";
 import { createPluginRetirementPort } from "../../../plugins/retired-config.js";
 import type { RetiredPluginConfigRecord } from "../../../shared/alerts-types.js";
-import type { InstallerPorts, PluginInstallerPort, TokenStore } from "../ports.js";
+import type { InstalledRecord, InstallerPorts, PluginInstallerPort, TokenStore } from "../ports.js";
 import type { RevocationFeed } from "../revocations.js";
 import { MarketplaceService } from "../service.js";
 import { hasMarketplaceInstallInFlight } from "../install-lifecycle.js";
@@ -1775,6 +1775,23 @@ describe("MarketplaceService", () => {
       await expect(service.uninstall({ ...entry.key, sourceId: entry.key.sourceId! })).resolves.toMatchObject({ key: entry.key });
       expect(store.list()).toHaveLength(0);
     });
+  });
+
+  it("offers a withheld package known only by name from an enabled source, and only when it can be repaired", async () => {
+    const { url } = market();
+    await addMarket(url);
+    const withheld = (canRepair: boolean) => vi.spyOn(service as unknown as { installedAll(): Promise<InstalledRecord[]> }, "installedAll").mockResolvedValue([
+      { kind: "skill", name: "review", version: null, sourceId: null, originCommit: null, held: true, ...(canRepair ? { repairAllowed: true } : {}) },
+    ]);
+    const listed = async () => (await service.catalog({ installedOnly: true })).entries.map(({ key, state, reinstallSourceId }) => ({ key, state, reinstallSourceId }));
+    const named = { key: { sourceId: null, kind: "skill", name: "review" }, state: { state: "unavailable" } };
+    withheld(true);
+    expect(await listed()).toEqual([{ ...named, reinstallSourceId: "acme-tools" }]);
+    await service.setEnabled("acme-tools", false);
+    expect(await listed()).toEqual([{ ...named, reinstallSourceId: undefined }]);
+    await service.setEnabled("acme-tools", true);
+    withheld(false);
+    expect(await listed()).toEqual([{ ...named, reinstallSourceId: undefined }]);
   });
 
   it("removes a source and lists what it installed as source-removed", async () => {

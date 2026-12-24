@@ -90,10 +90,11 @@ export function useInstalledContent(): InstalledContentView {
   return useSyncExternalStore(subscribeInstalledContent, () => current, () => current);
 }
 
-/** "packages" when only named packages are withheld; "inventory" when the whole inventory is held and no named package can settle it. */
-export function useMarketplaceContentRecovery(): "packages" | "inventory" | undefined {
+/** "packages" when every withheld package can be settled, "unsettled" when some cannot; "inventory" when the whole inventory is held and no named package can settle it. */
+export function useMarketplaceContentRecovery(): "packages" | "unsettled" | "inventory" | undefined {
   return useSyncExternalStore(subscribeInstalledContent, () =>
-    current.marketplaceInventoryHeld ? "inventory" : current.marketplaceRecoveryPackages ? "packages" : undefined, () => undefined);
+    current.marketplaceInventoryHeld ? "inventory" : !current.marketplaceRecoveryPackages ? undefined
+      : current.marketplaceRecoveryPackages.every((key) => current.marketplaceRepairPackages?.includes(key)) ? "packages" : "unsettled", () => undefined);
 }
 
 /** @internal test-only reset. */

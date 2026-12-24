@@ -1327,11 +1327,15 @@ export class MarketplaceService implements RetirementEntryLookup {
       });
       // Keep orphaned installs listed so users can uninstall them.
       const listed = new Set(entries.map((entry) => keyOf(entry.key.kind, entry.key.name)));
+      // Only an enabled source installs, so rows of a disabled one offer nothing.
+      const offers = installedAll.some((item) => item.repairAllowed) ? (await this.rows()).rows : [];
       for (const item of installed.values()) {
         if (listed.has(keyOf(item.kind, item.name))) continue;
         if (item.sourceId === null) {
+          const offer = offers.find((row) => row.kind === item.kind && row.name === item.name && row.choice.state === "candidate");
           entries.push({
             key: { sourceId: null, kind: item.kind, name: item.name },
+            ...(item.repairAllowed && offer ? { reinstallSourceId: offer.sourceId } : {}),
             sourceOrigin: null,
             sourceLabel: null,
             displayName: item.name,
