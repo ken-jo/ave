@@ -1234,7 +1234,7 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // be_memoryManager
   "be_memoryManager.defaultMemoryIndex": "# Ave Memory Index\n\n> Ave가 세션 시작 시 적극적으로 읽는 장기 메모리 인덱스입니다.\n> 긴급 기억은 이 파일의 Urgent Memory 섹션에 500자 내외로 유지하고,\n> 상세 기억은 같은 폴더의 개별 Markdown 파일로 분리한 뒤 Saved Memories에 링크하세요.\n\n## Urgent Memory\n\n(지금 즉시 참고해야 할 내용을 500자 내외로 유지)\n\n## References\n\n(긴급 기억의 근거 링크 또는 출처)\n\n## Saved Memories\n\n",
-  "be_memoryManager.defaultUserPrefs": "# 사용자 선호\n\n> Ave가 참고하는 개인 선호 설정입니다. 자유롭게 편집하세요.\n\n## 커뮤니케이션 스타일\n\n- 한국어로 답변\n- 간결한 설명 선호\n\n## 자주 쓰는 도구\n\n(자주 사용하는 익스텐션, 도구, 명령어 등)\n",
+  "be_memoryManager.defaultUserPrefs": "# 사용자 선호\n\n> Ave가 참고하는 개인 선호 설정입니다. 자유롭게 편집하세요.\n\n## 커뮤니케이션 스타일\n\n- 요청에 쓰인 언어로 답변\n- 간결한 설명 선호\n\n## 자주 쓰는 도구\n\n(자주 사용하는 익스텐션, 도구, 명령어 등)\n",
   "be_memoryManager.sessionTitleWithRoutine": "{routineTitle} 대화",
   "be_memoryManager.sessionTitleShort": "세션 {id}",
   "be_memoryManager.sessionPreviewTooLarge": "(대화가 커서 미리보기를 생략했습니다)",

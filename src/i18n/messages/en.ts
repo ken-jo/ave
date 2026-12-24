@@ -1232,7 +1232,7 @@ export const en = {
 
   // be_memoryManager
   "be_memoryManager.defaultMemoryIndex": "# Ave Memory Index\n\n> This is the long-term memory index that Ave actively reads at session start.\n> Keep urgent notes in the Urgent Memory section below (~500 chars),\n> and move detailed notes to individual Markdown files in the same folder, linked under Saved Memories.\n\n## Urgent Memory\n\n(Keep content you need to reference right now to ~500 chars)\n\n## References\n\n(Source links or references for urgent memory items)\n\n## Saved Memories\n\n",
-  "be_memoryManager.defaultUserPrefs": "# User Preferences\n\n> Personal preference settings that Ave references. Edit freely.\n\n## Communication Style\n\n- Answer in Korean\n- Prefer concise explanations\n\n## Frequently Used Tools\n\n(Extensions, tools, commands you use often)\n",
+  "be_memoryManager.defaultUserPrefs": "# User Preferences\n\n> Personal preference settings that Ave references. Edit freely.\n\n## Communication Style\n\n- Answer in the language of the request\n- Prefer concise explanations\n\n## Frequently Used Tools\n\n(Extensions, tools, commands you use often)\n",
   "be_memoryManager.sessionTitleWithRoutine": "{routineTitle} conversation",
   "be_memoryManager.sessionTitleShort": "Session {id}",
   "be_memoryManager.sessionPreviewTooLarge": "(conversation too large — preview skipped)",
