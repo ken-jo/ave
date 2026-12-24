@@ -263,10 +263,10 @@ test("a paired computer opens this one, works and answers there as the remote us
         for (const contents of webContents.getAllWebContents()) contents.send("ave:chat:waits-at-computer", { chatGroupId: "main", waiting: state });
       }, waiting);
       await tell(true);
-      await expect(laptop.getByTestId("approval-waiting-band")).toHaveText("연결한 컴퓨터 앞에서 답해야 할 질문이 있습니다.");
+      await expect(laptop.getByTestId("waits-at-computer")).toHaveText("연결한 컴퓨터 앞에서 답해야 할 질문이 있습니다.");
       await laptop.screenshot({ path: testInfo.outputPath("laptop-waits.png") });
       await tell(false);
-      await expect(laptop.getByTestId("approval-waiting-band")).toHaveCount(0);
+      await expect(laptop.getByTestId("waits-at-computer")).toHaveCount(0);
     });
 
     await test.step("a message sent without a line while the office takes the conversation comes back", async () => {

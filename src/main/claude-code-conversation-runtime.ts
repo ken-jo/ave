@@ -1,4 +1,5 @@
 // Main-owned print transport. Ave retains history and executes host tools.
+import { SubscriptionEventQueue } from "./subscription-event-queue.js";
 import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -104,9 +105,7 @@ export class ClaudeCodeConversationRuntime {
     let ended = false;
     let toolBoundary = false;
     let failure: Error | null = null;
-    let wake: (() => void) | null = null;
-    const queue: StreamEvent[] = [];
-    const notify = () => { const next = wake; wake = null; next?.(); };
+    const queue = new SubscriptionEventQueue(() => operationFailed("output"));
     const kill = () => {
       const active = child;
       child = null;
@@ -119,20 +118,17 @@ export class ClaudeCodeConversationRuntime {
     const fail = (error: Error) => {
       if (failure || ended) return;
       failure = error;
-      queue.length = 0;
-      notify();
+      queue.fail(error);
       kill();
     };
     const push = (event: StreamEvent) => {
       if (ended || failure) return;
-      queue.push(event);
-      notify();
+      if (!queue.push(event)) fail(operationFailed("output"));
     };
     const onAbort = () => {
       if (failure) return;
       failure = abortError();
-      queue.length = 0;
-      notify();
+      queue.fail(failure);
       kill();
     };
     this.activeCancel = onAbort;
@@ -166,7 +162,7 @@ export class ClaudeCodeConversationRuntime {
           push({ type: "message_complete", stopReason: "tool_use" });
           if (failure) return;
           ended = true;
-          notify();
+          queue.finish();
           kill();
         });
         // An answer would let the CLI start another paid model request before it ends. The call stays open until its connection closes.
@@ -194,11 +190,11 @@ export class ClaudeCodeConversationRuntime {
         onMessage: (message, bytes) => {
           if (failure || ended) return;
           try {
-            const value = stream.accept(message);
+            const values = stream.accept(message);
             // Partial records repeat what the complete ones hold, with a frame around every few characters. Only the text kept from them counts.
-            outputBytes += (message as { type?: unknown }).type === "stream_event" ? Buffer.byteLength(value?.text ?? "") : bytes;
+            outputBytes += (message as { type?: unknown }).type === "stream_event" ? values.reduce((total, { text }) => total + Buffer.byteLength(text), 0) : bytes;
             if (outputBytes > CLAUDE_CODE_MAX_OUTPUT_BYTES) throw operationFailed();
-            if (value && !toolBoundary) push(value);
+            if (!toolBoundary) for (const value of values) push(value);
           } catch (error) { fail(streamFailure(error)); }
         },
         onError: () => fail(operationFailed("output")),
@@ -251,19 +247,13 @@ export class ClaudeCodeConversationRuntime {
           stream.assertComplete();
           push({ type: "message_complete", stopReason: stream.stopReason });
           ended = true;
-          notify();
+          queue.finish();
         } catch (error) { fail(error instanceof ClaudeCodeSubscriptionError ? error : streamFailure(error)); }
       });
       if (!spawned.stdin || !spawned.stdout || !spawned.stderr) fail(operationFailed());
       assertActive();
       spawned.stdin!.end(text, (error?: Error | null) => { if (error) fail(operationFailed()); });
-      while (true) {
-        if (failure) throw failure;
-        const next = queue.shift();
-        if (next) { yield next; continue; }
-        if (ended) break;
-        await new Promise<void>((resolveNext) => { wake = resolveNext; });
-      }
+      yield* queue;
     } catch (error) {
       if (error instanceof CodexExecutableLocationError) throw claudeCodeLocationError();
       if (error instanceof ClaudeCodeSubscriptionError || error instanceof SubscriptionProxyError || (error instanceof Error && error.name === "AbortError")) throw error;

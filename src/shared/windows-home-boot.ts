@@ -1,9 +1,9 @@
-import { spawnSync } from "node:child_process";
 import { withWindowsPathKindHelper } from "../main/windows-path-kind-launcher.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply } from "./windows-native-host.js";
 import { RESTART, windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
+import { spawnProcessSync } from "./sync-process.js";
 
 type HomeBootOperation =
   | { operation: "create-private-directory"; parent?: string }
@@ -30,8 +30,8 @@ export function runWindowsHomeBoot<const Code extends string>(
       version: 1, operation, path: Buffer.from(path, "utf16le").toString("hex"), ...fields,
     });
     const output = withWindowsPathKindHelper(helper => {
-      const result = spawnSync(helper, ["--home-boot-v1"], {
-        input, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
+      const result = spawnProcessSync(helper, ["--home-boot-v1"], {
+        input,
         timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
       });
       if (result.error || result.status !== 0 || result.signal || !result.stdout) {

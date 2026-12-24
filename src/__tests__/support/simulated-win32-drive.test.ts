@@ -22,6 +22,7 @@ import { readAveHomeConfigurationFile, tryWithAveHomeConfigurationWrite, withAve
 vi.mock("node:fs", async original => (await import("./simulated-win32-drive.js")).simulatedConfigurationFs(await original(), "linux"));
 vi.mock("../../shared/windows-path-facts.js", async original => (await import("./simulated-win32-drive.js")).simulatedWindowsPathFacts(await original(), "linux"));
 vi.mock("../../shared/windows-configuration-handles.js", async original => (await import("./simulated-win32-drive.js")).simulatedConfigurationHandles(await original(), "linux"));
+vi.mock("../../shared/sync-process.js", async () => (await import("./node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async original => {
   const actual = await original<typeof import("node:child_process")>();
   return { ...actual, execFileSync: vi.fn(() => { throw new Error("Unexpected native helper call"); }) };

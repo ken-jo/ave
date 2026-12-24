@@ -11,6 +11,7 @@ import { SettingsService, settingsFilePath } from "../../data/settings-store.js"
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
+import { endDocumentEngineStandby, keepDocumentEngineStandby } from "../document-engine-standby.js";
 
 type Listener = (...args: unknown[]) => void;
 
@@ -443,6 +444,24 @@ describe("main windows", () => {
       expect(window.destroyed).toBe(false);
       expect(window.hide).not.toHaveBeenCalled();
     } finally { appState.setAppShutdownStarted(false); }
+  });
+
+  it("ends the document engine that waits for a conversation of the closed window, not of another one", () => {
+    const [shown, other] = [open(), open()];
+    const contents = shown.webContents as never;
+    const close = (window: typeof shown) => { window.destroyed = true; window.emit("closed"); };
+    appState.setSessionContentsLookup(() => contents);
+    const stop = vi.fn();
+    try {
+      keepDocumentEngineStandby("shown", stop);
+      close(other);
+      expect(stop).not.toHaveBeenCalled();
+      close(shown);
+      expect(stop).toHaveBeenCalledOnce();
+    } finally {
+      appState.setSessionContentsLookup(null);
+      endDocumentEngineStandby(() => true);
+    }
   });
 
   it("updates the native ground from host theme changes and releases its subscription", async () => {

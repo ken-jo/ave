@@ -48,6 +48,7 @@ import {
 
 vi.mock("../../permissions/rules/git-repository-inspection-client.js", () => import("../../__tests__/support/in-process-repository-inspection.js").then((support) => support.inProcessRepositoryInspectionModule()));
 vi.mock("node:fs", { spy: true });
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", { spy: true });
 // A sandboxed Linux shell runs in its container; the bridge starts the supervisor through the spawn double.
 vi.mock("../mxc-posix-shell-launch.js", async () => (await import("../../__tests__/support/posix-container-launch-bridge.js")).bridgedPosixContainerLaunch());

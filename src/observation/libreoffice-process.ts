@@ -11,7 +11,7 @@ import type { DocumentEngineVerificationTiming, VerifiedDocumentEngineInstallati
 import { createPrivateTempDirectory, assertCodexLocations } from "../main/codex-executable-location.js";
 import {
   abandonManagedLaunch, createManagedResources, forceKillManagedChildProcess, ManagedExitUnconfirmedError, observeManagedProcessGroup,
-  recordManagedPaths, releaseManagedResources, spawnManaged, confirmOrphanedManagedProcessesExited, type ConfirmedExit, type ManagedResources,
+  recordManagedPaths, releaseManagedResources, spawnGatedManagedProcess, confirmOrphanedManagedProcessesExited, type ConfirmedExit, type ManagedResources,
 } from "../main/managed-child-processes.js";
 import { buildSandboxedChildEnv } from "../tools/safe-env.js";
 import { PREVIEW_DOCUMENT_LIMITS } from "../shared/preview-document.js";
@@ -200,8 +200,8 @@ async function processesUsingRuntime(directory: string, uid: number): Promise<nu
 }
 
 /**
- * Boot hygiene: an Ave crash or kill leaves its confined resident running and its private input copies and profile
- * behind. For a runtime directory whose recorded Ave owner process no longer exists, leave its directory and pipe alone
+ * Boot hygiene: an Ave crash or kill leaves its private input copies and profile behind; the launch gate ends its
+ * programs. For a runtime directory whose recorded Ave owner process no longer exists, leave its directory and pipe alone
  * while any process is still using the unique profile. A directory is touched only when it is a
  * real 0700 directory of this user under the runtime prefix with a valid owner record; live owners, this process,
  * links and unmarked directories are left alone.
@@ -383,7 +383,7 @@ export class LibreOfficeSessionPool {
     };
     const onQueuedAbort = (): void => cancelQueued(signal.reason instanceof Error ? signal.reason : failure("Document engine queued request was cancelled."));
     signal.addEventListener("abort", onQueuedAbort, { once: true });
-    const queueTimer = setTimeout(() => cancelQueued(new TableDocumentError("parse-limit", "Document engine queue wait timed out.")),
+    const queueTimer = setTimeout(() => cancelQueued(new TableDocumentError("parse-timeout", "Document engine queue wait timed out.")),
       TOOL_TIMEOUT_POLICY.documentEngineConversionMs);
     const run = owner.tail.then(async () => {
       started = true;
@@ -399,7 +399,7 @@ export class LibreOfficeSessionPool {
       signal.addEventListener("abort", onCallerAbort, { once: true });
       owner.controller.signal.addEventListener("abort", onSessionAbort, { once: true });
       const expireConversionDeadline = (): void =>
-        controller.abort(new TableDocumentError("parse-limit", "Document engine conversion timed out."));
+        controller.abort(new TableDocumentError("parse-timeout", "Document engine conversion timed out."));
       let remainingMs: number = TOOL_TIMEOUT_POLICY.documentEngineConversionMs;
       let expiresAt: number;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -451,6 +451,19 @@ export class LibreOfficeSessionPool {
     owner.tail = run.then(() => {}, () => {});
     if (signal.aborted) onQueuedAbort();
     return Promise.race([run, queueInterrupted]);
+  }
+
+  isReusable(sessionId: string): boolean {
+    const session = this.sessions.get(sessionId);
+    return session?.runtime?.resident?.ended === false && !session.failure && !session.closing;
+  }
+
+  /** A failed or ended instance, or one of an installation admitted anew since, never serves the next document. */
+  async replaceStale(sessionId: string, installation: VerifiedDocumentEngineInstallation): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (session && (session.failure || session.closing || session.runtime?.resident?.ended || session.installation !== installation)) {
+      await this.releaseSession(sessionId);
+    }
   }
 
   async releaseSession(sessionId: string): Promise<void> {
@@ -575,7 +588,7 @@ export class LibreOfficeSessionPool {
         throw error;
       });
       if (pipe && framed) return;
-      if (Date.now() >= expires) throw new TableDocumentError("parse-limit", "Document engine startup timed out.");
+      if (Date.now() >= expires) throw new TableDocumentError("parse-timeout", "Document engine startup timed out.");
       await sleep(ENGINE_PROCESS_LIMITS.pollMs, signal);
     }
   }
@@ -736,9 +749,10 @@ export class LibreOfficeSessionPool {
         job.resumeConversionDeadline();
       }
       timing.launchedAt = performance.now();
-      spawnManaged(command, [...args], {
+      // The gate's watcher ends the office when Ave is killed.
+      await spawnGatedManagedProcess(command, args, {
         env: runtime.env, cwd: runtime.output, stdio: ["ignore", "pipe", "pipe"], detached: true, shell: false,
-      }, { label: "document-engine", killProcessGroup: true }, child => {
+      }, { label: "document-engine", assertStillValid: () => { aborted(signal); session.installation.assertCurrent(); }, onSpawn: child => {
         const { process, collect } = track(observeManagedProcessGroup(child, resources), (reason) => { void forceKillManagedChildProcess(child, reason); });
         child.stdout?.on("data", collect);
         child.stderr?.on("data", collect);
@@ -747,7 +761,7 @@ export class LibreOfficeSessionPool {
           if (child.pid === undefined) process.ended = true;
         });
         child.once("close", (code, childSignal) => ended(process, code, childSignal));
-      });
+      } });
     } catch (error) {
       if (running) await this.finishProcess(runtime, running, "document engine launch failed");
       else await abandonManagedLaunch(resources);

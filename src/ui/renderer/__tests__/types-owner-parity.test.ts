@@ -52,11 +52,14 @@ describe("renderer types are the owner types", () => {
   it("AppSettings omits settings with dedicated renderer channels", () => {
     expectTypeOf<AppSettings>().toEqualTypeOf<RendererSettingsSnapshot>();
     expectTypeOf<AppSettings>().toEqualTypeOf<
-      Omit<HostAppSettings, "a2aRemote" | "upstreamProxy" | "memoryEmbedding"> & { readonly activeChatModel: ActiveChatModel }
+      Omit<HostAppSettings, "a2aRemote" | "upstreamProxy" | "memoryEmbedding" | "decisionModels" | "orchestrator" | "safetyFilter"> & { readonly activeChatModel: ActiveChatModel }
     >();
     expectTypeOf<"a2aRemote">().not.toMatchTypeOf<keyof AppSettings>();
     expectTypeOf<"upstreamProxy">().not.toMatchTypeOf<keyof AppSettings>();
     expectTypeOf<"memoryEmbedding">().not.toMatchTypeOf<keyof AppSettings>();
+    expectTypeOf<"decisionModels">().not.toMatchTypeOf<keyof AppSettings>();
+    expectTypeOf<"orchestrator">().not.toMatchTypeOf<keyof AppSettings>();
+    expectTypeOf<"safetyFilter">().not.toMatchTypeOf<keyof AppSettings>();
   });
 
   it("approval and permission contracts are the gate's own types", () => {

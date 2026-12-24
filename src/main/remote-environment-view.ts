@@ -1,6 +1,7 @@
 /** Shows an opened computer here, in a window with nothing of this Ave in it: no preload, a store of its own, no browser tab an agent could read.
  * The strip that names the computer is this Ave's: it stays whatever the page below it does, and that page cannot change it. */
 import { BrowserWindow, nativeTheme, session, WebContentsView } from "electron";
+import { desktopProxy } from "../boot/desktop-proxy-sessions.js";
 import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
 import { escapeHtml } from "../shared/escape-html.js";
@@ -83,7 +84,7 @@ export function createRemoteEnvironmentViews(sender: Pick<OwnComputerSender, "op
       // Not "persist:": the session cookie goes with the window.
       const own = session.fromPartition(`remote-environment:${pairingId}`);
       // The tailnet reaches the computer; a proxy of this one, set by hand, by the system or by a PAC file, does not. Nothing else is loaded here.
-      await own.setProxy({ mode: "direct" });
+      await desktopProxy().goDirect(own);
       own.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }, ({ url }, answer) => answer({ cancel: new URL(url).origin !== origin }));
       // Its copy buttons write to this computer's clipboard. Reading it, and everything else, stays refused.
       const mayWrite = (permission: string, from: string | undefined, isMainFrame: boolean) =>

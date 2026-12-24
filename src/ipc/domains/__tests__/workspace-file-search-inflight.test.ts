@@ -5,27 +5,29 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 
-const { collectFiles } = vi.hoisted(() => ({
-  collectFiles: vi.fn(async () => {
+const { listFileNames } = vi.hoisted(() => ({
+  listFileNames: vi.fn(async () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
-    return { ok: true, value: { files: [], truncated: false } };
+    return { files: [], truncated: true };
   }),
 }));
 
-vi.mock("../../../tools/file-tools.js", () => ({ collectFiles }));
+vi.mock("../../../tools/file-tools.js", () => ({ listFileNames }));
 
 import { clearWorkspaceFileSearchCache, searchWorkspaceFiles } from "../workspace-file-search.js";
 
 describe("searchWorkspaceFiles in-flight listing", () => {
   it("refreshes concurrent Windows listings and coalesces other listings", async () => {
     clearWorkspaceFileSearchCache();
-    const args = (query: string) => ({ query, roots: ["/ws"], cwd: "/ws", extraAllowed: [] });
-    await Promise.all([
+    const args = (query: string) => ({ query, roots: ["/ws"], cwd: "/ws", extraAllowed: [], box: "a" });
+    const results = await Promise.all([
       searchWorkspaceFiles(args("a")),
       searchWorkspaceFiles(args("ap")),
       searchWorkspaceFiles(args("app")),
     ]);
-    expect(collectFiles).toHaveBeenCalledTimes(process.platform === "win32" ? 3 : 1);
+    // The last keystroke's search reports that the listing was cut, also when it shares the walk of a cancelled one.
+    expect(results.at(-1)).toEqual({ matches: [], truncated: true, listingCut: true });
+    expect(listFileNames).toHaveBeenCalledTimes(process.platform === "win32" ? 3 : 1);
   });
 });
 
@@ -36,14 +38,14 @@ it.skipIf(process.platform === "win32")("resolves the next POSIX workspace root 
     for (const path of [first, original, replacement]) mkdirSync(path);
     symlinkSync(original, alias);
     clearWorkspaceFileSearchCache();
-    collectFiles.mockClear().mockImplementationOnce(async () => {
+    listFileNames.mockClear().mockImplementationOnce(async () => {
       unlinkSync(alias);
       symlinkSync(replacement, alias);
-      return { ok: true, value: { files: [], truncated: false } };
+      return { files: [], truncated: false };
     });
 
     await searchWorkspaceFiles({ query: "notes", roots: [first, alias], cwd: directory, extraAllowed: [] });
-    expect(collectFiles.mock.calls).toEqual([[first, expect.any(Number)], [replacement, expect.any(Number)]]);
+    expect(listFileNames.mock.calls).toEqual([[first, expect.any(Number)], [replacement, expect.any(Number)]]);
   } finally {
     await cleanupTmpDir(directory);
   }

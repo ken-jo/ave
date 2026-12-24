@@ -105,12 +105,37 @@ function runnableProgramPath(candidate: string, platform: NodeJS.Platform, fs: P
   }
 }
 
+function isRegularFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function isLink(candidate: string, fs: ProgramFs): boolean {
   try {
     return fs.lstatSync(candidate).isSymbolicLink();
   } catch {
     return false;
   }
+}
+
+/** Windows launches only .com and .exe images without a shell; an explicit extension is tried as written first. */
+function windowsImageNames(program: string): string[] {
+  return [...(win32.extname(program) ? [program] : []), `${program}.com`, `${program}.exe`];
+}
+
+/** Node runs a batch file only through cmd.exe, which would parse the arguments again. */
+export function isWindowsBatchFile(program: string): boolean {
+  return /\.(?:bat|cmd)[\s.]*$/iu.test(program);
+}
+
+/** The regular file Node starts for an absolute Windows program. A batch file, a missing file and an app execution alias
+ * have none: Node refuses the first two, and Windows may refuse to create the last inside a job. */
+export function findWindowsImage(program: string): string | undefined {
+  if (isWindowsBatchFile(program)) return undefined;
+  return windowsImageNames(program).find(isRegularFile);
 }
 
 /** An absolute program stays as given; a bare name is looked up on PATH only, never in a current directory. */
@@ -123,10 +148,7 @@ export function findHostProgram(
   if (program === "" || program.includes("\0")) return null;
   if (isFullyQualified(program, platform)) return program;
   if (isRelativeHostProgram(program, platform)) return null;
-  // Windows launches only .com and .exe images without a shell; an explicit extension is tried as written first.
-  const names = platform === "win32"
-    ? [...(win32.extname(program) ? [program] : []), `${program}.com`, `${program}.exe`]
-    : [program];
+  const names = platform === "win32" ? windowsImageNames(program) : [program];
   for (const entry of hostProgramSearchDirectories(env, platform)) {
     for (const name of names) {
       // On POSIX the filesystem must follow any symlink before interpreting a later `..`.

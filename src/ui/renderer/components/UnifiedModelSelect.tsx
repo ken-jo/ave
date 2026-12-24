@@ -45,6 +45,7 @@ export function UnifiedModelSelect({
   descriptionId,
   ariaLabel,
   openRequested = false,
+  runsOnThisComputer = false,
   onValueChange,
   onOpenProvider,
   catalog,
@@ -61,6 +62,8 @@ export function UnifiedModelSelect({
   ariaLabel?: string;
   /** Opens the list when it turns true; the user closes it as usual. */
   openRequested?: boolean;
+  /** The person said the chosen model runs here, so nobody bills for it, whatever key its address has. */
+  runsOnThisComputer?: boolean;
   /** Set on a row whose `options` are only what it can save. */
   catalog?: RowCatalog | undefined;
 }) {
@@ -72,7 +75,7 @@ export function UnifiedModelSelect({
   }, [openRequested, disabled]);
   const selected = list.options.find((option) => option.value === list.value);
   const leading = list.leadingOption?.value === list.value ? list.leadingOption : undefined;
-  const billing = selected ? modelBillingDisclosure(selected.billingRoute, t) : undefined;
+  const billing = selected && !runsOnThisComputer ? modelBillingDisclosure(selected.billingRoute, t) : undefined;
   const popupList: ModelPickerListProps = {
     ...list,
     detailed: true,
@@ -117,6 +120,7 @@ export function UnifiedModelSelect({
         <PopoverContent
           id={popupId}
           align="start"
+          collisionPadding={8}
           data-testid="llm-tab:model-popup"
           aria-label={t("modelPicker.models")}
           className="flex max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) min-w-[min(28rem,var(--radix-popover-content-available-width))] flex-col overflow-y-auto p-0"

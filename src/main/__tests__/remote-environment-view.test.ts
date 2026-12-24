@@ -3,13 +3,17 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const electron = vi.hoisted(() => ({ windows: [] as unknown[], cleared: vi.fn(async () => undefined), fromPartition: vi.fn() }));
 
+const app = new EventEmitter();
 vi.mock("electron", () => ({
+  get app() { return app; },
   session: { fromPartition: electron.fromPartition },
   get BrowserWindow() { return ViewWindow; },
   get WebContentsView() { return PageView; },
   nativeTheme: { shouldUseDarkColors: false, on: vi.fn(), off: vi.fn() },
 }));
 
+import { proxySettingFake } from "../../__tests__/support/password-proxy.js";
+import { desktopProxy } from "../../boot/desktop-proxy-sessions.js";
 import { createRemoteEnvironmentViews } from "../remote-environment-view.js";
 
 let loads: (url: string) => Promise<void>;
@@ -132,6 +136,27 @@ describe("the window that shows an opened computer", () => {
     };
     expect(cancelled("https://office.example.ts.net/environment/events")).toBe(false);
     expect(["https://elsewhere.example.test/x.png", "http://office.example.ts.net/", "wss://elsewhere.example.test/"].map(cancelled)).toEqual([true, true, true]);
+  });
+
+  it("stays direct when the proxy setting changes while it is open, and the other sessions follow", async () => {
+    const electronSession = () => ({
+      setSpellCheckerLanguages: vi.fn(), setProxy: vi.fn(async (_config: Electron.ProxyConfig) => undefined),
+      closeAllConnections: vi.fn(async () => undefined), clearAuthCache: vi.fn(async () => undefined),
+    });
+    const proxy = desktopProxy();
+    const [main, other, own] = [electronSession(), electronSession(), { ...electron.fromPartition(), ...electronSession() }];
+    vi.spyOn(proxy as unknown as { defaultSession: () => unknown }, "defaultSession").mockReturnValue(main);
+    const setting = proxySettingFake(3128);
+    await proxy.follow(setting, () => undefined);
+    app.emit("session-created", other);
+    electron.fromPartition.mockImplementation(() => { app.emit("session-created", own); return own; });
+    await expect(views().open("p1")).resolves.toEqual({ ok: true });
+    expect(own.setProxy).toHaveBeenLastCalledWith({ mode: "direct" });
+    own.setProxy.mockClear();
+    setting.state.setting.mode = "system";
+    setting.changed();
+    await vi.waitFor(() => expect(other.setProxy).toHaveBeenLastCalledWith({ mode: "system" }));
+    expect(own.setProxy).not.toHaveBeenCalled();
   });
 
   it("keeps its store in memory and opens the same window again", async () => {

@@ -953,7 +953,7 @@ describe("file native tools", () => {
     syncBuiltinESMExports();
     try {
       process.env.AVE_HOME = sensitiveAtSetup ? home : otherHome;
-      const listed = await collectFiles(root, 10);
+      const listed = await collectFiles(root, { pattern: "**/*", limit: 10 });
       expect(directoryRead).toHaveBeenCalledTimes(1);
       expect(listed).toMatchObject({ ok: true, value: { files } });
     } finally {

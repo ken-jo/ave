@@ -55,7 +55,9 @@ import {
   setLastRendererReloadAt,
   setPendingRendererReload,
   unregisterMainWindow,
+  findSessionMainWindowContents,
 } from "./app-state.js";
+import { endDocumentEngineStandby } from "./document-engine-standby.js";
 
 const log = createLogger("ave");
 
@@ -246,6 +248,7 @@ export function createWindow(
   });
   win.on("closed", () => {
     unregisterMainWindow(win);
+    endDocumentEngineStandby((sessionId) => findSessionMainWindowContents(sessionId) === null);
     // Its shells go with it. On macOS the app outlives its last window, and a window opened later restores the layout under the same terminal ids, in new
     // shells (`pty-manager.ts` waits for these to exit first).
     killTerminalsOwnedBy(windowId);

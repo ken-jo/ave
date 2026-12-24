@@ -427,7 +427,7 @@ export function ChatComposerDock({
       data-composer-surface="main"
     >
       <div className={`${dockColumnClass} px-3`} data-testid="composer-queue-dock">
-        <ApprovalWaitingBand pendingApprovals={pendingApprovals} waitsAtComputer={waitsAtComputer} />
+        {waitsAtComputer ? <WaitsAtComputer /> : null}
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={onMessageQueueSendNow}
@@ -523,6 +523,7 @@ export function ChatComposerDock({
           inlinePlugins={plugins}
           onSelectPlugin={onSelectPlugin}
           disabled={composerInputDisabled}
+          covered={pendingApprovals.length > 0}
           textareaDisabled={sessionChangePending && !departurePending && !currentSessionId && !acceptsPendingDraft}
           readOnly={composerReadOnly}
           isInputLocked={isInputLocked}
@@ -535,7 +536,6 @@ export function ChatComposerDock({
           placeholder={departurePending && composerReadOnly ? t("composerPlaceholder.openingConversation") : givesWork ? t("givenWork.placeholder") : computeComposerPlaceholder({
             hasApiKey,
             streaming,
-            awaitingApproval: pendingApprovals.length > 0,
             suggestedReplies,
             subscriptionUnavailable: runtimeUnavailable,
             subscriptionPending: runtimePending,
@@ -630,28 +630,19 @@ export function ComposerVisionUnsupportedHint({ llmModel }: { llmModel: string }
   );
 }
 
-/**
- * The dock strip for a turn parked on an approval. It sits in the tile whose
- * conversation asked, beside the queue it explains: the approval card is drawn
- * in that tile's own overlay lane, away from the composer, so the dock alone
- * would show a turn that has simply stopped moving and a queue that never
- * drains. Its frame follows the queue card below it; the icon carries the warning state.
- */
-function ApprovalWaitingBand({ pendingApprovals, waitsAtComputer }: { pendingApprovals: readonly ApprovalRequest[]; waitsAtComputer: boolean }) {
+/** On the screen of an opened computer: the turn waits for an answer that is given only there, so no card stands here. */
+function WaitsAtComputer() {
   const { t } = useTranslation();
-  if (pendingApprovals.length === 0 && !waitsAtComputer) return null;
-  const tools = [...new Set(pendingApprovals.map((req) => req.toolName))].join(", ");
   return (
     <div
       role="status"
       aria-live="polite"
       className={`${chatSurface()} mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-micro text-foreground`}
-      data-testid="approval-waiting-band"
-      data-tool-names={tools}
+      data-testid="waits-at-computer"
       data-signal="approval"
     >
       <ShieldQuestion className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
-      <span className="min-w-0 truncate">{pendingApprovals.length > 0 ? t("chatView.approvalWaitingBand", { tools }) : t("chatView.waitsAtComputer")}</span>
+      <span className="min-w-0 truncate">{t("chatView.waitsAtComputer")}</span>
     </div>
   );
 }

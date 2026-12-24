@@ -1,3 +1,4 @@
+import { ReportProblemButton } from "../components/ReportProblem.js";
 import type { BootSettingsSnapshot } from "../../../shared/restart-settings.js";
 import { DocumentSettingsContent } from "./DocumentSettingsContent.js";
 import { useCallback, useEffect, useState } from "react";
@@ -69,6 +70,8 @@ export function useAppInfo(api: Pick<AveApi, "getAppInfo">): AppInfo | null {
   return appInfo;
 }
 
+const GENERAL_REPORT = { kind: "general" } as const;
+
 export function AboutTab({ api }: AboutTabProps) {
   const { t } = useTranslation();
   const appInfo = useAppInfo(api);
@@ -130,6 +133,10 @@ export function AboutTab({ api }: AboutTabProps) {
         {updateChecked ? <p role="status" className="mt-2 text-body-sm text-muted-foreground">{t("aboutUpdates.checked")}</p> : null}
       </SettingsSection>
       {/* ── 시스템 정보 ─────────────────────────────── */}
+      <SettingsSection data-settings-section="about-report" title={t("errorReport.aboutTitle")} description={t("errorReport.aboutDescription")}>
+        <ReportProblemButton problem={GENERAL_REPORT} />
+      </SettingsSection>
+
       <SettingsSection data-settings-section="about-system-info" title={t("generalTab.systemInfoTitle")}>
         <dl className="grid grid-cols-1 gap-3 text-body-sm sm:grid-cols-2">
           <div className="flex items-start gap-3 rounded-md border bg-card/(--opacity-half) p-3">

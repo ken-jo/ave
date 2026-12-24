@@ -44,6 +44,7 @@ const processProbe = vi.hoisted(() => ({
   execFileSync: vi.fn(),
   actualExecFileSync: undefined as unknown as typeof import("node:child_process").execFileSync,
 }));
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
   processProbe.actualExecFileSync = actual.execFileSync;

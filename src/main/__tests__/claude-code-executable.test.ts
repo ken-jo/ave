@@ -1,4 +1,4 @@
-import { execFile, spawn, type ChildProcess, type ExecException, type ExecFileOptions } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync, lstatSync, mkdirSync, mkdtempSync, promises as fs, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync,
@@ -12,6 +12,7 @@ import {
   nativeExecutableBytes, normalizeFixtureAncestorPermissions, writeNativeExecutable,
 } from "../../__tests__/support/native-executable.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { mapPrefixIntoFixture } from "../../__tests__/support/mapped-prefix.js";
 import { exitedPid } from "../../__tests__/support/runtime-copy-fixtures.js";
 import { admitClaudeCodeExecutable, ClaudeCodeNativeRequiredError } from "../claude-code-executable.js";
 import { ClaudeCodeSubscriptionClient, validateClaudeCodeRuntimeDirectories } from "../claude-code-subscription-client.js";
@@ -79,12 +80,7 @@ async function npmFixture(platform: NodeJS.Platform = process.platform) {
 
 async function caskFixture(prefix: string, cask = "claude-code", platform: NodeJS.Platform = process.platform) {
   const f = await fixture(platform);
-  const logicalRoot = join(f.root, "logical");
-  const translate = (path: string): string => {
-    const logicalPath = path !== "/" && (path === prefix || path.startsWith(`${prefix}/`) || prefix.startsWith(`${path}/`));
-    return logicalPath ? join(logicalRoot, path.slice(1)) : path;
-  };
-  const project = (path: string): string => path.replaceAll(logicalRoot, "");
+  const { translate } = mapPrefixIntoFixture(join(f.root, "logical"), prefix);
   const source = `${prefix}/Caskroom/${cask}/2.1.311/claude`;
   const launcher = `${prefix}/bin/claude`;
   writeNativeExecutable(translate(source), nativeExecutableBytes(platform));
@@ -93,20 +89,6 @@ async function caskFixture(prefix: string, cask = "claude-code", platform: NodeJ
   for (const path of [prefix, `${prefix}/bin`, `${prefix}/Caskroom`, `${prefix}/Caskroom/${cask}`, `${prefix}/Caskroom/${cask}/2.1.311`]) {
     chmodSync(translate(path), 0o775);
   }
-  const readLstat = vi.mocked(fs.lstat).getMockImplementation()!;
-  const readOpen = fs.open.bind(fs);
-  const readRealpath = fs.realpath.bind(fs);
-  const readReadlink = fs.readlink.bind(fs);
-  type LsExecutor = (command: string, args: string[], options: ExecFileOptions,
-    callback: (error: ExecException | null, stdout: string, stderr: string) => void) => ChildProcess;
-  const runFile = vi.mocked(execFile).getMockImplementation()! as LsExecutor;
-  vi.spyOn(fs, "lstat").mockImplementation(((path, ...args) => readLstat(translate(String(path)), ...args)) as typeof fs.lstat);
-  vi.spyOn(fs, "open").mockImplementation(((path, ...args) => readOpen(translate(String(path)), ...args)) as typeof fs.open);
-  vi.spyOn(fs, "readlink").mockImplementation(((path) => readReadlink(translate(String(path)))) as typeof fs.readlink);
-  vi.spyOn(fs, "realpath").mockImplementation((async (path) => project(await readRealpath(translate(String(path))))) as typeof fs.realpath);
-  const projectLs: LsExecutor = (command, args, options, callback) => runFile(command,
-    args.map(translate), options, (error, stdout, stderr) => callback(error, project(stdout), stderr));
-  vi.mocked(execFile).mockImplementation(projectLs as typeof execFile);
   return { ...f, source, launcher, translate };
 }
 

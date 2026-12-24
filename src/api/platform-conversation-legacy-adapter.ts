@@ -137,6 +137,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
           : { executionPlan: event.ownerDetail.executionPlan }),
         ...(event.ownerDetail.uiPayload === undefined ? {} : { uiPayload: event.ownerDetail.uiPayload }),
         ...(event.ownerDetail.browserPreview === undefined ? {} : { browserPreview: event.ownerDetail.browserPreview }),
+        ...(event.ownerDetail.safetyFilter === undefined ? {} : { safetyFilter: event.ownerDetail.safetyFilter }),
         durationMs: event.durationMs,
       }));
     case "tool.output.delta":
@@ -167,6 +168,7 @@ function projectPlatformConversationEventToLegacyChatFrame(
         ...(event.ownerDetail.systemNotice === undefined
           ? {}
           : { systemNotice: event.ownerDetail.systemNotice }),
+        ...(event.failure === undefined ? {} : { failureCategory: event.failure.category }),
       }));
     case "permission.mode.changed":
       return streamFrame(streamChannel, withStreamId({ type: "permission_mode_changed", mode: event.mode }));
