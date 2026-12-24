@@ -2364,9 +2364,12 @@ export class SettingsService {
       const markerEntries = isRecord(marker) ? Object.entries(marker) : [];
       const validMarkerEntries = markerEntries.filter(([key, id]) =>
         isSettingsContentKey(key) && (id === null || typeof id === "string" && CONTENT_INSTALL_ID.test(id)));
-      // Listed by the ledger, selected by nothing, under a stored hold: the selection was lost, so the item is named instead of dropped.
-      const unselected = storedMarker === true && absentInventory === undefined && !pending
-        ? ledgerSettingsNames(marketplaceLedgerPath()).listed.filter((key) => !Object.hasOwn(marketplace.contentSelections ?? {}, key)) : [];
+      // Listed by the ledger, neither selected nor declared: the selection was lost, so the item is named instead of dropped.
+      const declared = new Set([...Object.keys(marketplace.contentSelections ?? {}),
+        ...[...marketplace.installedProviderIds, ...marketplace.installedProviderPresets.map((preset) => preset.providerId)].map((id) => `provider:${id}`),
+        ...marketplace.installedMessagingConnections.map(({ connectionId }) => `messaging-connection:${connectionId}`)]);
+      const unselected = managed && absentInventory === undefined && !pending
+        ? ledgerSettingsNames(marketplaceLedgerPath()).listed.filter((key) => !declared.has(key)) : [];
       const repair = Array.isArray(marker) && marker.length > 0 && marker.every(isSettingsContentKey)
         ? Object.fromEntries(marker.map((key) => [key, null]))
         : markerEntries.length > 0 && validMarkerEntries.length === markerEntries.length

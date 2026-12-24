@@ -322,18 +322,29 @@ describe("content inventory loss", () => {
       }));
 
       // Only Windows records the publication, and only that record makes a ledger without packages an established one.
-      it.each([["Windows", "rename"], ["macOS and Linux", undefined]] as const)("starts and saves free beside the revision-only ledger %s writes", (_platform, selectionPublication) => withHome(async () => {
+      it.each([["Windows", "rename"], ["macOS and Linux", undefined]] as const)("names the provider in a revision-only ledger an older version wrote on %s, until it is removed", (_platform, selectionPublication) => withHome(async () => {
         await writeSettings({});
         await oldSnapshot();
         const { content } = await reopenRecovery(options(), packages());
-        await expect(content.install(other(), { validateCandidate: async () => { throw new Error("refused"); } })).rejects.toThrow("refused");
+        let row: unknown;
+        await expect(content.install(other(), { validateCandidate: async () => {
+          row = JSON.parse(readFileSync(join(packages(), "ledger.json"), "utf8")).settingsRevisions[0];
+          throw new Error("refused");
+        } })).rejects.toThrow("refused");
+        // An older version kept the row of a refused install, and nothing tells it from the row of an accepted one.
         const path = join(packages(), "ledger.json");
         const { selectionPublication: _written, ...ledger } = JSON.parse(readFileSync(path, "utf8"));
-        expect(ledger).toMatchObject({ packages: [], settingsRevisions: [{ name: "other-router" }], legacySettings: {} });
-        await writeAuthorityFileAtomicAtPath(path, JSON.stringify({ ...ledger, version: selectionPublication ? 3 : 1, selectionPublication }));
-        const next = await reopenRecovery(options(), packages());
-        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
-        await next.settings.patch({ chat: { autoCompact: false } });
+        expect(ledger).toMatchObject({ packages: [], legacySettings: {} });
+        expect(ledger.settingsRevisions ?? []).toEqual([]);
+        await writeAuthorityFileAtomicAtPath(path, JSON.stringify({ ...ledger, version: selectionPublication ? 3 : 1, selectionPublication, settingsRevisions: [row] }));
+        for (let count = 0; count < 3; count++) {
+          const { settings, content, view } = await reopenRecovery(options(), packages());
+          expect(view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
+          expect(view.marketplaceRepairPackages).toEqual(["provider:other-router"]);
+          expect(content.hasRecoveryHold()).toBe(false);
+          await settings.patch({ chat: { autoCompact: count === 0 } });
+        }
+        await (await reopenRecovery(options(), packages())).content.uninstall("provider", "other-router", EMPTY_MARKETPLACE_POLICY);
         expect((await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages).toBeUndefined();
       }));
 
@@ -349,17 +360,17 @@ describe("content inventory loss", () => {
         expect((await reopenRecovery(options(), packages())).content.list().map((entry) => entry.name)).toEqual(["other-router"]);
       }));
 
-      it("shows a provider as removed after an older settings file was put back, and installs it again", () => withHome(async () => {
+      it("names a provider after an older settings file was put back, and installs it again", () => withHome(async () => {
         await writeSettings({});
         const older = readFileSync(settingsFilePath(fixture.root), "utf8");
         await (await reopenRecovery(options(), packages())).content.install(other(), {});
         await oldSnapshot();
         await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), older);
         const next = await reopenRecovery(options(), packages());
-        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        expect(next.view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
+        expect(next.view.marketplaceRepairPackages).toEqual(["provider:other-router"]);
         expect(next.content.list()).toEqual([]);
-        expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired).toBeUndefined();
-        await next.content.install(other(), {});
+        await next.content.install(other(), { repair: true });
         const last = await reopenRecovery(options(), packages());
         expect(last.view.marketplaceRecoveryPackages).toBeUndefined();
         expect(last.content.list().map((entry) => entry.name)).toEqual(["other-router"]);
@@ -368,9 +379,9 @@ describe("content inventory loss", () => {
       // One guarded write replaces packages and revisions together, so only an edit by hand empties one of them; the settings are
       // another file, and an older one can be put back by hand.
       it.each([
-        ["frees", "only an old snapshot is left", false],
-        ["names the package of", "a payload is left that no revision explains", true],
-      ] as const)("%s a ledger that lost its packages and kept its revisions when %s", (_result, _left, payload) => withHome(async () => {
+        ["only an old snapshot is left", false],
+        ["a payload is left that no revision explains", true],
+      ] as const)("names what a ledger that lost its packages still lists, and holds nothing else, when %s", (_left, payload) => withHome(async () => {
         await writeSettings({});
         const { content } = await reopenRecovery(options(), packages());
         await content.install(other(), {});
@@ -382,8 +393,9 @@ describe("content inventory loss", () => {
         await writeSettings({});
         await oldSnapshot();
         if (!payload) await fs.rm(join(packages(), "skill"), { recursive: true });
-        const names = (await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages;
-        expect(names).toEqual(payload ? ["skill:fixture-skill"] : undefined);
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toEqual(["provider:other-router", ...(payload ? ["skill:fixture-skill"] : [])]);
+        expect(next.content.hasRecoveryHold()).toBe(false);
       }));
 
       /** Two installed packages whose ledger entries are gone, as the removal of the last package leaves them when Ave stops in between. */
@@ -481,13 +493,19 @@ describe("content inventory loss", () => {
       };
 
       it.each([["Windows", "rename"], ["macOS and Linux", undefined]].flatMap(([platform, publication]) =>
-        [[3, 0], [1, 2]].flatMap((saves) => ["reinstall", "remove"].map((way) => [platform, publication, saves, way] as const))))(
+        [[3], [1, 2]].flatMap((saves) => ["reinstall", "remove"].map((way) => [platform, publication, saves, way] as const))))(
         "keeps naming a provider whose selection only the damaged settings held (%s, %s, saves %j), until %s", (_platform, publication, saves, way) => withHome(async () => {
           await writeSettings({});
           await (await reopenRecovery(options(), packages())).content.install(other(), {});
           await recordPublication(publication as string | undefined);
           await damageSettings();
-          for (const count of saves as number[]) await saveTimes((await reopenRecovery(options(), packages())).settings, count);
+          for (const count of saves as number[]) {
+            const { settings, view } = await reopenRecovery(options(), packages());
+            expect(view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
+            // Ave itself saves several times within seconds of a start.
+            await Promise.all(Array.from({ length: count }, (_, index) => settings.patch({ chat: { autoCompact: index % 2 === 0 } })));
+            expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired).toEqual({ "provider:other-router": null });
+          }
           const { content, view } = await reopenRecovery(options(), packages());
           expect(view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
           expect(view.marketplaceRepairPackages).toEqual(["provider:other-router"]);
@@ -542,6 +560,46 @@ describe("content inventory loss", () => {
         expect(next.view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
         expect(next.content.list()).toEqual([]);
       }));
+
+      it.each(["readable", "gone"])("leaves nothing behind when a first install is refused beside %s settings", (state) => withHome(async () => {
+        await writeSettings({});
+        await reopenRecovery(options(), packages());
+        if (state === "gone") await fs.rm(settingsFilePath(fixture.root));
+        const { settings, content } = await reopenRecovery(options(), packages());
+        await expect(content.install(other(), refuse)).rejects.toThrow("refused");
+        await saveTimes(settings, 2);
+        expect(JSON.parse(readFileSync(join(packages(), "ledger.json"), "utf8")).settingsRevisions ?? []).toEqual([]);
+        expect(existsSync(join(packages(), "provider", "other-router", ".installs")) ? await fs.readdir(join(packages(), "provider", "other-router", ".installs")) : []).toEqual([]);
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        await next.content.install(other(), {});
+      }));
+
+      it.each(["reinstall", "remove"].flatMap((way) => [[way, "now"], [way, "by an older version"]] as const))(
+        "can still %s a provider whose reinstall was refused %s before a save", (way, by) => withHome(async () => {
+          await writeSettings({});
+          await (await reopenRecovery(options(), packages())).content.install(other(), {});
+          await fs.rm(settingsFilePath(fixture.root));
+          const { settings, content, view } = await reopenRecovery(options(), packages());
+          expect(view.marketplaceRepairPackages).toEqual(["provider:other-router"]);
+          const path = join(packages(), "ledger.json");
+          let staged = "";
+          await expect(content.install(other(), { repair: true, validateCandidate: async () => {
+            staged = readFileSync(path, "utf8");
+            throw new Error("refused");
+          } })).rejects.toThrow("refused");
+          expect(JSON.parse(staged).settingsRepairs).toHaveProperty(["provider:other-router"]);
+          if (by !== "now") await writeAuthorityFileAtomicAtPath(path, staged);
+          await saveTimes(settings, 2);
+          await reopenRecovery(options(), packages());
+          const next = await reopenRecovery(options(), packages());
+          expect(next.view.marketplaceRepairPackages).toEqual(["provider:other-router"]);
+          if (way === "remove") await next.content.uninstall("provider", "other-router", EMPTY_MARKETPLACE_POLICY);
+          else await next.content.install(other(), { repair: true });
+          const last = await reopenRecovery(options(), packages());
+          expect(last.view.marketplaceRecoveryPackages).toBeUndefined();
+          expect(last.content.list()).toHaveLength(way === "remove" ? 0 : 1);
+        }));
 
       it("cannot name a provider that only the damaged settings knew", () => withHome(async () => {
         await writeSettings({});

@@ -494,7 +494,7 @@ export class ContentStore {
         await this.ledger.collectLeftover(entry);
         return { action, entry };
       } catch (error) {
-        const discarded = admission && await this.ledger.discardRefusedFirstRevision(entry).catch((error: unknown) => {
+        const discarded = admission && await this.ledger.discardRefusedRevision(entry).catch((error: unknown) => {
           log.warn({ err: errorMessage(error) }, "Refused settings revision retained");
           return false;
         });

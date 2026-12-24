@@ -1401,21 +1401,23 @@ export class ContentLedger {
     });
   }
 
-  /** A refused first selector leaves no authority for its staged revision. */
-  async discardRefusedFirstRevision(entry: LedgerEntry): Promise<boolean> {
-    const settings = this.selections?.();
+  /** A refused install leaves no revision and no repair of its own, provided the settings on disk never selected it. */
+  async discardRefusedRevision(entry: LedgerEntry): Promise<boolean> {
     const key = ledgerKey(entry.kind, entry.name);
     const installId = entry.origin.installId;
-    const settingsPath = settings?.status === "missing" ? settings.settingsPath : undefined;
-    if (!settingsPath || !installId || !this.#stagedFromAbsence.has(installId) || !this.settingsRevisions.includes(entry)) return false;
+    const settings = this.selections?.();
+    const settingsPath = settings?.status === "unavailable" ? undefined : settings?.settingsPath;
+    if (!settingsPath || !installId || !this.settingsRevisions.includes(entry)) return false;
     const validate = () => {
-      if (this.selections?.().status !== "missing"
-        || readAveHomeInputSync(settingsPath, { requireRegularFile: true }).status !== "absent"
-        || updateRecoveryIdentities(this.path)?.has(key) !== false) throw new Error("First settings selection no longer absent");
-      this.assertSettingsSelectionCurrent(entry.kind, entry.name, { status: "missing", settingsPath }, entry);
+      const evidence = readSettingsRepairEvidence(settingsPath, key);
+      if (!evidence || evidence.selector === installId || this.settingsRevisions.some((row) => row.settingsBinding?.predecessor === installId)) {
+        throw new Error("Refused settings revision may be selected");
+      }
     };
+    const { [key]: repair, ...repairs } = this.settingsRepairs;
     await this.write(this.entries, { validate, publish: () => this.#stagedFromAbsence.delete(installId) },
-      this.settingsRevisions.filter((revision) => revision !== entry), undefined, undefined, undefined, true);
+      this.settingsRevisions.filter((revision) => revision !== entry), undefined, undefined,
+      repair?.installId === installId ? repairs : this.settingsRepairs, true);
     return true;
   }
 
@@ -1524,7 +1526,7 @@ export class ContentLedger {
       // An abandoned attempt can drop its fence only when independent evidence
       // still holds the original package for repair.
       const journal = intent.journalId !== null && pending?.installId === intent.journalId;
-      const abandoned = evidence.digest === intent.before && (journal || settings.repair?.has(key) === true)
+      const abandoned = (settings.repair?.has(key) === true ? evidence.selector !== intent.installId : journal && evidence.digest === intent.before)
         && updateRecoveryIdentities(this.path)?.has(key) === true;
       if (!selected && !abandoned) continue;
       if (selected && journal && pending) {
