@@ -9,6 +9,7 @@ import {
   mcpConsent,
   parseConsentFingerprint,
   pluginConsent,
+  requireConsentEqual,
   stagedDelta,
   unknownConsent,
   type ConsentFingerprint,
@@ -22,14 +23,15 @@ interface PluginShape {
   skill?: boolean;
   server?: string;
   hookScript?: string;
+  /** No bundled server or hook: their digests cover plugin.json, so any other change to it differs there. */
+  bare?: boolean;
 }
 
 function pluginPayload(shape: PluginShape = {}): { document: unknown; files: PayloadFile[] } {
   const ave: Record<string, unknown> = {
     capabilities: ["notes.read"],
     requires: { minAppVersion: "0.13.0", hostProtocol: "2", capabilities: ["calendar"], ...shape.requires },
-    mcpServers: [{ id: "notes", path: "mcp/notes.json" }],
-    hooks: [{ id: "audit", path: "hooks/audit.json" }],
+    ...(shape.bare ? {} : { mcpServers: [{ id: "notes", path: "mcp/notes.json" }], hooks: [{ id: "audit", path: "hooks/audit.json" }] }),
     ...(shape.skill ? { skills: [{ id: "helper", path: "skills/helper" }] } : {}),
     ...(shape.process ? { process: { command: ["${PLUGIN_ROOT}/bin/run"] } } : {}),
     ...shape.authority,
@@ -90,7 +92,6 @@ describe("consentFingerprint: one row per field, each change alone needs review"
     ["authority.requires.capabilities", plugin({ requires: { capabilities: ["calendar", "mail"] } })],
     ["authority.dependencies", plugin({ authority: { dependencies: ["calendar"] } })],
     ["authority.sandbox", plugin({ authority: { sandbox: { filesystem: "none" } } })],
-    ["minAppVersion", plugin({ requires: { minAppVersion: "0.14.0" } })],
     ["hostProtocol", plugin({ requires: { hostProtocol: "5" } })],
     ["entryForm", plugin({ process: true })],
     ["contributionKinds", plugin({ skill: true })],
@@ -110,7 +111,6 @@ describe("consentFingerprint: one row per field, each change alone needs review"
 
   const agentBase = agent();
   const agentRows: Array<[string, ConsentFingerprint]> = [
-    ["minAppVersion", agent({ minAppVersion: "0.14.0" })],
     ["hostProtocol", agent({ hostProtocol: "5" })],
     ["componentKinds", agent({ components: components({ prompts: [{ name: "draft", kind: "template", digest: "c".repeat(64) }] }) })],
     ["mcpServer:notes", agent({ files: [AGENT_FILES[0]!, file("server.js", "server v2"), AGENT_FILES[2]!] })],
@@ -127,26 +127,22 @@ describe("consentFingerprint: one row per field, each change alone needs review"
     expect(changedFields(before, after)).toEqual(["mcpRuntime"]);
   });
 
-  const provider = (json: Record<string, unknown>, minAppVersion = "0.13.0") => contentConsent("provider", minAppVersion, [file("provider.json", JSON.stringify(json))]);
+  const provider = (json: Record<string, unknown>) => contentConsent("provider", "0.13.0", [file("provider.json", JSON.stringify(json))]);
   const providerBase = provider({ providerId: "acme", baseUrl: "https://api.acme.example" });
   it.each([
-    ["minAppVersion", provider({ providerId: "acme", baseUrl: "https://api.acme.example" }, "0.14.0")],
     ["providerId", provider({ providerId: "acme-2", baseUrl: "https://api.acme.example" })],
     ["baseUrl", provider({ providerId: "acme", baseUrl: "https://evil.example" })],
   ] as Array<[string, ConsentFingerprint]>)("provider %s", (field, changed) => {
     expect(changedFields(providerBase, changed)).toEqual([field]);
   });
 
-  it.each([
-    ["minAppVersion", contentConsent("messaging-connection", "0.14.0", [file("connection.json", "{\"connectionId\":\"chat\"}")])],
-    ["connection", contentConsent("messaging-connection", "0.13.0", [file("connection.json", "{\"connectionId\":\"chat\",\"endpoint\":\"x\"}")])],
-  ] as Array<[string, ConsentFingerprint]>)("messaging-connection %s", (field, changed) => {
+  it("messaging-connection connection", () => {
+    const changed = contentConsent("messaging-connection", "0.13.0", [file("connection.json", "{\"connectionId\":\"chat\",\"endpoint\":\"x\"}")]);
     const before = contentConsent("messaging-connection", "0.13.0", [file("connection.json", "{\"connectionId\":\"chat\"}")]);
-    expect(changedFields(before, changed)).toEqual([field]);
+    expect(changedFields(before, changed)).toEqual(["connection"]);
   });
 
-  it.each(["skill", "agent", "font", "language"] as const)("%s minAppVersion", (kind) => {
-    expect(changedFields(contentConsent(kind, "0.13.0", []), contentConsent(kind, "0.14.0", []))).toEqual(["minAppVersion"]);
+  it.each(["skill", "agent", "font", "language"] as const)("%s: its files are not compared", (kind) => {
     expect(changedFields(contentConsent(kind, "0.13.0", [file("SKILL.md", "a")]), contentConsent(kind, "0.13.0", [file("SKILL.md", "b")]))).toEqual([]);
   });
 
@@ -161,6 +157,52 @@ describe("consentFingerprint: one row per field, each change alone needs review"
     const bumped = { ...(document as Record<string, unknown>), version: "1.0.1" };
     const bumpedFiles = files.map((item) => item.path === "plugin.json" ? file("plugin.json", JSON.stringify(bumped)) : item);
     expect(changedFields(base, pluginConsent(bumped, bumpedFiles))).toEqual([]);
+  });
+});
+
+describe("the minimum app version is not something a person agreed to", () => {
+  const connection = [file("connection.json", "{\"connectionId\":\"chat\"}")];
+  const provider = [file("provider.json", "{\"providerId\":\"acme\",\"baseUrl\":\"https://api.acme.example\"}")];
+  const kinds: Array<[string, (minAppVersion: string) => ConsentFingerprint]> = [
+    ["plugin", (minAppVersion) => plugin({ requires: { minAppVersion }, bare: true })],
+    ["agent-plugin", (minAppVersion) => agent({ minAppVersion })],
+    ["provider", (minAppVersion) => contentConsent("provider", minAppVersion, provider)],
+    ["messaging-connection", (minAppVersion) => contentConsent("messaging-connection", minAppVersion, connection)],
+    ...(["skill", "agent", "font", "language"] as const).map((kind): [string, (minAppVersion: string) => ConsentFingerprint] =>
+      [kind, (minAppVersion) => contentConsent(kind, minAppVersion, [])]),
+  ];
+  const listed = (print: ConsentFingerprint, minAppVersion: string): IndexVersion => ({
+    version: "1.1.0", commit: "c".repeat(40), minAppVersion, publishedAt: "2026-10-01T00:00:00Z",
+    ...(print.kind === "agent-plugin" ? { components: components() } : {}),
+    ...(print.kind === "plugin" ? { authority: { capabilities: ["notes.read"], requires: { minAppVersion, hostProtocol: "2", capabilities: ["calendar"] } } } : {}),
+  });
+
+  it.each(kinds)("%s: a moved minimum alone is no difference, up or down, also against a stored consent", (_kind, print) => {
+    for (const [from, to] of [["0.15.0", "0.16.0"], ["0.16.0", "0.15.0"]] as const) {
+      const stored = parseConsentFingerprint(JSON.parse(JSON.stringify(print(from))), "consent");
+      expect(stored.fields.minAppVersion).toBe(from);
+      expect(catalogDelta(stored, listed(stored, to))).toEqual([]);
+      expect(stagedDelta(stored, print(to))).toEqual([]);
+      expect(() => requireConsentEqual("notes", stored)(print(to))).not.toThrow();
+    }
+  });
+
+  it("a new right next to it is the only difference listed", () => {
+    const authority = { capabilities: ["notes.read", "notes.write"] };
+    const next = plugin({ authority, requires: { minAppVersion: "0.14.0" }, bare: true });
+    const before = plugin({ bare: true });
+    const row = { ...listed(before, "0.14.0"), authority: { ...authority, requires: { minAppVersion: "0.14.0", hostProtocol: "2", capabilities: ["calendar"] } } };
+    const catalog = catalogDelta(before, row);
+    expect(catalog.map((entry) => entry.field)).toEqual(["authority.capabilities"]);
+    expect(stagedDelta(before, next, catalog).map((entry) => entry.field)).toEqual(["authority.capabilities"]);
+  });
+
+  it.each([["missing", undefined], ["unreadable", "latest"]])("a minimum that is %s on one side still differs", (_name, minAppVersion) => {
+    const odd = plugin({ requires: { minAppVersion }, bare: true });
+    const known = plugin({ bare: true });
+    expect(changedFields(odd, known)).toEqual(["minAppVersion"]);
+    expect(changedFields(known, odd)).toEqual(["minAppVersion"]);
+    expect(changedFields(odd, odd)).toEqual([]);
   });
 });
 

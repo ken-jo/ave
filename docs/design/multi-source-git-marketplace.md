@@ -4347,8 +4347,11 @@ serialized as canonical JSON with sorted keys:
 | `skill`, `agent`, `theme`, `font`, `language` | `minAppVersion` |
 
 - This is the owner's list: new or changed permissions and grants (authority
-  fields), a changed MCP server or hook, `sandbox`, a protocol or
-  `minAppVersion` change, a new component kind.
+  fields), a changed MCP server or hook, `sandbox`, a protocol change, a new
+  component kind.
+- `minAppVersion` is recorded but a move between two readable versions is no
+  difference: it decides whether a version is offered (§6.1), not what a
+  person agreed to. A missing or unreadable value still differs.
 - An `mcp` package's version is part of its command, so every `mcp` update
   needs review.
 - **Local executable component**: a stdio MCP server, a command hook, or a
@@ -4496,7 +4499,7 @@ ledger entry.
   therefore lists `SKILL.md` alone. The renderer splits
   them for display only: `nonCode` holds Markdown, plain text, images and
   JSON outside `plugin.json`; `code` holds everything else. When the only
-  differing fields are approval digests (and `minAppVersion` is unchanged)
+  differing fields are approval digests
   and every `changedFiles.code` is empty, the review shows one row, "Only
   these non-code files changed:" with the list, and one action, *Approve
   update*. That action approves every changed component of the package in
