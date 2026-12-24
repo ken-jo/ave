@@ -994,6 +994,7 @@ check, and cleared on quit; a stopped scheduler starts nothing.
 
 ```
 { version: 1,
+  aveVersion: string,   // failed attempts of another Ave are forgotten on load
   discovery: { lastAttemptAt, lastSuccessAt, result: "ok" | "partial" | "offline" | "error" } | null,
   applyCheckAt: string | null,
   packages: { "<sourceId>:<kind>:<name>": { to, state, attempts,

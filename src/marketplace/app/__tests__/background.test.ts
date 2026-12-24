@@ -9,7 +9,7 @@ import { UPDATE_PACKAGE_STATES, type PackageUpdateOffer, type PackageUpdateView,
 import { MarketplaceError } from "../../errors.js";
 import { IncompatibleHostProtocolError } from "../../../plugins/isolation/host-api-wire.js";
 import type { ApplyOutcome } from "../../updates/apply.js";
-import { emptyUpdateHistory, updateHistoryStore, type SyncDiscovery, type UpdateHistory, type UpdateHistoryStore } from "../../updates/history.js";
+import { emptyUpdateHistory, updateHistoryStore, type PackageUpdateRecord, type SyncDiscovery, type UpdateHistory, type UpdateHistoryStore } from "../../updates/history.js";
 import type { UpdateCandidate } from "../service.js";
 import {
   DEFAULT_SYNC_INTERVAL_MS,
@@ -929,7 +929,7 @@ describe("updates.json", () => {
     });
     const background = startMarketplaceBackground(h.input);
     await background.started;
-    expect(replaced).toEqual({ version: 1, discovery: null, applyCheckAt: null, packages: {} });
+    expect(replaced).toEqual({ version: 1, aveVersion: expect.any(String), discovery: null, applyCheckAt: null, packages: {} });
     expect(h.input.log.warn).toHaveBeenCalledWith(expect.stringMatching(/^marketplace updates\.json is not in the format Ave writes \(.+\); starting a new update history$/u));
 
     expect(h.discoverCount()).toBe(1);
@@ -1164,9 +1164,9 @@ describe("automatic apply (design §18.7.4, §18.7.5)", () => {
   const ON = { updateNotices: true, autoUpdate: true };
   const APPLIED_AT = new Date(T0).toISOString();
 
-  function applying(outcomes: ApplyOutcome[] = []) {
+  function applying(outcomes: ApplyOutcome[] = [], history?: UpdateHistoryStore) {
     const store = memoryHistory();
-    const h = Object.assign(harness({ settings: ON, history: store }), { store });
+    const h = Object.assign(harness({ settings: ON, history: history ?? store }), { store });
     h.published.offers = [offer("meeting", "2.0.0")];
     const queue = [...outcomes];
     vi.mocked(h.service.applyUpdate).mockImplementation(async () => queue.shift() ?? { state: "applied" });
@@ -1243,6 +1243,31 @@ describe("automatic apply (design §18.7.4, §18.7.5)", () => {
     expect(h.service.applyUpdate).toHaveBeenCalledTimes(3);
     expect(h.lastStatus().packages).toEqual([expect.objectContaining({ state: "failed", reasons: ["failed-three-times"] })]);
     background.stop();
+  });
+
+  it("tries an update that three attempts gave up on again only with another Ave", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "ave-attempts-"));
+    try {
+      const path = join(dir, "updates.json");
+      const saved = () => (JSON.parse(readFileSync(path, "utf8")) as UpdateHistory).packages["ave:plugin:meeting"];
+      /** One start of Ave until its update check has left this record. */
+      const start = async (aveVersion: string, outcome: ApplyOutcome, record: Partial<PackageUpdateRecord>) => {
+        const h = applying([outcome], updateHistoryStore(path, aveVersion));
+        const background = startMarketplaceBackground(h.input);
+        await idle(background);
+        await vi.waitFor(() => expect(saved()).toMatchObject(record));
+        background.stop();
+        return h.service.applyUpdate;
+      };
+      const failed: ApplyOutcome = { state: "failed", error: new Error("EPERM: operation not permitted, rename") };
+      for (const attempts of [1, 2, 3]) {
+        expect(await start("0.17.1", failed, { state: "failed", attempts })).toHaveBeenCalledOnce();
+      }
+      expect(await start("0.17.1", { state: "applied" }, { state: "failed", attempts: 3 })).not.toHaveBeenCalled();
+      expect(await start("0.17.2", { state: "applied" }, { state: "applied", attempts: 0 })).toHaveBeenCalledOnce();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("stores a host-protocol refusal at activation as PACKAGE_INCOMPATIBLE, not as unavailable", async () => {
