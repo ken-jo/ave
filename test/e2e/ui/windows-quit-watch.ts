@@ -71,9 +71,9 @@ foreach ($look in 1..2) {
   [Console]::Out.WriteLine((ConvertTo-Json -Compress -Depth 4 -InputObject @{ at = $at; rows = $rows }))
 }`;
 
-async function takeLooks(pids: readonly number[], onLook: (look: Look) => void): Promise<void> {
+async function takeLooks(pids: readonly number[], timeoutMs: number, onLook: (look: Look) => void): Promise<void> {
   const shell = spawn(windowsPowerShellPath(), ["-NoProfile", "-NonInteractive", "-Command", LOOKS(pids)], {
-    env: windowsPowerShellEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: LOOKS_TIMEOUT_MS,
+    env: windowsPowerShellEnv(), stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: timeoutMs,
   });
   createInterface({ input: shell.stdout }).on("line", (line) => {
     try { onLook(JSON.parse(line) as Look); } catch { /* The end of the query says that a look is missing. */ }
@@ -82,13 +82,14 @@ async function takeLooks(pids: readonly number[], onLook: (look: Look) => void):
     shell.once("error", () => reject(new Error("the query did not start")));
     shell.once("close", (code, signal) => {
       if (code === 0) resolve();
-      else reject(new Error(signal ? `no answer within ${LOOKS_TIMEOUT_MS} ms` : `the query failed (${code})`));
+      else reject(new Error(signal ? `no answer within ${timeoutMs} ms` : `the query failed (${code})`));
     });
   });
 }
 
 /** Call right before the quit is asked for. Writes `file` only when the process is still there after `afterMs`. */
-export function watchWindowsQuit(processOf: () => ChildProcess, file: string, afterMs = WATCH_AFTER_MS): void {
+export function watchWindowsQuit(processOf: () => ChildProcess, file: string,
+  { afterMs = WATCH_AFTER_MS, listTimeoutMs = LIST_TIMEOUT_MS, looksTimeoutMs = LOOKS_TIMEOUT_MS } = {}): void {
   if (process.platform !== "win32") return;
   let child: ChildProcess;
   // An application that has already closed no longer gives its process, and has nothing left to watch.
@@ -102,9 +103,11 @@ export function watchWindowsQuit(processOf: () => ChildProcess, file: string, af
   let lastOther = "";
   let written = false;
   const write = (...lines: string[]) => {
-    if (!written) mkdirSync(dirname(file), { recursive: true });
-    written = true;
-    appendFileSync(file, `${lines.join("\n")}\n`);
+    try {
+      if (!written) mkdirSync(dirname(file), { recursive: true });
+      written = true;
+      appendFileSync(file, `${lines.join("\n")}\n`);
+    } catch { /* The watch never decides a test. */ }
   };
   const onLine = (line: string) => {
     const found = quitLogLine(line);
@@ -132,7 +135,7 @@ export function watchWindowsQuit(processOf: () => ChildProcess, file: string, af
     write(`${elapsed()} ms after the quit was asked for: started process ${state}`,
       "log lines of the application since then, steps of the quit:", ...(steps.length > 0 ? steps : ["  none"]),
       `other log lines: ${others}${others > 0 ? `, the last one${lastOther}` : ""}`);
-    const listed = await listWindowsProcesses(LIST_TIMEOUT_MS);
+    const listed = await listWindowsProcesses(listTimeoutMs);
     const listedAt = Date.now();
     const tree = processTree(listed, rootPid);
     const root = tree.find(({ pid }) => pid === rootPid);
@@ -148,7 +151,7 @@ export function watchWindowsQuit(processOf: () => ChildProcess, file: string, af
         : "the main process is gone");
     if (tree.length === 0) return;
     let before: Look | undefined;
-    await takeLooks(tree.map(({ pid }) => pid), (look) => {
+    await takeLooks(tree.map(({ pid }) => pid), looksTimeoutMs, (look) => {
       if (!before) {
         before = look;
         write(`${elapsed()} ms: first look at CPU time and wake-ups taken`);
@@ -169,7 +172,7 @@ export function watchWindowsQuit(processOf: () => ChildProcess, file: string, af
     void report().catch((error: unknown) => {
       // Never the text of an unknown error: it can name a path.
       const known = error instanceof Error && /^(?:no answer within \d+ ms|the query [a-z ]+(?:\(-?\d+\))?|process query [a-z ]+(?:\(\w+\))?)$/u.test(error.message);
-      try { write(`${elapsed()} ms: not finished: ${known ? error.message : "unexpected error"}`); } catch { /* The directory is gone. */ }
+      write(`${elapsed()} ms: not finished: ${known ? error.message : "unexpected error"}`);
     });
   }, afterMs);
   timer.unref();

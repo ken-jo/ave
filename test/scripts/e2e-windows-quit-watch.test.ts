@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { quitLogLine, watchWindowsQuit } from "../e2e/ui/windows-quit-watch.js";
 
 /** Listing processes and counting threads takes seconds on a busy machine. */
-const REPORT_LIMIT_MS = 45_000;
+const REPORT_LIMIT_MS = 150_000;
 
 /** A stand-in application: logs two quit steps, then neither ends nor ends its child, which looks like a service. */
 const MAIN = `
@@ -55,7 +55,7 @@ describe.runIf(process.platform === "win32")("the watch on a quit that does not 
     if (!mainPid || !childPid || !shell.pid) throw new Error("The stand-in did not start");
     leftovers.push(mainPid, childPid);
 
-    watchWindowsQuit(() => shell, file, 1_000);
+    watchWindowsQuit(() => shell, file, { afterMs: 1_000, listTimeoutMs: 45_000, looksTimeoutMs: 90_000 });
     shell.stdin.write("quit\n");
     await vi.waitFor(() => expect(readFileSync(file, "utf8")).toMatch(/second look/u), { timeout: REPORT_LIMIT_MS, interval: 100 });
     const closed = once(shell, "close");
