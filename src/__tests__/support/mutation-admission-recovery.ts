@@ -341,15 +341,13 @@ export async function checkRecoveryMatrix(
   ]) if (!expected.has(key)) expected.set(key, null);
   const keys = [...expected.keys()].sort();
   const held = payload !== "absent";
-  const absentControl = !held && marker === "absent" && !selections;
-  const notice = absentControl ? undefined : keys;
-  const expectedMarker = keys.length ? Object.fromEntries(expected)
-    : absentControl ? undefined : true;
+  const expectedMarker = keys.length ? Object.fromEntries(expected) : held && marker === "true" ? true : undefined;
   const observe = async (boot: Awaited<ReturnType<typeof reopenRecovery>>, retained: boolean) => {
-    expect(boot.view.marketplaceRecoveryPackages?.toSorted()).toEqual(notice);
+    const free = !retained && !keys.length;
+    expect(boot.view.marketplaceRecoveryPackages?.toSorted()).toEqual(free ? undefined : keys);
     const view = boot.settings.getSavedMarketplaceContentSelection();
-    if (!absentControl) {
-      expect(view.status).toBe(retained || !keys.length ? "unavailable" : "verified");
+    if (!free) {
+      expect(view.status).toBe(retained ? "unavailable" : "verified");
       expect(view.status !== "missing" && [...view.repair?.keys() ?? []].sort()).toEqual(keys);
       if (view.status === "unavailable") expect(view.retainedPayload).toBe(retained ? true : undefined);
     }
@@ -391,7 +389,7 @@ export async function checkRecoveryMatrix(
       await fs.rename(packageDir, retained);
     }
     const restarted = await reopenRecovery(options, packageRoot);
-    if (!keys.length && marker === "absent") {
+    if (!keys.length) {
       expect(restarted.view.marketplaceRecoveryPackages).toBeUndefined();
       expect(contentInstallRecords(restarted.content)).toEqual([]);
     } else {
@@ -429,7 +427,9 @@ export async function checkRecoveryMatrix(
   }
   if (step === "boot") {
     await observe(first, held);
-    expect(readFileSync(path)).toEqual(original);
+    if (marker === "true" && !held && !keys.length) {
+      await expect.poll(() => JSON.parse(readFileSync(path, "utf8")).marketplaceContentRecoveryRequired).toBeUndefined();
+    } else expect(readFileSync(path)).toEqual(original);
     await observe(await reopenRecovery(options, packageRoot), held);
     return;
   }
@@ -479,7 +479,7 @@ export async function checkRecoveryMatrix(
       expect(existsSync(ledgerPath)).toBe(false);
       expect(readFileSync(join(packageDir, evidenceFile))).toEqual(file.data);
     }
-    if (held || !keys.length && !absentControl) {
+    if (held) {
       const disk = readFileSync(path);
       const envelope = first.settings.getSavedMarketplaceContentSelection();
       await expect(first.settings.patch({ marketplace: { contentSelections: { [targetKey]: randomUUID() } } })).rejects.toThrow("recovery");

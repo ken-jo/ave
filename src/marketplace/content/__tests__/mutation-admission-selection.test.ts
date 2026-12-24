@@ -43,7 +43,7 @@ const SETTINGS_INTERNALS = ["changeListeners", "savedSkillMemoryGeneration", "no
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
   "reenteredSecretKeys", "writtenReentries", "patchSettings", "replaceMarketplaceProviderPresets", "commitPresetKeyInvalidation",
   "deleteMarketplaceProviderPresetSecretsAtomically", "enteredForApplied", "deleteMarketplaceProviderPresetSecrets",
-  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
+  "isRetiredLlmCredential", "providerContentCredentialKey", "pendingMarketplaceContent", "visibleMarketplace", "preservePendingMarketplaceContent", "isMarketplaceSelectionUnavailable", "assertSavedSettingsReadable", "assertMarketplaceContentRecovered", "secretReadable", "deleteWithheldSecrets", "loadSettings", "commit", "drain", "applyAdmittedWrites", "saveSettings", "mainLayoutAsLoaded", "loadedMarker", "marketplaceSelection", "contentRepair", "settingsRecovery", "settingsRecoverySourceMatches"];
 
 function settingsMutators(service: SettingsService): Record<string, () => Promise<unknown>> {
   const marketplace = { ...service.get("marketplace"), installedProviderPresets: [] };
@@ -548,7 +548,7 @@ describe("installed content mutation admission", () => {
     expect(members(ContentLedger, ledger)).toEqual([...ledgerReads, ...ledgerWrites, ...LEDGER_INTERNALS].sort());
     expect(Object.keys(storeModule).sort()).toEqual(["ContentStore", "stageAgentPluginRecord", "stageContentPackage", "stageLocalAgentPlugin", "stagedConsent"].sort());
     expect(Object.keys(ledgerModule).sort()).toEqual([
-      "ContentLedger", "HOST_PACKAGE_RECORDS", "agentPluginDataUnreachable", "collectRecoveryIdentities", "contentInventoryEstablished", "contentLedgerOrigins", "contentStorageName", "absentLedgerInventory", "installPayloadDir", "isSettingsOwnedContent",
+      "ContentLedger", "HOST_PACKAGE_RECORDS", "agentPluginDataUnreachable", "collectRecoveryIdentities", "contentInventoryAccounted", "contentInventoryEstablished", "contentLedgerOrigins", "contentStorageName", "absentLedgerInventory", "installPayloadDir", "isSettingsOwnedContent",
       "recordLegacySettingsSupersession", "requiresAgentPluginReceipt", "hasSettingsRepairIntent", "settingsRepairProof", "settingsSelectionsResolve", "sourceHasNoRetainedContent", "updateRecoveryIdentities",
     ].sort());
   });

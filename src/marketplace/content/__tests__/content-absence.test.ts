@@ -1,9 +1,12 @@
 import { existsSync, promises as fs, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { registerSupplementalMutationAdmissionFixture, reopenRecovery, retainProvider, stagedMessaging } from "../../../__tests__/support/mutation-admission-fixture.js";
+import { ENCRYPTION, OAUTH_KEY, observeOAuth, stageAgent } from "../../../__tests__/support/content-evidence-fixture.js";
+import { PROVIDER_PRESET, registerSupplementalMutationAdmissionFixture, reopenRecovery, retainProvider, stagedMessaging, stagedProvider } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { hasInstalledStateMutationInFlight } from "../../../main/installed-state-mutation.js";
+import { parseContent } from "../kinds.js";
+import { treeDigest } from "../../resolve/plugin-ladder.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
@@ -13,10 +16,22 @@ import { DEFAULT_INSTALLS } from "../../boot-installs/default-installs.js";
 import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import { retainedCommitsFrom } from "../../sources/retained.js";
 import { SourceSyncer, type SourceSyncOptions } from "../../sources/sync.js";
-import { contentLedgerOrigins, HOST_PACKAGE_RECORDS, updateRecoveryIdentities } from "../ledger.js";
+import { contentInventoryEstablished, contentLedgerOrigins, HOST_PACKAGE_RECORDS, updateRecoveryIdentities } from "../ledger.js";
 import { emptyUpdateHistory, UPDATE_HISTORY_FILE, updateHistoryStore } from "../../updates/history.js";
 import { SERVICE_MOVE_RECORD_FILES } from "../../service/client.js";
 import { MarketplaceError } from "../../errors.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
+
+// A path listed here reads as pending review, as the home content trust manifest reports a changed file.
+const pendingReview = vi.hoisted(() => new Set<string>());
+vi.mock("../../../shared/ave-home-trust.js", async (original) => {
+  const actual = await original<typeof import("../../../shared/ave-home-trust.js")>();
+  const readAveHomeInputSync: typeof actual.readAveHomeInputSync = (path, options) => {
+    const input = actual.readAveHomeInputSync(path, options);
+    return pendingReview.has(path) && input.status === "trusted" ? { ...input, status: "untrusted", reason: "changed" } : input;
+  };
+  return { ...actual, readAveHomeInputSync };
+});
 
 describe("content inventory loss", () => {
   withSourceHostResources();
@@ -73,6 +88,73 @@ describe("content inventory loss", () => {
     }
   });
 
+  // Extensions leave such a snapshot behind, so beside a missing or readable empty ledger it proves no lost content.
+  it.each([
+    ["an empty ledger", "installed"],
+    ["no ledger", "installed"],
+    ["a ledger waiting for review", "withheld"],
+    ["an empty ledger and a payload without an entry", "withheld"],
+  ] as const)("installs content beside an old source snapshot and %s", async (ledgerState, expected) => {
+    if (process.platform === "win32") await fixture.bootStore();
+    else vi.stubEnv("AVE_HOME", fixture.root);
+    const packages = join(fixture.root, "packages");
+    const ledger = join(packages, "ledger.json");
+    const source = join(fixture.root, "marketplaces", "fixture-source");
+    const old = join(source, "snapshots", `${"a".repeat(40)}.json`);
+    const current = "c".repeat(40);
+    try {
+      if (ledgerState !== "no ledger") await writeAuthorityFileAtomicAtPath(ledger, JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+      if (ledgerState === "an empty ledger and a payload without an entry") await retainProvider(packages, "fixture-router");
+      await fs.mkdir(join(source, "snapshots"), { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: current }));
+      await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${current}.json`), "{}");
+      await writeAuthorityFileAtomicAtPath(old, "{}");
+      if (ledgerState === "a ledger waiting for review") pendingReview.add(ledger);
+      const outcome = await fixture.store.install(fixture.staged()).then(() => "installed", (error: unknown) => {
+        if (!(error instanceof MarketplaceError) && !(error instanceof AveHomeConfigurationRefusedWriteError)) throw error;
+        return "withheld";
+      });
+      expect(outcome).toBe(expected);
+      expect(existsSync(old)).toBe(true);
+    } finally {
+      pendingReview.clear();
+      if (process.platform !== "win32") vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    [`ledger.json.${"0f".repeat(16)}.tmp`, "complete"],
+    [".state.json.4242.0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f.tmp", "complete"],
+    [".DS_Store", "complete"],
+    ["desktop.ini", "complete"],
+    ["Thumbs.db", "complete"],
+    ["notes.tmp", "held"],
+    ["ledger.json.bak", "held"],
+  ])("reads the inventory beside a stray %s as %s", async (name, expected) => {
+    if (process.platform === "win32") await fixture.bootStore();
+    else vi.stubEnv("AVE_HOME", fixture.root);
+    try {
+      const packages = join(fixture.root, "packages");
+      const source = join(fixture.root, "marketplaces", "fixture-source");
+      const ledger = join(packages, "ledger.json");
+      await writeAuthorityFileAtomicAtPath(ledger, JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+      await fs.mkdir(join(source, "snapshots"), { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: null }));
+      for (const dir of [packages, join(fixture.root, "marketplaces"), source, join(source, "snapshots")]) {
+        const stray = join(dir, name);
+        await fs.writeFile(stray, "");
+        expect(contentInventoryEstablished(ledger)).toBe(expected === "complete");
+        await fs.rm(stray);
+        expect(contentInventoryEstablished(ledger)).toBe(true);
+        await fs.mkdir(stray);
+        expect(contentInventoryEstablished(ledger)).toBe(false);
+        await fs.rmdir(stray);
+      }
+    } finally {
+      if (process.platform !== "win32") vi.unstubAllEnvs();
+    }
+  });
+
   describe("settings startup without a ledger", () => {
     const options = () => ({ userDataPath: fixture.root, encryption: unavailableSecretEncryption, sealLegacyMarketplace: true });
     const packages = () => join(fixture.root, "packages");
@@ -88,7 +170,10 @@ describe("content inventory loss", () => {
     };
     const withHome = async (body: () => Promise<void>) => {
       if (process.platform === "win32") await fixture.bootStore();
-      else vi.stubEnv("AVE_HOME", fixture.root);
+      else {
+        vi.stubEnv("AVE_HOME", fixture.root);
+        await fs.mkdir(join(fixture.root, "config"), { recursive: true, mode: 0o700 });
+      }
       try {
         await body();
       } finally {
@@ -109,7 +194,7 @@ describe("content inventory loss", () => {
     }));
 
     // A source update keeps the previous pin's snapshot on purpose (SourceSyncer.prune), so the syncer's own record of it is not
-    // lost-inventory evidence. An unrecorded extra snapshot still is: see "preserves source history with a missing ledger".
+    // lost-inventory evidence.
     it("keeps marketplace selection verified beside the previous pin a source update kept", () => withHome(async () => {
       await writeSettings({});
       await skippedDefault();
@@ -127,51 +212,360 @@ describe("content inventory loss", () => {
       expect(persistedMarker()).toBeUndefined();
     }));
 
+    // 0.17.1 held such a home, and saving a setting there stored the recovery marker.
+    it.each([
+      ["no marker", "verified"],
+      ["a stored marker", "verified"],
+      ["a stored marker and a payload without an entry", "unavailable"],
+    ])("reads the selection and prunes beside an empty ledger, an old snapshot and %s", (evidence, status) => withHome(async () => {
+      await writeSettings(evidence === "no marker" ? {} : { marketplaceContentRecoveryRequired: true });
+      if (status === "unavailable") await retainProvider(packages(), "fixture-router");
+      await writeAuthorityFileAtomicAtPath(join(packages(), "ledger.json"), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+      const source = join(fixture.root, "marketplaces", "fixture-source");
+      await fs.mkdir(join(source, "snapshots"), { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
+      for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
+      const settings = new SettingsService(options());
+      expect(settings.getSavedMarketplaceContentSelection().status).toBe(status);
+      const read = contentLedgerOrigins(join(packages(), "ledger.json"), () => settings.getSavedMarketplaceContentSelection(), "retained", settings);
+      const sync = new SourceSyncer({ root: join(fixture.root, "marketplaces"), retainedCommits: retainedCommitsFrom([read]) } as SourceSyncOptions);
+      // biome-ignore lint/complexity/useLiteralKeys: Invoke the actual pruning phase without a remote or folder fetch.
+      const prune = await sync["prune"]("fixture-source", "c".repeat(40), null).then(() => "pruned", () => "withheld");
+      expect(prune).toBe(status === "verified" ? "pruned" : "withheld");
+      expect(existsSync(join(source, "snapshots", `${"a".repeat(40)}.json`))).toBe(status !== "verified");
+      await settings.patch({ features: { onboardingCompleted: false } });
+      if (status === "unavailable") return expect(persistedMarker()).toEqual({ "provider:fixture-router": null });
+      expect(persistedMarker()).toBeUndefined();
+      const { content } = await reopenRecovery(options(), packages());
+      expect(content.hasRecoveryHold()).toBe(false);
+    }));
+
+    describe("installs into a home with an old snapshot", () => {
+      const oldSnapshot = async () => {
+        const source = join(fixture.root, "marketplaces", "fixture-source");
+        await fs.mkdir(join(source, "snapshots"), { recursive: true });
+        await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
+        for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
+      };
+      const instruction = (kind: "skill" | "agent", version: string) => {
+        const name = `fixture-${kind}`;
+        const text = `---\nname: ${name}\ndescription: Fixture\n---\nVersion ${version}.\n`;
+        const files = [{ path: kind === "skill" ? "SKILL.md" : "AGENTS.md", data: Buffer.from(text), executable: false }];
+        const staged = stagedProvider(PROVIDER_PRESET, version, "c");
+        return { ...staged, plan: { ...staged.plan, kind, name, packagePath: `${kind}s/${name}` }, files, contentSha256: treeDigest(files),
+          content: parseContent(kind, files, { name, version, payload: null, sourceOrigin: "custom" }) } as ReturnType<typeof stagedProvider>;
+      };
+      const STAGED = {
+        provider: (version: string) => stagedProvider(PROVIDER_PRESET, version, "c"),
+        "built-in vendor": (version: string) => {
+          const files = [{ path: "provider.json", data: Buffer.from(JSON.stringify({ providerId: "groq" })), executable: false }];
+          const staged = stagedProvider(PROVIDER_PRESET, version, "c");
+          return { ...staged, plan: { ...staged.plan, name: "groq", packagePath: "providers/groq" }, files, contentSha256: treeDigest(files),
+            content: { kind: "provider", vendor: { providerId: "groq" } } } as ReturnType<typeof stagedProvider>;
+        },
+        "messaging connection": (version: string) => stagedMessaging(version, "c"),
+        skill: (version: string) => instruction("skill", version),
+        agent: (version: string) => instruction("agent", version),
+        "Agent Plugin": (version: string) => stageAgent(version, "c".repeat(40)),
+      };
+      const other = () => stagedProvider({ ...PROVIDER_PRESET, providerId: "other-router" }, "1.0.0", "c");
+
+      it.each((Object.keys(STAGED) as (keyof typeof STAGED)[]).flatMap((kind) => (["no ledger", "an empty ledger", "a preset only in the settings"] as const)
+        .map((home) => [kind, home] as const)))("installs, updates and removes a %s beside %s, with every next start free", (kind, home) => withHome(async () => {
+        const kept = { ...PROVIDER_PRESET, providerId: "kept-router" };
+        const legacy = home === "a preset only in the settings";
+        await writeSettings(legacy ? { marketplace: { installedProviderPresets: [kept] } } : {});
+        if (home === "an empty ledger") await writeAuthorityFileAtomicAtPath(join(packages(), "ledger.json"), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+        await oldSnapshot();
+        const first = STAGED[kind]("1.0.0");
+        const key = `${first.plan.kind}:${first.plan.name}`;
+        const free = async (step: string, expected: string[]) => {
+          const next = await reopenRecovery(options(), packages());
+          expect(next.view.marketplaceRecoveryPackages, step).toBeUndefined();
+          expect(next.content.list().map((entry) => `${entry.kind}:${entry.name}@${entry.version}`).sort(), step).toEqual([...expected].sort());
+          expect(next.settings.getSavedMarketplaceContentSelection().status, step).toBe("verified");
+          const saved = JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8"));
+          expect(saved.marketplaceContentRecoveryRequired, step).toBeUndefined();
+          const presets = (saved.marketplace?.installedProviderPresets ?? []).map((preset: { providerId: string }) => preset.providerId);
+          expect(presets.includes("kept-router"), step).toBe(legacy);
+          expect(presets.includes("other-router"), step).toBe(expected.includes("provider:other-router@1.0.0"));
+          expect(updateRecoveryIdentities(join(packages(), "ledger.json")), step).toEqual(new Set());
+          return next;
+        };
+        let current = await free("the first start", []);
+        await current.content.install(first, {});
+        await current.settings.patch({ chat: { autoCompact: false } });
+        current = await free("the install", [`${key}@1.0.0`]);
+        await current.content.install(other(), {});
+        current = await free("the second install", [`${key}@1.0.0`, "provider:other-router@1.0.0"]);
+        await current.content.uninstall("provider", "other-router", EMPTY_MARKETPLACE_POLICY);
+        current = await free("the first removal", [`${key}@1.0.0`]);
+        await current.content.install(STAGED[kind]("2.0.0"), {});
+        current = await free("the update", [`${key}@2.0.0`]);
+        await current.content.uninstall(first.plan.kind as "provider", first.plan.name, EMPTY_MARKETPLACE_POLICY);
+        await current.settings.patch({ chat: { autoCompact: true } });
+        current = await free("the last removal", []);
+        await current.content.install(STAGED[kind]("1.0.0"), {});
+        await free("the install after it", [`${key}@1.0.0`]);
+      }));
+
+      it("stays free after an install that was refused before its selection", () => withHome(async () => {
+        await writeSettings({});
+        await oldSnapshot();
+        const { content } = await reopenRecovery(options(), packages());
+        await expect(content.install(other(), { validateCandidate: async () => { throw new Error("refused"); } })).rejects.toThrow("refused");
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        await next.content.install(other(), {});
+        expect((await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages).toBeUndefined();
+      }));
+
+      // Only Windows records the publication, and only that record makes a ledger without packages an established one.
+      it.each([["Windows", "rename"], ["macOS and Linux", undefined]] as const)("starts and saves free beside the revision-only ledger %s writes", (_platform, selectionPublication) => withHome(async () => {
+        await writeSettings({});
+        await oldSnapshot();
+        const { content } = await reopenRecovery(options(), packages());
+        await expect(content.install(other(), { validateCandidate: async () => { throw new Error("refused"); } })).rejects.toThrow("refused");
+        const path = join(packages(), "ledger.json");
+        const { selectionPublication: _written, ...ledger } = JSON.parse(readFileSync(path, "utf8"));
+        expect(ledger).toMatchObject({ packages: [], settingsRevisions: [{ name: "other-router" }], legacySettings: {} });
+        await writeAuthorityFileAtomicAtPath(path, JSON.stringify({ ...ledger, version: selectionPublication ? 3 : 1, selectionPublication }));
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        await next.settings.patch({ chat: { autoCompact: false } });
+        expect((await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages).toBeUndefined();
+      }));
+
+      it("stays free after the last provider was removed", () => withHome(async () => {
+        await writeSettings({});
+        await (await reopenRecovery(options(), packages())).content.install(other(), {});
+        await oldSnapshot();
+        await (await reopenRecovery(options(), packages())).content.uninstall("provider", "other-router", EMPTY_MARKETPLACE_POLICY);
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        expect(next.content.list()).toEqual([]);
+        await next.content.install(other(), {});
+        expect((await reopenRecovery(options(), packages())).content.list().map((entry) => entry.name)).toEqual(["other-router"]);
+      }));
+
+      it("shows a provider as removed after an older settings file was put back, and installs it again", () => withHome(async () => {
+        await writeSettings({});
+        const older = readFileSync(settingsFilePath(fixture.root), "utf8");
+        await (await reopenRecovery(options(), packages())).content.install(other(), {});
+        await oldSnapshot();
+        await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), older);
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        expect(next.content.list()).toEqual([]);
+        expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired).toBeUndefined();
+        await next.content.install(other(), {});
+        const last = await reopenRecovery(options(), packages());
+        expect(last.view.marketplaceRecoveryPackages).toBeUndefined();
+        expect(last.content.list().map((entry) => entry.name)).toEqual(["other-router"]);
+      }));
+
+      // One guarded write replaces packages and revisions together, so only an edit by hand empties one of them; the settings are
+      // another file, and an older one can be put back by hand.
+      it.each([
+        ["frees", "only an old snapshot is left", false],
+        ["holds", "a payload is left that no revision explains", true],
+      ] as const)("%s a ledger that lost its packages and kept its revisions when %s", (_result, _left, payload) => withHome(async () => {
+        await writeSettings({});
+        const { content } = await reopenRecovery(options(), packages());
+        await content.install(other(), {});
+        await content.install(instruction("skill", "1.0.0"), {});
+        const path = join(packages(), "ledger.json");
+        const { selectionPublication: _written, ...ledger } = JSON.parse(readFileSync(path, "utf8"));
+        expect(ledger).toMatchObject({ packages: [{ name: "fixture-skill" }], settingsRevisions: [{ name: "other-router" }] });
+        await writeAuthorityFileAtomicAtPath(path, JSON.stringify({ ...ledger, version: 1, packages: [] }));
+        await writeSettings({});
+        await oldSnapshot();
+        if (!payload) await fs.rm(join(packages(), "skill"), { recursive: true });
+        const names = (await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages;
+        if (payload) expect(names).toContain("skill:fixture-skill");
+        else expect(names).toBeUndefined();
+      }));
+
+      it.each(["gone", "damaged"])("holds an installed provider when the settings file is %s", (state) => withHome(async () => {
+        await writeSettings({});
+        await (await reopenRecovery(options(), packages())).content.install(other(), {});
+        await oldSnapshot();
+        if (state === "gone") await fs.rm(settingsFilePath(fixture.root));
+        else await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), "{");
+        for (let count = 0; count < 2; count++) {
+          expect((await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
+        }
+      }));
+    });
+
+    // An install makes the ledger non-empty, so a marker that outlives the start that settled it would hold the home again.
+    it.each(["an install", "a settings save and an install", "a quit"])("settles the bare marker an older version stored for good at the first good start, followed by %s", (next) => withHome(async () => {
+      await writeAuthorityFileAtomicAtPath(join(packages(), "ledger.json"), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+      await writeSettings({});
+      await fs.mkdir(join(packages(), "provider", "Invalid Name"), { recursive: true });
+      const held = new SettingsService({ ...options(), encryption: ENCRYPTION });
+      await held.setSecret("mcp.oauth.index", "{}");
+      await held.patch({ chat: { autoCompact: false } });
+      expect(persistedMarker()).toBeUndefined();
+      expect(new SettingsService(options()).getSavedMarketplaceContentSelection().status).toBe("unavailable");
+      const saved = JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8"));
+      await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), JSON.stringify({ ...saved, marketplaceContentRecoveryRequired: true }));
+      await fs.rm(join(packages(), "provider"), { recursive: true });
+      const before = await backups();
+      const first = new SettingsService(options());
+      await expect.poll(persistedMarker).toBeUndefined();
+      if (next === "a settings save and an install") await first.patch({ features: { onboardingCompleted: false } });
+      if (next !== "a quit") await fixture.store.install(fixture.staged());
+      const settled = readFileSync(settingsFilePath(fixture.root));
+      const second = new SettingsService(options());
+      expect(second.getSavedMarketplaceContentSelection().status).toBe("verified");
+      expect(second.getSaved("chat")?.autoCompact).toBe(false);
+      expect(second.getSaved("features")?.onboardingCompleted).toBe(next !== "a settings save and an install");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(readFileSync(settingsFilePath(fixture.root))).toEqual(settled);
+      expect(await backups()).toEqual(before);
+    }));
+
+    // Beside a ledger with entries, only the stored marker holds a payload without an entry. The first save under that hold keeps it.
+    it.each([
+      ["every package accounted for", 0, "verified", undefined],
+      ["every package accounted for", 1, "verified", undefined],
+      ["every package accounted for", 2, "verified", undefined],
+      ["a payload without an entry", 0, "unavailable", true],
+      ["a payload without an entry", 1, "unavailable", true],
+      ["a payload without an entry", 2, "verified", undefined],
+    ])("reads a stored marker beside installed content with %s, after %i saves and a restart", (evidence, saves, status, marker) => withHome(async () => {
+      const held = evidence !== "every package accounted for";
+      await fixture.store.install(fixture.staged());
+      if (held) await retainProvider(packages(), "fixture-router");
+      // A pending migration would be a save of its own.
+      await writeSettings({ marketplaceContentRecoveryRequired: true, appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared",
+        "fallback-chain-mid-conversation-marked", "idle-memory-on-by-default", "due-soon-on-by-default"] });
+      const first = new SettingsService(options());
+      for (let save = 0; save < saves; save += 1) await first.patch({ chat: { autoCompact: save % 2 === 1 } });
+      if (saves === 0 && !held) await expect.poll(persistedMarker).toBeUndefined();
+      expect(persistedMarker()).toBe(marker);
+      expect(first.getSavedMarketplaceContentSelection().status).toBe(held && saves === 0 ? "unavailable" : "verified");
+      expect(new SettingsService(options()).getSavedMarketplaceContentSelection().status).toBe(status);
+    }));
+
+    it.each([[false, false], [false, true], [true, false], [true, true]])("settles the bare marker with no ledger and an old snapshot (a provider preset: %s, a save: %s)", (preset, save) => withHome(async () => {
+      await writeSettings({
+        marketplaceContentRecoveryRequired: true,
+        ...(preset && { marketplace: { installedProviderPresets: [PROVIDER_PRESET] } }),
+      });
+      const source = join(fixture.root, "marketplaces", "fixture-source");
+      await fs.mkdir(join(source, "snapshots"), { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
+      for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
+      const first = new SettingsService(options());
+      expect(first.getSavedMarketplaceContentSelection().status).toBe("verified");
+      if (save) await first.patch({ chat: { autoCompact: false } });
+      await expect.poll(persistedMarker).toBeUndefined();
+      const second = new SettingsService(options());
+      expect(second.getSavedMarketplaceContentSelection().status).toBe("verified");
+      expect(second.getSaved("marketplace").installedProviderPresets).toMatchObject(preset ? [PROVIDER_PRESET] : []);
+      expect(await backups()).toEqual([]);
+    }));
+
+    // Any save under a hold stored the marker, and until 0.16 its backup was named as if the file had been damaged.
+    it.each([
+      ["a document that does not parse", "corrupt", "{", "unavailable"],
+      ["a document that is no object", "corrupt", "[]", "unavailable"],
+      // Only Windows drops selections that do not read; elsewhere they stay in the settings, so their backup is not damaged.
+      ["selections that do not read", "recovery", JSON.stringify({ marketplace: { contentSelections: { "provider:fixture-router": 1 } } }), process.platform === "win32" ? "unavailable" : "verified"],
+      ["whole settings under the old name", "corrupt", "{}", "verified"],
+      ["whole settings", "recovery", "{}", "verified"],
+    ])("reads a stored marker beside a backup of %s", (_backup, kind, bytes, status) => withHome(async () => {
+      await writeAuthorityFileAtomicAtPath(`${settingsFilePath(fixture.root)}.${kind}-fixture.bak`, bytes);
+      await writeSettings({ marketplaceContentRecoveryRequired: true });
+      const first = new SettingsService(options());
+      expect(first.getSavedMarketplaceContentSelection().status).toBe(status);
+      await first.patch({ chat: { autoCompact: false } });
+      expect(persistedMarker()).toBe(status === "verified" ? undefined : true);
+      expect(new SettingsService(options()).getSavedMarketplaceContentSelection().status).toBe(status);
+      expect(await backups()).toContain(`${basename(settingsFilePath(fixture.root))}.${kind}-fixture.bak`);
+    }));
+
+    // Ave 0.10 and older kept these selections in the settings only. No package stands behind them, so a hold that hid them would let the
+    // next save drop them from the file.
+    it.each(["no ledger", "an empty ledger"].flatMap((ledger) => ["nothing else", "an MCP sign-in", "an old snapshot", "an MCP sign-in and an old snapshot"]
+      .map((beside) => [ledger, beside] as const)))("keeps provider and connection selections with %s and %s", (ledgerState, beside) => withHome(async () => {
+      const ledger = join(packages(), "ledger.json");
+      const start = () => new SettingsService({ ...options(), encryption: ENCRYPTION });
+      if (beside.includes("sign-in")) {
+        await new SettingsService({ userDataPath: fixture.root, encryption: ENCRYPTION }).setSecret("mcp.oauth.index", "{}");
+      }
+      const connection = stagedMessaging("1.0.0", "b").content as { connection: { connectionId: string } };
+      await writeSettings({
+        llm: { provider: "openai-compatible", marketplaceProviderPresetId: PROVIDER_PRESET.providerId },
+        marketplace: { installedProviderPresets: [PROVIDER_PRESET], installedMessagingConnections: [connection.connection] },
+      });
+      if (ledgerState === "an empty ledger") await writeAuthorityFileAtomicAtPath(ledger, JSON.stringify({ version: 1, packages: [] }));
+      if (beside.includes("snapshot")) {
+        const source = join(fixture.root, "marketplaces", "fixture-source");
+        await fs.mkdir(join(source, "snapshots"), { recursive: true });
+        await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
+        for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
+      }
+      const keys = [`provider:${PROVIDER_PRESET.providerId}`, `messaging-connection:${connection.connection.connectionId}`].sort();
+      for (const autoCompact of [false, true]) {
+        const settings = start();
+        expect(settings.getSavedMarketplaceContentSelection().status).toBe("verified");
+        expect(Object.keys(JSON.parse(readFileSync(ledger, "utf8")).legacySettings).sort()).toEqual(keys);
+        await settings.patch({ chat: { autoCompact } });
+        const visible = settings.getSaved("marketplace");
+        const saved = JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8"));
+        for (const marketplace of [visible, saved.marketplace]) {
+          expect(marketplace?.installedProviderPresets).toMatchObject([PROVIDER_PRESET]);
+          expect(marketplace?.installedMessagingConnections).toEqual([connection.connection]);
+        }
+        expect(saved.llm).toMatchObject({ provider: "openai-compatible", marketplaceProviderPresetId: PROVIDER_PRESET.providerId });
+        expect(persistedMarker()).toBeUndefined();
+        expect(await backups()).toEqual([]);
+      }
+    }));
+
+    // The settings seal does not ask for sign-ins; the content inventory still does, and only for those of a lost Agent Plugin.
+    it.each(["no ledger", "an empty ledger"].flatMap((ledger) => ["a lost Agent Plugin", "an MCP server"]
+      .map((owner) => [ledger, owner] as const)))("asks for the sign-in of a lost Agent Plugin after a start with %s (%s)", (ledgerState, owner) => withHome(async () => {
+      const ledger = join(packages(), "ledger.json");
+      if (ledgerState === "an empty ledger") await writeAuthorityFileAtomicAtPath(ledger, JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+      const settings = new SettingsService({ ...options(), encryption: ENCRYPTION, secretPolicy: "development" });
+      const { makeManager, seed } = observeOAuth(settings, join(fixture.root, "mcp", "servers.json"));
+      if (owner === "an MCP server") {
+        await settings.setSecret(OAUTH_KEY, "fixture-grant");
+        await settings.setSecret("mcp.oauth.index", JSON.stringify({ notes: OAUTH_KEY }));
+      } else await seed();
+      const restarted = new SettingsService({ ...options(), encryption: ENCRYPTION, secretPolicy: "development" });
+      expect(existsSync(ledger)).toBe(true);
+      const manager = makeManager();
+      const read = contentLedgerOrigins(ledger, () => restarted.getSavedMarketplaceContentSelection(), "retained", restarted, () => manager.hasRetainedAgentPluginOAuth());
+      const outcome = await read().then(() => "read", (error: Error) => error.message);
+      expect(outcome).toBe(owner === "an MCP server" ? "read" : "Content provenance unavailable");
+      expect(await settings.getSecret(OAUTH_KEY)).toBe("fixture-grant");
+    }));
+
     // SourceSyncer names the revision it is publishing before it writes the snapshot, so a first publication (or one a crash
-    // interrupted before the pin) is the syncer's own record. Only that one named snapshot is accounted for.
+    // interrupted before the pin) is the syncer's own record.
     describe("beside a source publication in progress", () => {
       const current = "c".repeat(40);
-      const other = "a".repeat(40);
       const source = () => join(fixture.root, "marketplaces", "fixture-source");
-      const publishing = async (marker: string | null, snapshots: string[]) => {
+      const publishing = async () => {
         await fs.mkdir(join(source(), "snapshots"), { recursive: true });
         await writeAuthorityFileAtomicAtPath(join(source(), "state.json"), JSON.stringify({
-          enabled: true, pinnedCommit: null, ...(marker && { publishing: marker }),
+          enabled: true, pinnedCommit: null, publishing: current,
         }));
-        for (const commit of snapshots) await writeAuthorityFileAtomicAtPath(join(source(), "snapshots", `${commit}.json`), "{}");
+        await writeAuthorityFileAtomicAtPath(join(source(), "snapshots", `${current}.json`), "{}");
       };
 
       it("keeps marketplace selection verified beside the snapshot the state names", () => withHome(async () => {
         await writeSettings({});
         await skippedDefault();
-        await publishing(current, [current]);
+        await publishing();
         const settings = new SettingsService(options());
         expect(settings.getSavedMarketplaceContentSelection().status).toBe("verified");
         await settings.patch({ features: { onboardingCompleted: false } });
-        expect(await backups()).toEqual([]);
-        expect(persistedMarker()).toBeUndefined();
-      }));
-
-      it("holds marketplace selection beside a snapshot of another revision", () => withHome(async () => {
-        await writeSettings({});
-        await skippedDefault();
-        await publishing(current, [current, other]);
-        const settings = new SettingsService(options());
-        expect(settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable", retainedPayload: true });
-      }));
-
-      // A home stuck before the syncer named its publications: the first start holds, the sync names the snapshot, and the
-      // next start is verified. A settings save during the held start persists the recovery marker, which this does not lift.
-      it("verifies on the next start once the syncer names a snapshot an earlier start held", () => withHome(async () => {
-        await writeSettings({});
-        await skippedDefault();
-        await publishing(null, [current]);
-        const held = new SettingsService(options());
-        expect(held.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable", retainedPayload: true });
-        await publishing(current, [current]);
-        const reopened = new SettingsService(options());
-        expect(reopened.getSavedMarketplaceContentSelection().status).toBe("verified");
-        await reopened.patch({ features: { onboardingCompleted: false } });
         expect(await backups()).toEqual([]);
         expect(persistedMarker()).toBeUndefined();
       }));
@@ -181,7 +575,8 @@ describe("content inventory loss", () => {
       it("does not lock a held older home on the first start of this version, and stores the pending migrations once", () => withHome(async () => {
         await writeSettings({ appliedMigrations: ["system-app-mode-removed"], features: { onboardingCompleted: true } });
         await skippedDefault();
-        await publishing(null, [current]);
+        const stray = join(packages(), "notes.json");
+        await writeAuthorityFileAtomicAtPath(stray, "{}");
         const original = readFileSync(settingsFilePath(fixture.root));
         const commit = vi.spyOn(SettingsService.prototype as unknown as { commit(): Promise<void> }, "commit");
         try {
@@ -190,7 +585,7 @@ describe("content inventory loss", () => {
           expect(commit).not.toHaveBeenCalled();
           expect(readFileSync(settingsFilePath(fixture.root))).toEqual(original);
 
-          await publishing(current, [current]);
+          await fs.rm(stray);
           const verified = new SettingsService(options());
           expect(verified.getSavedMarketplaceContentSelection().status).toBe("verified");
           expect(commit).toHaveBeenCalledTimes(1);
@@ -209,12 +604,8 @@ describe("content inventory loss", () => {
       await writeSettings({});
       await skippedDefault();
       const original = readFileSync(settingsFilePath(fixture.root));
-      // An unrecorded historical snapshot is retained evidence, so this readable file is held and backed up before the marker.
-      const source = join(fixture.root, "marketplaces", "fixture-source");
-      await fs.mkdir(join(source, "snapshots"), { recursive: true });
-      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
-      await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${"c".repeat(40)}.json`), "{}");
-      await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${"a".repeat(40)}.json`), "{}");
+      // An unknown file is retained evidence, so this readable file is held and backed up before the save.
+      await writeAuthorityFileAtomicAtPath(join(packages(), "notes.json"), "{}");
       const settings = new SettingsService(options());
       await settings.patch({ features: { onboardingCompleted: false } });
       const names = await backups();
@@ -245,7 +636,7 @@ describe("content inventory loss", () => {
     }));
   });
 
-  it.each(["missing", "legacy seal", "unselected revision"] as const)("preserves source history with a %s ledger", async (authority) => {
+  it("preserves source history beside an unselected settings revision", async () => {
     if (process.platform === "win32") await fixture.bootStore();
     else vi.stubEnv("AVE_HOME", fixture.root);
     try {
@@ -257,11 +648,8 @@ describe("content inventory loss", () => {
       const packages = join(fixture.root, "packages");
       const ledger = join(packages, "ledger.json");
       const options = { userDataPath: fixture.root, encryption: unavailableSecretEncryption, sealLegacyMarketplace: true };
-      if (authority !== "missing") {
-        const settingsRevisions = authority === "unselected revision"
-          ? [(await fixture.store.install(stagedMessaging("1.0.0", "b"))).entry] : undefined;
-        await writeAuthorityFileAtomicAtPath(ledger, JSON.stringify({ version: 1, packages: [], settingsRevisions, legacySettings: {} }));
-      }
+      const settingsRevisions = [(await fixture.store.install(stagedMessaging("1.0.0", "b"))).entry];
+      await writeAuthorityFileAtomicAtPath(ledger, JSON.stringify({ version: 1, packages: [], settingsRevisions, legacySettings: {} }));
       await fs.mkdir(snapshots, { recursive: true });
       await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: current }));
       await writeAuthorityFileAtomicAtPath(join(snapshots, `${current}.json`), "{}");
@@ -271,13 +659,11 @@ describe("content inventory loss", () => {
       const sync = new SourceSyncer({ root, retainedCommits: retainedCommitsFrom([read]) } as SourceSyncOptions);
       // biome-ignore lint/complexity/useLiteralKeys: Invoke the actual pruning phase without a remote or folder fetch.
       const prune = await sync["prune"]("fixture-source", current, null).then(() => "pruned", () => "withheld");
-      expect({ prune, survived: existsSync(historical), ledger: existsSync(ledger) }).toEqual({
-        prune: "withheld", survived: true, ledger: authority !== "missing",
-      });
+      expect({ prune, survived: existsSync(historical) }).toEqual({ prune: "withheld", survived: true });
       const { content, view } = await reopenRecovery(options, packages);
       expect(content.hasRecoveryHold()).toBe(true);
       expect(await content.sweep()).toEqual([]);
-      expect(view.marketplaceRecoveryPackages).toEqual(authority === "unselected revision" ? ["messaging-connection:fixture-chat"] : []);
+      expect(view.marketplaceRecoveryPackages).toEqual(["messaging-connection:fixture-chat"]);
     } finally {
       if (process.platform !== "win32") vi.unstubAllEnvs();
     }

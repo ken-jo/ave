@@ -37,6 +37,7 @@ import { canonicalJSON } from "../secret-access/canonical-json.js";
 import { manifestAuthority } from "../../marketplace/resolve/manifest-rules.js";
 import { assertApprovedDirectoryReadWorker, waitForPluginWorkersStopped } from "../../permissions/worker-spawn.js";
 import { liveMxcPluginChildHolder } from "../../permissions/mxc-holder-lifetime.js";
+import { getExtensionBackendPlan } from "../../permissions/sandbox-capability.js";
 import { materializePluginGenerationRoot, removeRetainedPluginGeneration } from "../plugin-contributions.js";
 import { appVersionSatisfiesMin } from "../../shared/semver-compare.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
@@ -5545,7 +5546,8 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     if (source.kind !== pluginEntryKind(manifest)) {
       throw new Error(`plugin '${pluginId}' factory source is '${source.kind}' but its manifest declares '${pluginEntryKind(manifest)}'`);
     }
-    const directoryRead = process.platform === "win32" && manifest.capabilities?.length
+    // Confinement switched off holds no folder, so the child gets no list at all. Every other plan state keeps the list.
+    const directoryRead = process.platform === "win32" && getExtensionBackendPlan()?.readiness !== "off" && manifest.capabilities?.length
       ? await import("../../permissions/plugin-directory-read-grants.js") : undefined;
     const directoryReadWorker = directoryRead?.declaredPluginDirectoryReadWorker(manifest.capabilities);
     if (this.directoryReadRevocationFences.has(manifest.id)) {

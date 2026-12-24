@@ -144,6 +144,34 @@ describe("checkpoint two (§18.7.3)", () => {
   });
 });
 
+describe("a moved minimum app version", () => {
+  const withMinimum = (minAppVersion: string, capabilities?: string[]): Record<string, string> => Object.fromEntries(
+    Object.entries(pluginFiles({ capabilities })).map(([path, text]) => [path, text.replaceAll('"0.14.0"', JSON.stringify(minAppVersion))]));
+
+  it.each(["0.15.0", "0.13.0"])("applies by itself when %s is the only change", async (minAppVersion) => {
+    await edit(withMinimum(minAppVersion));
+    const [candidate] = await harness.service.updateCandidates(new Set(["team"]));
+    expect(candidate?.facts.consent).toEqual([]);
+    await expect(harness.service.applyUpdate(target, automatic)).resolves.toEqual({ state: "applied" });
+  });
+
+  it("next to a new right asks and lists only the right", async () => {
+    await edit(withMinimum("0.15.0", ["notes:read", "notes:write"]));
+    await expect(harness.service.applyUpdate(target, automatic)).resolves.toEqual({ state: "superseded" });
+    expect((await harness.service.planUpdate(KEY)).consentDelta.map((entry) => entry.field)).toEqual(["authority.capabilities"]);
+  });
+
+  it("is not offered when this Ave does not meet it", async () => {
+    const before = harness.installed.get("alpha");
+    await edit(withMinimum("99.0.0"));
+    expect(await harness.service.updates()).toEqual([]);
+    expect(await harness.service.updateCandidates(new Set(["team"]))).toEqual([]);
+    await expect(harness.service.applyUpdate(target, automatic)).resolves.toEqual({ state: "superseded" });
+    await expect(harness.service.planUpdate(KEY)).rejects.toMatchObject({ code: "PACKAGE_INCOMPATIBLE" });
+    expect(harness.installed.get("alpha")).toBe(before);
+  });
+});
+
 describe("the update review (§18.7.3)", () => {
   it.each(["update", "switch"])("shows both download hosts and binds the staged dependency plan on %s", async (action) => {
     const version = vi.spyOn(appVersion, "getAveAppVersion").mockReturnValue("0.17.0");
