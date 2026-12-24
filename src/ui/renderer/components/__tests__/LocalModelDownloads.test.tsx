@@ -8,6 +8,7 @@ import { t } from "../../../../i18n/runtime.js";
 import type { LocalModelsApi, LocalModelStatus, OfferedModel } from "../../../../shared/local-models.js";
 import type { AppSettings, AveApi } from "../../types.js";
 import type { UnifiedModelOption } from "../../utils/model-options.js";
+import type { Orchestrator } from "../../hooks/use-orchestrator.js";
 import { LocalModelsSection } from "../LocalModelsSection.js";
 import { ModelPickerList } from "../ModelPickerList.js";
 
@@ -157,10 +158,11 @@ describe("the downloaded models in the settings", () => {
     const judge = await window.ave.permission.judgeGet();
     if (!judge.ok) throw new Error(judge.error);
     window.ave.permission.judgeGet = async () => ({ ...judge, settings: { ...judge.settings, model: ref, chain: [{ id: "one", provider: "builtin-llm", model: ref }] } });
-    render(<LocalModelsSection api={api} settings={settings} orchestrator={null} />);
+    const orchestrator = { settings: {}, judges: [], filterJudge: ref } as unknown as Orchestrator;
+    render(<LocalModelsSection api={api} settings={settings} orchestrator={orchestrator} />);
     fireEvent.click(await screen.findByRole("button", { name: t("localModels.removeModel", { model: JUDGE.name }) }));
     const question = await screen.findByRole("alert");
-    for (const use of ["agentSetup.compaction", "llmTab.fallbackTitle", "permissionJudge.reviewerModel", "permissionJudge.chainSetting"]) {
+    for (const use of ["agentSetup.compaction", "llmTab.fallbackTitle", "permissionJudge.reviewerModel", "permissionJudge.chainSetting", "safetyFilter.title"]) {
       expect(question).toHaveTextContent(t(use));
     }
     expect(localModels.remove).not.toHaveBeenCalled();

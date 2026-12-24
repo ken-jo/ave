@@ -67,6 +67,7 @@ vi.mock("../../boot/desktop-proxy-sessions.js", () => ({ desktopProxy: () => ({}
 vi.mock("../../boot/desktop-host-runtime.js", () => ({ createDesktopBootHost: () => ({}) }));
 vi.mock("../../main/app-state.js", () => ({ isAppQuitRequested: () => false }));
 vi.mock("../../main/host-instance-lock.js", () => ({ acquireHostInstanceLock: async () => {} }));
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async original => ({
   ...await original<typeof import("node:child_process")>(), execFileSync: execute, spawnSync: spawnDrive,
 }));

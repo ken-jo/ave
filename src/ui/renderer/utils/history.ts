@@ -58,6 +58,7 @@ export function historyToEntries(
         result: textContent(m.content),
         isError: m.isError,
         ...(m.toolDisplay?.cancelled ? { cancelled: true } : {}),
+        ...(m.toolDisplay?.safetyFilter ? { safetyFilter: m.toolDisplay.safetyFilter } : {}),
         ...(m.toolDisplay?.durationMs !== undefined
           ? { durationMs: m.toolDisplay.durationMs }
           : {}),

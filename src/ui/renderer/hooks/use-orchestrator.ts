@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import type { ChatRouteRef } from "../../../shared/chat-route.js";
 import {
-  DECISION_INPUT_LIMIT_BYTES, decisionWiresFor, sameDecisionModel,
+  mayReceiveContent, sameDecisionModel,
   type DecisionFailureReason, type DecisionModelCheck, type DecisionModelEntry, type DecisionModelRef,
 } from "../../../shared/decision-model.js";
 import type { ModelKind } from "../../../shared/model-kind.js";
@@ -10,11 +10,14 @@ import type { OrchestratorSettings } from "../../../shared/orchestrator.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { announceModelByTaskOn } from "../onboarding/guide-signals.js";
 import type { AveApi } from "../types.js";
+import { addDecisionModel, decisionRefusalKey } from "../utils/decision-models.js";
 
 interface OrchestratorData {
   settings: OrchestratorSettings;
   proposedEasy: ChatRouteRef | null;
   judges: readonly DecisionModelEntry[];
+  /** The model of the safety filter, if it has one. */
+  filterJudge: DecisionModelRef | undefined;
 }
 
 /** A model the person picked as judge, with where its questions go. */
@@ -23,12 +26,8 @@ export interface JudgeDraft {
   kinds: readonly ModelKind[] | undefined;
 }
 
-const CHECK_TEXT: Partial<Record<DecisionFailureReason, string>> = {
-  timeout: "agentSetup.check.timeout",
-  unreachable: "agentSetup.check.unreachable",
-  unauthorized: "agentSetup.check.unauthorized",
-  "rate-limited": "agentSetup.check.rateLimited",
-};
+/** Models the person agreed to send messages to. One added only for the safety filter is no judge here. */
+const judgesIn = (models: readonly DecisionModelEntry[]) => models.filter((entry) => mayReceiveContent(entry, "message"));
 
 export interface Orchestrator extends OrchestratorData {
   /** The added judge in use: the chosen one, else the first. */
@@ -36,7 +35,7 @@ export interface Orchestrator extends OrchestratorData {
   /** Each change answers null once it is saved, else the reason to show. */
   save: (change: Partial<OrchestratorSettings>) => Promise<string | null>;
   /** Tests the model, adds it and makes it the judge, together with `change`. */
-  addJudge: (draft: JudgeDraft, given: { runsOnThisComputer: boolean; consent: boolean }, change: Partial<OrchestratorSettings>) => Promise<string | null>;
+  addJudge: (draft: JudgeDraft, given: { runsOnThisComputer: boolean; consent: boolean; alsoFilter?: boolean }, change: Partial<OrchestratorSettings>) => Promise<string | null>;
   checkJudge: (ref: DecisionModelRef) => Promise<string | null>;
   /** How the judge in use answered its last test here, if it did. */
   answered: DecisionModelCheck | null;
@@ -55,9 +54,9 @@ export function useOrchestrator(api: AveApi): { orchestrator: Orchestrator | nul
     let latest = 0;
     const read = () => {
       const request = ++latest;
-      void Promise.all([api.orchestrator(), api.decisionModels()]).then(([{ settings, proposedEasy }, { models }]) => {
+      void Promise.all([api.orchestrator(), api.decisionModels(), api.safetyFilter()]).then(([{ settings, proposedEasy }, { models }, { settings: filter }]) => {
         if (request !== latest) return;
-        setData({ settings, proposedEasy, judges: models });
+        setData({ settings, proposedEasy, judges: judgesIn(models), filterJudge: filter.judge });
         setFailed(false);
       }).catch(() => { if (request === latest) setFailed(true); });
     };
@@ -74,7 +73,7 @@ export function useOrchestrator(api: AveApi): { orchestrator: Orchestrator | nul
     }
   }, [t]);
   const refusalOf = useCallback((refusal: { error: string; reason?: DecisionFailureReason }) => {
-    const key = refusal.reason && CHECK_TEXT[refusal.reason];
+    const key = decisionRefusalKey(refusal.reason);
     return key ? t(key) : formatIpcError(refusal.error, undefined);
   }, [t]);
 
@@ -95,21 +94,17 @@ export function useOrchestrator(api: AveApi): { orchestrator: Orchestrator | nul
       judge,
       answered: judge && tested && sameDecisionModel(judge.ref, tested.ref) ? tested : null,
       save: (change) => attempt(() => write({ ...settings, ...change }), (text) => text),
-      addJudge: ({ route: { vendor, model, route }, kinds }, given, change) => attempt(async () => {
-        let refusal: string | null = null;
-        for (const wire of decisionWiresFor(kinds)) {
-          const ref: DecisionModelRef = { vendor, model, route, wire };
-          const result = await api.decisionModelAdd({ ref, inputLimitBytes: DECISION_INPUT_LIMIT_BYTES, ...given });
-          if (result.ok) {
-            setTested({ ref, latencyMs: result.latencyMs, tooSlow: result.tooSlow });
-            setData((current) => current && { ...current, judges: result.models });
-            return write({ ...settings, ...change, judge: ref });
-          }
-          refusal ??= refusalOf(result);
-          // The next one only after an answer in another shape, or where this provider has no such request and nothing was sent.
-          if (result.error !== "decision-model-check-failed" || (result.reason !== "invalid" && result.reason !== "unavailable")) return refusalOf(result);
-        }
-        return refusal ?? formatIpcError("decision-model-check-failed", undefined);
+      addJudge: ({ route: { vendor, model, route }, kinds }, { alsoFilter, ...given }, change) => attempt(async () => {
+        const added = await addDecisionModel(api, { vendor, model, route }, kinds, { ...given, ...(alsoFilter ? { uses: ["message", "tool-results"] as const } : {}) });
+        if (!added.ok) return refusalOf(added);
+        const { ref } = added;
+        setTested({ ref, latencyMs: added.latencyMs, tooSlow: added.tooSlow });
+        setData((current) => current && { ...current, judges: judgesIn(added.models) });
+        const refused = await write({ ...settings, ...change, judge: ref });
+        if (refused !== null || !alsoFilter) return refused;
+        const { settings: filter } = await api.safetyFilter();
+        const filtered = await api.safetyFilterSet({ ...filter, on: true, judge: ref });
+        return filtered.ok ? null : formatIpcError(filtered.error, undefined);
       }, (text) => text),
       checkJudge: (ref) => attempt(async () => {
         setTested(null);
@@ -124,9 +119,9 @@ export function useOrchestrator(api: AveApi): { orchestrator: Orchestrator | nul
           const refused = await write({ ...rest, mode: "same" });
           if (refused !== null) return refused;
         }
-        const result = await api.decisionModelRemove(ref);
+        const result = await api.decisionModelRemove(ref, "message");
         if (!result.ok) return refusalOf(result);
-        setData((current) => current && { ...current, judges: result.models });
+        setData((current) => current && { ...current, judges: judgesIn(result.models) });
         return null;
       }, (text) => text),
     };

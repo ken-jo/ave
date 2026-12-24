@@ -49,6 +49,8 @@ vi.mock("node:child_process", async original => ({
     if (typeof callback === "function") callback(new Error("execFile is not faked in mcp-client tests"));
   },
 }));
+vi.mock("../../main/managed-child-processes.js", async original => (await import("../../__tests__/support/ungated-managed-spawn.js"))
+  .withoutLaunchGate(await original()));
 // These tests fake the plain start; the Windows job start has its own.
 vi.mock("../../shared/host-program-path.js", async original => ({
   ...await original<typeof import("../../shared/host-program-path.js")>(),
@@ -900,7 +902,7 @@ describe("StdioTransport — regression", () => {
     const projection = projections[0];
     if (!projection) throw new Error("Missing portable stdio projection");
     const { spawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    // The server and the helper that keeps the list of process groups.
+    // The server and the watcher that ends its group with the app.
     spawnMock.mockImplementation((command, args, options) => spawn(command, [...(args ?? [])], options as import("node:child_process").SpawnOptions));
     const client = new McpClient({ ...projection.config, apiKey: "fixture-token" },
       governanceWithPolicy(buildPolicy([projection.approval])), new ToolRegistry(), stubbedGlobalNetworkFetch,
