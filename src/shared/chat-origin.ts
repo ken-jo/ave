@@ -55,6 +55,8 @@ export interface TailnetControllerAuthority {
   readonly pairedShare?: TailnetPairingShareBinding;
   /** Host-private final-boundary revocation check for paired shares. */
   readonly pairedShareGuard?: TailnetPairedShareGuard;
+  /** The owner in the window that another of their paired computers opened, not at a phone or a share. Set by the host when that window enters. */
+  readonly remoteConnection?: true;
 }
 
 export interface PlatformBridgeBinding {
@@ -94,6 +96,11 @@ export interface OwnComputerAuthority {
 }
 
 export type RemoteControllerAuthority = TailnetControllerAuthority | PlatformBridgeAuthority | OwnComputerAuthority;
+
+/** The person there answers cards as at this computer (docs/architecture/permission-decision-tree.md, owner decision 2026-12-24). */
+export function isRemoteConnection(authority: RemoteControllerAuthority | undefined): boolean {
+  return authority?.kind === "tailnet-controller" && authority.remoteConnection === true;
+}
 
 /** Input origins of a remote user; none of them counts without its bound authority. */
 /** A job from another of the owner's computers: it reaches the permitted folder and nothing else on this computer. */

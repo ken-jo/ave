@@ -56,6 +56,8 @@ export interface TailnetPairedControllerActorOptions {
   readonly pairedShare: TailnetPairingShareBinding;
   // Host-private revocation guard; never accepted from a remote request.
   readonly pairedShareGuard: TailnetPairedShareGuard;
+  /** See TailnetControllerAuthority. */
+  readonly remoteConnection?: true;
 }
 
 export type TailnetConversationCommandActor = {
@@ -63,6 +65,7 @@ export type TailnetConversationCommandActor = {
   readonly actorId: `tailnet:${string}`;
   readonly pairedShare?: TailnetPairingShareBinding;
   readonly pairedShareGuard?: TailnetPairedShareGuard;
+  readonly remoteConnection?: true;
 };
 
 type PlatformBridgeConversationCommandActor = {
@@ -108,6 +111,7 @@ export function createTailnetControllerActor(
       : {
           pairedShare: Object.freeze({ ...paired.pairedShare }),
           pairedShareGuard: paired.pairedShareGuard,
+          ...(paired.remoteConnection && { remoteConnection: true as const }),
         }),
   };
   return Object.freeze(actor);
@@ -314,6 +318,7 @@ export function remoteControllerAuthorityFor(
         : {
             pairedShare: actor.pairedShare,
             pairedShareGuard: actor.pairedShareGuard,
+            ...(actor.remoteConnection && { remoteConnection: true as const }),
           }),
     });
   }

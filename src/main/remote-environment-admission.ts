@@ -69,6 +69,7 @@ export function createRemoteEnvironmentAdmission({ receiver, ownerNow, now = Dat
     const remoteUser = createTailnetControllerActor(actorId.slice("tailnet:".length), {
       pairedShare: { pairingId: id, pairingEpoch: 1, shareId: randomUUID(), shareEpoch: 1, scope: randomUUID() },
       pairedShareGuard: { isCurrent, refreshCurrent: async () => await ownerNow() === actorId && isCurrent() },
+      remoteConnection: true,
     });
     const environment = { id, name, ended: controller.signal, remoteUser };
     environments.set(id, { environment, end: controller });

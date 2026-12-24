@@ -1,4 +1,6 @@
 import { assert, describe, expect, it } from "vitest";
+import { isRemoteConnection } from "../../shared/chat-origin.js";
+import { createTailnetControllerActor, remoteControllerAuthorityFor } from "../conversation-command-port.js";
 import { createRemoteEnvironmentAdmission } from "../remote-environment-admission.js";
 import type { TailnetShareActorId } from "../tailnet-pairing-share-store.js";
 
@@ -68,6 +70,9 @@ describe("admission of a remote environment", () => {
     expect({ kind, actorId }).toEqual({ kind: "tailnet-controller", actorId: ACTOR });
     expect(pairedShareGuard.isCurrent(pairedShare)).toBe(true);
     await expect(pairedShareGuard.refreshCurrent(pairedShare)).resolves.toBe(true);
+    // Its cards are answered as at this computer; a phone of the same owner has no such authority.
+    expect(isRemoteConnection(remoteControllerAuthorityFor(environment.remoteUser))).toBe(true);
+    expect(isRemoteConnection(remoteControllerAuthorityFor(createTailnetControllerActor("a".repeat(64), { pairedShare, pairedShareGuard })))).toBe(false);
     owner.now = OTHER;
     await expect(pairedShareGuard.refreshCurrent(pairedShare)).resolves.toBe(false);
     pairs.delete(LAPTOP);

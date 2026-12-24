@@ -4,7 +4,7 @@ import { attachApprovalSurface } from "../../main/approval-surfaces.js";
 import { runWithAgentObservationTurn } from "../../tools/agent-observation-context.js";
 import { approvalSurfaceRegistry, updateApprovalSurface } from "../approval-surface-registry.js";
 import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
-import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
+import { bindRemoteControllerToSession, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import "../../__tests__/support/trusted-powershell.js";
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import {
@@ -2155,6 +2155,57 @@ describe("a conversation shown on a paired computer", () => {
     await expect(answer(office, card)).resolves.toBeFalsy();
     await answer(away, card);
     expect(answerer(await waiting, "from-afar")).toBe("paired-computer");
+  });
+
+  const controller = { kind: "tailnet-controller" as const, actorId: "tailnet:digest" as const,
+    pairedShare: { pairingId: "pair", pairingEpoch: 1, shareId: "share", shareEpoch: 1, scope: "scope" },
+    pairedShareGuard: { isCurrent: () => true, refreshCurrent: async () => true } };
+  /** A host command on Windows: in Git Bash beside working isolation, or in either shell without any. */
+  function hostCommand(toolName: "bash" | "powershell", authority: RemoteControllerAuthority | undefined): RequestInput {
+    const gitBash = toolName === "bash";
+    const plan = buildHostShellExecutionPlan({
+      platform: "win32", requestedSandbox: true, ...(gitBash && { shellSubstrate: "mxc" as const }),
+      activeCapability: gitBash
+        ? { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture", confines: { filesystem: true, process: true, network: true } }
+        : { kind: "none", confidence: "verified", platform: "win32", reason: "fixture", confines: { filesystem: false, process: false, network: false } },
+      ...(gitBash && { bashInterpreter: { cmd: "bash.exe", windowsFlavor: "msys" as const, shellArgs: () => [] } }),
+    });
+    expect(plan.fallbackReason === "git-bash-host").toBe(gitBash);
+    const binding: HostShellExecutionPermitBinding = Object.freeze({
+      plan, planIdentity: plan.identity, toolName, toolUseId: "host-command", command: "node --version", requestedCwd: undefined,
+      executionCwd: process.cwd(), resolvedCwd: process.cwd(), cwdIdentity: captureShellWorkingDirectoryIdentity(process.cwd()),
+      timeoutSeconds: 30, executionMode: "default", justification: undefined, runInBackground: false, allowedDirectories: Object.freeze([]),
+    });
+    const directory = createShellApprovalDirectory(binding);
+    onTestFinished(() => directory.dispose());
+    return makeRequest({
+      id: "host-command", sessionId, toolName, toolCategory: "shell", args: { command: binding.command, cwd: undefined, timeoutSeconds: 30 },
+      hostShellExecutionPermitBinding: binding, processCwd: { directory }, trustOrigin: "tailnet-surface",
+      ...(authority && { remoteControllerAuthority: bindRemoteControllerToSession(authority, sessionId) }),
+    });
+  }
+
+  it.each(["bash", "powershell"] as const)("asks there for a %s command that runs without isolation, once only", async (toolName) => {
+    const { desk, laptop, gate, answer, away } = setup();
+    const waiting = gate.requestAndWait(hostCommand(toolName, { ...controller, remoteConnection: true }));
+    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
+    expect(card).toMatchObject({ id: "host-command", onceOnly: true });
+    expect(sentApprovalCards(desk)).toEqual([]);
+    expect(gate.allowsOnceOnly("host-command", away)).toBe(true);
+    await answer(away, card);
+    await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
+  });
+
+  it.each<[string, RemoteControllerAuthority | undefined]>([
+    ["a phone", controller],
+    ["a chat bridge", makePlatformBridgeAuthority()],
+    ["a job of another computer", { kind: "own-computer", actorId: "own-computer:laptop", computer: "laptop", isCurrent: () => true }],
+    ["a remote origin without its authority", undefined],
+  ])("asks nobody for a Git Bash command of %s, also while the conversation is shown there", async (_from, authority) => {
+    const { desk, laptop, gate } = setup();
+    const decision = await gate.requestAndWait(hostCommand("bash", authority));
+    expect(isHostApprovalRejectedDecision(decision)).toBe(true);
+    expect([...sentApprovalCards(desk), ...sentApprovalCards(laptop)]).toEqual([]);
   });
 
   it("asks at the desk for what belongs to no conversation, and takes no answer from there", async () => {
