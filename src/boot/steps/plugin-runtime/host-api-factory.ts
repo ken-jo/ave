@@ -934,14 +934,17 @@ export function createHostApiFactory(
           { key: workerStartKey(pluginId, workerSpec.workerId), kind: "worker", label: `${pluginStartLabel(pluginId, manifest.name)} / ${workerSpec.workerId}`,
             recheck: () => probeExtensionStart("worker") },
           session,
-          (extensionStart) => spawnWorker({
-            ...workerSpec,
-            command,
-            pluginId,
-            // Only reviewed host declarations may allow worker reads inside the protected floor.
-            floorPierces: declaredHostDirectoryFloorPierces(manifest.sandbox),
-            extensionStart,
-          }));
+          (extensionStart) => {
+            const start = () => spawnWorker({
+              ...workerSpec,
+              command,
+              pluginId,
+              // Only reviewed host declarations may allow worker reads inside the protected floor.
+              floorPierces: declaredHostDirectoryFloorPierces(manifest.sandbox),
+              extensionStart,
+            });
+            return hostIncarnation.runWorkerStart?.(start) ?? start();
+          });
         if (!hostIncarnation.isActive()) {
           worker.stop();
           throw new Error(

@@ -25,6 +25,7 @@ export const MARKETPLACE_ERROR_CODES = [
   "PLAN_EXPIRED",
   "PACKAGE_INCOMPATIBLE",
   "PACKAGE_COMPAT_UNDECLARED",
+  "PACKAGE_IN_USE",
   "PACKAGE_YANKED",
   "PACKAGE_REVOKED",
   "PACKAGE_ID_CONFLICT",
@@ -191,6 +192,12 @@ export const MARKETPLACE_ERROR_DETAIL_FIELDS = {
     min_app_version: { name: "string", version: "string" },
     platform: { name: "string", platform: "string" },
     host_protocol: { name: "string" },
+  },
+  /** The update moved nothing; the installed version stays in place. */
+  PACKAGE_IN_USE: {
+    call: { name: "string" },
+    worker: { name: "string" },
+    folder: { name: "string" },
   },
 } as const satisfies Partial<Record<MarketplaceErrorCode, Record<string, Record<string, DetailFieldKind>>>>;
 

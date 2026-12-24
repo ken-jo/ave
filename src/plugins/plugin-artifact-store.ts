@@ -25,8 +25,9 @@ import {
   type LocalCaptureReceipt,
 } from "./plugin-install-receipt.js";
 import { createLogger } from "../lib/logger.js";
-import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
+import { RENAME_FILE_LOCK_CODES, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { assertSafeArtifactSlug } from "./plugin-id.js";
+import { PluginUpdateHeldError } from "./plugin-update-held-error.js";
 import {
   assertCompressedArtifactSize,
   MarketplaceArtifactLimitError,
@@ -329,7 +330,9 @@ export class PluginArtifactStore {
           });
           hadOldDir = true;
         } catch (err) {
-          if ((err as NodeJS.ErrnoException | null)?.code !== "ENOENT") throw err;
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (process.platform === "win32" && code !== undefined && RENAME_FILE_LOCK_CODES.has(code)) throw new PluginUpdateHeldError("folder", { cause: err });
+          if (code !== "ENOENT") throw err;
         }
         try {
           await retryAveHomeRename(stageDir, installDir, undefined, {
