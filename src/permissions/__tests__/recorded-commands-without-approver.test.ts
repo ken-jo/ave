@@ -246,7 +246,11 @@ describe("everyday git work in a repository that exists", () => {
 
   it.each([["here", HOST], ["in a guest", GUEST], ["isolated", ISOLATED]] as const)("keeps the question %s for what deletes, overwrites, throws away or names a program", (_name, route) => {
     const decide = inRepository("allow", route);
-    for (const command of KEPT) expect([command, decide(command)]).toMatchObject([command, PROTECTED]);
+    // Isolation on Windows can never create a repository, so there such a command is refused before its push is asked about.
+    const refused = WINDOWS && route === ISOLATED ? KEPT.filter((command) => command.startsWith("git init ")) : [];
+    for (const command of KEPT) {
+      expect([command, decide(command)]).toMatchObject([command, refused.includes(command) ? { decision: "deny", reasonCode: "contained-host-required" } : PROTECTED]);
+    }
     expect(allowed(inRepository("allow", { ...route, ...ALONE }), KEPT)).toEqual([]);
   });
 
