@@ -5,7 +5,6 @@ import { lstat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
-import { hasStoredMcpOAuthIndex } from "../../data/secret-document-store.js";
 import type { MarketplaceSettings } from "../../data/settings-store.js";
 import { type AtomicFileIdentity, isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
 import { isTransientFsLockError } from "../../lib/transient-fs-lock-retry.js";
@@ -711,11 +710,14 @@ type AbsenceRequest =
   | { purpose: "release-retained"; retiring: readonly RetiredPayload[]; settings?: MarketplaceContentSelection }
   | { purpose: "absence" | "inventory" | "prune" | "sweep" | "migration"; retiring?: readonly RetiredPayload[]; settings?: MarketplaceContentSelection; retainedOAuth?: boolean };
 
+/** Files no install can depend on: what an interrupted atomic write leaves (stagedName, writeFileAtomic), and what file managers add. */
+const STRAY_FILE = /^(?:\..+\.\d+\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp|.+\.[0-9a-f]{32}\.tmp|\.DS_Store|desktop\.ini|Thumbs\.db)$/u;
+
 function directoryEntries(path: string) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) return [];
   if (!stat.isDirectory()) throw new Error("Content evidence path is not a directory");
-  return readdirSync(path, { withFileTypes: true });
+  return readdirSync(path, { withFileTypes: true }).filter((entry) => !entry.isFile() || !STRAY_FILE.test(entry.name));
 }
 
 /**
@@ -735,15 +737,16 @@ const HOST_PACKAGE_RECORD_NAMES: readonly string[] = Object.values(HOST_PACKAGE_
 /** Host records in the marketplaces root, each read by its own owner: none holds a pin, snapshot or package payload. */
 const HOST_MARKETPLACE_RECORDS: readonly string[] = [SOURCES_FILE, UPDATE_HISTORY_FILE, ...Object.values(SERVICE_MOVE_RECORD_FILES)];
 
-function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean): boolean {
+const REPAIR_TRASH = /^\.trash-.+-[0-9a-f]{12}$/u;
+
+function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean, ledgerEmpty: boolean): boolean {
   for (const source of directoryEntries(root)) {
     const dir = join(root, source.name);
     if (HOST_MARKETPLACE_RECORDS.includes(source.name) && source.isFile()) continue;
     // Preview clones are detached from persisted source and package identities.
     if ([".previews", ".work", ".git-env"].includes(source.name) && source.isDirectory()) continue;
-    // Interrupted repair can contain the only remaining source evidence. An
-    // established ledger can still report its pins while the trash is held.
-    if (inventoryEstablished && source.name.startsWith(".trash-") && source.isDirectory()) continue;
+    // The person asked for the repair that moved this folder aside.
+    if (REPAIR_TRASH.test(source.name) && source.isDirectory()) continue;
     if (!SOURCE_ID_RE.test(source.name) || !source.isDirectory()) return true;
     const files = directoryEntries(dir);
     const snapshots = directoryEntries(join(dir, "snapshots"));
@@ -756,10 +759,11 @@ function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean):
     }
     const state = parseSourceState(input.bytes.toString("utf8"), process.platform);
     if (snapshots.some((file) => !file.isFile() || !file.name.endsWith(".json") || !isSourcePin(file.name.slice(0, -5)))) return true;
-    // Pruning keeps the previous pin beside the pin; only an unrecorded snapshot can be history an install retained.
+    // Pruning keeps the previous pin beside the pin; only an unrecorded snapshot can be history an install retained. A missing or
+    // empty ledger answers that: extensions and MCP servers leave such snapshots too, and nothing else on disk points to a loss.
     // The syncer names the revision it is publishing before writing its snapshot (SourceSyncer.prepareSnapshotPublication).
     const expected = [state.pinnedCommit, state.previousPin, state.publishing].map((pin) => `${pin}.json`);
-    if (!inventoryEstablished && (state.pendingRewrite || snapshots.some((file) => !expected.includes(file.name))
+    if (!inventoryEstablished && (state.pendingRewrite || !ledgerEmpty && snapshots.some((file) => !expected.includes(file.name))
       || state.pinnedCommit !== null && !snapshots.some((file) => file.name === `${state.pinnedCommit}.json`))) return true;
   }
   return false;
@@ -833,7 +837,6 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
         && !(request.purpose === "seal" && item.isFile() && item.name === request.stagedFile);
     });
     const recovery = readRecoveryIdentities(join(root, HOST_PACKAGE_RECORDS.recoveryIdentities)).keys;
-    const source = unaccountedSourceEvidence(join(dirname(root), "marketplaces"), established);
     // A keys-only hold may still admit explicitly reviewed settings repair. It cannot
     // certify absence to an observer that is about to discard independent evidence.
     const accountedKeys = new Set([
@@ -845,9 +848,12 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
       .some((key) => !accountedKeys.has(key))
       || !established && (Object.keys(selectors).length > 0 || settings?.status === "unavailable"
         || settings?.status === "verified" && (settings.declaredKeys ?? []).some((key) => !accountedKeys.has(key)));
+    const ledgerEmpty = (missing || synthesized) && !ledger?.pendingInstall && !ledger?.retiredPayloads.length
+      && !unresolvedSelectors && ![...recovery, ...repairKeys].some((key) => !accountedKeys.has(key));
+    const source = unaccountedSourceEvidence(join(dirname(root), "marketplaces"), established, ledgerEmpty);
     const sealing = request.purpose === "seal";
-    const retainedOAuth = sealing ? hasStoredMcpOAuthIndex(dirname(request.settingsPath))
-      : "retainedOAuth" in request && request.retainedOAuth;
+    // Only refreshMissingInventory can tell a lost Agent Plugin's sign-in from that of an ordinary MCP server.
+    const retainedOAuth = "retainedOAuth" in request && request.retainedOAuth;
     const complete = !payload && !source && (established || !retainedOAuth)
       && (request.purpose === "absence" || request.purpose === "inventory" || !unresolvedSettings)
       && (!sealing || recovery.size === 0)
@@ -1644,10 +1650,15 @@ export function agentPluginDataUnreachable(path: string, storageName: string, se
     && !proof.entries.some(({ kind, name }) => kind === "agent-plugin" && agentPluginStorageName(name) === storageName);
 }
 
-/** Only an established, complete inventory lets the retained set vouch that an unpinned source snapshot is no install's history. */
+/** A ledger, empty or not, accounts for every payload, source snapshot and recovery identity on disk. */
+export function contentInventoryAccounted(ledgerPath: string): boolean {
+  return proveContentAbsence(ledgerPath, { purpose: "sweep" }).complete;
+}
+
+/** Only a complete inventory with a ledger lets the retained set vouch that an unpinned source snapshot is no install's history. */
 export function contentInventoryEstablished(ledgerPath: string): boolean {
   const proof = proveContentAbsence(ledgerPath, { purpose: "inventory" });
-  return proof.complete && !proof.missing && !proof.synthesized;
+  return proof.complete && !proof.missing;
 }
 
 export function sourceHasNoRetainedContent(ledgerPath: string, sourceId: string): boolean {
