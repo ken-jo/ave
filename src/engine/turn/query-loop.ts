@@ -56,7 +56,7 @@ import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js"
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
 import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
-import { compactRearmGrowth, contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
+import { compactRearmGrowth, contextBudgetForCurrentRuntime, requestPressure, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
@@ -999,7 +999,7 @@ export async function queryLoop(
         !self.deps.disableSessionPersistence &&
         runtimeContextBudget.preflight > 0
       ) {
-        const projected = self.lastRoundInputProjection.totalTokens;
+        const projected = requestPressure(self, self.lastRoundInputProjection.totalTokens);
         // Images stay for the whole turn, so their count, not only their tokens, can outgrow a request.
         const projectedImages = countRequestImages(requestForRound.messages);
         const imageBound = projectedImages >= REQUEST_IMAGE_COMPACT_THRESHOLD;

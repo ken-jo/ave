@@ -3,6 +3,7 @@ import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
 import type { ConversationLoop } from "../conversation-loop.js";
 import { subscriptionModelRefusesImages, supportsVision } from "../llm/vendor-capabilities.js";
 import { compactionModelSelection } from "../../shared/compaction-model.js";
+import { COUNT_PER_ESTIMATE, tokensFromCount } from "../request-input-projection.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import type { LLMSettings } from "../../data/settings-store.js";
 import { buildProvider, generateTextForRoute, providerMatchesActiveChatRuntime } from "./provider.js";
@@ -838,10 +839,21 @@ function tracePreflightGuard(
 
 /** Pair the local projection with the provider-calibrated context fill; cumulative billing is not context pressure. */
 function calibratedContextTokens(self: ConversationLoop, estimated: number): number {
-  const pendingInputDelta = self.lastContextInputProjectionTokens > 0
-    ? Math.max(0, estimated - self.lastContextInputProjectionTokens)
-    : 0;
-  return self.lastContextInputTokens > 0 ? self.lastContextInputTokens + pendingInputDelta : estimated;
+  if (self.lastContextInputTokens <= 0) return estimated;
+  if (self.lastContextInputProjectionTokens <= 0) return self.lastContextInputTokens;
+  return tokensFromCount(
+    self.lastContextInputTokens, self.lastContextInputProjectionTokens, Math.max(estimated, self.lastContextInputProjectionTokens),
+  );
+}
+
+/**
+ * What is held against the threshold: this model's own count where one exists, else the larger of the estimate and a count from before. A
+ * provider that counts next to nothing does not keep a full request from being summarized.
+ */
+export function requestPressure(self: ConversationLoop, estimated: number): number {
+  const counted = calibratedContextTokens(self, estimated);
+  return self.lastContextInputTokens > 0 && self.lastContextInputProjectionTokens > 0
+    ? Math.max(counted, Math.floor(estimated * COUNT_PER_ESTIMATE.min)) : Math.max(estimated, counted);
 }
 
 /**
@@ -861,7 +873,7 @@ export function clearAgedToolResultsAtTurnStart(
   if (preflight <= 0) return;
   const estimated = projectionContext.estimateCurrent().totalTokens;
   const pass = clearAgedToolResults(self.history, {
-    requestTokens: Math.max(estimated, calibratedContextTokens(self, estimated)),
+    requestTokens: requestPressure(self, estimated),
     preflight,
     armedAbove: self.toolResultClearArmedAbove,
     // No request with reported cache use since the session started or resumed: nothing is known to be cached.
@@ -983,13 +995,13 @@ export async function runPreflightGuard(
     const requestProjection = projectionContext.estimateCurrent();
     const estimated = requestProjection.totalTokens;
     const contextTokensIn = calibratedContextTokens(self, estimated);
-    if (!forceRecover && !forceRateLimit && !forceImageCount && estimated < preflight && contextTokensIn < preflight) {
+    const pressure = requestPressure(self, estimated);
+    if (!forceRecover && !forceRateLimit && !forceImageCount && pressure < preflight) {
       tracePreflightGuard(self, "not-reached", "below-threshold", {
         threshold: preflight, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry, model: identity, estimated, contextTokensIn,
       });
       return false;
     }
-    const pressure = Math.max(estimated, contextTokensIn);
     const summarizer = summarizerIdentity(self, identity);
     if (!forceRecover && !forceRateLimit && self.cutOffCompaction?.summarizer === summarizer && pressure < self.cutOffCompaction.armedAbove) {
       tracePreflightGuard(self, "skipped", "summary-cut-off", { threshold: preflight, armedAbove: self.cutOffCompaction.armedAbove, estimated, contextTokensIn });
@@ -1008,6 +1020,8 @@ export async function runPreflightGuard(
       threshold: preflight, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry, model: identity, estimated, contextTokensIn,
     });
 
+    // The threshold in the measure of the estimate, which is all a shortened history can be sized with.
+    const preflightEstimate = pressure > 0 ? Math.floor(preflight * estimated / pressure) : preflight;
     self.isCompacting = true;
     // Notify before blocking summary generation so the renderer can show compact progress.
     callbacks?.onCompactStarted?.({
@@ -1064,7 +1078,7 @@ export async function runPreflightGuard(
         self.lastContextInputTokens = contextTokensIn;
         self.lastContextInputProjectionTokens = estimated;
         // Nothing outside the protected rounds to summarize; their largest results can still become stubs.
-        const stubbed = stubToolResultsToFit(self, projectionContext, preflight);
+        const stubbed = stubToolResultsToFit(self, projectionContext, preflightEstimate);
         if (stubbed.length > 0) {
           self.tracer.step("COMPACTION_RESULT", { status: "stubbed", triggerSource, stubbedResults: stubbed.length });
           return true;
@@ -1087,7 +1101,7 @@ export async function runPreflightGuard(
       );
 
       // The summary cannot shrink the protected recent rounds; their largest results become stubs if still too big.
-      const stubbed = stubToolResultsToFit(self, projectionContext, preflight);
+      const stubbed = stubToolResultsToFit(self, projectionContext, preflightEstimate);
       log.info(
         `preflight: APPLIED — removed=${compactResult.removedCount} estimatedAfter=${compactResult.estimatedAfter} compactNum=${self.compactNum} stubbedResults=${stubbed.length}`,
       );

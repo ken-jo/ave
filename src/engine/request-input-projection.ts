@@ -66,13 +66,20 @@ export function estimateRequestInputProjection(
   };
 }
 
+/** How far a real count may lie from the estimate of the same text. Beyond that the count holds something the estimate never saw. */
+export const COUNT_PER_ESTIMATE = { min: 0.6, max: 1.6 };
+
+/** The size of a request from the provider's count of an earlier one; what was added since costs what this conversation's text has cost. */
+export function tokensFromCount(count: number, estimateOfCounted: number, estimate: number): number {
+  const ratio = Math.min(COUNT_PER_ESTIMATE.max, Math.max(COUNT_PER_ESTIMATE.min, count / Math.max(1, estimateOfCounted)));
+  return Math.max(0, Math.round(count + (estimate - estimateOfCounted) * ratio));
+}
+
 export function projectNextTurnInputTokens(params: {
   providerInputTokens: number;
   lastRoundProjection: RequestInputProjection;
   postTurnProjection: RequestInputProjection;
 }): number {
   if (params.providerInputTokens <= 0) return params.postTurnProjection.totalTokens;
-  const projectedDelta =
-    params.postTurnProjection.totalTokens - params.lastRoundProjection.totalTokens;
-  return Math.max(0, params.providerInputTokens + projectedDelta);
+  return tokensFromCount(params.providerInputTokens, params.lastRoundProjection.totalTokens, params.postTurnProjection.totalTokens);
 }

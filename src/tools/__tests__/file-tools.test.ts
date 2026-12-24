@@ -31,7 +31,7 @@ import {
   trimOversizedToolResult as trimAt,
 } from "../../shared/tool-result-trim.js";
 import { getPreflightThreshold, getUsableContext } from "../../shared/context-budget.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { ConversationHistory } from "../../engine/conversation-history.js";
 import { prepareMarkedToolResultsForWire } from "../../engine/wire-serialize.js";
 import type { GenericMessage } from "../../engine/llm/types.js";
@@ -476,7 +476,7 @@ describe("file native tools", () => {
     const shown = Number(result.metadata?.lineCount);
     expect(shown).toBeGreaterThan(1_500);
     expect(shown).toBeLessThan(5_000);
-    expect(estimateTokens(result.output)).toBeLessThanOrEqual(MAX_TOOL_RESULT_TOKENS);
+    expect(budgetTokens(result.output)).toBeLessThanOrEqual(MAX_TOOL_RESULT_TOKENS);
     expect(result.output.split("\n").slice(-1)[0]).toBe(
       `[Stopped at the result size limit after line ${shown}; continue with offset=${shown}.]`,
     );
@@ -491,7 +491,7 @@ describe("file native tools", () => {
       expect(cap).toBeLessThan(MAX_TOOL_RESULT_TOKENS);
       const result = await new ReadFileTool().execute({ path: "big.ts" }, cappedCtx(cap));
       expect(result.isError, result.output).toBe(false);
-      expect(estimateTokens(result.output)).toBeLessThanOrEqual(cap);
+      expect(budgetTokens(result.output)).toBeLessThanOrEqual(cap);
       expect(trimAt(result.output, cap).truncated).toBeUndefined();
       expect(result.metadata).toMatchObject({ truncated: true, totalLines: 1_500 });
       expect(Number(result.metadata?.lineCount)).toBeLessThan(1_500);

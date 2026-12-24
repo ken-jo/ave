@@ -11,7 +11,7 @@ import {
   trimOversizedToolResult as trimAt,
 } from "../tool-result-trim.js";
 import { buildToolResultTruncatedStub } from "../tool-result-stub.js";
-import { estimateTokens } from "../token-estimate.js";
+import { budgetTokens } from "../token-estimate.js";
 import { getPreflightThreshold, getUsableContext } from "../context-budget.js";
 
 // The pre-existing cases pin the threshold behaviour at the smallest cap, which the history uses before a round sets one.
@@ -127,7 +127,7 @@ describe("toolResultCaps: the round budget comes from the same room", () => {
       "toolu_1", "read_file", { originalLines: 1, originalTokens: 99_999, originalBytes: 300_000, trimmedAt: new Date(0).toISOString() },
       "가".repeat(300_000),
     );
-    expect(estimateTokens(stub)).toBeLessThanOrEqual(TOOL_RESULT_STUB_TOKENS);
+    expect(budgetTokens(stub)).toBeLessThanOrEqual(TOOL_RESULT_STUB_TOKENS);
     expect(TOOL_RESULT_STUB_TOKENS).toBeLessThan(MIN_TOOL_RESULT_TOKENS);
   });
 

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { GenericMessage, LLMProvider, ToolSchema } from "../llm/types.js";
 import { estimateMessagesTokens } from "../auto-compact.js";
 import { estimateUserMessageTokens } from "../../shared/multimodal-token-estimate.js";
-import { estimateRequestInputProjection, projectNextTurnInputTokens } from "../request-input-projection.js";
+import { estimateRequestInputProjection, projectNextTurnInputTokens, tokensFromCount } from "../request-input-projection.js";
 
 describe("estimateRequestInputProjection", () => {
   it("counts system prompt and exposed tool schemas in addition to wire messages", () => {
@@ -143,6 +143,16 @@ describe("projectNextTurnInputTokens", () => {
       providerInputTokens: 1_100,
       lastRoundProjection,
       postTurnProjection,
-    })).toBe(1_350);
+    })).toBe(1_375);
+  });
+
+  it.each([
+    ["a provider that counts fewer tokens", 700, 1_000, 2_000, 1_400],
+    ["a provider that counts more tokens", 1_400, 1_000, 2_000, 2_800],
+    ["a count that holds a prompt the estimate never saw", 30_000, 1_000, 2_000, 31_600],
+    ["a provider that counts next to nothing", 5, 1_000, 2_000, 605],
+    ["a history that got shorter", 1_400, 1_000, 500, 700],
+  ])("sizes what was added like the counted text: %s", (_name, count, counted, now, expected) => {
+    expect(tokensFromCount(count, counted, now)).toBe(expected);
   });
 });

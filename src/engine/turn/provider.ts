@@ -26,7 +26,7 @@ import {
   type SubscriptionChatRuntimeSelection,
 } from "../../shared/subscription-runtime.js";
 import { t } from "../../i18n/index.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { clampBackgroundOutputTokenLimit } from "../llm/output-token-limit.js";
 
 // Export the probe prompt so fixtures recognize the actual request without a drifting copy.
@@ -45,14 +45,14 @@ export interface GenerateTextOptions {
 
 // Native transports may need estimated local output bounds; adding an ellipsis would exceed the cap.
 function truncateTextToOutputTokenLimit(value: string, tokenLimit: number): string {
-  if (estimateTokens(value) <= tokenLimit) return value;
+  if (budgetTokens(value) <= tokenLimit) return value;
   const codePoints = Array.from(value);
   let low = 0;
   let high = codePoints.length;
   while (low < high) {
     const midpoint = Math.ceil((low + high) / 2);
     const candidate = codePoints.slice(0, midpoint).join("");
-    if (estimateTokens(candidate) <= tokenLimit) {
+    if (budgetTokens(candidate) <= tokenLimit) {
       low = midpoint;
     } else {
       high = midpoint - 1;
@@ -384,7 +384,7 @@ async function collectOneShotText(
           text = truncateTextToOutputTokenLimit(nextText, outputTokenLimit);
           if (
             text.length < nextText.length
-            || estimateTokens(text) >= outputTokenLimit
+            || budgetTokens(text) >= outputTokenLimit
           ) {
             outputLimitReached = true;
             outputLimitController?.abort();

@@ -3,6 +3,7 @@ import { makeHistoryExceedingEstimateThreshold } from "./conversation-loop-test-
 import { ConversationLoop } from "../conversation-loop.js";
 import type { GenericMessage, LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
 import type { TurnDecisionEvent } from "../turn/types.js";
+import { countHangul } from "../../shared/token-estimate.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { getModelPreflightThreshold, estimateMessagesTokens } from "../auto-compact.js";
@@ -780,7 +781,7 @@ class NudgeAndCompactProvider implements LLMProvider {
 
 const REASONING_BLOCK = "weigh the next step. ".repeat(200);
 
-function makeProbeRegistry(resultChars: number) {
+function makeProbeRegistry(resultChars: number, character = "R") {
   const registry = new ToolRegistry();
   registry.register(
     createDynamicTool({
@@ -790,13 +791,13 @@ function makeProbeRegistry(resultChars: number) {
       category: "read",
       isReadOnly: () => true,
       jsonSchema: { type: "object", properties: { n: { type: "number" } } },
-      execute: async () => ({ output: "R".repeat(resultChars), isError: false }),
+      execute: async () => ({ output: character.repeat(resultChars), isError: false }),
     }),
   );
   return registry;
 }
 
-async function makeToolLoopSetup(resultChars: number, toolRounds: number) {
+async function makeToolLoopSetup(resultChars: number, toolRounds: number, character?: string) {
   const sessionId = "5c1f0f6d-0f0a-4a1e-9a3f-0b7cb6f2b1de";
   const provider = new ToolLoopProvider(toolRounds);
   const loop = new ConversationLoop(
@@ -804,7 +805,7 @@ async function makeToolLoopSetup(resultChars: number, toolRounds: number) {
       settingsService: makeSettings(true, "gpt-4o", "openai"),
       memoryManager: makeMemoryManager([], sessionId),
       memoryReviewer: makeMemoryReviewer(),
-      toolRegistry: makeProbeRegistry(resultChars) as unknown as ReturnType<typeof makeDeps>["toolRegistry"],
+      toolRegistry: makeProbeRegistry(resultChars, character) as unknown as ReturnType<typeof makeDeps>["toolRegistry"],
       permissionManager: new PermissionManager(),
     }),
   );
@@ -1029,5 +1030,70 @@ describe("round-loop token preflight — a turn that grows its own context", () 
     ).length;
     expect(attempts).toBeGreaterThan(0);
     expect(held).toBeGreaterThan(0);
+  });
+});
+
+/** Counts like a tokenizer that takes `perHangul` tokens for a Korean syllable, and refuses what is over its window. */
+class MeteredProvider implements LLMProvider {
+  readonly vendor = "openai" as const;
+  readonly accepted: number[] = [];
+  refused = 0;
+
+  constructor(private readonly perHangul: number, private readonly window: number, private readonly reportsCounts: boolean, private readonly toolRounds: number) {}
+
+  async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
+    const text = JSON.stringify([input.systemPrompt, input.messages.map(({ role, content }) => ({ role, content })), input.tools]);
+    const hangul = countHangul(text);
+    const tokens = Math.round(hangul * this.perHangul + (text.length - hangul) * 0.25);
+    if (tokens > this.window) {
+      this.refused += 1;
+      yield { type: "error", error: `prompt is too long: ${tokens} tokens > ${this.window} maximum` };
+      return;
+    }
+    const round = this.accepted.push(tokens) - 1;
+    const usage = this.reportsCounts ? { usage: { inputTokens: tokens, outputTokens: 10 } } : {};
+    if (round < this.toolRounds) {
+      yield { type: "tool_call", id: `tu-${round}`, name: "probe", input: { n: round } };
+      yield { type: "message_complete", stopReason: "tool_use", ...usage };
+      return;
+    }
+    yield { type: "text_delta", text: "done" };
+    yield { type: "message_complete", stopReason: "end_turn", ...usage };
+  }
+}
+
+describe("a long Korean turn against a model with its own tokenizer", () => {
+  // The threshold and the window stand to each other as they do for a model with 128K.
+  const THRESHOLD = 5_000;
+  const WINDOW = 8_100;
+  beforeEach(() => {
+    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = String(THRESHOLD);
+  });
+  afterEach(() => {
+    delete process.env.AVE_DEV_PREFLIGHT_OVERRIDE;
+    vi.mocked(compactWithBoundary).mockReset();
+  });
+
+  it.each([
+    ["counts many tokens and reports them", 1.4, true],
+    ["counts many tokens and reports nothing", 1.4, false],
+    ["counts few tokens and reports them", 0.7, true],
+  ])("summarises before the window is full, and not long before, when the model %s", async (_name, perHangul, reportsCounts) => {
+    const provider = new MeteredProvider(perHangul, WINDOW, reportsCounts, 14);
+    const { loop } = await makeToolLoopSetup(700, 0, "가");
+    (loop as unknown as { provider: LLMProvider }).provider = provider;
+    const sizesAtSummary: number[] = [];
+    vi.mocked(compactWithBoundary).mockImplementation(async ({ messages }) => {
+      sizesAtSummary.push(provider.accepted.at(-1) ?? 0);
+      return makeSyntheticCompactResult(messages);
+    });
+
+    const result = await loop.runTurn("끝날 때까지 조사해 줘", {}, undefined, { ...userKeyboardTurn() });
+
+    expect(provider.refused).toBe(0);
+    expect(result.stopReason).toBe("end_turn");
+    expect(sizesAtSummary.length).toBeGreaterThan(0);
+    // The last request before the summary: with a real count within one result of the threshold.
+    if (reportsCounts) expect(sizesAtSummary[0]).toBeGreaterThan(THRESHOLD - 2 * 700 * perHangul);
   });
 });

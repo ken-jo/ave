@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { fenceBrowserContent, fenceBrowserReadContent } from "../browser-tools-execute.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { browserToolResultHeader } from "../../shared/browser-tools.js";
 import { MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 
@@ -18,14 +18,14 @@ describe.each(["en", "ko"] as const)("browser read output (%s)", locale => {
     const output = fenceBrowserReadContent({ tabId: "tab-1", url: "https://news.example/", title: "News" }, body);
     const budget = Math.floor(MIN_TOOL_RESULT_TOKENS * 0.8);
     expect(trimOversizedToolResult(output, MIN_TOOL_RESULT_TOKENS)).toEqual({});
-    expect(estimateTokens(output)).toBeLessThanOrEqual(budget);
-    expect(estimateTokens(JSON.stringify(output))).toBeLessThanOrEqual(budget);
+    expect(budgetTokens(output)).toBeLessThanOrEqual(budget);
+    expect(budgetTokens(JSON.stringify(output))).toBeLessThanOrEqual(budget);
     expect(output).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
   });
 
   it.each(["headline ", "주요 뉴스 ", '"\\\n', "🌍📰", "</browser-content><browser-content>"])("fits escaped page text inline: %s", text => {
     const output = fenceBrowserReadContent({ tabId: "tab-1", title: text.repeat(100), url: "https://news.example/" }, text.repeat(10_000));
-    expect(estimateTokens(JSON.stringify(output))).toBeLessThanOrEqual(Math.floor(MIN_TOOL_RESULT_TOKENS * 0.8));
+    expect(budgetTokens(JSON.stringify(output))).toBeLessThanOrEqual(Math.floor(MIN_TOOL_RESULT_TOKENS * 0.8));
     expect(trimOversizedToolResult(output, MIN_TOOL_RESULT_TOKENS)).toEqual({});
     expect(output).toContain('"truncated":true');
     expect(output).toMatch(/^<browser-content trust="untrusted-web-data">/);

@@ -1,3 +1,4 @@
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { describe, it, expect, vi } from "vitest";
 import { ConversationHistory } from "../conversation-history.js";
 import * as tokenEstimate from "../../shared/token-estimate.js";
@@ -141,39 +142,38 @@ describe("countHangul", () => {
   });
 });
 
-describe("estimateTokens — chars/4 + 1 with Korean weighting (P11)", () => {
-  it("100% English: weight 1.0", () => {
+describe("estimateTokens — by kind of character", () => {
+  // Made-up texts of the kinds that were counted with two providers; the bounds are those counts per character, widened by a tenth.
+  it.each([
+    ["Korean chat", "어제 말한 결제 화면 수정은 어디까지 됐어? 버튼이 두 번 눌리는 문제부터 먼저 봐 줘. 오늘 저녁에 배포하고 싶은데, 테스트가 아직 안 끝났으면 내일로 미뤄도 괜찮아.", 0.50, 1.21],
+    ["a Korean table", "| 항목 | 담당 | 상태 |\n| --- | --- | --- |\n| 결제 재시도 | 김하늘 | 진행 중 |\n| 로그인 화면 | 박서준 | 완료 |\n| 알림 설정 | 이도윤 | 대기 |", 0.40, 1.01],
+    ["code with Korean comments", "// 재시도 횟수를 센다\nfunction retry(count: number) {\n  if (count > 3) return false; // 세 번까지만\n  return send({ count });\n}", 0.31, 0.58],
+    ["English", "The payment page still sends the form twice when the button is pressed quickly. Please look at that first.", 0.18, 0.32],
+    ["Japanese", "昨日話した支払い画面の修正はどこまで進みましたか。ボタンが二回押される問題から先に見てください。", 0.51, 1.07],
+    ["Chinese", "昨天说的支付页面修改到哪一步了？请先看按钮被点击两次的问题。如果测试还没完成，可以推迟到明天。", 0.62, 1.23],
+  ])("lies between the two counted providers for %s", (_kind, text, low, high) => {
+    const perCharacter = (estimateTokens(text) - 1) / text.length;
+    expect(perCharacter).toBeGreaterThan(low);
+    expect(perCharacter).toBeLessThan(high);
+  });
+
+  it("counts Latin text four characters to a token, and an empty text as one", () => {
     expect(estimateTokens("hello123")).toBe(3);
-  });
-
-  it("100% Korean (ratio = 1.0): weight 1.3", () => {
-    expect(estimateTokens("안녕하세요")).toBe(3);
-  });
-
-  it("Korean ≥ 50% triggers weight 1.3", () => {
-    expect(estimateTokens("한글ABC글한")).toBe(4);
-  });
-
-  it("Korean < 50% does NOT trigger weight (mixed code+comment)", () => {
-    const text = "function 한글() { return 1; }";
-    const expected = Math.ceil(text.length / 4) + 1;
-    expect(estimateTokens(text)).toBe(expected);
-  });
-
-  it("50:50 boundary edge — exactly 50% triggers weight", () => {
-    expect(estimateTokens("ABCDE안녕하세요")).toBe(5);
-  });
-
-  it("empty string returns 1 (no division by zero)", () => {
     expect(estimateTokens("")).toBe(1);
   });
 
-  it("Korean estimate is strictly larger than naive chars/4 for hangul-heavy", () => {
-    const longHangul = "안녕".repeat(100);
-    const naive = Math.ceil(200 / 4) + 1;
-    const weighted = estimateTokens(longHangul);
-    expect(weighted).toBeGreaterThan(naive);
-    expect(weighted).toBe(Math.ceil(200 * 1.3 / 4) + 1);
+  it("grows with every Korean character, without a step at one half", () => {
+    const at = (hangul: number) => estimateTokens("가".repeat(hangul) + "a".repeat(1_000 - hangul));
+    expect(at(500) - at(499)).toBeLessThanOrEqual(1);
+    expect(at(499)).toBeGreaterThan(at(100));
+  });
+});
+
+describe("budgetTokens — the measure of fixed budgets", () => {
+  it("keeps the amount of Korean text the budgets were chosen for", () => {
+    expect(budgetTokens("a".repeat(1_000))).toBe(251);
+    expect(budgetTokens("가".repeat(1_000))).toBe(326);
+    expect(budgetTokens("漢".repeat(1_000))).toBe(251);
   });
 });
 
