@@ -49,7 +49,7 @@ import {
 } from "../process-entry.js";
 import { revocationRegistry } from "../revocation/revocation-registry.js";
 import { isPluginRuntimeDetachedOperationError, PluginRuntimeDetachedOperationError } from "./detached-operation.js";
-import { isCommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
+import { CommittedPluginGenerationPublicationError, isCommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
 import { ensurePluginDataDir, resolvePluginDataDir, resolveEntryPath, buildPluginContext, resolveRealEntryPath } from "./sandbox.js";
 import { buildMethodMap, declaredAppVisibleToolMethods } from "./plugin-loader.js";
 import { withPluginInstallLock, hasExclusivePluginLifecycleMutation, isPluginInstallLockHeld, withAllPluginInstallLocks, withResolvedPluginInstallLocks } from "../install-lifecycle.js";
@@ -64,7 +64,7 @@ import { assertPluginDirectoryReadBoundary, probeExtensionStart } from "../../pe
 import { backgroundEffectSubject } from "../plugin-background-effects.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrantPrincipal } from "../../permissions/plugin-directory-read-grant-types.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
-import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessPluginFactory, getMxcPluginRetirement, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs, wasEndedAtStopLimit } from "../isolation/out-of-process-plugin.js";
+import { capturePluginSandboxGrant, type ChosenSandboxGrant, connectionHostProtocol, createOutOfProcessPluginFactory, getMxcPluginRetirement, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs, wasEndedAtStopLimit } from "../isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../isolation/plugin-child-transport.js";
 import { bindPluginInstanceIntegrity, readPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../runtime-integrity-evidence.js";
 import { assertLocalExtensionStart, type LocalExtensionStartBinding } from "../plugin-contribution-trust.js";
@@ -207,6 +207,10 @@ interface PreparedArtifactRuntimeActivationInput<T> {
     PluginRegistryTrust
   >;
   approvedPluginAccess?: PluginAccessSpec;
+  /** The person switched this install off: commit the new version without starting it. */
+  switchedOff?: boolean;
+  /** Follow-up of a switched-off commit; its failure leaves the committed version in place. */
+  afterSwitchedOffCommit?(): void;
   durableCommit(): Promise<T>;
 }
 
@@ -2183,6 +2187,23 @@ abstract class PluginRuntimeState {
     this.rememberToolOwners(pluginId, manifest);
   }
 
+  /** Metadata only: the card and the switch need it, and nothing is admitted to run. */
+  protected rememberSwitchedOffPlugin(
+    manifest: PluginManifest,
+    installId: string | undefined,
+    approvedPluginAccess: PluginAccessSpec | undefined,
+  ): void {
+    const pluginId = manifest.id;
+    this.rememberPluginInstallAlias(pluginId, installId);
+    this.rememberPluginManifest(pluginId, manifest, approvedPluginAccess);
+    this.inactivePluginIds.add(pluginId);
+    this.disabledPluginIds.add(pluginId);
+    this.failedPluginIds.delete(pluginId);
+    this.failedPluginStubs.delete(pluginId);
+    this.loadFailureInfo.delete(pluginId);
+    this.lastAttemptRefusal.delete(pluginId);
+  }
+
   protected rememberPluginInstallAlias(pluginId: string, alias: string | undefined): void {
     const normalizedPluginId = pluginId.trim();
     const normalizedAlias = alias?.trim() || undefined;
@@ -3574,7 +3595,7 @@ abstract class PluginRuntimePublicationState extends PluginRuntimeState {
         this.lastAttemptRefusal.delete(pluginId);
         this.confinedRestartClaims.delete(pluginId);
         this.disabledPluginIds.delete(pluginId);
-        if (runtime.localCapture) this.inactivePluginIds.delete(pluginId);
+        this.inactivePluginIds.delete(pluginId);
         // Retain the live auth bridge; erase mutable state only for the exact predecessor generation.
         if (predecessorAuthKey !== undefined) {
           this.pluginAccountHashes.delete(predecessorAuthKey);
@@ -5003,7 +5024,48 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
   async activatePreparedArtifact<T>(
     input: PreparedArtifactRuntimeActivationInput<T>,
   ): Promise<CommittedPluginGeneration<T>> {
-    return this.activateArtifact(input);
+    return input.switchedOff ? this.commitSwitchedOffArtifact(input) : this.activateArtifact(input);
+  }
+
+  /** None of the new version's code runs here: its start, and what that needs, belong to the switch-on. */
+  private async commitSwitchedOffArtifact<T>(
+    input: PreparedArtifactRuntimeActivationInput<T>,
+  ): Promise<CommittedPluginGeneration<T>> {
+    const manifestDocument: unknown = JSON.parse(await readFile(resolve(input.pluginRoot, "plugin.json"), "utf8"));
+    const manifest = flattenAgentPluginsManifest(manifestDocument);
+    recordManifestDocument(manifest, manifestDocument);
+    if (manifest.id !== input.manifest.id || manifest.version !== input.manifest.version) {
+      throw new Error(`prepared artifact manifest identity changed for '${input.manifest.id}'`);
+    }
+    return this.withPreparedInstallIdentity(manifest.id, input.installId, async (installId) => {
+      this.assertPluginLifecycleAvailable(manifest.id);
+      const running = this.plugins.get(manifest.id);
+      if (running) {
+        throw new Error(running.localCapture
+          ? "Stop using the local build before changing the installed extension"
+          : `cannot update a switched-off plugin while a generation is active: ${manifest.id}`);
+      }
+      this.validatePreparedRegistryEntry(manifest, input.registryEntry, manifestDocument);
+      connectionHostProtocol(manifest);
+      const staged = await verifyInstallReceiptRaw(input.receiptRaw, installId, input.pluginRoot);
+      if (!staged.ok) {
+        throw new Error(`prepared artifact '${manifest.id}' receipt does not verify against its payload: ${staged.reason}`);
+      }
+      const result = await input.durableCommit();
+      const settled = Promise.resolve();
+      const committed = Object.freeze({ result, retirement: settled, completion: settled, retirementDeferred: false });
+      try {
+        this.rememberSwitchedOffPlugin(manifest, installId, input.approvedPluginAccess);
+        input.afterSwitchedOffCommit?.();
+        this.onRuntimeUpdated?.(manifest.id);
+      } catch (error) {
+        // The new files, receipt and registry entry are in place: nothing may be rolled back under them.
+        throw new CommittedPluginGenerationPublicationError(manifest.id, undefined, error, {
+          retired: settled, markDispatchReady: () => settled, markDispatchUnavailable: () => undefined,
+        }, committed);
+      }
+      return committed;
+    });
   }
 
   async activateLocalArtifact(input: LocalArtifactRuntimeActivationInput): Promise<CommittedPluginGeneration<void>> {
@@ -5821,18 +5883,7 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     }
     if (!plan.enabled) {
       pluginId = resources.pluginId = outcome.manifest.id;
-      this.rememberPluginInstallAlias(pluginId, plan.pluginIdHint);
-      this.rememberPluginManifest(
-        pluginId,
-        outcome.manifest,
-        outcome.approvedPluginAccess,
-      );
-      this.inactivePluginIds.add(pluginId);
-      this.disabledPluginIds.add(pluginId);
-      this.failedPluginIds.delete(pluginId);
-      this.failedPluginStubs.delete(pluginId);
-      this.loadFailureInfo.delete(pluginId);
-      this.lastAttemptRefusal.delete(pluginId);
+      this.rememberSwitchedOffPlugin(outcome.manifest, plan.pluginIdHint, outcome.approvedPluginAccess);
       logPluginLifecycle(
         "debug",
         { pluginId, phase: PluginPhase.LOAD_OK, reason: "inactive_pointer" },

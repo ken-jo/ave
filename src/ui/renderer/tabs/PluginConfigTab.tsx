@@ -376,9 +376,11 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
     }
   }, []);
 
+  const selectedActive = plugins.find((plugin) => plugin.id === selectedId)?.active;
+  // A switched-off extension has no components to approve; switching it on reads them.
   useEffect(() => {
-    void refreshContributionTrust(selectedId);
-  }, [refreshContributionTrust, selectedId]);
+    void refreshContributionTrust(selectedActive === false ? null : selectedId);
+  }, [refreshContributionTrust, selectedId, selectedActive]);
 
   const handleContributionTrust = useCallback(async (
     row: PluginContributionTrustRow,

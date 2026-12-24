@@ -5504,6 +5504,7 @@ export const en = {
   "backgroundWork.new": "New",
   "backgroundWork.installAllows": "Installing allows the work above.",
   "backgroundWork.updateAllows": "Updating allows the work above.",
+  "backgroundWork.asksAtSwitchOn": "If this update adds background work, Ave asks about it when you turn the extension on.",
   "backgroundWork.alreadyAllowed": "The work above is already allowed.",
   "backgroundWork.stateAllowed": "Allowed",
   "backgroundWork.statePending": "Not allowed yet, so it does not do this.",
