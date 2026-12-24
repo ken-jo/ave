@@ -139,9 +139,9 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
   type Start = "running" | "starting" | "off" | "stopped";
   const ID = "team:plugin:alpha";
 
-  const recordedAs = (state: PackageUpdateRecord["state"]): UpdateHistory => ({
+  const recordedAs = (state: PackageUpdateRecord["state"], at = Date.now()): UpdateHistory => ({
     ...emptyUpdateHistory(),
-    packages: { [ID]: { to: "1.0.0", from: "0.9.0", displayName: "alpha", state, attempts: 0, appliedAt: new Date().toISOString() } },
+    packages: { [ID]: { to: "1.0.0", from: "0.9.0", displayName: "alpha", state, attempts: 0, appliedAt: new Date(at).toISOString() } },
   });
 
   /** Starts the scheduler on the real service; `end` finishes a start still in progress. */
@@ -224,6 +224,31 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
     expect(start.lists.flat()).toEqual([]);
     start.end("stopped");
     await vi.waitFor(() => expect(start.lists.at(-1)).toEqual(["alpha: applied-not-running"]));
+  });
+
+  it.each([
+    ["is still listed when the extension fails to start", "stopped", ["alpha: applied-not-running"], "applied-not-running"],
+    ["clears when the extension runs", "running", [], undefined],
+  ] as const)("stored more than a day ago %s", async (_name, end, listed, state) => {
+    const start = await startWith(recordedAs("applied-not-running", Date.now() - 30 * 60 * 60_000), "starting");
+    expect(start.lists).toEqual([]);
+    start.end(end);
+    await vi.waitFor(() => expect(start.state()).toBe(end === "running" ? "applied" : "applied-not-running"));
+    await vi.waitFor(() => expect(start.lists.flat()).toEqual(listed));
+    start.stop();
+    const later = await startWith(start.saved(), end);
+    expect(later.lists.flat()).toEqual(listed);
+    expect(later.state()).toBe(state);
+  });
+
+  it.each(["at a start without a connection", "after an update in the running app"])("is listed at the next start when Ave quits while the extension starts %s", async (when) => {
+    const update = when.startsWith("after");
+    if (update) await edit({ "plugins/alpha/dist/index.js": "export default { version: 2 };\n" });
+    const start = await startWith(update ? emptyUpdateHistory() : "applied-not-running", "starting", update);
+    if (update) await vi.waitFor(() => expect(start.announced).toEqual(["applied"]));
+    expect(start.lists.flat()).toEqual([]);
+    start.stop();
+    expect((await startWith(start.saved(), "stopped", false)).lists).toEqual([["alpha: applied-not-running"]]);
   });
 
   it("leaves a stored list at a start without a connection", async () => {

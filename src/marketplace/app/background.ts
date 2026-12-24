@@ -538,12 +538,14 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       await gate.work(() => ended);
       // A running check writes the records it read before.
       await gate.work(() => applying);
-      starting.delete(id);
       const record = history.packages[id];
-      const settled = record && APPLIED_STATES.has(record.state) ? await settleApplied(id, record) : record;
+      const settled = record && APPLIED_STATES.has(record.state) ? await settleApplied(id, record, true) : null;
+      // It starts once more, and that start is waited for.
+      if (record && settled === record) return;
       await commit(() => {
+        starting.delete(id);
         // Another version of this package has its own record.
-        if (!record || history.packages[id]?.to !== record.to) return;
+        if (!record || !APPLIED_STATES.has(record.state) || history.packages[id]?.to !== record.to) return;
         if (settled) history.packages[id] = settled;
         else delete history.packages[id];
       });
@@ -555,8 +557,11 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     }
   };
 
-  /** Recheck installed version and approval/runtime state; null if that version is gone. */
-  const settleApplied = async (id: string, record: PackageUpdateRecord): Promise<PackageUpdateRecord | null> => {
+  /**
+   * Recheck installed version and approval/runtime state; null if that version is gone. While the extension starts, the
+   * record stays as it is: a quit or a failed start must still find what was stored.
+   */
+  const settleApplied = async (id: string, record: PackageUpdateRecord, startEnded = false): Promise<PackageUpdateRecord | null> => {
     const service = await gate.work(() => input.service());
     const settled = await gate.work(() => service.appliedState(parseUpdateRecordKey(id), record.to));
     if (!settled) {
@@ -566,7 +571,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     if (settled.state === "approval-pending" && settled.pendingApproval) pendingApprovals.set(id, settled.pendingApproval);
     else pendingApprovals.delete(id);
     if (settled.state !== "starting") return { ...record, state: settled.state };
-    if (!starting.has(id)) {
+    if (startEnded || !starting.has(id)) {
       starting.add(id);
       void settleStarted(id, settled.ended);
     }
@@ -579,7 +584,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     const settled: [string, PackageUpdateRecord | null][] = [];
     for (const [id, record] of recorded) {
       try {
-        settled.push([id, await settleApplied(id, { ...record, state: "applied" })]);
+        settled.push([id, await settleApplied(id, record)]);
       } catch (error) {
         if (error instanceof SchedulerStopped) throw error;
         log.warn(`marketplace could not read whether ${id} runs: ${errorMessage(error)}`);
@@ -707,13 +712,12 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     if (APPLIED_STATES.has(record.state)) {
       if (record.state !== "applied") {
         try {
-          // Until its start has ended, an installed update is not one that waits for a restart.
-          const notRunning = record.state === "applied-not-running";
-          const settledRecord = await settleApplied(item.id, notRunning ? { ...record, state: "applied" } : record);
+          const settledRecord = await settleApplied(item.id, record);
           if (settledRecord) await commit(() => {
             history.packages[item.id] = settledRecord;
           });
-          if (settledRecord && notRunning) record = settledRecord;
+          // Until its start has ended, an installed update is not announced as one that waits for a restart.
+          if (settledRecord && record.state === "applied-not-running") record = settledRecord === record ? { ...record, state: "applied" } : settledRecord;
         } catch (error) {
           if (error instanceof SchedulerStopped) return;
           log.warn(`marketplace could not read the state of ${item.id}: ${errorMessage(error)}`);
