@@ -531,12 +531,12 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       await gate.work(() => ended);
       // A running check writes the records it read before.
       await gate.work(() => applying);
-      const record = history.packages[id];
-      const settled = record && APPLIED_STATES.has(record.state) ? await settleApplied(id, record, true) : record;
       starting.delete(id);
+      const record = history.packages[id];
+      const settled = record && APPLIED_STATES.has(record.state) ? await settleApplied(id, record) : record;
       await commit(() => {
-        // A newer update of this package has its own record.
-        if (!record || history.packages[id] !== record) return;
+        // Another version of this package has its own record.
+        if (!record || history.packages[id]?.to !== record.to) return;
         if (settled) history.packages[id] = settled;
         else delete history.packages[id];
       });
@@ -549,7 +549,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
   };
 
   /** Recheck installed version and approval/runtime state; null if that version is gone. */
-  const settleApplied = async (id: string, record: PackageUpdateRecord, startEnded = false): Promise<PackageUpdateRecord | null> => {
+  const settleApplied = async (id: string, record: PackageUpdateRecord): Promise<PackageUpdateRecord | null> => {
     const service = await gate.work(() => input.service());
     const settled = await gate.work(() => service.appliedState(parseUpdateRecordKey(id), record.to));
     if (!settled) {
@@ -559,12 +559,32 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     if (settled.state === "approval-pending" && settled.pendingApproval) pendingApprovals.set(id, settled.pendingApproval);
     else pendingApprovals.delete(id);
     if (settled.state !== "starting") return { ...record, state: settled.state };
-    if (startEnded) return { ...record, state: "applied-not-running" };
     if (!starting.has(id)) {
       starting.add(id);
       void settleStarted(id, settled.ended);
     }
     return record;
+  };
+
+  /** What an earlier start recorded about running says nothing about this one; sources are not needed to read it. */
+  const settleRecorded = async (): Promise<void> => {
+    const recorded = Object.entries(history.packages).filter(([, record]) => record.state === "applied-not-running");
+    const settled: [string, PackageUpdateRecord | null][] = [];
+    for (const [id, record] of recorded) {
+      try {
+        settled.push([id, await settleApplied(id, { ...record, state: "applied" })]);
+      } catch (error) {
+        if (error instanceof SchedulerStopped) throw error;
+        log.warn(`marketplace could not read whether ${id} runs: ${errorMessage(error)}`);
+      }
+    }
+    if (settled.length === 0) return;
+    await commit(() => {
+      for (const [id, record] of settled) {
+        if (record) history.packages[id] = record;
+        else delete history.packages[id];
+      }
+    });
   };
 
   const runApplyCheck = async (): Promise<void> => {
@@ -678,15 +698,18 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       history.packages[item.id] = record;
     });
     if (APPLIED_STATES.has(record.state)) {
-      if (record.state === "approval-pending") {
+      if (record.state !== "applied") {
         try {
-          const settledRecord = await settleApplied(item.id, record);
+          // Until its start has ended, an installed update is not one that waits for a restart.
+          const notRunning = record.state === "applied-not-running";
+          const settledRecord = await settleApplied(item.id, notRunning ? { ...record, state: "applied" } : record);
           if (settledRecord) await commit(() => {
             history.packages[item.id] = settledRecord;
           });
+          if (settledRecord && notRunning) record = settledRecord;
         } catch (error) {
           if (error instanceof SchedulerStopped) return;
-          log.warn(`marketplace could not read the approvals of ${item.id}: ${errorMessage(error)}`);
+          log.warn(`marketplace could not read the state of ${item.id}: ${errorMessage(error)}`);
         }
       }
       announce(candidate, record.state as AutoUpdatedView["state"]);
@@ -778,6 +801,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
         const service = await gate.work(() => input.service());
         // Enforce persisted revocations before waiting for the network.
         await gate.work(() => service.enforceRevocations(gate.signal));
+        if (applyAtBoot) await settleRecorded();
         const discovered = discover();
         // The boot's apply check joins this discovery instead of starting another.
         if (applyAtBoot) applied = applyCheck();

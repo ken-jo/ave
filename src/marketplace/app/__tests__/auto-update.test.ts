@@ -12,7 +12,7 @@ import { sha256Hex as sha } from "../../__tests__/fixtures/package-files.js";
 import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 import { scrubMarketplaceStrings } from "../../errors.js";
 import { classifyUpdate, type AutoUpdateSettings } from "../../updates/eligibility.js";
-import { emptyUpdateHistory, type PackageUpdateRecord } from "../../updates/history.js";
+import { emptyUpdateHistory, type PackageUpdateRecord, type UpdateHistory } from "../../updates/history.js";
 import { AppliedDefaults } from "../../boot-installs/applied.js";
 import { startMarketplaceBackground } from "../background.js";
 import type { ApplyDecision } from "../service.js";
@@ -138,8 +138,13 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
   type Start = "running" | "starting" | "off" | "stopped";
   const ID = "team:plugin:alpha";
 
+  const recordedAs = (state: PackageUpdateRecord["state"]): UpdateHistory => ({
+    ...emptyUpdateHistory(),
+    packages: { [ID]: { to: "1.0.0", from: "0.9.0", displayName: "alpha", state, attempts: 0, appliedAt: new Date().toISOString() } },
+  });
+
   /** Starts the scheduler on the real service; `end` finishes a start still in progress. */
-  async function startWith(recorded: PackageUpdateRecord["state"], initial: Start) {
+  async function startWith(recorded: PackageUpdateRecord["state"] | UpdateHistory, initial: Start, online = true) {
     let start = initial;
     let finish = () => {};
     const ended = new Promise<void>((resolve) => { finish = resolve; });
@@ -148,12 +153,12 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
       switchedOff: () => start === "off",
       pendingStart: () => (start === "starting" ? ended : null),
     });
-    const history = emptyUpdateHistory();
-    history.packages[ID] = { to: "1.0.0", from: "0.9.0", displayName: "alpha", state: recorded, attempts: 0, appliedAt: new Date().toISOString() };
+    const history = structuredClone(typeof recorded === "string" ? recordedAs(recorded) : recorded);
     let saved = history;
     const lists: string[][] = [];
+    const announced: string[] = [];
     // This rig has no git source to sync.
-    vi.spyOn(harness.service, "discover").mockResolvedValue({ result: "ok", reached: ["team"] });
+    vi.spyOn(harness.service, "discover").mockResolvedValue(online ? { result: "ok", reached: ["team"] } : { result: "offline", reached: [] });
     const background = startMarketplaceBackground({
       service: async () => harness.service,
       appliedDefaults: () => AppliedDefaults.open(join(root, "applied-defaults.json")),
@@ -162,7 +167,7 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
       activity: { isBusy: () => false, onIdle: () => () => {} },
       history: { load: async () => ({ history, reset: false }), save: async (next) => { saved = structuredClone(next); } },
       publishStatus: () => {},
-      publishNotice: () => {},
+      publishNotice: (notice) => announced.push(...(notice.autoUpdated ?? []).map((update) => update.state)),
       publishUpdates: (updates) => lists.push(updates.map((update) => `${update.key.name}: ${update.state}`)),
       publishUpdateStatus: () => {},
       onResume: () => () => {},
@@ -170,7 +175,7 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
     });
     onTestFinished(() => background.stop());
     await background.started;
-    return { lists, state: () => saved.packages[ID]?.state, end: (next: Start) => { start = next; finish(); } };
+    return { lists, announced, saved: () => saved, state: () => saved.packages[ID]?.state, stop: () => background.stop(), end: (next: Start) => { start = next; finish(); } };
   }
 
   it("is not listed while the extension still starts, nor once it runs", async () => {
@@ -193,7 +198,37 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
     const start = await startWith("applied-not-running", "starting");
     start.end("running");
     await vi.waitFor(() => expect(start.state()).toBe("applied"));
-    expect(start.lists.at(-1) ?? []).toEqual([]);
+    expect(start.lists).toEqual([]);
+  });
+
+  it("is never listed from the update in the running app through two later starts", async () => {
+    await edit({ "plugins/alpha/dist/index.js": "export default { version: 2 };\n" });
+    const updated = await startWith(emptyUpdateHistory(), "starting");
+    await vi.waitFor(() => expect(updated.announced).toEqual(["applied"]));
+    let start = updated;
+    for (const name of ["update", "first restart", "later start"]) {
+      if (name !== "update") start = await startWith(start.saved(), "starting");
+      start.end("running");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(start.lists.flat(), name).toEqual([]);
+      expect(start.state(), name).toBe("applied");
+      start.stop();
+    }
+  });
+
+  it("is listed when the extension does not come up after an update in the running app", async () => {
+    await edit({ "plugins/alpha/dist/index.js": "export default { version: 2 };\n" });
+    const start = await startWith(emptyUpdateHistory(), "starting");
+    await vi.waitFor(() => expect(start.announced).toEqual(["applied"]));
+    expect(start.lists.flat()).toEqual([]);
+    start.end("stopped");
+    await vi.waitFor(() => expect(start.lists.at(-1)).toEqual(["alpha: applied-not-running"]));
+  });
+
+  it("leaves a stored list at a start without a connection", async () => {
+    const start = await startWith("applied-not-running", "running", false);
+    expect(start.lists).toEqual([]);
+    expect(start.state()).toBe("applied");
   });
 
   it.each([
