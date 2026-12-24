@@ -102,7 +102,7 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     };
     return { loop, message, helper, permissionManager };
   }
-  const write = (path: string, content: string = randomUUID()) => call("write_file", { path, content });
+  const write = (path: string, content?: string) => call("write_file", { path, content: content ?? randomUUID() });
 
   it("asks once, and not again for writes and edits there in later messages", async () => {
     const { message } = open();
