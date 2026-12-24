@@ -115,7 +115,7 @@ it("does not start without a current pairing", async () => {
   expect(called).not.toHaveBeenCalled();
 });
 
-it("writes in its folder with nobody there until it has read a file, never outside it, and can be undone", async () => {
+it("writes in its folder with nobody there, also after it has read a file, never outside it, and can be undone", async () => {
   vi.stubEnv("AVE_HOME", join(dir, "home"));
   const [folder, other] = ["reports", "shop-api"].map((name) => join(realpathSync(dir), name)) as [string, string];
   for (const path of [folder, other]) mkdirSync(path);
@@ -129,7 +129,7 @@ it("writes in its folder with nobody there until it has read a file, never outsi
   const gate = new ApprovalGate((id) => approvalSurfaceRegistry.resolve(id));
   const write = (path: string): StreamEvent[] => [{ type: "tool_call", id: path, name: "write_file", input: { path, content: "after" } }, { type: "message_complete", stopReason: "tool_use" }];
   const read: StreamEvent[] = [{ type: "tool_call", id: "read", name: "read_file", input: { path: "old.md" } }, { type: "message_complete", stopReason: "tool_use" }];
-  // What a file says may not steer a later write without a person: the tree's other-principal floor.
+  // Reading a file in the folder does not by itself stop a later write there: rule "Work after reading".
   const turns: StreamEvent[][] = [write("new.md"), write(join(other, "x.md")), read, write("old.md"), [{ type: "text_delta", text: "Done" }, { type: "message_complete", stopReason: "end_turn" }]];
   let turn = 0;
   patchLoopProvider({ vendor: "openai", async *streamTurn() { yield* turns[turn++] ?? []; } });
@@ -148,17 +148,17 @@ it("writes in its folder with nobody there until it has read a file, never outsi
   gate.disposeAll();
   const [job] = jobs.list("laptop");
   assert(job);
-  expect(job).toMatchObject({ result: "Done", refused: ["write_file", "write_file"], undoable: 1 });
+  expect(job).toMatchObject({ result: "Done", refused: ["write_file"], undoable: 2 });
   expect(existsSync(join(other, "x.md"))).toBe(false);
-  expect(readFileSync(join(folder, "old.md"), "utf8")).toBe("before");
-  expect(readFileSync(join(folder, "new.md"), "utf8")).toBe("after");
+  for (const name of ["old.md", "new.md"]) expect(readFileSync(join(folder, name), "utf8")).toBe("after");
   await expect(jobs.undo(job.id)).resolves.toEqual({ ok: true });
   expect(existsSync(join(folder, "new.md"))).toBe(false);
+  expect(readFileSync(join(folder, "old.md"), "utf8")).toBe("before");
   expect(jobs.list("laptop")[0]?.undoable).toBeUndefined();
 });
 
-/** A job whose model makes these calls, five in a round; what each one answered. */
-async function readsOf(calls: (paths: { folder: string; other: string; home: string }) => Record<string, [name: string, input: Record<string, unknown>]>, window: boolean) {
+/** A job whose model makes these calls, `perRound` in a round; what each one answered. */
+async function readsOf(calls: (paths: { folder: string; other: string; home: string }) => Record<string, [name: string, input: Record<string, unknown>]>, window: boolean, perRound = 5) {
   const home = join(realpathSync(dir), "home");
   vi.stubEnv("AVE_HOME", home);
   const [folder, other] = ["reports", "shop-api"].map((name) => join(realpathSync(dir), name)) as [string, string];
@@ -168,14 +168,14 @@ async function readsOf(calls: (paths: { folder: string; other: string; home: str
   symlinkSync(join(other, "secret.txt"), join(folder, "link.txt"));
   symlinkSync(other, join(folder, "linked"));
   const registry = new ToolRegistry();
-  for (const tool of [new ReadFileTool(), new ReadDocumentTool(), new ViewImageTool(), new ListFilesTool(), new GlobFilesTool(), new GrepFilesTool(), new CopyPathTool()]) registry.register(tool);
+  for (const tool of [new ReadFileTool(), new ReadDocumentTool(), new ViewImageTool(), new ListFilesTool(), new GlobFilesTool(), new GrepFilesTool(), new CopyPathTool(), new WriteFileTool()]) registry.register(tool);
   const contents = makeMockWebContents();
   updateApprovalSurface({ kind: "surface/focused", surface: window ? testSurface(contents) : null });
   const gate = new ApprovalGate((id) => approvalSurfaceRegistry.resolve(id));
   const answers = new Map<string, string>();
   const waiting = Object.entries(calls({ folder, other, home }));
   patchLoopProvider({ vendor: "openai", async *streamTurn({ messages }) {
-    const round = waiting.splice(0, 5);
+    const round = waiting.splice(0, perRound);
     if (round.length > 0) {
       for (const [id, [name, input]] of round) yield { type: "tool_call", id, name, input };
       yield { type: "message_complete", stopReason: "tool_use" };
@@ -222,6 +222,24 @@ it.each([["nobody", false], ["somebody", true]] as const)("reads nothing outside
   for (const id of ["list", "glob", "globPattern", "grep"]) expect(answers.get(id), id).not.toContain("shop-api");
   for (const id of ["inside", "deeper", "grepInside"]) expect(answers.get(id), id).toContain("INSIDE");
   expect(existsSync(join(realpathSync(dir), "reports", "copied.txt"))).toBe(false);
+});
+
+it("keeps reading and edits its folder in later rounds with nobody there, and still reaches nothing outside", async () => {
+  const { answers, cards } = await readsOf(({ folder, other }) => ({
+    first: ["read_file", { path: "own.txt" }],
+    second: ["read_file", { path: "sub/own.txt" }],
+    third: ["grep_files", { pattern: "INSIDE", path: folder }],
+    edit: ["write_file", { path: "sum.txt", content: "total" }],
+    after: ["read_file", { path: "sum.txt" }],
+    outside: ["read_file", { path: join(other, "secret.txt") }],
+    outsideEdit: ["write_file", { path: join(other, "new.txt"), content: "x" }],
+  }), false, 1);
+  expect(cards).toEqual([]);
+  for (const id of ["first", "second", "third"]) expect(answers.get(id), id).toContain("INSIDE");
+  expect(answers.get("after")).toContain("total");
+  expect(readFileSync(join(realpathSync(dir), "reports", "sum.txt"), "utf8")).toBe("total");
+  expect(answers.get("outside")).not.toContain("OUTSIDE");
+  expect(existsSync(join(realpathSync(dir), "shop-api", "new.txt"))).toBe(false);
 });
 
 it("does not tell a job of this computer's skills, extensions and MCP servers", async () => {

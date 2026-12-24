@@ -585,6 +585,7 @@ export function createEgressAskCallback(deps: EgressAskDeps): SandboxAskCallback
     const { key, owner } = attributed;
     // A name-phase allow is not a decision yet: the resolved phase gives it.
     if (decision.provisional === true) return true;
+    if (decision.allow && owner?.kind === "shell") owner.context.onNetworkContact?.();
     // The proxy logs this refusal; the deny monitor must not write a second decision row for it.
     if (!decision.allow) {
       noteCallbackDecision(key, host, port);
