@@ -23,6 +23,7 @@ async function open(first: OwnComputersSnapshot | null, { sharing, telegram = fa
     snapshot: vi.fn(async () => current ? { ok: true as const, snapshot: current } : { ok: false as const, error: "own-computers-unavailable" }),
     ask: vi.fn(done), cancel: vi.fn(done), allow: vi.fn(done), decline: vi.fn(done), cut: vi.fn(done),
     open: vi.fn<OwnComputersApi["open"]>(done), allowEnvironment: vi.fn(done), declineEnvironment: vi.fn(done),
+    openNgrok: vi.fn(done), closeNgrok: vi.fn(done), newNgrokKey: vi.fn(done), dropNgrokKey: vi.fn(done), connectNgrok: vi.fn(done), noticedNgrok: vi.fn(done),
     allowWork: vi.fn(done), endWork: vi.fn(done), stopJob: vi.fn(done),
     undoJob: vi.fn<OwnComputersApi["undoJob"]>(done),
     giveWork: vi.fn(done), givenJobs: vi.fn(async () => []), stopGivenJob: vi.fn(done), closeGivenJob: vi.fn(done), leaveWork: vi.fn(done),

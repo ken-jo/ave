@@ -2,7 +2,7 @@
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { OwnComputers } from "../../main/own-computers.js";
 import { isValidSessionId } from "../../shared/session-id.js";
-import type { GiveWorkResult, OwnComputerOpened } from "../../shared/own-computers.js";
+import type { GiveWorkResult, NgrokConnectResult, OwnComputerOpened } from "../../shared/own-computers.js";
 import { hasUserKeyboardIntentPayload, USER_KEYBOARD_REQUIRED } from "../../shared/chat-origin.js";
 import { createCoreChannels, createCoreCommands, type CommandBody } from "../core-command.js";
 import { announceStateChange } from "../state-changes.js";
@@ -14,7 +14,7 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
   const { ownComputers } = deps;
   const { handleRead, handleChange } = createCoreChannels(createCoreCommands());
   ownComputers?.subscribe(() => announceStateChange(deps, { change: "ownComputers" }));
-  const { snapshot, ask, cancel, allow, decline, cut, open, allowEnvironment, declineEnvironment, allowWork, endWork, stopJob, undoJob, giveWork, givenJobs, stopGivenJob, closeGivenJob, leaveWork } = CHANNELS.ownComputers;
+  const { snapshot, ask, cancel, allow, decline, cut, openNgrok, closeNgrok, newNgrokKey, dropNgrokKey, connectNgrok, noticedNgrok, open, allowEnvironment, declineEnvironment, allowWork, endWork, stopJob, undoJob, giveWork, givenJobs, stopGivenJob, closeGivenJob, leaveWork } = CHANNELS.ownComputers;
 
   handleRead(snapshot, async () => {
     try {
@@ -48,6 +48,22 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
   change(allow, ({ receiver }, { id }) => isId(id) && (receiver?.allow(id) ?? false));
   change(decline, ({ receiver }, { id }) => isId(id) && (receiver?.decline(id) ?? false));
   change(cut, (computers, { id }) => isId(id) && computers.cut(id));
+
+  change(openNgrok, async ({ tunnel }, { time }) => tunnel !== null && await tunnel.open(time) === null);
+  change(closeNgrok, async ({ tunnel }) => {
+    await tunnel?.close();
+    return tunnel?.state().state === "closed";
+  });
+  change(newNgrokKey, ({ tunnel }, { folderIds }) => Array.isArray(folderIds) && folderIds.every(isId) && (tunnel?.newKey(folderIds) ?? false));
+  change(dropNgrokKey, ({ tunnel }) => {
+    tunnel?.dropKey();
+    return tunnel !== null;
+  });
+  handleChange(connectNgrok, async ({ line }: CommandBody): Promise<NgrokConnectResult> => {
+    if (!ownComputers || typeof line !== "string") return { ok: false, error: "bad-key" };
+    return ownComputers.connect(line).catch(() => ({ ok: false as const, error: "own-computers-rejected" as const }));
+  }, undefined, needsGesture);
+  change(noticedNgrok, ({ tunnel }, { id }) => isId(id) && (tunnel?.noticed(id) ?? false));
 
   handleChange(open, async ({ id }: CommandBody): Promise<OwnComputerOpened> => {
     if (!ownComputers?.views || !isId(id)) return { ok: false, error: "not-available" };

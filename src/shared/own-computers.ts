@@ -114,6 +114,17 @@ export interface OwnComputersApi {
   decline(id: string): Promise<OwnComputersMutationResult>;
   /** Either way, and either direction. */
   cut(id: string): Promise<OwnComputersMutationResult>;
+  /** For hours, or until it is stopped; it ends with Ave in any case. Settles once it is open or failed; the snapshot then says why. */
+  openNgrok(time: 1 | 8 | 24 | "until-stopped"): Promise<OwnComputersMutationResult>;
+  /** Settles once it is over. Also gives up an opening. */
+  closeNgrok(): Promise<OwnComputersMutationResult>;
+  /** Replaces the key before it. */
+  newNgrokKey(folderIds: readonly string[]): Promise<OwnComputersMutationResult>;
+  dropNgrokKey(): Promise<OwnComputersMutationResult>;
+  /** Pair with the computer whose line this is. */
+  connectNgrok(line: string): Promise<NgrokConnectResult>;
+  /** The person saw that this computer paired. */
+  noticedNgrok(id: string): Promise<OwnComputersMutationResult>;
   /** For a computer this one asked. */
   open(id: string): Promise<OwnComputerOpened>;
   allowEnvironment(id: string): Promise<OwnComputersMutationResult>;
