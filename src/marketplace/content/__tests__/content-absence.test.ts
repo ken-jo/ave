@@ -17,6 +17,7 @@ import { contentLedgerOrigins, HOST_PACKAGE_RECORDS, updateRecoveryIdentities } 
 import { emptyUpdateHistory, UPDATE_HISTORY_FILE, updateHistoryStore } from "../../updates/history.js";
 import { SERVICE_MOVE_RECORD_FILES } from "../../service/client.js";
 import { MarketplaceError } from "../../errors.js";
+import { AveHomeConfigurationRefusedWriteError } from "../../../shared/ave-home.js";
 
 // A path listed here reads as pending review, as the home content trust manifest reports a changed file.
 const pendingReview = vi.hoisted(() => new Set<string>());
@@ -84,36 +85,34 @@ describe("content inventory loss", () => {
     }
   });
 
+  // Extensions leave such a snapshot behind, so beside a readable empty ledger it proves no lost content.
   it.each([
-    ["an installed extension came from it", "installed"],
-    ["no extension names it", "withheld"],
-    ["the extension registry is waiting for review", "withheld"],
-    ["the extension registry is malformed", "withheld"],
-  ] as const)("installs content beside an old source snapshot: %s", async (reason, expected) => {
+    ["an empty ledger", "installed"],
+    ["no ledger", "withheld"],
+    ["a ledger waiting for review", "withheld"],
+    ["an empty ledger and a payload without an entry", "withheld"],
+  ] as const)("installs content beside an old source snapshot and %s", async (ledgerState, expected) => {
     if (process.platform === "win32") await fixture.bootStore();
     else vi.stubEnv("AVE_HOME", fixture.root);
-    const registry = join(fixture.root, "plugins", "registry.json");
+    const packages = join(fixture.root, "packages");
+    const ledger = join(packages, "ledger.json");
+    const source = join(fixture.root, "marketplaces", "fixture-source");
+    const old = join(source, "snapshots", `${"a".repeat(40)}.json`);
+    const current = "c".repeat(40);
     try {
-      const source = join(fixture.root, "marketplaces", "fixture-source");
-      const current = "c".repeat(40);
-      const old = "a".repeat(40);
+      if (ledgerState !== "no ledger") await writeAuthorityFileAtomicAtPath(ledger, JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+      if (ledgerState === "an empty ledger and a payload without an entry") await retainProvider(packages, "fixture-router");
       await fs.mkdir(join(source, "snapshots"), { recursive: true });
-      await fs.mkdir(join(fixture.root, "plugins"), { recursive: true });
-      await writeAuthorityFileAtomicAtPath(join(fixture.root, "packages", "ledger.json"), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
       await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: current }));
-      for (const commit of [current, old]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit}.json`), "{}");
-      await writeAuthorityFileAtomicAtPath(registry, reason === "the extension registry is malformed" ? "{" : JSON.stringify({ version: 1, plugins: [{
-        id: "meeting", manifestPath: "meeting/plugin.json", origin: {
-          sourceId: "fixture-source", sourceOrigin: "custom", commit: reason === "no extension names it" ? current : old, packagePath: "plugins/meeting",
-          version: "1.0.0", rung: "release", artifactSha256: "d".repeat(64), installedAt: "2026-09-23T00:00:00.000Z",
-        },
-      }] }));
-      if (reason === "the extension registry is waiting for review") pendingReview.add(registry);
+      await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${current}.json`), "{}");
+      await writeAuthorityFileAtomicAtPath(old, "{}");
+      if (ledgerState === "a ledger waiting for review") pendingReview.add(ledger);
       const outcome = await fixture.store.install(fixture.staged()).then(() => "installed", (error: unknown) => {
-        if (!(error instanceof MarketplaceError)) throw error;
-        return `${error.code}: ${error.message}`;
+        if (!(error instanceof MarketplaceError) && !(error instanceof AveHomeConfigurationRefusedWriteError)) throw error;
+        return "withheld";
       });
-      expect(outcome).toBe(expected === "installed" ? "installed" : "PACKAGE_ID_CONFLICT: Content recovery requires an admitted repair");
+      expect(outcome).toBe(expected);
+      expect(existsSync(old)).toBe(true);
     } finally {
       pendingReview.clear();
       if (process.platform !== "win32") vi.unstubAllEnvs();
@@ -172,6 +171,34 @@ describe("content inventory loss", () => {
       await settings.patch({ features: { onboardingCompleted: false } });
       expect(await backups()).toEqual([]);
       expect(persistedMarker()).toBeUndefined();
+    }));
+
+    // 0.17.1 held such a home, and saving a setting there stored the recovery marker.
+    it.each([
+      ["no marker", "verified"],
+      ["a stored marker", "verified"],
+      ["a stored marker and a payload without an entry", "unavailable"],
+    ])("reads the selection and prunes beside an empty ledger, an old snapshot and %s", (evidence, status) => withHome(async () => {
+      await writeSettings(evidence === "no marker" ? {} : { marketplaceContentRecoveryRequired: true });
+      if (status === "unavailable") await retainProvider(packages(), "fixture-router");
+      await writeAuthorityFileAtomicAtPath(join(packages(), "ledger.json"), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+      const source = join(fixture.root, "marketplaces", "fixture-source");
+      await fs.mkdir(join(source, "snapshots"), { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
+      for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
+      const settings = new SettingsService(options());
+      expect(settings.getSavedMarketplaceContentSelection().status).toBe(status);
+      const read = contentLedgerOrigins(join(packages(), "ledger.json"), () => settings.getSavedMarketplaceContentSelection(), "retained", settings);
+      const sync = new SourceSyncer({ root: join(fixture.root, "marketplaces"), retainedCommits: retainedCommitsFrom([read]) } as SourceSyncOptions);
+      // biome-ignore lint/complexity/useLiteralKeys: Invoke the actual pruning phase without a remote or folder fetch.
+      const prune = await sync["prune"]("fixture-source", "c".repeat(40), null).then(() => "pruned", () => "withheld");
+      expect(prune).toBe(status === "verified" ? "pruned" : "withheld");
+      expect(existsSync(join(source, "snapshots", `${"a".repeat(40)}.json`))).toBe(status !== "verified");
+      await settings.patch({ features: { onboardingCompleted: false } });
+      if (status === "unavailable") return expect(persistedMarker()).toBeDefined();
+      expect(persistedMarker()).toBeUndefined();
+      const { content } = await reopenRecovery(options(), packages());
+      expect(content.hasRecoveryHold()).toBe(false);
     }));
 
     // SourceSyncer names the revision it is publishing before it writes the snapshot, so a first publication (or one a crash
@@ -312,7 +339,7 @@ describe("content inventory loss", () => {
     }));
   });
 
-  it.each(["missing", "legacy seal", "unselected revision"] as const)("preserves source history with a %s ledger", async (authority) => {
+  it.each(["missing", "unselected revision"] as const)("preserves source history with a %s ledger", async (authority) => {
     if (process.platform === "win32") await fixture.bootStore();
     else vi.stubEnv("AVE_HOME", fixture.root);
     try {
@@ -325,8 +352,7 @@ describe("content inventory loss", () => {
       const ledger = join(packages, "ledger.json");
       const options = { userDataPath: fixture.root, encryption: unavailableSecretEncryption, sealLegacyMarketplace: true };
       if (authority !== "missing") {
-        const settingsRevisions = authority === "unselected revision"
-          ? [(await fixture.store.install(stagedMessaging("1.0.0", "b"))).entry] : undefined;
+        const settingsRevisions = [(await fixture.store.install(stagedMessaging("1.0.0", "b"))).entry];
         await writeAuthorityFileAtomicAtPath(ledger, JSON.stringify({ version: 1, packages: [], settingsRevisions, legacySettings: {} }));
       }
       await fs.mkdir(snapshots, { recursive: true });

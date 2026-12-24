@@ -25,7 +25,6 @@ import { UPDATE_HISTORY_FILE } from "../updates/history.js";
 import { SOURCE_ID_RE } from "../sources/official.js";
 import type { OriginReader } from "../sources/retained.js";
 import { agentPluginStorageName, type AgentPluginReceiptProvenance } from "../../plugins/agent-plugin-manifest.js";
-import { readPluginRegistrySync } from "../../plugins/registry.js";
 import { isPortablePluginName } from "../../shared/portable-plugin-name.js";
 import { isFolderRevision, isSourcePin } from "../sources/source-tree.js";
 import { treeDigest } from "../resolve/tree-digest.js";
@@ -736,15 +735,7 @@ const HOST_PACKAGE_RECORD_NAMES: readonly string[] = Object.values(HOST_PACKAGE_
 /** Host records in the marketplaces root, each read by its own owner: none holds a pin, snapshot or package payload. */
 const HOST_MARKETPLACE_RECORDS: readonly string[] = [SOURCES_FILE, UPDATE_HISTORY_FILE, ...Object.values(SERVICE_MOVE_RECORD_FILES)];
 
-/** An installed extension keeps the snapshot it came from. A registry that cannot be trusted or parsed accounts for nothing. */
-function extensionsAccountFor(root: string, sourceId: string, snapshots: readonly { name: string }[]): boolean {
-  const registry = readPluginRegistrySync(join(dirname(root), "plugins", "registry.json"));
-  if (registry.pendingReview) return false;
-  const origins = new Set(registry.plugins.filter(({ origin }) => origin?.sourceId === sourceId).map(({ origin }) => `${origin?.commit}.json`));
-  return snapshots.every(({ name }) => origins.has(name));
-}
-
-function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean): boolean {
+function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean, ledgerEmpty: boolean): boolean {
   for (const source of directoryEntries(root)) {
     const dir = join(root, source.name);
     if (HOST_MARKETPLACE_RECORDS.includes(source.name) && source.isFile()) continue;
@@ -765,11 +756,11 @@ function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean):
     }
     const state = parseSourceState(input.bytes.toString("utf8"), process.platform);
     if (snapshots.some((file) => !file.isFile() || !file.name.endsWith(".json") || !isSourcePin(file.name.slice(0, -5)))) return true;
-    // Pruning keeps the previous pin beside the pin; only an unrecorded snapshot can be history an install retained.
+    // Pruning keeps the previous pin beside the pin; only an unrecorded snapshot can be history an install retained. A readable
+    // empty ledger answers that: extensions and MCP servers leave such snapshots too, and nothing else on disk points to a loss.
     // The syncer names the revision it is publishing before writing its snapshot (SourceSyncer.prepareSnapshotPublication).
     const expected = [state.pinnedCommit, state.previousPin, state.publishing].map((pin) => `${pin}.json`);
-    const unnamed = snapshots.filter((file) => !expected.includes(file.name));
-    if (!inventoryEstablished && (state.pendingRewrite || unnamed.length > 0 && !extensionsAccountFor(root, source.name, unnamed)
+    if (!inventoryEstablished && (state.pendingRewrite || !ledgerEmpty && snapshots.some((file) => !expected.includes(file.name))
       || state.pinnedCommit !== null && !snapshots.some((file) => file.name === `${state.pinnedCommit}.json`))) return true;
   }
   return false;
@@ -843,7 +834,6 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
         && !(request.purpose === "seal" && item.isFile() && item.name === request.stagedFile);
     });
     const recovery = readRecoveryIdentities(join(root, HOST_PACKAGE_RECORDS.recoveryIdentities)).keys;
-    const source = unaccountedSourceEvidence(join(dirname(root), "marketplaces"), established);
     // A keys-only hold may still admit explicitly reviewed settings repair. It cannot
     // certify absence to an observer that is about to discard independent evidence.
     const accountedKeys = new Set([
@@ -855,6 +845,9 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
       .some((key) => !accountedKeys.has(key))
       || !established && (Object.keys(selectors).length > 0 || settings?.status === "unavailable"
         || settings?.status === "verified" && (settings.declaredKeys ?? []).some((key) => !accountedKeys.has(key)));
+    const ledgerEmpty = synthesized && !ledger?.settingsRevisions?.length && !ledger?.pendingInstall && !ledger?.retiredPayloads.length
+      && !unresolvedSelectors && ![...recovery, ...repairKeys].some((key) => !accountedKeys.has(key));
+    const source = unaccountedSourceEvidence(join(dirname(root), "marketplaces"), established, ledgerEmpty);
     const sealing = request.purpose === "seal";
     const retainedOAuth = sealing ? hasStoredMcpOAuthIndex(dirname(request.settingsPath))
       : "retainedOAuth" in request && request.retainedOAuth;
@@ -1654,10 +1647,16 @@ export function agentPluginDataUnreachable(path: string, storageName: string, se
     && !proof.entries.some(({ kind, name }) => kind === "agent-plugin" && agentPluginStorageName(name) === storageName);
 }
 
-/** Only an established, complete inventory lets the retained set vouch that an unpinned source snapshot is no install's history. */
+/** A readable empty ledger with no payload, selection, recovery identity or stored sign-in beside it: there is no content to recover. */
+export function contentInventoryEmpty(ledgerPath: string, settingsPath: string): boolean {
+  const proof = proveContentAbsence(ledgerPath, { purpose: "seal", settingsPath });
+  return proof.complete && proof.synthesized && proof.entries.length === 0;
+}
+
+/** Only a complete inventory with a ledger lets the retained set vouch that an unpinned source snapshot is no install's history. */
 export function contentInventoryEstablished(ledgerPath: string): boolean {
   const proof = proveContentAbsence(ledgerPath, { purpose: "inventory" });
-  return proof.complete && !proof.missing && !proof.synthesized;
+  return proof.complete && !proof.missing;
 }
 
 export function sourceHasNoRetainedContent(ledgerPath: string, sourceId: string): boolean {
