@@ -361,6 +361,9 @@ export interface VercelProviderExtras {
 type DecisionEndpoint = ReturnType<OpenAIProvider["decisionModel"]>;
 export type DecisionUsageListener = (usage: { inputTokens?: number; outputTokens?: number }) => void;
 
+/** What the route's model data states about a chat model that is asked as the judge. */
+export type JudgeModelFacts = Pick<RouteModelCapabilities, "reasoningCanBeOff" | "answersInSchema">;
+
 /** The SDK drops the usage of a response it then rejects, so it is read before that check. */
 function reportDecisionUsage(endpoint: DecisionEndpoint, onUsage: DecisionUsageListener): DecisionEndpoint {
   const { specificationVersion, provider, modelId, supportedQuestionTypes } = endpoint;
@@ -939,17 +942,25 @@ export class VercelUnifiedProvider implements LLMProvider {
 
   /** A model that answers typed questions: this route's decision endpoint, or its chat model as the judge.
    * Undefined when the route has no such endpoint. */
-  decisionModel(modelId: string, wire: DecisionWire, onUsage: DecisionUsageListener): DecisionEndpoint | undefined {
+  decisionModel(
+    modelId: string, wire: DecisionWire, onUsage: DecisionUsageListener, facts: JudgeModelFacts,
+  ): DecisionEndpoint | undefined {
     const slot = this.protocolVendor();
     const baseURL = slot === "vertex-ai" ? undefined : this.providerMetadata?.baseUrl ?? this.baseUrl;
     if (wire === "chat") {
       const responses = slot === "azure-foundry" || this.usesResponsesWire(
         modelId, resolveReasoningSupport({ vendor: slot, model: modelId, baseUrl: baseURL }), baseURL,
       );
+      // The judge asks for no reasoning. These two clients write that as the level "none", which a model that always
+      // reasons refuses; the other clients, and OpenAI's for a model it knows, choose a level the model takes.
+      const writesNone = isOpenAICompatibleVendor(slot)
+        || (slot === "openai" && !responses && resolveReasoningSupport({ vendor: slot, model: modelId })?.supported !== true);
+      const leavesReasoningOpen = writesNone && facts.reasoningCanBeOff === false;
       // Read below the judge, which drops the usage of an answer it cannot use.
       const judge = wrapLanguageModel({
-        model: this.resolveModel(modelId, responses, () => {}),
+        model: this.resolveModel(modelId, responses, () => {}, undefined, undefined, facts.answersInSchema),
         middleware: {
+          transformParams: async ({ params }) => leavesReasoningOpen ? { ...params, reasoning: undefined } : params,
           wrapGenerate: async ({ doGenerate }) => {
             const result = await doGenerate();
             onUsage({ inputTokens: result.usage.inputTokens.total, outputTokens: result.usage.outputTokens.total });
@@ -988,6 +999,8 @@ export class VercelUnifiedProvider implements LLMProvider {
     onServedRequest: (servedAddress: string | undefined) => void,
     outputProjection?: NativeOutputProjection,
     onRequestControls?: StreamTurnParams["onRequestControls"],
+    /** Only the judge states it. */
+    answersInSchema = false,
   ) {
     const slot = this.protocolVendor();
     if (this.vendorSlot === "openai-compatible" && !this.providerMetadata && !this.baseUrl) {
@@ -1052,6 +1065,7 @@ export class VercelUnifiedProvider implements LLMProvider {
         // fields below): `stream_options` is part of the OpenAI Chat
         // Completions schema itself, not a server extension.
         includeUsage: true,
+        supportsStructuredOutputs: answersInSchema,
         // Conversation requests stream; one-shot calls have no prefix to reuse and are not marked, as on the Claude slot.
         transformRequestBody: slot === "deepseek" ? (body) => withDeepSeekReasoningHistory(body, modelId)
           : OPENROUTER_MARKED_MODELS.test(modelId) && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
