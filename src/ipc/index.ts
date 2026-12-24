@@ -61,6 +61,7 @@ import { registerDecisionModelHandlers } from "./domains/decision-models.js";
 import { registerOrchestratorHandlers } from "./domains/orchestrator.js";
 import { registerLocalModelHandlers } from "./domains/local-models.js";
 import { registerSafetyFilterHandlers } from "./domains/safety-filter.js";
+import { registerAgentSetupHandlers } from "./domains/agent-setup.js";
 import { registerWindowHandlers } from "./domains/window.js";
 import { registerRoutineHandlers } from "./domains/routines.js";
 import { registerSessionTasksHandlers } from "./domains/session-tasks.js";
@@ -158,6 +159,7 @@ export function registerIpcHandlers(
   registerOrchestratorHandlers(deps);
   registerLocalModelHandlers(deps);
   registerSafetyFilterHandlers(deps);
+  registerAgentSetupHandlers(deps);
   registerWindowHandlers(deps);
   registerRoutineHandlers(deps);
   registerSessionTasksHandlers(deps);

@@ -255,6 +255,7 @@ export interface ExecutionStageContext {
   turnMessageId: string | undefined;
   memoryWriteTainted: boolean | undefined;
   memoryExternalToolResult: true | undefined;
+  earlierOutsideContent: ExecuteOptions["earlierOutsideContent"];
   a2aCausalContext: A2AAgentCausalContext | undefined;
   toolResultChunkReader: ExecuteOptions["toolResultChunkReader"];
   checkToolResult: ExecuteOptions["checkToolResult"];
@@ -330,6 +331,7 @@ export async function executeAuthorizedToolInvocation(
     turnMessageId,
     memoryWriteTainted,
     memoryExternalToolResult,
+    earlierOutsideContent,
     a2aCausalContext,
     toolResultChunkReader,
     checkToolResult,
@@ -969,6 +971,7 @@ export async function executeAuthorizedToolInvocation(
               ...(turnMessageId === undefined ? {} : { turnMessageId }),
               ...(memoryWriteTainted === undefined ? {} : { memoryWriteTainted }),
               ...(memoryExternalToolResult === undefined ? {} : { memoryExternalToolResult }),
+              ...(earlierOutsideContent === undefined ? {} : { earlierOutsideContent }),
               ...(supportsA2AParentDelivery === undefined ? {} : { supportsA2AParentDelivery }),
               ...(approvalReasonPrefix === undefined ? {} : { approvalReasonPrefix }),
               abortSignal: stepSignal,
@@ -1126,6 +1129,8 @@ export async function executeAuthorizedToolInvocation(
       ...(toolResultChunkReader
         ? { [TOOL_RESULT_CHUNK_READER_METADATA_KEY]: toolResultChunkReader }
         : {}),
+      // Without the answer the tool takes the text for outside content.
+      ...(toolUse.name === "agent_spawn" && tool.source === "builtin" && earlierOutsideContent?.() === false ? { earlierOutsideContent: false } : {}),
       ...(toolUse.name === "agent_send"
         && tool.source === "builtin"
         && spawnDepth === 1

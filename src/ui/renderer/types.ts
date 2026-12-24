@@ -467,6 +467,10 @@ export type AvePreloadApi = {
   /** Which model reads outside tool results first, and what it holds back. */
   safetyFilter: () => Promise<import("../../shared/safety-filter.js").SafetyFilterRead>;
   safetyFilterSet: (settings: import("../../shared/safety-filter.js").SafetyFilterSettings) => Promise<import("../../shared/safety-filter.js").SafetyFilterSet>;
+  /** Saves the agent setup where the person says, without keys, addresses or consents. */
+  agentSetupExport: () => Promise<import("../../shared/agent-setup-file.js").AgentSetupExport>;
+  /** Reads a setup file the person picks. Nothing changes until the page writes it. */
+  agentSetupImport: () => Promise<import("../../shared/agent-setup-file.js").AgentSetupImport>;
   heldResult: (result: { sessionId: string; id: string }) => Promise<import("../../shared/safety-filter.js").HeldResultRead>;
   /** Show the model a result that was held back, once, or keep it hidden. */
   heldResultAnswer: (result: { sessionId: string; id: string; answer: "shown" | "kept" }) => Promise<import("../../shared/safety-filter.js").HeldResultRead>;

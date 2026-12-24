@@ -174,6 +174,13 @@ export interface TurnCallbacks {
 
 export type CommandReplay = NonNullable<RunTurnOptions["replay"]> & { signal: AbortSignal };
 
+/** A task as the parent of a sub-agent wrote it. */
+export interface DelegatedTask {
+  text: string;
+  /** The parent had read outside content, or could have, when it wrote this. */
+  fromOutside: boolean;
+}
+
 export interface RunTurnOptions {
   /** The host-resolved allow-list for a scheduled wake of an open conversation. */
   routineScope?: import("../../shared/routines-types.js").RoutineScope;
@@ -190,6 +197,8 @@ export interface RunTurnOptions {
   sessionIdOverride?: string;
   // Spawn depth must reach execution so nested agent_spawn calls are refused.
   spawnDepth?: number;
+  /** What a parent wrote for this sub-agent, which picks its model by it. Absent where the model is not to be picked. */
+  delegatedTask?: DelegatedTask;
   stageSubAgents?: true;
   approvalReasonPrefix?: string;
   // Remote-controller authority is host-owned and never parsed from input.
