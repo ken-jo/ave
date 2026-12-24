@@ -199,8 +199,9 @@ for (const { mode, language, width } of [
     await expect(option("nomic-embed-text:latest")).not.toHaveAttribute("aria-disabled", "true");
     await shot("embedding");
     await popup.getByTestId("model-picker-tab:api:claude").click();
-    await expect(popup.getByTestId("model-picker-nothing-fits")).toBeVisible();
-    await shot("embedding-nothing-fits");
+    // Nothing answers for this provider here, and the list says that instead of "nothing fits".
+    await expect(popup.getByTestId("model-picker-problem")).toHaveText(t("llmTab.chatCatalogueFailed"));
+    await shot("embedding-list-failed");
     await popup.getByTestId("model-picker-tab:api:openrouter").click();
     await expect(option("vendor-2/vectors-large")).toBeVisible();
     await popup.getByTestId("model-picker-show-all").click();
