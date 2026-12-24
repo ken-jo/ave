@@ -35,12 +35,13 @@ const ALERTS = {
   kinds: [{ id: "digest", label: { en: "Morning digest" }, defaultEnabled: true, visibility: "summary-only", summary: { en: "Ready." }, prompt: { en: "Ready." } }],
 };
 
-function pluginFiles(options: { capabilities?: string[]; hook?: boolean; alerts?: boolean } = {}): Record<string, string> {
+function pluginFiles(options: { version?: string; capabilities?: string[]; hook?: boolean; alerts?: boolean } = {}): Record<string, string> {
+  const version = options.version ?? "1.0.0";
   const auth = authority(options.capabilities ?? ["notes:read"]);
   const extension = { displayName: "alpha", entry: "dist/index.js", ...auth, ...(options.hook ? { hooks: [{ id: "audit", path: "dist/hooks/audit.json" }] } : {}), ...(options.alerts ? { alerts: ALERTS } : {}) };
   return {
-    "plugins/alpha/plugin.json": `${JSON.stringify({ name: "alpha", version: "1.0.0", description: "alpha", extensions: { "ai.agent-connector.ave": extension } }, null, 2)}\n`,
-    "plugins/alpha/ave-package.json": `${JSON.stringify({ schemaVersion: 2, kind: "plugin", name: "alpha", version: "1.0.0", minAppVersion: "0.14.0", hostProtocol: "5", payload: { authority: auth, artifact: RELEASE } })}\n`,
+    "plugins/alpha/plugin.json": `${JSON.stringify({ name: "alpha", version, description: "alpha", extensions: { "ai.agent-connector.ave": extension } }, null, 2)}\n`,
+    "plugins/alpha/ave-package.json": `${JSON.stringify({ schemaVersion: 2, kind: "plugin", name: "alpha", version, minAppVersion: "0.14.0", hostProtocol: "5", payload: { authority: auth, artifact: RELEASE } })}\n`,
     ...(options.hook ? HOOK : {}),
   };
 }
@@ -239,7 +240,7 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
   ] as const)("whose automatic try had failed for good %s", async (_name, online, later, announced, state) => {
     const failed = recordedAs("failed");
     failed.packages[ID] = { to: "1.0.0", from: "0.9.0", displayName: "alpha", state: "failed", attempts: 3, lastError: { code: "unavailable", at: new Date().toISOString() } };
-    if (later) await edit({ "plugins/alpha/dist/index.js": "export default { version: 2 };\n" });
+    if (later) await edit({ ...pluginFiles({ version: "1.1.0" }), "plugins/alpha/dist/index.js": "export default { version: 2 };\n" });
     const start = await startWith(failed, "running", online);
     await vi.waitFor(() => expect(start.announced).toEqual(announced));
     expect(start.state()).toBe(state);
