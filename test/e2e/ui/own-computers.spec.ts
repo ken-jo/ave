@@ -290,6 +290,7 @@ test("one computer works in the other: conversation, card, terminal, a broken li
     "Write the file": { call: ["write_file", { path: outside, content: "written there\n" }], text: "The file is written." },
     "Run Git Bash": { call: ["bash", { command: "uname -s" }], text: "Git Bash has answered." },
     "Give a link": { text: "Read [the page](https://site.example.test/page)." },
+    "Make a page": { call: ["render_html", { title: "Sales page", html: "<h1>Sales of the office</h1>" }], text: "The page is made." },
     "A long one": { begin: "It begins well.", text: untilCut.value },
   });
   const settings = buildLlmSettings("openai-compatible", MODEL);
@@ -398,6 +399,22 @@ test("one computer works in the other: conversation, card, terminal, a broken li
       await composer.fill("");
       await say("Give a link");
       await staysThere(() => there.getByRole("link", { name: "the page" }).click());
+
+      // A page made there runs here, in this Ave's closed session for such pages.
+      await say("Make a page");
+      await expect(there.getByText("The page is made.")).toBeVisible();
+      await expect(async () => {
+        const open = there.getByTestId("html-preview-open");
+        if (!await open.isVisible()) await there.getByRole("button", { name: /^작업 완료/u }).last().click();
+        await open.click({ timeout: 2_000 });
+      }).toPass();
+      await expect.poll(() => laptop.app.evaluate(({ session, webContents }) => {
+        const page = webContents.getAllWebContents().find((contents) => contents.getType() === "webview" && contents.session === session.fromPartition("ave-render-html"));
+        return page?.executeJavaScript("document.body.innerText") as Promise<string> | undefined;
+      })).toContain("Sales of the office");
+      await there.screenshot({ path: testInfo.outputPath("made-page.png") });
+      await staysThere(() => there.getByTestId("share-artifact-private").click());
+      await there.getByTestId("chat-side-panel-close").click();
 
       // Copying there writes to this computer's clipboard, and pasting takes from it; the page cannot read it.
       const paste = () => laptop.app.evaluate(({ webContents }, url) => {

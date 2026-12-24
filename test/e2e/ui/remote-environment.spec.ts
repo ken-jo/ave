@@ -11,6 +11,8 @@ import { startServe } from "./pretend-serve.js";
 import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, teardownSeededElectron } from "./seeded-electron.js";
 
 const OWNER = "owner@example.test";
+const MADE_PAGE = '<h1>Sales of the office</h1><input style="width:200px;height:40px"><p>-</p>'
+  + '<script>document.querySelector("input").oninput = (event) => { document.querySelector("p").textContent = "typed: " + event.target.value; };</script>';
 const OFFICE = "https://office.example.ts.net";
 
 async function freePort(): Promise<number> {
@@ -57,7 +59,7 @@ test("a paired computer opens this one, works and answers there as the remote us
     "And one more": { text: duringBreak.value },
     "Write the file": { call: ["write_file", { path: outside, content: "written there\n" }], text: "The file is written." },
     "Ask me": { call: ["ask_user_question", { questions: [{ question: "Which one?", choices: ["The first", "The second"] }] }], text: "The first, then." },
-    "Make a page": { call: ["render_html", { title: "Sales page", html: "<h1>Sales of the office</h1>" }], text: "The page is made." },
+    "Make a page": { call: ["render_html", { title: "Sales page", html: MADE_PAGE }], text: "The page is made." },
     "Write another": { call: ["write_file", { path: testInfo.outputPath("another.txt"), content: "too\n" }], text: "Another is written." },
     "Write a third": { call: ["write_file", { path: testInfo.outputPath("third.txt"), content: "three\n" }], text: "A third is written." },
     "A long one": { begin: "It begins well.", text: untilCut.value },
@@ -108,7 +110,7 @@ test("a paired computer opens this one, works and answers there as the remote us
     const arriving = office.app.waitForEvent("window", { predicate: (page) => page.url().startsWith(serve.origin) || page.url() === "about:blank" });
     // A view like the laptop's: a store of its own and nothing of this app in it.
     await office.app.evaluate(async ({ BrowserWindow }, url) => {
-      const view = new BrowserWindow({ width: 1280, height: 860, show: false, focusable: false, webPreferences: { partition: "laptop", sandbox: true, backgroundThrottling: false } });
+      const view = new BrowserWindow({ width: 1280, height: 860, show: false, focusable: false, webPreferences: { partition: "laptop", sandbox: true, webviewTag: true, backgroundThrottling: false } });
       await view.loadURL(url);
     }, address);
     const laptop: Page = await arriving;
@@ -259,20 +261,47 @@ test("a paired computer opens this one, works and answers there as the remote us
       await expect(office.page.getByTestId("ask-user-question-card")).toHaveCount(0);
     });
 
-    await test.step("a page made there says where it can be seen", async () => {
+    await test.step("a page made there opens here, takes the keyboard, and stays while the line is broken", async () => {
       await say("Make a page");
       await expect(laptop.getByText("The page is made.")).toBeVisible();
-      const made = laptop.getByTestId("html-page-view");
       const open = laptop.getByTestId("html-preview-open");
       // Finished work folds itself away, and the page's card with it.
       await expect(async () => {
         if (!await open.isVisible()) await laptop.getByRole("button", { name: /^작업 완료/u }).last().click();
         await open.click({ timeout: 2_000 });
       }).toPass();
-      await expect(made).toContainText("Sales page");
-      await expect(made).toContainText("연결한 컴퓨터 앞에서만 할 수 있습니다.");
+      await expect(laptop.getByTestId("html-page-view")).toContainText("Sales page");
+      const page = (script: string) => office.app.evaluate(({ webContents }, code) =>
+        webContents.getAllWebContents().find((contents) => contents.getType() === "webview")?.executeJavaScript(code) as Promise<string>, script);
+      await expect.poll(() => page("document.body.innerText")).toContain("Sales of the office");
+      // Input made up for the outer page does not reach a page in it, so its keys are pressed in the page itself.
+      const type = (text: string) => office.app.evaluate(({ webContents }, keys) => {
+        const made = webContents.getAllWebContents().find((contents) => contents.getType() === "webview");
+        for (const keyCode of keys) for (const type of ["keyDown", "char", "keyUp"] as const) made?.sendInputEvent({ type, keyCode });
+      }, text);
+      await laptop.getByTestId("html-page-webview").focus();
+      await expect.poll(() => page("String(document.hasFocus())")).toBe("true");
+      await page("document.querySelector('input').focus()");
+      await type("twelve");
+      await expect.poll(() => page("document.querySelector('p').textContent")).toBe("typed: twelve");
+      await expect(composer).toHaveValue("");
+
+      serve.cutLine();
+      await laptop.waitForTimeout(1_500);
+      await type("more");
+      await expect.poll(() => page("document.querySelector('p').textContent")).toBe("typed: twelvemore");
       await laptop.screenshot({ path: testInfo.outputPath("laptop-page.png") });
-      await expect(laptop.locator("webview")).toHaveCount(0);
+      serve.mend();
+      await composer.click();
+      await laptop.keyboard.type("back");
+      await expect(composer).toHaveValue("back");
+      await composer.fill("");
+      expect(await page("document.querySelector('p').textContent")).toBe("typed: twelvemore");
+
+      // A link to it opens only at the office.
+      await laptop.getByTestId("share-artifact-private").click();
+      await expect(laptop.getByTestId("refused-from-afar")).toHaveText("연결한 컴퓨터 앞에서만 할 수 있습니다.");
+      await laptop.getByTestId("chat-side-panel-close").click();
     });
 
     await test.step("it says that a card waits at the office", async () => {

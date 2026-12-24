@@ -1,4 +1,5 @@
 /** Shows an opened computer here, in a window with nothing of this Ave in it: no preload, a store of its own, no browser tab an agent could read.
+ * Only the pages a conversation made run in guests, as at the desk: in this Ave's closed session for them.
  * The strip that names the computer is this Ave's: it stays whatever the page below it does, and that page cannot change it. */
 import { BrowserWindow, nativeTheme, session, WebContentsView } from "electron";
 import { desktopProxy } from "../boot/desktop-proxy-sessions.js";
@@ -9,6 +10,7 @@ import { BAND_EDGE_PAD, BAND_LEAD_PAD_DARWIN, CHROME_BAND_HEIGHT, MAIN_WINDOW_MI
 import type { OwnComputerOpened } from "../shared/own-computers.js";
 import type { OwnComputerSender } from "./own-computer-sender.js";
 import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
+import { configureRemoteWindowWebviewAttach } from "./webview-attach.js";
 
 const log = createLogger("remote-environment-view");
 
@@ -44,7 +46,10 @@ function openViewWindow(name: string, own: Electron.Session): { readonly window:
     ...(mac ? { trafficLightPosition: { ...TRAFFIC_LIGHT_POSITION } } : { titleBarOverlay: overlay() }),
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false },
   });
-  const page = new WebContentsView({ webPreferences: { session: own, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } });
+  const page = new WebContentsView({ webPreferences: { session: own, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: true } });
+  page.webContents.on("will-attach-webview", (event, webPreferences, params) => {
+    configureRemoteWindowWebviewAttach({ event, webPreferences: webPreferences as Record<string, unknown>, params });
+  });
   window.contentView.addChildView(page);
   const resize = () => {
     const { width, height } = window.getContentBounds();

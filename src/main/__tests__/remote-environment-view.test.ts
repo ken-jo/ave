@@ -76,7 +76,14 @@ describe("the window that shows an opened computer", () => {
   it("has no preload and hosts nothing that this app could act through", async () => {
     await views().open("p1");
     const { session: _own, ...preferences } = (shown()[0] as ViewWindow).page.options.webPreferences;
-    expect(preferences).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false });
+    expect(preferences).toEqual({ sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: true });
+  });
+
+  it("takes no guest but a rendered page", async () => {
+    await views().open("p1");
+    const event = { preventDefault: vi.fn() };
+    shown()[0]?.page.webContents.emit("will-attach-webview", event, {}, { partition: "persist:ave-side-browser", src: "https://example.com/" });
+    expect(event.preventDefault).toHaveBeenCalledOnce();
   });
 
   it("names the computer above its page, in the title and while the page does not load", async () => {

@@ -4,6 +4,7 @@ import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import type { ArtifactShareApi, ArtifactShareSnapshot, ArtifactShareStartResult } from "../../../../shared/artifact-share.js";
+import { REMOTE_REFUSAL_EVENT } from "../../../../shared/main-window-role.js";
 import { NGROK_INSTALL_GUIDANCE } from "../../../../shared/ngrok-setup.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { ToolbarStatusIndicator } from "../../components/ToolbarStatusIndicator.js";
@@ -69,6 +70,22 @@ async function refuse(result: ArtifactShareStartResult) {
   fireEvent.click(screen.getByTestId("artifact-share-start"));
   await waitFor(() => expect(start).toHaveBeenCalled());
 }
+
+it("says in the window of an opened computer that sharing stays there, and opens no dialog", async () => {
+  const said = vi.fn();
+  window.addEventListener(REMOTE_REFUSAL_EVENT, said);
+  window.history.replaceState(null, "", "/environment/?aveWindow=remote");
+  try {
+    render(<Surface />);
+    for (const mode of ["private", "public"]) await userEvent.click(screen.getByTestId(`share-artifact-${mode}`));
+    expect(said).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(start).not.toHaveBeenCalled();
+  } finally {
+    window.history.replaceState(null, "", "/");
+    window.removeEventListener(REMOTE_REFUSAL_EVENT, said);
+  }
+});
 
 describe("sharing an artifact", () => {
   it("offers private first, then public, and starts nothing by itself", async () => {
