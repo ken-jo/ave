@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
+import { eventually, SLOW_DISK_TIMEOUTS, writesEnded } from "../../__tests__/support/feature-writes.js";
 import { NO_REMOTE_ENVIRONMENTS } from "../../__tests__/support/no-remote-environments.js";
 import { t } from "../../i18n/runtime.js";
 import type { SecretStore } from "../../lib/protected-secret-store.js";
@@ -14,39 +15,14 @@ import { createOwnComputerTunnel, type OwnComputerTunnelHost } from "../own-comp
 import { TUNNEL_SESSION_LIFETIME_MS } from "../own-computer-tunnel-receiver.js";
 import { createOwnComputers } from "../own-computers.js";
 
-const { hooks, readOwnComputers, writes } = vi.hoisted(() => ({ hooks: [] as Array<() => void>, readOwnComputers: vi.fn(async () => null), writes: new Set<Promise<void>>() }));
+const { hooks, readOwnComputers } = vi.hoisted(() => ({ hooks: [] as Array<() => void>, readOwnComputers: vi.fn(async () => null) }));
 vi.mock("../app-quit.js", () => ({ registerShutdownHook: (_name: string, stop: () => void) => { hooks.push(stop); } }));
 vi.mock("../own-computer-list.js", () => ({ readOwnComputers }));
 vi.mock("../storage/feature-namespace.js", async (importOriginal) => {
-  const original = await importOriginal<typeof import("../storage/feature-namespace.js")>();
-  return {
-    ...original,
-    openFeatureNamespace: (...args: Parameters<typeof original.openFeatureNamespace>) => {
-      const namespace = original.openFeatureNamespace(...args);
-      const { writeJson } = namespace;
-      return Object.assign(namespace, {
-        writeJson: (name: string, value: unknown) => {
-          const write = writeJson(name, value).finally(() => { writes.delete(write); });
-          writes.add(write);
-          return write;
-        },
-      });
-    },
-  };
+  const { countWrites } = await import("../../__tests__/support/feature-writes.js");
+  return countWrites(await importOriginal());
 });
-
-/** A write goes to the Ave home of its moment, so one that is left over would land in the next test. One that waits for another starts right after it. */
-async function writesEnded() {
-  do {
-    await Promise.allSettled(writes);
-    await new Promise((resolve) => setImmediate(resolve));
-  } while (writes.size > 0);
-}
-
-/** One write has taken four seconds on a Windows machine in CI, and a job starts only once that is on disk. A test has several such waits. */
-const WAIT_MS = 15_000;
-vi.setConfig({ testTimeout: 4 * WAIT_MS, hookTimeout: 4 * WAIT_MS });
-const eventually = <T>(check: () => T | Promise<T>) => vi.waitFor(check, WAIT_MS);
+vi.setConfig(SLOW_DISK_TIMEOUTS);
 
 const TASK = "Sum up June.";
 /** Host name to loopback port: what a tunnel service does, without its TLS. */

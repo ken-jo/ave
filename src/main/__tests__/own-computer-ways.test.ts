@@ -1,8 +1,10 @@
 /** The computer that hands work over, put together as the app does it, with another computer that it reaches over both ways. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as sleepForReal } from "node:timers/promises";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
+import { eventually, SLOW_DISK_TIMEOUTS, writesEnded } from "../../__tests__/support/feature-writes.js";
 import { NO_REMOTE_ENVIRONMENTS } from "../../__tests__/support/no-remote-environments.js";
 import type { SecretEncryption } from "../../data/secret-document-store.js";
 import { createHostSecretStore } from "../../lib/host-secret-store.js";
@@ -26,6 +28,17 @@ vi.mock("../app-quit.js", () => ({ registerShutdownHook: () => undefined }));
 vi.mock("../own-computer-list.js", () => ({ readOwnComputers: list }));
 vi.mock("../own-computer-client.js", () => ({ requestOwnComputer: overTailscale, sendToOwnComputer: async () => null, postToTunnel: overTunnel }));
 
+/** A save that finds its file held on Windows waits a moment and tries again. These tests stop the clock, but not for the disk. */
+vi.mock("../../shared/abortable-deadline.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../shared/abortable-deadline.js")>(),
+  sleep: (ms: number, signal?: AbortSignal) => sleepForReal(ms, undefined, { signal }),
+}));
+vi.mock("../storage/feature-namespace.js", async (importOriginal) => {
+  const { countWrites } = await import("../../__tests__/support/feature-writes.js");
+  return countWrites(await importOriginal());
+});
+vi.setConfig(SLOW_DISK_TIMEOUTS);
+
 const FOLDER = { id: "0f".repeat(12), name: "reports", path: "D:/work/reports" };
 const encryption: SecretEncryption = {
   isAsyncEncryptionAvailable: async () => true,
@@ -34,14 +47,16 @@ const encryption: SecretEncryption = {
   decryptStringAsync: async (value) => ({ shouldReEncrypt: false, result: value.toString() }),
 };
 const cleanups: Array<() => unknown> = [];
+// Before the clean-up below: the last one registered runs first, and it still needs the home.
+setupCommittedAveHome("own-computer-ways-");
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  await writesEnded();
   vi.useRealTimers();
   vi.restoreAllMocks();
   account.isFixed = false;
   overTailscale.mockClear();
 });
-setupCommittedAveHome("own-computer-ways-");
 
 /** Another address at each opening, unless it is fixed; an address that is not the open one leads nowhere. */
 const account = { isFixed: false, openings: 0 };
@@ -111,7 +126,7 @@ async function connected() {
   const office = await createOffice();
   const laptop = await createLaptop();
   await expect(laptop.connect(office.line())).resolves.toEqual({ ok: true });
-  await vi.waitFor(() => expect(laptop.given.workers()).toHaveLength(2));
+  await eventually(() => expect(laptop.given.workers()).toHaveLength(2));
   const [there] = laptop.tunnel?.state().outgoing ?? [];
   assert(there);
   const give = async (computerId: string) => {
@@ -210,7 +225,7 @@ describe("one computer over both ways", () => {
 
     it("while somebody looks at the connections, and no longer", async () => {
       const { laptop } = await connected();
-      await vi.waitFor(async () => { await laptop.snapshot(); expect(laptop.tunnel?.state().outgoing[0]?.state).toBe("connected"); });
+      await eventually(async () => { await laptop.snapshot(); expect(laptop.tunnel?.state().outgoing[0]?.state).toBe("connected"); });
       answerOnly(null);
       // As the page does.
       let looks = 0;
@@ -248,7 +263,7 @@ describe("one computer over both ways", () => {
       vi.useRealTimers();
       // A new job is the answer here; the two that wait would have been asked for a quarter of an hour later.
       await give(overNgrok);
-      await vi.waitFor(() => { expect(laptop.given.jobs("c1").every(({ job, reached }) => job !== null && reached)).toBe(true); });
+      await eventually(() => { expect(laptop.given.jobs("c1").every(({ job, reached }) => job !== null && reached)).toBe(true); });
       expect(office.taken).toHaveLength(3);
       expect(new Set(office.taken.map(({ messageId }) => messageId)).size).toBe(3);
     });
@@ -273,7 +288,7 @@ describe("one computer over both ways", () => {
       answerAgain();
       if (act === "pairs again") await expect(laptop.connect(office.line())).resolves.toEqual({ ok: true });
       else await expect(laptop.openNgrok(1)).resolves.toBe(true);
-      await vi.waitFor(() => expect(laptop.given.jobs("c1")).toMatchObject([{ job: { phase: "running" }, reached: true }]));
+      await eventually(() => expect(laptop.given.jobs("c1")).toMatchObject([{ job: { phase: "running" }, reached: true }]));
       expect(office.taken).toHaveLength(1);
     });
   });
@@ -319,7 +334,7 @@ describe("one computer over both ways", () => {
       expect(office.taken).toEqual([]);
 
       await expect(laptop.connect(renewalOf(office))).resolves.toEqual({ ok: true });
-      await vi.waitFor(() => { expect(laptop.given.jobs("c1").every(({ job, reached }) => job !== null && reached)).toBe(true); });
+      await eventually(() => { expect(laptop.given.jobs("c1").every(({ job, reached }) => job !== null && reached)).toBe(true); });
       expect(laptop.given.jobs("c1").map(({ computerId }) => computerId)).toEqual([overNgrok, overNgrok]);
       expect(new Set(office.taken.map(({ messageId }) => messageId)).size).toBe(2);
       expect(office.taken).toHaveLength(2);
@@ -370,7 +385,7 @@ describe("one computer over both ways", () => {
     await expect(laptop.given.leave(overNgrok)).resolves.toBe(true);
     overTunnel.mockImplementation(answer);
     await expect(laptop.connect(office.line())).resolves.toEqual({ ok: true });
-    await vi.waitFor(() => expect(laptop.given.workers().map(({ computerId }) => computerId)).toContain(overNgrok));
+    await eventually(() => expect(laptop.given.workers().map(({ computerId }) => computerId)).toContain(overNgrok));
     expect((await laptop.snapshot()).outgoing).toContainEqual(expect.objectContaining({ id: overNgrok, state: "connected" }));
     expect(office.tunnel.state().incoming).toHaveLength(1);
   });
@@ -392,7 +407,7 @@ it("says why the way over ngrok did not open, until it is tried again or given u
     fail = () => undefined;
     const idle = fail;
     const opening = tunnel.open(1);
-    await vi.waitFor(() => expect(fail).not.toBe(idle));
+    await eventually(() => expect(fail).not.toBe(idle));
     await expect(laptop.snapshot()).resolves.toMatchObject({ ngrok: { state: "opening", failure: null } });
     end();
     await opening;
