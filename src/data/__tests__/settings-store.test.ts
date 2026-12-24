@@ -2221,6 +2221,7 @@ describe("SettingsService LLM per-vendor patching", () => {
                 pricing: { prompt: "0", completion: "0" },
                 tags: { free: true, router: true },
                 reasoningEfforts: ["low", "high"],
+                reasoningCanBeOff: false,
                 imageInput: true,
               },
               {
@@ -2272,6 +2273,7 @@ describe("SettingsService LLM per-vendor patching", () => {
             pricing: { prompt: "0", completion: "0" },
             tags: { free: true, router: true },
             reasoningEfforts: ["low", "high"],
+            reasoningCanBeOff: false,
             imageInput: true,
           },
           { id: "vendor/embedder", outputModalities: ["embeddings"], remoteHost: "models.example" },

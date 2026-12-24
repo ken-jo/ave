@@ -4,6 +4,7 @@
 // sequence with cache markers removed: markers are not content and move every request, and the SDK may join adjacent user
 // rows into one provider message. The only allowed breaks are compaction and the turn boundary after a request that carried an
 // image; the test asserts that every other pair holds.
+import { estimateRequestInputProjection } from "../request-input-projection.js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -78,7 +79,7 @@ class RecordingProvider implements LLMProvider {
     if (next === "fail") throw new Error("provider connection reset");
     for (const event of next) {
       yield this.reportCache && event.type === "message_complete"
-        ? { ...event, usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 50, ...(this.cacheWrite1h ? { cacheWrite1hTokens: 30 } : {}) } }
+        ? { ...event, usage: { inputTokens: estimateRequestInputProjection({ systemPrompt: input.systemPrompt, messages: input.messages, toolSchemas: input.tools ?? [], imageTokenRoute: { kind: "conservative" } }).totalTokens, outputTokens: 10, cacheReadTokens: 900, cacheWriteTokens: 50, ...(this.cacheWrite1h ? { cacheWrite1hTokens: 30 } : {}) } }
         : event;
     }
   }

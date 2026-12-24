@@ -56,7 +56,7 @@ import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js"
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
 import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
-import { compactRearmGrowth, contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
+import { compactRearmGrowth, contextBudgetForCurrentRuntime, requestPressure, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
@@ -1000,7 +1000,8 @@ export async function queryLoop(
         !self.deps.disableSessionPersistence &&
         runtimeContextBudget.preflight > 0
       ) {
-        const projected = self.lastRoundInputProjection.totalTokens;
+        const estimated = self.lastRoundInputProjection.totalTokens;
+        const projected = requestPressure(self, estimated);
         // Images stay for the whole turn, so their count, not only their tokens, can outgrow a request.
         const projectedImages = countRequestImages(requestForRound.messages);
         const imageBound = projectedImages >= REQUEST_IMAGE_COMPACT_THRESHOLD;
@@ -1067,8 +1068,10 @@ export async function queryLoop(
             while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
             requestForRound = assembleRoundRequest();
             self.lastRoundInputProjection = projectRound(requestForRound.messages);
-            // Re-arm after compaction or require real growth after a no-op.
-            roundCompactArmedAbove = (compacted ? self.lastRoundInputProjection.totalTokens : projected) + roundCompactRearmGrowth;
+            // Re-arm after compaction or require real growth after a no-op. The next check has the model's count, so the estimate of the
+            // shortened request is taken to that measure.
+            roundCompactArmedAbove = roundCompactRearmGrowth
+              + (compacted ? self.lastRoundInputProjection.totalTokens * projected / Math.max(1, estimated) : projected);
           }
         }
       }
