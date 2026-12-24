@@ -7,7 +7,7 @@ import type { GiveWorkResult, OwnComputersSnapshot } from "../../../shared/own-c
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { rendererShortcutPlatform } from "../hooks/use-shortcuts.js";
 
-const OFFICE: OwnComputersSnapshot["workers"][number] = { computerId: "o1", name: "office", state: "connected", folders: [{ id: "f1", name: "shop-api" }] };
+const OFFICE: OwnComputersSnapshot["workers"][number] = { computerId: "o1", way: "tailscale", name: "office", state: "connected", folders: [{ id: "f1", name: "shop-api" }] };
 
 /** The message box with the other computer chosen. */
 async function chooseOffice() {

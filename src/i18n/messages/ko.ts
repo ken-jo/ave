@@ -3931,7 +3931,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "llmTab.addEntry": "+ 추가",
 
   // localApiSurfaces
-  "ownComputerJob.interrupted": "일하는 중에 그 컴퓨터의 Ave가 종료되었습니다. 다시 시작하지 않았습니다.",
+  "ownComputerJob.interrupted": "일이 끝나기 전에 그 컴퓨터의 Ave가 종료되었습니다. 다시 시작하지 않았습니다.",
   "ownComputerJob.unfinished": "끝내지 못하고 멈췄습니다.",
   "ownComputerJob.folderGone": "더 이상 허용된 폴더가 아닙니다.",
   "ownComputerJob.failed": "일을 실행하지 못했습니다.",

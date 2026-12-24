@@ -50,10 +50,14 @@ export interface GivenWork {
   dispose(): void;
 }
 
-export async function openGivenWork({ client, computers, keepConversation, changed, namespace = openFeatureNamespace("tailnet-sharing", undefined, { role: "authority" }) }: {
+export async function openGivenWork({ client, computers, askAgainMs, left, keepConversation, changed, namespace = openFeatureNamespace("tailnet-sharing", undefined, { role: "authority" }) }: {
   readonly client: OwnComputerJobClient;
   /** The computers this one is paired with. */
   readonly computers: () => readonly { readonly id: string; readonly name: string }[];
+  /** Where a question costs something, it is asked less often. */
+  readonly askAgainMs?: (computerId: string) => number | undefined;
+  /** The other computer has heard that this one gives the permission up. */
+  readonly left?: (computerId: string) => void;
   /** A conversation that has no message yet is saved, so that the job is found again. */
   readonly keepConversation: (id: string, title: string) => Promise<void>;
   readonly changed: () => void;
@@ -104,24 +108,32 @@ export async function openGivenWork({ client, computers, keepConversation, chang
 
   /** Until the other computer has heard it, what runs there goes on. */
   const tellLeft = async (computerId: string) => {
-    if (await client.leave(computerId)) setWorker(computerId, null);
+    if (!await client.leave(computerId)) return;
+    setWorker(computerId, null);
+    left?.(computerId);
   };
 
-  let timer: NodeJS.Timeout | undefined;
+  /** One for each computer, so that none waits for another. */
+  const timers = new Map<string, NodeJS.Timeout>();
   let disposed = false;
   const follow = () => {
-    if (timer || disposed) return;
-    const open = jobs.filter((job) => !isGivenJobOver(job));
-    if (open.length === 0 && !workers.some(({ leaving }) => leaving)) return;
-    timer = setTimeout(async () => {
-      await Promise.all([
-        ...open.map(({ id }) => find(id)).filter((job) => job !== undefined).map(ask),
-        ...workers.filter(({ leaving }) => leaving).map(({ computerId }) => tellLeft(computerId)),
-      ]).catch((err: unknown) => log.warn({ err }, "given work could not be asked for"));
-      timer = undefined;
-      follow();
-    }, open.some(({ reached }) => reached) ? ASK_AGAIN_MS : UNREACHED_ASK_AGAIN_MS);
-    timer.unref();
+    if (disposed) return;
+    const allOpen = jobs.filter((job) => !isGivenJobOver(job));
+    const isLeaving = (computerId: string) => workers.some((worker) => worker.computerId === computerId && worker.leaving);
+    for (const computerId of new Set([...allOpen, ...workers.filter(({ leaving }) => leaving)].map((entry) => entry.computerId))) {
+      if (timers.has(computerId)) continue;
+      const open = allOpen.filter((job) => job.computerId === computerId);
+      const timer = setTimeout(async () => {
+        await Promise.all([
+          ...open.map(({ id }) => find(id)).filter((job) => job !== undefined).map(ask),
+          ...(isLeaving(computerId) ? [tellLeft(computerId)] : []),
+        ]).catch((err: unknown) => log.warn({ err }, "given work could not be asked for"));
+        timers.delete(computerId);
+        follow();
+      }, open.some(({ reached }) => reached) ? askAgainMs?.(computerId) ?? ASK_AGAIN_MS : UNREACHED_ASK_AGAIN_MS);
+      timer.unref();
+      timers.set(computerId, timer);
+    }
   };
   follow();
 
@@ -208,7 +220,7 @@ export async function openGivenWork({ client, computers, keepConversation, chang
 
     dispose() {
       disposed = true;
-      clearTimeout(timer);
+      for (const timer of timers.values()) clearTimeout(timer);
     },
   };
 }
