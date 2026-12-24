@@ -440,6 +440,27 @@ describe("content inventory loss", () => {
         expect(next.content.list().map((entry) => [entry.name, entry.version])).toEqual([["fixture-skill", version]]);
       }));
 
+      // 0.17.2 reads these fields and either publication mode, and refuses a ledger with a field it does not know.
+      it("writes on a version 2 ledger of 0.17.2 in a form 0.17.2 reads", () => withHome(async () => {
+        await writeSettings({});
+        const ledger = join(packages(), "ledger.json");
+        const read = () => JSON.parse(readFileSync(ledger, "utf8"));
+        const first = await reopenRecovery(options(), packages());
+        await first.content.install(stagedProvider(), {});
+        await first.content.install(fixture.staged(), {});
+        const { selectionPublication: _publication, ...older } = read();
+        await writeAuthorityFileAtomicAtPath(ledger, JSON.stringify({ ...older, version: 2 }));
+
+        const { content } = await reopenRecovery(options(), packages());
+        await content.install(STAGED.skill("1.0.0"), {});
+        const written = read();
+        expect(written).toEqual({ ...older, version: 3, selectionPublication: expect.stringMatching(/^(?:write-through|rename)$/u), packages: [...older.packages, expect.objectContaining({ kind: "skill", name: "fixture-skill" })] });
+        expect(Object.keys(written).sort()).toEqual(["legacySettings", "packages", "selectionPublication", "settingsRevisions", "version"]);
+        const skill = written.packages.at(-1);
+        expect(Object.keys(skill).sort()).toEqual(["kind", "name", "origin", "version"]);
+        expect(Object.keys(skill.origin).sort()).toEqual(["commit", "consent", "contentSha256", "installId", "installedAt", "packagePath", "payloadDir", "sourceId", "sourceOrigin", "version"]);
+      }));
+
       it.each(["skill", "provider"] as const)("leaves no name after the only %s is removed", (kind) => withHome(async () => {
         await writeSettings({});
         const staged = STAGED[kind]("1.0.0");
