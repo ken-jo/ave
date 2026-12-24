@@ -1,6 +1,7 @@
 import { MODEL_CALL_FUNCTION_IDS } from "./telemetry/model-call-ids.js";
 import type { GuidanceDropReason } from "../shared/chat-origin.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isDeepStrictEqual } from "node:util";
 import { projectScheduleRunHistory } from "./turn/schedule-run-context.js";
 import { normalizeToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 
@@ -49,10 +50,13 @@ import { createStepTracer, type ConversationTracer } from "./telemetry/tracing.j
 import { t } from "../i18n/index.js";
 import { resolveContextWindowForRoute } from "../shared/context-budget.js";
 import { compactionModelSelection } from "../shared/compaction-model.js";
+import { conversationLlmSettings, conversationModelOverride, llmSettingsForRoute } from "./conversation-route.js";
+import type { ModelPick } from "../shared/orchestrator.js";
+import type { ChatRouteRef } from "../shared/chat-route.js";
 import { generateSuggestedReplies, type SuggestionModelRoute } from "./suggested-replies.js";
 import { redactForLLM } from "../audit/dlp-filter.js";
 import { resolveSystemSubagentRoute } from "./system-subagent-route.js";
-import { buildProvider, generateText, generateTextForRoute, generateTextOnCachedPrefix, resolveVendorName } from "./turn/provider.js";
+import { buildProvider, generateText, generateTextForRoute, generateTextOnCachedPrefix, providerMatchesActiveChatRuntime, resolveVendorName } from "./turn/provider.js";
 import type { GenerateTextOptions } from "./turn/provider.js";
 import { fireLifecycleEvent, fireUserPromptSubmit } from "./turn/lifecycle-hooks.js";
 import {
@@ -71,6 +75,7 @@ import {
   loadSession,
   resetAndResume,
   branchFromCheckpoint,
+  saveConversationRoute,
   startRoutineConversation,
   revokeWorkspaceRoot,
   planWorkspaceRootRevocation,
@@ -157,8 +162,17 @@ export class ConversationLoop {
   }
   // Cache first-touch ignore verdicts per session to avoid repeated subprocesses.
   readonly gitIgnoreVerdicts = new Map<string, boolean>();
-  /** The model override this loop was constructed with; a session switch restores it. */
-  private readonly constructedModelOverride: string | undefined;
+  #conversationRoute: ChatRouteRef | undefined;
+  // Chosen while a turn ran; that turn finishes on the route it started with.
+  #nextRoute: { route: ChatRouteRef | undefined } | null = null;
+  /** This conversation's own model route; undefined follows Settings. Read it through conversationLlmSettings. */
+  get conversationRoute(): ChatRouteRef | undefined { return this.#conversationRoute; }
+  /** The route the next turn starts on. */
+  get nextConversationRoute(): ChatRouteRef | undefined { return this.#nextRoute ? this.#nextRoute.route : this.#conversationRoute; }
+  #modelPick: ModelPick | undefined;
+  /** Why the conversation runs on its model, when the orchestrator or the person picked it. */
+  get modelPick(): ModelPick | undefined { return this.#modelPick; }
+  private readonly modelPickListeners = new Set<() => void>();
   readonly history: ConversationHistory;
   readonly toolExecutor: ToolExecutor;
 
@@ -202,6 +216,7 @@ export class ConversationLoop {
     this.approvalSessionId = sessionId;
     this.deletedSessionId = null;
     this.sessionEpochValue += 1;
+    this.#nextRoute = null;
     this.projectWorkRevoked = false;
   }
   sessionKind: SessionKind = "main";
@@ -293,7 +308,6 @@ export class ConversationLoop {
   constructor(deps: ConversationLoopDeps) {
     this.tracer = createStepTracer(this.sessionId, deps.tracer);
     this.baseDeps = deps;
-    this.constructedModelOverride = deps.modelOverride;
     this.history = new ConversationHistory();
     this.toolExecutor = new ToolExecutor(
       deps.toolRegistry,
@@ -505,6 +519,8 @@ export class ConversationLoop {
 
   /** Notify after controller release and guidance dispositions; isolate listener failures. */
   emitTurnSettled(sessionId: string): void {
+    // The next turn awaits this rebuild and reports a failure.
+    if (this.#nextRoute && !this.hasActiveTurn()) void this.#applyConversationRoute(this.#nextRoute.route).catch(() => undefined);
     for (const listener of this.turnSettledListeners) {
       try {
         listener(sessionId);
@@ -517,7 +533,7 @@ export class ConversationLoop {
     this.lastReportedSubscriptionContextWindow = null;
     // A turn already running keeps the current provider until the build settles; turns starting now wait for it.
     const generation = ++this.#providerGeneration;
-    const ready = buildProvider(this.deps).then((provider) => {
+    const ready = buildProvider(this.deps, { route: this.#conversationRoute }).then((provider) => {
       if (generation !== this.#providerGeneration) return;
       this.#provider = provider;
       this.#providerBuildError = null;
@@ -575,16 +591,77 @@ export class ConversationLoop {
     return this.provider !== null;
   }
 
-  /** Rebuild the provider with the session model override; undefined restores the constructed default. */
-  setSessionModelOverride(model: string | undefined): Promise<void> {
-    this.deps.modelOverride = model ?? this.constructedModelOverride;
-    return this.refreshProvider();
+  /** Move this conversation to its own model route and keep it with the session; undefined follows Settings again. It takes
+   * effect at the next turn boundary, on the history as it stands. This is the person's choice: nothing moves the
+   * conversation on its own afterwards. */
+  setConversationRoute(route: ChatRouteRef | undefined): Promise<void> {
+    return this.applyModelPick({ ...this.#modelPick, pinned: true }, { route });
   }
 
-  /** Drop a `/model` choice when the loop moves to another session. */
-  resetSessionModelOverride(): Promise<void> {
-    if (this.deps.modelOverride === this.constructedModelOverride) return Promise.resolve();
-    return this.setSessionModelOverride(undefined);
+  /** The person gives the choice back: an empty chat is judged with its first message, any other returns to what was decided for it.
+   * Nothing is judged again. */
+  resumeModelPick(): Promise<void> {
+    const { pinned: _pinned, ...decided } = this.#modelPick ?? {};
+    const onEasy = decided.first?.reason === "easy" && (!decided.raised || decided.raised.held !== undefined);
+    const route = onEasy ? this.deps.settingsService.get("orchestrator")?.easy : undefined;
+    return this.applyModelPick(decided.first ? decided : undefined, { route });
+  }
+
+  /** Record a pick and, with `move`, change the route in the same write. A `provider` built for that route takes effect at once,
+   * which only a turn that has not read its model yet may ask for; without one the next turn boundary applies it. */
+  async applyModelPick(pick: ModelPick | undefined, move?: { route: ChatRouteRef | undefined; provider?: LLMProvider }): Promise<void> {
+    const { sessionId } = this;
+    const previous = this.#modelPick;
+    // Taken before the write, so an answer still under way sees that it was overtaken.
+    this.#modelPick = pick;
+    try {
+      await saveConversationRoute(this, move ? move.route : this.nextConversationRoute, pick);
+    } catch (error) {
+      if (this.#modelPick === pick) this.#modelPick = previous;
+      throw error;
+    }
+    if (this.sessionId !== sessionId || this.#modelPick !== pick) return;
+    if (move?.provider) {
+      this.#nextRoute = null;
+      this.#conversationRoute = move.route;
+      this.lastReportedSubscriptionContextWindow = null;
+      this.provider = move.provider;
+      this.notifyProviderReadiness();
+    } else if (move && this.hasActiveTurn()) this.#nextRoute = { route: move.route };
+    this.#notifyModelPick();
+    if (move && !move.provider && !this.hasActiveTurn()) await this.#applyConversationRoute(move.route);
+  }
+
+  /** The provider of a route, or null when a turn could not run on it now. Changes nothing. */
+  async usableProvider(route: ChatRouteRef | undefined): Promise<LLMProvider | null> {
+    const llm = llmSettingsForRoute(this.deps.settingsService, route);
+    if (llm.activeChatRuntime?.kind === "subscription"
+      && await this.deps.isSubscriptionConnected?.(llm.activeChatRuntime.provider) === false) return null;
+    const provider = await buildProvider(this.deps, { route }).catch(() => null);
+    return providerMatchesActiveChatRuntime(provider, llm) ? provider : null;
+  }
+
+  onModelPickChanged(listener: () => void): () => void {
+    this.modelPickListeners.add(listener);
+    return () => { this.modelPickListeners.delete(listener); };
+  }
+
+  #notifyModelPick(): void {
+    for (const listener of [...this.modelPickListeners]) {
+      try { listener(); } catch { /* A window that cannot be told does not change the conversation. */ }
+    }
+  }
+
+  /** Take over the route of the session this loop moves to, and why it was picked. */
+  restoreConversationRoute(route: ChatRouteRef | undefined, pick?: ModelPick): Promise<void> {
+    this.#modelPick = pick;
+    return isDeepStrictEqual(route, this.#conversationRoute) ? Promise.resolve() : this.#applyConversationRoute(route);
+  }
+
+  #applyConversationRoute(route: ChatRouteRef | undefined): Promise<void> {
+    this.#nextRoute = null;
+    this.#conversationRoute = route;
+    return this.refreshProvider();
   }
 
   async generateText(
@@ -594,7 +671,9 @@ export class ConversationLoop {
     options?: GenerateTextOptions,
   ): Promise<string> {
     if (this.providerPending) await this.whenProviderReady();
-    return generateText(this.provider, this.deps.settingsService, prompt, systemPrompt, abortSignal, options);
+    // Work outside the conversation (extensions, summaries, memory) follows Settings, never the conversation's own route.
+    const provider = this.#conversationRoute ? await buildProvider(this.deps) : this.provider;
+    return generateText(provider, this.deps.settingsService, prompt, systemPrompt, abortSignal, options);
   }
 
   /** Resolve a hidden one-shot system instance without registering a conversation or agent. */
@@ -605,7 +684,7 @@ export class ConversationLoop {
     outputTokenLimit?: number,
     rejectCutOff?: boolean,
   ): Promise<string> {
-    const llm = this.deps.settingsService.get("llm");
+    const llm = conversationLlmSettings(this);
     const selection = compactionModelSelection(llm, this.deps.settingsService.get("marketplace").installedProviderPresets);
     const options = {
       functionId: MODEL_CALL_FUNCTION_IDS.compaction,
@@ -616,8 +695,8 @@ export class ConversationLoop {
       throw new Error(`Compaction model unavailable: ${selection.unavailableLabel}`);
     }
     if (!selection.model) {
-      const modelOverride = this.deps.modelOverride;
-      const provider = await buildProvider({ ...this.deps, modelOverride });
+      const modelOverride = conversationModelOverride(this);
+      const provider = await buildProvider({ ...this.deps, modelOverride }, { route: this.#conversationRoute });
       return generateTextForRoute(provider, llm, prompt, systemPrompt, abortSignal, {
         ...options, modelOverride,
       });
@@ -653,7 +732,7 @@ export class ConversationLoop {
   ): Promise<string> {
     const userText = systemPrompt === undefined || systemPrompt.trim() === "" ? prompt : `${systemPrompt}\n\n${prompt}`;
     return generateTextOnCachedPrefix(
-      request.provider, this.deps.settingsService.get("llm"), compactionPrefixParams(request.params),
+      request.provider, conversationLlmSettings(this), compactionPrefixParams(request.params),
       userText, abortSignal, outputTokenLimit,
       (usage) => {
         // A replay that reads nothing from the cache paid for the whole prefix: make that visible.

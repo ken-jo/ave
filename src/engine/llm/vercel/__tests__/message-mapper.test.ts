@@ -351,3 +351,30 @@ describe("genericToModelMessages — tool-call input never leaves as a non-objec
     expect(messages.flatMap((m) => m.content).filter((part) => part.type === "text" && !part.text?.trim())).toEqual([]);
   });
 });
+
+describe("genericToModelMessages — tool ids of another provider", () => {
+  const ids = ["functions.read_item:0", "functions_read_item_0", "functions:read_item.0", "toolu_01Ab-9"];
+  const history: GenericMessage[] = [
+    { role: "assistant", content: "", toolCalls: ids.map((id) => ({ id, name: "read_item", input: {} })) },
+    ...ids.map((toolUseId): GenericMessage => ({ role: "tool_result", toolUseId, toolName: "read_item", content: toolUseId })),
+  ];
+  const sentIds = (messages: ReturnType<typeof genericToModelMessages>) => {
+    const parts = messages.flatMap((message) => message.content as Array<{ type: string; toolCallId: string }>);
+    const of = (type: string) => parts.filter((part) => part.type === type).map((part) => part.toolCallId);
+    return { calls: of("tool-call"), results: of("tool-result") };
+  };
+
+  it("gives Claude ids it accepts, the same for call and result, and never one id for two calls", () => {
+    const { calls, results } = sentIds(genericToModelMessages(history, "claude"));
+    expect(results).toEqual(calls);
+    expect(new Set(calls).size).toBe(ids.length);
+    for (const id of calls) expect(id).toMatch(/^[a-zA-Z0-9_-]+$/);
+    // Ids Claude accepts stay as they are, so its own history keeps its cached prefix.
+    expect([calls[1], calls[3]]).toEqual([ids[1], ids[3]]);
+    expect(sentIds(genericToModelMessages(history, "claude"))).toEqual({ calls, results });
+  });
+
+  it("leaves the ids alone for other providers", () => {
+    expect(sentIds(genericToModelMessages(history, "openai"))).toEqual({ calls: ids, results: ids });
+  });
+});

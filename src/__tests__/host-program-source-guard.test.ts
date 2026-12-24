@@ -15,7 +15,7 @@ function productFiles(dir: string): string[] {
   });
 }
 
-const LAUNCH = /(?<![\w$.])(?:(?:childProcess|child_process|cp)\.)?(spawn|spawnSync|execFile|execFileSync|exec|execSync|execFileAsync|execAsync|spawnManaged|spawnGatedManagedProcess)\(\s*(["'`])((?:(?!\2)[^\\]|\\.)*)\2/gu;
+const LAUNCH = /(?<![\w$.])(?:(?:childProcess|child_process|cp)\.)?(spawn|spawnSync|execFile|execFileSync|exec|execSync|execFileAsync|spawnProcessSync|execProcessSync|spawnWindowsSync|execWindowsSync|execAsync|spawnManaged|spawnGatedManagedProcess)\(\s*(["'`])((?:(?!\2)[^\\]|\\.)*)\2/gu;
 const THIS_LAUNCH = /\bthis\.(spawn)\(\s*(["'`])((?:(?!\2)[^\\]|\\.)*)\2/gu;
 
 function isAbsoluteProgram(program: string): boolean {
@@ -89,18 +89,29 @@ const LAUNCH_FILES = [
   "shared/ave-home.ts",
   "shared/host-git.ts",
   "shared/host-git-probe.ts",
+  "shared/sync-process.ts", // Callers pass the program; the four files with a start of their own are listed below.
   "shared/verified-executable.ts",
   "shared/windows-drive-locality.ts",
   "shared/windows-home-boot.ts",
   "shared/windows-home-protection.ts",
   "shared/windows-path-facts.ts",
+  "shared/windows-sync-process.ts", // Direct Windows start: absolute programs only, nothing is looked up.
   "tools/grep-search.ts",
   "tools/image-preparation.ts",
   "tools/preview-document-process.ts",
   "tools/shell-tools.ts",
 ];
 
-const LAUNCH_IMPORT = /import\s+(?!type\b)[^;]*?from\s+["']node:child_process["']|(?:require|import)\(["']node:child_process["']\)|\b(?:spawnManaged|spawnGatedManagedProcess|posix_spawn)\(/u;
+const LAUNCH_IMPORT = /import\s+(?!type\b)[^;]*?from\s+["']node:child_process["']|(?:require|import)\(["']node:child_process["']\)|\b(?:spawnManaged|spawnGatedManagedProcess|posix_spawn|spawnProcessSync|execProcessSync|spawnWindowsSync|execWindowsSync)\(/u;
+
+// Node's synchronous starts can hang the Windows UI thread for good while another program reads the window (shared/windows-sync-process.ts).
+const NODE_SYNC_START = /\b(?:spawnSync|execFileSync|execSync)\s*\(|import\s+(?!type\b)[^;]*?\b(?:spawnSync|execFileSync|execSync)\b[^;]*?from\s+["'](?:node:)?child_process["']/u;
+const NODE_SYNC_FILES = [
+  "main/host-runtime-probe.ts", // Headless host only; it has no window.
+  "permissions/mxc-runtime-root.ts", // macOS: /bin/ps
+  "shared/sync-process.ts", // Not on Windows.
+  "shared/verified-executable.ts", // macOS: the ACL helper
+];
 
 // Sites whose program is a variable that may be a bare name; each must pass it through the resolver.
 const RESOLVED_SITES = [
@@ -125,6 +136,10 @@ describe("host program launch source guard", () => {
     for (const { path, text } of terminal) {
       expect(text, path).not.toMatch(/lane:\s*"agent"|substrate:\s*"os-sandbox"|\b(?:wrapTerminalCommand|wrapWorkerCommand|isShellSandboxActive|cleanupSandboxAfterCommand)\b/u);
     }
+  });
+
+  it("reaches the direct Windows start through shared/sync-process.ts only", () => {
+    expect(files.filter(({ text }) => text.includes("windows-sync-process.js")).map(({ path }) => path)).toEqual(["shared/sync-process.ts"]);
   });
 
   it("keeps managed child termination outside the launch boundary", () => {
@@ -153,6 +168,13 @@ describe("host program launch source guard", () => {
 
   it("keeps the set of files that can launch a program to the reviewed list", () => {
     expect(files.filter(({ text }) => LAUNCH_IMPORT.test(text)).map(({ path }) => path).sort()).toEqual([...LAUNCH_FILES].sort());
+  });
+
+  it("keeps Node's synchronous starts out of the Windows main process", () => {
+    expect(files.filter(({ text }) => NODE_SYNC_START.test(text)).map(({ path }) => path).sort()).toEqual(NODE_SYNC_FILES);
+    for (const planted of ['import { spawn, spawnSync } from "node:child_process";', "childProcess.execFileSync(helper, [])", "execSync (command)"]) {
+      expect(NODE_SYNC_START.test(planted), planted).toBe(true);
+    }
   });
 
   it.each(RESOLVED_SITES)("%s resolves its program through the shared resolver", (site) => {

@@ -250,7 +250,7 @@ describe("provider stream completion", () => {
   );
 
   it.each(["openai", "gemini", "openai-compatible"] as const)(
-    "preserves an explicit content filter response on %s",
+    "reports an answer that the filter stopped on %s as a refusal",
     async (vendor) => {
       const fixture = createResponseFixture(vendor);
       if (vendor === "gemini") {
@@ -260,7 +260,7 @@ describe("provider stream completion", () => {
       }
       fixture.close();
       expect(await collect(fixture.provider.streamTurn(TURN_PARAMS))).toEqual([
-        expect.objectContaining({ type: "message_complete", stopReason: "end_turn" }),
+        expect.objectContaining({ type: "error", code: "provider-refusal", classification: "refusal" }),
       ]);
     },
   );
@@ -332,7 +332,6 @@ describe("provider stream completion", () => {
     ["stop", "end_turn"],
     ["length", "max_tokens"],
     ["tool-calls", "tool_use"],
-    ["content-filter", "end_turn"],
   ] as const)("preserves the supported finish reason %s", async (finishReason, stopReason) => {
     const events: StreamEvent[] = await collect(fullStreamToStreamEvent(streamFromArray([
       { type: "finish", finishReason },
@@ -340,14 +339,14 @@ describe("provider stream completion", () => {
     expect(events).toEqual([{ type: "message_complete", stopReason, usage: undefined }]);
   });
 
-  it.each([
-    ["before any output", []],
-    ["after partial output", [{ type: "text-delta", id: "t1", text: "partial" }]],
-  ] as const)("fails a declined round %s instead of completing it", async (_when, before) => {
+  it.each((["claude", "gemini", "openai", "openai-compatible", "deepseek"] as const).flatMap((vendor) => [
+    [vendor, "before any output", []],
+    [vendor, "after partial output", [{ type: "text-delta", id: "t1", text: "partial" }]],
+  ] as const))("fails a declined round of %s %s instead of completing it", async (vendor, _when, before) => {
     const events: StreamEvent[] = await collect(fullStreamToStreamEvent(streamFromArray([
       ...before,
       { type: "finish", finishReason: "content-filter" },
-    ]), "claude"));
+    ]), vendor));
     expect(events.at(-1)).toEqual({
       type: "error",
       error: expect.any(String),

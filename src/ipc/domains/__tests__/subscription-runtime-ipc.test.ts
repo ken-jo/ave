@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolve } from "node:path";
 import type {
   SubscriptionRuntimeId,
@@ -324,6 +324,35 @@ describe("common subscription runtime IPC", () => {
 
     releasePersistence.resolve();
     await expect(pending).resolves.toMatchObject({ ok: true, status: { provider: "codex" } });
+  });
+
+  it("lets a conversation on its own route keep its running turn when Settings switch", async () => {
+    const deps = makeDeps();
+    const [paneLoop] = deps.paneChatLoops.all();
+    assert(paneLoop);
+    Object.assign(paneLoop, { conversationRoute: { kind: "subscription", provider: "codex", model: "gpt-5" } });
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(deps as never);
+
+    await expect(invoke("ave:settings:subscription:use-for-chat", "codex", "gpt-5")).resolves.toMatchObject({ ok: true });
+    expect(deps.conversationLoop.abortCurrentTurn).toHaveBeenCalledOnce();
+    expect(deps.sideChatConversationLoop.abortCurrentTurn).toHaveBeenCalledOnce();
+    expect(paneLoop.abortCurrentTurn).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("rolls a switch back on a failed provider rebuild only for a conversation that follows Settings (own route: %s)", async (ownRoute) => {
+    const state = makeStatefulSelectionDeps({
+      provider: "openai", vendors: { openai: { model: "gpt-5", baseUrl: null } }, activeChatRuntime: { kind: "api" },
+    });
+    const [paneLoop] = state.deps.paneChatLoops.all();
+    assert(paneLoop);
+    if (ownRoute) Object.assign(paneLoop, { conversationRoute: { kind: "api", vendor: "claude", model: "other-model" } });
+    paneLoop.refreshProvider.mockRejectedValue(new Error("key read failed"));
+    const { registerSettingsHandlers } = await import("../settings.js");
+    registerSettingsHandlers(state.deps as never);
+
+    await expect(invoke("ave:settings:subscription:use-for-chat", "codex", "gpt-5")).resolves.toMatchObject({ ok: ownRoute });
+    expect(state.currentLlm().activeChatRuntime.kind).toBe(ownRoute ? "subscription" : "api");
   });
 
   it("restores every execution binding before waiting for rollback persistence", async () => {
@@ -1273,7 +1302,7 @@ describe("common subscription runtime IPC", () => {
 
     await expect(invoke("ave:settings:subscription:choose-runtime", "kimi-code"))
       .resolves.toMatchObject({ ok: true, status: { provider: "kimi-code" } });
-    expect(dialog.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({ title: "Select Kimi Code executable" }));
+    expect(dialog.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({ title: "Select Kimi Code executable", properties: expect.arrayContaining(["noResolveAliases"]) }));
     expect(runtime.chooseExecutable).toHaveBeenCalledWith("kimi-code", "/opt/tools/kimi");
     await expect(invoke("ave:settings:subscription:forget-runtime", "kimi-code"))
       .resolves.toMatchObject({ ok: true, status: { provider: "kimi-code" } });

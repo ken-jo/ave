@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { normalizeSafetyFilterMark, type SafetyFilterMark } from "./safety-filter.js";
 import { isValidSessionId } from "./session-id.js";
 
 export const PAGE_BYTES = 524288;
@@ -78,7 +79,8 @@ const message = z.strictObject({
   thought: z.string().optional(), createdAt: z.number().optional(), displayText: z.string().optional(),
   toolUseId: id.optional(), toolName: z.string().optional(), isError: z.boolean().optional(),
   toolCalls: z.array(z.strictObject({ id, name: z.string() })).max(PAGE_ENTRIES).optional(),
-  toolDisplay: z.strictObject({ durationMs: z.number().optional(), cancelled: z.literal(true).optional() }).optional(),
+  toolDisplay: z.strictObject({ durationMs: z.number().optional(), cancelled: z.literal(true).optional(),
+    safetyFilter: z.custom<SafetyFilterMark>((value) => normalizeSafetyFilterMark(value) !== undefined).optional() }).optional(),
   permissionReview: review.optional(),
   importedTrigger: z.strictObject({ sessionId: id, source: id, prompt: z.string(), summary: z.string(),
     importedAt: id, toolCallCount: count }).optional(),

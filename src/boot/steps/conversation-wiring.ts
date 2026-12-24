@@ -65,7 +65,7 @@ import {
 import type { SubscriptionConnectionReader } from "../../engine/turn/active-chat-model.js";
 import { validateExternalUrl } from "../../shared/external-url.js";
 import type { LLMProvider } from "../../engine/llm/types.js";
-import type { SubscriptionChatRuntimeSelection, SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
+import { isSubscriptionRuntimeUsable, type SubscriptionChatRuntimeSelection, type SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
 import type { BootContext } from "../context.js";
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
 import { captureRationalePolicyEpoch, captureRationalePolicySnapshot } from "../../tools/pipeline/rationale-policy-epoch.js";
@@ -120,7 +120,7 @@ export function createSubscriptionChatLoopBindings(): SubscriptionChatLoopBindin
     isSubscriptionConnected: async (provider: SubscriptionRuntimeId) => {
       try {
         const runtime = await getSubscriptionRuntimeService(openAuthorizationUrl, { audit });
-        return (await runtime.getStatus(provider, { allowCached: true })).connection === "connected";
+        return isSubscriptionRuntimeUsable(await runtime.getStatus(provider, { allowCached: true }));
       } catch {
         return false;
       }
@@ -230,6 +230,7 @@ export async function wireConversation(
     agentProfileStore,
     mainWindow,
     subscriptionProviderFactory,
+    isSubscriptionConnected,
   } = ctx;
   // User-typed skill names route to the model for skill_load.
   const isSkillName = (name: string): boolean =>
@@ -341,6 +342,7 @@ export async function wireConversation(
   const chatLoopDeps = {
     ...commonLoopServices,
     systemPromptBuilder,
+    isSubscriptionConnected,
     supportsA2AParentDelivery: true,
     memoryManager,
     routineEngine,

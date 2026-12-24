@@ -136,6 +136,8 @@ export async function bootstrapCoreServices(mainWindow: MainWindow | null, host:
 
     await settingsService.deleteRetiredLlmVendorApiKeys();
   }
+  // Before the first request this host makes for the person.
+  await host.followProxySetting(settingsService);
   applyBootPiiRedactionPolicy(settingsService);
 
   // Apply persisted UI locale before native surfaces are created.

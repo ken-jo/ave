@@ -9,6 +9,7 @@ import {
   beforeAll,
   afterAll,
 } from "vitest";
+import { closeProxyDoor, configureProxyDoor, proxyDoorUrl } from "../../main/proxy-door.js";
 import { PassThrough } from "node:stream";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { EventEmitter } from "node:events";
@@ -48,12 +49,19 @@ vi.mock("node:child_process", async original => ({
     if (typeof callback === "function") callback(new Error("execFile is not faked in mcp-client tests"));
   },
 }));
+vi.mock("../../main/managed-child-processes.js", async original => (await import("../../__tests__/support/ungated-managed-spawn.js"))
+  .withoutLaunchGate(await original()));
+// These tests fake the plain start; the Windows job start has its own.
+vi.mock("../../shared/host-program-path.js", async original => ({
+  ...await original<typeof import("../../shared/host-program-path.js")>(),
+  findWindowsImage: () => undefined,
+}));
 vi.mock("../../main/uv-runtime.js", () => ({
   resolveBundledUvBinaryPath: vi.fn(() => (process.platform === "win32" ? "C:\\test-runtime\\uv.exe" : "/test-runtime/uv")),
 }));
 
 // Import after mocks so transport bindings use the test doubles.
-import { McpClient } from "../mcp-client.js";
+import { McpClient, type McpTransport } from "../mcp-client.js";
 import { t } from "../../i18n/index.js";
 import { userServerApproval } from "../user-server-trust.js";
 import { resolveRuntimeMcp } from "../agent-plugin-mcp.js";
@@ -894,13 +902,14 @@ describe("StdioTransport — regression", () => {
     const projection = projections[0];
     if (!projection) throw new Error("Missing portable stdio projection");
     const { spawn } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
-    spawnMock.mockImplementationOnce((command, args, options) => spawn(command, [...(args ?? [])], options as import("node:child_process").SpawnOptions));
+    // The server and the watcher that ends its group with the app.
+    spawnMock.mockImplementation((command, args, options) => spawn(command, [...(args ?? [])], options as import("node:child_process").SpawnOptions));
     const client = new McpClient({ ...projection.config, apiKey: "fixture-token" },
       governanceWithPolicy(buildPolicy([projection.approval])), new ToolRegistry(), stubbedGlobalNetworkFetch,
       undefined, undefined, undefined, projection.assertLaunchCurrent);
     try {
       await client.connect();
-      expect(spawnMock).toHaveBeenCalledOnce();
+      expect(spawnMock.mock.calls.filter(([, args]) => args?.some((arg) => arg.endsWith("server.cjs")))).toHaveLength(1);
       expect(JSON.parse(readFileSync(join(dataRoot, "launch.json"), "utf8"))).toEqual({
         cwd: packageRoot, PLUGIN_ROOT: packageRoot, args: ["./literal", `--value=${dataRoot}`, "", `\${UNKNOWN}`],
         CONFIG: `root=${packageRoot}`, TOKEN: "fixture-token",
@@ -1153,6 +1162,38 @@ describe("StdioTransport — regression", () => {
     const envValues = Object.values(spawnEnv).map(String);
     expect(envValues).not.toContain("secret-should-not-appear");
     await client.disconnect();
+  });
+
+  it.each([
+    ["the door", {}, (door: string) => ({ HTTPS_PROXY: door, HTTP_PROXY: door, NODE_USE_ENV_PROXY: "1" })],
+    ["the door with its own exceptions", { NO_PROXY: "internal.test" }, (door: string) => ({ HTTPS_PROXY: door, NO_PROXY: "internal.test" })],
+    ["the proxy in its own settings", { https_proxy: "http://own.test:1" }, () => ({ https_proxy: "http://own.test:1" })],
+  ])("stdio — while a proxy is entered, a server gets %s", async (_name, env, expected) => {
+    const fake = new FakeChildProcess();
+    fake.responses = {
+      "server/discover": () => RC_DISCOVER_RESULT,
+      initialize: (id) => ({ id, protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "proxied", version: "1.0" } }),
+      "tools/list": () => ({ tools: [] }),
+    };
+    spawnMock.mockReturnValueOnce(fake);
+    configureProxyDoor({ inUse: () => true, routes: async () => [] });
+    const door = await proxyDoorUrl() ?? "";
+    const client = new McpClient(
+      { id: "proxied", transport: "stdio", command: "uvx", auth: "none", env } as McpStdioServerConfig,
+      governanceWithPolicy(buildPolicy([stdioApproval("proxied", "uvx")])),
+      new ToolRegistry(),
+      stubbedGlobalNetworkFetch,
+    );
+    try {
+      await client.connect();
+      const spawnEnv = (spawnMock.mock.calls[0]?.[2] as { env?: Record<string, string> })?.env ?? {};
+      expect(spawnEnv).toMatchObject(expected(door));
+      if (!("HTTPS_PROXY" in expected(door))) expect(Object.values(spawnEnv)).not.toContain(door);
+    } finally {
+      await client.disconnect();
+      await closeProxyDoor();
+      configureProxyDoor({ inUse: () => false, routes: async () => [] });
+    }
   });
 
   it("SIGKILL fallback fires when the subprocess ignores SIGTERM", async () => {
@@ -2375,6 +2416,65 @@ describe("McpClient — 2026-07-28 RC stateless handshake (#1230)", () => {
       await connecting;
       expect(client.getState().status).toBe("error");
       expect(methodsOf(fetchMock)).toEqual(["server/discover", "tools/list"]);
+    });
+
+    describe("a stdio server that is slow to start", () => {
+      const timeout = (ms: string, method: string) => `[mcp-client] ${t("be_mcpClient.requestTimeout", { timeout: ms, method })}`;
+      const slowServer = () => {
+        type Message = { id?: number; method?: string };
+        type Handler<K extends "onMessage" | "onClose"> = Parameters<McpTransport[K]>[0];
+        const peer = { exit: (() => undefined) as Handler<"onClose">, answer: (() => undefined) as Handler<"onMessage">,
+          sent: [] as Message[], ready: false, closed: vi.fn() };
+        const reply = ({ id, method }: Message) => {
+          if (id === undefined || !peer.ready) return;
+          const result = method === "initialize" ? { protocolVersion: "2025-03-26", capabilities: { tools: {} } } : { tools: [TOOL] };
+          peer.answer({ jsonrpc: "2.0", id, result });
+        };
+        const transport: McpTransport = {
+          kind: "stdio", open: async () => undefined, close: async () => { peer.closed(); }, isAlive: () => true,
+          send: async (message) => { peer.sent.push(message as Message); queueMicrotask(() => reply(message as Message)); },
+          onMessage: (handler) => { peer.answer = handler; }, onClose: (handler) => { peer.exit = handler; },
+        };
+        const client = new McpClient({ id: "slow", transport: "stdio", command: "slow-server" },
+          governanceWithPolicy(buildPolicy([stdioApproval("slow", "slow-server")])), new ToolRegistry(), stubbedGlobalNetworkFetch, transport);
+        // Like a real pipe, what was sent before the server was ready is read then.
+        return { client, peer, becomeReady: () => { peer.ready = true; peer.sent.filter(({ method }) => method === "initialize").forEach(reply); } };
+      };
+
+      it.each([[true, "50000", 60_000], [false, "10000", 20_000]])("is stopped with a reason in its own time (asked for by the user: %s)", async (requested, last, total) => {
+        const { client, peer } = slowServer();
+        fakeClientTimers();
+        const failed = client.connect(undefined, { requested }).catch((error: Error) => error.message);
+        await vi.advanceTimersByTimeAsync(total - 1);
+        expect(client.getState().status).toBe("connecting");
+        await vi.advanceTimersByTimeAsync(1);
+        const text = t("be_mcpClient.startTimeout", { detail: `${timeout("10000", "server/discover")}; ${timeout(last, "initialize")}` });
+        expect(await failed).toBe(text);
+        expect(client.getState().lastError).toBe(text);
+        expect(peer.closed).toHaveBeenCalled();
+      });
+
+      it("connects after 32 seconds when the user asked for the start", async () => {
+        const { client, becomeReady } = slowServer();
+        fakeClientTimers();
+        const connected = client.connect(undefined, { requested: true });
+        connected.catch(() => undefined);
+        await vi.advanceTimersByTimeAsync(32_000);
+        becomeReady();
+        await connected;
+        expect(client.getState()).toMatchObject({ status: "connected", registeredTools: ["mcp_slow_alpha"] });
+        await client.disconnect();
+      });
+
+      it("shows its own reason when it exits while Ave waits", async () => {
+        const { client, peer } = slowServer();
+        fakeClientTimers();
+        const failed = client.connect(undefined, { requested: true }).catch((error: Error) => error.message);
+        await vi.advanceTimersByTimeAsync(15_000);
+        peer.exit("process exited (code=1)");
+        expect(await failed).toContain("process exited (code=1)");
+        expect(client.getState().lastError).toBe(await failed);
+      });
     });
 
     it("says the server wants a sign-in", async () => {

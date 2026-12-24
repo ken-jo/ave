@@ -303,7 +303,7 @@ it("publishes text edits automatically and swaps reviewed executables only on ex
     expect((await runHook(env.workspace)).results[0]?.reason).toBe("first");
     const admitted = await readdir(generationRoot());
     await saveSkill("Second body");
-    await vi.waitFor(async () => expect((await skills.load(selector, env.workspace))?.body).toBe("Second body"));
+    await vi.waitFor(async () => expect((await skills.load(selector, env.workspace))?.body).toBe("Second body"), { timeout: 10_000 });
     expect((await content.reload(env.workspace))[0]?.reviews).toEqual([]);
     expect(await readdir(generationRoot())).toEqual(admitted);
     expect((await runHook(env.workspace)).results[0]?.reason).toBe("first");

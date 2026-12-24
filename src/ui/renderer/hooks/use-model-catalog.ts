@@ -6,6 +6,7 @@ import { marketplaceProviderPresetIdFromSecretId, marketplaceProviderPresetSecre
 import { isSubscriptionRuntimeId } from "../../../shared/subscription-runtime.js";
 import { getApi } from "../api-client.js";
 import { errorMessage } from "../../../shared/error-message.js";
+import { useSettingsEditor } from "../context/SettingsEditorContext.js";
 import { formatIpcError } from "../format-ipc-error.js";
 import { useSubscriptionProviders } from "../tabs/SubscriptionProvidersController.js";
 import { ERROR_MESSAGE_KEYS } from "../tabs/SubscriptionProvidersSection.js";
@@ -20,6 +21,7 @@ import {
   apiRowRequiresApiKey,
   configuredApiRoutes,
   credentialCandidateKeyFor,
+  credentialPresenceCacheKey,
   modelListStatesFromCache,
   modelProviderTabs,
   parseUnifiedValue,
@@ -111,16 +113,22 @@ export function useModelCatalog(settings: AppSettings, { otherKinds = false }: {
   const installedPresets = settings.marketplace?.installedProviderPresets;
   const presets = useMemo(() => new Map((installedPresets ?? []).map((preset) => [preset.providerId, preset])), [installedPresets]);
 
+  const cache = useSettingsEditor()?.cache;
   const [credentialedIds, setCredentialedIds] = useState<ReadonlySet<string> | null>(null);
   const candidateKey = useMemo(() => credentialCandidateKeyFor(installedPresets ?? []), [installedPresets]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `settings` changes with every broadcast, and saving or removing a key sends one.
   useEffect(() => {
     let cancelled = false;
-    void Promise.all(candidateKey.split("\n").map(async (id) => await api.hasApiKey(id) ? id : null)).then((ids) => {
-      if (!cancelled) setCredentialedIds(new Set(ids.filter((id) => id !== null)));
+    const read = async (): Promise<ReadonlySet<string>> => {
+      const ids = await Promise.all(candidateKey.split("\n").map(async (id) => await api.hasApiKey(id) ? id : null));
+      return new Set(ids.filter((id) => id !== null));
+    };
+    // One answer for the whole settings view; its cache starts over with every settings change.
+    void (cache ? cache.load(credentialPresenceCacheKey(candidateKey), read) : read()).then((ids) => {
+      if (!cancelled) setCredentialedIds(ids);
     }).catch(() => { /* Unknown stays unknown: nothing is called unconnected on a failed read. */ });
     return () => { cancelled = true; };
-  }, [api, candidateKey, settings]);
+  }, [api, cache, candidateKey, settings]);
 
   // The clicked change shows at once, until settings answer with a list of their own.
   const [pendingPins, setPendingPins] = useState<{ saved: readonly string[]; next: readonly string[] } | null>(null);

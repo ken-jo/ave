@@ -428,6 +428,11 @@ The card names the computer. A job belongs to the permission it came in under:
 ending that, or the pairing, stops it, and a new permission for the same computer
 does not carry it on.
 
+A job runs on the model in Settings of the computer that runs it. The choice of model
+by task leaves it alone, so its text never goes to a judge service, whether or not
+somebody is there. The safety filter treats it like a scheduled run: a filter model on
+this computer checks its results, a service gets none of them.
+
 A job reaches its folder and nothing else here, also when a person is there to
 ask: `PermissionManager` refuses every call whose real target lies outside, after
 links and `..` are resolved. Its shell runs only in the container, which closes
