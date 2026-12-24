@@ -16,7 +16,7 @@ import { resolveDependencies } from "../dependency-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import type { ValidateFunction } from "ajv";
-import { readPluginRegistry, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
+import { readPluginRegistry, repeatLockedRegistrySave, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
 import { isTrustedRegistryManifestPath } from "../registry-manifest-trust.js";
 import { createLogger } from "../../lib/logger.js";
 import { isDevModeUnlocked } from "../../boot/dev-flags.js";
@@ -8054,6 +8054,16 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     });
   }
 
+  /**
+   * Save a kept switch-on that did not take place as off. Nobody repeats this save, so one locked registry file must not
+   * leave it on for the next start of Ave. The caller holds the install lock, which a new switch-on waits for. Quitting keeps it on.
+   */
+  private saveKeptEnableAsOff(pluginId: string): Promise<void> {
+    return repeatLockedRegistrySave(async () => {
+      if (!this.isShuttingDown()) await this.savePluginEnabled(this.getPluginInstallClaim(pluginId) ?? null, false);
+    });
+  }
+
   private async changePluginEnabled(
     pluginId: string, enabled: boolean, retirementOnly = false, kept?: { readonly enable: boolean },
   ): Promise<void> {
@@ -8320,7 +8330,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
               });
             } catch (error) {
               // The switch shows off after a refused start, so a start of Ave must not bring it back on. Quitting is no refusal.
-              if (savedOn && !persisted && !this.isShuttingDown()) await this.savePluginEnabled(installClaim, false);
+              if (savedOn && !persisted) await this.saveKeptEnableAsOff(canonicalPluginId);
               throw error;
             }
             this.inactivePluginIds.delete(canonicalPluginId);
@@ -8373,7 +8383,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
         await withPluginInstallLock(canonicalPluginId, async () => {
           if (!awaited.enable || this.isShuttingDown()) return;
           awaited.enable = false;
-          await this.savePluginEnabled(this.getPluginInstallClaim(canonicalPluginId) ?? null, false);
+          await this.saveKeptEnableAsOff(canonicalPluginId);
         });
         throw error;
       }).finally(() => {
