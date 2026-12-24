@@ -340,7 +340,8 @@ describe("transcript window", () => {
     const host = document.createElement("div");
     document.body.append(host);
     Object.defineProperty(host, "clientHeight", { value: 200 });
-    const turns = [makeTurn(0, [{ kind: "user", text: "turn" }])];
+    // Enough turns for rows to leave the page.
+    const turns = Array.from({ length: 31 }, (_, i) => makeTurn(i, [{ kind: "user", text: "turn" }]));
     const mounted = render(<TooltipProvider><span data-window-turn="0" /><p>before</p>
       <ToolPayloadBlock value={text} result /><p>after</p></TooltipProvider>, { container: host });
     const selection = new TranscriptSelection();

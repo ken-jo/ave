@@ -460,8 +460,10 @@ export function bindTranscriptSelection(
     if (!root.clientHeight) return;
     clear();
     if (!event.shiftKey || !caret || short() || !root.contains(event.target as Node)) return;
-    const { message, elements, node, at, data } = caret;
+    const { message, node, at, data } = caret;
     const turn = turns().findIndex(item => item.messageKey === message);
+    const shown = elementsOf(turn);
+    const elements = shown.length ? shown : caret.elements;
     const selection = doc.getSelection();
     // What the turn shows above the caret can have changed since the click.
     const { runs: own, text } = read(elements);
@@ -477,7 +479,7 @@ export function bindTranscriptSelection(
     const held = selection && point(runs, selection.anchorNode, selection.anchorOffset);
     // The browser extends its selection from the caret, and loses the caret with its row.
     if (held?.turn === turn && held.offset === end.offset) return;
-    if (mounted(turn)) {
+    if (shown.length) {
       select(end, end);
       return;
     }
