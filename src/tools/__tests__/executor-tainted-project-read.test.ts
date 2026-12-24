@@ -285,6 +285,9 @@ describe("tainted project read", () => {
       const command = `mkdir -p ${join(root, "second", "build").replaceAll("\\", "/")}`; // Bash drops a bare backslash
       expect(decide(command)).toMatchObject(FLOOR);
       expect(decide(command, { projectDirectories: [join(root, "second")] })).toMatchObject({ decision: "allow", reasonCode: "sandboxed-shell" });
+      const allowedFor = (work: string) => ({ getSessionFolderGrants: () => [{ directory: join(root, "second"), work }] });
+      expect(decide(command, allowedFor("command"))).toMatchObject({ decision: "allow", reasonCode: "sandboxed-shell" });
+      expect(decide(command, allowedFor("edit"))).toMatchObject(FLOOR);
     });
 
     it("offers and honours the conversation allow for the same isolated command", () => {

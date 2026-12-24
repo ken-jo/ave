@@ -10,7 +10,8 @@ import { remoteConnectionFixture } from "../../__tests__/support/remote-connecti
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
-import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
+import type { ApprovalRequestInput } from "../../permissions/approval-gate.js";
+import { __resetSessionStoreForTest, approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, recordApproval } from "../../permissions/user-approval-store.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { DeleteFileTool, EditFileTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
@@ -21,7 +22,8 @@ import { ConversationLoop } from "../conversation-loop.js";
 import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
 
 // The test folders lie in the temp folder, which is otherwise always allowed and gets no folder card.
-vi.mock("../../permissions/base-allowed-directories.js", () => ({ POSIX_SHARED_TMP: "/tmp", baseAllowedDirectories: () => [] }));
+const alwaysAllowed = vi.hoisted(() => ({ folders: [] as string[] }));
+vi.mock("../../permissions/base-allowed-directories.js", () => ({ POSIX_SHARED_TMP: "/tmp", baseAllowedDirectories: () => alwaysAllowed.folders }));
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 const END: StreamEvent[] = [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }];
@@ -30,10 +32,17 @@ const call = (name: string, input: Record<string, unknown> = {}): StreamEvent[] 
 describe("a folder allowed for the conversation by a file write's card", () => {
   let root: string, project: string, shared: string;
   let answer: "allow-session" | "allow-once";
-  type Card = { id: string; toolName: string; outOfAllowedDir?: { suggestedParent?: string } };
   const folderCards = () => requestAndWait.mock.calls.filter(([request]) => request.outOfAllowedDir !== undefined).length;
-  const requestAndWait = answeringRequestAndWait<Card>((request) => ({ choice: answer,
-    ...(answer === "allow-session" && request.outOfAllowedDir?.suggestedParent ? { rememberPattern: request.outOfAllowedDir.suggestedParent } : {}) }));
+  const requestAndWait = answeringRequestAndWait<ApprovalRequestInput>(async (request) => {
+    const parent = request.outOfAllowedDir?.suggestedParent;
+    // The ordinary card's answer is kept as the window keeps it.
+    if (answer === "allow-session" && request.outOfAllowedDir === undefined) {
+      const identity = approvalCacheKeyIdentity(request.approvalCacheKey, request.approvalMemory);
+      await recordApproval(request.toolName, canonicalStringify(request.args), request.source ?? "builtin", { scope: "session", sessionId: request.sessionId, verdictAtApproval: "low", nlJustification: null,
+        trustOrigin: request.trustOrigin, approvalCacheKey: identity, workingDirectoryIdentity: captureApprovalWorkingDirectory(project, identity?.memoryKey).identity });
+    }
+    return { choice: answer, ...(answer === "allow-session" && parent ? { rememberPattern: parent } : {}) };
+  });
 
   beforeEach(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "ave-folder-grant-")));
@@ -43,6 +52,7 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     __resetSessionStoreForTest();
     requestAndWait.mockClear();
     answer = "allow-session";
+    alwaysAllowed.folders = [];
   });
   afterEach(async () => { vi.unstubAllEnvs(); __resetSessionStoreForTest(); await cleanupTmpDir(root); });
 
@@ -83,6 +93,38 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     expect(await message([write(join(shared, "a.txt"))], remote)).toEqual(["write_file"]);
     expect(await message([write(join(shared, "a.txt"))], remote)).toEqual([]);
     expect(await message([write(join(shared, "a.txt"))])).toEqual([]);
+  });
+
+  it("asks no more after the turn read a file there", async () => {
+    const { message } = open();
+    const file = join(shared, "a.txt");
+    await message([write(file, "one")]);
+    expect(await message([call("read_file", { path: file }), call("edit_file", { path: file, oldText: "one", newText: "two" })])).toEqual([]);
+    expect(await message([call("read_file", { path: file }), write(join(shared, "b.txt"))])).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe("two");
+    answer = "allow-once";
+    expect(await message([call("read_file", { path: file }), write(join(root, "other", "a.txt"))])).toEqual(["write_file"]);
+    expect(await message([call("read_file", { path: file }), call("delete_file", { path: file })])).toEqual(["delete_file"]);
+  });
+
+  it("does the same for one file allowed by the ordinary card, whatever its new content", async () => {
+    alwaysAllowed.folders = [shared];
+    const { message, permissionManager } = open();
+    const review = vi.spyOn(permissionManager, "dispatchReviewer");
+    const file = join(shared, "a.txt");
+    expect(await message([write(file, "one")])).toEqual(["write_file"]);
+    expect(folderCards()).toBe(0);
+    expect(await message([write(file, "two")])).toEqual([]);
+    expect(await message([call("read_file", { path: file }), call("edit_file", { path: file, oldText: "two", newText: "three" }), call("edit_file", { path: file, oldText: "three", newText: "four" })])).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe("four");
+    expect(review).not.toHaveBeenCalled();
+    answer = "allow-once";
+    expect(await message([write(join(shared, "b.txt"))])).toEqual(["write_file"]);
+    expect(await message([call("web_fetch"), call("read_file", { path: file }), write(file)])).toEqual(["write_file"]);
+    expect(await message([call("delete_file", { path: file })])).toEqual(["delete_file"]);
+    expect(await open().message([write(join(shared, "a.txt"))])).toEqual(["write_file"]);
+    __resetSessionStoreForTest();
+    expect(await message([write(file)])).toEqual(["write_file"]);
   });
 
   it("needs no review in Auto mode either", async () => {

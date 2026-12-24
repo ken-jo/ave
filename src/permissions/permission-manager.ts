@@ -270,6 +270,8 @@ export interface PermissionCheckContext {
   taintedProjectRead?: true;
   // Rule "Work after reading": the turn's only other principal is what its own built-in file reads returned.
   onlyFileReads?: true;
+  /** Folders allowed for the conversation, each with the work it was allowed for. */
+  getSessionFolderGrants?: () => readonly { readonly directory: string; readonly work: string }[];
   exfiltration?: PermissionDecisionRequest["exfiltration"];
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   paths?: PermissionDecisionRequest["paths"];
@@ -2089,16 +2091,17 @@ export class PermissionManager {
   }
 
   /** Rule "Work after reading": a restorable write in the working folder or an isolated command that stays in it takes the decision it had before the
-   * turn read a file. Any other call, and any with a floor of its own, a secret or an exfiltration signal, keeps the floor. */
+   * turn read a file; a folder or file allowed for the conversation is not outside for the work it was allowed for. Any other call, and any with a floor of its own, a secret or an exfiltration signal, keeps the floor. */
   private isWorkAfterReading(request: PermissionCheckResult["pipelineRequest"], category: ToolCategory, context: PermissionCheckContext): boolean {
     if (!request || request.floor || request.admissionDenial || request.exfiltration || request.secretRead || request.manualRerun ||
         request.headless && !isOwnComputerJob(context.remoteControllerAuthority) || request.unattended || request.routineTurn || request.ownerAway || request.userOwnedSurface) return false;
     const workFolder = context.invocationCwd ?? context.projectRulesCwd;
     if (workFolder === undefined) return false;
     // A command can name any path, so every one it names must be known and lie in the working folders; a write has this fact already.
-    const members = category === "shell" ? [workFolder, ...sanitizeAllowedDirectories([...(context.projectDirectories ?? [])])].map((root) => createProjectMembership(root)) : [];
+    const commandFolders = sessionAuthorityWithheld(context.sessionId) ? [] : (context.getSessionFolderGrants?.() ?? []).filter(({ work }) => work === "command").map(({ directory }) => directory);
+    const members = category === "shell" ? [workFolder, ...sanitizeAllowedDirectories([...(context.projectDirectories ?? []), ...commandFolders])].map((root) => createProjectMembership(root)) : [];
     const inWorkFolders = (path: string): boolean => members.some((contains) => contains(path));
-    const covered = category === "write" ? request.fileWrite?.insideProject === true && request.fileWrite.checkpointAvailable
+    const covered = category === "write" ? request.fileWrite?.directoryApproved === true || request.fileWrite?.insideProject === true && request.fileWrite.checkpointAvailable
       : request.shell?.sandboxed === true && !request.shell.escalated && !request.shell.unresolvedPath &&
         inWorkFolders((context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder) &&
         (request.paths ?? []).every((path) => [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every(inWorkFolders));
@@ -2537,7 +2540,7 @@ export class PermissionManager {
         if (allow || shellRules?.decision === "allow" || scopedRules?.decision === "allow" || networkRule?.decision === "allow") rules.allow = allow?.pattern ?? (shellRules?.decision === "allow" ? shellRules.patterns.join(", ") : scopedRules?.decision === "allow" ? scopedRules.pattern : networkRule?.pattern) ?? "Allow rule matched";
         if (floorSessionGranted) rules.floorSession = "You allowed shell commands without the sandbox for this session.";
         if (source === "builtin" && category === "meta" && context.decisionOverride === "always-allow-with-audit") rules.allow ??= "The host operation supplies its own audited decision.";
-        if (context.fileWritePolicy?.directoryApproved) rules.remembered = "The user approved this write together with its directory grant.";
+        if (context.fileWritePolicy?.directoryApproved) rules.remembered = "The user allowed this write for the conversation or together with its folder.";
         const grant = this.alwaysAllowed.get(allowTarget);
         if (grant !== undefined && grantCovers(grant, category)) rules.remembered = "Previous approval covers this tool.";
       }
