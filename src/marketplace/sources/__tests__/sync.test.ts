@@ -1299,6 +1299,20 @@ describe("SourceSyncer", () => {
         expect(context.snapshots("acme")).toEqual(files(...Object.values(origins()), second, third));
       });
 
+      it.each(["missing", "cut off"])("is repaired when the source state is %s, also when repaired twice", async (damage) => {
+        const context = await extensionHome();
+        const source = join(context.home, "marketplaces", "acme");
+        if (damage === "missing") rmSync(join(source, "state.json"));
+        else writeFileSync(join(source, "state.json"), '{"pinnedCommit": "');
+        const pin = context.move();
+        const { syncer } = await homeSetup(context.home);
+        await syncer.resetLocalData("acme");
+        await syncer.resetLocalData("acme");
+        expect(await syncer.sync("acme")).toMatchObject({ status: "ok", pinnedCommit: pin });
+        expect(await context.latest(syncer)).toBe("1.2.0");
+        expect(context.snapshots("acme")).toContain(`${pin}.json`);
+      });
+
       it("recovers from a publication interrupted after its snapshot was written, when the marketplace moved on", async () => {
         const context = await extensionHome();
         const interrupted = context.move();
