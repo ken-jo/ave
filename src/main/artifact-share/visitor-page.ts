@@ -1,6 +1,7 @@
 import type { Locale } from "../../i18n/index.js";
 import { translate } from "../../i18n/index.js";
 import { escapeHtml } from "../../shared/escape-html.js";
+import type { SharedDocument } from "./share-input.js";
 
 const STYLE = `:root{color-scheme:light dark;--bg:#f9f9f9;--card:#fff;--fg:#0a0e12;--mu:#63676d;--ln:#818487;--de:#cb1b2a}
 @media(prefers-color-scheme:dark){:root{--bg:#0d1117;--card:#161a20;--fg:#f6fbff;--mu:#9ba2a7;--ln:#787e85;--de:#ff7b72}}
@@ -40,8 +41,8 @@ export function endedPage(locale: Locale): string {
 }
 
 /** Our page around the shared document, which runs in a frame without this page's origin. */
-export function framePage(locale: Locale, title: string, allowScripts: boolean): string {
+export function framePage(locale: Locale, title: string, { allowScripts, frameStyle = "" }: Pick<SharedDocument, "allowScripts" | "frameStyle">): string {
   const name = title || translate(locale, "artifactShareVisitor.untitled");
   return page(locale, name, `<iframe src="page" title="${escapeHtml(name)}" sandbox="${allowScripts ? "allow-scripts" : ""}" referrerpolicy="no-referrer"></iframe>`,
-    "html,body{height:100%;margin:0}iframe{display:block;width:100%;height:100%;border:0}");
+    `html,body{height:100%;margin:0}iframe{display:block;width:100%;height:100%;border:0;${frameStyle}}`);
 }

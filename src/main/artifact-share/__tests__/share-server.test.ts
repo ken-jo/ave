@@ -226,6 +226,11 @@ describe("what may be shared", () => {
     expect(checkShareStart(input)).toBeNull();
   });
 
+  it("paints the look of the app behind the page it frames", async () => {
+    const { base, ask } = await share("public", { content: { ...HTML, themeTokens: { background: "210 20% 8%", colorScheme: "dark" } } });
+    expect((await ask(base)).body).toMatch(/iframe\{[^}]*color-scheme:dark;background:hsl\(210 20% 8%\);\}/u);
+  });
+
   it("escapes a title made of markup", async () => {
     const checked = checkShareStart({ ...valid, mode: "public", title: '"><script>alert(1)</script>' });
     const server = await startShareServer({ mode: "public", document: checked?.document as NonNullable<typeof checked>["document"], onTooManyWrongNumbers: () => undefined });

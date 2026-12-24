@@ -1,4 +1,4 @@
-import { normalizeThemeTokens, wrapRenderHtmlDocument } from "../../shared/render-html-preview.js";
+import { normalizeThemeTokens, renderHtmlGroundStyle, wrapRenderHtmlDocument } from "../../shared/render-html-preview.js";
 import {
   ARTIFACT_SHARE_MINUTES,
   type ArtifactShareContent,
@@ -23,6 +23,8 @@ export interface SharedDocument {
   readonly title: string;
   readonly html: string;
   readonly allowScripts: boolean;
+  /** The style of the frame around a document that paints no ground of its own. */
+  readonly frameStyle?: string;
 }
 
 export interface CheckedShareStart {
@@ -33,7 +35,12 @@ export interface CheckedShareStart {
 
 function documentOf(content: ArtifactShareContent): Omit<SharedDocument, "title"> | null {
   if (content.kind === "html" && typeof content.html === "string" && content.html.length <= MAX_CONTENT_CHARS) {
-    return { allowScripts: true, html: wrapRenderHtmlDocument(content.html, { allowScripts: true, themeTokens: normalizeThemeTokens(content.themeTokens) }) };
+    const themeTokens = normalizeThemeTokens(content.themeTokens);
+    return {
+      allowScripts: true,
+      html: wrapRenderHtmlDocument(content.html, { allowScripts: true, themeTokens }),
+      frameStyle: renderHtmlGroundStyle(themeTokens),
+    };
   }
   if (content.kind === "markdown" && typeof content.html === "string" && content.html.length <= MAX_CONTENT_CHARS) {
     return { allowScripts: false, html: wrapRenderHtmlDocument(`<head>${MARKDOWN_STYLE}</head><body><main>${content.html}</main></body>`) };

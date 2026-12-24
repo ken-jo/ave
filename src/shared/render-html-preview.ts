@@ -83,7 +83,13 @@ export function normalizeThemeTokens(candidate: unknown): RenderHtmlThemeTokens 
 function themeDeclarations(themeTokens?: RenderHtmlThemeTokens): string {
   const merged = { ...DEFAULT_RENDER_HTML_THEME_TOKENS, ...(themeTokens ?? {}) };
   const values = RENDER_HTML_THEME_TOKEN_NAMES.map((name) => `--${name}:${merged[name]};`).join("");
-  return `${values}color-scheme:${merged.colorScheme};`;
+  return `${values}color-scheme:${merged.colorScheme};color:hsl(var(--foreground));`;
+}
+
+/** The style of the element that holds a page. The page paints no ground of its own, and shows this one only while both have the same scheme. */
+export function renderHtmlGroundStyle(themeTokens?: RenderHtmlThemeTokens): string {
+  const { background, colorScheme } = { ...DEFAULT_RENDER_HTML_THEME_TOKENS, ...(themeTokens ?? {}) };
+  return `color-scheme:${colorScheme};background:hsl(${background});`;
 }
 
 /** The theme for a page already open. Inserted, it comes before the page's sheets: it wins over the zero-weight rule the
@@ -96,8 +102,8 @@ function buildRenderHtmlThemeStyle(themeTokens?: RenderHtmlThemeTokens): string 
   return (
     `<style id="ave-render-html-theme">` +
     `:where(html){${themeDeclarations(themeTokens)}}` +
-    // Both on the body, so text and background always come together; a body background fills the whole view.
-    `html,body{min-height:100%;}body{background:hsl(var(--background));color:hsl(var(--foreground));}` +
+    // No background here: on the body it would cover one the page gives its root, on the root it would frame one the page gives its body.
+    `html,body{min-height:100%;}` +
     `body{margin:0;font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}` +
     `</style>`
   );

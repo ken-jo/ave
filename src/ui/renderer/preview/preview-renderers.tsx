@@ -146,7 +146,7 @@ function MermaidBlock({ code, onRendered, onPending }: { code: string; onRendere
         if (cancelled) return;
         // No bindFunctions() call — interaction/scripts stay disabled. The SVG
         // is displayed in the script-less, no-network sandboxed inline frame.
-        setSvgDoc(wrapRenderHtmlDocument(svg, { allowScripts: false }));
+        setSvgDoc(wrapRenderHtmlDocument(`<style>body{background:hsl(var(--background))}</style>${svg}`, { allowScripts: false }));
       } catch {
         if (!cancelled) setFailed(true);
       }
