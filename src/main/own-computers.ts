@@ -47,6 +47,8 @@ export interface OwnComputers {
   cancel(): void;
   /** Who may hand work to this computer; a decision apart from the pairing. */
   readonly work: WorkPermissions;
+  /** Take a computer's permission away. Over the tunnel that ends its pairing too. */
+  endWork(id: string): Promise<boolean>;
   /** Answers what a computer paired over Tailscale asks about jobs. */
   readonly answerJobs?: AnswerPaired;
   /** Shows other computers here. */
@@ -258,6 +260,7 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
     },
     ask: (nodeId) => { void tailscale?.sender.start(nodeId); },
     cancel: () => tailscale?.sender.cancel(),
+    endWork: async (id) => tunnel?.state().incoming.some((peer) => peer.id === id) ? tunnel.cut(id) : work.end(id),
     async connect(line) {
       const result = await tunnel?.connect(line) ?? "own-computers-rejected";
       if (result !== "paired") return { ok: false, error: result };

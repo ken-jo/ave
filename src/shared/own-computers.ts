@@ -35,7 +35,7 @@ export interface OwnComputersSnapshot {
   readonly outgoing: readonly { readonly id: string; readonly way: OwnComputerWay; readonly name: string; readonly state: "connected" | "offline" | "ended"; readonly origin: string | null }[];
   /** Computers allowed here, with the folders they may work in. `isNew`: it paired over ngrok and the person has not confirmed seeing it. */
   readonly incoming: readonly { readonly id: string; readonly way: OwnComputerWay; readonly name: string; readonly lastUsedAt: number; readonly folders: readonly string[]; readonly isNew: boolean }[];
-  /** Computers permitted to hand work to this one, by pairing id. Over ngrok the pairing is the permission: `cut` ends both. */
+  /** Computers permitted to hand work to this one, by pairing id. Over ngrok the pairing is the permission, so `cut` and `endWork` each end both. */
   readonly work: readonly { readonly computerId: string; readonly way: OwnComputerWay; readonly folders: readonly string[] }[];
   /** Jobs from other computers that wait or run here, and those that are over and changed files that can still be put back. */
   readonly jobs: readonly {

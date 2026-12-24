@@ -241,6 +241,21 @@ describe("own computers while sharing over Tailscale is off", () => {
 });
 
 describe("jobs over the tunnel", () => {
+  it("are permitted by the pairing, which the page can see, confirm and end", async () => {
+    const { office, id, reports } = await connected();
+    const folders = ["shop-api", "reports"];
+    const { ngrok, incoming, work, tailscale } = await office.snapshot();
+    expect(tailscale).toBe(false);
+    expect(ngrok).toMatchObject({ state: "open", failure: null, key: null });
+    expect(ngrok?.folders).toContainEqual({ id: reports.id, name: "reports" });
+    expect(incoming).toEqual([{ id, way: "ngrok", name: "laptop", lastUsedAt: expect.any(Number), isNew: true, folders: expect.arrayContaining(folders) }]);
+    expect(work).toEqual([{ computerId: id, way: "ngrok", folders: expect.arrayContaining(folders) }]);
+    expect(office.tunnel.noticed(id)).toBe(true);
+    expect((await office.snapshot()).incoming).toMatchObject([{ id, isNew: false }]);
+    await expect(office.endWork(id)).resolves.toBe(true);
+    await expect(office.snapshot()).resolves.toMatchObject({ incoming: [], work: [] });
+  });
+
   it("hands a job over sealed, runs it in its folder and brings the result back", async () => {
     const { laptop, id, shop, reports, start } = await connected();
     await expect(laptop.sent.folders(id)).resolves.toEqual([shop, reports].map(({ id: folderId, name }) => ({ id: folderId, name })));

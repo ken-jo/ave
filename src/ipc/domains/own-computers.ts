@@ -73,7 +73,7 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
   change(declineEnvironment, ({ receiver }, { id }) => isId(id) && (receiver?.declineEnvironment(id) ?? false));
 
   change(allowWork, ({ work }, { computerId, folderIds }) => isId(computerId) && Array.isArray(folderIds) && folderIds.every(isId) && work.allow(computerId, folderIds));
-  change(endWork, ({ work }, { computerId }) => isId(computerId) && work.end(computerId));
+  change(endWork, (computers, { computerId }) => isId(computerId) && computers.endWork(computerId));
 
   change(stopJob, (computers, { id }) => isId(id) && computers.stopJob(id));
   handleChange(undoJob, async ({ id }: CommandBody) => {
