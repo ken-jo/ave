@@ -14,7 +14,7 @@ const REQUESTS = [
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function connect(declaration?: unknown) {
+async function connect(declaration?: unknown, resourceUri = "ui://cards/card") {
   const readUiResource = vi.fn(async () => ({ html: "<p>other</p>" }));
   vi.stubGlobal("ave", { mcp: { readUiResource } });
   window.ave = (globalThis as unknown as { ave: Window["ave"] }).ave;
@@ -30,7 +30,7 @@ async function connect(declaration?: unknown) {
   };
   const send = vi.fn();
   const element: BridgeWebviewElement = { send, addEventListener: vi.fn(), removeEventListener: vi.fn() };
-  const { transport, connected } = createMcpAppBridge({ serverId: "cards" }, "<p>card</p>", element, {}, deps, declaration);
+  const { transport, connected } = createMcpAppBridge({ serverId: "cards", resourceUri }, "<p>card</p>", element, {}, deps, declaration);
   await connected;
   let nextId = 0;
   async function request(method: string, params: unknown) {
@@ -48,6 +48,28 @@ async function connect(declaration?: unknown) {
 }
 
 describe("resource host capabilities at request dispatch", () => {
+  it("logs an undeclared call once per page and method, names only, and leaves the answer as it is", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const uri = "ui://cards/logged";
+    const params = { name: "secret-tool", arguments: { note: "page content" } };
+    try {
+      // The second bridge is the same page mounted again.
+      for (let mount = 0; mount < 2; mount += 1) {
+        const card = await connect(["openLinks"], uri);
+        for (let call = 0; call < 2; call += 1) {
+          expect((await card.request("tools/call", params)).error).toEqual({ code: -32601, message: "Method not found" });
+        }
+        expect(await card.request("ui/open-link", { url: "https://example.com" })).toHaveProperty("result");
+        await card.transport.close();
+      }
+      expect(warn.mock.calls).toEqual([[
+        '[mcp-app] "cards" page "ui://cards/logged" called "tools/call", but its hostCapabilities do not declare "serverTools"',
+      ]]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it.each([undefined, [], null, "serverTools", { serverTools: {} }, ["serverTools", null]])("denies raw privileged requests for an undeclared or malformed resource: %j", async (declaration) => {
     const card = await connect(declaration);
     try {

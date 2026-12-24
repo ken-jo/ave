@@ -13,6 +13,6 @@ export interface WindowsTestPlan {
 export function defaultWindowsSuites(collected: readonly string[]): string[];
 export function tierWindowsSuites(collected: readonly string[], tiers: readonly WindowsPlanTier[]): string[];
 export function windowsPlanTiers(value: string | undefined): WindowsPlanTier[];
-export function assertWindowsPlan(plan: unknown, collected: readonly string[], expectedTiers: readonly WindowsPlanTier[], defaultSuites?: readonly string[]): asserts plan is WindowsTestPlan;
+export function assertWindowsPlan(plan: unknown, collected: readonly string[], expectedTiers: readonly WindowsPlanTier[], defaultSuites?: readonly string[], testOnly?: boolean): asserts plan is WindowsTestPlan;
 export function windowsShardFiles(plan: unknown, shard: number, root: string, expectedTiers: readonly WindowsPlanTier[], tier?: "default" | "tiers", eventName?: string, ciPlanPath?: string): string[];
 export function windowsTestCommands(batches: readonly (readonly string[])[], coverage: boolean): { files: string[]; args: string[]; report?: string }[];

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parse } from "yaml";
-import { WINDOWS_TEST_SHARDS, WINDOWS_TEST_WORKERS, WINDOWS_TIER_TEST_SHARDS } from "../../scripts/run-windows-test-list.mjs";
+import { WINDOWS_TEST_WORKERS, WINDOWS_TIER_TEST_SHARDS } from "../../scripts/run-windows-test-list.mjs";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
 import { windowsPowerShellEnv, windowsPowerShellPath } from "../../scripts/lib/windows-powershell-env.mjs";
 
@@ -748,7 +748,16 @@ export function checkWindowsWorkflow(workflow, inspect) {
   if (job.env?.AVE_VITEST_MAX_WORKERS !== String(WINDOWS_TEST_WORKERS)) {
     throw new Error(`${CONTAINED_JOB}: worker count must match the Windows planner`);
   }
-  for (const [testJob, shards, tier] of [[job, WINDOWS_TEST_SHARDS, undefined], [tierJob, WINDOWS_TIER_TEST_SHARDS, "tiers"]]) {
+  // The planner writes the default matrix; each shard refuses a job count other than its plan's.
+  const planStep = jobs.build.steps.find(step => step.id === "windows-plan");
+  if (jobs.build.outputs.windows_shards !== "${{ steps.windows-plan.outputs.shards }}"
+    || !planStep?.run?.startsWith("bun run scripts/plan-windows-tests.ts ")
+    || job.env?.AVE_WINDOWS_TEST_SHARDS !== "${{ strategy.job-total }}") {
+    throw new Error("The Windows matrix must be the plan's and every shard must check its size");
+  }
+  for (const [testJob, shards, tier] of [
+    [job, "${{ fromJSON(needs.build.outputs.windows_shards) }}", undefined], [tierJob, WINDOWS_TIER_TEST_SHARDS, "tiers"],
+  ]) {
     const strategy = testJob?.strategy;
     if (strategy?.["fail-fast"] !== false || Object.keys(strategy.matrix ?? {}).length !== 1
       || JSON.stringify(strategy.matrix.shard) !== JSON.stringify(shards)

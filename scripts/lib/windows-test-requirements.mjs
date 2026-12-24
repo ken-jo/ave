@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { readPlanFile } from "../verify-ci-shard-count.mjs";
-import { includeUnicodeHeadChunks } from "./ci-test-only-selection.mjs";
+import { includeUnicodeHeadChunks, intersectTestOnlyFiles } from "./ci-test-only-selection.mjs";
 
 // A suite is Windows-required when its path names Windows, or when it or a
 // test-support module it imports gates tests to Windows. Every other suite runs
@@ -117,6 +117,11 @@ export function assertWindowsExclusionsPortable(root, suites, selection) {
   if (gated.length > 0) throw new Error(`The Windows selection leaves out suites with Windows-only tests: ${gated.join(", ")}`);
 }
 
+/** Whether the plan is of a pull request that changes test files only. */
+export function isTestOnlyPlan(plan) {
+  return plan?.testOnlyFiles !== undefined;
+}
+
 /**
  * Pull requests with a traced or test-only affected plan run the Windows-required
  * suites plus the plan's affected suites, which include the must-run list. Every
@@ -131,6 +136,11 @@ export function windowsDefaultSelection(root, defaultSuites, eventName, plan) {
   const selection = [...includeUnicodeHeadChunks(defaultSuites.filter(file => required.has(file) || impact.has(file)), defaultSuites)];
   assertWindowsExclusionsPortable(root, defaultSuites, selection);
   return selection;
+}
+
+/** The suites of that selection the shards run: of a test-only pull request only the changed ones. */
+export function windowsShardSuites(root, defaultSuites, eventName, plan) {
+  return intersectTestOnlyFiles(windowsDefaultSelection(root, defaultSuites, eventName, plan), plan?.testOnlyFiles ?? null);
 }
 
 /** The pull request's suite plan, or null when it is missing, unreadable or names an uncollected suite. */

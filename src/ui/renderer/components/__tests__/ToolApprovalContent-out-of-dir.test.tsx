@@ -269,6 +269,17 @@ describe("ToolApprovalContent out-of-allowed-dir — one frame, one decision row
     expect(onDecide).toHaveBeenCalledWith("allow-session", PARENT);
   });
 
+  it("offers the conversation, and nothing that lasts longer, for a file in an always-allowed folder, and saves no record", async () => {
+    const { onDecide, record } = renderCard(makeRequest({ kind: "tool", outOfAllowedDir: undefined, toolName: "write_file", toolCategory: "write", sessionId: "session",
+      requireExplicit: true, persistentAllowAllowed: false, exactRecordAllowed: false, allowedChoices: ["allow-once", "allow-session", "deny-once"] }));
+    const session = screen.getByTestId(TEST_IDS.allowSessionButton);
+    expect(session).toBeEnabled();
+    expect(session).toHaveTextContent("이번 대화");
+    await act(async () => { fireEvent.click(session); });
+    expect(onDecide).toHaveBeenCalledWith("allow-session", undefined);
+    expect(record).not.toHaveBeenCalled();
+  });
+
   it("ignores a proposal for a decision this request does not offer", async () => {
     renderCard(
       makeRequest({ allowedChoices: ["allow-once", "deny-once"] }),

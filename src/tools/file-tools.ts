@@ -36,6 +36,7 @@ import type { PathEffect } from "../permissions/allowed-directories.js";
 import { isPathAllowed } from "../permissions/allowed-directories.js";
 import { canonicalizePathForMatch, caseFoldForMatch, judgedPathNamesOpenedFile } from "../permissions/sensitive-paths.js";
 import { fileTargetSealFailureKey, openSealedReadTarget, TargetIdentityChangedError, type TargetSeal } from "../permissions/target-seal.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { registeredUnattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import { resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { displayHostPath } from "../shared/display-safe-text.js";
@@ -1027,8 +1028,11 @@ export class ReadDocumentTool extends FileTool<typeof ReadDocumentInputSchema> {
 
 export class OpenDocumentTool extends FileTool<typeof OpenDocumentInputSchema> {
   readonly name = "open_document";
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly requiresAttendedStage = true;
+  /** A headless turn has no window to open it in, and its call is refused. */
+  readonly offeredInSession = (): boolean => turnExtensionPolicyContext.getStore()?.headless !== true;
   readonly description =
     "Present a local CSV, TSV, XLSX, XLS, ODS, PDF, PPTX, DOCX, ODT, HWP or HWPX to the user. " +
     "HWP and HWPX require the optional document engine and compatible import runtime, and are not supported on macOS yet. " +
@@ -1258,6 +1262,7 @@ async function storeWriteDiff(ctx: ToolExecutionContext, before: string | null, 
 
 export class WriteFileTool extends FileTool<typeof WriteFileInputSchema> {
   readonly name = "write_file";
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Create or overwrite a UTF-8 text file. Parent directories are created automatically. " +
@@ -1434,6 +1439,7 @@ abstract class TextEditTool<TSchema extends z.ZodTypeAny> extends FileTool<TSche
 
 export class EditFileTool extends TextEditTool<typeof EditFileInputSchema> {
   readonly name = "edit_file";
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Replace exact text in an existing UTF-8 file. Fails when the match is missing or ambiguous. " +
@@ -1482,6 +1488,7 @@ export class EditFileTool extends TextEditTool<typeof EditFileInputSchema> {
 
 export class MultiEditTool extends TextEditTool<typeof MultiEditInputSchema> {
   readonly name = "multi_edit";
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Apply one or more exact text replacements to an existing UTF-8 file, in order. Fails before writing " +

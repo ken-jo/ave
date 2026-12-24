@@ -3,13 +3,15 @@ import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { collectedVitestFiles } from "./lib/vitest-collection.mjs";
 import { NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
-import { readWindowsCiPlan, windowsDefaultSelection } from "./lib/windows-test-requirements.mjs";
+import { isTestOnlyPlan, readWindowsCiPlan, windowsShardSuites } from "./lib/windows-test-requirements.mjs";
 import { assertWindowsPlan, defaultWindowsSuites, tierWindowsSuites, WINDOWS_BATCH_FILE_BUDGET, WINDOWS_TEST_SHARDS, WINDOWS_TEST_WORKERS, WINDOWS_TIER_TEST_SHARDS, windowsPlanTiers, type WindowsPlanTier, type WindowsTestPlan } from "./run-windows-test-list.mjs";
 
 export const WINDOWS_TEST_TIMES = "config/windows-test-times.json";
 // A suite without a timing sample still costs collection and startup.
 const FALLBACK_MS = 1000;
 const BATCH_STARTUP_MS = 2000;
+// A shard of a test-only pull request is worth its runner and its set-up of about 1.5 minutes only beyond this.
+const TEST_ONLY_SHARD_MS = 180_000;
 // Conservative weight estimate for unsampled suites of these fixture families.
 const HEAVY_FAMILY = /^(?:package-lifecycle-repair|mutation-admission|stage-workspaces|stage-unknown-replay)(?:[.-])/u;
 
@@ -70,19 +72,30 @@ function assignShards(ids: readonly number[], files: readonly string[], weight: 
     shard.elapsedMs = elapsedMs;
   }
   return shards.map(({ id, batches, weightMs, elapsedMs }) => ({
-    id, batches: batches.map(batch => batch.files), files: batches.flatMap(batch => batch.files), weightMs, elapsedMs,
+    id, batches: batches.map(batch => batch.files).filter(batch => batch.length > 0), files: batches.flatMap(batch => batch.files), weightMs, elapsedMs,
   }));
 }
 
-export function planWindowsTests(collected: readonly string[], duration: WindowsTestDuration = () => FALLBACK_MS, tiers: readonly WindowsPlanTier[] = [], suites: readonly string[] = defaultWindowsSuites(collected)): WindowsTestPlan {
+/** The fewest shards that stay within the limit, or that end no later than the full matrix would. */
+function assignTestOnlyShards(suites: readonly string[], weight: (file: string) => number) {
+  const longest = (shards: ReturnType<typeof assignShards>) => Math.max(...shards.map(({ elapsedMs }) => elapsedMs));
+  const limit = Math.max(TEST_ONLY_SHARD_MS, longest(assignShards(WINDOWS_TEST_SHARDS, suites, weight)));
+  for (let count = 1; ; count++) {
+    const shards = assignShards(WINDOWS_TEST_SHARDS.slice(0, count), suites, weight);
+    if (longest(shards) <= limit) return shards;
+  }
+}
+
+export function planWindowsTests(collected: readonly string[], duration: WindowsTestDuration = () => FALLBACK_MS, tiers: readonly WindowsPlanTier[] = [], suites: readonly string[] = defaultWindowsSuites(collected), testOnly = false): WindowsTestPlan {
+  const weight = (file: string) => FALLBACK_MS + duration(file);
   const plan = {
     suites: suites.length,
-    shards: assignShards(WINDOWS_TEST_SHARDS, suites, file => FALLBACK_MS + duration(file)),
+    shards: testOnly ? assignTestOnlyShards(suites, weight) : assignShards(WINDOWS_TEST_SHARDS, suites, weight),
     tiers: [...tiers],
     tierShards: tiers.length === 0 ? [] : assignShards(WINDOWS_TIER_TEST_SHARDS, tierWindowsSuites(collected, tiers),
       file => FALLBACK_MS + duration(file, NATIVE_TIER_TESTS.includes(file) ? "native" : undefined)),
   };
-  assertWindowsPlan(plan, collected, tiers, suites);
+  assertWindowsPlan(plan, collected, tiers, suites, testOnly);
   return plan;
 }
 
@@ -109,12 +122,13 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const collected = collectedVitestFiles(root);
   const eventName = process.env.GITHUB_EVENT_NAME;
   const impact = eventName === "pull_request" ? readWindowsCiPlan(root, collected) : null;
-  const suites = windowsDefaultSelection(root, defaultWindowsSuites(collected), eventName, impact);
+  const suites = windowsShardSuites(root, defaultWindowsSuites(collected), eventName, impact);
   const tiers = windowsPlanTiers(process.env.AVE_WINDOWS_TEST_TIERS);
-  const plan = planWindowsTests(collected, windowsTestDurations(times), tiers, suites);
+  const plan = planWindowsTests(collected, windowsTestDurations(times), tiers, suites, isTestOnlyPlan(impact));
   const summary = windowsPlanSummary(plan);
   console.log(summary);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `shards=${JSON.stringify(plan.shards.map(({ id }) => id))}\n`);
   mkdirSync(dirname(resolve(output)), { recursive: true });
   writeFileSync(output, `${JSON.stringify(plan, null, 2)}\n`);
 }

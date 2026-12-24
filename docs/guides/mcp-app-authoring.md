@@ -72,7 +72,7 @@ For an external server, put the declaration on the `resources/read` content item
 
 This is an Ave extension. The [stable `2026-01-26` specification](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/2026-01-26/apps.mdx) and the [current draft](https://github.com/modelcontextprotocol/ext-apps/blob/main/specification/draft/apps.mdx) define `_meta.ui.permissions` for browser features and `McpUiHostCapabilities` for host-to-view negotiation; neither defines this per-resource host-operation declaration or requires granting all operations when it is absent. Browser permissions do not grant host operations. Tool-result metadata and served plugin HTML cannot widen the resource declaration; plugin policy comes from `uiResources[]` in the reviewed manifest.
 
-A declaration only makes the request handler available. Tool visibility, server ownership and all invocation decisions still follow the [permission decision tree](../architecture/permission-decision-tree.md) in its existing order. Panel tools with `readOnlyHint: true` follow its read-only edge under the [read-only tool conditions](#declare-a-read-only-tool) below; other panel calls retain ordinary approval. `message` covers both popup notifications and conversation text, each with its existing delivery policy.
+A declaration only makes the request handler available. Tool visibility, server ownership and all invocation decisions still follow the [permission decision tree](../architecture/permission-decision-tree.md) in its existing order. Panel tools with `readOnlyHint: true` follow its read-only edge under the [read-only tool conditions](#declare-a-read-only-tool) below; calls of an extension page to its own tools follow [the rule below](#your-page-and-your-own-tools); other panel calls retain ordinary approval. `message` covers both popup notifications and conversation text, each with its existing delivery policy.
 
 ### Sidebar and floating placement
 
@@ -111,8 +111,9 @@ A tool that only reads can declare the standard annotation in its top-level tool
 }
 ```
 
-Only `readOnlyHint` is authorable; other annotations are rejected. Omission or
-`false` keeps ordinary approval. Use it for passive status snapshots or a read-only
+Only `readOnlyHint` and `destructiveHint` are authorable; other annotations are
+rejected. Omitting `readOnlyHint` or setting it to `false` keeps ordinary approval
+when the model calls the tool. Use it for passive status snapshots or a read-only
 wait. Omit it if any operation mutates state, sends a message or starts a process.
 Remote reads still use governed network capabilities and can require their own
 network card; a declaration never exempts that effect.
@@ -123,8 +124,22 @@ A read declaration skips only the ordinary tool card. Explicit ask/deny rules,
 protected or secret paths, containment, secret leases, governed network access
 and each actual host effect still pass their existing checks. It cannot authorize
 writes, shell execution or network access. Text inserted into the conversation by an app retains its untrusted
-provenance. A qualifying panel read also runs without a card. Other panel approval
-cards appear in the focused main window,
+provenance.
+
+### Your page and your own tools
+
+When your extension's page calls a tool of the same extension, Ave does not ask:
+installing was the consent. What the tool then does passes where your approved
+background work passes; other effects, folders outside the allowed ones, and a
+person's ask or deny rules still apply. A folder the person picks through
+`hostApi.pickFolders()` counts as allowed for your page until Ave quits.
+
+Write `"annotations": { "destructiveHint": true }` on a tool whose effect cannot be
+undone, and Ave asks each time your page calls it. A manifest with this hint must set
+`requires.minAppVersion` to the first Ave release that knows it, because earlier
+versions refuse the manifest. The hint cannot be combined with `readOnlyHint: true`.
+
+Panel approval cards appear in the focused main window,
 including calls from the floating dock; without a main-window surface, calls that
 need approval fail closed. An iframe click never proves a trusted user gesture.
 

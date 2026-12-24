@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
+import { eventually, SLOW_DISK_TIMEOUTS, writesEnded } from "../../__tests__/support/feature-writes.js";
 import { NO_REMOTE_ENVIRONMENTS } from "../../__tests__/support/no-remote-environments.js";
 import { t } from "../../i18n/runtime.js";
 import type { SecretStore } from "../../lib/protected-secret-store.js";
@@ -17,11 +18,18 @@ import { createOwnComputers } from "../own-computers.js";
 const { hooks, readOwnComputers } = vi.hoisted(() => ({ hooks: [] as Array<() => void>, readOwnComputers: vi.fn(async () => null) }));
 vi.mock("../app-quit.js", () => ({ registerShutdownHook: (_name: string, stop: () => void) => { hooks.push(stop); } }));
 vi.mock("../own-computer-list.js", () => ({ readOwnComputers }));
+vi.mock("../storage/feature-namespace.js", async (importOriginal) => {
+  const { countWrites } = await import("../../__tests__/support/feature-writes.js");
+  return countWrites(await importOriginal());
+});
+vi.setConfig(SLOW_DISK_TIMEOUTS);
 
 const TASK = "Sum up June.";
 /** Host name to loopback port: what a tunnel service does, without its TLS. */
 const routes = new Map<string, number>();
 const cleanups: Array<() => unknown> = [];
+// Before the clean-up below: the last one registered runs first, and it still needs the home.
+setupCommittedAveHome("own-computer-jobs-");
 afterEach(async () => {
   vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -29,7 +37,6 @@ afterEach(async () => {
   Object.assign(address, { office: "office.example.test", moves: false });
   hooks.length = 0;
 });
-setupCommittedAveHome("own-computer-jobs-");
 
 /** The office gets another address at each opening once `moves` is set. */
 const address = { office: "office.example.test", moves: false };
@@ -89,7 +96,11 @@ async function createOffice({ authorizer, canRun = true }: { readonly authorizer
   cleanups.push(async () => {
     close();
     await tunnel.close();
+    // A job that was just starting has its run only after this.
+    await writesEnded();
     for (const run of runs) run.end("over");
+    await eventually(() => expect(runs.filter((run) => run.authority.isCurrent())).toEqual([]));
+    await writesEnded();
   });
   const saved = (id: string) => {
     const file: { jobs: Array<{ id: string; state: string }> } = JSON.parse(readFileSync(join(aveHome(), "tailnet-sharing", "own-computer-jobs.json"), "utf8"));
@@ -147,7 +158,7 @@ async function connectedAfter(started: (office: Awaited<ReturnType<typeof create
     const answer = await send();
     assert(answer.ok, JSON.stringify(answer));
     const { job } = answer;
-    const run = await vi.waitFor(() => { const found = office.runs.find((entry) => entry.id === job.id); assert(found); return found; });
+    const run = await eventually(() => { const found = office.runs.find((entry) => entry.id === job.id); assert(found); return found; });
     expect(run.authority.isCurrent()).toBe(true);
     return { job, run, read: () => laptop.sent.read(id, reports.id, job.id) };
   };
@@ -210,7 +221,7 @@ describe("own computers while sharing over Tailscale is off", () => {
     const cutHere = { state: A2ATaskState.CANCELED, note: t("ownComputerJob.cut") };
     if (then === "ends when the permission is taken back") {
       await expect(off.work.end(mac)).resolves.toBe(true);
-      await vi.waitFor(() => expect(off.saved(job.id)).toMatchObject(cutHere));
+      await eventually(() => expect(off.saved(job.id)).toMatchObject(cutHere));
       return;
     }
     off.close();
@@ -221,9 +232,9 @@ describe("own computers while sharing over Tailscale is off", () => {
     if (isCut) {
       expect(on.saved(job.id)).toEqual(job);
       await expect(on.cut(mac)).resolves.toBe(true);
-      await vi.waitFor(() => expect(on.saved(job.id)).toMatchObject(cutHere));
+      await eventually(() => expect(on.saved(job.id)).toMatchObject(cutHere));
     } else {
-      await vi.waitFor(() => expect(on.runs).toMatchObject([{ id: job.id, text: TASK, projectRoot: folder.path }]));
+      await eventually(() => expect(on.runs).toMatchObject([{ id: job.id, text: TASK, projectRoot: folder.path }]));
       expect(on.runs[0]?.authority.isCurrent()).toBe(true);
     }
   });
@@ -269,7 +280,7 @@ describe("jobs over the tunnel", () => {
     expect(run).toMatchObject({ projectRoot: reports.path, text: TASK, title: `laptop: ${TASK}` });
     await expect(read()).resolves.toMatchObject({ ok: true, job: { phase: "running" } });
     run.end("June: 12");
-    await vi.waitFor(async () => expect(await read()).toMatchObject({ ok: true, job: { phase: "done", result: "June: 12" } }));
+    await eventually(async () => expect(await read()).toMatchObject({ ok: true, job: { phase: "done", result: "June: 12" } }));
     const passed = Buffer.concat(laptop.wire.flatMap(({ sent, answer }) => [sent, answer])).toString("latin1");
     for (const word of [TASK, "June: 12", "a2a", reports.id, "reports"]) expect(passed).not.toContain(word);
   });
@@ -304,8 +315,8 @@ describe("jobs over the tunnel", () => {
     const { job } = answer;
     const read = () => laptop.sent.read(id, reports.id, job.id);
     const seen = { phase: phase === "waits" ? "waiting" : "running", ...(phase === "asks" && { note: t("ownComputerJob.asking") }) };
-    await vi.waitFor(async () => expect(await read()).toMatchObject({ ok: true, job: seen }));
-    await vi.waitFor(() => expect(office.runs).toHaveLength(phase === "waits" ? 0 : 1));
+    await eventually(async () => expect(await read()).toMatchObject({ ok: true, job: seen }));
+    await eventually(() => expect(office.runs).toHaveLength(phase === "waits" ? 0 : 1));
     office.now.canRun = true;
     return { ...sides, job, read };
   }
@@ -324,9 +335,10 @@ describe("jobs over the tunnel", () => {
     const sides = await jobThat(phase);
     const { office, job, read } = sides;
     await endIt(sides);
-    await vi.waitFor(() => expect(office.saved(job.id)).toMatchObject({ state: A2ATaskState.CANCELED, note: t(`ownComputerJob.${why}`), text: "" }));
+    await eventually(() => expect(office.saved(job.id)).toMatchObject({ state: A2ATaskState.CANCELED, note: t(`ownComputerJob.${why}`), text: "" }));
     expect(office.runs.map(({ authority }) => authority.isCurrent())).toEqual(phase === "waits" ? [] : [false]);
     expect(office.stopped).toEqual(phase === "waits" ? [] : [job.id]);
+    await writesEnded();
     expect(JSON.stringify(office.saved(job.id))).not.toContain("too late");
     await expect(read()).resolves.toEqual({ ok: false, error: heard });
   });
@@ -337,7 +349,7 @@ describe("jobs over the tunnel", () => {
     await office.tunnel.open(1);
     await expect(read()).resolves.toMatchObject({ ok: true, job: { phase: "stopped", note: t("ownComputerJob.closed") } });
     await expect(send("m2")).resolves.toMatchObject({ ok: true });
-    await vi.waitFor(() => expect(office.runs).toHaveLength(2));
+    await eventually(() => expect(office.runs).toHaveLength(2));
     expect(office.runs[1]?.authority.isCurrent()).toBe(true);
   });
 
@@ -362,7 +374,7 @@ describe("jobs over the tunnel", () => {
     const { office, job, read } = await jobThat(phase);
     office.close();
     for (const hook of hooks) hook();
-    await vi.waitFor(() => expect(office.saved(job.id)).toMatchObject({ state: A2ATaskState.CANCELED, note: t("ownComputerJob.interrupted"), text: "" }));
+    await eventually(() => expect(office.saved(job.id)).toMatchObject({ state: A2ATaskState.CANCELED, note: t("ownComputerJob.interrupted"), text: "" }));
     expect(office.runs.map(({ authority }) => authority.isCurrent())).toEqual(phase === "waits" ? [] : [false]);
     await expect(read()).resolves.toEqual({ ok: false, error: "no-answer" });
   });
@@ -371,7 +383,7 @@ describe("jobs over the tunnel", () => {
     const { office, job } = await jobThat("waits");
     expect(office.saved(job.id)).toMatchObject({ state: A2ATaskState.SUBMITTED });
     const again = await createOffice();
-    await vi.waitFor(() => expect(again.saved(job.id)).toMatchObject({ state: A2ATaskState.CANCELED, note: t("ownComputerJob.interrupted"), text: "" }));
+    await eventually(() => expect(again.saved(job.id)).toMatchObject({ state: A2ATaskState.CANCELED, note: t("ownComputerJob.interrupted"), text: "" }));
     expect(again.runs).toHaveLength(0);
   });
 
@@ -383,10 +395,10 @@ describe("jobs over the tunnel", () => {
     await again.tunnel.load();
     await expect(again.sent.send(id, reports.id, "m1", TASK)).resolves.toMatchObject({ ok: true, job: { id: job.id } });
     if (phase === "waits") await again.sent.send(id, reports.id, "m2", TASK);
-    const run = await vi.waitFor(() => { const found = office.runs.find((entry) => entry.id === job.id); assert(found); return found; });
+    const run = await eventually(() => { const found = office.runs.find((entry) => entry.id === job.id); assert(found); return found; });
     expect(run.authority.isCurrent()).toBe(true);
     run.end("June: 12");
-    await vi.waitFor(async () => expect(await again.sent.read(id, reports.id, job.id)).toMatchObject({ ok: true, job: { phase: "done", result: "June: 12" } }));
+    await eventually(async () => expect(await again.sent.read(id, reports.id, job.id)).toMatchObject({ ok: true, job: { phase: "done", result: "June: 12" } }));
     expect(office.runs.filter((entry) => entry.id === job.id)).toHaveLength(1);
   });
 
@@ -402,7 +414,7 @@ describe("jobs over the tunnel", () => {
     const { job, run, read } = await start();
     run.refuse("read_file");
     run.fail(`EACCES: permission denied, open '${join(office.paths[0] ?? "", "secret.txt")}'`);
-    await vi.waitFor(async () => expect(await read()).toEqual({ ok: true, job: { id: job.id, phase: "failed", note: t("ownComputerJob.failed"), refused: ["read_file"], result: null } }));
+    await eventually(async () => expect(await read()).toEqual({ ok: true, job: { id: job.id, phase: "failed", note: t("ownComputerJob.failed"), refused: ["read_file"], result: null } }));
   });
 
   it("does not carry a stopped job on when its project comes back or the way opens again", async () => {
@@ -414,7 +426,7 @@ describe("jobs over the tunnel", () => {
     await expect(read()).resolves.toMatchObject({ ok: true, job: { phase: "stopped" } });
     const next = await send("m2");
     assert(next.ok);
-    await vi.waitFor(() => expect(office.runs).toHaveLength(2));
+    await eventually(() => expect(office.runs).toHaveLength(2));
     await office.tunnel.close();
     await office.tunnel.open(1);
     expect(office.runs[1]?.authority.isCurrent()).toBe(false);

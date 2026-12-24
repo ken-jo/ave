@@ -654,7 +654,7 @@ export function ToolApprovalContent({
   const coversSite = request?.toolName === "web_fetch" && request.source === "builtin"
     && request.approvalMemory?.kind === "key" && request.approvalMemory.scope.kind === "origin";
   const fullDecisionModel = useMemo(() => {
-    if (explicitAskRule) return conversationAskDecisionModel(conversationAskOffered);
+    if (explicitAskRule || conversationAskOffered && !isOutOfDir) return conversationAskDecisionModel(conversationAskOffered);
     if (shellRule) return shellDecisionModel(shellRule, runStage);
     if (approvalIsOneShot) {
       return oneShotDecisionModel(finalVerdict === "high" ? "toolApprovalDialog.persistentUnavailableHighRisk" : "toolApprovalDialog.persistentUnavailableOneShot");
@@ -670,7 +670,7 @@ export function ToolApprovalContent({
     }
     return exactDecisionModel({ sessionOnly: rememberIsSessionOnly, hasSession, allowRefusalKey: exactAllowRefusal, denyRefusalKey: exactDenyRefusal, settingsEditing,
       ...(runStage === undefined ? {} : { stage: runStage }), ...(coversSite ? { sessionLabelKey: "toolApprovalDialog.siteAllow" } : {}) });
-  }, [explicitAskRule, conversationAskOffered, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage, coversSite]);
+  }, [explicitAskRule, conversationAskOffered, isOutOfDir, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage, coversSite]);
   const decisionModel = useMemo(() => {
     const offered = request?.offeredRulesOnly ? offeredRulesOnly(fullDecisionModel) : fullDecisionModel;
     return request?.noSavedAllow ? noSavedAllow(offered) : offered;
@@ -862,7 +862,7 @@ export function ToolApprovalContent({
       return;
     }
     if (!decisionModel.options[choice].offered) return;
-    if (request?.explicitAskRule && choice === "allow-session") {
+    if (choice === "allow-session" && conversationAskOffered && !isOutOfDir) {
       void recordThenRespond(null, () => onDecide("allow-session", undefined));
       return;
     }
@@ -918,7 +918,7 @@ export function ToolApprovalContent({
       case "network":
         return;
     }
-  }, [onDecide, recordThenRespond, approvalExtras, decisionModel, outOfDirScopes, request, homeFolderRefused, approvalNotice, tHook, readjudicateSelected]);
+  }, [onDecide, recordThenRespond, approvalExtras, decisionModel, outOfDirScopes, conversationAskOffered, isOutOfDir, request, homeFolderRefused, approvalNotice, tHook, readjudicateSelected]);
 
   const approveDisabledDescriptionId = isUnsupportedElicitationForm || elicitationInvalid
     ? "mcp-elicitation-input-unavailable"

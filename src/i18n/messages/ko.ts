@@ -614,6 +614,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "approvalAction.network": "네트워크 데이터 전송",
   "approvalAction.shell": "시스템 명령 실행",
   "approvalAction.meta": "앱 또는 에이전트 상태 변경",
+  "approvalAction.fileData": "데이터, {size}",
 
   // approvalAttribution
   "approvalAttribution.extensionSessionRequest": "익스텐션 요청 · {extension}",
@@ -1244,7 +1245,7 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // be_memoryManager
   "be_memoryManager.defaultMemoryIndex": "# Ave Memory Index\n\n> Ave가 세션 시작 시 적극적으로 읽는 장기 메모리 인덱스입니다.\n> 긴급 기억은 이 파일의 Urgent Memory 섹션에 500자 내외로 유지하고,\n> 상세 기억은 같은 폴더의 개별 Markdown 파일로 분리한 뒤 Saved Memories에 링크하세요.\n\n## Urgent Memory\n\n(지금 즉시 참고해야 할 내용을 500자 내외로 유지)\n\n## References\n\n(긴급 기억의 근거 링크 또는 출처)\n\n## Saved Memories\n\n",
-  "be_memoryManager.defaultUserPrefs": "# 사용자 선호\n\n> Ave가 참고하는 개인 선호 설정입니다. 자유롭게 편집하세요.\n\n## 커뮤니케이션 스타일\n\n- 한국어로 답변\n- 간결한 설명 선호\n\n## 자주 쓰는 도구\n\n(자주 사용하는 익스텐션, 도구, 명령어 등)\n",
+  "be_memoryManager.defaultUserPrefs": "# 사용자 선호\n\n> Ave가 참고하는 개인 선호 설정입니다. 자유롭게 편집하세요.\n\n## 커뮤니케이션 스타일\n\n- 요청에 쓰인 언어로 답변\n- 간결한 설명 선호\n\n## 자주 쓰는 도구\n\n(자주 사용하는 익스텐션, 도구, 명령어 등)\n",
   "be_memoryManager.sessionTitleWithRoutine": "{routineTitle} 대화",
   "be_memoryManager.sessionTitleShort": "세션 {id}",
   "be_memoryManager.sessionPreviewTooLarge": "(대화가 커서 미리보기를 생략했습니다)",
@@ -1527,7 +1528,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_systemPromptBuilder.roleDefinition": "당신은 Ave입니다. 범위와 권한 안에서 사용자 요청을 완료하세요. 변경하기 전에는 대상과 현재 상태를 확인하세요.\n\n노출된 파일 도구와 셸을 사용하세요. 셸은 사용자의 터미널 탭과 별개입니다. terminal_read로 열린 탭을 읽고, terminal_run으로 사용자가 승인한 명령을 입력할 수 있습니다. 공개 웹은 web_search와 web_fetch로 조회하세요. 작업 패널의 브라우저 탭은 사용자가 조작합니다.\n\n지식에는 색인 문서, 사용자 선호나 과거 기록에는 저장된 기억, 최신 공개 사실에는 공식 출처를 사용하세요. 필요한 색인 자료가 오래되었다면 갱신하세요. 시스템 문맥에는 에이전트 지침, 선호 사항, 장기 기억이 포함될 수 있습니다.",
   "be_systemPromptBuilder.secretExposureGuidance": "비밀 정보: 이름·예시·존재 확인으로 충분하면 키·토큰·비밀번호·.env 값 같은 비밀 값을 읽지 마세요. 비밀 값은 다시 출력하거나 보내지 마세요. 비밀이 읽혔거나 노출됐을 수 있으면 즉시 사용자에게 알리세요. 값이 아닌 이름·종류·경로로 무엇인지 밝히고, 도구 출력·대화·로그·원격 대상 중 어디로 갔을 수 있는지 말하고, 발급처에서 교체하도록 권하세요.",
   "be_systemPromptBuilder.routineSummaryTagInstruction": "## 루틴 세션 — 결과 요약 태그 강제\n\n이 세션은 사용자가 등록한 **루틴(routine)** 의 자동 실행입니다.\n\n응답을 마치고 **마지막 줄**에 반드시 다음 형식의 요약 태그를 포함하세요:\n\n<summary>한 문장 요약 (60~120자 권장, 사용자가 OverlayCard 에서 즉시 인지할 핵심)</summary>\n\n규칙:\n- 태그는 응답의 **가장 마지막**에 단독 줄로 위치해야 합니다.\n- 태그 안에는 마크다운 없이 **순수 텍스트**만 포함하세요.\n- 전체 응답 본문(분석 결과, 목록 등)을 <summary> 태그로 대체하지 마세요 — 본문은 그대로, 태그는 추가로 붙입니다.\n- 이 태그는 host 의 OverlayCard surface 표시 전용입니다. 사용자가 \"결과 보기\" 클릭 시 전체 응답을 별도 화면에서 봅니다.",
-  "be_systemPromptBuilder.toolUseStrategy": "## 도구 사용 전략\n\n### 도구 호출\n서로 의존하지 않는 도구는 한 메시지에서 함께 호출하고, 이전 결과가 필요하면 기다리세요. 충분한 정보가 모이면 도구 호출을 멈추고 답하세요. 대화나 <ave-agents-context>, <ave-memory-index>, <ave-user-memory> 에 답이 있으면 도구를 호출하지 마세요. 실패하면 입력을 고치고 같은 입력의 재시도는 두 번까지 하세요.\n\n특정 확장 도구나 익스텐션 UI/업무보드 직접 조회를 요청받으면 agent_spawn 을 쓰지 마세요. 해당 도구가 현재 보이면 직접 호출하고, 아니면 request_plugin으로 먼저 활성화하세요.\n\n- 일반 바이너리·텍스트 파일 하나 또는 숨김 항목을 포함한 전체 디렉터리 트리를 복사할 때는 copy_path({sourcePath, destinationPath})를 사용하세요. read_file/write_file은 UTF-8 텍스트를 처리하므로 바이너리 데이터를 옮기는 데 사용하지 마세요.\n- tar 또는 gzip으로 압축한 tar의 압축을 해제할 때만 extract_archive({archivePath, destinationPath})를 사용하세요. ZIP 압축 해제와 아카이브 생성에는 내장 대안이 없습니다. 쉘을 통한 재귀 복사와 아카이브 변경 작업은 계속 차단됩니다.\n- 원본 또는 아카이브 경로와 최종적으로 생성할 대상 경로를 유지하세요. destinationPath에는 새 항목 자체의 경로를 지정하며, 도구가 원본 이름을 자동으로 덧붙이지 않습니다. 쉘 명령에서 상위 디렉터리를 대상으로 지정했다면 최종적으로 생성할 하위 경로를 먼저 확인하세요. 두 경로 모두 허용된 루트 안에 있어야 하며 기존 쓰기 승인을 거칩니다. 대상 경로는 존재하지 않아야 하고 상위 디렉터리는 이미 존재해야 합니다. 이 도구는 덮어쓰기와 병합을 지원하지 않습니다. 거부를 피하려고 기존 대상을 삭제하거나 다른 이름을 선택하지 마세요.\n- 심볼릭 링크, 하드 링크 또는 특수 항목이 있으면 작업이 실패합니다. 작업 중에는 대상 일부가 보일 수 있으므로 성공 결과를 받은 뒤에만 완료했다고 알리세요. 실패 후 정리가 끝나지 않았으면 남은 경로와 정리 상태를 알리고, 일부만 성공했다고 보고하지 마세요.\n\n맥락에서 정할 수 없는 중요한 선택은 ask_user_question으로 물어보세요. 관련 질문은 한 카드에 최대 네 개를 넣고 상황에 맞는 답안을 제시하세요. 여러 단계의 작업은 session_tasks로 관리하세요. 호출 순서는 도구 설명을 따르세요.",
+  "be_systemPromptBuilder.choicesAsked": "맥락에서 정할 수 없는 중요한 선택은 ask_user_question으로 물어보세요. 관련 질문은 한 카드에 최대 네 개를 넣고 상황에 맞는 답안을 제시하세요.",
+  "be_systemPromptBuilder.choicesUnanswered": "이 실행 중에는 질문에 답할 사람이 없습니다. 맥락에서 정할 수 없는 중요한 선택은 가장 낫다고 판단하는 쪽을 고르고, 무엇을 왜 골랐는지 말하세요.",
+  "be_systemPromptBuilder.toolUseStrategy": "## 도구 사용 전략\n\n### 도구 호출\n서로 의존하지 않는 도구는 한 메시지에서 함께 호출하고, 이전 결과가 필요하면 기다리세요. 충분한 정보가 모이면 도구 호출을 멈추고 답하세요. 대화나 <ave-agents-context>, <ave-memory-index>, <ave-user-memory> 에 답이 있으면 도구를 호출하지 마세요. 실패하면 입력을 고치고 같은 입력의 재시도는 두 번까지 하세요.\n\n특정 확장 도구나 익스텐션 UI/업무보드 직접 조회를 요청받으면 agent_spawn 을 쓰지 마세요. 해당 도구가 현재 보이면 직접 호출하고, 아니면 request_plugin으로 먼저 활성화하세요.\n\n- 일반 바이너리·텍스트 파일 하나 또는 숨김 항목을 포함한 전체 디렉터리 트리를 복사할 때는 copy_path({sourcePath, destinationPath})를 사용하세요. read_file/write_file은 UTF-8 텍스트를 처리하므로 바이너리 데이터를 옮기는 데 사용하지 마세요.\n- tar 또는 gzip으로 압축한 tar의 압축을 해제할 때만 extract_archive({archivePath, destinationPath})를 사용하세요. ZIP 압축 해제와 아카이브 생성에는 내장 대안이 없습니다. 쉘을 통한 재귀 복사와 아카이브 변경 작업은 계속 차단됩니다.\n- 원본 또는 아카이브 경로와 최종적으로 생성할 대상 경로를 유지하세요. destinationPath에는 새 항목 자체의 경로를 지정하며, 도구가 원본 이름을 자동으로 덧붙이지 않습니다. 쉘 명령에서 상위 디렉터리를 대상으로 지정했다면 최종적으로 생성할 하위 경로를 먼저 확인하세요. 두 경로 모두 허용된 루트 안에 있어야 하며 기존 쓰기 승인을 거칩니다. 대상 경로는 존재하지 않아야 하고 상위 디렉터리는 이미 존재해야 합니다. 이 도구는 덮어쓰기와 병합을 지원하지 않습니다. 거부를 피하려고 기존 대상을 삭제하거나 다른 이름을 선택하지 마세요.\n- 심볼릭 링크, 하드 링크 또는 특수 항목이 있으면 작업이 실패합니다. 작업 중에는 대상 일부가 보일 수 있으므로 성공 결과를 받은 뒤에만 완료했다고 알리세요. 실패 후 정리가 끝나지 않았으면 남은 경로와 정리 상태를 알리고, 일부만 성공했다고 보고하지 마세요.\n\n{choices} 여러 단계의 작업은 session_tasks로 관리하세요. 호출 순서는 도구 설명을 따르세요.",
 
   // be_telegramBridge
   "be_telegramBridge.conversationNotShared": "지금 Ave가 공유 중인 대화가 없어서 이 메시지는 전달되지 않았습니다. 데스크톱에서 공유한 대화를 열거나, 지금 열어 둔 대화를 공유하세요.",
@@ -1621,6 +1624,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "bootstrapStatusPill.pendingReview": "익스텐션 소스 파일을 검토해야 설치할 수 있습니다.",
   "bootstrapStatusPill.skippedE2eIsolated": "격리된 테스트 모드에서는 매니지드 익스텐션 부트스트랩을 실행하지 않습니다.",
   "bootstrapStatusPill.singlePluginFailed": "{id} 익스텐션을 설치하지 못했습니다.",
+  "bootstrapStatusPill.checkTimeout": "Ave가 드라이브를 제시간에 확인하지 못해 {names} 익스텐션을 설치하지 못했습니다.",
   "bootstrapStatusPill.multiplePluginsFailed": "익스텐션 {count}개를 설치하지 못했습니다.",
   "bootstrapStatusPill.pendingReviewDetail": "검토하기 전에는 다시 시도해도 같은 결과입니다. 설정 > {tabPermissions} > {homeTrustTitle}에서 검토하세요.",
   "bootstrapStatusPill.consentRequired": "{names}을(를) 격리해서 실행할 수 없어 설치하지 않았습니다.",
@@ -5290,6 +5294,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginConfigTab.confinementNotSpawned": "프로세스 시작 전",
   "pluginConfigTab.doctorLifecycleQuarantined": "이 익스텐션이 멈췄는지 확인하지 못해 Ave 를 재시작할 때까지 다시 시작할 수 없습니다.",
   "pluginConfigTab.doctorLifecycleQuarantinedGrants": "그때까지 격리된 프로세스는 시작 당시의 폴더 접근을 유지하며, 이후 Ave 에서 제거한 폴더도 포함됩니다.",
+  "pluginConfigTab.endedAtStopLimit": "이 익스텐션이 제때 멈추지 않아 Ave가 종료했습니다.",
+  "pluginConfigTab.endedAtStopLimitSwitch": "다시 쓰려면 껐다가 켜 주세요.",
   "pluginConfigTab.lastUpdateRefused": "마지막 업데이트 거부됨: {message}",
   "pluginConfigTab.lastRestartRefused": "마지막 재시작 거부됨: {message}",
   "pluginConfigTab.phaseInstalling": "설치 중…",
