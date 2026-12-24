@@ -2090,7 +2090,8 @@ export async function queryLoop(
             currentTaskStep: mergedText.trim().slice(0, 2048) ||
               `Assistant round ${roundIndex}: ${toolUsesForExecutor.map((tool) => tool.name).join(", ").slice(0, 2048)}`,
             onTurnDirectoryGrant: (path) => self.addTurnAdditionalDirectory(path),
-            onSessionDirectoryGrant: (path) => self.addSessionAdditionalDirectory(path),
+            onSessionDirectoryGrant: (path, fileWrite) => self.addSessionAdditionalDirectory(path, fileWrite),
+            getSessionFileWriteGrants: () => self.getSessionFileWriteGrants(),
           },
       } satisfies ConversationExecuteOptions;
       const orderedMetaToolHandler: InterceptedMetaToolHandler | undefined =

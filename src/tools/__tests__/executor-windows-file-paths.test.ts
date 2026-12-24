@@ -370,6 +370,29 @@ describe("sealed file targets up to their effects", () => {
     return { result, execute, grants: [...onTurnDirectoryGrant.mock.calls, ...onSessionDirectoryGrant.mock.calls] };
   }
 
+  it("asks once for a folder allowed for the conversation, however its path is written", async () => {
+    entry(OUTSIDE, false);
+    const tool = new WriteFileTool();
+    const execute = vi.spyOn(tool, "execute").mockResolvedValue({ output: "ok", isError: false });
+    const registry = new ToolRegistry();
+    registry.register(tool);
+    const gate = { requestAndWait: answeringRequestAndWait(async (request: ApprovalRequestInput) => {
+      requests.push(request);
+      return { requestId: request.id, choice: "allow-session" as const, rememberPattern: request.outOfAllowedDir?.suggestedParent ?? undefined };
+    }) };
+    const executor = new ToolExecutor(registry, undefined, manager, undefined, gate as never);
+    const granted: Array<{ directory: string; fileWrite: string }> = [];
+    const write = (path: string) => executor.executeAll([{ id: `write-${path}`, name: tool.name, input: { path, content: "changed" } }], {
+      executionCwd: PROJECT, sessionId: "folder-grant", permissionContext: { trustOrigin: "user-keyboard", onTurnDirectoryGrant: vi.fn(),
+        onSessionDirectoryGrant: (directory: string, fileWrite?: string) => { if (fileWrite) granted.push({ directory, fileWrite }); },
+        getSessionFileWriteGrants: () => granted, getAdditionalDirectories: () => granted.map(({ directory }) => directory) },
+    });
+    for (const path of [OUTSIDE, OUTSIDE, OUTSIDE.toLowerCase(), OUTSIDE.replaceAll("\\", "/")]) await write(path);
+    expect(granted.map(({ fileWrite }) => fileWrite)).toEqual(["edit"]);
+    expect(requests).toHaveLength(1);
+    expect(execute).toHaveBeenCalledTimes(4);
+  });
+
   it.each(["allow-once", "allow-session"] as const)("commits no %s folder grant when the target changes while approval is pending", async (choice) => {
     const { result, execute, grants } = await runAnswered(choice, () => entry(OUTSIDE, false, INSIDE));
     expect(requests).toHaveLength(1);

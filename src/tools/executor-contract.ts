@@ -95,6 +95,8 @@ export interface ToolExecutorCallbacks {
   ) => void;
 }
 
+export interface SessionFileWriteGrant { readonly directory: string; readonly fileWrite: string }
+
 export interface ToolPermissionContext {
   /** The host prepared a request-scoped rationale runtime for this invocation. */
   rationaleAvailable?: boolean;
@@ -153,7 +155,10 @@ export interface ToolPermissionContext {
   // Host-detected permission-store corruption; never a tool or wire field.
   permissionStoreError?: string;
   onTurnDirectoryGrant?: (approvedDirectory: string) => void;
-  onSessionDirectoryGrant?: (approvedDirectory: string) => void;
+  /** `fileWrite` is the kind of file write whose card granted the folder; absent for a read or a command. */
+  onSessionDirectoryGrant?: (approvedDirectory: string, fileWrite?: string) => void;
+  /** The folders a file write's card allowed for this conversation, with the kind of write it was about. */
+  getSessionFileWriteGrants?: () => readonly SessionFileWriteGrant[];
 }
 
 // Host-private auth lifecycle must never be visible or supplied through plugin permission data.

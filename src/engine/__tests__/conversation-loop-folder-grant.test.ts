@@ -1,0 +1,124 @@
+// The person allows a file write outside the project for the conversation: the folder card is the only card for that kind of write there.
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
+import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
+import { configureHostResources } from "../../main/host-resources.js";
+import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
+import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
+import { PermissionManager } from "../../permissions/permission-manager.js";
+import { createDynamicTool } from "../../tools/base.js";
+import { DeleteFileTool, EditFileTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
+import { ToolRegistry } from "../../tools/registry.js";
+import type { LLMProvider, StreamEvent } from "../llm/types.js";
+import type { RunTurnOptions } from "../turn/types.js";
+import { ConversationLoop } from "../conversation-loop.js";
+import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
+
+// The test folders lie in the temp folder, which is otherwise always allowed and gets no folder card.
+vi.mock("../../permissions/base-allowed-directories.js", () => ({ POSIX_SHARED_TMP: "/tmp", baseAllowedDirectories: () => [] }));
+beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
+
+const END: StreamEvent[] = [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }];
+const call = (name: string, input: Record<string, unknown> = {}): StreamEvent[] => [{ type: "tool_call", id: randomUUID(), name, input }, { type: "message_complete", stopReason: "tool_use" }];
+
+describe("a folder allowed for the conversation by a file write's card", () => {
+  let root: string, project: string, shared: string;
+  let answer: "allow-session" | "allow-once";
+  type Card = { id: string; toolName: string; outOfAllowedDir?: { suggestedParent?: string } };
+  const folderCards = () => requestAndWait.mock.calls.filter(([request]) => request.outOfAllowedDir !== undefined).length;
+  const requestAndWait = answeringRequestAndWait<Card>((request) => ({ choice: answer,
+    ...(answer === "allow-session" && request.outOfAllowedDir?.suggestedParent ? { rememberPattern: request.outOfAllowedDir.suggestedParent } : {}) }));
+
+  beforeEach(async () => {
+    root = await realpath(await mkdtemp(join(tmpdir(), "ave-folder-grant-")));
+    [project, shared] = [join(root, "project"), join(root, "shared")];
+    for (const folder of [project, shared, join(root, "other"), join(shared, ".git")]) await mkdir(folder);
+    vi.stubEnv("AVE_HOME", join(root, "state"));
+    __resetSessionStoreForTest();
+    requestAndWait.mockClear();
+    answer = "allow-session";
+  });
+  afterEach(async () => { vi.unstubAllEnvs(); __resetSessionStoreForTest(); await cleanupTmpDir(root); });
+
+  function open() {
+    const toolRegistry = new ToolRegistry();
+    for (const tool of [new ReadFileTool(), new WriteFileTool(), new EditFileTool(), new DeleteFileTool()]) toolRegistry.register(tool);
+    toolRegistry.register(createDynamicTool({ name: "web_fetch", source: "builtin", arbitraryEgress: true, description: "page", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "write a file", isError: false }) }));
+    const permissionManager = new PermissionManager(join(root, "permissions.json"));
+    permissionManager.setMode("strict");
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, disableSessionPersistence: true, approvalGate: { requestAndWait } as never }));
+    vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
+    /** One message whose turn makes these calls; returns the tools a card was shown for. */
+    const message = async (calls: StreamEvent[][], options: RunTurnOptions = userKeyboardTurn()): Promise<string[]> => {
+      requestAndWait.mockClear();
+      (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([...calls, END]);
+      await withCodeCheckpoint({ sessionId: loop.sessionId, messageId: randomUUID() }, () => loop.runTurn("save it", undefined, undefined, options));
+      return requestAndWait.mock.calls.map(([request]) => request.toolName);
+    };
+    return { loop, message, permissionManager };
+  }
+  const write = (path: string, content: string = randomUUID()) => call("write_file", { path, content });
+
+  it("asks once, and not again for writes and edits there in later messages", async () => {
+    const { message } = open();
+    const file = join(shared, "a.txt");
+    expect(await message([write(file, "one")])).toEqual(["write_file"]);
+    expect(folderCards()).toBe(1);
+    expect(await message([write(file, "two")])).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe("two");
+    expect(await message([call("edit_file", { path: file, oldText: "two", newText: "three" }), write(join(shared, "sub", "b.txt"))])).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe("three");
+  });
+
+  it("does the same when the owner sends the messages over their remote connection", async () => {
+    const { loop, message } = open();
+    const remote = { inputOrigin: "tailnet-surface" as const, remoteControllerAuthority: remoteConnectionFixture().in(loop.sessionId) };
+    expect(await message([write(join(shared, "a.txt"))], remote)).toEqual(["write_file"]);
+    expect(await message([write(join(shared, "a.txt"))], remote)).toEqual([]);
+    expect(await message([write(join(shared, "a.txt"))])).toEqual([]);
+  });
+
+  it("needs no review in Auto mode either", async () => {
+    const { message, permissionManager } = open();
+    await message([write(join(shared, "a.txt"))]);
+    permissionManager.setMode("auto");
+    const review = vi.spyOn(permissionManager, "dispatchReviewer");
+    expect(await message([write(join(shared, "a.txt"), "two")])).toEqual([]);
+    expect(review).not.toHaveBeenCalled();
+    expect(await readFile(join(shared, "a.txt"), "utf8")).toBe("two");
+  });
+
+  it("covers this folder and this kind of write only, and no protected or secret file", async () => {
+    const { message } = open();
+    await writeFile(join(shared, "old.txt"), "old");
+    await message([write(join(shared, "a.txt"))]);
+    answer = "allow-once";
+    expect(await message([write(join(root, "other", "a.txt"))])).toEqual(["write_file"]);
+    expect(await message([call("delete_file", { path: join(shared, "old.txt") })])).toEqual(["delete_file"]);
+    expect(await message([write(join(shared, ".git", "config"))])).toEqual(["write_file"]);
+    expect(await message([call("web_fetch"), call("read_file", { path: join(shared, "a.txt") }), write(join(shared, "a.txt"))])).toEqual(["write_file"]);
+    expect(await message([write(join(shared, "a.txt"))])).toEqual([]);
+  });
+
+  it("asks again after a once-only answer, in another conversation, and once the folder left the list", async () => {
+    const { loop, message } = open();
+    answer = "allow-once";
+    expect(await message([write(join(shared, "a.txt"))])).toEqual(["write_file"]);
+    expect(await message([write(join(shared, "a.txt"))])).toEqual(["write_file"]);
+    answer = "allow-session";
+    await message([write(join(shared, "a.txt"))]);
+    answer = "allow-once";
+    expect(await open().message([write(join(shared, "a.txt"))])).toEqual(["write_file"]);
+    loop.sessionAdditionalDirectories = [];
+    // A command's card brings the folder back; it said nothing about editing files.
+    loop.addSessionAdditionalDirectory(shared);
+    expect(await message([write(join(shared, "a.txt"))])).toEqual(["write_file"]);
+  });
+});

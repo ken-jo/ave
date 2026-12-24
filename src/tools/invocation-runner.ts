@@ -2459,6 +2459,10 @@ async function runToolInvocationAttempt(
       );
     };
 
+    // What a folder card of this call is about: editing files is one kind, any other file tool its own.
+    const fileWriteKind = isCanonicalFileTool(tool) && invocationCategory === "write"
+      ? isProjectFileEdit({ name: tool.name, source }) ? "edit" : tool.name : undefined;
+
     // Propagate the user's grant lifetime choice up to the conversation
     // loop. The local `applyApprovedDirectory` only widens the *current*
     // invocation's scope; without these callbacks the grant would not
@@ -2485,7 +2489,9 @@ async function runToolInvocationAttempt(
       // The workspace lifecycle already audited and committed the persistent grant.
       if (scope === "always") return;
       const { onSessionDirectoryGrant, onTurnDirectoryGrant } = invocationPermissionContext;
-      const commit = scope === "session" ? onSessionDirectoryGrant ?? onTurnDirectoryGrant : onTurnDirectoryGrant;
+      const commit = scope === "session" && onSessionDirectoryGrant
+        ? (directory: string) => fileWriteKind === undefined ? onSessionDirectoryGrant(directory) : onSessionDirectoryGrant(directory, fileWriteKind)
+        : onTurnDirectoryGrant;
       if (!commit) {
         log.warn(`[permission-scope] ${scope} grant for ${approvedDirectory} will not survive this tool call; no callback is wired`);
       }
@@ -3146,6 +3152,15 @@ async function runToolInvocationAttempt(
       const outOfAllowedTarget = outOfAllowed === null ? null : { ...outOfAllowed,
         realPath: scopeTargets.find((target) => target.filePath === outOfAllowed.filePath)?.runtimePath ?? outOfAllowed.canonicalPath };
       if (!outOfAllowedTarget) {
+        // The person allowed this kind of write in this folder for the conversation; the folder check alone would let it fall to a second card.
+        const granted = fileWriteKind === undefined ? [] : (invocationPermissionContext.getSessionFileWriteGrants?.() ?? [])
+          .filter((grant) => grant.fileWrite === fileWriteKind).map((grant) => grant.directory);
+        if (fileWritePolicy && granted.length > 0 && invocationPermissionContext.headless !== true) {
+          fileWritePolicy.directoryApproved = withLocalityDecision(() => {
+            const directories = sanitizeAllowedDirectories(granted);
+            return scopeTargets.every((target) => isPathAllowed(target.canonicalPath, { directories }));
+          });
+        }
         // A read the directory list would have refused leaves no prompt and
         // no grant behind it, so the audit row is the only record that the
         // asymmetry — not a user authorization — is what admitted it.

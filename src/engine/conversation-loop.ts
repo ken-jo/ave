@@ -11,6 +11,7 @@ import { promptCacheLifetimeMs } from "./llm/vercel/prompt-cache.js";
 import { renderTurnContext, type TurnContextItem } from "../prompts/turn-context.js";
 import { ConversationHistory } from "./conversation-history.js";
 import { ToolExecutor } from "../tools/executor.js";
+import type { SessionFileWriteGrant } from "../tools/executor-contract.js";
 import { endShellSession } from "../tools/shell-tools.js";
 import { disposeSessionFileReads } from "../tools/file-read-state.js";
 import { isActiveSandboxFilesystemContainedForPluginEffects } from "../permissions/sandbox-capability.js";
@@ -262,6 +263,8 @@ export class ConversationLoop {
   sessionActivatedPluginIds = new Set<string>();
   sessionToolSearches = 0;
   sessionAdditionalDirectories: string[] = [];
+  /** Which of those folders a file write's card granted, and for which kind of write. */
+  private sessionFileWriteGrants: SessionFileWriteGrant[] = [];
 
   turnAdditionalDirectories: string[] = [];
 
@@ -980,7 +983,13 @@ export class ConversationLoop {
     return this.wouldWorkspaceRootRemovalAbortTurn(root, options) ? 1 : 0;
   }
 
-  addSessionAdditionalDirectory(path: string): void {
+  /** A folder that left the session list takes its write grants with it. */
+  getSessionFileWriteGrants(): readonly SessionFileWriteGrant[] {
+    return this.sessionFileWriteGrants.filter(({ directory }) => this.sessionAdditionalDirectories.includes(directory));
+  }
+
+  addSessionAdditionalDirectory(path: string, fileWrite?: string): void {
+    this.sessionFileWriteGrants = [...this.getSessionFileWriteGrants(), ...(fileWrite === undefined ? [] : [{ directory: path, fileWrite }])];
     if (!this.sessionAdditionalDirectories.includes(path)) {
       this.sessionAdditionalDirectories.push(path);
       // Every session-list mutation must notify permission views in other windows.
