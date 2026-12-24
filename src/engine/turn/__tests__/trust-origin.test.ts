@@ -178,6 +178,10 @@ describe("onlyFileReadsAddedContent", () => {
     expect(onlyFileReadsAddedContent({ ...turn, inputOrigin: "queue-auto", keyboardVerified: false, taintReasons: new Set(["non-keyboard-origin"]) })).toBe(true);
   });
 
+  it("holds after a web or extension call the host refused before it ran, which only the memory rule counts", () => {
+    expect(onlyFileReadsAddedContent({ ...turn, taintReasons: new Set(["external-tool-result"]) })).toBe(true);
+  });
+
   it.each<[string, Partial<typeof turn> | Record<string, unknown>]>([
     ["an unverified origin", { inputOrigin: "surface-user", keyboardVerified: false }],
     ["a queued message with an attachment", { inputOrigin: "queue-auto", keyboardVerified: false, taintReasons: new Set(["non-keyboard-origin", "attachment"]) }],
@@ -187,8 +191,7 @@ describe("onlyFileReadsAddedContent", () => {
     ["an agent's message", { trustOrigin: "agent-message" }],
     ["an approval reason", { approvalReasonPrefix: "A remote agent asked for this." }],
     ["a staged source", { stagedOrigin: "app:cards" }],
-    ["external tool output", { taintReasons: new Set(["external-tool-result"]) }],
-    ["saved memory", { tookOtherContent: true }],
+    ["external tool output, saved memory or an open command", { tookOtherContent: true }],
   ])("does not hold with %s", (_name, change) => {
     expect(onlyFileReadsAddedContent({ ...turn, ...change } as typeof turn)).toBe(false);
   });
