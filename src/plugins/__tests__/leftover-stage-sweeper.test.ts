@@ -153,9 +153,18 @@ describe("sweepLeftoverStageDirs", () => {
     const stuck = `.acme.stage-${UUID}`;
     seedDir(stuck);
     seedDir(`.beta.stage-${UUID}`);
-    vi.mocked(discardMarketplaceScratch).mockRejectedValueOnce(Object.assign(new Error("in use"), { code: "EBUSY" }));
+    const remove = vi.mocked(discardMarketplaceScratch);
+    const original = remove.getMockImplementation();
+    remove.mockImplementation(async (path) => {
+      if (basename(path) === stuck) throw Object.assign(new Error("in use"), { code: "EBUSY" });
+      await original?.(path);
+    });
 
-    await (await sweepLeftoverStageDirs(pluginsRoot, owner)).removal;
+    try {
+      await (await sweepLeftoverStageDirs(pluginsRoot, owner)).removal;
+    } finally {
+      if (original) remove.mockImplementation(original);
+    }
 
     expect(readdirSync(pluginsRoot)).toEqual([stuck]);
     expect(warn).toHaveBeenCalledTimes(1);

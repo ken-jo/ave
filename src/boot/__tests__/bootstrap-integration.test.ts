@@ -499,7 +499,11 @@ vi.mock("../../work-board/work-memory.js", () => ({
 }));
 
 vi.mock("../../plugins/marketplace.js", () => ({
-  PluginMarketplaceService: class {},
+  PluginMarketplaceService: class {
+    constructor() {
+      h.rec("extensionStoreCreated");
+    }
+  },
 }));
 vi.mock("../../plugins/plugin-artifact-store.js", () => ({
   PluginArtifactStore: class {},
@@ -950,6 +954,8 @@ describe("bootstrap() integration lock", () => {
     assertBefore("tombstonesSwept", "startPlugins");
     // A failed sweep does not stop boot; the tombstone sweep deletes what it renamed.
     assertBefore("leftoverStagesSwept", "tombstonesSwept");
+    // No install or update can begin before the store exists; a later sweep could take its stage for a leftover.
+    assertBefore("leftoverStagesSwept", "extensionStoreCreated");
     assertBefore("socketDiscardSwept", "startPlugins");
     // Copy state from data/ to storage/ before confined processes start; plugin loading refuses unmigrated roots.
     assertBefore("hostStorageMigrated", "initPluginRuntime");
