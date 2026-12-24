@@ -358,18 +358,6 @@ async function main() {
         runtime: tailnetPairedSharingRuntime,
         getCurrentConversationId,
       });
-      // Its own failure must not take the phone connection down.
-      ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(), tunnelHost: ngrokComputerHost, async keepConversation(id, title) {
-        const { sessions } = services.memoryManager;
-        if (sessions.hasSessionTranscript(id)) return;
-        await sessions.saveSession(id, []);
-        await sessions.saveSessionMetadata(id, { sessionKind: "main", title, ...services.findLoopBySessionId(id)?.getSessionProjectContext() });
-      } })
-        .catch((err: unknown) => {
-          log.error({ err }, "pairing own computers is unavailable");
-          return undefined;
-        });
-      if (isAppQuitRequested()) return;
     }
   } catch (err) {
     tailnetPairedSharingBootstrapUnavailable = true;
@@ -378,6 +366,19 @@ async function main() {
       "tailnet paired sharing failed to initialize; owner controls and listener stay unavailable",
     );
   }
+  if (isAppQuitRequested()) return;
+
+  // Without Tailscale it offers the way through the tunnel only. Its own failure takes nothing else down.
+  ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime?.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(), tunnelHost: ngrokComputerHost, async keepConversation(id, title) {
+    const { sessions } = services.memoryManager;
+    if (sessions.hasSessionTranscript(id)) return;
+    await sessions.saveSession(id, []);
+    await sessions.saveSessionMetadata(id, { sessionKind: "main", title, ...services.findLoopBySessionId(id)?.getSessionProjectContext() });
+  } })
+    .catch((err: unknown) => {
+      log.error({ err }, "pairing own computers is unavailable");
+      return undefined;
+    });
   if (isAppQuitRequested()) return;
 
   let telegramConnectionService:

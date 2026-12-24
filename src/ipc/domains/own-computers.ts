@@ -45,16 +45,16 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
     computers.cancel();
     return true;
   });
-  change(allow, ({ receiver }, { id }) => isId(id) && receiver.allow(id));
-  change(decline, ({ receiver }, { id }) => isId(id) && receiver.decline(id));
+  change(allow, ({ receiver }, { id }) => isId(id) && (receiver?.allow(id) ?? false));
+  change(decline, ({ receiver }, { id }) => isId(id) && (receiver?.decline(id) ?? false));
   change(cut, (computers, { id }) => isId(id) && computers.cut(id));
 
   handleChange(open, async ({ id }: CommandBody): Promise<OwnComputerOpened> => {
     if (!ownComputers?.views || !isId(id)) return { ok: false, error: "not-available" };
     return ownComputers.views.open(id).catch(() => ({ ok: false as const, error: "no-answer" as const }));
   }, undefined, needsGesture);
-  change(allowEnvironment, ({ receiver }, { id }) => isId(id) && receiver.allowEnvironment(id));
-  change(declineEnvironment, ({ receiver }, { id }) => isId(id) && receiver.declineEnvironment(id));
+  change(allowEnvironment, ({ receiver }, { id }) => isId(id) && (receiver?.allowEnvironment(id) ?? false));
+  change(declineEnvironment, ({ receiver }, { id }) => isId(id) && (receiver?.declineEnvironment(id) ?? false));
 
   change(allowWork, ({ work }, { computerId, folderIds }) => isId(computerId) && Array.isArray(folderIds) && folderIds.every(isId) && work.allow(computerId, folderIds));
   change(endWork, ({ work }, { computerId }) => isId(computerId) && work.end(computerId));

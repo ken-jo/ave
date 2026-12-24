@@ -1,6 +1,7 @@
 /** Both sides of the person's own computers, as the settings page and the listener use them. */
 import { createHostSecretStore } from "../lib/host-secret-store.js";
 import { createLogger } from "../lib/logger.js";
+import type { SecretStore } from "../lib/protected-secret-store.js";
 import { A2ATaskState, isA2ATerminalTaskState } from "../shared/a2a.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { RemoteEnvironmentIngress } from "../api/tailnet-remote-environment.js";
@@ -16,7 +17,7 @@ import { sendToOwnComputer } from "./own-computer-client.js";
 import { createOwnComputerAddress } from "./own-computer-address.js";
 import { readOwnComputers } from "./own-computer-list.js";
 import { createOwnComputerReceiver, type OwnComputerReceiver } from "./own-computer-receiver.js";
-import { openOwnComputerRecords } from "./own-computer-records.js";
+import { openOwnComputerRecords, type OwnComputerRecords } from "./own-computer-records.js";
 import { createOwnComputerSender, type OwnComputerSender } from "./own-computer-sender.js";
 import { createOwnComputerTunnel, type OwnComputerTunnel, type OwnComputerTunnelHost } from "./own-computer-tunnel.js";
 import { createRemoteEnvironmentAdmission } from "./remote-environment-admission.js";
@@ -33,7 +34,8 @@ interface RemoteEnvironmentViews {
 }
 
 export interface OwnComputers {
-  readonly receiver: OwnComputerReceiver;
+  /** Pairing over Tailscale; absent while sharing over it is off. */
+  readonly receiver?: OwnComputerReceiver;
   /** Null where no tunnel can be started. */
   readonly tunnel: OwnComputerTunnel | null;
   snapshot(): Promise<OwnComputersSnapshot>;
@@ -41,8 +43,8 @@ export interface OwnComputers {
   cancel(): void;
   /** Who may hand work to this computer; a decision apart from the pairing. */
   readonly work: WorkPermissions;
-  /** Answers what a paired computer asks about jobs. */
-  readonly answerJobs: AnswerPaired;
+  /** Answers what a computer paired over Tailscale asks about jobs. */
+  readonly answerJobs?: AnswerPaired;
   /** Shows other computers here. */
   readonly views?: RemoteEnvironmentViews;
   /** Lets paired computers open this one as a work environment; absent while nothing answers them. */
@@ -60,8 +62,9 @@ export interface OwnComputers {
   subscribe(listener: () => void): () => void;
 }
 
-export async function createOwnComputers({ authorizer, encryption, jobRunner, keepConversation, tunnelHost, answerEnvironment, createViews }: {
-  readonly authorizer: TailnetPairedSharingRuntime["authorizer"];
+interface OwnComputersOptions {
+  /** Absent while sharing over Tailscale is off: Tailscale is then not even asked for its status. */
+  readonly authorizer?: TailnetPairedSharingRuntime["authorizer"];
   readonly encryption: SecretEncryption;
   readonly jobRunner: () => JobRunner | undefined;
   readonly keepConversation: (id: string, title: string) => Promise<void>;
@@ -69,8 +72,15 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
   /** Both absent: no computer opens another one. */
   readonly answerEnvironment?: RemoteEnvironmentIngress["answer"];
   readonly createViews?: (sender: Pick<OwnComputerSender, "open">) => RemoteEnvironmentViews;
-}): Promise<OwnComputers> {
-  const records = await openOwnComputerRecords();
+}
+
+/** What only the way over Tailscale has: its pairing, and opening another computer. */
+function createTailscaleSide({ authorizer, records, secrets, permitted, answerEnvironment, createViews }: Pick<OwnComputersOptions, "answerEnvironment" | "createViews"> & {
+  readonly authorizer: TailnetPairedSharingRuntime["authorizer"];
+  readonly records: OwnComputerRecords;
+  readonly secrets: SecretStore;
+  readonly permitted: WorkPermissions["peer"];
+}) {
   const receiver = createOwnComputerReceiver({
     records,
     computers: readOwnComputers,
@@ -80,16 +90,63 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
       return login === null ? null : authorizer.actorIdFor(login);
     },
   });
-  const secrets = await createHostSecretStore(encryption);
   const sender = createOwnComputerSender({ records, computers: readOwnComputers, secrets, send: sendToOwnComputer });
   authorizer.subscribe(receiver.prune);
+  const ownAddress = createOwnComputerAddress(readOwnComputers);
+  void ownAddress.read();
+  const admission = createRemoteEnvironmentAdmission({ receiver });
+  records.subscribe(admission.refresh);
+  const views = createViews?.(sender);
+  records.subscribe(() => views?.keep(records.current().outgoing.map(({ id }) => id)));
+  const remoteEnvironment: RemoteEnvironmentIngress | undefined = answerEnvironment && {
+    admission, origin: ownAddress.known, answer: answerEnvironment,
+    async ticket(id) {
+      if (!receiver.mayOpenEnvironment(id)) return { ok: false, error: "needs-consent" };
+      return await ownAddress.read() === null ? { ok: false, error: "unavailable" } : { ok: true, ticket: admission.ticket(id) };
+    },
+  };
+  return {
+    receiver,
+    sender,
+    views,
+    way: createTailscaleWay({ access: sender.access, address: ownAddress.known, permitted }),
+    remoteEnvironment,
+    async read() {
+      await authorizer.probeOwnerIdentity();
+      receiver.prune();
+      const list = await readOwnComputers();
+      const { incoming, outgoing } = records.current();
+      const asking = sender.pairing();
+      return {
+        available: list?.others.map(({ nodeId, name, online }) => ({ nodeId, name, online, paired: outgoing.some((computer) => computer.nodeId === nodeId) })) ?? null,
+        outgoing: outgoing.map(({ id, nodeId, name }) => {
+          const now = list?.others.find((computer) => computer.nodeId === nodeId);
+          const state = sender.state(id);
+          return { id, name: now?.name ?? name, state: now?.online || state === "ended" ? state : "offline" as const, origin: now?.online ? now.origin : null };
+        }),
+        incoming: incoming.map(({ id, name, lastUsedAt }) => ({ id, name, lastUsedAt })),
+        canOpen: views !== undefined,
+        environmentRequest: receiver.environmentRequest(),
+        asking: asking && { name: asking.name, digits: asking.digits, failure: asking.failure },
+        request: receiver.waiting(),
+      };
+    },
+  };
+}
+
+const NO_TAILSCALE = { available: null, outgoing: [], incoming: [], canOpen: false, environmentRequest: null, asking: null, request: null } as const;
+
+export async function createOwnComputers({ authorizer, encryption, jobRunner, keepConversation, tunnelHost, answerEnvironment, createViews }: OwnComputersOptions): Promise<OwnComputers> {
+  const records = await openOwnComputerRecords();
+  const secrets = await createHostSecretStore(encryption);
   let checkedAt = 0;
 
   const listeners = new Set<() => void>();
   const changed = () => { for (const listener of [...listeners]) listener(); };
   records.subscribe(changed);
-  const work = await openWorkPermissions({
-    connectedName: ({ computerId }) => receiver.pairedName(computerId),
+  const tailscale = authorizer && createTailscaleSide({ authorizer, records, secrets, permitted: (id) => work.peer(id), answerEnvironment, createViews });
+  const work: WorkPermissions = await openWorkPermissions({
+    connectedName: ({ computerId }) => tailscale?.receiver.pairedName(computerId) ?? null,
     folderPaths: () => registeredWorkspaceRoots().filter(({ isDefault }) => !isDefault).map(({ path }) => path),
   });
   const tunnelListeners = new Set<() => void>();
@@ -108,75 +165,52 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
   // Over the tunnel the pairing is the permission, so giving one up ends both.
   tunnel?.way.receive(createOwnComputerJobAgent(jobs, tunnel.way.address, async (id) => tunnel.cut(id)));
   work.subscribe(changed);
-  records.subscribe(work.refresh);
-  const ownAddress = createOwnComputerAddress(readOwnComputers);
-  void ownAddress.read();
-  const way = createTailscaleWay({ access: sender.access, address: ownAddress.known, permitted: work.peer });
-  way.receive(createOwnComputerJobAgent(jobs, way.address, work.end));
-  const given = await openGivenWork({ client: createOwnComputerJobClient(way), computers: () => records.current().outgoing, keepConversation, changed });
+  tailscale?.way.receive(createOwnComputerJobAgent(jobs, tailscale.way.address, work.end));
+  const given = await openGivenWork({
+    client: createOwnComputerJobClient(tailscale?.way ?? { send: async () => null }), computers: () => records.current().outgoing, keepConversation, changed,
+  });
   records.subscribe(given.refresh);
   given.refresh();
-  work.refresh();
+  if (tailscale) {
+    // While sharing is off nothing is connected, and that takes no permission away: it counts again once sharing is on.
+    records.subscribe(work.refresh);
+    work.refresh();
+  }
   jobs.refresh();
-  const admission = createRemoteEnvironmentAdmission({ receiver });
-  records.subscribe(admission.refresh);
-  const views = createViews?.(sender);
-  records.subscribe(() => views?.keep(records.current().outgoing.map(({ id }) => id)));
 
   return {
-    receiver,
+    receiver: tailscale?.receiver,
     tunnel,
     work,
-    answerJobs: way.answer,
+    answerJobs: tailscale?.way.answer,
     given,
     stopJob: async (id) => await jobs.stop(id, "here") !== "unknown",
     undoJob: jobs.undo,
-    ...(views ? { views } : {}),
-    ...(answerEnvironment ? { remoteEnvironment: {
-        admission, origin: ownAddress.known, answer: answerEnvironment,
-        async ticket(id: string) {
-          if (!receiver.mayOpenEnvironment(id)) return { ok: false, error: "needs-consent" };
-          return await ownAddress.read() === null ? { ok: false, error: "unavailable" } : { ok: true, ticket: admission.ticket(id) };
-        },
-      } } : {}),
+    views: tailscale?.views,
+    remoteEnvironment: tailscale?.remoteEnvironment,
     async snapshot() {
-      await authorizer.probeOwnerIdentity();
-      receiver.prune();
-      const list = await readOwnComputers();
-      if (Date.now() - checkedAt >= CHECK_AGAIN_MS) {
+      const paired = await tailscale?.read() ?? NO_TAILSCALE;
+      if (tailscale && Date.now() - checkedAt >= CHECK_AGAIN_MS) {
         checkedAt = Date.now();
-        void sender.check().then(given.check).catch((err: unknown) => log.warn({ err }, "own computers could not be asked"));
+        void tailscale.sender.check().then(given.check).catch((err: unknown) => log.warn({ err }, "own computers could not be asked"));
       }
-      const { incoming, outgoing } = records.current();
-      const online = (nodeId?: string) => list?.others.find((computer) => computer.nodeId === nodeId);
-      const stateOf = (id: string) => online(outgoing.find((computer) => computer.id === id)?.nodeId)?.online || sender.state(id) === "ended" ? sender.state(id) : "offline";
-      const asking = sender.pairing();
-      const request = receiver.waiting();
       return {
-        available: list?.others.map(({ nodeId, name, online }) => ({ nodeId, name, online, paired: outgoing.some((computer) => computer.nodeId === nodeId) })) ?? null,
-        outgoing: outgoing.map(({ id, nodeId, name }) => {
-          const now = online(nodeId);
-          return { id, name: now?.name ?? name, state: stateOf(id), origin: now?.online ? now.origin : null };
-        }),
-        incoming: incoming.map(({ id, name, lastUsedAt }) => ({
-          id, name, lastUsedAt,
-        })),
-        work: work.current().map(({ computerId }) => ({ computerId, folders: work.peer(computerId)?.folders.map(({ name }) => name) ?? [] })),
+        ...paired,
+        work: tailscale ? work.current().map(({ computerId }) => ({ computerId, folders: work.peer(computerId)?.folders.map(({ name }) => name) ?? [] })) : [],
         jobs: jobs.all().filter(({ state, undoable }) => !isA2ATerminalTaskState(state) || undoable).map(({ id, computerId, computer, folder, title, state, undoable }) => ({
           id, computerId, computer, folder, title, undoable: undoable ?? 0,
           state: isA2ATerminalTaskState(state) ? "over" : state === A2ATaskState.WORKING ? "running" : "waiting",
         })),
-        workers: given.workers().map(({ computerId, name, folders }) => ({ computerId, name, folders, state: stateOf(computerId) })),
+        workers: given.workers().flatMap(({ computerId, name, folders }) => {
+          const computer = paired.outgoing.find(({ id }) => id === computerId);
+          return computer ? [{ computerId, name, folders, state: computer.state }] : [];
+        }),
         projects: work.projects(),
-        canOpen: views !== undefined,
-        environmentRequest: receiver.environmentRequest(),
-        asking: asking && { name: asking.name, digits: asking.digits, failure: asking.failure },
-        request,
       };
     },
-    ask: (nodeId) => { void sender.start(nodeId); },
-    cancel: sender.cancel,
-    cut: async (id) => await receiver.cut(id, "here") || await sender.cut(id),
+    ask: (nodeId) => { void tailscale?.sender.start(nodeId); },
+    cancel: () => tailscale?.sender.cancel(),
+    cut: async (id) => tailscale !== undefined && (await tailscale.receiver.cut(id, "here") || await tailscale.sender.cut(id)),
     close() {
       jobs.close();
       given.dispose();

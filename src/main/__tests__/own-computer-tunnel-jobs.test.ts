@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
@@ -13,9 +13,9 @@ import { createOwnComputerTunnel, type OwnComputerTunnelHost } from "../own-comp
 import { TUNNEL_SESSION_LIFETIME_MS } from "../own-computer-tunnel-receiver.js";
 import { createOwnComputers } from "../own-computers.js";
 
-const { hooks } = vi.hoisted(() => ({ hooks: [] as Array<() => void> }));
+const { hooks, readOwnComputers } = vi.hoisted(() => ({ hooks: [] as Array<() => void>, readOwnComputers: vi.fn(async () => null) }));
 vi.mock("../app-quit.js", () => ({ registerShutdownHook: (_name: string, stop: () => void) => { hooks.push(stop); } }));
-vi.mock("../own-computer-list.js", () => ({ readOwnComputers: async () => null }));
+vi.mock("../own-computer-list.js", () => ({ readOwnComputers }));
 
 const TASK = "Sum up June.";
 /** Host name to loopback port: what a tunnel service does, without its TLS. */
@@ -41,7 +41,7 @@ const hostOf = (computerName: string): OwnComputerTunnelHost => ({
 
 type Run = Parameters<JobRunner["runOwnComputerJob"]>[0] & { end(summary: string): void; fail(error: string): void; refuse(tool: string): void };
 
-/** The computer that does the work, put together as the app does it. */
+/** The computer that does the work, put together as the app does it while sharing over Tailscale is off. */
 async function createOffice() {
   const paths: string[] = [];
   for (const name of ["shop-api", "reports"]) {
@@ -68,8 +68,7 @@ async function createOffice() {
     },
     listRunStatuses: () => now.asks ? [{ status: "waiting" } as ReturnType<JobRunner["listRunStatuses"]>[number]] : [],
   };
-  const { tunnel, close } = await createOwnComputers({
-    authorizer: { subscribe: () => () => undefined } as unknown as Parameters<typeof createOwnComputers>[0]["authorizer"],
+  const computers = await createOwnComputers({
     encryption: {
       isAsyncEncryptionAvailable: async () => true,
       getSelectedStorageBackend: () => "unknown",
@@ -78,6 +77,7 @@ async function createOffice() {
     },
     jobRunner: () => now.canRun ? runner : undefined, tunnelHost: hostOf("office"), keepConversation: async () => undefined,
   });
+  const { tunnel, close } = computers;
   assert(tunnel);
   cleanups.push(async () => {
     close();
@@ -88,7 +88,7 @@ async function createOffice() {
     const file: { jobs: Array<{ id: string; state: string }> } = JSON.parse(readFileSync(join(aveHome(), "tailnet-sharing", "own-computer-jobs.json"), "utf8"));
     return file.jobs.find((job) => job.id === id);
   };
-  return { tunnel, close, runs, now, stopped, paths, saved };
+  return { ...computers, tunnel, runs, now, stopped, paths, saved };
 }
 
 /** The computer that hands work over, with everything it puts on the wire. */
@@ -144,6 +144,34 @@ async function connected() {
   return { office, laptop, id, shop, reports, pair, send, start };
 }
 type Sides = Awaited<ReturnType<typeof connected>>;
+
+describe("own computers while sharing over Tailscale is off", () => {
+  it("asks nothing of Tailscale, listens only once opened, and keeps what was agreed over Tailscale for later", async () => {
+    const folder = join(aveHome(), "tailnet-sharing");
+    mkdirSync(folder, { recursive: true });
+    const [mac, desk] = [crypto.randomUUID(), crypto.randomUUID()];
+    const given = { id: "g1", conversationId: "c1", computerId: desk, computerName: "desk", folder: { id: "f1", name: "reports" }, text: TASK, createdAt: 1, job: null, reached: true };
+    const agreed = {
+      "own-computers.json": { version: 1, incoming: [{ id: mac, nodeId: "n1", name: "mac", actorId: `tailnet:${"a".repeat(64)}`, keyDigest: "b".repeat(64), pairedAt: 1, lastUsedAt: Date.now() }], outgoing: [{ id: desk, nodeId: "n2", name: "desk", pairedAt: 1 }] },
+      "work-permissions.json": { version: 1, permissions: [{ computerId: mac, way: "tailscale", folders: [join(aveHome(), "reports")], allowedAt: 1 }] },
+      "given-work.json": { version: 1, workers: [{ computerId: desk, name: "desk", folders: [given.folder] }], jobs: [given] },
+    };
+    for (const [name, content] of Object.entries(agreed)) writeFileSync(join(folder, name), JSON.stringify(content));
+
+    const office = await createOffice();
+    await expect(office.snapshot()).resolves.toMatchObject({ available: null, outgoing: [], incoming: [], work: [], workers: [], canOpen: false, asking: null, request: null });
+    expect(office.tunnel.state().state).toBe("closed");
+    expect(routes.size).toBe(0);
+    await expect(office.tunnel.open(1)).resolves.toBeNull();
+    expect(routes.size).toBe(1);
+    office.ask("n2");
+    await expect(office.cut(mac)).resolves.toBe(false);
+    expect(office.given.jobs("c1")).toEqual([given]);
+    expect(office.work.current()).toEqual(agreed["work-permissions.json"].permissions);
+    expect(readOwnComputers).not.toHaveBeenCalled();
+    for (const [name, content] of Object.entries(agreed)) expect(JSON.parse(readFileSync(join(folder, name), "utf8")), name).toEqual(content);
+  });
+});
 
 describe("jobs over the tunnel", () => {
   it("hands a job over sealed, runs it in its folder and brings the result back", async () => {
