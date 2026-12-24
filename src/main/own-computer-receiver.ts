@@ -29,8 +29,6 @@ interface PairingRequest {
   readonly own: PairingKeyPair;
   readonly nonce: string;
   readonly expiresAt: number;
-  /** Its card says that allowing opens this whole computer. Fixed now, so that no consent is kept for a sentence nobody saw. */
-  readonly environment: boolean;
   readonly state: "unconfirmed" | "waiting" | "saving" | "allowed" | "declined";
   readonly digits?: string;
   readonly keyDigest?: string;
@@ -41,8 +39,6 @@ interface WaitingPairingRequest {
   readonly id: string;
   readonly name: string;
   readonly digits: string;
-  /** The card must say that allowing opens this whole computer. */
-  readonly environment: boolean;
 }
 
 export interface OwnComputerReceiver {
@@ -71,11 +67,9 @@ export interface OwnComputerReceiver {
   prune(): void;
 }
 
-export function createOwnComputerReceiver({ records, computers, ownerActorId, offersEnvironment = false, now = Date.now }: {
+export function createOwnComputerReceiver({ records, computers, ownerActorId, now = Date.now }: {
   readonly records: OwnComputerRecords;
   readonly computers: () => Promise<OwnComputerList | null>;
-  /** Paired computers can open this one as a work environment. */
-  readonly offersEnvironment?: boolean;
   readonly ownerActorId: () => TailnetShareActorId | null;
   readonly now?: () => number;
 }): OwnComputerReceiver {
@@ -142,7 +136,7 @@ export function createOwnComputerReceiver({ records, computers, ownerActorId, of
       const nonce = newPairingNonce();
       const facts = { askingKey: publicKey, receivingKey: own.publicKey, askingNodeId: nodeId, receivingNodeId: list.self.nodeId };
       const id = randomUUID();
-      requests.set(id, { id, name: asking.name, actorId, facts, own, nonce, expiresAt: now() + UNCONFIRMED_LIFETIME_MS, environment: offersEnvironment, state: "unconfirmed" });
+      requests.set(id, { id, name: asking.name, actorId, facts, own, nonce, expiresAt: now() + UNCONFIRMED_LIFETIME_MS, state: "unconfirmed" });
       return { ok: true, id, publicKey: own.publicKey, commitment: pairingCommitment(facts, nonce) };
     },
 
@@ -206,7 +200,7 @@ export function createOwnComputerReceiver({ records, computers, ownerActorId, of
 
     waiting() {
       const request = live();
-      return request?.state === "waiting" && request.digits !== undefined ? { id: request.id, name: request.name, digits: request.digits, environment: request.environment } : null;
+      return request?.state === "waiting" && request.digits !== undefined ? { id: request.id, name: request.name, digits: request.digits } : null;
     },
 
     async allow(id) {
@@ -216,7 +210,7 @@ export function createOwnComputerReceiver({ records, computers, ownerActorId, of
       const at = now();
       const computer: IncomingComputer = {
         id: randomUUID(), nodeId, name: request.name, actorId: request.actorId, keyDigest: request.keyDigest,
-        pairedAt: at, lastUsedAt: at, ...(request.environment ? { environment: true } : {}),
+        pairedAt: at, lastUsedAt: at, environment: true,
       };
       // Pairing again replaces the computer's earlier key.
       const before = records.current().incoming;

@@ -7,8 +7,10 @@ import {
   type RenderHtmlThemeTokens,
 } from "../../../shared/render-html-preview.js";
 import { ShareArtifactButtons } from "../artifact-share/ShareArtifactButtons.js";
+import { useTranslation } from "../../../i18n/react.js";
 import { useOptionalTheme } from "../theme/ThemeProvider.js";
 import type { ChatPreviewTarget } from "../preview/preview-targets.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 
 function readThemeTokens(): RenderHtmlThemeTokens {
   const styles = window.getComputedStyle(document.documentElement);
@@ -78,6 +80,7 @@ function PageGuest({ html, title, themeTokens }: { html: string; title: string; 
 
 /** A page the conversation made. Its scripts run in a guest of their own, which main keeps on this document and off the network. */
 export function HtmlPageView({ target }: { target: Extract<ChatPreviewTarget, { kind: "html" }> }) {
+  const { t } = useTranslation();
   const { html } = target.payload;
   const title = target.payload.title ?? target.title;
   // Draws again once a new theme is on the document.
@@ -92,7 +95,10 @@ export function HtmlPageView({ target }: { target: Extract<ChatPreviewTarget, { 
           <ShareArtifactButtons title={title} content={() => ({ kind: "html", html, themeTokens })} />
         </div>
       </div>
-      <PageGuest key={html} html={html} title={title} themeTokens={themeTokens} />
+      {/* The window of an opened computer has no guests: the page would stay empty. */}
+      {isRemoteMainWindow()
+        ? <p className="px-3 py-4 text-body-sm text-muted-foreground" role="status">{t("formatIpcError.onlyAtThisComputer")}</p>
+        : <PageGuest key={html} html={html} title={title} themeTokens={themeTokens} />}
     </div>
   );
 }

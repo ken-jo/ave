@@ -1,5 +1,6 @@
+import { chatSurface } from "./chat-surface.js";
 import type React from "react";
-import { KeyRound, Store } from "lucide-react";
+import { KeyRound, ShieldQuestion, Store } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { imageInputRecoveryMessage } from "../../../shared/model-capability-settings.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
@@ -140,6 +141,8 @@ export interface ChatComposerDockProps {
   onOpenApprovalQueue?: () => void;
   /** Approvals this conversation's turn is parked on; the band above the queue names them. */
   pendingApprovals: readonly ApprovalRequest[];
+  /** A card for this conversation waits at the computer that is opened here. */
+  waitsAtComputer?: boolean;
   askQuestions: AskUserQuestionRequest[];
   onResolveAskQuestion: (id: string) => void;
   /** Active project — drives the empty-state project selector trigger label. */
@@ -352,6 +355,7 @@ export function ChatComposerDock({
   onOpenPermissions,
   onOpenApprovalQueue,
   pendingApprovals,
+  waitsAtComputer = false,
   askQuestions,
   onResolveAskQuestion,
   activeProject,
@@ -423,6 +427,7 @@ export function ChatComposerDock({
       data-composer-surface="main"
     >
       <div className={`${dockColumnClass} px-3`} data-testid="composer-queue-dock">
+        {waitsAtComputer ? <WaitsAtComputer /> : null}
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={onMessageQueueSendNow}
@@ -621,6 +626,23 @@ export function ComposerVisionUnsupportedHint({ llmModel }: { llmModel: string }
       data-testid="composer-vision-unsupported-hint"
     >
       {t("app.visionNotSupported", { llmModel })} {imageInputRecoveryMessage(t)}
+    </div>
+  );
+}
+
+/** On the screen of an opened computer: the turn waits for an answer that is given only there, so no card stands here. */
+function WaitsAtComputer() {
+  const { t } = useTranslation();
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`${chatSurface()} mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-micro text-foreground`}
+      data-testid="waits-at-computer"
+      data-signal="approval"
+    >
+      <ShieldQuestion className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
+      <span className="min-w-0 truncate">{t("chatView.waitsAtComputer")}</span>
     </div>
   );
 }

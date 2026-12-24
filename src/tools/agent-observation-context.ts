@@ -55,6 +55,12 @@ export async function runWithAgentObservationTurn<T>(identity: { sessionId: stri
   });
 }
 
+/** The conversation whose turn is running this code. It says where something comes from, and permits nothing. */
+export function currentTurnSessionId(): string | undefined {
+  const turn = turnContext.getStore();
+  return turn?.active ? turn.sessionId : undefined;
+}
+
 export function currentAgentObservationIdentity(): ObservationIdentity | undefined {
   const origin = currentInvocationOrigin();
   if (origin === "ui" || origin === "mcp-app") return undefined;

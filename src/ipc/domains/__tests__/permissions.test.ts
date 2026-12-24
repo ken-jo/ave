@@ -1388,7 +1388,7 @@ describe("rules recorded from live approval cards", () => {
   it("holds the rule for Allow for session in the conversation, never on disk", async () => {
     const { deps } = await setup(live);
     expect(await invoke(PERMISSIONS.userApprovalRecord, { ...body, scope: "session", rule: { action: "allow", scope: "session" } })).toEqual({ ok: true });
-    expect(pm(deps).addSessionRule).toHaveBeenCalledWith("conversation-1", exactRule);
+    expect(pm(deps).addSessionRule).toHaveBeenCalledWith("conversation-1", exactRule, undefined);
     expect(pm(deps).addRulePersist).not.toHaveBeenCalled();
     expect(recordApprovalMock).not.toHaveBeenCalled();
   });

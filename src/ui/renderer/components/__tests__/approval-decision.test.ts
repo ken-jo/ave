@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  offeredRulesOnly,
+  noSavedAllow,
   allowMenuChoices,
   allowRefusalKey,
   defaultAllowChoice,
@@ -40,6 +42,22 @@ describe("approval decision models", () => {
     expect(model.options["allow-run"]).toMatchObject({ offered: false, reasonKey: "toolApprovalDialog.runAllowUnavailable" });
     expect(model.warnsOnWildcardAllow).toBe(true);
     expect(defaultAllowChoice(model)).toBe("allow-session");
+  });
+
+  it("on a paired computer saves the offered rules as they are, and none that has to be written", () => {
+    const model = offeredRulesOnly(shellDecisionModel(shell({ denyRule: null })));
+    expect(model.options["allow-everywhere"]).toMatchObject({ offered: true, rule: "Bash(npm test)", editing: null });
+    expect(model.options["deny-always"]).toMatchObject({ offered: false, rule: null, needsEdit: false });
+  });
+
+  it.each([
+    ["a command", shell({}), ["deny-always", "allow-session"]],
+    ["a waiver", shell({ floorSessionOnly: true }), ["allow-session"]],
+    ["a Git Bash command", shell({ exactRule: "GitBash(git status)", gitBashPrefixRule: "GitBashPrefix(git status)", conversationAllowed: true }), ["allow-session"]],
+  ] as const)("without isolation a paired computer is offered for %s what this one is, but no saved allow", (_name, rule, expected) => {
+    const [here, there] = [shellDecisionModel(rule), noSavedAllow(shellDecisionModel(rule))];
+    expect(offeredChoices(there)).toEqual(expected);
+    expect(offeredChoices(here).filter((choice) => choice !== "allow-project" && choice !== "allow-everywhere")).toEqual(expected);
   });
 
   it("offers only the two project saves on a Git Bash rule card", () => {

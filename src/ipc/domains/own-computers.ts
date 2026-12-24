@@ -50,7 +50,7 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
   change(cut, (computers, { id }) => isId(id) && computers.cut(id));
 
   handleChange(open, async ({ id }: CommandBody): Promise<OwnComputerOpened> => {
-    if (!ownComputers?.views || !isId(id)) return { ok: false, error: "not-available" };
+    if (!ownComputers || !isId(id)) return { ok: false, error: "not-available" };
     return ownComputers.views.open(id).catch(() => ({ ok: false as const, error: "no-answer" as const }));
   }, undefined, needsGesture);
   change(allowEnvironment, ({ receiver }, { id }) => isId(id) && receiver.allowEnvironment(id));

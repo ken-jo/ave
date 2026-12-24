@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename } from "node:path";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { safeStorage } from "electron";
+import { app, safeStorage } from "electron";
 
 const { AVE_E2E, NODE_ENV, AVE_TAILNET_FIXTURE_ENTRY, AVE_TAILNET_FIXTURE_LOGIN,
   AVE_TAILNET_WEB_ORIGIN, AVE_TAILNET_OBSERVER_PORT } = process.env;
@@ -35,6 +35,8 @@ https.request = (url, options, onResponse) => {
     ...options, agent: undefined, headers: { ...options.headers, "Tailscale-User-Login": AVE_TAILNET_FIXTURE_LOGIN },
   }, onResponse);
 };
+// Pages of these computers come from a stand-in for Serve, whose certificate is made for the run.
+app.on("session-created", (session) => session.setCertificateVerifyProc(({ hostname }, answer) => answer(hostname in others ? 0 : -3)));
 const serve = {
   TCP: { 443: { HTTPS: true } },
   Web: { [`${hostname}:443`]: { Handlers: { "/": { Proxy: `http://127.0.0.1:${AVE_TAILNET_OBSERVER_PORT}` } } } },

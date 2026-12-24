@@ -33,6 +33,7 @@ export function isTaintedProjectReadExempt(input: {
   trustOrigin: ToolTrustOrigin | undefined;
   approvalReasonPrefix: string | undefined;
   overlayTriggerOrigin: string | null | undefined;
+  /** A phone, share, bridge or job; the owner over their remote connection reads as at this computer. */
   remoteController: boolean;
   floorCode: string | undefined;
   targetsClear: () => boolean;
