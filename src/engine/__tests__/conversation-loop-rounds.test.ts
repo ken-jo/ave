@@ -1785,6 +1785,69 @@ describe("ConversationLoop queryLoop", () => {
     expect(result.text).toBe("chunk-1 chunk-2 chunk-3 chunk-4 ");
   });
 
+  const continued = async (turns: StreamEvent[][], vendor: "openai-compatible" | "openai" = "openai-compatible") => {
+    const provider = new RecordingPromptProvider(turns);
+    const loop = new ConversationLoop(makeBasicConversationLoopDeps({
+      settingsService: { get: () => fakeLlmSettings({ provider: vendor }), getSecret: () => "test-key" },
+      toolRegistry: new ToolRegistry(),
+    }));
+    (loop as { provider: LLMProvider | null }).provider = provider;
+    let shown = "";
+    const screens: string[] = [];
+    const result = await loop.runTurn("read the constants", {
+      onTextDelta: (text) => { shown += text; },
+      onTextReplaced: (text) => { shown = text; screens.push(text); },
+    }, undefined, { ...userKeyboardTurn() });
+    return { provider, result, shown, screens, stored: loop.getHistory().getMessages().at(-1) };
+  };
+  const cut: StreamEvent = { type: "message_complete", stopReason: "max_tokens" };
+  const done: StreamEvent = { type: "message_complete", stopReason: "end_turn" };
+
+  it("asks a round again from its start when the model only repeated itself in its reasoning", async () => {
+    const { provider, result, stored } = await continued([
+      [{ type: "reasoning_delta", text: `The constants are 0x${"0".repeat(255)}` }, cut],
+      [{ type: "text_delta", text: "The answer." }, done],
+    ]);
+
+    expect(provider.params.some((params) => params.continuationPrefill === true)).toBe(false);
+    expect(provider.messages[1]).toEqual(provider.messages[0]);
+    expect(result).toMatchObject({ stopReason: "end_turn", text: "The answer." });
+    expect(JSON.stringify(stored)).not.toContain("0000");
+  });
+
+  it("goes on from the last text before the repeats", async () => {
+    const { provider, result, shown, screens } = await continued([
+      [{ type: "text_delta", text: `First half, ${"and so on, ".repeat(40)}` }, cut],
+      [{ type: "text_delta", text: ", second half." }, done],
+    ]);
+
+    expect(provider.messages[1]?.at(-1)).toMatchObject({ role: "assistant", content: "First half" });
+    expect(result.text).toBe("First half, second half.");
+    expect(screens).toEqual(["First half"]);
+    expect(shown).toBe(result.text);
+  });
+
+  it("gives up after as many tries as before, and keeps what the last one brought", async () => {
+    const zeros: StreamEvent[] = [{ type: "text_delta", text: "0".repeat(255) }, cut];
+    const { provider, result, shown, screens, stored } = await continued([zeros, zeros, zeros, zeros, zeros]);
+
+    expect(provider.params).toHaveLength(4);
+    expect(provider.params.some((params) => params.continuationPrefill === true)).toBe(false);
+    expect(result).toMatchObject({ stopReason: "max_tokens", text: "0".repeat(255) });
+    expect(stored).toMatchObject({ content: "0".repeat(255) });
+    expect(screens).toEqual(["", "", ""]);
+    expect(shown).toBe("0".repeat(255));
+  });
+
+  it("keeps the whole answer of a model that gets no further try", async () => {
+    const text = `Zeros: ${"0".repeat(255)}`;
+    const { provider, result, screens } = await continued([[{ type: "text_delta", text }, cut]], "openai");
+
+    expect(provider.params).toHaveLength(1);
+    expect(result).toMatchObject({ stopReason: "max_tokens", text });
+    expect(screens).toEqual([]);
+  });
+
   it("does NOT continue a max_tokens round for a non-openai-compatible vendor", async () => {
     const toolRegistry = new ToolRegistry();
     let calls = 0;
