@@ -106,6 +106,8 @@ export interface ConversationAnswers {
   sessionIds(): readonly string[];
   folders(): readonly SessionFolderGrant[];
   directories(): readonly string[];
+  /** Keep a folder answer for the conversation; one given on a helper's card after its conversation ended stays with the helper. */
+  allowFolder(directory: string, work?: string): void;
 }
 
 export interface ToolPermissionContext {

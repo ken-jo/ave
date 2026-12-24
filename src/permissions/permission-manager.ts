@@ -272,7 +272,7 @@ export interface PermissionCheckContext {
   // Rule "Work after reading": the turn's only other principal is what its own built-in file reads returned.
   onlyFileReads?: true;
   /** Folders allowed for the conversation, each with the work it was allowed for; present where the person's conversation answers hold. */
-  conversationAnswers?: { folders(): readonly { readonly directory: string; readonly work: string }[] };
+  conversationAnswers?: { sessionIds(): readonly string[]; folders(): readonly { readonly directory: string; readonly work: string }[] };
   exfiltration?: PermissionDecisionRequest["exfiltration"];
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   paths?: PermissionDecisionRequest["paths"];
@@ -2648,7 +2648,7 @@ export class PermissionManager {
       (command !== undefined && !analysisLimited && !ruleProofLimited && isReadOnlyCommand(command, parsed, ruleSubject?.kind === "shell" ? ruleSubject.dialect : "bash")));
     const request: PermissionDecisionRequest = {
       ...(shellConversationSubject === undefined ? {} : { shellConversationSubject,
-        ...(context.sessionId !== undefined && this.holdsShellConversationGrant(context.sessionId, shellConversationSubject, context.remoteControllerAuthority) ? { shellConversationGranted: true as const } : {}) }),
+        ...(context.sessionId !== undefined && [context.sessionId, ...(context.conversationAnswers?.sessionIds() ?? [])].some((id) => this.holdsShellConversationGrant(id, shellConversationSubject, context.remoteControllerAuthority)) ? { shellConversationGranted: true as const } : {}) }),
       ...(inProjectReadOnly ? { inProjectReadOnly: true as const } : {}),
       ...(askRuleSubject === undefined ? {} : { askRuleSubject,
         ...(context.sessionId !== undefined && this.holdersFor(context.sessionId, context.remoteControllerAuthority).some((holder) => this.sessionRules.get(holder)?.askSubjects.has(askRuleSubject)) ? { askRuleGranted: true as const } : {}) }),

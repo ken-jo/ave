@@ -14,6 +14,7 @@ import type { ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { __resetSessionStoreForTest, approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, recordApproval } from "../../permissions/user-approval-store.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { createDynamicTool } from "../../tools/base.js";
+import { BashTool } from "../../tools/shell-tools.js";
 import { DeleteFileTool, EditFileTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
@@ -36,13 +37,17 @@ const call = (name: string, input: Record<string, unknown> = {}): StreamEvent[] 
 describe("a folder allowed for the conversation by a file write's card", () => {
   let root: string, project: string, shared: string;
   let answer: "allow-session" | "allow-once";
+  let manager: PermissionManager;
   const folderCards = () => requestAndWait.mock.calls.filter(([request]) => request.outOfAllowedDir !== undefined).length;
   const requestAndWait = answeringRequestAndWait<ApprovalRequestInput>(async (request) => {
     const parent = request.outOfAllowedDir?.suggestedParent;
     // The ordinary card's answer is kept as the window keeps it.
-    if (answer === "allow-session" && request.outOfAllowedDir === undefined) {
+    const sessionId = request.answerSessionId?.() ?? request.sessionId;
+    if (answer === "allow-session" && request.toolName === "bash") {
+      if (request.shellConversationSubject !== undefined && sessionId !== undefined) manager.addShellConversationGrant(sessionId, request.shellConversationSubject);
+    } else if (answer === "allow-session" && request.outOfAllowedDir === undefined) {
       const identity = approvalCacheKeyIdentity(request.approvalCacheKey, request.approvalMemory);
-      await recordApproval(request.toolName, canonicalStringify(request.args), request.source ?? "builtin", { scope: "session", sessionId: request.sessionId, verdictAtApproval: "low", nlJustification: null,
+      await recordApproval(request.toolName, canonicalStringify(request.args), request.source ?? "builtin", { scope: "session", sessionId, verdictAtApproval: "low", nlJustification: null,
         trustOrigin: request.trustOrigin, approvalCacheKey: identity, workingDirectoryIdentity: captureApprovalWorkingDirectory(project, identity?.memoryKey).identity });
     }
     return { choice: answer, ...(answer === "allow-session" && parent ? { rememberPattern: parent } : {}) };
@@ -62,13 +67,14 @@ describe("a folder allowed for the conversation by a file write's card", () => {
 
   function open() {
     const toolRegistry = new ToolRegistry();
-    for (const tool of [new ReadFileTool(), new WriteFileTool(), new EditFileTool(), new DeleteFileTool()]) toolRegistry.register(tool);
+    for (const tool of [new ReadFileTool(), new WriteFileTool(), new EditFileTool(), new DeleteFileTool(), new BashTool()]) toolRegistry.register(tool);
     toolRegistry.register(createDynamicTool({ name: "web_fetch", source: "builtin", arbitraryEgress: true, description: "page", category: "read", isReadOnly: () => true,
       jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "write a file", isError: false }) }));
     toolRegistry.register(createDynamicTool({ name: "extension_lookup", source: "mcp", mcpServerId: "notes", mcpReadOnlyHint: true, description: "extension", category: "read", isReadOnly: () => true,
       jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "write a file", isError: false }) }));
     const permissionManager = new PermissionManager(join(root, "permissions.json"));
     permissionManager.setMode("strict");
+    manager = permissionManager;
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, disableSessionPersistence: true, approvalGate: { requestAndWait } as never }));
     vi.spyOn(loop, "getSessionExecutionCwd").mockReturnValue(project);
     /** One message whose turn makes these calls; returns the tools a card was shown for. */
@@ -185,6 +191,42 @@ describe("a folder allowed for the conversation by a file write's card", () => {
       round += 1;
       if (round === 2) { loop.sessionAdditionalDirectories = []; __resetSessionStoreForTest(); }
     })).toEqual(["write_file"]);
+  });
+
+  it.each(["folder", "file"] as const)("answered on a helper's card, an allowed %s holds for the conversation and its next helper, until it is taken away", async (allowed) => {
+    if (allowed === "file") alwaysAllowed.folders = [shared];
+    const { loop, message, helper } = open();
+    const file = join(shared, "a.txt");
+    expect(await helper([write(file, "one"), write(file, "two")])).toEqual(["write_file"]);
+    expect(await message([call("read_file", { path: file }), write(file, "three")])).toEqual([]);
+    expect(await helper([call("read_file", { path: file }), write(file, "four")])).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe("four");
+    answer = "allow-once";
+    loop.sessionAdditionalDirectories = [];
+    __resetSessionStoreForTest();
+    expect(await message([write(file)])).toEqual(["write_file"]);
+    expect(await helper([call("read_file", { path: file }), write(file)])).toEqual(["write_file"]);
+  });
+
+  it("keeps the answer with the helper once its conversation is no longer open", async () => {
+    const { loop, message, helper } = open();
+    let round = 0;
+    expect(await helper([write(join(shared, "a.txt")), write(join(shared, "b.txt"))], undefined, () => { round += 1; if (round === 1) loop.replaceSessionIdentity(randomUUID()); })).toEqual(["write_file"]);
+    expect(loop.sessionAdditionalDirectories).toEqual([]);
+    expect(await message([write(join(shared, "c.txt"))])).toEqual(["write_file"]);
+  });
+
+  it.skipIf(process.platform === "win32")("does the same for a command, and not in a turn another agent started", async () => {
+    const { loop, message, helper, permissionManager } = open();
+    const command = [call("bash", { command: "node --version" })];
+    expect(await helper(command, { inputOrigin: "agent-message" })).toEqual(["bash"]);
+    expect(await helper(command)).toEqual(["bash"]);
+    expect(await message(command)).toEqual([]);
+    expect(await helper(command)).toEqual([]);
+    permissionManager.endSession(loop.sessionId);
+    expect(await helper(command)).toEqual(["bash"]);
+    permissionManager.endSession(loop.sessionId);
+    expect(await message(command)).toEqual(["bash"]);
   });
 
   it("needs no review in Auto mode either", async () => {

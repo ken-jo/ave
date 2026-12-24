@@ -386,7 +386,7 @@ describe("sealed file targets up to their effects", () => {
     const write = (path: string) => executor.executeAll([{ id: `write-${path}`, name: tool.name, input: { path, content: "changed" } }], {
       executionCwd: PROJECT, sessionId: "folder-grant", permissionContext: { trustOrigin: "user-keyboard", onTurnDirectoryGrant: vi.fn(),
         onSessionDirectoryGrant: (directory: string, work?: string) => { if (work) granted.push({ directory, work }); },
-        conversationAnswers: { sessionIds: () => ["folder-grant"], folders: () => granted, directories: () => [] }, getAdditionalDirectories: () => granted.map(({ directory }) => directory) },
+        conversationAnswers: { sessionIds: () => ["folder-grant"], folders: () => granted, directories: () => [], allowFolder: () => undefined }, getAdditionalDirectories: () => granted.map(({ directory }) => directory) },
     });
     for (const path of [OUTSIDE, OUTSIDE, OUTSIDE.toLowerCase(), OUTSIDE.replaceAll("\\", "/")]) await write(path);
     expect(granted.map(({ work }) => work)).toEqual(["edit"]);

@@ -2001,6 +2001,8 @@ export async function queryLoop(
         appendedToolResultIds.add(tr.tool_use_id);
       };
       let pendingToolResult = Promise.resolve();
+      const conversationAnswers = bounds.conversationAnswersHold?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin })
+        ? self.conversationAnswers() : undefined;
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),
           onToolResult: async (result) => {
@@ -2089,9 +2091,8 @@ export async function queryLoop(
             currentTaskStep: mergedText.trim().slice(0, 2048) ||
               `Assistant round ${roundIndex}: ${toolUsesForExecutor.map((tool) => tool.name).join(", ").slice(0, 2048)}`,
             onTurnDirectoryGrant: (path) => self.addTurnAdditionalDirectory(path),
-            onSessionDirectoryGrant: (path, work) => self.addSessionAdditionalDirectory(path, work),
-            ...(bounds.conversationAnswersHold?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin })
-              ? { conversationAnswers: self.conversationAnswers() } : {}),
+            onSessionDirectoryGrant: (path, work) => conversationAnswers === undefined ? self.addSessionAdditionalDirectory(path, work) : conversationAnswers.allowFolder(path, work),
+            ...(conversationAnswers === undefined ? {} : { conversationAnswers }),
           },
       } satisfies ConversationExecuteOptions;
       const orderedMetaToolHandler: InterceptedMetaToolHandler | undefined =

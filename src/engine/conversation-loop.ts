@@ -1000,6 +1000,8 @@ export class ConversationLoop {
       sessionIds: () => whileOpen(() => [sessionId, ...(helpedConversation?.sessionIds() ?? [])]),
       folders: () => whileOpen(() => [...this.getSessionFolderGrants(), ...(helpedConversation?.folders() ?? [])]),
       directories: () => whileOpen(() => [...this.sessionAdditionalDirectories, ...(helpedConversation?.directories() ?? [])]),
+      allowFolder: (directory, work) => helpedConversation?.sessionIds().length
+        ? helpedConversation.allowFolder(directory, work) : this.addSessionAdditionalDirectory(directory, work),
     };
   }
 
