@@ -3,7 +3,6 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import { t } from "../../../i18n/runtime.js";
 import { PluginConfigTab } from "../tabs/PluginConfigTab.js";
-import { PluginBackgroundEffectsPrompt } from "../dialogs/PluginBackgroundEffectsPrompt.js";
 import { PluginConfigSchemaForm } from "../tabs/PluginConfigSchemaForm.js";
 import { takeUpdateReview } from "../tabs/git-marketplace/update-review-request.js";
 import { makePluginCard } from "./support/plugin-card.js";
@@ -1392,7 +1391,7 @@ describe("PluginConfigTab — auth UI", () => {
     });
   });
 
-  it("enables without a card of its own, then the shared card follows the running plugin and the Review row reopens it", async () => {
+  it("lists what an enabled extension does by itself and allows it with one button, with no dialog", async () => {
     let enabled = false;
     let approved = false;
     const started = new Set<(payload: { pluginId: string }) => void>();
@@ -1413,9 +1412,7 @@ describe("PluginConfigTab — auth UI", () => {
     const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => enabled
       ? {
         ok: true as const, pluginId, name: "Digest Plugin", reviewSha256: hash, declared: true, approved,
-        effects: {
-          ownStorage: true as const, networkDestinations: ["api.example.test"], alertKinds: ["digest"], suggestionSources: [], llm: false, workers: false,
-        },
+        work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [{ id: "digest", label: { en: "Morning digest" } }], suggestions: [], llm: false, workers: false },
       }
       : { ok: false as const, error: "background-effects-unavailable" });
     const approvePluginBackgroundEffects = vi.fn(async (input: { pluginId: string; reviewSha256: string }) => {
@@ -1455,36 +1452,30 @@ describe("PluginConfigTab — auth UI", () => {
       configurable: true,
     });
 
-    render(<><PluginBackgroundEffectsPrompt /><PluginConfigTab /></>);
+    render(<PluginConfigTab />);
 
     fireEvent.click(await screen.findByTestId("plugin-config:enabled-toggle:digest-plugin"));
     await waitFor(() => expect(setPluginEnabled).toHaveBeenCalledWith("digest-plugin", true));
-    expect(screen.queryByTestId("plugin-background-effects-dialog")).toBeNull();
     act(() => { for (const listener of started) listener({ pluginId: "digest-plugin" }); });
-    let dialog = await screen.findByTestId("plugin-background-effects-dialog");
-    expect(within(dialog).getByText("api.example.test")).toBeInTheDocument();
-    expect(within(dialog).getByText("digest")).toBeInTheDocument();
-    fireEvent.click(within(dialog).getByRole("button", { name: "취소" }));
-    await waitFor(() => expect(screen.queryByTestId("plugin-background-effects-dialog")).toBeNull());
+    const row = await screen.findByTestId("plugin-config:background-work:digest-plugin");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(row).toHaveTextContent("api.example.test");
+    expect(row).toHaveTextContent("Morning digest");
+    expect(row).toHaveTextContent("아직 허용하지 않아 멈춰 있습니다.");
     expect(approvePluginBackgroundEffects).not.toHaveBeenCalled();
-
-    const row = await screen.findByTestId("plugin-config:background-effects:digest-plugin");
-    fireEvent.click(within(row).getByRole("button", { name: "검토" }));
-    dialog = await screen.findByTestId("plugin-background-effects-dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "허용" }));
-    await waitFor(() => expect(approvePluginBackgroundEffects).toHaveBeenCalledWith({ pluginId: "digest-plugin", reviewSha256: hash }));
-    await waitFor(() => expect(screen.queryByTestId("plugin-config:background-effects:digest-plugin")).toBeNull());
+    fireEvent.click(within(row).getByRole("button", { name: "허용" }));
+    await waitFor(() => expect(row).toHaveTextContent("허용됨"));
+    expect(approvePluginBackgroundEffects).toHaveBeenCalledExactlyOnceWith({ pluginId: "digest-plugin", reviewSha256: hash });
+    expect(within(row).queryByRole("button")).toBeNull();
   });
 
-  it("shows the background effects review for the selected plugin once its manifest changes", async () => {
+  it("asks again in the selected extension's settings once what it does by itself changes", async () => {
     let approved = true;
     let refresh: (() => void) | undefined;
     const cards = vi.fn(async () => [makePluginCard({ id: "digest-plugin", name: "Digest Plugin", description: "Morning digest" })]);
     const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => ({
       ok: true as const, pluginId, reviewSha256: approved ? "a".repeat(64) : "b".repeat(64), declared: true, approved,
-      effects: {
-        ownStorage: true as const, networkDestinations: ["api.example.test"], alertKinds: [], suggestionSources: [], llm: false, workers: false,
-      },
+      work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [], suggestions: [], llm: false, workers: false },
     }));
     Object.defineProperty(window, "ave", {
       value: {
@@ -1517,19 +1508,18 @@ describe("PluginConfigTab — auth UI", () => {
 
     await screen.findByTestId("plugin-config:enabled-toggle:digest-plugin");
     await waitFor(() => expect(getPluginBackgroundEffects).toHaveBeenCalledWith("digest-plugin"));
-    expect(screen.queryByTestId("plugin-config:background-effects:digest-plugin")).toBeNull();
+    const row = await screen.findByTestId("plugin-config:background-work:digest-plugin");
+    expect(row).toHaveTextContent("허용됨");
     approved = false;
     act(() => refresh?.());
-    expect(await screen.findByTestId("plugin-config:background-effects:digest-plugin")).toBeInTheDocument();
+    expect(await within(row).findByRole("button", { name: "허용" })).toBeEnabled();
   });
 
-  it("says why an unapproved plugin from an unpinned source cannot be reviewed, and offers no review", async () => {
+  it("says why an extension from an unknown source cannot be allowed, and offers no button", async () => {
     const cards = vi.fn(async () => [makePluginCard({ id: "digest-plugin", name: "Digest Plugin", description: "Morning digest" })]);
     const getPluginBackgroundEffects = vi.fn(async (pluginId: string) => ({
       ok: true as const, pluginId, name: "Digest Plugin", reviewSha256: null, declared: true, approved: false,
-      effects: {
-        ownStorage: true as const, networkDestinations: ["api.example.test"], alertKinds: [], suggestionSources: [], llm: false, workers: false,
-      },
+      work: { networkHosts: ["api.example.test"], networkReason: null, alerts: [], suggestions: [], llm: false, workers: false },
     }));
     Object.defineProperty(window, "ave", {
       value: {
@@ -1556,8 +1546,8 @@ describe("PluginConfigTab — auth UI", () => {
 
     render(<PluginConfigTab />);
 
-    const row = await screen.findByTestId("plugin-config:background-effects:digest-plugin");
-    expect(row).toHaveTextContent("출처가 고정되지 않았습니다. 마켓플레이스에서 다시 설치하세요.");
+    const row = await screen.findByTestId("plugin-config:background-work:digest-plugin");
+    expect(row).toHaveTextContent("설치 출처를 확인할 수 없어 허용할 수 없습니다. 마켓플레이스에서 다시 설치하세요.");
     expect(within(row).queryByRole("button")).toBeNull();
   });
 

@@ -55,6 +55,7 @@ import {
   declaredBackgroundEffects,
   withinBackgroundScope,
   type PluginBackgroundEffectApprovals,
+  type PluginBackgroundEffectSubject,
 } from "../../../plugins/plugin-background-effects.js";
 import { canonicalJSON } from "../../../plugins/secret-access/canonical-json.js";
 import { effectivePluginConfig } from "../../../plugins/effective-config.js";
@@ -217,6 +218,8 @@ export interface CreateHostApiFactoryDeps {
   grantEvidence: GrantEvidenceReader;
   /** Absent approvals deny every standalone effect. */
   backgroundEffectApprovals?: Pick<PluginBackgroundEffectApprovals, "isApproved" | "bindSubject" | "followInstall">;
+  /** A declared effect was refused only because nobody has allowed the plugin's background work yet. */
+  onBackgroundEffectRefused?: (refused: { pluginName: string; methodPath: string; subject: PluginBackgroundEffectSubject }) => void;
 }
 
 /** Invoked once per plugin during startAll. */
@@ -474,7 +477,7 @@ export function createHostApiFactory(
       // Compare the parsed manifest document digest to the install pin; projections and unparsed manifests cannot match.
       const manifestSha256 = manifestDocumentSha256(manifest);
       const backgroundEffects = declaredBackgroundEffects(manifest);
-      // The card review reads this same subject, so an approval given, replaced or revoked while the plugin runs applies at once.
+      // The settings review reads this same subject, so an approval given, replaced or revoked while the plugin runs applies at once.
       const backgroundSubject = async () => {
         const { entry, committed } = await readRegistryEvidence();
         return backgroundEffectSubject(manifest, entry, committed);
@@ -488,7 +491,10 @@ export function createHostApiFactory(
       }
       const standaloneScope = async (methodPath: string, target: string | undefined): Promise<boolean> => {
         if (!withinBackgroundScope(backgroundEffects, methodPath, target)) return false;
-        return deps.backgroundEffectApprovals?.isApproved(await backgroundSubject()) === true;
+        const subject = await backgroundSubject();
+        if (deps.backgroundEffectApprovals?.isApproved(subject) === true) return true;
+        deps.onBackgroundEffectRefused?.({ pluginName: manifest.name ?? pluginId, methodPath, subject });
+        return false;
       };
       let boundApi: PluginHostApi;
       const credentialPayloadInits = new WeakSet<HostFetchInit>();

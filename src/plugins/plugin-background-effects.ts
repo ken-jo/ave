@@ -40,7 +40,7 @@ export function declaredBackgroundEffects(manifest: PluginManifest): PluginBackg
 }
 
 /** The same declaration for a person to read: hosts as the scope hashes them, plus the labels and reason that carry no authority. */
-export function declaredBackgroundWork(manifest: PluginManifest): PluginBackgroundWork {
+function declaredBackgroundWork(manifest: PluginManifest): PluginBackgroundWork {
   const effects = declaredBackgroundEffects(manifest);
   const reason = manifest.networkAccess?.reasoning?.trim();
   return {
@@ -178,7 +178,6 @@ interface ApprovalRecord {
 interface ApprovalsFile {
   version: 2;
   approvals: ApprovalRecord[];
-  upgradeReviewed?: true;
 }
 
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -218,11 +217,9 @@ function sameInstall(record: ApprovalRecord, subject: PluginBackgroundEffectSubj
 export class PluginBackgroundEffectApprovals {
   private approvals = new Map<string, ApprovalRecord>();
   private readonly subjects = new Map<string, Array<() => Promise<PluginBackgroundEffectSubject>>>();
-  private readonly uninstalls = new Map<string, number>();
   /** Installs in progress whose page showed a review and whose person pressed Install: plugin id -> that review. */
   private readonly installConsents = new Map<string, string>();
   private unsaved = false;
-  private upgradeReviewed = false;
   /** Plugins whose record this process gave or matched to a live install, so an update may move it to the new stamp. */
   private readonly current = new Set<string>();
 
@@ -242,13 +239,12 @@ export class PluginBackgroundEffectApprovals {
         return;
       }
       this.approvals = approvals;
-      this.upgradeReviewed = isPlainObject(value) && value.upgradeReviewed === true;
     } catch (error) {
       log.warn({ path, err: errorMessage(error) }, "background effect approvals are unreadable; nothing is approved");
     }
   }
 
-  /** Each HostApi registers how its gate derives the subject, so the card review reads the newest live one; the returned call unbinds it. */
+  /** Each HostApi registers how its gate derives the subject, so a review reads the newest live one; the returned call unbinds it. */
   bindSubject(pluginId: string, read: () => Promise<PluginBackgroundEffectSubject>): () => void {
     if (this.unsaved) this.save(this.approvals, "background effect approvals were not saved");
     const reads = this.subjects.get(pluginId) ?? [];
@@ -265,13 +261,6 @@ export class PluginBackgroundEffectApprovals {
   async currentSubject(pluginId: string): Promise<PluginBackgroundEffectSubject | null> {
     const read = this.subjects.get(pluginId)?.at(-1);
     return read ? await read() : null;
-  }
-
-  /** The review a card names; each uninstall changes it, so a card dismissed before a reinstall from the same source shows again. */
-  reviewSha256(subject: PluginBackgroundEffectSubject): string {
-    const uninstalls = this.uninstalls.get(subject.pluginId) ?? 0;
-    if (uninstalls === 0) return subject.reviewSha256;
-    return createHash("sha256").update(JSON.stringify([subject.reviewSha256, uninstalls])).digest("hex");
   }
 
   /** Another install stamp is approved only for a record this process already matched, so an update is not denied before it moves. */
@@ -319,27 +308,14 @@ export class PluginBackgroundEffectApprovals {
     this.current.add(subject.pluginId);
   }
 
-  /** Uninstall drops the approval and renames the review; a failed write is logged and retried at the next save, bind or boot prune. */
+  /** Uninstall drops the approval; a failed write is logged and retried at the next save, bind or boot prune. */
   revoke(pluginId: string): void {
-    this.uninstalls.set(pluginId, (this.uninstalls.get(pluginId) ?? 0) + 1);
     this.current.delete(pluginId);
     if (!this.approvals.has(pluginId)) return;
     const next = new Map(this.approvals);
     next.delete(pluginId);
     this.approvals = next;
     this.save(next, "background effect approval removal was not saved");
-  }
-
-  /** Whether an interactive launch still owes the one card listing every unapproved plugin; boot never answers it. */
-  upgradeReviewOwed(): boolean {
-    return !this.upgradeReviewed;
-  }
-
-  /** The card was answered; a failed write is retried like a failed removal, and a restart before then shows the card again. */
-  finishUpgradeReview(): void {
-    if (this.upgradeReviewed) return;
-    this.upgradeReviewed = true;
-    this.save(this.approvals, "background effect first-launch review was not saved");
   }
 
   /** Boot keeps only approvals for the install each plugin id has now (id -> install stamp); the kept ones may follow an update. */
@@ -393,7 +369,7 @@ export class PluginBackgroundEffectApprovals {
 
   private persist(approvals: ReadonlyMap<string, ApprovalRecord>): void {
     if (!this.path) return;
-    const body: ApprovalsFile = { version: 2, approvals: [...approvals.values()], ...(this.upgradeReviewed ? { upgradeReviewed: true } : {}) };
+    const body: ApprovalsFile = { version: 2, approvals: [...approvals.values()] };
     writeAveHomeAuthorityFile(this.path, `${JSON.stringify(body, null, 2)}\n`, 0o600);
   }
 }

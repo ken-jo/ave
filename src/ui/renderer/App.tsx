@@ -82,7 +82,7 @@ import { useSessionList, useTurnAttention, type SessionSummary } from "./hooks/u
 import { isInlineViewKey, isInstanceViewKey, parseInlineViewKey, type InlineViewKey, type InstanceViewKey, type PluginViewKey } from "../../shared/view-key.js";
 import { COLLAPSED_RAIL_RESERVE, CONTENT_TITLE_INSET, NARROW_DEAD_BAND_PX, RAIL_BAND_LEAD, SHELL_GUTTER, sidebarPushThreshold } from "../../shared/shell-geometry.js";
 import { RecentlyDeniedDialog } from "./dialogs/RecentlyDeniedDialog.js";
-import { PluginBackgroundEffectsPrompt } from "./dialogs/PluginBackgroundEffectsPrompt.js";
+import { BackgroundWorkNotices } from "./components/BackgroundWorkNotices.js";
 import { WelcomeDialog } from "./components/WelcomeDialog.js";
 import { OnboardingEducation } from "./components/OnboardingEducation.js";
 import { GettingStartedRailButton } from "./components/sidebar/GettingStartedRailButton.js";
@@ -1685,10 +1685,20 @@ export function App() {
     setApprovalFocusId(null);
   }, [approvalFocusId, activeView, tileSessions, approvalQueue]);
 
+  // Settings remains inline at every width; reselecting it changes the tab without remounting.
+  const onOpenSettings = useCallback((tab = "llm") => {
+    setSettingsTab(normalizeSettingsTab(tab));
+    setActiveView("settings");
+  }, []);
+  const [pluginSettingsRequest, setPluginSettingsRequest] = useState<{ pluginId: string } | null>(null);
+  const openPluginSettings = useCallback((pluginId: string) => {
+    setPluginSettingsRequest({ pluginId });
+    onOpenSettings("plugin-config");
+  }, [onOpenSettings]);
   const notificationNavigationRef = useRef({ approvalQueue, approvalClaims, tileSessions, handleLoadSessionAndRefresh,
-    handleViewSelect, setActiveView, focusChatGroup, setPaneContent: chatGroups.setPaneContent });
+    handleViewSelect, setActiveView, focusChatGroup, setPaneContent: chatGroups.setPaneContent, openPluginSettings });
   notificationNavigationRef.current = { approvalQueue, approvalClaims, tileSessions, handleLoadSessionAndRefresh,
-    handleViewSelect, setActiveView, focusChatGroup, setPaneContent: chatGroups.setPaneContent };
+    handleViewSelect, setActiveView, focusChatGroup, setPaneContent: chatGroups.setPaneContent, openPluginSettings };
   useEffect(() => {
     if (typeof api.onNotificationClicked !== "function") return undefined;
     return api.onNotificationClicked((payload) => {
@@ -1721,6 +1731,10 @@ export function App() {
         }
         return;
       }
+      if (contextRef?.pluginId) {
+        notificationNavigationRef.current.openPluginSettings(contextRef.pluginId);
+        return;
+      }
       if (contextRef?.sessionId) {
         setActiveView("home");
         void handleLoadSessionAndRefresh(contextRef.sessionId);
@@ -1738,16 +1752,6 @@ export function App() {
     });
   }, [api]);
 
-  // Settings remains inline at every width; reselecting it changes the tab without remounting.
-  const onOpenSettings = useCallback((tab = "llm") => {
-    setSettingsTab(normalizeSettingsTab(tab));
-    setActiveView("settings");
-  }, []);
-  const [pluginSettingsRequest, setPluginSettingsRequest] = useState<{ pluginId: string } | null>(null);
-  const openPluginSettings = useCallback((pluginId: string) => {
-    setPluginSettingsRequest({ pluginId });
-    onOpenSettings("plugin-config");
-  }, [onOpenSettings]);
   // One-shot like section targets, so a later visit to settings does not select the plugin again.
   const clearPluginSettingsRequest = useCallback(() => setPluginSettingsRequest(null), []);
   // Updates install only through marketplace review.
@@ -3481,7 +3485,7 @@ export function App() {
             {/* App-level dialogs that remain available after removing setup flows. */}
             <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
-            <PluginBackgroundEffectsPrompt onNotice={statusPushToast} onOpenPluginSettings={openPluginSettings} />
+            <BackgroundWorkNotices cards={pluginCards} onOpenPluginSettings={openPluginSettings} />
             <WelcomeDialog
               request={onboarding.welcomeRequest}
               workspaceReady={workspaceHydrated}

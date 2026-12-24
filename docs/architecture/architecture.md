@@ -3266,36 +3266,29 @@ Key boundaries:
   for another install (none while any entry fails to load). An approval for an
   earlier install never approves a reinstall, so a removal that failed to save is
   not inherited. An install with no pinned source (admin, bundled
-  or a legacy row) cannot be approved, and its Review row says the source is not
-  pinned and asks for a reinstall from the marketplace. A missing or unreadable
+  or a legacy row) cannot be approved, and its settings and inbox entry ask for a
+  reinstall from the marketplace. A missing or unreadable
   approvals file loads as empty. Within the approved scope a deny or a forced floor still
-  denies, and the card answers only ordinary asks (`file-write`,
+  denies, and the approval answers only ordinary asks (`file-write`,
   `shell-approval`, `network-approval`, and `review-required` only when the ask
   under the review is one of those, so a user ask rule, the exfiltration guard or
   a secret read still denies). An own-storage write
   also passes the application-home floor, because extension storage sits in the
-  app home and the host confines the path. Any other ask is denied. The card
-  appears when an extension starts running unapproved after an install, update
-  or enable, so its startup work has already been denied. Any Allow (this card,
-  the first-launch card or the Review row) restarts the running, enabled
-  extension so its startup runs inside the approved scope; a second Allow of the
-  same scope restarts nothing. The restart is best-effort: a failed restart (a
-  local build, a queued all-plugin lifecycle change) is not retried, keeps the
-  approval, takes effect at the next start, and raises a notice saying so. A
-  restart deferred behind an admission lease that later fails is only logged.
-  Boot starts installed extensions without such an event, so the
-  first interactive launch of this version shows one card listing every enabled
-  extension with a declared scope and no approval, each with its own Allow, and
-  a Later that leaves the Review badge in its settings. Only the first window
-  that lists it shows it while that window is open; if that window closes
-  unanswered, the next window focused shows it. Answering it is saved
-  with the approvals, so later launches show no such card; a headless launch has
-  no window and leaves it owed. If any enabled extension cannot be read, the
-  card lists the rest but answering it does not count, so the next launch asks
-  again. Once that card is no longer owed, each window load shows one passive
-  notice for every enabled extension whose declared scope is still not
-  approved, with a Review link that opens its Review row (for an unpinned
-  source it asks for a reinstall instead); the notice approves nothing.
+  app home and the host confines the path. Any other ask is denied. An
+  extension whose declared set nobody allowed (a default or required install, a
+  wider automatic update, an install from before this approval) still runs, and
+  no dialog asks about it. Each window keeps one inbox entry for it while it is
+  enabled, and its settings list what it does by itself, say whether that is
+  allowed, and hold the one button that allows it; the entry opens those
+  settings. The first declared effect refused in a run for that reason raises a
+  notice that names the stopped work and opens the same settings. An effect
+  outside the declared set raises none, since nothing can allow it. Allowing it
+  in settings restarts the running, enabled extension so its startup runs inside
+  the approved scope; a second Allow of the same scope restarts nothing. The
+  restart is best-effort: a failed restart (a local build, a queued all-plugin
+  lifecycle change) is not retried, keeps the approval, takes effect at the next
+  start, and raises a notice saying so. A restart deferred behind an admission
+  lease that later fails is only logged.
 
 ### Plugin runtime dependencies
 

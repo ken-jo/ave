@@ -30,10 +30,11 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
     "pluginStudio.linkFolder",
     "common.cancel",
   ]], // native project trust and folder-link confirmations
+  ["boot/steps/background-refusal-notice.ts", ["backgroundWork."]], // stopped-work notification
   ["ipc/domains/plugins.ts", [
     "mainDialog.",
-    "pluginBackgroundEffectsNotice.restartFailedTitle",
-    "pluginBackgroundEffectsNotice.restartFailedBody",
+    "backgroundWork.restartFailedTitle",
+    "backgroundWork.restartFailedBody",
   ]], // local plugin install dialogs; could-not-restart notification
   ["ipc/domains/ui.ts", ["chatPreviewRail.", "chatView.", "mainToolbar.", "sidebar.", "toolActivity.", "turnActionBar."]], // native context menus
   ["ipc/domains/workspace.ts", ["chatPreviewRail."]], // folder picker

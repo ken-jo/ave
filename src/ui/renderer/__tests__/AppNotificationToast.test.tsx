@@ -166,6 +166,12 @@ describe("App notification history", () => {
     expect(await screen.findByTestId("approval-conversation")).toHaveTextContent("Set up diagram views");
   });
 
+  it("opens the settings of the extension a notice names", async () => {
+    const { api, emitNotificationClicked } = await renderApp();
+    await waitFor(() => expect(api.onNotificationClicked).toHaveBeenCalledTimes(1));
+    await act(async () => emitNotificationClicked({ kind: "system", contextRef: { pluginId: "sample" } }));
+    expect((await screen.findByRole("tabpanel")).id).toMatch(/plugin-config$/u);
+  });
   it("opens recently denied when its notification belongs to a claimed conversation", async () => {
     const { api, emitNotificationClicked } = await renderApp();
     await waitFor(() => expect(api.chatGetHistory).toHaveBeenCalled());
