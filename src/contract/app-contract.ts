@@ -250,8 +250,6 @@ export const CHANNELS = {
     contributionTrustSet: "ave:plugins:contribution-trust:set",
     backgroundEffectsGet: "ave:plugins:background-effects:get",
     backgroundEffectsApprove: "ave:plugins:background-effects:approve",
-    backgroundEffectsUpgradeGet: "ave:plugins:background-effects:upgrade-get",
-    backgroundEffectsUpgradeDone: "ave:plugins:background-effects:upgrade-done",
     directoryReadGrants: "ave:plugins:directory-read-grants",
     /** Trusted-renderer, AVE_E2E-only bundle generation observation. */
     e2eBundleSnapshot: "ave:plugins:e2e:bundle-snapshot",

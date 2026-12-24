@@ -692,7 +692,7 @@ describe("git marketplace IPC boundary", () => {
     await setup({ executeInstall });
     const consents = [{ kind: "extension", component: "mcpServer", localId: "notes", approvalDigest: "d".repeat(64) }, { kind: "extension", component: "hook", localId: "audit", approvalDigest: null }];
     await expect(invokeFileIpcHandler(handlers, channels.installExecute, "p1", consents)).resolves.toMatchObject({ ok: true });
-    expect(executeInstall).toHaveBeenLastCalledWith("p1", consents, true);
+    expect(executeInstall).toHaveBeenLastCalledWith("p1", consents, true, undefined);
     for (const bad of [
       [{ kind: "extension", component: "process", localId: "x", approvalDigest: null }],
       [{ kind: "extension", component: "hook", localId: "x", approvalDigest: "not-a-digest" }],
@@ -784,6 +784,63 @@ describe("git marketplace IPC boundary", () => {
     expect(store.isApproved(subject)).toBe(true);
   });
 
+  it("takes the background review the page showed as one hash and passes it on", async () => {
+    const executeInstall = vi.fn(async () => ({ key: { sourceId: "ave", kind: "plugin", name: "meeting" }, version: "1.0.0", action: { action: "install" }, rungs: [], connectionWarning: null }));
+    await setup({ executeInstall });
+    const shown = "c".repeat(64);
+    await expect(invokeFileIpcHandler(handlers, channels.installExecute, "p1", [], shown)).resolves.toMatchObject({ ok: true });
+    expect(executeInstall).toHaveBeenLastCalledWith("p1", [], true, shown);
+    for (const bad of [true, "yes", { reviewSha256: shown }]) {
+      await expect(invokeFileIpcHandler(handlers, channels.installExecute, "p1", [], bad)).resolves.toMatchObject({ ok: false, code: "invalid-request" });
+    }
+    expect(executeInstall).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["the scope the page showed", "shown", ["background:call-llm"], true],
+    ["a wider scope than the page showed", "shown", ["background:call-llm", "background:spawn-worker"], false],
+    ["an install nobody pressed", "none", ["background:call-llm"], false],
+  ] as const)("records an install's background consent only for what was shown: %s", async (_name, consent, installed, approved) => {
+    const { lifetime } = await setup();
+    const { pluginInstaller } = await import("../git-marketplace.js");
+    const { whileRunning } = await import("../../../marketplace/app/background.js");
+    const { backgroundEffectSubject, PluginBackgroundEffectApprovals } = await import("../../../plugins/plugin-background-effects.js");
+    const subjectOf = (capabilities: readonly string[], committed: boolean) => backgroundEffectSubject(
+      { id: "calendar", name: "Calendar", version: "1.0.0", entry: "plugin.mjs", description: "calendar", tools: [], capabilities } as never,
+      { installSource: "user", origin: {
+        sourceId: "example-source", sourceOrigin: "custom", commit: "a".repeat(40), packagePath: "plugins/calendar", version: "1.0.0",
+        rung: "release", artifactSha256: "b".repeat(64), installedAt: "2026-11-01T00:00:00.000Z",
+      } },
+      committed,
+    );
+    const store = new PluginBackgroundEffectApprovals();
+    let whileStarting: boolean | undefined;
+    const installGitPlugin = vi.fn(async () => {
+      // The new generation publishes and does its startup work before the install returns.
+      whileStarting = store.isApproved(subjectOf(installed, false));
+      store.bindSubject("calendar", async () => subjectOf(installed, true));
+      return { pluginId: "calendar", action: "install" as const, staged: false };
+    });
+    const port = pluginInstaller({
+      pluginMarketplace: { installGitPlugin },
+      pluginBackgroundEffects: store,
+      pluginRuntime: {
+        resolvePluginId: (id: string) => id,
+        resolvePluginInstallIdIfKnown: () => "calendar",
+        cancelPendingRestart: vi.fn(),
+        listPluginIds: () => ["calendar"],
+        activatePreparedArtifact: vi.fn(),
+      },
+    } as never, whileRunning(lifetime.signal));
+    await port.install({ name: "calendar" } as never, {
+      stage: false, switchSource: false,
+      ...(consent === "shown" ? { backgroundConsent: subjectOf(["background:call-llm"], true).reviewSha256 } : {}),
+    } as never);
+    expect(whileStarting).toBe(approved);
+    expect(store.isApproved(subjectOf(installed, true))).toBe(approved);
+    await expect(port.backgroundWork("calendar", subjectOf(installed, true))).resolves.toMatchObject({ allowed: approved });
+  });
+
   it("reports the boot pass skipped in an isolated E2E run, and never builds the marketplace", async () => {
     const { registration, create } = await setup();
     vi.stubEnv("AVE_E2E", "1");
@@ -815,9 +872,9 @@ describe("git marketplace IPC boundary", () => {
     const consents = [{ name: "notes", digest: "a".repeat(64) }];
     await expect(invokeFileIpcHandler(handlers, channels.installExecute, "p1", consents))
       .resolves.toEqual({ ok: true, value: installed });
-    expect(executeInstall).toHaveBeenLastCalledWith("p1", consents, true);
+    expect(executeInstall).toHaveBeenLastCalledWith("p1", consents, true, undefined);
     await invokeFileIpcHandler(handlers, channels.installExecute, "p2");
-    expect(executeInstall).toHaveBeenLastCalledWith("p2", [], true);
+    expect(executeInstall).toHaveBeenLastCalledWith("p2", [], true, undefined);
   });
 
   it("answers a marketplace failure with its code, and an unexpected one as unavailable", async () => {
