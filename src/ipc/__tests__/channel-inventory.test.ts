@@ -533,6 +533,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:own-computers:allow-environment",
         "ave:own-computers:allow-work",
         "ave:own-computers:ask",
+        "ave:own-computers:ask-now",
         "ave:own-computers:cancel",
         "ave:own-computers:close-given-job",
         "ave:own-computers:close-ngrok",

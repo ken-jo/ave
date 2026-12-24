@@ -14,6 +14,8 @@ export type PostToTunnel = (origin: string, action: "pair" | "session" | "messag
 /** `refused`: it answers but does not take this computer. The tunnel service could pretend that, so nothing is deleted for it. */
 type Unanswered = "offline" | "refused";
 type PeerState = "connected" | Unanswered;
+/** Longer than any wait between two questions while somebody looks. */
+const OLD_ANSWER_MS = 90_000;
 
 interface KeptSession {
   readonly started: Promise<OutgoingTunnelSession | Unanswered>;
@@ -24,6 +26,8 @@ export interface TunnelSender {
   pair(line: string): Promise<"paired" | "bad-key" | "not-saved" | Unanswered>;
   send(id: string, request: PeerRequest): Promise<PeerAnswer | null>;
   state(id: string): PeerState;
+  /** It answered, but that is a while ago and says little about now. */
+  isOld(id: string): boolean;
   cut(id: string): boolean;
 }
 
@@ -38,6 +42,8 @@ export function createTunnelSender({ store, post, computerName, changed, paired,
 }): TunnelSender {
   const sessions = new Map<string, KeptSession>();
   const states = new Map<string, PeerState>();
+  const answeredAt = new Map<string, number>();
+  const isOld = (id: string) => states.get(id) === "connected" && now() - (answeredAt.get(id) ?? 0) > OLD_ANSWER_MS;
   const outgoing = (id: string) => store.current().outgoing.find((peer) => peer.id === id);
 
   const startSession = async (peer: OutgoingTunnelPeer): Promise<OutgoingTunnelSession | Unanswered> => {
@@ -86,7 +92,10 @@ export function createTunnelSender({ store, post, computerName, changed, paired,
     return "offline";
   };
   const setState = (id: string, state: PeerState) => {
-    if (states.get(id) === state || outgoing(id) === undefined) return;
+    if (outgoing(id) === undefined) return;
+    const isSame = states.get(id) === state && !isOld(id);
+    if (state === "connected") answeredAt.set(id, now());
+    if (isSame) return;
     states.set(id, state);
     changed();
   };
@@ -140,6 +149,7 @@ export function createTunnelSender({ store, post, computerName, changed, paired,
     },
     send,
     state: (id) => states.get(id) ?? "offline",
+    isOld,
     cut(id) {
       const peer = outgoing(id);
       if (peer === undefined) return false;

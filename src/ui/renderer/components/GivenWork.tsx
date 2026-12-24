@@ -98,7 +98,8 @@ export function GivenJobCard({ given, worker, api, onGiveAgain, onUseResult }: {
   const { t } = useTranslation();
   const [used, setUsed] = useState(false);
   const [failed, setFailed] = useState(false);
-  const { id, computerName: name, folder, text, job, reached, failure } = given;
+  const [isAsking, setIsAsking] = useState(false);
+  const { id, computerId, computerName: name, folder, text, job, reached, failure } = given;
   // The connection ended before the other computer confirmed the job. A new one does not carry it on.
   const isUndelivered = job === null && (failure === "not-paired" || failure === "not-permitted");
   const phase = isUndelivered ? "undelivered" : failure ? "failed" : job?.phase ?? "sending";
@@ -141,6 +142,12 @@ export function GivenJobCard({ given, worker, api, onGiveAgain, onUseResult }: {
                 onGiveAgain();
                 void change(() => api.closeGivenJob(id));
               }}>{t("givenWork.giveAgain")}</Button>
+            ) : null}
+            {isOpen && !reached ? (
+              <Button type="button" size="sm" disabled={isAsking} onClick={() => {
+                setIsAsking(true);
+                void change(() => api.askNow(computerId)).finally(() => setIsAsking(false));
+              }}>{t(isAsking ? "connections.asking" : "connections.askNow")}</Button>
             ) : null}
             {!isOpen || !reached ? <Button type="button" size="sm" variant="outline" onClick={() => { void change(() => api.closeGivenJob(id)); }}>{t("givenWork.close")}</Button> : null}
           </div>

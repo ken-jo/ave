@@ -33,6 +33,7 @@ export function buildOwnComputersApiSurface(): OwnComputersApi {
     stopGivenJob: (id) => change(channels.stopGivenJob, { id }),
     closeGivenJob: (id) => change(channels.closeGivenJob, { id }),
     leaveWork: (computerId) => change(channels.leaveWork, { computerId }),
+    askNow: (computerId) => change(channels.askNow, { computerId }),
     onChanged(handler) {
       const listener = () => handler();
       ipcRenderer.on(channels.changed, listener);

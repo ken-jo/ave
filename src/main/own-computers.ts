@@ -138,7 +138,7 @@ function createTailscaleSide({ authorizer, records, secrets, permitted, environm
         outgoing: outgoing.map(({ id, nodeId, name }) => {
           const now = list?.others.find((computer) => computer.nodeId === nodeId);
           const state = sender.state(id);
-          return { id, way: "tailscale" as const, name: now?.name ?? name, state: now?.online || state === "ended" ? state : "offline" as const, origin: now?.online ? now.origin : null };
+          return { id, way: "tailscale" as const, name: now?.name ?? name, state: now?.online || state === "ended" ? state : "offline" as const, isOld: false, origin: now?.online ? now.origin : null };
         }),
         incoming: incoming.map(({ id, name, lastUsedAt }) => ({
           id, way: "tailscale" as const, name, lastUsedAt, isNew: false, use: environments.use(id), folders: permitted(id)?.folders.map((folder) => folder.name) ?? [],
@@ -251,8 +251,8 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
         const warn = (err: unknown) => log.warn({ err }, "own computers could not be asked");
         void Promise.resolve(tailscale?.sender.check()).catch(warn).then(() => given.check()).catch(warn);
       }
-      const outgoing = [...paired.outgoing, ...overNgrok?.outgoing.map(({ id, name, state }) => ({
-        id, name, way: "ngrok" as const, state: state === "refused" ? "ended" as const : state, origin: null,
+      const outgoing = [...paired.outgoing, ...overNgrok?.outgoing.map(({ id, name, state, isOld }) => ({
+        id, name, way: "ngrok" as const, state: state === "refused" ? "ended" as const : state, isOld, origin: null,
       })) ?? []];
       const fromNgrok = overNgrok?.incoming.map((computer) => ({ ...computer, way: "ngrok" as const, use: null })) ?? [];
       return {

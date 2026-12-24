@@ -28,7 +28,7 @@ async function open(first: OwnComputersSnapshot | null, { sharing, telegram = fa
     connectNgrok: vi.fn<OwnComputersApi["connectNgrok"]>(done), noticedNgrok: vi.fn(done),
     allowWork: vi.fn(done), endWork: vi.fn(done), stopJob: vi.fn(done),
     undoJob: vi.fn<OwnComputersApi["undoJob"]>(done),
-    giveWork: vi.fn(done), givenJobs: vi.fn(async () => []), stopGivenJob: vi.fn(done), closeGivenJob: vi.fn(done), leaveWork: vi.fn(done),
+    giveWork: vi.fn(done), givenJobs: vi.fn(async () => []), stopGivenJob: vi.fn(done), closeGivenJob: vi.fn(done), leaveWork: vi.fn(done), askNow: vi.fn(done),
     onChanged: (handler: () => void) => { changed = handler; return () => { changed = undefined; }; },
   } satisfies OwnComputersApi;
   const revokePairing = vi.fn(done);
@@ -93,7 +93,7 @@ describe("pairing", () => {
   });
 
   it("opens a computer in Ave, and says what to do when it must be allowed there first", async () => {
-    const { own } = await open({ ...EMPTY, outgoing: [{ id: "o1", way: "tailscale", name: "office", state: "connected", origin: "https://office.example.ts.net" }] });
+    const { own } = await open({ ...EMPTY, outgoing: [{ id: "o1", way: "tailscale", name: "office", state: "connected", isOld: false, origin: "https://office.example.ts.net" }] });
     own.open.mockResolvedValueOnce({ ok: false, error: "needs-consent" });
     const press = () => fireEvent.click(screen.getByRole("button", { name: "office 열기" }));
     press();
@@ -128,7 +128,7 @@ describe("pairing", () => {
     fireEvent.click(screen.getByTestId("own-computers-add"));
     fireEvent.click(await screen.findByRole("button", { name: /office/ }));
     await show({ asking: { name: "office", digits: "007042", failure: null } });
-    await show({ asking: null, outgoing: [{ id: "o1", way: "tailscale", name: "office", state: "connected", origin: null }] });
+    await show({ asking: null, outgoing: [{ id: "o1", way: "tailscale", name: "office", state: "connected", isOld: false, origin: null }] });
     await waitFor(() => expect(screen.queryByTestId("own-computers-dialog")).toBeNull());
     expect(tab("연결 관리")).toHaveAttribute("aria-selected", "true");
   });
@@ -187,9 +187,9 @@ describe("the list", () => {
   it("opens a computer only while it is on, and says before cutting that the work connection ends too", async () => {
     const { own } = await open({ ...EMPTY,
       outgoing: [
-        { id: "o1", way: "tailscale", name: "office", state: "connected", origin: "https://office.example.ts.net" },
-        { id: "o2", way: "tailscale", name: "attic", state: "offline", origin: "https://attic.example.ts.net" },
-        { id: "o3", way: "tailscale", name: "cellar", state: "ended", origin: null },
+        { id: "o1", way: "tailscale", name: "office", state: "connected", isOld: false, origin: "https://office.example.ts.net" },
+        { id: "o2", way: "tailscale", name: "attic", state: "offline", isOld: false, origin: "https://attic.example.ts.net" },
+        { id: "o3", way: "tailscale", name: "cellar", state: "ended", isOld: false, origin: null },
       ],
       workers: [{ computerId: "o1", way: "tailscale", name: "office", folders: [{ id: "f1", name: "shop-api" }], state: "connected" }, { computerId: "o2", way: "tailscale", name: "attic", folders: [{ id: "f2", name: "notes" }], state: "offline" }],
       incoming: [STUDIO],
@@ -538,13 +538,45 @@ describe("the way over ngrok", () => {
     expect(tab("연결 관리")).toHaveAttribute("aria-selected", "true");
   });
 
+  it("asks a computer that is out of reach at once, and does not call an old answer connected", async () => {
+    const office = { id: "g2", way: "ngrok" as const, name: "office", state: "connected" as const, isOld: false, origin: null };
+    const { own, show } = await open({ ...EMPTY, ngrok: OPEN, outgoing: [office] });
+    expect(list()).toHaveTextContent("연결됨");
+    expect(screen.queryByRole("button", { name: "office에 다시 연결 시도" })).toBeNull();
+    await show({ outgoing: [{ ...office, isOld: true }] });
+    expect(list()).toHaveTextContent("확인하는 중…");
+    expect(list()).not.toHaveTextContent("연결됨");
+    for (const state of ["offline", "ended"] as const) {
+      await show({ outgoing: [{ ...office, state }] });
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "office에 다시 연결 시도" })); });
+      expect(own.askNow).toHaveBeenLastCalledWith("g2");
+    }
+    expect(own.askNow).toHaveBeenCalledTimes(2);
+  });
+
+  it("looks again every 15 seconds while a computer is connected over ngrok, and not without one", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { own, show } = await open({ ...EMPTY, ngrok: OPEN });
+      own.snapshot.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+      expect(own.snapshot).not.toHaveBeenCalled();
+      await show({ outgoing: [{ id: "g2", way: "ngrok", name: "office", state: "offline", isOld: false, origin: null }] });
+      own.snapshot.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+      expect(own.snapshot).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("is one row and one count for each computer, and a cut says that it ends everything", async () => {
     const { own } = await open({ ...EMPTY, ngrok: OPEN,
       incoming: [STUDIO_NGROK], work: [{ computerId: "g1", way: "ngrok", folders: ["reports"] }],
       outgoing: [
-        { id: "g2", way: "ngrok", name: "office", state: "connected", origin: null },
-        { id: "g3", way: "ngrok", name: "attic", state: "offline", origin: null },
-        { id: "g4", way: "ngrok", name: "cellar", state: "ended", origin: null },
+        { id: "g2", way: "ngrok", name: "office", state: "connected", isOld: false, origin: null },
+        { id: "g3", way: "ngrok", name: "attic", state: "offline", isOld: false, origin: null },
+        { id: "g4", way: "ngrok", name: "cellar", state: "ended", isOld: false, origin: null },
       ],
       workers: [{ computerId: "g2", way: "ngrok", name: "office", folders: [{ id: "f1", name: "shop-api" }], state: "connected" }],
     });

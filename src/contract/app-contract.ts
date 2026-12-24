@@ -331,6 +331,7 @@ export const CHANNELS = {
     stopGivenJob: "ave:own-computers:stop-given-job",
     closeGivenJob: "ave:own-computers:close-given-job",
     leaveWork: "ave:own-computers:leave-work",
+    askNow: "ave:own-computers:ask-now",
     // Main → renderer only. Carries no data.
     changed: "ave:own-computers:changed",
   },
@@ -1084,6 +1085,7 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.ownComputers.stopGivenJob]: "required",
   [CHANNELS.ownComputers.closeGivenJob]: "required",
   [CHANNELS.ownComputers.leaveWork]: "required",
+  [CHANNELS.ownComputers.askNow]: "required",
   // Enabling the observer, moving its port, or widening its scope is an owner
   // decision made at this keyboard, exactly like a share.
   [CHANNELS.tailnetObserver.apply]: "required",

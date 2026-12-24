@@ -37,6 +37,18 @@ describe("a job card", () => {
     expect(await screen.findByRole("alert")).toBeInTheDocument();
   });
 
+  it.each([null, JOB])("asks at once when the person does not want to wait", async (job) => {
+    let answer = () => {};
+    const askNow = vi.fn(() => new Promise<{ ok: true }>((resolve) => { answer = () => resolve({ ok: true }); }));
+    render(<GivenJobCard given={{ ...GIVEN, job, reached: false }} api={{ askNow } as unknown as OwnComputersApi} onUseResult={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    expect(askNow).toHaveBeenCalledExactlyOnceWith("o1");
+    expect(screen.getByRole("button", { name: "확인하는 중…" })).toBeDisabled();
+    await act(async () => { answer(); });
+    expect(screen.getByRole("button", { name: "다시 시도" })).toBeEnabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
   it.each([[null, "office에 보내는 중"], [JOB, "office에서 하는 중"]])("says of an open job that the other computer refuses, not that it is out of reach", (job, title) => {
     const card = (state: "ended" | "offline") => <GivenJobCard given={{ ...GIVEN, job, reached: false }} worker={{ ...OFFICE, way: "ngrok", state }} api={{} as OwnComputersApi} onUseResult={vi.fn()} />;
     const { rerender } = render(card("ended"));

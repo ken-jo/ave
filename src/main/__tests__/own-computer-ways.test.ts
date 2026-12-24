@@ -123,7 +123,7 @@ describe("one computer over both ways", () => {
     expect(snapshot).toMatchObject({ tailscale: true, ngrok: { state: "closed", installed: true, failure: null, until: null, key: null, folders: [] } });
     expect(snapshot.outgoing).toEqual([
       expect.objectContaining({ id: laptop.desk, way: "tailscale", name: "office" }),
-      { id: overNgrok, way: "ngrok", name: "office", state: "connected", origin: null },
+      { id: overNgrok, way: "ngrok", name: "office", state: "connected", isOld: false, origin: null },
     ]);
     expect(snapshot.workers.map(({ computerId, way }) => [computerId, way])).toEqual([[laptop.desk, "tailscale"], [overNgrok, "ngrok"]]);
   });

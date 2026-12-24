@@ -18,6 +18,8 @@ export interface Connections {
 /** Any owner's answer to a change; what it says beyond yes or no is not shown. */
 export type Change = (run: () => Promise<{ readonly ok: boolean }>) => Promise<boolean>;
 
+const READ_AGAIN_MS = 15_000;
+
 export function useConnections(api: AveApi) {
   const [connections, setConnections] = useState<Connections | null>(null);
   const [failed, setFailed] = useState(false);
@@ -46,6 +48,14 @@ export function useConnections(api: AveApi) {
     const stops = [api.ownComputers.onChanged(read), api.tailnetSharing.onChanged(read), api.telegramConnection.onChanged(read), api.onSettingsUpdated(read)];
     return () => { for (const stop of stops) stop(); };
   }, [api, refresh]);
+
+  const isTold = connections?.computers?.outgoing.some(isOverNgrok) !== true;
+  useEffect(() => {
+    if (isTold) return;
+    // Over ngrok only a question shows whether a computer is still there, and reading asks it.
+    const timer = setInterval(() => { void refresh(); }, READ_AGAIN_MS);
+    return () => clearInterval(timer);
+  }, [isTold, refresh]);
 
   const change = useCallback<Change>(async (run) => {
     const result = await run().catch(() => null);

@@ -31,8 +31,8 @@ export interface OwnComputersSnapshot {
   readonly ngrok: OwnComputersNgrok | null;
   /** Null while Tailscale on this computer gives no list. */
   readonly available: readonly { readonly nodeId: string; readonly name: string; readonly online: boolean; readonly paired: boolean }[] | null;
-  /** Computers this one asked. Over ngrok `ended` means that it refuses, which is no proof: the entry stays and can connect again. Only over Tailscale can one be opened. */
-  readonly outgoing: readonly { readonly id: string; readonly way: OwnComputerWay; readonly name: string; readonly state: "connected" | "offline" | "ended"; readonly origin: string | null }[];
+  /** Computers this one asked. Over ngrok `ended` means that it refuses, which is no proof: the entry stays and can connect again. Only over Tailscale can one be opened. `isOld`: it answered a while ago and is being asked now. */
+  readonly outgoing: readonly { readonly id: string; readonly way: OwnComputerWay; readonly name: string; readonly state: "connected" | "offline" | "ended"; readonly isOld: boolean; readonly origin: string | null }[];
   /** Computers allowed here, with the folders they may work in and what they have open, which only one over Tailscale can. `isNew`: it paired over ngrok and the person has not confirmed seeing it. */
   readonly incoming: readonly { readonly id: string; readonly way: OwnComputerWay; readonly name: string; readonly lastUsedAt: number; readonly folders: readonly string[]; readonly isNew: boolean; readonly use: RemoteUse | null }[];
   /** Computers permitted to hand work to this one, by pairing id. Over ngrok the pairing is the permission, so `cut` and `endWork` each end both. */
@@ -148,5 +148,7 @@ export interface OwnComputersApi {
   closeGivenJob(id: string): Promise<OwnComputersMutationResult>;
   /** Give up handing work to that computer. */
   leaveWork(computerId: string): Promise<OwnComputersMutationResult>;
+  /** Ask a computer that takes work now, and send what waits for it. Resolves once it answered or did not. */
+  askNow(computerId: string): Promise<OwnComputersMutationResult>;
   onChanged(handler: () => void): () => void;
 }

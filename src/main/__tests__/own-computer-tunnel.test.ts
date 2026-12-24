@@ -113,11 +113,23 @@ describe("two computers and a tunnel between them", () => {
     await expect(laptop.way.send(there.id, request)).resolves.toEqual({ status: 200, body: { from: "laptop", folders: ["f2"], request } });
     expect(office.way.address()).toBe("https://office.example.test");
     expect(laptop.way.address()).toBeNull();
-    expect(laptop.state().outgoing).toEqual([{ id: there.id, name: "office", state: "connected" }]);
+    expect(laptop.state().outgoing).toEqual([{ id: there.id, name: "office", state: "connected", isOld: false }]);
     expect(office.state()).toMatchObject({ state: "open", key: null, incoming: [{ id: there.id, name: "laptop", folders: ["reports"], isNew: true }] });
     expect(office.noticed(there.id)).toBe(true);
     expect(office.state().incoming[0]?.isNew).toBe(false);
     expect(requests.every(({ headers }) => headers["ngrok-skip-browser-warning"] === "1")).toBe(true);
+  });
+
+  it("does not take an answer of long ago for one of now, and says when a new one came", async () => {
+    const { laptop, there } = await connected();
+    const outgoing = () => laptop.state().outgoing[0];
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 2 * 60_000);
+    expect(outgoing()).toMatchObject({ state: "connected", isOld: true });
+    laptop.changed.mockClear();
+    await laptop.way.send(there.id, { method: "GET", path: "/a2a/f2" });
+    expect(outgoing()).toMatchObject({ state: "connected", isOld: false });
+    expect(laptop.changed).toHaveBeenCalled();
   });
 
   it("answers 404 while nobody receives, nothing while closed, and refuses once cut off", async () => {

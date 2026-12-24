@@ -56,6 +56,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
   const { t, locale } = useTranslation();
   const [question, setQuestion] = useState<Question | null>(null);
   const [openProblem, setOpenProblem] = useState<string | null>(null);
+  const [asked, setAsked] = useState<string | null>(null);
   const [undoProblem, setUndoProblem] = useState<string | null>(null);
   const { ref: roomRef, room } = useRoomBelowApproval();
   const { snapshot: share } = useArtifactShare();
@@ -88,6 +89,11 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
     });
     if (count === 0) void run();
     else setQuestion({ title: t("connections.closeQuestion"), text: t("connections.closeStops", { count }), action: t("connections.close"), run });
+  };
+  const askNow = async (id: string) => {
+    setAsked(id);
+    await change(() => own.askNow(id));
+    setAsked(null);
   };
   const undo = async (id: string) => {
     const result = await own.undoJob(id).catch(() => null);
@@ -155,8 +161,9 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
             ], () => own.leaveWork(computerId))}
           </Row>
         ))}
-        {outgoing.filter(isOverNgrok).map(({ id, name, way, state }) => (
-          <Row key={id} name={name} kind={t("connections.kindGives")} way={way} detail={line(t(NGROK_STATE_KEYS[state]), workers.find(({ computerId }) => computerId === id)?.folders.map((folder) => folder.name).join(", ") ?? null)} live={state === "connected"}>
+        {outgoing.filter(isOverNgrok).map(({ id, name, way, state, isOld }) => (
+          <Row key={id} name={name} kind={t("connections.kindGives")} way={way} detail={line(t(isOld || asked === id ? "connections.asking" : NGROK_STATE_KEYS[state]), workers.find(({ computerId }) => computerId === id)?.folders.map((folder) => folder.name).join(", ") ?? null)} live={state === "connected" && !isOld}>
+            {state === "connected" ? null : action(t("connections.askNow"), t("connections.askNowNamed", { name }), () => { void askNow(id); }, asked !== null)}
             {cut(name, t("connections.workOverNgrok"), t("connections.cutWorkerQuestion", { name }), [
               state === "connected" && t("connections.cutNgrokWorker"), t("connections.cutNeedsNewKey"), state === "offline" && t("connections.cutNgrokStaysThere", { name }),
             ], () => own.cut(id))}

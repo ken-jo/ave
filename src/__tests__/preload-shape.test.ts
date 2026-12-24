@@ -731,6 +731,7 @@ describe("preload contextBridge world shape lock", () => {
             "allowEnvironment",
             "allowWork",
             "ask",
+            "askNow",
             "cancel",
             "closeGivenJob",
             "closeNgrok",

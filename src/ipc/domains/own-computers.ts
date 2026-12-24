@@ -14,7 +14,7 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
   const { ownComputers } = deps;
   const { handleRead, handleChange } = createCoreChannels(createCoreCommands());
   ownComputers?.subscribe(() => announceStateChange(deps, { change: "ownComputers" }));
-  const { snapshot, ask, cancel, allow, decline, cut, openNgrok, closeNgrok, newNgrokKey, dropNgrokKey, connectNgrok, noticedNgrok, open, allowEnvironment, declineEnvironment, allowWork, endWork, stopJob, undoJob, giveWork, givenJobs, stopGivenJob, closeGivenJob, leaveWork } = CHANNELS.ownComputers;
+  const { snapshot, ask, cancel, allow, decline, cut, openNgrok, closeNgrok, newNgrokKey, dropNgrokKey, connectNgrok, noticedNgrok, open, allowEnvironment, declineEnvironment, allowWork, endWork, stopJob, undoJob, giveWork, givenJobs, stopGivenJob, closeGivenJob, leaveWork, askNow } = CHANNELS.ownComputers;
 
   handleRead(snapshot, async () => {
     try {
@@ -83,6 +83,7 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
   change(stopGivenJob, ({ given }, { id }) => isId(id) && given.stop(id));
   change(closeGivenJob, ({ given }, { id }) => isId(id) && given.close(id));
   change(leaveWork, ({ given }, { computerId }) => isId(computerId) && given.leave(computerId));
+  change(askNow, ({ given }, { computerId }) => isId(computerId) && given.askNow(computerId));
 
   handleChange(giveWork, async ({ conversationId, computerId, folderId, text }: CommandBody): Promise<GiveWorkResult> => {
     if (!ownComputers || !isValidSessionId(conversationId) || !isId(computerId) || !isId(folderId) || typeof text !== "string" || !text.trim()) return { ok: false, error: "own-computers-rejected" };

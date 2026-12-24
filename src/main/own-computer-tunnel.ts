@@ -69,7 +69,7 @@ interface TunnelState {
   readonly folders: PairedPeer["folders"];
   /** `isNew`: it paired and the person has not confirmed seeing it. */
   readonly incoming: readonly { readonly id: string; readonly name: string; readonly folders: readonly string[]; readonly lastUsedAt: number; readonly isNew: boolean }[];
-  readonly outgoing: readonly { readonly id: string; readonly name: string; readonly state: ReturnType<TunnelSender["state"]> }[];
+  readonly outgoing: readonly { readonly id: string; readonly name: string; readonly state: ReturnType<TunnelSender["state"]>; readonly isOld: boolean }[];
 }
 
 export interface OwnComputerTunnel {
@@ -193,7 +193,7 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, paire
         incoming: receiver.peers().map(({ id, name, folders: paths, lastUsedAt, noticed }) => ({
           id, name, lastUsedAt, isNew: !noticed, folders: projects.filter(({ path }) => paths.includes(path)).map((folder) => folder.name),
         })),
-        outgoing: store.current().outgoing.map(({ id, name }) => ({ id, name, state: sender.state(id) })),
+        outgoing: store.current().outgoing.map(({ id, name }) => ({ id, name, state: sender.state(id), isOld: sender.isOld(id) })),
       };
     },
     peer: (id) => openWay() && receiver.peer(id),
