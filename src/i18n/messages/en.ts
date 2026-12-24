@@ -1622,6 +1622,7 @@ export const en = {
   "bootstrapStatusPill.pendingReview": "Extension source files need your review before they can be installed.",
   "bootstrapStatusPill.skippedE2eIsolated": "Managed extension bootstrap is off in isolated test mode.",
   "bootstrapStatusPill.singlePluginFailed": "The {id} extension could not be installed.",
+  "bootstrapStatusPill.checkTimeout": "{names} could not be installed: Ave could not check the drive in time.",
   "bootstrapStatusPill.multiplePluginsFailed": "{count} extensions could not be installed.",
   "bootstrapStatusPill.pendingReviewDetail": "Retrying fails again until you review them. Open Settings > {tabPermissions} > {homeTrustTitle} to review them.",
   "bootstrapStatusPill.consentRequired": "{names} was not installed because it cannot run isolated.",
