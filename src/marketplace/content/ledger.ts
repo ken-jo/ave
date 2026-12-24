@@ -735,15 +735,16 @@ const HOST_PACKAGE_RECORD_NAMES: readonly string[] = Object.values(HOST_PACKAGE_
 /** Host records in the marketplaces root, each read by its own owner: none holds a pin, snapshot or package payload. */
 const HOST_MARKETPLACE_RECORDS: readonly string[] = [SOURCES_FILE, UPDATE_HISTORY_FILE, ...Object.values(SERVICE_MOVE_RECORD_FILES)];
 
+const REPAIR_TRASH = /^\.trash-.+-[0-9a-f]{12}$/u;
+
 function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean, ledgerEmpty: boolean): boolean {
   for (const source of directoryEntries(root)) {
     const dir = join(root, source.name);
     if (HOST_MARKETPLACE_RECORDS.includes(source.name) && source.isFile()) continue;
     // Preview clones are detached from persisted source and package identities.
     if ([".previews", ".work", ".git-env"].includes(source.name) && source.isDirectory()) continue;
-    // Interrupted repair can contain the only remaining source evidence. An
-    // established ledger can still report its pins while the trash is held.
-    if (inventoryEstablished && source.name.startsWith(".trash-") && source.isDirectory()) continue;
+    // The person asked for the repair that moved this folder aside.
+    if (REPAIR_TRASH.test(source.name) && source.isDirectory()) continue;
     if (!SOURCE_ID_RE.test(source.name) || !source.isDirectory()) return true;
     const files = directoryEntries(dir);
     const snapshots = directoryEntries(join(dir, "snapshots"));
