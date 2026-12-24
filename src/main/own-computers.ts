@@ -21,6 +21,7 @@ import { openOwnComputerRecords, type OwnComputerRecords } from "./own-computer-
 import { createOwnComputerSender, type OwnComputerSender } from "./own-computer-sender.js";
 import { createOwnComputerTunnel, type OwnComputerTunnel, type OwnComputerTunnelHost } from "./own-computer-tunnel.js";
 import { hasStoredTunnelPeers } from "./own-computer-tunnel-store.js";
+import type { WorkSource } from "./own-computer-way.js";
 import { createRemoteEnvironmentAdmission } from "./remote-environment-admission.js";
 import { openWorkPermissions, type WorkPermissions } from "./work-permissions.js";
 import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runtime.js";
@@ -169,7 +170,9 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
     if (hasStoredTunnelPeers()) await tunnel.load();
   }
   const tunnelSource = tunnel && { peer: tunnel.peer, subscribe(listener: () => void) { tunnelListeners.add(listener); } };
-  const jobs = await openOwnComputerJobs({ runner: jobRunner, ways: tunnelSource ? [work, tunnelSource] : [work], changed });
+  // Without its side a permission given over Tailscale stays as it is, and so does a job that waits under it.
+  const tailscaleSource: WorkSource = { ...work, isAway: (id) => tailscale === undefined && work.current().some(({ computerId }) => computerId === id) };
+  const jobs = await openOwnComputerJobs({ runner: jobRunner, ways: tunnelSource ? [tailscaleSource, tunnelSource] : [tailscaleSource], changed });
   tunnelSource?.subscribe(changed);
   // Over the tunnel the pairing is the permission, so giving one up ends both.
   tunnel?.way.receive(createOwnComputerJobAgent(jobs, tunnel.way.address, async (id) => tunnel.cut(id)));

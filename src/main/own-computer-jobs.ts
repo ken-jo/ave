@@ -133,6 +133,9 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
     }
     return null;
   };
+  /** Permitted still, but over a way that is not there since this start: such a job waits until it is there again. */
+  const isAway = (computerId: string) => ways.some((way) => way.isAway?.(computerId));
+  const away = new Set<string>();
   /** What each job came in under. A later permission for the same computer does not carry it on. */
   const cameUnder = new Map<string, PairedPeer>();
   /** Still permitted, and in this folder. */
@@ -192,7 +195,7 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
     if (!active || closed) return;
     for (const job of jobs.toReversed()) {
       if (jobs.filter(({ state }) => state === A2ATaskState.WORKING).length >= RUNNING_LIMIT) return;
-      if (job.state !== A2ATaskState.SUBMITTED || starting.has(job.id)) continue;
+      if (job.state !== A2ATaskState.SUBMITTED || starting.has(job.id) || isAway(job.computerId)) continue;
       const from = peer(job.computerId);
       const folder = folderOf(job);
       if (!from || !folder) {
@@ -224,6 +227,10 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
   const refresh = () => {
     for (const job of jobs) {
       if (isOver(job)) continue;
+      if (isAway(job.computerId)) {
+        away.add(job.id);
+        continue;
+      }
       if (folderOf(job)) {
         const from = peer(job.computerId);
         // Waited since before Ave started.
@@ -231,7 +238,7 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
         continue;
       }
       // Ave quits, or the way it came over did not outlive the restart: nobody took the permission away.
-      const reason = closed || !cameUnder.has(job.id) ? "quit" : "cut";
+      const reason = closed || !(cameUnder.has(job.id) || away.has(job.id)) ? "quit" : "cut";
       void stop(job.id, reason).catch((err: unknown) => log.error({ err }, "own computer jobs were not saved"));
     }
     startWaiting();

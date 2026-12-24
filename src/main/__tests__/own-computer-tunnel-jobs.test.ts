@@ -41,8 +41,8 @@ const hostOf = (computerName: string): OwnComputerTunnelHost => ({
 
 type Run = Parameters<JobRunner["runOwnComputerJob"]>[0] & { end(summary: string): void; fail(error: string): void; refuse(tool: string): void };
 
-/** The computer that does the work, put together as the app does it while sharing over Tailscale is off. */
-async function createOffice() {
+/** The computer that does the work, put together as the app does it; without an authorizer sharing over Tailscale is off. */
+async function createOffice({ authorizer, canRun = true }: { readonly authorizer?: Parameters<typeof createOwnComputers>[0]["authorizer"]; readonly canRun?: boolean } = {}) {
   const paths: string[] = [];
   for (const name of ["shop-api", "reports"]) {
     mkdirSync(join(aveHome(), name), { recursive: true });
@@ -50,7 +50,7 @@ async function createOffice() {
     paths.push(added.at(-1) ?? "");
   }
   const runs: Run[] = [];
-  const now = { canRun: true, asks: false };
+  const now = { canRun, asks: false };
   const stopped: string[] = [];
   const runner: JobRunner = {
     runOwnComputerJob: (job, callbacks) => new Promise((resolve) => {
@@ -70,6 +70,7 @@ async function createOffice() {
   };
   const isAsyncEncryptionAvailable = vi.fn(async () => true);
   const computers = await createOwnComputers({
+    authorizer,
     encryption: {
       isAsyncEncryptionAvailable,
       getSelectedStorageBackend: () => "unknown",
@@ -174,6 +175,52 @@ describe("own computers while sharing over Tailscale is off", () => {
     expect(office.work.current()).toEqual(agreed["work-permissions.json"].permissions);
     expect(readOwnComputers).not.toHaveBeenCalled();
     for (const [name, content] of Object.entries(agreed)) expect(JSON.parse(readFileSync(join(folder, name), "utf8")), name).toEqual(content);
+  });
+
+  it.each(["starts once sharing is on again", "ends when the pairing is cut", "ends when the permission is taken back"])("keeps a job that waits as it is until it %s", async (then) => {
+    const first = await createOffice();
+    const folder = first.work.projects().find(({ name }) => name === "reports");
+    assert(folder);
+    first.close();
+    const mac = crypto.randomUUID();
+    const job = {
+      id: crypto.randomUUID(), messageId: "m1", computerId: mac, folderId: folder.id, computer: "mac", folder: folder.name, title: TASK, text: TASK,
+      state: A2ATaskState.SUBMITTED, updatedAt: 1, refused: [],
+    };
+    const agreed = {
+      "own-computers.json": { version: 1, incoming: [{ id: mac, nodeId: "n1", name: "mac", actorId: `tailnet:${"a".repeat(64)}`, keyDigest: "b".repeat(64), pairedAt: 1, lastUsedAt: Date.now() }], outgoing: [] },
+      "work-permissions.json": { version: 1, permissions: [{ computerId: mac, way: "tailscale", folders: [folder.path], allowedAt: 1 }] },
+      "own-computer-jobs.json": { version: 1, jobs: [job] },
+    };
+    mkdirSync(join(aveHome(), "tailnet-sharing"), { recursive: true });
+    for (const [name, content] of Object.entries(agreed)) writeFileSync(join(aveHome(), "tailnet-sharing", name), JSON.stringify(content));
+
+    const off = await createOffice();
+    // The other way opens and closes in the meantime.
+    await expect(off.tunnel.open(1)).resolves.toBeNull();
+    await off.tunnel.close();
+    expect((await off.snapshot()).jobs).toMatchObject([{ id: job.id, state: "waiting" }]);
+    expect(off.runs).toEqual([]);
+    expect(off.saved(job.id)).toEqual(job);
+    const cutHere = { state: A2ATaskState.CANCELED, note: t("ownComputerJob.cut") };
+    if (then === "ends when the permission is taken back") {
+      await expect(off.work.end(mac)).resolves.toBe(true);
+      await vi.waitFor(() => expect(off.saved(job.id)).toMatchObject(cutHere));
+      return;
+    }
+    off.close();
+
+    const isCut = then === "ends when the pairing is cut";
+    const authorizer = { currentOwnerLogin: () => null, actorIdFor: () => "", probeOwnerIdentity: async () => null, subscribe: () => () => undefined };
+    const on = await createOffice({ authorizer: authorizer as unknown as NonNullable<Parameters<typeof createOffice>[0]>["authorizer"], canRun: !isCut });
+    if (isCut) {
+      expect(on.saved(job.id)).toEqual(job);
+      await expect(on.cut(mac)).resolves.toBe(true);
+      await vi.waitFor(() => expect(on.saved(job.id)).toMatchObject(cutHere));
+    } else {
+      await vi.waitFor(() => expect(on.runs).toMatchObject([{ id: job.id, text: TASK, projectRoot: folder.path }]));
+      expect(on.runs[0]?.authority.isCurrent()).toBe(true);
+    }
   });
 
   it("opens the secret store when the way is first used, and at the start only for a stored pairing", async () => {
