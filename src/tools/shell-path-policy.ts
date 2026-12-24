@@ -1565,6 +1565,13 @@ function isEverydayGit(verb: string, args: readonly (string | undefined)[], fact
   return !["push", "fetch", "pull"].includes(verb) || !operands.some((operand) => /^[+:]/u.test(operand));
 }
 
+/** A push that overwrites or deletes at the remote: `--force`, `--delete`, `--mirror`, `--prune` (also shortened), `+a:b` or `:b`. */
+function isOverwritingPush(args: readonly (string | undefined)[], options: readonly (string | undefined)[]): boolean {
+  return args.some((arg) => arg !== undefined && /^[+:]/u.test(arg)) || options.some((arg) => arg !== undefined && (arg.startsWith("--")
+    ? ["--force", "--force-with-lease", "--force-if-includes", "--delete", "--mirror", "--prune"].some((name) => name.startsWith(arg.split("=", 1)[0] ?? arg))
+    : /^-[a-np-z0-9]*[fd]/iu.test(arg)));
+}
+
 // Reads options as git does (unique long prefixes, bundled short letters); undefined when a word could be read more than one way.
 function parseGitOptions(args: readonly (string | undefined)[], table: GitOptionTable): { options: Map<string, string | undefined>; operands: string[] } | undefined {
   const options = new Map<string, string | undefined>(), operands: string[] = [];
@@ -2031,6 +2038,8 @@ export function inspectImplicitGitWriteTargets(
     if (!["add", "set-url", "remove", "rm", "rename", "set-head", "set-branches", "update", "prune"].includes(action ?? "")) return undefined;
   }
   if (verb === "symbolic-ref" && !args.includes("--delete") && !args.includes("-d") && args.filter((arg) => arg !== undefined && !arg.startsWith("-")).length < 2) return undefined;
+  // However the remote is written, and also from a repository just made: what it held would be lost.
+  const overwritesRemote = verb === "push" && isOverwritingPush(args, options);
   if (verb === "push") {
     if (options.includes("--dry-run") || options.includes("-n")) return undefined;
     const upstream = options.includes("--set-upstream") || options.includes("-u");
@@ -2039,7 +2048,7 @@ export function inspectImplicitGitWriteTargets(
     const repositoryIndex = options.indexOf("--repo");
     const remote = repositoryFlag?.slice(7) ?? (repositoryIndex >= 0 ? options[repositoryIndex + 1]
       : gitActionOperand(args, ["--receive-pack", "--exec", "-o", "--push-option"]));
-    if (!upstream && remote !== undefined && (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote) || /^(?:[^/\s]+@)?[^/:\s]+:.+/u.test(remote) || /^(?:[/.~]|[a-z]:[\\/])/iu.test(remote))) return undefined;
+    if (!upstream && !overwritesRemote && remote !== undefined && (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote) || /^(?:[^/\s]+@)?[^/:\s]+:.+/u.test(remote) || /^(?:[/.~]|[a-z]:[\\/])/iu.test(remote))) return undefined;
   }
   if (verb === "branch" || verb === "tag") {
     const mutationFlags = verb === "branch"
@@ -2078,7 +2087,7 @@ export function inspectImplicitGitWriteTargets(
   const base = gitDirectory === undefined ? joinPath(directory, ".git") : resolveDirectory(gitDirectory, directory);
   // The first commits, branches and remotes of a repository this command creates touch nothing that was there before. A submodule or a
   // worktree reaches into other repositories and keeps the floor.
-  if (verb !== "submodule" && verb !== "worktree" && touchesNoEarlierRepository(base)) return undefined;
+  if (verb !== "submodule" && verb !== "worktree" && !overwritesRemote && touchesNoEarlierRepository(base)) return undefined;
   const inside = directory;
   if (everydayGit !== undefined && isEverydayGit(verb, args, everydayGit, (operand) => resolveDirectory(operand, inside))) {
     // The files git rm removes are judged as those of rm.

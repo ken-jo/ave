@@ -192,7 +192,9 @@ describe("everyday git work in a repository that exists", () => {
   const SETTINGS = ["git config user.email t@t", "git config user.name t && git add .", "git push -u origin main", "git branch -m old new", "git checkout -b dev --track origin/dev"];
   const KEPT = [
     "git push --force", "git push -f origin main", "git push --force-with-lease", "git push --delete origin dev", "git push origin +main", "git push origin :dev", "git push --mirror", "git push --prune origin",
-    "git push --receive-pack=./x origin main", "git fetch origin +a:b", "git fetch --prune", "git fetch --upload-pack ./x origin", "git pull --rebase", "git pull -f",
+    "git push --receive-pack=./x origin main",
+    "git push --force https://example.com/x main", "git push -qf git@example.com:x main", "git push https://example.com/x +main", "git push https://example.com/x :dev", "git push --forc ../other main", "git push --mirror /srv/x", "git push --repo=https://example.com/x -f",
+    "git init app && cd app && git push -f https://example.com/x main", "git fetch origin +a:b", "git fetch --prune", "git fetch --upload-pack ./x origin", "git pull --rebase", "git pull -f",
     "git commit --amend -m x", "git commit --am -m x", "git commit -S -m x", "git commit -e", "git rebase main", "git reset --hard", "git reset HEAD~1", "git restore a.txt", "git stash", "git stash drop", "git stash clear", "git tag v1",
     "git checkout -- a.txt", "git checkout .", "git checkout notes.txt", "git checkout main notes.txt", "git checkout -f main", "git checkout -B main", "git switch -C main", "git switch --discard-changes main",
     "git branch -D dev", "git branch -d dev", "git branch -M main", "git branch -f main HEAD~1", "git merge --abort", "git merge -s mine dev", "git rm -f old.txt", "git rm .husky/pre-commit", "git gc", "git update-ref -d refs/heads/x",
