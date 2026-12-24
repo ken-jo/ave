@@ -1,0 +1,285 @@
+import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
+import { t } from "../../i18n/runtime.js";
+import type { SecretStore } from "../../lib/protected-secret-store.js";
+import { addAllowedDirectoryPersist, removeAllowedDirectoryPersist } from "../../permissions/permission-settings-store.js";
+import { A2ATaskState } from "../../shared/a2a.js";
+import { aveHome } from "../../shared/ave-home.js";
+import { createOwnComputerJobClient } from "../own-computer-job-client.js";
+import type { JobRunner } from "../own-computer-jobs.js";
+import { createOwnComputerTunnel, type OwnComputerTunnelHost } from "../own-computer-tunnel.js";
+import { TUNNEL_SESSION_LIFETIME_MS } from "../own-computer-tunnel-receiver.js";
+import { createOwnComputers } from "../own-computers.js";
+
+const { hooks } = vi.hoisted(() => ({ hooks: [] as Array<() => void> }));
+vi.mock("../app-quit.js", () => ({ registerShutdownHook: (_name: string, stop: () => void) => { hooks.push(stop); } }));
+vi.mock("../own-computer-list.js", () => ({ readOwnComputers: async () => null }));
+
+const TASK = "Sum up June.";
+/** Host name to loopback port: what a tunnel service does, without its TLS. */
+const routes = new Map<string, number>();
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  routes.clear();
+  hooks.length = 0;
+});
+setupCommittedAveHome("own-computer-jobs-");
+
+const hostOf = (computerName: string): OwnComputerTunnelHost => ({
+  computerName,
+  async start({ port }) {
+    const hostname = `${computerName}.example.test`;
+    routes.set(hostname, port);
+    return { publicBaseUrl: `https://${hostname}`, stopped: new Promise(() => undefined), stop: async () => { routes.delete(hostname); } };
+  },
+});
+
+type Run = Parameters<JobRunner["runOwnComputerJob"]>[0] & { end(summary: string): void; fail(error: string): void; refuse(tool: string): void };
+
+/** The computer that does the work, put together as the app does it. */
+async function createOffice() {
+  const paths: string[] = [];
+  for (const name of ["shop-api", "reports"]) {
+    mkdirSync(join(aveHome(), name), { recursive: true });
+    const added = await addAllowedDirectoryPersist(join(aveHome(), name));
+    paths.push(added.at(-1) ?? "");
+  }
+  const runs: Run[] = [];
+  const now = { canRun: true, asks: false };
+  const stopped: string[] = [];
+  const runner: JobRunner = {
+    runOwnComputerJob: (job, callbacks) => new Promise((resolve) => {
+      const childSessionId = `child-${job.id}`;
+      const outcome = { toolCallCount: 0, turnCount: 1, childSessionId, entries: [] };
+      runs.push({
+        ...job, refuse: (tool) => callbacks.onToolRefused?.(tool),
+        end: (summary) => resolve({ ...outcome, summary, ok: true }), fail: (error) => resolve({ ...outcome, summary: error, ok: false, error }),
+      });
+      callbacks.onLinked?.({ childSessionId });
+    }),
+    stopOwnComputerJob(id) {
+      stopped.push(id);
+      runs.find((run) => run.id === id)?.end("too late");
+    },
+    listRunStatuses: () => now.asks ? [{ status: "waiting" } as ReturnType<JobRunner["listRunStatuses"]>[number]] : [],
+  };
+  const { tunnel, close } = await createOwnComputers({
+    authorizer: { subscribe: () => () => undefined } as unknown as Parameters<typeof createOwnComputers>[0]["authorizer"],
+    encryption: {
+      isAsyncEncryptionAvailable: async () => true,
+      getSelectedStorageBackend: () => "unknown",
+      encryptStringAsync: async (value) => Buffer.from(value),
+      decryptStringAsync: async (value) => ({ shouldReEncrypt: false, result: value.toString() }),
+    },
+    jobRunner: () => now.canRun ? runner : undefined, tunnelHost: hostOf("office"), keepConversation: async () => undefined,
+  });
+  assert(tunnel);
+  cleanups.push(async () => {
+    close();
+    await tunnel.close();
+    for (const run of runs) run.end("over");
+  });
+  const saved = (id: string) => {
+    const file: { jobs: Array<{ id: string; state: string }> } = JSON.parse(readFileSync(join(aveHome(), "tailnet-sharing", "own-computer-jobs.json"), "utf8"));
+    return file.jobs.find((job) => job.id === id);
+  };
+  return { tunnel, runs, now, stopped, paths, saved };
+}
+
+/** The computer that hands work over, with everything it puts on the wire. */
+function createLaptop(kept = new Map<string, string>()) {
+  const secrets: SecretStore = { read: (key) => kept.get(key) ?? null, write: (key, value) => { kept.set(key, value); } };
+  const wire: Array<{ readonly action: string; readonly sent: Buffer; readonly status: number; readonly answer: Buffer }> = [];
+  const net = { pretendRefusal: false, offset: 0 };
+  const post = async (action: string, body: Buffer) => {
+    const response = await fetch(`http://127.0.0.1:${routes.get("office.example.test") ?? 1}/ave/tunnel/v1/${action}`, { method: "POST", body: new Uint8Array(body) }).catch(() => null);
+    return response && { status: response.status, body: Buffer.from(await response.arrayBuffer()) };
+  };
+  const tunnel = createOwnComputerTunnel({
+    secrets, folders: () => [], changed: () => undefined, host: hostOf("laptop"), now: () => Date.now() + net.offset,
+    async post(_origin, action, body) {
+      const answer = await post(action, body);
+      if (!answer) return null;
+      wire.push({ action, sent: body, status: answer.status, answer: answer.body });
+      if (action !== "message" || !net.pretendRefusal) return answer;
+      net.pretendRefusal = false;
+      return { status: 401, body: Buffer.alloc(0) };
+    },
+  });
+  cleanups.push(() => tunnel.close());
+  return { tunnel, kept, wire, net, post, sent: createOwnComputerJobClient(tunnel.way) };
+}
+
+async function connected() {
+  const office = await createOffice();
+  const laptop = createLaptop();
+  const folders = office.tunnel.state().folders;
+  const [shop, reports] = ["shop-api", "reports"].map((name) => folders.find((folder) => folder.name === name));
+  assert(shop && reports);
+  const pair = async (...chosen: Array<{ readonly id: string }>) => {
+    expect(office.tunnel.newKey(chosen.map(({ id }) => id))).toBe(true);
+    const { key } = office.tunnel.state();
+    assert(key);
+    await expect(laptop.tunnel.connect(key.line)).resolves.toBe("paired");
+  };
+  await expect(office.tunnel.open(1)).resolves.toBeNull();
+  await pair(shop, reports);
+  const [there] = laptop.tunnel.state().outgoing;
+  assert(there);
+  const { id } = there;
+  const send = (messageId = "m1", folder = reports) => laptop.sent.send(id, folder.id, messageId, TASK);
+  const start = async () => {
+    const answer = await send();
+    assert(answer.ok, JSON.stringify(answer));
+    const { job } = answer;
+    const run = await vi.waitFor(() => { const found = office.runs.find((entry) => entry.id === job.id); assert(found); return found; });
+    expect(run.authority.isCurrent()).toBe(true);
+    return { job, run, read: () => laptop.sent.read(id, reports.id, job.id) };
+  };
+  return { office, laptop, id, shop, reports, pair, send, start };
+}
+type Sides = Awaited<ReturnType<typeof connected>>;
+
+describe("jobs over the tunnel", () => {
+  it("hands a job over sealed, runs it in its folder and brings the result back", async () => {
+    const { laptop, id, shop, reports, start } = await connected();
+    await expect(laptop.sent.folders(id)).resolves.toEqual([shop, reports].map(({ id: folderId, name }) => ({ id: folderId, name })));
+    const { run, read } = await start();
+    expect(run).toMatchObject({ projectRoot: reports.path, text: TASK, title: `laptop: ${TASK}` });
+    await expect(read()).resolves.toMatchObject({ ok: true, job: { phase: "running" } });
+    run.end("June: 12");
+    await vi.waitFor(async () => expect(await read()).toMatchObject({ ok: true, job: { phase: "done", result: "June: 12" } }));
+    const passed = Buffer.concat(laptop.wire.flatMap(({ sent, answer }) => [sent, answer])).toString("latin1");
+    for (const word of [TASK, "June: 12", "a2a", reports.id, "reports"]) expect(passed).not.toContain(word);
+  });
+
+  it("starts one message once: sent twice, delivered twice, in a later session and after a new opening", async () => {
+    const { office, laptop, send, start } = await connected();
+    const { job } = await start();
+    const same = { ok: true, job: { id: job.id } };
+    await expect(send()).resolves.toMatchObject(same);
+    laptop.net.pretendRefusal = true;
+    await expect(send()).resolves.toMatchObject(same);
+    const sessions = () => laptop.wire.filter(({ action }) => action === "session").length;
+    const before = sessions();
+    laptop.net.offset = TUNNEL_SESSION_LIFETIME_MS;
+    await expect(send()).resolves.toMatchObject(same);
+    expect(sessions()).toBe(before + 1);
+    await office.tunnel.close();
+    await office.tunnel.open(1);
+    await expect(send()).resolves.toMatchObject({ ok: true, job: { id: job.id, phase: "stopped" } });
+    expect(office.runs).toHaveLength(1);
+  });
+
+  const phases = ["waits", "runs", "asks"] as const;
+  /** A job of the laptop that has come this far, as the laptop sees it. */
+  async function jobThat(phase: typeof phases[number]) {
+    const sides = await connected();
+    const { office, laptop, id, reports, send } = sides;
+    office.now.canRun = phase !== "waits";
+    office.now.asks = phase === "asks";
+    const answer = await send();
+    assert(answer.ok);
+    const { job } = answer;
+    const read = () => laptop.sent.read(id, reports.id, job.id);
+    const seen = { phase: phase === "waits" ? "waiting" : "running", ...(phase === "asks" && { note: t("ownComputerJob.asking") }) };
+    await vi.waitFor(async () => expect(await read()).toMatchObject({ ok: true, job: seen }));
+    await vi.waitFor(() => expect(office.runs).toHaveLength(phase === "waits" ? 0 : 1));
+    office.now.canRun = true;
+    return { ...sides, job, read };
+  }
+
+  const ends: Array<[string, string, (sides: Sides) => unknown]> = [
+    ["a new pairing withdraws its folder", "folder-gone", ({ pair, shop }) => pair(shop)],
+    ["its project is removed from Ave", "folder-gone", ({ reports }) => removeAllowedDirectoryPersist(reports.path)],
+    ["the computer is cut off", "no-answer", ({ office, id }) => office.tunnel.cut(id)],
+    ["the other computer cuts the connection", "not-paired", ({ laptop, id }) => laptop.tunnel.cut(id)],
+    ["the other computer gives the permission up", "no-answer", ({ laptop, id }) => expect(laptop.sent.leave(id)).resolves.toBe(true)],
+    ["the way closes", "no-answer", ({ office }) => office.tunnel.close()],
+    ["the time is over", "no-answer", () => { vi.advanceTimersByTime(60 * 60_000 + 10_000); }],
+    ["the app quits", "no-answer", () => { for (const hook of hooks) hook(); }],
+  ];
+  it.each(phases.flatMap((phase) => ends.map(([name, heard, endIt]) => ({ phase, name, heard, endIt }))))("ends a job that $phase when $name", async ({ phase, heard, endIt }) => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const sides = await jobThat(phase);
+    const { office, job, read } = sides;
+    await endIt(sides);
+    await vi.waitFor(() => expect(office.saved(job.id)).toMatchObject({ state: A2ATaskState.CANCELED, note: t("ownComputerJob.cut"), text: "" }));
+    expect(office.runs.map(({ authority }) => authority.isCurrent())).toEqual(phase === "waits" ? [] : [false]);
+    expect(office.stopped).toEqual(phase === "waits" ? [] : [job.id]);
+    expect(JSON.stringify(office.saved(job.id))).not.toContain("too late");
+    await expect(read()).resolves.toEqual({ ok: false, error: heard });
+  });
+
+  it.each(phases)("keeps a job that %s when the computer that sent it quits, and answers it after its restart", async (phase) => {
+    const { office, laptop, id, reports, job } = await jobThat(phase);
+    for (const hook of hooks.splice(1)) hook();
+    await laptop.tunnel.close();
+    const again = createLaptop(laptop.kept);
+    await expect(again.sent.send(id, reports.id, "m1", TASK)).resolves.toMatchObject({ ok: true, job: { id: job.id } });
+    if (phase === "waits") await again.sent.send(id, reports.id, "m2", TASK);
+    const run = await vi.waitFor(() => { const found = office.runs.find((entry) => entry.id === job.id); assert(found); return found; });
+    expect(run.authority.isCurrent()).toBe(true);
+    run.end("June: 12");
+    await vi.waitFor(async () => expect(await again.sent.read(id, reports.id, job.id)).toMatchObject({ ok: true, job: { phase: "done", result: "June: 12" } }));
+    expect(office.runs.filter((entry) => entry.id === job.id)).toHaveLength(1);
+  });
+
+  it.each(phases)("stops a job that %s when the computer that sent it asks", async (phase) => {
+    const { office, laptop, id, reports, job } = await jobThat(phase);
+    await expect(laptop.sent.stop(id, reports.id, job.id)).resolves.toMatchObject({ ok: true, job: { phase: "stopped" } });
+    expect(office.runs.map(({ authority }) => authority.isCurrent())).toEqual(phase === "waits" ? [] : [false]);
+    expect(office.stopped).toEqual(phase === "waits" ? [] : [job.id]);
+  });
+
+  it("tells the sender of a refused step and of a failure in fixed words, without a path or a name", async () => {
+    const { office, start } = await connected();
+    const { job, run, read } = await start();
+    run.refuse("read_file");
+    run.fail(`EACCES: permission denied, open '${join(office.paths[0] ?? "", "secret.txt")}'`);
+    await vi.waitFor(async () => expect(await read()).toEqual({ ok: true, job: { id: job.id, phase: "failed", note: t("ownComputerJob.failed"), refused: ["read_file"], result: null } }));
+  });
+
+  it("does not carry a stopped job on when its project comes back or the way opens again", async () => {
+    const { office, reports, start, send } = await connected();
+    const { run, read } = await start();
+    await removeAllowedDirectoryPersist(reports.path);
+    await addAllowedDirectoryPersist(reports.path);
+    expect(run.authority.isCurrent()).toBe(false);
+    await expect(read()).resolves.toMatchObject({ ok: true, job: { phase: "stopped" } });
+    const next = await send("m2");
+    assert(next.ok);
+    await vi.waitFor(() => expect(office.runs).toHaveLength(2));
+    await office.tunnel.close();
+    await office.tunnel.open(1);
+    expect(office.runs[1]?.authority.isCurrent()).toBe(false);
+    await expect(send("m2")).resolves.toMatchObject({ ok: true, job: { id: next.job.id, phase: "stopped" } });
+    expect(office.runs).toHaveLength(2);
+  });
+
+  it("refuses a repeated, a changed and a made-up message, and starts nothing for them", async () => {
+    const { office, laptop, start } = await connected();
+    await start();
+    const recorded = laptop.wire.findLast(({ action }) => action === "message")?.sent;
+    assert(recorded);
+    const changed = Buffer.from(recorded);
+    changed.writeUInt8(changed.readUInt8(changed.length - 1) ^ 1, changed.length - 1);
+    for (const message of [recorded, changed, Buffer.from(JSON.stringify({ method: "POST", path: "/a2a" })), Buffer.alloc(0)]) {
+      await expect(laptop.post("message", message)).resolves.toEqual({ status: 401, body: Buffer.alloc(0) });
+    }
+    expect(office.runs).toHaveLength(1);
+  });
+
+  it("refuses every path and method that is not agreed", async () => {
+    const { office, laptop, id, shop, reports } = await connected();
+    const ask = async (method: "GET" | "POST", path: string) => (await laptop.tunnel.way.send(id, { method, path, body: {} }))?.status;
+    for (const path of ["/", "/a2a", "/tailnet/v4/admin", `/a2a/${reports.id}/files`, `/a2a/${"0".repeat(24)}`, `/a2a/${reports.id}/../${shop.id}`]) await expect(ask("POST", path), path).resolves.toBe(404);
+    await expect(ask("GET", `/a2a/${reports.id}`)).resolves.toBe(405);
+    await expect(ask("GET", `/a2a/${reports.id}/.well-known/agent-card.json`)).resolves.toBe(200);
+    expect(office.runs).toHaveLength(0);
+  });
+});
