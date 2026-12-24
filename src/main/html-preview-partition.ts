@@ -112,8 +112,20 @@ export function installMcpAppPartitionPolicy(
   ses.registerPreloadScript({ type: "frame", filePath: mcpAppPreloadPath });
 }
 
+/** What a rendered page may do outside its own document: nothing. The per-server MCP app partitions have their own policy above. */
 export function installHtmlPreviewPartitionBlock(sessionApi: SessionApi = getElectronSession()): void {
-  // LLM-authored HTML: strict inline-only partition. The MCP-app partition policy is NOT installed here — it is a PER-SERVER partition (b1) installed
-  // lazily in the `ave:mcp:ui-resource` chokepoint via `installMcpAppPartitionPolicy`. There is no bare `ave-mcp-app` partition anymore.
-  installStrictInlineOnly(sessionApi.fromPartition(RENDER_HTML_PARTITION));
+  const ses = sessionApi.fromPartition(RENDER_HTML_PARTITION);
+  installStrictInlineOnly(ses);
+  ses.setPermissionRequestHandler((_webContents, _permission, callback) => { callback(false); });
+  ses.setPermissionCheckHandler(() => false);
+  ses.setDevicePermissionHandler(() => false);
+  ses.on("will-download", (event) => { event.preventDefault(); });
+}
+
+/** Keeps a rendered page's guest on its one document; false for any other guest. */
+export function lockRenderHtmlGuest(contents: Electron.WebContents, sessionApi: SessionApi = getElectronSession()): boolean {
+  if (contents.session !== sessionApi.fromPartition(RENDER_HTML_PARTITION)) return false;
+  contents.on("will-frame-navigate", (event) => { event.preventDefault(); });
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  return true;
 }

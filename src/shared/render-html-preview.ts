@@ -194,6 +194,17 @@ export function wrapRenderHtmlInlineFrameDocument(
   return `<!doctype html><html><head>${cspMeta}${themeStyle}${head}</head><body>${body}</body></html>`;
 }
 
+/** Every page address starts like this, so main can tell a page that carries its policy from any other document. */
+export const RENDER_HTML_ADDRESS_START =
+  `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html><html><head>${buildRenderHtmlInlineFrameCspMeta(true)}`)}`;
+
+/** The address of a rendered page: the whole document, so that showing it asks nobody for anything. */
+export function renderHtmlPageAddress(html: string, themeTokens?: RenderHtmlThemeTokens): string {
+  const page = wrapRenderHtmlInlineFrameDocument(html, { allowScripts: true, themeTokens });
+  // Half of a surrogate pair cannot be encoded.
+  return `data:text/html;charset=utf-8,${encodeURIComponent(page.replace(/\p{Surrogate}/gu, "\uFFFD"))}`;
+}
+
 function buildRenderHtmlPreviewShellCspMeta(): string {
   const directives = [
     "default-src 'none'",

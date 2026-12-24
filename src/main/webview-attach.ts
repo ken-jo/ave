@@ -1,6 +1,7 @@
 // Overwrite security preferences in main: renderer attributes are mutable and invalid values silently revert to defaults.
 import { MCP_APP_PARTITION_PREFIX, MCP_APP_SCHEME } from "../shared/mcp-app-partition.js";
 import { PRELOAD_BUNDLES } from "../shared/preload-bundles.js";
+import { RENDER_HTML_ADDRESS_START, RENDER_HTML_PARTITION } from "../shared/render-html-preview.js";
 import { configureSideBrowserWebviewAttach } from "./side-browser-webview.js";
 import { hardenRemoteWebPreferences } from "./remote-browser-preferences.js";
 
@@ -65,8 +66,26 @@ function proxyHost(src: string): string | null {
   }
 }
 
+// Accept only a rendered page that carries its own policy; the partition's request gate and guest lock do the rest.
+function configureRenderHtmlWebviewAttach(input: {
+  event: { preventDefault: () => void };
+  webPreferences: Record<string, unknown>;
+  params: Record<string, string>;
+}): "ignored" | "enforced" | "blocked" {
+  if (input.params.partition !== RENDER_HTML_PARTITION) return "ignored";
+  if (!input.params.src?.startsWith(RENDER_HTML_ADDRESS_START) || input.params.allowpopups) {
+    input.event.preventDefault();
+    return "blocked";
+  }
+  hardenRemoteWebPreferences(input.webPreferences);
+  input.webPreferences.disableDialogs = true;
+  // A page that opens by itself must not take the caret out of the message box.
+  input.webPreferences.focusOnNavigation = false;
+  return "enforced";
+}
+
 export type MainWindowWebviewAttachResult =
-  | { owner: "mcp-app" | "side-browser"; result: "enforced" | "accepted" | "blocked" }
+  | { owner: "mcp-app" | "render-html" | "side-browser"; result: "enforced" | "accepted" | "blocked" }
   | { owner: null; result: "refused" };
 
 // Every guest must belong to a guard that enforces preferences in main; refuse unowned partitions before attachment.
@@ -77,6 +96,9 @@ export function configureMainWindowWebviewAttach(input: {
 }): MainWindowWebviewAttachResult {
   const mcpApp = configureMcpAppWebviewAttach(input);
   if (mcpApp !== "ignored") return { owner: "mcp-app", result: mcpApp };
+
+  const renderHtml = configureRenderHtmlWebviewAttach(input);
+  if (renderHtml !== "ignored") return { owner: "render-html", result: renderHtml };
 
   const sideBrowser = configureSideBrowserWebviewAttach(input);
   if (sideBrowser !== "ignored") return { owner: "side-browser", result: sideBrowser };

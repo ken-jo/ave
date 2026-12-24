@@ -17,6 +17,10 @@ const mockSession = {
     onBeforeRequest: mockOnBeforeRequest,
   },
   registerPreloadScript: vi.fn(),
+  setPermissionRequestHandler: vi.fn(),
+  setPermissionCheckHandler: vi.fn(),
+  setDevicePermissionHandler: vi.fn(),
+  on: vi.fn(),
 };
 const mockMcpSession = {
   webRequest: {
@@ -44,6 +48,7 @@ const mockPluginSession = {
 import {
   installHtmlPreviewPartitionBlock,
   installMcpAppPartitionPolicy,
+  lockRenderHtmlGuest,
 } from "../html-preview-partition.js";
 
 const mockSessionApi = {
@@ -97,6 +102,39 @@ describe("installHtmlPreviewPartitionBlock", () => {
     expect(invokeHandler("file:///etc/passwd")).toEqual({ cancel: true });
     expect(invokeHandler("ftp://ftp.example.com/data")).toEqual({ cancel: true });
     expect(invokeHandler("custom-scheme://something")).toEqual({ cancel: true });
+  });
+
+  it("refuses a rendered page every permission, device and download, and gives it no preload", () => {
+    const answer = vi.fn();
+    mockSession.setPermissionRequestHandler.mock.calls[0]![0](null, "media", answer, {});
+    expect(answer).toHaveBeenCalledWith(false);
+    expect(mockSession.setPermissionCheckHandler.mock.calls[0]![0]()).toBe(false);
+    expect(mockSession.setDevicePermissionHandler.mock.calls[0]![0]()).toBe(false);
+    const download = { preventDefault: vi.fn() };
+    const [event, onDownload] = mockSession.on.mock.calls[0]!;
+    expect(event).toBe("will-download");
+    onDownload(download);
+    expect(download.preventDefault).toHaveBeenCalledOnce();
+    expect(mockSession.registerPreloadScript).not.toHaveBeenCalled();
+  });
+
+  it("keeps a rendered page on its own document and leaves other guests to their owners", () => {
+    const guest = (session: unknown) => ({ session, on: vi.fn(), setWindowOpenHandler: vi.fn() });
+    const lock = (contents: ReturnType<typeof guest>) => lockRenderHtmlGuest(contents as unknown as Electron.WebContents, mockSessionApi);
+    const page = guest(mockSession);
+    expect(lock(page)).toBe(true);
+    const [event, onNavigate] = page.on.mock.calls[0]!;
+    expect(event).toBe("will-frame-navigate");
+    for (const url of ["https://example.com/", "data:text/html,other", "about:blank"]) {
+      const navigation = { url, preventDefault: vi.fn() };
+      onNavigate(navigation);
+      expect(navigation.preventDefault).toHaveBeenCalledOnce();
+    }
+    expect(page.setWindowOpenHandler.mock.calls[0]![0]({ url: "https://example.com/" })).toEqual({ action: "deny" });
+
+    const other = guest(mockMcpSession);
+    expect(lock(other)).toBe(false);
+    expect(other.on).not.toHaveBeenCalled();
   });
 });
 

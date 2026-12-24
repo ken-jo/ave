@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { MAX_HTML_BYTES } from "../../tools/render-html.js";
 import {
   buildRenderHtmlPreviewShell,
+  RENDER_HTML_ADDRESS_START,
   RENDER_HTML_PARTITION,
+  renderHtmlPageAddress,
   wrapRenderHtmlDocument,
 } from "../render-html-preview.js";
 
@@ -42,6 +45,19 @@ describe("render_html preview document wrapper", () => {
     expect(wrapped).toContain("<title>Report</title>");
     expect(wrapped).toContain("<body><main>ok</main></body>");
     expect(wrapped).toContain("script-src 'unsafe-inline' 'unsafe-eval'");
+  });
+
+  it("puts the whole page behind its policy into the address, whatever text it holds", () => {
+    const address = renderHtmlPageAddress("<body><p>100% 보고서 #1 \uD800</p></body>", { primary: "340 80% 70%" });
+    expect(address.startsWith(RENDER_HTML_ADDRESS_START)).toBe(true);
+    const page = decodeURIComponent(address.slice(address.indexOf(",") + 1));
+    expect(page).toMatch(/^<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src/);
+    expect(page).toContain("--primary:340 80% 70%;");
+    expect(page).toContain("<p>100% 보고서 #1 \uFFFD</p>");
+  });
+
+  it("keeps the address of the largest page Chromium has to open below its limit", () => {
+    expect(renderHtmlPageAddress("가".repeat(Math.floor(MAX_HTML_BYTES / 3))).length).toBeLessThan(2 * 1024 * 1024);
   });
 
   it("builds a host-owned preview shell with an in-window JavaScript toggle", () => {
