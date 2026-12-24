@@ -16,6 +16,7 @@ import { __resetSessionStoreForTest } from "../../permissions/user-approval-stor
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { createDynamicTool, type DynamicToolSpec } from "../../tools/base.js";
 import { ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
+import { markHostRefusal } from "../../tools/host-refusal.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -31,6 +32,8 @@ const SOURCES: Record<string, Partial<DynamicToolSpec> & Pick<DynamicToolSpec, "
   agent_spawn: { source: "builtin", externalContentResult: true },
   memory_read: { source: "builtin" },
   local_probe: { source: "builtin" },
+  web_asking: { source: "builtin", arbitraryEgress: true, category: "network", isReadOnly: () => false },
+  web_stopped_midway: { source: "builtin", arbitraryEgress: true, execute: async () => markHostRefusal({ output: "loaded, then stopped", isError: true }) },
   bash_output: { source: "builtin" },
 };
 
@@ -42,7 +45,7 @@ const END: StreamEvent[] = [{ type: "text_delta", text: "done" }, { type: "messa
 describe("work after reading a file", () => {
   let root: string, project: string;
   let onSource = () => {};
-  const requestAndWait = answeringRequestAndWait<{ id: string; toolName: string }>(({ toolName }) => ({ choice: toolName === "write_file" ? "deny-once" as const : "allow-once" as const }));
+  const requestAndWait = answeringRequestAndWait<{ id: string; toolName: string }>(({ toolName }) => ({ choice: toolName === "write_file" || toolName === "web_asking" ? "deny-once" as const : "allow-once" as const }));
   beforeEach(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "ave-work-after-reading-")));
     project = join(root, "project");
@@ -110,6 +113,16 @@ describe("work after reading a file", () => {
     await expectAsked();
     requestAndWait.mockClear();
     await turn(makeLoop([READ, call(source), WRITE, END]), "update the notes", userKeyboardTurn());
+    await expectAsked();
+  });
+
+  it("writes without a card after a web call that was refused before it ran, and asks after one that was stopped midway", async () => {
+    await turn(makeLoop([READ, call("web_asking"), WRITE, END]), "update the notes", userKeyboardTurn());
+    expect(requestAndWait.mock.calls.map(([{ toolName }]) => toolName)).toEqual(["web_asking"]);
+    expect(await written()).toBe("written");
+    await rm(join(project, "out.md"));
+    requestAndWait.mockClear();
+    await turn(makeLoop([READ, call("web_stopped_midway"), WRITE, END]), "update the notes", userKeyboardTurn());
     await expectAsked();
   });
 

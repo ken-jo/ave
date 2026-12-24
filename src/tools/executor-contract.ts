@@ -67,6 +67,8 @@ export interface ToolResult {
   readonly trustOriginAfter?: ToolTrustOrigin;
   /** Host refusal evidence for workflow verdicts. Tool output cannot set this field. */
   hostRefused?: true;
+  /** The host refused the call before the tool ran, so nothing of a page, a server or another program is in the result. */
+  refusedBeforeRun?: true;
   uiPayload?: McpUiPayload;
   /** Host-internal raw tool result for non-LLM plugin invocation surfaces. */
   rawResult?: unknown;

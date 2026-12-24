@@ -85,7 +85,7 @@ export function otherPrincipalOf(origin: ToolTrustOrigin, approvalReasonPrefix?:
  * Rule "Work after reading" (docs/architecture/permission-decision-tree.md): the one place that says a turn the user sent, here or as a job from
  * their own computer, has no
  * other principal in it than the content its own built-in file reads returned. Pasted text and attachments make the turn start
- * tainted. Web, extension and other-agent content are taint reasons.
+ * tainted. Web and extension results count when their tool ran: a call the host refused first brought nothing in. The memory rule still counts it.
  */
 export function onlyFileReadsAddedContent(turn: {
   inputOrigin: ChatInputOrigin;
@@ -98,7 +98,7 @@ export function onlyFileReadsAddedContent(turn: {
   approvalReasonPrefix: string | undefined;
   stagedOrigin: string | null;
   taintReasons: ReadonlySet<MemoryCaptureTaintReason>;
-  /** Saved memory, a command that contacted a host or ran without isolation, or such content in a turn this one resumes. */
+  /** Web or extension content, saved memory, a command that contacted a host or ran without isolation, or such content in a turn this one resumes. */
   tookOtherContent: boolean;
 }): boolean {
   // A queued message is the user's own and carries no fresh keyboard proof.
@@ -108,7 +108,7 @@ export function onlyFileReadsAddedContent(turn: {
   return (turn.keyboardVerified || queued || job) && !turn.delegated && (turn.remoteControllerAuthority === undefined || job)
     && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
     && turn.trustOrigin === "file-content" && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin)
-    && [...turn.taintReasons].every((reason) => queued && reason === "non-keyboard-origin") && !turn.tookOtherContent;
+    && [...turn.taintReasons].every((reason) => reason === "external-tool-result" || queued && reason === "non-keyboard-origin") && !turn.tookOtherContent;
 }
 
 const MEMORY_CONTENT_TOOLS = new Set(["memory_search", "memory_read"]);

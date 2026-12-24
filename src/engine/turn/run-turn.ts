@@ -210,11 +210,11 @@ async function runTurnInSpan(
     if (options.initialGuidance) memoryCaptureTaint.add("initial-guidance");
     if (options.a2aCausalContext) memoryCaptureTaint.add("a2a-causal-context");
     if (options.originSource) memoryCaptureTaint.add("overlay-origin");
-    if (options.resumesInterruptedTurn === true
-      && continuedTurnTookExternalContent(self.history.getMessages(), (name) => self.deps.toolRegistry.findByName(name))) {
-      memoryCaptureTaint.add("external-tool-result");
-    }
-    const resumedOtherContent = options.resumesInterruptedTurn === true && continuedTurnHeldOtherContent(self.history.getMessages());
+    const resumedExternalContent = options.resumesInterruptedTurn === true
+      && continuedTurnTookExternalContent(self.history.getMessages(), (name) => self.deps.toolRegistry.findByName(name));
+    if (resumedExternalContent) memoryCaptureTaint.add("external-tool-result");
+    const resumedOtherContent = resumedExternalContent
+      || options.resumesInterruptedTurn === true && continuedTurnHeldOtherContent(self.history.getMessages());
     // An admitted, session-bound remote controller is the user (owner decision 2026-11-02): its turn enters the permission tree with keyboard provenance.
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
     const toolTrustOrigin = turnStartToolTrustOrigin(permissionInputOrigin, turnInput, attachmentParts);

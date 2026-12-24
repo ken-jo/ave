@@ -279,6 +279,7 @@ export async function authorizeToolInvocation(
       content: message,
       is_error: true,
       hostRefused: true,
+      refusedBeforeRun: true,
       durationMs,
     });
   }
@@ -364,6 +365,7 @@ export async function authorizeToolInvocation(
       content: message,
       is_error: true,
       hostRefused: true,
+      refusedBeforeRun: true,
       authorizationRequired: issueAuthorizationRequiredControl({
         kind: hostExecution ? "host-execution" : "tool",
         toolName: toolUse.name,
@@ -1304,6 +1306,7 @@ export async function authorizeToolInvocation(
             content: msg,
             is_error: true,
             hostRefused: true,
+            refusedBeforeRun: true,
             durationMs,
           });
         }
@@ -1389,6 +1392,7 @@ export async function authorizeToolInvocation(
             content: msg,
             is_error: true,
             ...(!cancelled && { hostRefused: true as const }),
+            refusedBeforeRun: true,
             durationMs,
           });
         }

@@ -954,6 +954,7 @@ export async function queryLoop(
         if (lastRow && shownResults.texts.length > 0) {
           texts.push(...shownResults.texts);
           bounds.onMemoryCaptureTaint?.("external-tool-result");
+          tookOtherContent = true;
         }
         // Skill memory grows as skills load during the turn; it is written again only when it changed.
         const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
@@ -2273,11 +2274,11 @@ export async function queryLoop(
       }
       // External tool output blocks memory writes and capture for the rest of the turn (owner decision 2026-12-21). It does not change the
       // permission trust origin; it only keeps the other-principal floor that "Work after reading" would lift.
-      if (roundTookExternalContent(toolUsesForExecutor, (name) => self.deps.toolRegistry.findByName(name),
-        toolResultProducerIn(self.history.getMessages()))) {
-        bounds.onMemoryCaptureTaint?.("external-tool-result");
-      }
-      tookOtherContent ||= turnTookMemoryContent(self.history.getMessages())
+      const tookExternal = (toolUses: readonly ToolUseBlock[]): boolean => roundTookExternalContent(toolUses,
+        (name) => self.deps.toolRegistry.findByName(name), toolResultProducerIn(self.history.getMessages()));
+      if (tookExternal(toolUsesForExecutor)) bounds.onMemoryCaptureTaint?.("external-tool-result");
+      tookOtherContent ||= tookExternal(toolUsesForExecutor.filter((_, index) => toolResults[index]?.refusedBeforeRun !== true))
+        || turnTookMemoryContent(self.history.getMessages())
         // The output of a command an earlier turn started.
         || loopsWithOtherCommandContent.has(self) && toolUsesForExecutor.some(({ name }) =>
           name === "bash_output" || self.deps.toolRegistry.findByName(name)?.rereadsToolResult === true);
