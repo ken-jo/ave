@@ -17,7 +17,7 @@ import { DEFAULT_INSTALLS } from "../../boot-installs/default-installs.js";
 import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import { retainedCommitsFrom } from "../../sources/retained.js";
 import { SourceSyncer, type SourceSyncOptions } from "../../sources/sync.js";
-import { contentInventoryEstablished, contentLedgerOrigins, HOST_PACKAGE_RECORDS, updateRecoveryIdentities } from "../ledger.js";
+import { ContentLedger, contentInventoryEstablished, contentLedgerOrigins, HOST_PACKAGE_RECORDS, settingsRepairProof, updateRecoveryIdentities } from "../ledger.js";
 import { emptyUpdateHistory, UPDATE_HISTORY_FILE, updateHistoryStore } from "../../updates/history.js";
 import { SERVICE_MOVE_RECORD_FILES } from "../../service/client.js";
 import { MarketplaceError } from "../../errors.js";
@@ -715,6 +715,49 @@ describe("content inventory loss", () => {
           expect(last.view.marketplaceRecoveryPackages).toBeUndefined();
           expect(last.content.list()).toHaveLength(way === "remove" ? 0 : 1);
         }));
+
+      const refuseWithoutSettings = async () => {
+        await writeSettings({});
+        await (await reopenRecovery(options(), packages())).content.install(other(), {});
+        await fs.rm(settingsFilePath(fixture.root));
+        const held = await reopenRecovery(options(), packages());
+        await expect(held.content.install(other(), { repair: true, ...refuse })).rejects.toThrow("refused");
+        return held;
+      };
+
+      it.each(["reinstall", "remove"])("can still %s a provider in the same start when the first save follows a refused reinstall", (way) => withHome(async () => {
+        const { settings, content } = await refuseWithoutSettings();
+        await saveTimes(settings, 1);
+        expect(content.lifecycle()).toMatchObject([{ state: "repairing", target: { name: "other-router", canRepair: true } }]);
+        if (way === "remove") await content.uninstall("provider", "other-router", EMPTY_MARKETPLACE_POLICY);
+        else await content.install(other(), { repair: true });
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        expect(next.content.list()).toHaveLength(way === "remove" ? 0 : 1);
+      }));
+
+      it.each<[string, string | undefined, boolean]>([
+        ["is still gone", undefined, true],
+        ["names nothing", JSON.stringify({ marketplace: {} }), true],
+        ["names only another provider", JSON.stringify({ marketplace: { contentSelections: { "provider:fixture-router": "x" }, installedProviderIds: ["fixture-router"],
+          contentProviderKeyRevisions: { "fixture-router": "x" }, installedProviderPresets: [PROVIDER_PRESET] } }), true],
+        ["is damaged", "{", false],
+        ["is cut off after naming nothing", JSON.stringify({ marketplace: {} }).slice(0, -1), false],
+        ["selects the provider", JSON.stringify({ marketplace: { contentSelections: { "provider:other-router": "x" } } }), false],
+        ["withdraws the provider", JSON.stringify({ marketplace: { contentSelections: { "provider:other-router": null } } }), false],
+        ["lists the provider", JSON.stringify({ marketplace: { installedProviderIds: ["other-router"] } }), false],
+        ["holds its preset", JSON.stringify({ marketplace: { installedProviderPresets: [{ ...PROVIDER_PRESET, providerId: "other-router" }] } }), false],
+        ["holds its key", JSON.stringify({ marketplace: { contentProviderKeyRevisions: { "other-router": "x" } } }), false],
+      ])("after a refused reinstall without a settings file, one that %s", (_what, text, stands) => withHome(async () => {
+        await refuseWithoutSettings();
+        const settingsPath = settingsFilePath(fixture.root);
+        if (text !== undefined) await writeAuthorityFileAtomicAtPath(settingsPath, text);
+        const ledger = await ContentLedger.open(join(packages(), "ledger.json"));
+        const state = ledger.lifecycle("provider", "other-router", {
+          status: "verified", selections: {}, settingsPath, repairProof: (key) => settingsRepairProof(settingsPath, key),
+        });
+        expect(state).toMatchObject(stands ? { state: "repairing", target: { canRepair: true } } : { state: "withheld-ambiguous", target: { canRepair: false } });
+      }));
 
       it("cannot name a provider that only the damaged settings knew", () => withHome(async () => {
         await writeSettings({});

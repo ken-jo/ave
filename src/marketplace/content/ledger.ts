@@ -341,11 +341,17 @@ export function settingsRepairProof(path: string, key: string): string | undefin
   return readSettingsRepairEvidence(path, key)?.digest;
 }
 
+const settingsRepairDigest = (evidence: unknown) => createHash("sha256").update(canonicalStringify(evidence)).digest("hex");
+
+/** The first save after the settings file was lost creates one that names nothing of the package. */
+const settingsRepairStands = (before: string, now: string | undefined) => now === before
+  || before === settingsRepairDigest({ absent: true }) && now === settingsRepairDigest({ selector: [], credential: [], vendor: false, declarations: [] });
+
 function readSettingsRepairEvidence(path: string, key: string): { digest: string; selector?: unknown } | undefined {
   try {
     const input = readAveHomeInputSync(path, { requireRegularFile: true });
     if (input.status === "untrusted") return;
-    const digest = (evidence: unknown) => createHash("sha256").update(canonicalStringify(evidence)).digest("hex");
+    const digest = settingsRepairDigest;
     if (input.status === "absent") return { digest: digest({ absent: true }) };
     const settings = parseStrictJson(input.bytes.toString("utf8"));
     if (!isRecord(settings)) return;
@@ -1257,7 +1263,7 @@ export class ContentLedger {
       repair: intent && {
         selected: !held && settings?.status === "verified"
           ? repairSelection(this.settingsRevisions, key, selector, intent.installId) : undefined,
-        beforeMatches: settings?.status === "verified" && settings.repairProof?.(key) === intent.before,
+        beforeMatches: settings?.status === "verified" && settingsRepairStands(intent.before, settings.repairProof?.(key)),
       },
       journal: journal && {
         predecessor: pendingMayHaveActivated(kind) ? this.#verifiedPendingPredecessor : journal.previous ?? undefined,
