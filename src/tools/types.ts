@@ -57,6 +57,8 @@ export function trustFromSource(source: ToolSource): TrustLevel {
  * working directory enforced by the sandbox path validator; `metadata` is a free-form bag for hooks and future plumbing. */
 export interface ToolExecutionContext {
   cwd: string;
+  /** Control folders of repositories the permission check found absent; this command's isolation may create them. */
+  newRepositories?: readonly string[];
   /** Host authority over the original operands of a local file operation. */
   fileTargetSeal?: TargetSeal;
   /** Host permission decision for each candidate of a scheduled grep. */

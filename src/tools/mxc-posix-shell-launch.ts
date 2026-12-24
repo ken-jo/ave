@@ -1,12 +1,13 @@
 import { hostExecutable } from "../main/host-resources.js";
 import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { t } from "../i18n/index.js";
 import { isAppShutdownStarted } from "../main/app-state.js";
 import {
   aveHomeReadBoundaryCovering, getDefaultSensitiveWriteDenyEntries, getProtectedReadDenyFloor,
-  getUserReadDenies, getUserWriteDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight,
+  getUserReadDenies, getUserWriteDenies, protectedReadDenyMatcher, runWithSandboxWritePreflight, userReadDenyCovering,
 } from "../permissions/os-sandbox.js";
 import { discoverEnclosingRepository, enclosingRepositoryEnvironment, enclosingRepositoryFitsWrites, seatbeltSupportsEnclosingMetadata, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
 import { currentAveHomeBoundarySnapshot } from "../permissions/ave-home-boundary-snapshot.js";
@@ -37,6 +38,8 @@ import { openShellEgressAdmission } from "./shell-egress-admission.js";
 interface PreparePosixShellInput extends Pick<PrepareMxcShellLaunchInput, "egressToken" | "commandLine" | "cwd" | "env" | "timeoutMs"> {
   readonly project?: string;
   readonly enclosingRepository?: EnclosingRepositoryGrant;
+  /** Control folders (`.git`) the permission check found absent, which this command may create. */
+  readonly newRepositories?: readonly string[];
   readonly _onEnclosingRepositoryRefusedForTest?: (reason: string) => void;
   readonly allowRead: readonly string[];
   readonly allowWrite: readonly string[];
@@ -125,6 +128,14 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const roots = [hostHome, input.cwd, ...mandatory.allowWrite];
   const foldsCase = !linux && roots.every(path => posixPathFoldsCase(lookups.canonical(path)));
 
+  // Only what is still absent, lies in a write root and is under no write deny of the user's.
+  const userWriteDenied = userReadDenyCovering(getUserWriteDenies());
+  const newRepositories = (input.newRepositories ?? []).filter(path => {
+    if (basename(path) !== ".git" || userWriteDenied(path) !== undefined
+      || !allowWrite.some(root => atOrUnder(path, lookups.canonical(root), foldsCase))) return false;
+    try { lstatSync(path); return false; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+  });
   const listener = await egress.openProxy();
 
   assertAdmission();
@@ -141,7 +152,7 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
   const seatbeltRequest = (overlay?: EnclosingRepositoryGrant) => ({
     ...buildSeatbeltShellRequest({ ...input, env: overlay === undefined ? env : enclosingRepositoryEnvironment(env, overlay),
       model: seatbeltModel(overlay), lookups: { ...lookups, foldsCase }, proxyUrl: listener.url,
-      allowLocalPorts: seatbeltLocalPortsEnabled(), routingPins: mandatory.routingPins, closedGitContainers: mandatory.closedGitContainers, enclosingRepository: overlay }),
+      allowLocalPorts: seatbeltLocalPortsEnabled(), routingPins: mandatory.routingPins, closedGitContainers: mandatory.closedGitContainers, enclosingRepository: overlay, newRepositories }),
     environment: undefined,
   });
   // A write root the profile cannot hold loses its write grant, and the command result names it. Its deny rows stay.
@@ -202,8 +213,10 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     return { environmentPath, environmentSha256: createHash("sha256").update(bytes).digest("hex") };
   })();
   const writeRoots = mandatory.allowWrite.filter(path => grants.readwrite.includes(lookups.canonical(path)));
+  const excluded = gitExclusions(grants);
   const cleanupGit = mandatory.gitControlSnapshot === undefined ? undefined : await prepareSandboxBareRepositoryCleanup(
-    writeRoots, basename(staging), restrictSandboxGitControlSnapshot(mandatory.gitControlSnapshot, writeRoots, gitExclusions(grants)),
+    writeRoots, basename(staging), restrictSandboxGitControlSnapshot(mandatory.gitControlSnapshot, writeRoots,
+      (path, includesChildren) => excluded(path, includesChildren) || newRepositories.some(control => atOrUnder(path, control, foldsCase))),
   );
 
   return {

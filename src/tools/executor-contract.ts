@@ -147,6 +147,8 @@ export interface ToolPermissionContext {
   /** Effective cwd from the issued guest route; never supplied by tools or wire data. */
   guestCwd?: string;
   guestHoldsNoRepository?: (folder: string, bare: boolean) => boolean;
+  /** Filled by the check: the control folders of new repositories that this one isolated command may create. */
+  newRepositories?: { controls: readonly string[] };
   /** Host-derived app identity and optional opaque one-shot grant. Never copied into tool metadata. */
   pluginOperation?: PluginOperationInvocationContext;
   /** Host-owned stale-card binding checked against the final resolved registry Tool. */

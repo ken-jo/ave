@@ -1682,6 +1682,7 @@ async function runToolInvocationAttempt(
       windowsNativeInvocation: undefined,
       disposableSubstrate,
       get disposableShellRoute() { return disposableShellRouteSelected(); },
+      newRepositories: { controls: [] },
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
       ...(permissionStoreError === undefined ? {} : { permissionStoreError }),
     };

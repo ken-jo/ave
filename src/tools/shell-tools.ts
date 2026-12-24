@@ -2578,7 +2578,7 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
         outputProgress, sessionId, hostSpawnAuthorization, hostShellPlan,
         backgroundable ? { start: startInBackground,
           headless: ctx.headless === true || currentEffectGateContext()?.permissionContext?.ownerUnattended === true } : undefined,
-        ctx.cwd, enclosingRepository,
+        ctx.cwd, enclosingRepository, ctx.newRepositories,
       ), ctx.verifiedShellCommand, verifiedIdentity, ctx.abortSignal,
         { command: input.command, cwd: spawnCwd, plan: hostShellPlan });
       if (checked.refused) return checked.result;
@@ -3375,6 +3375,7 @@ async function runPosixContainerShell(input: {
   readonly readPaths: readonly string[];
   readonly project?: string;
   readonly enclosingRepository?: EnclosingRepositoryGrant;
+  readonly newRepositories?: readonly string[];
   readonly homePath: string;
   readonly env: Readonly<Record<string, string>>;
   readonly timeoutSeconds: number | undefined;
@@ -3442,6 +3443,7 @@ async function runPosixContainerShell(input: {
         egressToken: egress.token, commandLine: input.commandLine, cwd: input.cwd,
         ...(input.project === undefined ? {} : { project: input.project }),
         ...(input.enclosingRepository === undefined ? {} : { enclosingRepository: input.enclosingRepository }),
+        ...(input.newRepositories === undefined ? {} : { newRepositories: input.newRepositories }),
         allowRead: read.allowRead, allowWrite: writePaths, denyRead: read.denyRead, floorPierces: read.floorPierces,
         env: input.env, timeoutMs,
         backgroundable: input.background !== undefined,
@@ -3716,6 +3718,7 @@ export async function spawnWithSandbox(
   background?: PosixBackgroundOptions,
   project?: string,
   enclosingRepository?: EnclosingRepositoryGrant,
+  newRepositories?: readonly string[],
 ): Promise<SpawnResult> {
   const plan = suppliedPlan ?? getHostShellExecutionPlan();
   const releaseClaim = claimPreparedShellInvocation(prepared);
@@ -3740,6 +3743,7 @@ export async function spawnWithSandbox(
       command, plan, commandLine: `exec ${[shell.cmd, ...argv].map(shellQuote).join(" ")}`, cwd: resolvedCwd,
       ...(project === undefined ? {} : { project }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
+      ...(newRepositories === undefined ? {} : { newRepositories }),
       writePaths, readPaths: [...preparedShellExecutableReadPaths(prepared), shell.cmd], homePath, env: environment,
       timeoutSeconds: requestedTimeoutSeconds, toolName: "bash", toolUseId: preparedShellToolUseId(prepared), sessionId,
       signal, outputCaptureFactory, progress, ...(probe === undefined ? {} : { cwdProbe: probe }), spawnAuthorization,

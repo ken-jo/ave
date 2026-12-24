@@ -850,6 +850,7 @@ export async function executeAuthorizedToolInvocation(
   };
   const executionContext: ToolExecutionContext = {
     cwd: executionCwd,
+    ...(invocationPermissionContext.newRepositories?.controls.length ? { newRepositories: invocationPermissionContext.newRepositories.controls } : {}),
     ...(canonicalBrowser ? {
       authorizeBrowserSite: async (url: string, lifecycleSignal?: AbortSignal): Promise<void> => {
         const openedCards: ApprovalRequestInput[] = [];

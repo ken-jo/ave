@@ -109,6 +109,25 @@ describe("a new repository on this computer", () => {
     expect(inFolder(command, prepare)).toMatchObject(protectedPath);
   });
 
+  it("names the control folder an isolated command may create, and none otherwise", () => {
+    const controls = (command: string, prepare: (cwd: string) => void, runsSandboxed = true, mode: "allow" | "auto" = "allow") => {
+      const cwd = realpathSync.native(resources.makeTmpDir("ave-new-repository-"));
+      prepare(cwd);
+      const manager = new PermissionManager(join(cwd, "permissions.json"));
+      manager.setMode(mode);
+      const newRepositories: { controls: readonly string[] } = { controls: [] };
+      manager.checkDetailed("bash", "builtin", "shell", null, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd }, sessionId: "new-repository", shellExecution: { runsSandboxed }, newRepositories });
+      return newRepositories.controls.map((path) => path.slice(cwd.length + 1));
+    };
+    const isolated = process.platform !== "win32";
+    expect(controls("git init app && git clone x copy", nothing)).toEqual(isolated ? [join("app", ".git"), join("copy", ".git")] : []);
+    expect(controls("git init app && echo x > app/.git/hooks/pre-commit", nothing).length).toBe(isolated ? 1 : 0);
+    expect(controls("git init app && cd app && git config core.hooksPath x", nothing)).toEqual([]);
+    expect(controls("git init app", holding("app"))).toEqual([]);
+    expect(controls("git init app", nothing, false)).toEqual([]);
+    expect(controls("git init app", nothing, true, "auto")).toEqual([]);
+  });
+
   it("does the same in PowerShell", () => {
     expect(inFolder("git init", nothing, "allow", "powershell").decision).toBe("allow");
     expect(inFolder("git init", (cwd) => mkdirSync(join(cwd, ".git")), "allow", "powershell")).toMatchObject(protectedPath);

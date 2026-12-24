@@ -2034,6 +2034,8 @@ interface ShellWriteTargetProof {
   commands: number;
   simpleDataCommand: boolean;
   createsRepository?: true;
+  /** Control folders of the repositories the command creates where none was before. */
+  newRepositories?: ReadonlySet<string>;
   /** Allow mode: a write through a variable the command itself set. Its path is known and checked. */
   unboundWrite?: string;
 }
@@ -2094,6 +2096,7 @@ function findShellPathPolicyViolationInDecision(
   observeDirectory = observeWindowsShellDirectories,
 ): ShellPathPolicyViolation | null {
   const repositories = { attempted: false, created: new Set<string>() };
+  if (targetProof) targetProof.newRepositories = repositories.created;
   const reportUnboundWrite = (raw: string): void => {
     const reason = `The write target lacks a deterministic host environment binding: ${raw}`;
     if (targetProof && facts.holdsNoRepository !== undefined) targetProof.unboundWrite ??= reason;
@@ -2498,6 +2501,8 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   unproven: ShellPathPolicyViolation | null;
   unknownProtectedWrite?: string;
   resolvedWriteTargetsOnly?: true;
+  /** Control folders of the repositories it creates where the check found none before. */
+  newRepositories?: readonly string[];
   /** A stage runs git init or git clone. */
   createsRepository?: true;
 } {
@@ -2512,6 +2517,7 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   const resolvedWriteTargetsOnly = unproven === null && !unknownProtectedWrite && targetProof.commands > 0 && targetProof.simpleDataCommand
     && targetProof.dynamicWords.size > 0 && [...targetProof.dynamicWords].every((word) => targetProof.boundTargets.has(word));
   return { paths, unproven, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(resolvedWriteTargetsOnly ? { resolvedWriteTargetsOnly: true as const } : {}),
+    ...(targetProof.newRepositories?.size ? { newRepositories: [...targetProof.newRepositories] } : {}),
     ...(targetProof.createsRepository ? { createsRepository: true as const } : {}) };
 }
 

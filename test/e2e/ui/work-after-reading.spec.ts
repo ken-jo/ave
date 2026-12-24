@@ -19,6 +19,7 @@ const STEPS = [
   { name: "bash", args: { command: "mkdir -p build" } },
 ];
 const NETWORK_STEPS = [STEPS[0], { name: "bash", args: { command: "git ls-remote http://203.0.113.7/repository.git" } }];
+const REPOSITORY_STEPS = [STEPS[0], { name: "bash", args: { command: "git init -q fresh && cd fresh && echo x > a.txt && git add a.txt" } }];
 const REMEMBER_STEPS = [STEPS[0], { name: "bash", args: { command: "node -p 1" } }, STEPS[1], { name: "bash", args: { command: "node -p 1" } }];
 
 test("a chat turn edits and runs an isolated command after reading without a card, and still asks after pasted text", async () => {
@@ -38,7 +39,7 @@ test("a chat turn edits and runs an isolated command after reading without a car
     };
     const lastUser = messages.findLastIndex(({ role }) => role === "user");
     const asked = JSON.stringify(messages[lastUser]?.content ?? "");
-    const steps = asked.includes("contact the host") ? NETWORK_STEPS : asked.includes("test twice") ? REMEMBER_STEPS : STEPS;
+    const steps = asked.includes("contact the host") ? NETWORK_STEPS : asked.includes("make a repository") ? REPOSITORY_STEPS : asked.includes("test twice") ? REMEMBER_STEPS : STEPS;
     const scripted = tools.length > 0 && (steps !== STEPS || asked.includes("run the steps"));
     const done = messages.slice(lastUser + 1).filter(({ role }) => role === "tool").length;
     const step = scripted ? steps[done] : undefined;
@@ -128,6 +129,14 @@ test("a chat turn edits and runs an isolated command after reading without a car
       await answerCardsUntil(4 + index, true);
       expect(cards, mode).toEqual(index === 0 ? ["bash", "host contact"] : mode === "allow" ? [] : ["host contact"]);
     }
+
+    // Still in Allow mode: a new repository needs no card, and the isolated command itself can create it.
+    cards.length = 0;
+    await composer.fill("Please make a repository");
+    await composer.press("Enter");
+    await answerCardsUntil(8);
+    expect(cards).toEqual([]);
+    expect(existsSync(join(project, "fresh", ".git", "index"))).toBe(process.platform !== "win32");
   } finally {
     if (ctx) await teardownSeededElectron(ctx);
     await new Promise<void>((resolve) => server.close(() => resolve()));
