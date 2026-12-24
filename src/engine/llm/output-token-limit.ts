@@ -24,6 +24,9 @@ export function clampBackgroundOutputTokenLimit(
 /** A model that thinks spends its output limit on thoughts first, so a short answer is asked for with this much on top. */
 export const BACKGROUND_OUTPUT_ROOM_TOKENS = 8_192;
 
+/** Dense text can be this many times its estimate (see getSummaryOutputLimit), so room never uses the part it may need. */
+const DENSE_INPUT_FACTOR = 1.6;
+
 export interface OutputRoomRoute {
   readonly vendor: LLMVendor;
   readonly contextWindow: number;
@@ -51,7 +54,7 @@ export function backgroundOutputTokenLimitWithRoom(
   // its input. Only the window the person set says what fits there.
   if (source !== "vendor-setting" && isLocalServer(route.baseUrl || LLM_VENDOR_DEFAULTS[route.vendor].baseUrl)) return limit;
   const room = Math.min(BACKGROUND_OUTPUT_ROOM_TOKENS, Math.floor(contextWindow / 8));
-  return Math.max(limit, Math.min(limit + room, output.effective, contextWindow - inputTokens));
+  return Math.max(limit, Math.min(limit + room, output.effective, contextWindow - Math.ceil(inputTokens * DENSE_INPUT_FACTOR)));
 }
 
 /** UTF-8 bytes, because the shared estimate counts Korean and Chinese text too low to protect a small window. */
