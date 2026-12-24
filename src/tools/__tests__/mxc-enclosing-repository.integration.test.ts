@@ -491,6 +491,7 @@ it.runIf(process.platform === "win32")("starts with an added folder that overlap
     const repo = join(home, "repo");
     const linked = join(home, "linked");
     try {
+      const { windowsBuild } = await requireMxcCapability(skip);
       // The temporary folder has rules of its own, so a project in it would prove nothing about the added folder.
       expect(isGrantPathWithin(realpathSync.native(tmpdir()), base)).toBe(false);
       for (const name of ["app", "docs", "other"]) mkdirSync(join(repo, name), { recursive: true });
@@ -504,7 +505,6 @@ it.runIf(process.platform === "win32")("starts with an added folder that overlap
       git("worktree", "add", "-q", "-b", "linked", linked);
       mkdirSync(join(repo, ".git", "hooks"), { recursive: true });
 
-      const { windowsBuild } = await requireMxcCapability(skip);
       vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([home]);
       vi.spyOn(workspaceRoots, "registeredWorkspaceRoots").mockReturnValue([join(repo, "app"), join(linked, "app")].map(path => ({ path, isDefault: false })));
       establishMxcRuntimeRoot();
