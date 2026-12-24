@@ -91,7 +91,8 @@ describe("models to download, in the model list", () => {
     expect(localModels.download).toHaveBeenCalledExactlyOnceWith(JUDGE.repo, "decision");
     finish(true);
     await within(panel).findByText(t("localModels.done"), {}, { timeout: 3_000 });
-    expect(api.listLlmModels).toHaveBeenCalledWith({ vendor: "ollama" });
+    // An effect asks for the list, after the text is on the page.
+    await waitFor(() => { expect(api.listLlmModels).toHaveBeenCalledWith({ vendor: "ollama" }); });
     expect(onPick).not.toHaveBeenCalled();
     update([optionOf(JUDGE)]);
     update([optionOf(JUDGE)]);
