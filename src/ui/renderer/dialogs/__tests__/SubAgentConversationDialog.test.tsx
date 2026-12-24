@@ -10,7 +10,7 @@ import { SubAgentConversationDialog } from "../SubAgentConversationDialog.js";
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
-it("shows a page of the transcript in the dialog, and the transcript again on the way back", async () => {
+it("shows a page of the transcript in the dialog, and the transcript where the person was on the way back", async () => {
   vi.stubGlobal("ave", makeMockAveNamespace().ns);
   const api = makeMockAveApi().api as unknown as AveApi;
   api.chatGetSubAgentTranscript = vi.fn(async () => ({
@@ -28,11 +28,15 @@ it("shows a page of the transcript in the dialog, and the transcript again on th
   const open = await within(dialog).findByTestId("html-preview-open");
   expect(within(dialog).queryByTestId("html-page-view")).toBeNull();
 
+  dialog.scrollTop = 400;
   fireEvent.click(open);
   expect(within(dialog).getByTestId("html-page-view")).toHaveTextContent("매출 보고서");
   expect(open.closest(".hidden")).not.toBeNull();
 
+  // What the browser does when the content gets shorter.
+  dialog.scrollTop = 0;
   fireEvent.click(within(dialog).getByTestId("subagent-page-back"));
+  expect(dialog.scrollTop).toBe(400);
   expect(within(dialog).queryByTestId("html-page-view")).toBeNull();
   expect(open.closest(".hidden")).toBeNull();
 });

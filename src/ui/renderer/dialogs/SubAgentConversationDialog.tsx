@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../../../components/ui/dialog.js";
@@ -17,7 +17,11 @@ export function SubAgentConversationDialog({ api, session, onClose }: {
   onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const { page, opener, close } = useOwnPage();
+  // The dialog itself scrolls, and the page in its place is shorter than the transcript.
+  const content = useRef<HTMLDivElement | null>(null);
+  const place = useRef(0);
+  const { page, opener, close } = useOwnPage(() => { place.current = content.current?.scrollTop ?? 0; });
+  useLayoutEffect(() => { if (!page && content.current) content.current.scrollTop = place.current; }, [page]);
   const [spawn, setSpawn] = useState<SubAgentSpawn>(() => ({
     spawnId: session.id, childSessionId: session.id, parentSessionId: session.originSessionId,
     title: session.title, status: "done", entries: [], toolCallCount: 0,
@@ -32,7 +36,7 @@ export function SubAgentConversationDialog({ api, session, onClose }: {
     }));
   }), [api, session.id, session.originSessionId]);
   return <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-    <DialogContent size="xl" data-testid="subagent-conversation-dialog">
+    <DialogContent ref={content} size="xl" data-testid="subagent-conversation-dialog">
       <DialogHeader>
         <DialogTitle>{session.title}</DialogTitle>
         <DialogDescription>{t("sidebar.subAgentConversation")}</DialogDescription>
