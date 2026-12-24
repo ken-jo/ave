@@ -918,7 +918,7 @@ export function ToolApprovalContent({
       case "network":
         return;
     }
-  }, [onDecide, recordThenRespond, approvalExtras, decisionModel, outOfDirScopes, request, homeFolderRefused, approvalNotice, tHook, readjudicateSelected]);
+  }, [onDecide, recordThenRespond, approvalExtras, decisionModel, outOfDirScopes, conversationAskOffered, isOutOfDir, request, homeFolderRefused, approvalNotice, tHook, readjudicateSelected]);
 
   const approveDisabledDescriptionId = isUnsupportedElicitationForm || elicitationInvalid
     ? "mcp-elicitation-input-unavailable"
