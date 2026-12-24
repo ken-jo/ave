@@ -577,12 +577,12 @@ function anthropicReasoningEfforts(record: Record<string, unknown>): string[] | 
   return levels.length > 0 ? levels : undefined;
 }
 
-/** What a row's `reasoning` object states: `mandatory`, or else "none" among its levels. Other levels alone say nothing.
+/** What a row's `reasoning` object states: `mandatory`, or else whether "none" is among its levels.
  * https://openrouter.ai/docs/guides/best-practices/reasoning-tokens */
 function reasoningCanBeOff(record: Record<string, unknown>): boolean | undefined {
   const reasoning = optionalRecord(record.reasoning);
   if (typeof reasoning?.mandatory === "boolean") return !reasoning.mandatory;
-  return optionalStringArray(reasoning?.supported_efforts)?.includes("none") || undefined;
+  return optionalStringArray(reasoning?.supported_efforts)?.includes("none");
 }
 
 function modelEntryFromRow(row: unknown): LlmModelListEntry | null {

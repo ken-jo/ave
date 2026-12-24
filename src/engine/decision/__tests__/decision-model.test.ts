@@ -297,10 +297,10 @@ describe("a chat model as the judge", () => {
   });
 
   it.each<[string, Partial<LlmModelListEntry> | undefined, string | undefined]>([
-    ["always reasons", { supportedParameters: ["reasoning"], reasoningCanBeOff: false }, undefined],
-    ["may answer without reasoning", { supportedParameters: ["reasoning"], reasoningCanBeOff: true }, "none"],
-    ["is not described", undefined, undefined],
-  ])("asks for no reasoning only where that is known to work: a model that %s", async (_name, listed, effort) => {
+    ["always reasons", { reasoningCanBeOff: false }, undefined],
+    ["may answer without reasoning", { reasoningCanBeOff: true }, "none"],
+    ["is not described", undefined, "none"],
+  ])("asks for no reasoning unless that is known to be refused: a model that %s", async (_name, listed, effort) => {
     // As a model that always reasons refuses the field, and puts its thoughts beside the answer without it.
     respond = (response) => received.at(-1)?.body.reasoning_effort === "none" && effort === undefined
       ? answer({ error: { message: "Reasoning is mandatory for this endpoint and cannot be disabled." } }, 400)(response)

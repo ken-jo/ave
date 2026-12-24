@@ -362,7 +362,7 @@ type DecisionEndpoint = ReturnType<OpenAIProvider["decisionModel"]>;
 export type DecisionUsageListener = (usage: { inputTokens?: number; outputTokens?: number }) => void;
 
 /** What the route's model data states about a chat model that is asked as the judge. */
-export type JudgeModelFacts = Pick<RouteModelCapabilities, "reasoning" | "answersInSchema">;
+export type JudgeModelFacts = Pick<RouteModelCapabilities, "reasoningCanBeOff" | "answersInSchema">;
 
 /** The SDK drops the usage of a response it then rejects, so it is read before that check. */
 function reportDecisionUsage(endpoint: DecisionEndpoint, onUsage: DecisionUsageListener): DecisionEndpoint {
@@ -955,7 +955,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       // reasons refuses; the other clients, and OpenAI's for a model it knows, choose a level the model takes.
       const writesNone = isOpenAICompatibleVendor(slot)
         || (slot === "openai" && !responses && resolveReasoningSupport({ vendor: slot, model: modelId })?.supported !== true);
-      const leavesReasoningOpen = writesNone && facts.reasoning?.canTurnOff !== true;
+      const leavesReasoningOpen = writesNone && facts.reasoningCanBeOff === false;
       // Read below the judge, which drops the usage of an answer it cannot use.
       const judge = wrapLanguageModel({
         model: this.resolveModel(modelId, responses, () => {}, undefined, undefined, facts.answersInSchema),

@@ -1530,7 +1530,7 @@ describe("vendor /models paged listings", () => {
       guardedFetchOptions(fetchImpl),
     );
     expect(result.ok && Object.fromEntries((result.modelEntries ?? []).map((entry) => [entry.id, entry.reasoningCanBeOff]))).toEqual({
-      "lab/always": false, "lab/optional": true, "lab/levels": true, "lab/other-levels": undefined, "lab/silent": undefined,
+      "lab/always": false, "lab/optional": true, "lab/levels": true, "lab/other-levels": false, "lab/silent": undefined,
     });
   });
 

@@ -386,10 +386,7 @@ export function resolveToolCallSupport(params: {
 const REPORTED_REASONING_CONTROLS = ["reasoning", "reasoning_effort", "include_reasoning"] as const;
 export type ReportedReasoningControl = (typeof REPORTED_REASONING_CONTROLS)[number];
 
-export type ResolvedReasoningSupport = {
-  /** The endpoint's list or the catalog states that a request may switch reasoning off. */
-  readonly canTurnOff?: true;
-} & (
+export type ResolvedReasoningSupport =
   | {
       readonly supported: true;
       readonly source: "endpoint-report";
@@ -404,13 +401,11 @@ export type ResolvedReasoningSupport = {
       readonly catalogEntry: string;
       /** The qualitative levels the entry accepts, when it lists them. */
       readonly efforts?: readonly string[];
-    }
-);
+    };
 
 export interface ReportedReasoningFacts {
   readonly supportedParameters?: readonly string[];
   readonly reasoningEfforts?: readonly string[];
-  readonly reasoningCanBeOff?: boolean;
   readonly pricing?: { readonly internalReasoning?: string };
 }
 
@@ -427,15 +422,12 @@ export function resolveReasoningSupport(params: {
 }): ResolvedReasoningSupport | undefined {
   const hit = catalogModelFor(params.vendor, params.model, params.catalogModel, params.baseUrl);
   const stated = hit?.model.reasoning;
-  const off = (params.reported?.reasoningCanBeOff ?? (stated?.toggle === true || stated?.effort?.includes("none")))
-    ? { canTurnOff: true as const } : {};
   const fromCatalog: ResolvedReasoningSupport | undefined = hit && stated
     ? {
         supported: stated.supported,
         source: "model-catalog",
         catalogEntry: `${hit.provider}/${hit.id}`,
         ...(stated.effort !== undefined ? { efforts: stated.effort } : {}),
-        ...off,
       }
     : undefined;
   if (params.catalogModel !== undefined && fromCatalog) return fromCatalog;
@@ -444,17 +436,28 @@ export function resolveReasoningSupport(params: {
   );
   const control = REPORTED_REASONING_CONTROLS.find((candidate) => reportedParameters.has(candidate));
   if (control !== undefined || params.reported?.pricing?.internalReasoning !== undefined) {
-    return { supported: true, source: "endpoint-report", ...(control !== undefined ? { control } : {}), ...off };
+    return { supported: true, source: "endpoint-report", ...(control !== undefined ? { control } : {}) };
   }
   if (fromCatalog) return fromCatalog;
   const reportedEfforts = params.reported?.reasoningEfforts;
-  return reportedEfforts?.length ? { supported: true, source: "endpoint-report", efforts: reportedEfforts, ...off } : undefined;
+  return reportedEfforts?.length ? { supported: true, source: "endpoint-report", efforts: reportedEfforts } : undefined;
+}
+
+/** Whether a request may switch reasoning off: the endpoint's list, then the catalog's switch or levels. Undefined when
+ * neither says it, as for a model that is only known to reason. */
+export function resolveReasoningCanBeOff(params: {
+  vendor: string; model: string; reported?: boolean; catalogModel?: string; baseUrl?: string;
+}): boolean | undefined {
+  if (params.reported !== undefined) return params.reported;
+  const stated = catalogModelFor(params.vendor, params.model, params.catalogModel, params.baseUrl)?.model.reasoning;
+  return stated?.toggle === true ? true : stated?.effort?.includes("none");
 }
 
 /** Capability facts resolved for one route; absent fields stay unknown. */
 export interface RouteModelCapabilities extends RouteInputModalities {
   readonly toolCall?: ResolvedToolCallSupport;
   readonly reasoning?: ResolvedReasoningSupport;
+  readonly reasoningCanBeOff?: boolean;
   /** The endpoint's list states that the model answers in a given JSON schema. The catalog does not decide it: it
    * describes the model, and an endpoint without the schema form refuses the request. */
   readonly answersInSchema?: true;
@@ -564,6 +567,13 @@ export function resolveContextWindowForRoute(
     ...(catalogModel !== undefined ? { catalogModel } : {}),
     ...(address.baseUrl !== undefined ? { baseUrl: address.baseUrl } : {}),
   });
+  const reasoningCanBeOff = resolveReasoningCanBeOff({
+    vendor: llm.provider,
+    model,
+    ...(entry?.reasoningCanBeOff !== undefined ? { reported: entry.reasoningCanBeOff } : {}),
+    ...(catalogModel !== undefined ? { catalogModel } : {}),
+    ...(address.baseUrl !== undefined ? { baseUrl: address.baseUrl } : {}),
+  });
   const imageTokenRoute = resolveImageTokenRoute({
     vendor: llm.provider,
     model,
@@ -583,6 +593,7 @@ export function resolveContextWindowForRoute(
     ...(inputModalities !== undefined ? { inputModalities } : {}),
     ...(toolCall !== undefined ? { toolCall } : {}),
     ...(reasoning !== undefined ? { reasoning } : {}),
+    ...(reasoningCanBeOff !== undefined ? { reasoningCanBeOff } : {}),
     ...(entry?.supportedParameters?.includes("structured_outputs") ? { answersInSchema: true as const } : {}),
     imageTokenRoute,
   };
