@@ -1,8 +1,9 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
-import type { AvePreviewApi } from "../types.js";
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import type { AvePreviewApi, RenderHtmlPayload } from "../types.js";
 import type { WorkspaceTabsStore } from "./workspace-tabs.js";
-import type { ChatPreviewTarget } from "./preview-targets.js";
+import { htmlPageTarget, type ChatPreviewTarget } from "./preview-targets.js";
 import { registerDocumentPanelHost } from "./agent-document-bridge.js";
+import type { PageOpener } from "./open-page.js";
 
 interface DocumentPanelOptions {
   api: AvePreviewApi | undefined;
@@ -22,20 +23,27 @@ interface PendingDocument {
   finish: (opened: boolean) => void;
 }
 
+function onScreen({ element, panelHidden }: DocumentPanelOptions): boolean {
+  const root = element();
+  const style = root ? getComputedStyle(root) : null;
+  return !!root?.isConnected && root.closest("[inert]") === null
+    && root.getClientRects().length > 0 && style?.visibility !== "hidden" && style?.display !== "none" && !panelHidden;
+}
+
+/** The front tab changing would take the caret from a field or a web page outside the message box. */
+function typingElsewhere(): boolean {
+  const focused = document.activeElement;
+  return focused?.matches("input, textarea, webview, [contenteditable]") === true && focused.closest('[data-composer-surface="main"]') === null;
+}
+
 /** Commit the existing preview tab selection before acknowledging a session-bound document request. */
-export function useAgentDocumentPanel(options: DocumentPanelOptions): void {
+export function useAgentDocumentPanel(options: DocumentPanelOptions): Required<PageOpener> {
   const current = useRef(options);
   const pendingRef = useRef<PendingDocument | null>(null);
   useLayoutEffect(() => { current.current = options; });
   useEffect(() => registerDocumentPanelHost(options.api, {
     sessionId: () => current.current.sessionId ?? null,
-    isVisible: () => {
-      const element = current.current.element();
-      const style = element ? getComputedStyle(element) : null;
-      return document.visibilityState === "visible" && !!element?.isConnected && element.closest("[inert]") === null
-        && element.getClientRects().length > 0 && style?.visibility !== "hidden" && style?.display !== "none"
-        && !current.current.panelHidden;
-    },
+    isVisible: () => document.visibilityState === "visible" && onScreen(current.current),
     openDocument: (path, expiresAt) => {
       const { sessionId, workspaceTabs, addTarget, openPanel } = current.current;
       if (!sessionId || Date.now() >= expiresAt) return Promise.resolve(false);
@@ -69,4 +77,26 @@ export function useAgentDocumentPanel(options: DocumentPanelOptions): void {
       && options.targets.some((target) => target.id === pending.targetId)) pending.finish(true);
   }, [options]);
   useEffect(() => () => { pendingRef.current?.finish(false); }, []);
+  return useMemo<Required<PageOpener>>(() => {
+    const show = (sessionId: string, toolUseId: string, payload: RenderHtmlPayload, open: "openPinned" | "openByItself"): void => {
+      const { targets, addTarget, workspaceTabs, openPanel } = current.current;
+      const page = htmlPageTarget(toolUseId, payload);
+      // The side chat's and a sub-agent's pages are not among this conversation's own.
+      if (!targets.some((target) => target.id === page.id)) addTarget(sessionId, page);
+      const tab = { source: "preview", targetId: page.id } as const;
+      if (open === "openPinned") workspaceTabs.openPinned(tab);
+      else workspaceTabs.openByItself(tab);
+      openPanel();
+    };
+    return {
+      open: (toolUseId, payload) => {
+        const { sessionId } = current.current;
+        if (sessionId) show(sessionId, toolUseId, payload, "openPinned");
+      },
+      openFinished: (toolUseId, payload, finishedIn) => {
+        const { sessionId } = current.current;
+        if (sessionId && finishedIn === sessionId && onScreen(current.current) && !typingElsewhere()) show(sessionId, toolUseId, payload, "openByItself");
+      },
+    };
+  }, []);
 }

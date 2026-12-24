@@ -53,7 +53,6 @@ import {
   TargetRows,
 } from "./ChatSidePanelLayout.js";
 import {
-  BrowserDocumentViewer,
   PreviewDetail,
   previewFillsPanel,
   UrlDocumentViewer,
@@ -1063,8 +1062,9 @@ export function VisitedSites({
 
 /**
  * A browser CONTAINER tab: its address row and its page. The page is the one
- * typed into the address row, else the conversation's latest page; the list
- * of the conversation's pages lives on the panel's landing (`VisitedSites`).
+ * typed into the address row, else the site the conversation went to last; the
+ * list of the conversation's pages lives on the panel's landing (`VisitedSites`).
+ * A page the conversation made has no address, so it opens in a tab of its own.
  */
 export function BrowserWorkspace({
   api,
@@ -1085,8 +1085,8 @@ export function BrowserWorkspace({
 }) {
   const { t } = useTranslation();
   const latestTarget = useMemo(
-    () => targets.reduce<ChatPreviewTarget | null>(
-      (latest, target) => (latest === null || target.createdOrder > latest.createdOrder ? target : latest),
+    () => targets.reduce<Extract<ChatPreviewTarget, { kind: "url" }> | null>(
+      (latest, target) => (target.kind === "url" && (latest === null || target.createdOrder > latest.createdOrder) ? target : latest),
       null,
     ),
     [targets],
@@ -1118,14 +1118,12 @@ export function BrowserWorkspace({
       {/* The tab owns the one address row; the viewer's own header is suppressed (showHeader=false). */}
       <BrowserAddressRow api={api} tabId={tabId} chrome="background" testIds={SIDE_PANEL_ADDRESS_ROW_TEST_IDS}
         visible={visible}
-        fallbackUrl={manualUrl ?? (latestTarget?.kind === "url" ? latestTarget.url : null)}
+        fallbackUrl={manualUrl ?? latestTarget?.url ?? null}
         onNavigate={(url) => onManualUrlChange(tabId, url)} />
       <BrowserSurfaceTools api={api} tabId={tabId} composerGroupId={composerGroupId} visible={visible}
         onOpenUrl={(url) => { void navigateBrowserTabAsUser(api, tabId, () => onManualUrlChange(tabId, url)); }} />
       <div className="min-h-0 w-full min-w-0 flex-1 overflow-hidden">
-        {displayedTarget?.kind === "html" ? (
-          <BrowserDocumentViewer target={displayedTarget} />
-        ) : displayedTarget?.kind === "url" ? (
+        {displayedTarget ? (
           <UrlDocumentViewer api={api} target={displayedTarget} showHeader={false} surfaceTabId={tabId} browserTab={{ tabId }} />
         ) : (
           <EmptyState data-testid="chat-side-panel-browser-blank" title={t("mainPanels.webEmpty")} />

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mcpAppPartitionName, MCP_APP_PARTITION_PREFIX } from "../../shared/mcp-app-partition.js";
 import {
@@ -12,11 +13,16 @@ const mockRegisterPreloadScriptPlugin = vi.fn();
 const mockProtocolHandlePlugin = vi.fn();
 const mockRegisterPreloadScriptMcp = vi.fn();
 const mockProtocolHandleMcp = vi.fn();
+const setOwnProxy = vi.fn(async () => undefined);
 const mockSession = {
   webRequest: {
     onBeforeRequest: mockOnBeforeRequest,
   },
   registerPreloadScript: vi.fn(),
+  setPermissionRequestHandler: vi.fn(),
+  setPermissionCheckHandler: vi.fn(),
+  setDevicePermissionHandler: vi.fn(),
+  on: vi.fn(),
 };
 const mockMcpSession = {
   webRequest: {
@@ -44,6 +50,7 @@ const mockPluginSession = {
 import {
   installHtmlPreviewPartitionBlock,
   installMcpAppPartitionPolicy,
+  lockRenderHtmlGuest,
 } from "../html-preview-partition.js";
 
 const mockSessionApi = {
@@ -70,7 +77,7 @@ const invokeMcpHandler = (url: string) => invokeRegisteredHandler(mockOnBeforeRe
 describe("installHtmlPreviewPartitionBlock", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    installHtmlPreviewPartitionBlock(mockSessionApi);
+    void installHtmlPreviewPartitionBlock({ setOwnProxy }, mockSessionApi);
   });
 
   it("installs ONLY the strict inline-only gate on ave-render-html (no boot-time mcp-app install)", () => {
@@ -97,6 +104,44 @@ describe("installHtmlPreviewPartitionBlock", () => {
     expect(invokeHandler("file:///etc/passwd")).toEqual({ cancel: true });
     expect(invokeHandler("ftp://ftp.example.com/data")).toEqual({ cancel: true });
     expect(invokeHandler("custom-scheme://something")).toEqual({ cancel: true });
+  });
+
+  it("refuses a rendered page every permission, device and download, and gives it no preload", () => {
+    const answer = vi.fn();
+    mockSession.setPermissionRequestHandler.mock.calls[0][0](null, "media", answer, {});
+    expect(answer).toHaveBeenCalledWith(false);
+    expect(mockSession.setPermissionCheckHandler.mock.calls[0][0]()).toBe(false);
+    expect(mockSession.setDevicePermissionHandler.mock.calls[0][0]()).toBe(false);
+    const download = { preventDefault: vi.fn() };
+    const [event, onDownload] = mockSession.on.mock.calls[0];
+    expect(event).toBe("will-download");
+    onDownload(download);
+    expect(download.preventDefault).toHaveBeenCalledOnce();
+    expect(mockSession.registerPreloadScript).not.toHaveBeenCalled();
+  });
+
+  it("keeps a rendered page on its own document and leaves other guests to their owners", () => {
+    const guest = (session: unknown) => ({ session, on: vi.fn(), setWindowOpenHandler: vi.fn(), setWebRTCIPHandlingPolicy: vi.fn() });
+    const lock = (contents: ReturnType<typeof guest>) => lockRenderHtmlGuest(contents as unknown as Electron.WebContents, mockSessionApi);
+    const page = guest(mockSession);
+    expect(lock(page)).toBe(true);
+    const [event, onNavigate] = page.on.mock.calls[0];
+    expect(event).toBe("will-frame-navigate");
+    for (const url of ["https://example.com/", "data:text/html,other", "about:blank"]) {
+      const navigation = { url, preventDefault: vi.fn() };
+      onNavigate(navigation);
+      expect(navigation.preventDefault).toHaveBeenCalledOnce();
+    }
+    expect(page.setWindowOpenHandler.mock.calls[0][0]({ url: "https://example.com/" })).toEqual({ action: "deny" });
+
+    const other = guest(mockMcpSession);
+    expect(lock(other)).toBe(false);
+    expect(other.on).not.toHaveBeenCalled();
+
+    // Neither is enough without the other.
+    expect(setOwnProxy).toHaveBeenCalledExactlyOnceWith(mockSession, { proxyRules: "http://127.0.0.1:9", proxyBypassRules: "<-loopback>" });
+    expect(page.setWebRTCIPHandlingPolicy).toHaveBeenCalledExactlyOnceWith("disable_non_proxied_udp");
+    expect(other.setWebRTCIPHandlingPolicy).not.toHaveBeenCalled();
   });
 });
 
@@ -184,4 +229,11 @@ describe("installMcpAppPartitionPolicy (#885 b1 — lazy per-server partition po
     expect(partitions).toContain(mcpAppPartitionName("srv-y"));
     expect(mcpAppPartitionName("srv-x")).not.toBe(mcpAppPartitionName("srv-y"));
   });
+});
+
+// Read as source: importing the main entry starts the app.
+it("locks a rendered page's guest when it is created, before the rules of the other guests", () => {
+  const source = readFileSync("src/main.ts", "utf-8");
+  const created = source.slice(source.indexOf('app.on("web-contents-created"'));
+  expect(created.slice(0, created.indexOf('contents.on("will-navigate"'))).toContain("if (lockRenderHtmlGuest(contents)) return;");
 });

@@ -150,6 +150,15 @@ class PsUnreadable extends Error {}
 
 const GROUP_CLOSER: Record<PsGroup["open"], ")" | "}"> = { "(": ")", "$(": ")", "@(": ")", "{": "}", "@{": "}" };
 const WORD_END = /[\s;|&(){},'"]/;
+const NULL_VARIABLE_SET = /\$\{?(?:\w+:)?null\}?\s*(?:(?:[-+*/%]|\?\?)?=(?!=)|\+\+|--|in\b)|(?:^|[^\w-])(?:set-variable|new-variable|sv|nv)(?![\w-])|(?:^|[^\w])variable:/iu;
+
+/**
+ * PowerShell compiles `$null` as a constant and sends a redirect with an empty target to its null pipe, so `> $null` names no file.
+ * A command that tries to set `$null` keeps the reading of any other variable.
+ */
+export function mayDiscardToPowerShellNull(source: string): boolean {
+  return !NULL_VARIABLE_SET.test(source);
+}
 const MAX_DEPTH = 32;
 
 const UNSUPPORTED_ESCAPE = "unsupported escape";
@@ -170,6 +179,8 @@ class Lexer {
   private grammarRecords = 0;
   // Complete command tokens remain usable for positive effects after refusal.
   readonly readable: PsCommand[] = [];
+  private nullRedirects: boolean | undefined;
+  private readonly nullRedirectSpans: { start: number; end: number }[] = [];
   private quoteScanStart = 0;
   private quoteDelimiterUnproven = false;
   private rootPartial: PsToken[] = [];
@@ -251,6 +262,7 @@ class Lexer {
         continue;
       }
       if (char === ">") {
+        if (this.skipNullRedirect(tokens)) continue;
         this.analysis.facts.set("unproven-redirection", true);
         this.index += next === ">" ? 2 : 1;
         // Stream merges name another stream, not a filesystem target.
@@ -334,10 +346,15 @@ class Lexer {
 
   private parseGroup(open: PsGroup["open"]): PsGroup {
     const start = this.index;
+    const firstSpan = this.nullRedirectSpans.length;
     this.index += open.length;
     const body = this.parseBody(GROUP_CLOSER[open]).map((pipeline) => ({ ...pipeline, container: open }));
     if (open !== "@{" && body.some((pipeline) => pipeline.key !== undefined)) throw new PsUnreadable("unsupported assignment target");
-    return { kind: "group", raw: this.source.slice(start, this.index), open, body };
+    // The native reading of a group judges its text, which must name no more targets than its body does.
+    let raw = "";
+    let from = start;
+    for (const span of this.nullRedirectSpans.slice(firstSpan)) { raw += this.source.slice(from, span.start); from = span.end; }
+    return { kind: "group", raw: raw + this.source.slice(from, this.index), open, body };
   }
 
   private parseSingleQuoted(): PsWord {
@@ -407,6 +424,25 @@ class Lexer {
     }
     if (reason !== undefined) this.analysis.facts.set("lexer-flagged", true);
     return { ...word(this.source.slice(start, this.index), text, true, nested), reason };
+  }
+
+  /**
+   * Reads past a redirect to the bare `$null` that follows a command, with the stream number glued to it. Only one that stands
+   * after unescaped white space is read so: inside a word `>` is an ordinary character, and `one>$null` is an argument.
+   */
+  private skipNullRedirect(tokens: PsToken[]): boolean {
+    const before = /(?<!`)[ \t\r\n]([1-6*]?)$/.exec(this.source.slice(Math.max(0, this.index - 3), this.index));
+    if (!before) return false;
+    const redirect = />>?[ \t]*\$null(?=$|[ \t\r\n;|)}]|&&)/iy;
+    redirect.lastIndex = this.index;
+    if (!redirect.test(this.source)) return false;
+    this.nullRedirects ??= mayDiscardToPowerShellNull(this.source);
+    const stream = before[1] !== "";
+    if (!this.nullRedirects || tokens.length < (stream ? 2 : 1)) return false;
+    if (stream) tokens.pop();
+    this.nullRedirectSpans.push({ start: stream ? this.index - 1 : this.index, end: redirect.lastIndex });
+    this.index = redirect.lastIndex;
+    return true;
   }
 
   private parseBareword(): PsWord {

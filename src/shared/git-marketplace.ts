@@ -5,6 +5,7 @@ import { MARKETPLACE_ERROR_CODES, parseMarketplaceErrorDetail, type EnteredTarge
 import type { DirectDetectedFile } from "../marketplace/sources/direct-package.js";
 import type { SourceWarning, SourceWarningView } from "../marketplace/sources/warnings.js";
 import { isRecord } from "./is-record.js";
+import type { PluginBackgroundWorkReview } from "./plugin-background-work.js";
 
 export type { EnteredTargetWarningView, MarketplaceErrorDetail, PackageKind, SourceWarning, SourceWarningView };
 export { parseMarketplaceErrorDetail };
@@ -324,6 +325,8 @@ export interface InstallPlanView {
   mcp: McpRuntimeView | null;
   /** Show excluded top-level folder entries; git has no exclusions here. */
   notInstalled: string[];
+  /** What the extension does by itself, read from the bytes this plan installs; null when it declares nothing. */
+  backgroundWork: PluginBackgroundWorkReview | null;
 }
 
 /** How a program of an approved hook or stdio server starts: `off` and `ask` have no container, `contained-or-*` is a
@@ -669,7 +672,8 @@ export interface GitMarketplaceApi {
   packageDetail(key: PackageKeyView): Promise<GitMarketplaceResult<PackageDetailView>>;
   planInstall(request: InstallPlanRequest): Promise<GitMarketplaceResult<InstallPlanView>>;
   planUpdate(key: PackageKeyView): Promise<GitMarketplaceResult<UpdatePlanView>>;
-  executeInstall(planId: string, componentConsents?: readonly ComponentConsent[]): Promise<GitMarketplaceResult<InstallResultView>>;
+  /** `shownBackgroundWork`: the review hash the page showed when the person pressed Install; without it no background work is allowed. */
+  executeInstall(planId: string, componentConsents?: readonly ComponentConsent[], shownBackgroundWork?: string): Promise<GitMarketplaceResult<InstallResultView>>;
   uninstall(request: UninstallRequest): Promise<GitMarketplaceResult<UninstallResultView>>;
   previewDirectMcp(request: DirectMcpPreviewRequest): Promise<GitMarketplaceResult<DirectMcpPreviewView>>;
   onSyncProgress(listener: (progress: SyncProgressView) => void): () => void;

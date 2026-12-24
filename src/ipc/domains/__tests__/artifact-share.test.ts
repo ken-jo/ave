@@ -19,7 +19,7 @@ vi.mock("../../../main/ngrok-tunnel.js", () => ({ isNgrokInstalled: () => true, 
 
 const channels = CHANNELS.artifactShare;
 const intent = { inputOrigin: "user-keyboard", userActivation: true };
-const share = { mode: "private", minutes: 60, title: "Page", content: { kind: "html", html: "<p>x</p>", allowScripts: true } };
+const share = { mode: "private", minutes: 60, title: "Page", content: { kind: "html", html: "<p>x</p>" } };
 const service = {
   snapshot: vi.fn((): ArtifactShareSnapshot => ({ state: "idle" })),
   start: vi.fn(async (): Promise<ArtifactShareStartResult> => ({ ok: true })),
