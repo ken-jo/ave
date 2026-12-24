@@ -43,7 +43,7 @@ import { archiveProgram, inspectImplicitGitWriteTargets, inspectPosixShellPermis
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
-import { resolveGuestShellPath, type ShellExecutionFacts } from "../../shared/shell-execution.js";
+import { resolveGuestShellPath, type EverydayGitFacts, type ShellExecutionFacts } from "../../shared/shell-execution.js";
 import { platformHost } from "../../main/platform-host.js";
 
 class SharedPowerShellContext extends PowerShellAnalysisContext {
@@ -1728,7 +1728,7 @@ export function inspectPowerShellPermissionPaths(
   return withLocalityDecision(() => inspectPowerShellPermissionPathsInDecision(...args));
 }
 
-function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInput, cwd: string, environment: Readonly<Record<string, string | undefined>> = {}, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, options: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; windowsNativeInvocation?: WindowsNativeInvocation } = {}): {
+function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInput, cwd: string, environment: Readonly<Record<string, string | undefined>> = {}, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, options: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts; windowsNativeInvocation?: WindowsNativeInvocation } = {}): {
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
   credentialStore: string | null;
@@ -1747,7 +1747,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const initialDirectory = inspectHostFiles || posix.isAbsolute(cwd) && !cwd.includes("\0") ? cwd : null;
   const shellFacts = (directory: string | null, values: Readonly<Record<string, string | undefined>>): ShellExecutionFacts => ({
     dialect: "bash", environment: values,
-    ...(!inspectHostFiles ? { guestPosixPaths: true as const, guestCwd: directory ?? undefined } : {}), holdsNoRepository: options.holdsNoRepository,
+    ...(!inspectHostFiles ? { guestPosixPaths: true as const, guestCwd: directory ?? undefined } : {}), holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit,
   });
   const evidenceForPath = createPermissionPathEvidence(cwd, undefined, { inspectHostFiles });
   const redirectFacts = parsed.facts.get("filesystem-redirections") as readonly PsRedirection[] | undefined;
@@ -1900,7 +1900,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       credentialStore ??= "Host credential store access";
     }
     const implicitWrite = inspectImplicitGitWriteTargets(stage.argv, currentDirectory, stageEnvironment, (path, _label, directory, effect) => add({ value: path, dynamic: false }, effect, false, false, directory), undefined,
-      { inspectHostFiles, holdsNoRepository: options.holdsNoRepository, onRepositoryCreation: () => { createsRepository = true; } });
+      { inspectHostFiles, holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit, onRepositoryCreation: () => { createsRepository = true; } });
     unknownProtectedWrite ??= implicitWrite;
     if (stage.proof.kind === "static-complete" && stage.proof.dataOnly) continue;
     // The archive programs are native binaries whose output options the native archive grammar owns.

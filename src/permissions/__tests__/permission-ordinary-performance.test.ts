@@ -86,7 +86,7 @@ const LONG_PIPELINE = pipelineCommand(6_500);
 const PIPELINE_REASON = process.platform === "win32" ? "allow-mode" : "rule-allow";
 const TIMING_CASES: readonly TimingCase[] = [
   ...[false, true].flatMap((runsSandboxed): TimingCase[] => [
-    { name: "commit-short-1500", dialect: "bash" as const, runsSandboxed, length: 1_500, command: COMMIT_COMMAND, rules: [COMMIT_COMMAND], expected: "ask" as const, reasonCode: "protected-path" },
+    { name: "commit-short-1500", dialect: "bash" as const, runsSandboxed, length: 1_500, command: COMMIT_COMMAND, rules: [COMMIT_COMMAND], expected: "allow" as const, reasonCode: "allow-mode" },
     { name: "quoted-literal-1500", dialect: "bash" as const, runsSandboxed, length: 1_500, command: LITERAL_COMMAND, rules: [LITERAL_COMMAND], expected: "allow" as const, reasonCode: "rule-allow" },
     { name: "npm-1500", dialect: "bash" as const, runsSandboxed, length: 1_500, command: NPM_COMMAND, rules: [NPM_COMMAND], expected: "allow" as const, reasonCode: "allow-mode" },
     { name: "pipeline-1800", dialect: "powershell" as const, runsSandboxed, length: 1_800, ...SHORT_PIPELINE, expected: "allow", reasonCode: PIPELINE_REASON },

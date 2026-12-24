@@ -338,6 +338,7 @@ Notes that are part of the contract:
 - **File edits in Allow mode without a person (owner decision 2026-12-24):** "허용 모드에서는 사람이 없어도 작업 폴더와 허락한 폴더 안의 파일 수정을 저장된 승인 없이 한다. 보호 파일과 비밀 파일은 지금처럼 거부한다."
 - **A new repository in Allow mode (owner decision 2026-12-24):** "허용 모드에서는 아직 저장소가 없는 폴더에 새 저장소를 만드는 일을 묻지 않는다. 이미 있는 저장소의 보호 파일은 지금처럼 묻는다."
   A folder the same command removes first counts as one without a repository, and the ordinary Git work in the repository just made follows it.
+- **Everyday Git work in Allow mode (owner decision 2026-12-24):** "허용 모드에서는 이미 있는 저장소에서도 담기, 커밋, 브랜치, 병합, 받기, 올리기와 작성자 이름·메일 설정을 묻지 않으며, 사람이 없어도 같다. 훅과 그 밖의 설정, 기록을 지우거나 덮어쓰는 git 명령은 지금처럼 묻는다."
 - A headless request that needs a human is denied without a deferred approval, and the model is told not to retry.
   Recently denied is history; a user-initiated rerun starts a new decision.
   A stage session of a schedule-started template run does not reach `Q`; it uses the unattended lane, where a call
