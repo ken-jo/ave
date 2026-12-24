@@ -100,6 +100,20 @@ describe.runIf(process.platform === "win32")("contained git discovery", () => {
 
   const timeout = { timeout: 4 * TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs };
 
+  it("runs after an allowed folder was deleted, and writes there again once it is back", timeout, async ({ skip }) => {
+    await ready(skip);
+    const [project, allowed] = [join(base, "deleted-folder-project"), join(base, "deleted-folder-allowed")];
+    for (const folder of [project, allowed]) mkdirSync(folder);
+    const write = (folder: string) => run(project, `Set-Content -LiteralPath ${quotePowerShell(join(folder, "a.txt"))} -Value x -ErrorAction Stop`, [allowed]);
+    expect((await write(allowed)).isError).toBe(false);
+    rmSync(allowed, { recursive: true });
+    expect((await write(project)).isError).toBe(false);
+    expect(existsSync(join(project, "a.txt"))).toBe(true);
+    mkdirSync(allowed);
+    expect((await write(allowed)).isError).toBe(false);
+    expect(existsSync(join(allowed, "a.txt"))).toBe(true);
+  });
+
   it.for(["stray profile-root marker", "initialized profile-root repository", "ancestor containing a relocated Ave home", "repository below the profile"] as const)(
     "blocks a %s", timeout, async (layout, { skip }) => {
       await ready(skip);

@@ -19,7 +19,7 @@ export function mountMcpAppWebview({ serverId, proxyUrl, partition, html, width,
   webview.style.height = height;
   document.body.appendChild(webview);
   // Empty host context isolates fixture behavior from theming.
-  return createMcpAppBridge({ serverId }, html, webview as unknown as BridgeWebviewElement, {}, {
+  return createMcpAppBridge({ serverId, resourceUri: `ui://${serverId}/card` }, html, webview as unknown as BridgeWebviewElement, {}, {
     onResize: () => {},
     openLink: async () => ({ ok: false }),
     callTool,

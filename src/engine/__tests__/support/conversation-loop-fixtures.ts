@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
@@ -70,4 +71,9 @@ export function makeBasicConversationLoopDeps(
     ...makeConversationPermissionDeps(),
     ...overrides,
   } as unknown as ConversationLoopDeps;
+}
+
+/** One model round that calls this tool. */
+export function toolCallRound(name: string, input: Record<string, unknown> = {}): StreamEvent[] {
+  return [{ type: "tool_call", id: randomUUID(), name, input }, { type: "message_complete", stopReason: "tool_use" }];
 }

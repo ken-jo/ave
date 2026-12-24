@@ -68,7 +68,7 @@ import { MxcProcessCleanupError } from "../../../permissions/mxc-extension-error
 import { TOOL_TIMEOUT_POLICY } from "../../../shared/tool-timeout-policy.js";
 import type { PluginHostApi, PluginManifest, PluginRuntimeContext } from "../../types.js";
 import { FRAME_BYTES_MAX, HOST_PROTOCOL_VERSION } from "../host-api-wire.js";
-import { createOutOfProcessPluginFactory, type OutOfProcessPluginSpec } from "../out-of-process-plugin.js";
+import { createOutOfProcessPluginFactory, type OutOfProcessPluginSpec, wasEndedAtStopLimit } from "../out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../plugin-child-transport.js";
 import { PLUGIN_INSTANCE_METHODS } from "../plugin-instance-wire.js";
 
@@ -303,13 +303,13 @@ it.runIf(process.platform === "win32")("retains the plugin lifecycle quarantine 
   expect(spawnNativeChild).not.toHaveBeenCalled();
 });
 
-it("keeps the stop RPC deadline as a failure on the ordinary Windows route", async () => {
+it.each(["verified", "unconfirmed"] as const)("settles a stop that passed its limit on the ordinary Windows route by the %s end of its job", async (kind) => {
   const { MxcProtectedNameLimitationError, MxcWritableDenyAncestorError } = await import("../../../permissions/mxc-extension-errors.js");
   const denied = join(root, "protected");
   const limitation = new MxcProtectedNameLimitationError(new MxcWritableDenyAncestorError(denied, root),
     [{ denied, grant: root, kind: "required-protected-name", denyRows: [], identities: [] }]);
   const pipes = childPipes(["stop"]);
-  const exit = deferred<{ kind: "verified"; code: number }>();
+  const exit = deferred<{ kind: "verified"; code: number } | { kind: "unconfirmed" }>();
   const stop = vi.fn(() => exit.promise);
   dispatchManaged.mockResolvedValue({ route: "ordinary-windows", process: {
     pid: 42, stdin: pipes.hostToChild, stdout: pipes.childToHost, stderr: new PassThrough(), exit: exit.promise, stop,
@@ -325,11 +325,41 @@ it("keeps the stop RPC deadline as a failure on the ordinary Windows route", asy
   await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginStartupDefaultMs);
   expect(stop).toHaveBeenCalledOnce();
   expect(stopping.settled()).toBe(false);
-  exit.resolve({ kind: "verified", code: 0 });
-  expect(await stopping.outcome).toMatchObject({ message: /call .* exceeded \d+ms/ });
-  expect(holder.dispose).toHaveBeenCalledOnce();
-  expect(holder.quarantine).not.toHaveBeenCalled();
+  expect(holder.dispose).not.toHaveBeenCalled();
+  exit.resolve(kind === "verified" ? { kind, code: 0 } : { kind });
+  const failure = await stopping.outcome;
+  if (kind === "verified") {
+    expect(failure).toBeUndefined();
+    expect(holder.dispose).toHaveBeenCalledOnce();
+    expect(holder.quarantine).not.toHaveBeenCalled();
+  } else {
+    expect(failure).toBeInstanceOf(PluginChildTerminationUnverifiedError);
+    expect(holder.quarantine).toHaveBeenCalledWith((failure as Error).message);
+    expect(holder.dispose).not.toHaveBeenCalled();
+  }
   expect(spawnNativeChild).not.toHaveBeenCalled();
+});
+
+it("keeps the stop limit as a failure for a container child", async () => {
+  const pipes = childPipes(["stop"]);
+  const completion = deferred<{ exitCode: number; timedOut: boolean }>();
+  spawnNativeChild.mockResolvedValue(admittedMxcChild({
+    id: 42, stdin: pipes.hostToChild, stdout: pipes.childToHost, stderr: new PassThrough(),
+    completion: completion.promise,
+    dispose: async () => { completion.resolve({ exitCode: 0, timedOut: false }); },
+  } as never, vi.fn(async () => {})));
+  const { register } = registration();
+  const factory = createOutOfProcessPluginFactory(spec({
+    prepareMxcChild: async () => nativePluginLaunch(), registerSandboxEnvelope: register,
+  }));
+  const instance = await factory(runtimeContext({
+    pluginRoot: join(root, "plugin"), pluginDataDir: join(root, "data"), pluginSocketDir: join(root, "sockets"),
+  }));
+  const stopping = track(instance.stop?.());
+  await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.pluginStartupDefaultMs);
+  await runOutStopGrace();
+  expect(await stopping.outcome).toMatchObject({ message: /call .* exceeded \d+ms/ });
+  expect(wasEndedAtStopLimit(instance)).toBe(false);
 });
 
 describe("a stopped native child whose exit cannot be verified", () => {

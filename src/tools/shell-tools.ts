@@ -160,7 +160,7 @@ import {
 } from "../permissions/host-shell-execution-permit.js";
 import { admitMxcGitDiscoveryProject } from "../permissions/mxc-git-discovery.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "../permissions/shell-working-directory-identity.js";
-import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
+import { withSharedWindowsPathFacts, withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { hostShellWorkingDirectoryPrelude } from "./host-shell-cwd-guard.js";
 import { attachHostShellControlChannel, authorizeShellStart, hostShellGrantAuthorizer } from "./host-shell-control-channel.js";
 import { spawnWithImageHold } from "./shell-image-hold.js";
@@ -2429,11 +2429,11 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     if (disposableExecution && ctx.verifiedShellCommand !== undefined) {
       return { output: "Verified shell commands require a native host execution route.", isError: true };
     }
-    const cwdViolation = validateShellWorkingDirectory(
+    const cwdViolation = withSharedWindowsPathFacts(() => validateShellWorkingDirectory(
       resolvedCwd,
       ctx.cwd,
       ctx.extraAllowedDirectories,
-    );
+    ));
     if (cwdViolation) {
       const kind = cwdViolation.startsWith("Sensitive")
         ? "sensitive-path"
@@ -2472,14 +2472,14 @@ export class BashTool extends ZodTool<typeof BashToolInputSchema> {
     try {
     const enclosingRepository = hostShellPlan.substrate === "mxc" && hostShellPlan.platform === "darwin"
       ? await discoverEnclosingRepository(ctx.cwd, resolvedCwd, ctx.abortSignal) : undefined;
-    const commandPathViolation = findShellPathPolicyViolation(
+    const commandPathViolation = withSharedWindowsPathFacts(() => findShellPathPolicyViolation(
       input.command,
       resolvedCwd,
       ctx.cwd,
       ctx.extraAllowedDirectories,
       ctx.blockReadsOutsideWorkingDirectories === true,
       { ...preparedShellFacts(prepared), enclosingReadRoot: enclosingRepository?.root },
-    );
+    ));
     if (
       commandPathViolation &&
       !(commandPathViolation.kind === "analysis-limit" && ctx.shellAnalysisLimitAdmitted === true) &&

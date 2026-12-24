@@ -18,6 +18,7 @@ import { connectionOfAnswer } from "./approval-surface-registry.js";
 import { decidePermission, isDirectRuleAsk } from "./decision-pipeline.js";
 import type { PermissionCheckResult, PermissionManager } from "./permission-manager.js";
 import type { ApprovalDecision, ApprovalGate, ApprovalRequestInput } from "./approval-gate.js";
+import { withSharedWindowsPathFacts } from "../shared/windows-boot-path-facts.js";
 
 /** The policy a card was opened under. */
 export interface AnswerEpochs { readonly epoch: string; readonly contextEpoch: string }
@@ -282,7 +283,7 @@ function judgeCard(card: PendingAnswerCard, bound: BoundCard, decision: Approval
   if (!policyStands) return refused;
   let fresh: PermissionCheckResult;
   try {
-    fresh = bound.check();
+    fresh = withSharedWindowsPathFacts(() => bound.check());
   } catch {
     return { kind: "recheck-failed", reason: "Permission recheck failed during approval." };
   }

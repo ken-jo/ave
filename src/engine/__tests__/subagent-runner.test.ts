@@ -230,7 +230,10 @@ describe("SubAgentRunner checkpoint child lifetime", () => {
   it.each([
     ["spawn", "finished"], ["spawn", "failed"], ["spawn", "cancelled"],
     ["resume", "finished"], ["resume", "failed"], ["resume", "cancelled"],
-  ] as const)("keeps later parent turns unavailable during %s until the child is %s", async (entry, outcome) => {
+    ["spawn", "finished", "a helper of the conversation"], ["resume", "finished", "a helper of the conversation"],
+  ] as const)("refuses a restore during %s until the child is %s, and later turns stay restorable only beside %s", async (entry, outcome, helper) => {
+    const conversationAnswers = helper === undefined ? undefined
+      : { onlyFileReads: true, sessionIds: () => ["conversation"], folders: () => [], directories: () => [], allowFolder: () => {} };
     const root = await realpath(mkdtempSync(join(tmpdir(), "ave-runner-checkpoint-")));
     vi.stubEnv("AVE_HOME", join(root, "state"));
     const sessionId = "a1bdc27a-c758-4a74-8955-5e9188412366";
@@ -259,7 +262,7 @@ describe("SubAgentRunner checkpoint child lifetime", () => {
     let running: Promise<SubAgentSpawnResult> | undefined;
     const detached = new AsyncResource("checkpoint-child-dispatch");
     try {
-      const input = { toolScope: PARENT_ALL_TOOL_SCOPE, title: "checkpoint child", instructions: "edit", originSessionId: sessionId, background: true };
+      const input = { toolScope: PARENT_ALL_TOOL_SCOPE, title: "checkpoint child", instructions: "edit", originSessionId: sessionId, background: true, ...(conversationAnswers && { conversationAnswers }) };
       let resumeId: string | undefined;
       if (entry === "resume") {
         runTurn.mockResolvedValue({ text: "paused", toolCalls: [], route: "default", stopReason: "round-cap" });
@@ -275,7 +278,7 @@ describe("SubAgentRunner checkpoint child lifetime", () => {
         return { text: "done", toolCalls: [], route: "default", stopReason: "end_turn" };
       });
       await withCodeCheckpoint({ sessionId, messageId: "T1" }, async () => {
-        const dispatch = () => entry === "spawn" ? runner.spawn(input) : runner.resume(resumeId!, "continue", input.title, undefined, sessionId, undefined, true);
+        const dispatch = () => entry === "spawn" ? runner.spawn(input) : runner.resume(resumeId!, "continue", input.title, undefined, sessionId, undefined, true, conversationAnswers);
         running = outcome === "finished" ? dispatch() : detached.runInAsyncScope(dispatch);
         await Promise.race([started, running.then(() => { throw new Error("Child ended before it started"); })]);
       });
@@ -295,8 +298,14 @@ describe("SubAgentRunner checkpoint child lifetime", () => {
       finish();
       await running;
       const ledger = JSON.parse(await readFile(join(root, "state/code-checkpoints/turns.json"), "utf8"));
-      expect(ledger.turns.find((item: { messageId: string }) => item.messageId === "T1").unavailable).toBe(true);
-      expect(ledger.turns.find((item: { messageId: string }) => item.messageId === "T2").unavailable).toBe(true);
+      expect(ledger.turns.find((item: { messageId: string }) => item.messageId === "T1").unavailable).toBe(helper === undefined);
+      expect(ledger.turns.find((item: { messageId: string }) => item.messageId === "T2").unavailable).toBe(helper === undefined);
+      if (helper !== undefined) {
+        expect(await restoreCodeCheckpoint(sessionId, "T1", { cwd: root, extraAllowedDirectories: [] })).toEqual({ ok: true });
+        expect(await readFile(file, "utf8")).toBe("original");
+        await expect(readFile(childFile)).rejects.toMatchObject({ code: "ENOENT" });
+        return;
+      }
       await withCodeCheckpoint({ sessionId, messageId: "after" }, () =>
         checkpointFileMutation([{ path: file, content: "later" }], () => writeFile(file, "later")));
       expect(await restoreCodeCheckpoint(sessionId, "after", { cwd: root, extraAllowedDirectories: [] })).toEqual({ ok: true });

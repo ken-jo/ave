@@ -24,7 +24,7 @@ import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendo
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
-import { isOwnComputerJob, type ChatInputOrigin } from "../../shared/chat-origin.js";
+import { isUntaintedToolTrustOrigin, isOwnComputerJob, type ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RequestAnchor } from "../../tools/pipeline/rationale-control.js";
@@ -53,10 +53,11 @@ import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, typ
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
 import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "./stream-collector.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
+import { withoutRepeatedTail } from "./repeated-tail.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
-import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type floorComesFromFileReads, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
+import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type conversationAnswersHold, type floorComesFromFileReads, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
 import { compactRearmGrowth, contextBudgetForCurrentRuntime, requestPressure, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
@@ -168,6 +169,8 @@ export async function queryLoop(
       /** Rule "Work after reading": the run-turn facts of {@link onlyFileReadsAddedContent} joined with the loop's current ones. */
       onlyFileReadsAddedContent?: (current: Pick<Parameters<typeof onlyFileReadsAddedContent>[0],
         "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookOtherContent">) => boolean;
+      /** {@link conversationAnswersHold} joined with the loop's current facts. */
+      conversationAnswersHold?: (current: Pick<Parameters<typeof conversationAnswersHold>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin">) => boolean;
       /** Rule "Reading in Allow mode": the run-turn facts of {@link floorComesFromFileReads} joined with the loop's current ones. */
       floorComesFromFileReads?: (current: Pick<Parameters<typeof floorComesFromFileReads>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookExternalContent">) => boolean;
       /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
@@ -1497,20 +1500,25 @@ export async function queryLoop(
       // This round may have reported a tighter subscription window.
       rememberCompactionTurn(subscriptionRuntime ? contextBudgetForCurrentRuntime(self) : runtimeContextBudget);
       // Keep raw continuation carry to preserve inter-chunk whitespace and exact prefill.
-      const mergedText = continuationCarryText + streamText;
-      const mergedThought = continuationCarryThought + thoughtContent;
+      const receivedText = continuationCarryText + streamText;
+      const receivedThought = continuationCarryThought + thoughtContent;
+      const cutOff = stopReason === "max_tokens" && pendingToolCalls.length === 0;
 
       // Length truncation without tools may continue; defer commit and callbacks until one merged answer ends.
       const madeProgress = streamText.length > 0 || thoughtContent.length > 0;
       const willContinue =
-        stopReason === "max_tokens" &&
-        pendingToolCalls.length === 0 &&
+        cutOff &&
         supportsLengthContinuation &&
         continuationsRun < MAX_LENGTH_CONTINUATIONS &&
         assistantRoundsRun + 1 < effectiveMaxRounds &&
         madeProgress;
+      // A model that repeats itself until the limit goes on repeating when it is handed that as the beginning of its answer.
+      // Without a further try everything received is kept.
+      const mergedText = willContinue ? withoutRepeatedTail(receivedText) : receivedText;
+      const mergedThought = willContinue ? withoutRepeatedTail(receivedThought) : receivedThought;
+      const repeatedItself = mergedText !== receivedText || mergedThought !== receivedThought;
 
-      if (stopReason === "max_tokens" && pendingToolCalls.length === 0) {
+      if (cutOff) {
         decide({
           kind: "length.continuation",
           branch: willContinue ? "continue" : "stop",
@@ -1529,23 +1537,29 @@ export async function queryLoop(
             continuationsRun,
             cap: MAX_LENGTH_CONTINUATIONS,
             carryTextChars: mergedText.length,
+            ...(repeatedItself ? { repeatedChars: receivedText.length + receivedThought.length - mergedText.length - mergedThought.length } : {}),
           },
         });
       }
 
       if (willContinue) {
-        continuationCarryText = mergedText;
-        continuationCarryThought = mergedThought;
+        // Without any answer text before the repeats the round is asked again from its start.
+        const askAgain = repeatedItself && mergedText.trim().length === 0;
+        continuationCarryText = askAgain ? "" : mergedText;
+        continuationCarryThought = askAgain ? "" : mergedThought;
+        // The screen drops the repeats too, so a stop before the next text leaves both with the same answer.
+        if (continuationCarryText !== receivedText) callbacks?.onTextReplaced?.(continuationCarryText);
         // Continue answer text verbatim; reasoning-only truncation reopens its unfinished think block.
-        continuationPrefillText =
-          mergedText.length > 0 ? mergedText : `<think>\n${mergedThought}`;
+        continuationPrefillText = askAgain ? undefined
+          : mergedText.length > 0 ? mergedText : `<think>\n${mergedThought}`;
         continuationsRun += 1;
         assistantRoundsRun += 1;
         self.tracer.step("LENGTH_CONTINUATION", {
           round: roundIndex,
           continuationsRun,
           carryTextLen: continuationCarryText.length,
-          reopenedThink: mergedText.length === 0,
+          reopenedThink: !askAgain && mergedText.length === 0,
+          askAgain,
         });
         // Continuations share roundIndex and an open UI card; firing completion here would drop later deltas.
         continue;
@@ -1999,6 +2013,10 @@ export async function queryLoop(
         appendedToolResultIds.add(tr.tool_use_id);
       };
       let pendingToolResult = Promise.resolve();
+      const conversationAnswers = bounds.conversationAnswersHold?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin })
+        ? self.conversationAnswers(bounds.onlyFileReadsAddedContent?.({ trustOrigin: isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin,
+          approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent }) === true,
+          toolTrustOrigin !== "file-content" ? undefined : isFloorFromFileReads() ? "own-reads" : "other") : undefined;
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),
           onToolResult: async (result) => {
@@ -2087,7 +2105,8 @@ export async function queryLoop(
             currentTaskStep: mergedText.trim().slice(0, 2048) ||
               `Assistant round ${roundIndex}: ${toolUsesForExecutor.map((tool) => tool.name).join(", ").slice(0, 2048)}`,
             onTurnDirectoryGrant: (path) => self.addTurnAdditionalDirectory(path),
-            onSessionDirectoryGrant: (path) => self.addSessionAdditionalDirectory(path),
+            onSessionDirectoryGrant: (path, work) => conversationAnswers === undefined ? self.addSessionAdditionalDirectory(path, work) : conversationAnswers.allowFolder(path, work),
+            ...(conversationAnswers === undefined ? {} : { conversationAnswers }),
           },
       } satisfies ConversationExecuteOptions;
       const orderedMetaToolHandler: InterceptedMetaToolHandler | undefined =

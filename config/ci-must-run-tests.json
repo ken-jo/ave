@@ -27,6 +27,7 @@
     ],
     "security": [
       "src/tools/__tests__/bash-background-home.native.test.ts",
+      "src/tools/__tests__/deleted-allowed-folder.native.test.ts",
       "src/tools/__tests__/executor-permission-logging.test.ts",
       "src/tools/__tests__/executor-rationale-resume.test.ts",
       "src/audit/__tests__/dlp-mask-sensitive.test.ts",

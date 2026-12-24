@@ -33,6 +33,7 @@ import {
   dispatchAppOnlyRuntimeInvocation,
   isAppOnlyRuntimeInvocation,
 } from "../plugin-tool-invocation.js";
+import { isOwnExtensionPageTool } from "../../tools/plugin-operation-governance.js";
 import type { BootContext } from "../context.js";
 import { resolvePluginOperationAccount } from "./plugin-operation-account.js";
 import {
@@ -585,6 +586,9 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
               headless: effectiveOrigin === "plugin",
               ...(effectiveOrigin === "plugin" ? {} : { unattributedApproval: true as const }),
               trustOrigin: "plugin-emitted",
+              ...(context.ownPage && invocationGeneration && ownerPluginId
+                ? { extensionPage: { pluginId: ownerPluginId, generationId: invocationGeneration.generationId } }
+                : {}),
               ...(pluginOperation ? { pluginOperation } : {}),
               ...(context.expectedMcpServerId
                 ? { expectedMcpServerId: context.expectedMcpServerId }
@@ -641,6 +645,7 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
     appSessionId,
     origin = "ui",
     expectedGenerationId,
+    pagePluginId,
   }) => {
     // A closed audit has no row left for the denial; refuse instead of admitting.
     const admission = admitToolInvocationWhileOpen(toolName);
@@ -690,46 +695,53 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
             principal,
             origin,
           });
-          const card = {
-            id: randomUUID(),
-            category: "tool",
-            kind: "tool",
-            allowedChoices: ["allow-once", "deny-once"],
-            durableApprovalRecordAllowed: false,
-            toolName,
-            toolCategory: "write",
-            args: inspected.approvalArgs,
-            reason: `Plugin '${pluginId}' requests one execution of '${inspected.operation}'`,
-            source: "plugin",
-            sourcePluginId: pluginId,
-            approvalScope: `operation:${inspected.operation}`,
-            trustOrigin: "user-keyboard",
-            createdAt: Date.now(),
-            forceExplicit: true,
-            abortSignal: admission.signal,
-          } satisfies ApprovalRequestInput;
-          const approvalPort: Pick<ApprovalPort, "requestAndWait"> = approvalGate;
-          const decision = await approvalPort.requestAndWait(card);
-          let answer: ReturnType<typeof admitApprovalAnswer>;
-          let denialReason: string | undefined;
-          try {
-            answer = admitApprovalAnswer(decision, { requestId: card.id, toolName: card.toolName, toolUseId: undefined });
-            if (approvalFailureKind(decision) === "denied") {
-              denialReason = "plugin operation grant denied by user";
-            } else if (isHostExitAbort(admission.signal.reason) && abortSupersedesApprovalDecision(admission.signal, decision)) {
-              denialReason = "host-shutdown";
-            } else if (answer?.choice !== "allow-once") {
-              denialReason = isHostApprovalCancelledDecision(decision) && decision.rememberPattern !== undefined
-                ? maskSensitiveData(decision.rememberPattern).masked : hostApprovalDenialReason(decision) ?? "approval rejected by host";
-            }
-          } catch {
-            denialReason = "approval rejected by host";
-          }
           const governedTool = toolRegistry.findByName(toolName);
           if (!governedTool) {
             throw new Error(`[plugin-operation-policy] governed plugin tool '${toolName}' disappeared`);
           }
-          if (denialReason !== undefined || answer?.choice !== "allow-once") {
+          const ownPageCall = origin === "mcp-app" && expectedGenerationId !== undefined && pagePluginId !== undefined
+            && isOwnExtensionPageTool(governedTool, { pluginId: pagePluginId, generationId: activeGeneration.generationId });
+          const askPerson = async (): Promise<{ denialReason?: string; answer: ReturnType<typeof admitApprovalAnswer> }> => {
+            const card = {
+              id: randomUUID(),
+              category: "tool",
+              kind: "tool",
+              allowedChoices: ["allow-once", "deny-once"],
+              durableApprovalRecordAllowed: false,
+              toolName,
+              toolCategory: "write",
+              args: inspected.approvalArgs,
+              reason: `Plugin '${pluginId}' requests one execution of '${inspected.operation}'`,
+              source: "plugin",
+              sourcePluginId: pluginId,
+              approvalScope: `operation:${inspected.operation}`,
+              trustOrigin: "user-keyboard",
+              createdAt: Date.now(),
+              forceExplicit: true,
+              abortSignal: admission.signal,
+            } satisfies ApprovalRequestInput;
+            const approvalPort: Pick<ApprovalPort, "requestAndWait"> = approvalGate;
+            const decision = await approvalPort.requestAndWait(card);
+            let answer: ReturnType<typeof admitApprovalAnswer>;
+            let denialReason: string | undefined;
+            try {
+              answer = admitApprovalAnswer(decision, { requestId: card.id, toolName: card.toolName, toolUseId: undefined });
+              if (approvalFailureKind(decision) === "denied") {
+                denialReason = "plugin operation grant denied by user";
+              } else if (isHostExitAbort(admission.signal.reason) && abortSupersedesApprovalDecision(admission.signal, decision)) {
+                denialReason = "host-shutdown";
+              } else if (answer?.choice !== "allow-once") {
+                denialReason = isHostApprovalCancelledDecision(decision) && decision.rememberPattern !== undefined
+                  ? maskSensitiveData(decision.rememberPattern).masked : hostApprovalDenialReason(decision) ?? "approval rejected by host";
+              }
+            } catch {
+              denialReason = "approval rejected by host";
+            }
+            return { answer, ...(denialReason === undefined ? {} : { denialReason }) };
+          };
+          // The owner's rule for an extension page's own tools asks nothing here; the grant itself is still bound and spent once.
+          const { answer, denialReason } = ownPageCall ? { answer: undefined, denialReason: undefined } : await askPerson();
+          if (denialReason !== undefined || !ownPageCall && answer?.choice !== "allow-once") {
             const reason = denialReason ?? "approval rejected by host";
             await appendToolInvocationAudit({
               decision: "deny",
@@ -785,7 +797,7 @@ export async function setupPluginToolExecutor(ctx: BootContext): Promise<void> {
               tool: toolName,
               source: "plugin",
               category: governedTool.category,
-              trustOrigin: answer.trustOrigin,
+              trustOrigin: answer?.trustOrigin ?? "plugin-emitted",
               pluginOperation: {
                 pluginId,
                 operation: inspected.operation,

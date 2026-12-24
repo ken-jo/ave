@@ -2636,7 +2636,7 @@ This category rule runs after credential-store admission denial, explicit deny a
 rules, corrupt-store handling, authenticated remote session binding, the scoped
 Edit protected-control-path and project-escape floors, staged/overlay origin
 checks. Checkpoint eligibility does not replace admission or forced one-shot gates.
-Strict mode allows these writes only in chat turns the user sent; routine turns ask (owner decisions 2026-12-11); ordinary reads remain allowed. Headless requests
+Strict mode allows these writes only in chat turns the user sent and in the sub-agents that work for the conversation; routine turns ask (owner decisions 2026-12-11 and 2026-12-25); ordinary reads remain allowed. Headless requests
 that resolve to allow or sandbox-auto can run; only a required human card denies.
 
 For an ordinary write outside the project, the directory approval card also

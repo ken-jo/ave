@@ -7,6 +7,7 @@ import { RuleSpecifierError, canonicalRuleSpecifier, isOfferedGitBashRule, match
 import { isWildcardShellRule, shellRuleCoversCommand } from "./rules/shell-rule-approval.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { withSharedWindowsPathFacts } from "../shared/windows-boot-path-facts.js";
 import { isShellRuleSaveScope, type ShellRuleSaveScope } from "../shared/permissions-events.js";
 import { errorMessage } from "../shared/error-message.js";
 import { AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
@@ -137,7 +138,12 @@ export async function saveApprovalCardRule(
   return plan.ok ? plan.persist(authority) : plan;
 }
 
-export function planApprovalCardRule(
+export function planApprovalCardRule(...request: Parameters<typeof planCardRule>): ApprovalCardRulePlan | RefusedRule {
+  const plan = planCardRule(...request);
+  return plan.ok ? { ...plan, persist: (authority, checkOnly) => withSharedWindowsPathFacts(() => plan.persist(authority, checkOnly)) } : plan;
+}
+
+function planCardRule(
   snapshot: RequestSnapshot,
   rule: Record<string, unknown>,
   answer: CardRuleAnswer,
@@ -193,7 +199,7 @@ export function planApprovalCardRule(
     if (edited !== undefined) return fail("one-shot-not-recordable", "This request can only allow this command for this conversation");
     if (answer.displayedVerdictAtApproval !== snapshot.verdictAtApproval) return fail("verdict-mismatch");
     if (!permissionManager) return fail("no-permission-manager");
-    const sessionId = snapshot.sessionId;
+    const sessionId = snapshot.answerSessionId;
     if (sessionId === undefined) return fail("missing-session", "This request has no conversation session");
     const assertConversationGrantCurrent = (): void => {
       if (permissionManager.getPolicyEpoch() !== conversationGrant.policyEpoch) throw new Error("The approval changed before the conversation allow could be saved");

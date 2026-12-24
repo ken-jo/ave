@@ -20,7 +20,7 @@ import type { RequestInputProjection } from "../request-input-projection.js";
 import type { CompressionStatus } from "../../shared/compact-status.js";
 import type { FallbackStatus } from "../llm/vercel/fallback-chain.js";
 import type { ToolCallMeta } from "../../tools/executor.js";
-import type { ToolOutputOptions } from "../../tools/executor-contract.js";
+import type { ConversationAnswers, ToolOutputOptions } from "../../tools/executor-contract.js";
 import type { ChatInputOrigin, GuidanceDropReason, RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolSource } from "../../tools/types.js";
@@ -348,6 +348,8 @@ export interface ConversationLoopDeps {
   stripRoutineSummary?: boolean;
   // Approval UI capability is independent of routine tool scope.
   approvalSurface?: ApprovalSurface;
+  /** A helper the person's turn started: what was allowed in that conversation. */
+  helpedConversation?: ConversationAnswers;
   additionalDirectories?: readonly string[];
   getAdditionalDirectories?: () => readonly string[];
   isDefaultProjectRoot?: (projectRoot: string) => boolean;
