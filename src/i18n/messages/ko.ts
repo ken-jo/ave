@@ -1340,18 +1340,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_pythonRuntime.errProxyRouteLookupFailed": "Python 설치에 필요한 {host}의 시스템 프록시 경로를 확인할 수 없습니다.",
 
   // be_renderHtml
-  "be_renderHtml.toolDescription": "HTML을 별도 창으로 열어 사용자에게 시각적으로 보여줍니다. Electron BrowserWindow(별도 프로세스) + 엄격한 CSP로 격리되며, 무한 루프가 있어도 메인 UI는 멈추지 않고 모든 네트워크 요청은 차단됩니다. 허용: 인라인 CSS, data: URI 이미지/폰트, 인라인 <script>, on* 이벤트 핸들러, Function/eval, <input>/<canvas>/<svg> 등을 이용한 동적 상호작용(슬라이더로 차트 갱신 등). 불가: 외부 URL 로드(script/css/img/font/fetch/WebSocket 전부), 부모 문서 접근, 폼 제출, top-level navigation, <a> 외부 링크, localStorage. 차트·대시보드·인터랙티브 데모·표·다이어그램처럼 마크다운으로 표현하기 어려운 결과에 사용하세요. 라이브러리가 필요하면 코드 전체를 인라인으로 포함시켜야 합니다. 디자인 가이드: 현재 Ave 앱 테마 색상과 어울리도록 페이지를 구성하세요. 배경·텍스트·강조색은 가능하면 CSS 변수 hsl(var(--background)), hsl(var(--foreground)), hsl(var(--primary)), hsl(var(--muted)), hsl(var(--border)) 등을 사용하고, 카드/차트/버튼은 앱의 차분한 작업형 UI 톤에 맞춰 과한 그라데이션보다 명확한 계층·여백·대비를 우선하세요.",
+  "be_renderHtml.toolDescription": "HTML을 사이드 패널의 탭에 열어 사용자에게 시각적으로 보여줍니다. 별도 프로세스의 웹뷰 + 엄격한 CSP로 격리되며, 무한 루프가 있어도 메인 UI는 멈추지 않고 모든 네트워크 요청은 차단됩니다. 허용: 인라인 CSS, data: URI 이미지/폰트, 인라인 <script>, on* 이벤트 핸들러, Function/eval, <input>/<canvas>/<svg> 등을 이용한 동적 상호작용(슬라이더로 차트 갱신 등). 불가: 외부 URL 로드(script/css/img/font/fetch/WebSocket 전부), 부모 문서 접근, 폼 제출, top-level navigation, <a> 외부 링크, localStorage. 차트·대시보드·인터랙티브 데모·표·다이어그램처럼 마크다운으로 표현하기 어려운 결과에 사용하세요. 라이브러리가 필요하면 코드 전체를 인라인으로 포함시켜야 합니다. 디자인 가이드: 현재 Ave 앱 테마 색상과 어울리도록 페이지를 구성하세요. 배경·텍스트·강조색은 가능하면 CSS 변수 hsl(var(--background)), hsl(var(--foreground)), hsl(var(--primary)), hsl(var(--muted)), hsl(var(--border)) 등을 사용하고, 카드/차트/버튼은 앱의 차분한 작업형 UI 톤에 맞춰 과한 그라데이션보다 명확한 계층·여백·대비를 우선하세요.",
   "be_renderHtml.propHtmlDescription": "완전한 HTML 조각 또는 <html> 문서. 인라인 <script>와 on* 이벤트는 허용됩니다. <iframe>/<object>/<embed>/<meta http-equiv=refresh>, <script src=...> 외부 로드, <a href=external-URL>은 자동 제거됩니다. 현재 앱 테마 토큰(--background, --foreground, --primary, --muted, --border 등)을 기준으로 페이지 색상을 맞추세요.",
-  "be_renderHtml.propTitleDescription": "HTML 창 제목 (60자 이내).",
-  "be_renderHtml.propHeightDescription": "프리뷰 높이(px). 기본 {default}, 범위 {min}-{max}.",
-
-  // be_renderHtmlPreview
-  "be_renderHtmlPreview.defaultTitle": "HTML 렌더",
-  "be_renderHtmlPreview.warningsPrefix": "정제됨: ",
-  "be_renderHtmlPreview.networkBlocked": "네트워크 차단",
-  "be_renderHtmlPreview.jsAllowed": "허용",
-  "be_renderHtmlPreview.jsBlocked": "차단",
-  "be_renderHtmlPreview.jsNone": "JavaScript 없음",
+  "be_renderHtml.propTitleDescription": "패널 탭에 보일 페이지 제목 (60자 이내).",
 
   // be_rolePresets
   "be_rolePresets.defaultName": "기본",
@@ -1580,9 +1571,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_tools.webFetchError": "웹 페이지를 읽을 수 없습니다.",
   "be_tools.webFetchPdfUnsupported": "URL 이 PDF 문서를 돌려주었습니다. web_fetch 는 텍스트만 돌려주고 Ave 에는 PDF 텍스트 추출기가 없어 PDF 를 읽지 않았습니다. 문서의 HTML 판이나 텍스트 출처를 찾아 보세요.",
   "be_tools.webFetchBinaryUnsupported": "URL 이 바이너리 콘텐츠({contentType})를 돌려주었습니다. web_fetch 는 텍스트·HTML·JSON·XML 만 돌려줍니다.",
-
-  // be_windowDomain
-  "be_windowDomain.htmlPreviewDefaultTitle": "HTML 렌더",
 
   // be_windowTitlebarShell
   "be_windowTitlebarShell.minimize": "최소화",
@@ -3752,17 +3740,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "homePrivacy.configurationRecovery": "Ave 설정 폴더가 완전하지 않아 설정을 읽거나 바꾸지 않습니다. 폴더를 다른 곳으로 옮기고 Ave를 다시 시작하면 새로 시작합니다(설정 > 권한에 폴더가 표시됩니다).",
 
   // htmlPreview
-  "htmlPreview.apiNotReady": "창 열기 API가 준비되지 않았습니다.",
-  "htmlPreview.defaultTitle": "HTML 렌더",
   "htmlPreview.previewTitle": "HTML 미리보기",
-  "htmlPreview.separateWindow": "별도 창",
-  "htmlPreview.jsWindowSetting": "JS 창에서 설정",
-  "htmlPreview.noJs": "JS 없음",
-  "htmlPreview.windowOpened": "창을 열었습니다.",
-  "htmlPreview.scriptSettingHint": "스크립트 실행 설정은 열린 창 상단에서 바꿀 수 있습니다.",
-  "htmlPreview.htmlResultHint": "HTML 결과를 창에서 표시합니다.",
-  "htmlPreview.reopenButton": "다시 열기",
-  "htmlPreview.openButton": "창 열기",
+  "htmlPreview.openButton": "패널에서 열기",
   "htmlPreview.sanitizedPrefix": "정제됨: ",
 
   // inputActionBar

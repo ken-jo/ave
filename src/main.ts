@@ -7,7 +7,7 @@ import { desktopSecretEncryption } from "./main/desktop-secret-encryption.js";
 import { writeSync } from "node:fs";
 import { join } from "node:path";
 import { onLocaleChange, t } from "./i18n/index.js";
-import { installHtmlPreviewPartitionBlock } from "./main/html-preview-partition.js";
+import { installHtmlPreviewPartitionBlock, lockRenderHtmlGuest } from "./main/html-preview-partition.js";
 import { isAuthOwned } from "./main/auth-window-registry.js";
 import { syncNativeThemeSource } from "./main/window-chrome.js";
 import { isLinkOwned } from "./main/link-window-registry.js";
@@ -736,7 +736,7 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(() => {
     markPreBoot("when-ready-resolved");
     applyRuntimeAppIcon();
-    installHtmlPreviewPartitionBlock();
+    void installHtmlPreviewPartitionBlock(desktopProxy());
     void main().catch(async (error) => {
       retireWindowsDesktopPathFacts();
       // Without its native calls Ave can verify neither home nor configuration, so neither is at fault.
@@ -773,16 +773,14 @@ if (!gotSingleInstanceLock) {
   });
 }
 
-// render_html tool webview hardening — the <webview> element carries LLM
-// authored HTML. It loads a data: URL and must never navigate anywhere else
-// (a click on <a href="…"> would bypass the injected meta CSP by moving to a
-// new document). Deny every non-data navigation and new-window attempt on
-// any webview webContents as soon as it's created.
+// Every guest is held from its creation: a rendered page never leaves its document, and any
+// other guest is denied new windows and non-inline navigation unless its owner allows more.
 app.on("web-contents-created", (_event, contents) => {
   if (contents.getType() !== "webview") {
     installNativeEditContextMenu(contents);
     return;
   }
+  if (lockRenderHtmlGuest(contents)) return;
 
   contents.on("will-navigate", (navEvent) => {
     // Guest navigation stays within its host-owned proxy or inline document.

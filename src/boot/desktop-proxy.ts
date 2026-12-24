@@ -20,6 +20,8 @@ export interface LoginRequest { on(event: "login", listener: (auth: AuthInfo, an
 
 export class DesktopProxy {
   private readonly sessions = new Set<ProxySession>();
+  /** Sessions with a proxy of their own. Held, so that Electron does not hand out a new object for one of them. */
+  private readonly own = new Set<ProxySession>();
   private source: ProxySettingSource | undefined;
   private config: ProxyConfig | undefined;
   private applied: string | undefined;
@@ -37,8 +39,16 @@ export class DesktopProxy {
 
   /** Called for every session as Electron creates it. Electron applies the proxy a moment later: when 16 or more sessions were made at once, some first requests were still tried without it. */
   addSession(session: ProxySession): void {
+    if (this.own.has(session)) return;
     this.sessions.add(session);
     if (this.config) void session.setProxy(this.config).catch((error: unknown) => log.error("a session did not take the proxy setting: %s", errorMessage(error)));
+  }
+
+  /** For a session whose proxy is not the person's to choose. The setting and its later changes leave it alone. */
+  async setOwnProxy(session: ProxySession, config: ProxyConfig): Promise<void> {
+    this.own.add(session);
+    this.sessions.delete(session);
+    await session.setProxy(config);
   }
 
   /** Applies the stored setting now and again on every change. Resolves once every session uses it. */

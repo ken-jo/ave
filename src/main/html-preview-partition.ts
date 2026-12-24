@@ -1,6 +1,8 @@
 // The main-process request gate protects LLM-authored HTML even if renderer CSP is bypassed. Untrusted MCP apps use separate lazy per-server partitions,
 // opened only to origins declared by that server’s resources.
 import { createRequire } from "node:module";
+import type { DesktopProxy } from "../boot/desktop-proxy.js";
+import { createLogger } from "../lib/logger.js";
 import { RENDER_HTML_PARTITION } from "../shared/render-html-preview.js";
 import { mcpAppPartitionName } from "../shared/mcp-app-partition.js";
 import { preloadBundlePath } from "./preload-bundles.js";
@@ -11,6 +13,7 @@ import {
   MCP_APP_SCHEME,
 } from "./mcp-app-protocol.js";
 
+const log = createLogger("html-preview-partition");
 const require = createRequire(import.meta.url);
 // This module may be emitted into `dist/src/main/chunks/*.js`; asset paths must stay anchored at the real `dist/src` directory rather than this chunk.
 const mcpAppPreloadPath = preloadBundlePath("mcpAppPreload");
@@ -112,8 +115,36 @@ export function installMcpAppPartitionPolicy(
   ses.registerPreloadScript({ type: "frame", filePath: mcpAppPreloadPath });
 }
 
-export function installHtmlPreviewPartitionBlock(sessionApi: SessionApi = getElectronSession()): void {
-  // LLM-authored HTML: strict inline-only partition. The MCP-app partition policy is NOT installed here — it is a PER-SERVER partition (b1) installed
-  // lazily in the `ave:mcp:ui-resource` chokepoint via `installMcpAppPartitionPolicy`. There is no bare `ave-mcp-app` partition anymore.
-  installStrictInlineOnly(sessionApi.fromPartition(RENDER_HTML_PARTITION));
+let closedOff = false;
+
+/** False until the partition holds every rule below; no page opens before that. */
+export function renderHtmlPartitionClosedOff(): boolean {
+  return closedOff;
+}
+
+/** What a rendered page may do outside its own document: nothing. The per-server MCP app partitions have their own policy above. */
+export async function installHtmlPreviewPartitionBlock(proxy: Pick<DesktopProxy, "setOwnProxy">, sessionApi: SessionApi = getElectronSession()): Promise<void> {
+  closedOff = false;
+  const ses = sessionApi.fromPartition(RENDER_HTML_PARTITION);
+  installStrictInlineOnly(ses);
+  ses.setPermissionRequestHandler((_webContents, _permission, callback) => { callback(false); });
+  ses.setPermissionCheckHandler(() => false);
+  ses.setDevicePermissionHandler(() => false);
+  ses.on("will-download", (event) => { event.preventDefault(); });
+  // Rendered pages have connection settings of their own, whatever proxy is set in Ave.
+  try {
+    await proxy.setOwnProxy(ses, { proxyRules: "http://127.0.0.1:9", proxyBypassRules: "<-loopback>" });
+    closedOff = true;
+  } catch (error) {
+    log.error({ err: error }, "rendered pages stay closed: their session could not be cut off");
+  }
+}
+
+/** Keeps a rendered page's guest on its one document; false for any other guest. */
+export function lockRenderHtmlGuest(contents: Electron.WebContents, sessionApi: SessionApi = getElectronSession()): boolean {
+  if (contents.session !== sessionApi.fromPartition(RENDER_HTML_PARTITION)) return false;
+  contents.on("will-frame-navigate", (event) => { event.preventDefault(); });
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.setWebRTCIPHandlingPolicy("disable_non_proxied_udp");
+  return true;
 }

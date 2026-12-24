@@ -763,7 +763,6 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:usage:export-csv",
         "ave:usage:pricing-overrides",
         "ave:usage:range",
-        "ave:window:open-html-preview",
         "ave:work-approvals:list",
         "ave:work-board:accept-proposal",
         "ave:work-board:add",

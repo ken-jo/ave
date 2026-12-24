@@ -1,13 +1,5 @@
-import { t } from "../i18n/index.js";
 import { escapeHtml } from "./escape-html.js";
 
-const RENDER_HTML_WINDOW_MIN_WIDTH = 420;
-const RENDER_HTML_WINDOW_MAX_WIDTH = 1600;
-const RENDER_HTML_WINDOW_DEFAULT_WIDTH = 960;
-const RENDER_HTML_WINDOW_MIN_HEIGHT = 240;
-const RENDER_HTML_WINDOW_MAX_HEIGHT = 1400;
-const RENDER_HTML_WINDOW_DEFAULT_HEIGHT = 640;
-const RENDER_HTML_WINDOW_MAX_HTML_BYTES = 2 * 1024 * 1024;
 export const RENDER_HTML_PARTITION = "ave-render-html";
 
 export const RENDER_HTML_THEME_TOKEN_NAMES = [
@@ -34,34 +26,13 @@ export const RENDER_HTML_THEME_TOKEN_NAMES = [
 ] as const;
 
 type RenderHtmlThemeTokenName = (typeof RENDER_HTML_THEME_TOKEN_NAMES)[number];
-export type RenderHtmlThemeTokens = Partial<Record<RenderHtmlThemeTokenName, string>>;
-
-export type OpenHtmlPreviewWindowPayload = {
-  title?: string;
-  html: string;
-  width?: number;
-  height?: number;
-  allowScripts?: boolean;
-  requiresScripts?: boolean;
-  warnings?: string[];
-  themeTokens?: RenderHtmlThemeTokens;
+export type RenderHtmlThemeTokens = Partial<Record<RenderHtmlThemeTokenName, string>> & {
+  /** The look the values belong to; a page's own controls and scroll bars follow it. */
+  colorScheme?: "light" | "dark";
 };
 
-export type OpenHtmlPreviewWindowResult =
-  | { ok: true; windowId: number }
-  | { ok: false; error: string };
-
-function clampRenderHtmlWindowSize(
-  value: unknown,
-  min: number,
-  max: number,
-  fallback: number,
-): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
-  return Math.min(max, Math.max(min, Math.floor(value)));
-}
-
 const DEFAULT_RENDER_HTML_THEME_TOKENS: Required<RenderHtmlThemeTokens> = {
+  colorScheme: "light",
   background: "0 0% 100%",
   foreground: "222.2 84% 4.9%",
   card: "0 0% 100%",
@@ -105,18 +76,35 @@ export function normalizeThemeTokens(candidate: unknown): RenderHtmlThemeTokens 
     if (!isSafeCssTokenValue(trimmed)) continue;
     out[name] = trimmed;
   }
+  if (input.colorScheme === "light" || input.colorScheme === "dark") out.colorScheme = input.colorScheme;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function buildRenderHtmlThemeStyle(themeTokens?: RenderHtmlThemeTokens): string {
+function themeDeclarations(themeTokens?: RenderHtmlThemeTokens): string {
   const merged = { ...DEFAULT_RENDER_HTML_THEME_TOKENS, ...(themeTokens ?? {}) };
-  const declarations = RENDER_HTML_THEME_TOKEN_NAMES
-    .map((name) => `--${name}:${merged[name]};`)
-    .join("");
+  const values = RENDER_HTML_THEME_TOKEN_NAMES.map((name) => `--${name}:${merged[name]};`).join("");
+  // A page with another scheme than its holder gets the browser's own ground, so the page's rule does not count here.
+  return `${values}color-scheme:${merged.colorScheme} !important;color:hsl(var(--foreground));`;
+}
+
+/** The style of the element that holds a page. The page paints no ground of its own, and shows this one only while both have the same scheme. */
+export function renderHtmlGroundStyle(themeTokens?: RenderHtmlThemeTokens): string {
+  const { background, colorScheme } = { ...DEFAULT_RENDER_HTML_THEME_TOKENS, ...(themeTokens ?? {}) };
+  return `color-scheme:${colorScheme};background:hsl(${background});`;
+}
+
+/** The theme for a page already open. Inserted, it comes before the page's sheets: it wins over the zero-weight rule the
+ * page started with, and any rule of the page's own wins over it, but for the scheme. */
+export function renderHtmlThemeRule(themeTokens: RenderHtmlThemeTokens): string {
+  return `html{${themeDeclarations(themeTokens)}}`;
+}
+
+function buildRenderHtmlThemeStyle(themeTokens?: RenderHtmlThemeTokens): string {
   return (
     `<style id="ave-render-html-theme">` +
-    `:root{${declarations}color-scheme:light dark;}` +
-    `html,body{min-height:100%;background:hsl(var(--background));color:hsl(var(--foreground));}` +
+    `:where(html){${themeDeclarations(themeTokens)}}` +
+    // No background here: on the body it would cover one the page gives its root, on the root it would frame one the page gives its body.
+    `html,body{min-height:100%;}` +
     `body{margin:0;font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}` +
     `</style>`
   );
@@ -131,23 +119,16 @@ function buildRenderHtmlCspMeta(allowScripts: boolean): string {
     "font-src data:",
     "base-uri 'none'",
     "form-action 'none'",
-    "frame-ancestors 'none'",
   ].filter(Boolean).join("; ");
   return `<meta http-equiv="Content-Security-Policy" content="${escapeHtml(directives)}">`;
 }
 
-function buildRenderHtmlInlineFrameCspMeta(allowScripts: boolean): string {
-  const directives = [
-    "default-src 'none'",
-    allowScripts ? "script-src 'unsafe-inline' 'unsafe-eval'" : "",
-    "style-src 'unsafe-inline' data:",
-    "img-src data:",
-    "font-src data:",
-    "base-uri 'none'",
-    "form-action 'none'",
-  ].filter(Boolean).join("; ");
-  return `<meta http-equiv="Content-Security-Policy" content="${escapeHtml(directives)}">`;
-}
+/** A print dialog of the system holds the whole app until it is answered, so a page's print does nothing. Runs before the page's first script. */
+const NO_PRINT_SCRIPT = "<script>{const run=Document.prototype.execCommand;window.print=()=>{};"
+  + "Document.prototype.execCommand=function(name,...rest){return String(name).toLowerCase()!==\"print\"&&run.call(this,name,...rest)}}</script>";
+
+/** What every page with scripts starts with. */
+const SCRIPTED_PAGE_START = `<!doctype html><html><head>${buildRenderHtmlCspMeta(true)}${NO_PRINT_SCRIPT}`;
 
 function extractTagInner(html: string, tagName: "head" | "body"): string | null {
   const match = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, "i").exec(html);
@@ -172,158 +153,23 @@ function extractRenderHtmlDocumentParts(html: string): { head: string; body: str
 
 export function wrapRenderHtmlDocument(
   html: string,
-  allowScripts: boolean,
-  themeTokens?: RenderHtmlThemeTokens,
-): string {
-  const cspMeta = buildRenderHtmlCspMeta(allowScripts);
-  const themeStyle = buildRenderHtmlThemeStyle(themeTokens);
-  const { head, body } = extractRenderHtmlDocumentParts(html);
-  return `<!doctype html><html><head>${cspMeta}${themeStyle}${head}</head><body>${body}</body></html>`;
-}
-
-export function wrapRenderHtmlInlineFrameDocument(
-  html: string,
   options: {
     allowScripts?: boolean;
     themeTokens?: RenderHtmlThemeTokens;
   } = {},
 ): string {
-  const cspMeta = buildRenderHtmlInlineFrameCspMeta(options.allowScripts ?? false);
+  const start = options.allowScripts ? SCRIPTED_PAGE_START : `<!doctype html><html><head>${buildRenderHtmlCspMeta(false)}`;
   const themeStyle = buildRenderHtmlThemeStyle(options.themeTokens);
   const { head, body } = extractRenderHtmlDocumentParts(html);
-  return `<!doctype html><html><head>${cspMeta}${themeStyle}${head}</head><body>${body}</body></html>`;
+  return `${start}${themeStyle}${head}</head><body>${body}</body></html>`;
 }
 
-function buildRenderHtmlPreviewShellCspMeta(): string {
-  const directives = [
-    "default-src 'none'",
-    "script-src 'unsafe-inline'",
-    "style-src 'unsafe-inline'",
-    "img-src data:",
-    "font-src data:",
-    "frame-src 'self' data: about:",
-    "base-uri 'none'",
-    "form-action 'none'",
-    "frame-ancestors 'none'",
-  ].join("; ");
-  return `<meta http-equiv="Content-Security-Policy" content="${escapeHtml(directives)}">`;
-}
+/** Every page address starts like this, so main can tell a page that carries its policy from any other document. */
+export const RENDER_HTML_ADDRESS_START = `data:text/html;charset=utf-8,${encodeURIComponent(SCRIPTED_PAGE_START)}`;
 
-function encodeUtf8Base64(value: string): string {
-  return Buffer.from(value, "utf8").toString("base64");
-}
-
-export function buildRenderHtmlPreviewShell({
-  html,
-  title,
-  allowScripts,
-  requiresScripts,
-  warnings,
-  themeTokens,
-}: {
-  html: string;
-  title?: string;
-  allowScripts: boolean;
-  requiresScripts: boolean;
-  warnings?: string[];
-  themeTokens?: RenderHtmlThemeTokens;
-}): string {
-  const scriptsBlockedDocument = wrapRenderHtmlDocument(html, false, themeTokens);
-  const scriptsAllowedDocument = wrapRenderHtmlDocument(html, true, themeTokens);
-  const shellTitle = title?.trim() || t("be_renderHtmlPreview.defaultTitle");
-  const initialScriptsAllowed = allowScripts === true;
-  const warningsHtml = warnings && warnings.length > 0
-    ? `<div class="ave-warning" title="${escapeHtml(warnings.join(", "))}">${escapeHtml(t("be_renderHtmlPreview.warningsPrefix"))}${escapeHtml(warnings.join(", "))}</div>`
-    : "";
-
-  return `<!doctype html><html><head>${buildRenderHtmlPreviewShellCspMeta()}<meta charset="utf-8"><title>${escapeHtml(shellTitle)}</title>${buildRenderHtmlThemeStyle(themeTokens)}<style>
-body{display:flex;min-height:100vh;flex-direction:column;overflow:hidden;background:hsl(var(--background));color:hsl(var(--foreground));}
-.ave-toolbar{display:flex;min-height:48px;align-items:center;justify-content:space-between;gap:16px;border-bottom:1px solid hsl(var(--border));background:hsl(var(--background) / .96);padding:0 14px;box-sizing:border-box;}
-.ave-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600;}
-.ave-controls{display:flex;align-items:center;gap:10px;color:hsl(var(--muted-foreground));font-size:12px;}
-.ave-pill{display:inline-flex;align-items:center;border:1px solid hsl(var(--border));border-radius:999px;background:hsl(var(--muted) / .62);padding:4px 8px;font-size:11px;line-height:1;}
-.ave-switch{display:inline-flex;align-items:center;gap:8px;border:1px solid hsl(var(--border));border-radius:999px;background:hsl(var(--card));padding:4px 8px;color:hsl(var(--foreground));}
-.ave-switch input{width:32px;height:18px;accent-color:hsl(var(--primary));}
-.ave-switch strong{font-size:11px;font-weight:600;color:hsl(var(--primary));}
-.ave-warning{border-bottom:1px solid hsl(var(--border));background:hsl(var(--warning) / .1);color:hsl(var(--foreground));padding:6px 14px;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.ave-frame{min-height:0;flex:1;border:0;background:hsl(var(--background));}
-</style></head><body data-script-enabled="${initialScriptsAllowed ? "true" : "false"}">
-<div class="ave-toolbar">
-  <div class="ave-title">${escapeHtml(shellTitle)}</div>
-  <div class="ave-controls">
-    <span class="ave-pill">${escapeHtml(t("be_renderHtmlPreview.networkBlocked"))}</span>
-    ${requiresScripts ? `<label class="ave-switch"><span>JavaScript</span><input data-render-html-script-toggle type="checkbox" ${initialScriptsAllowed ? "checked" : ""}><strong data-render-html-script-state>${initialScriptsAllowed ? escapeHtml(t("be_renderHtmlPreview.jsAllowed")) : escapeHtml(t("be_renderHtmlPreview.jsBlocked"))}</strong></label>` : `<span class="ave-pill">${escapeHtml(t("be_renderHtmlPreview.jsNone"))}</span>`}
-  </div>
-</div>
-${warningsHtml}
-<iframe data-render-html-frame class="ave-frame" title="${escapeHtml(shellTitle)}" sandbox=""></iframe>
-<script>
-(() => {
-  const documents = {
-    scriptsBlocked: "${encodeUtf8Base64(scriptsBlockedDocument)}",
-    scriptsAllowed: "${encodeUtf8Base64(scriptsAllowedDocument)}",
-  };
-  const frame = document.querySelector("[data-render-html-frame]");
-  const toggle = document.querySelector("[data-render-html-script-toggle]");
-  const state = document.querySelector("[data-render-html-script-state]");
-  const decode = (value) => {
-    const binary = atob(value);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-    return new TextDecoder().decode(bytes);
-  };
-  const render = (allowScripts) => {
-    if (!frame) return;
-    if (allowScripts) frame.setAttribute("sandbox", "allow-scripts");
-    else frame.setAttribute("sandbox", "");
-    frame.srcdoc = decode(allowScripts ? documents.scriptsAllowed : documents.scriptsBlocked);
-    document.body.dataset.scriptEnabled = allowScripts ? "true" : "false";
-    if (toggle) toggle.checked = allowScripts;
-    if (state) state.textContent = allowScripts ? "${escapeHtml(t("be_renderHtmlPreview.jsAllowed"))}" : "${escapeHtml(t("be_renderHtmlPreview.jsBlocked"))}";
-  };
-  if (toggle) toggle.addEventListener("change", (event) => render(event.currentTarget.checked));
-  render(${initialScriptsAllowed ? "true" : "false"});
-})();
-</script>
-</body></html>`;
-}
-
-export function normalizeOpenHtmlPreviewWindowPayload(
-  payload: unknown,
-): OpenHtmlPreviewWindowPayload | { ok: false; error: string } {
-  if (!payload || typeof payload !== "object") {
-    return { ok: false, error: "invalid-payload" };
-  }
-  const candidate = payload as Record<string, unknown>;
-  if (typeof candidate.html !== "string" || candidate.html.trim().length === 0) {
-    return { ok: false, error: "invalid-html" };
-  }
-  if (Buffer.byteLength(candidate.html, "utf8") > RENDER_HTML_WINDOW_MAX_HTML_BYTES) {
-    return { ok: false, error: "html-too-large" };
-  }
-  const warnings = Array.isArray(candidate.warnings)
-    ? candidate.warnings.filter((item): item is string => typeof item === "string")
-    : undefined;
-  return {
-    html: candidate.html,
-    title: typeof candidate.title === "string" && candidate.title.trim().length > 0
-      ? candidate.title.slice(0, 120)
-      : undefined,
-    width: clampRenderHtmlWindowSize(
-      candidate.width,
-      RENDER_HTML_WINDOW_MIN_WIDTH,
-      RENDER_HTML_WINDOW_MAX_WIDTH,
-      RENDER_HTML_WINDOW_DEFAULT_WIDTH,
-    ),
-    height: clampRenderHtmlWindowSize(
-      candidate.height,
-      RENDER_HTML_WINDOW_MIN_HEIGHT,
-      RENDER_HTML_WINDOW_MAX_HEIGHT,
-      RENDER_HTML_WINDOW_DEFAULT_HEIGHT,
-    ),
-    allowScripts: candidate.allowScripts === true,
-    requiresScripts: candidate.requiresScripts === true,
-    warnings,
-    themeTokens: normalizeThemeTokens(candidate.themeTokens),
-  };
+/** The address of a rendered page: the whole document, so that showing it asks nobody for anything. */
+export function renderHtmlPageAddress(html: string, themeTokens?: RenderHtmlThemeTokens): string {
+  const page = wrapRenderHtmlDocument(html, { allowScripts: true, themeTokens });
+  // Half of a surrogate pair cannot be encoded.
+  return `data:text/html;charset=utf-8,${encodeURIComponent(page.replace(/\p{Surrogate}/gu, "\uFFFD"))}`;
 }

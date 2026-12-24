@@ -48,6 +48,7 @@ import { useTerminalAttention } from "../preview/terminal-attention.js";
 import { showActiveSurface } from "../preview/active-surface.js";
 import { GuideCue } from "../onboarding/GuideCue.js";
 import { BrowserSurfaceTools } from "./BrowserSurfaceTools.js";
+import { HtmlPageView } from "./HtmlPageView.js";
 import { navigateBrowserTabAsUser, useAgentControlledTabIds } from "../preview/agent-browser-bridge.js";
 import { VerticalSplitLayout } from "./VerticalSplitLayout.js";
 import { useVerticalSplit } from "../hooks/use-vertical-split.js";
@@ -613,6 +614,7 @@ function ContentTabView({
       </div>
     );
   }
+  if (target.kind === "html") return <HtmlPageView target={target} />;
   return (
     <div
       className={previewFillsPanel(target) ? "flex h-full min-h-0 flex-col overflow-auto p-3" : "h-full min-h-0 overflow-auto p-3"}
@@ -1096,7 +1098,8 @@ export function ChatSidePanel({
   const sideChatActive = activeTab?.kind === "side-chat" && !activeTab.content;
   const sideChatMounted = tabs.some((tab) => tab.kind === "side-chat" && !tab.content);
   // Every chat's pages, so switching chats never unloads one.
-  const browserTabs = useMemo(() => allTabs.filter((tab) => tab.kind === "browser" && tab.content !== null), [allTabs]);
+  const pageTabs = useMemo(() => allTabs.filter((tab) => tab.content !== null
+    && (tab.content.source === "browser" || targetById.get(tab.content.targetId)?.kind === "html")), [allTabs, targetById]);
   const agentControlledTabIds = useAgentControlledTabIds();
 
 
@@ -1358,8 +1361,8 @@ export function ChatSidePanel({
               onOpenActivityItemPinned={onOpenActivityItemPinned}
               onOpenActivityItemInSystemApp={onOpenActivityItemInSystemApp}
             />
-          ) : activeTab.kind === "browser" && activeTab.content ? (
-            // Drawn below, where every browser page tab stays mounted.
+          ) : pageTabs.includes(activeTab) ? (
+            // Drawn below, where every page tab stays mounted.
             null
           ) : activeTab.content ? (
             <ContentTabView api={api} sessionId={sessionId} visible={visible} tab={activeTab} targetById={targetById} composerGroupId={chatGroupId}
@@ -1420,9 +1423,9 @@ export function ChatSidePanel({
           ) : (
             <PreviewWorkspace api={api} sessionId={sessionId} visible={visible} targets={previewTargets} selectedId={selectedId} onSelect={onSelect} />
           )}
-          {browserTabs.map((tab) => {
-            // Every browser PAGE tab (one url: the agent's tabs, pages opened
-            // from the activity) stays MOUNTED, the visible one in place and the
+          {pageTabs.map((tab) => {
+            // Every PAGE tab (one url: the agent's tabs, pages opened from the
+            // activity; or a page the conversation made) stays MOUNTED, the visible one in place and the
             // others hidden beneath it: unmounting a <webview> destroys its page,
             // and an agent working in a background tab would lose its state on
             // every tab switch. Hidden with visibility (not display:none) so the

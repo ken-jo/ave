@@ -118,7 +118,7 @@ export async function startShareServer({ mode, document, onTooManyWrongNumbers }
     if (number !== undefined && !sameText(cookieOf(request) ?? "", session)) {
       return page === "shell" ? askNumber(response, request, 200) : refuse(response, 403);
     }
-    if (page === "shell") return send(response, 200, framePage(visitorLocale(request.headers["accept-language"]), document.title, document.allowScripts));
+    if (page === "shell") return send(response, 200, framePage(visitorLocale(request.headers["accept-language"]), document.title, document));
     return send(response, 200, document.html, { "Content-Security-Policy": documentCsp(document.allowScripts) });
   };
 
