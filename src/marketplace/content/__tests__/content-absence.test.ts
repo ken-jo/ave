@@ -276,6 +276,25 @@ describe("content inventory loss", () => {
       else expect(persistedMarker()).toBe(true);
     }));
 
+    it.each([[false, false], [false, true], [true, false], [true, true]])("settles the bare marker with no ledger and an old snapshot (a provider preset: %s, a save: %s)", (preset, save) => withHome(async () => {
+      await writeSettings({
+        marketplaceContentRecoveryRequired: true,
+        ...(preset && { marketplace: { installedProviderPresets: [PROVIDER_PRESET] } }),
+      });
+      const source = join(fixture.root, "marketplaces", "fixture-source");
+      await fs.mkdir(join(source, "snapshots"), { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
+      for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
+      const first = new SettingsService(options());
+      expect(first.getSavedMarketplaceContentSelection().status).toBe("verified");
+      if (save) await first.patch({ chat: { autoCompact: false } });
+      await expect.poll(persistedMarker).toBeUndefined();
+      const second = new SettingsService(options());
+      expect(second.getSavedMarketplaceContentSelection().status).toBe("verified");
+      expect(second.getSaved("marketplace").installedProviderPresets).toMatchObject(preset ? [PROVIDER_PRESET] : []);
+      expect(await backups()).toEqual([]);
+    }));
+
     // Ave 0.10 and older kept these selections in the settings only. No package stands behind them, so a hold that hid them would let the
     // next save drop them from the file.
     it.each(["no ledger", "an empty ledger"].flatMap((ledger) => ["nothing else", "an MCP sign-in", "an old snapshot", "an MCP sign-in and an old snapshot"]
