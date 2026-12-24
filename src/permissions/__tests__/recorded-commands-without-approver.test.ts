@@ -133,6 +133,17 @@ describe("a new repository on this computer", () => {
     expect(inFolder("git init", (cwd) => mkdirSync(join(cwd, ".git")), "allow", "powershell")).toMatchObject(protectedPath);
   });
 
+  it("refuses it with the cause where the isolation of PowerShell cannot create one", () => {
+    const cwd = realpathSync.native(resources.makeTmpDir("ave-new-repository-"));
+    const manager = new PermissionManager(join(cwd, "permissions.json"));
+    manager.setMode("allow");
+    const decide = (runsSandboxed: boolean, who: object) => manager.checkDetailed("powershell", "builtin", "shell", null, {
+      ruleSubject: { kind: "shell", dialect: "powershell", command: "git init", cwd }, sessionId: "new-repository", shellExecution: { runsSandboxed }, ...who });
+    expect(decide(true, {})).toMatchObject({ decision: "deny", reasonCode: "contained-host-required", reason: expect.stringContaining("cannot create a git repository") });
+    expect(decide(true, NOBODY).decision).toBe("deny");
+    expect(decide(false, {}).decision).toBe("allow");
+  });
+
   it("counts only a repository of the folder itself", () => {
     expect(inFolder("git init", (cwd) => mkdirSync(join(cwd, ".git")))).toMatchObject(protectedPath);
     expect(inFolder("git init", (cwd) => writeFileSync(join(cwd, ".git"), "gitdir: elsewhere"))).toMatchObject(protectedPath);

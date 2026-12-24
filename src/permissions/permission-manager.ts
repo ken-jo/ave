@@ -2380,9 +2380,11 @@ export class PermissionManager {
     analysisLimited ||= shellInspectionExhausted;
     if (shellSignals?.exfiltration) exfiltration ??= { reason: shellSignals.exfiltration };
     const shellShape = parsed && !analysisLimited && !ruleProofLimited ? analyzeShellForRules(parsed, ruleSubject?.cwd) : undefined;
-    // Allow mode creates a repository where none is yet without asking (owner decision 2026-12-24). The isolated Windows shell cannot create one.
+    // Allow mode creates a repository where none is yet without asking (owner decision 2026-12-24). The isolated Windows shell and
+    // the isolated PowerShell of any system cannot create one.
+    const isolationHoldsRepositories = shellExecution.runsSandboxed && (process.platform === "win32" || ruleSubject?.dialect === "powershell");
     const holdsNoRepository = this.modeFor(context) !== "allow" ? undefined : context.guestCwd !== undefined ? context.guestHoldsNoRepository
-      : process.platform === "win32" && shellExecution.runsSandboxed ? undefined : hostFolderHoldsNoRepository;
+      : isolationHoldsRepositories ? undefined : hostFolderHoldsNoRepository;
     // A confirmed broker guest route resolves drive-less operands as guest (Linux) paths. Host routes, and any substrate the live broker does not confirm, keep host semantics and the unchanged floor.
     const shellPaths = !shellInspectionExhausted && command !== undefined && analysisCwd !== undefined && ruleSubject?.dialect === "bash"
       ? inspectShellPermissionPaths(command, analysisCwd, { dialect: ruleSubject.dialect, environment: shellExecution.environmentSnapshot ?? {}, holdsNoRepository,
@@ -2397,7 +2399,7 @@ export class PermissionManager {
     if (credentialStore) admissionDenial ??= { code: "credential-store", reason: credentialStore };
     const unknownProtectedWrite = shellPaths?.unknownProtectedWrite ?? powerShellPaths?.unknownProtectedWrite;
     // The isolated shell cannot create a repository's control folder; the host route asks with the card that names it.
-    if ((shellPaths?.createsRepository || powerShellPaths?.createsRepository) && process.platform === "win32" && shellExecution.runsSandboxed
+    if ((shellPaths?.createsRepository || powerShellPaths?.createsRepository) && isolationHoldsRepositories
       && !brokerGuestRoute && context.disposableSubstrate === undefined && !headless && !unattended && hostPlan?.executionRequest !== "host") {
       admissionDenial ??= { code: "contained-host-required", reason: CONTAINED_REPOSITORY_CREATION_REASON };
     }
