@@ -1,4 +1,5 @@
 /** Shows an opened computer here, in a window with nothing of this Ave in it: no preload, a store of its own, no browser tab an agent could read.
+ * Only the pages a conversation made run in guests, as at the desk: in this Ave's closed session for them.
  * The strip that names the computer is this Ave's: it stays whatever the page below it does, and that page cannot change it. */
 import { BrowserWindow, nativeTheme, session, WebContentsView } from "electron";
 import { desktopProxy } from "../boot/desktop-proxy-sessions.js";
@@ -6,9 +7,12 @@ import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
 import { escapeHtml } from "../shared/escape-html.js";
 import { BAND_EDGE_PAD, BAND_LEAD_PAD_DARWIN, CHROME_BAND_HEIGHT, MAIN_WINDOW_MIN_WIDTH, TRAFFIC_LIGHT_POSITION } from "../shared/shell-geometry.js";
+import { REMOTE_PRESS_HEADER, REMOTE_PRESS_PATH } from "../shared/remote-environment-wire.js";
+import { securitySettingsGestures } from "../ipc/security-settings-gesture.js";
 import type { OwnComputerOpened } from "../shared/own-computers.js";
 import type { OwnComputerSender } from "./own-computer-sender.js";
 import { isBackgroundWindowRuntime } from "./e2e-window-presentation.js";
+import { configureRemoteWindowWebviewAttach } from "./webview-attach.js";
 
 const log = createLogger("remote-environment-view");
 
@@ -44,7 +48,19 @@ function openViewWindow(name: string, own: Electron.Session): { readonly window:
     ...(mac ? { trafficLightPosition: { ...TRAFFIC_LIGHT_POSITION } } : { titleBarOverlay: overlay() }),
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false },
   });
-  const page = new WebContentsView({ webPreferences: { session: own, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false } });
+  // Not throttled, as Ave's own window is not: a hidden page would take terminal output so slowly that the shell there has to wait for it.
+  const page = new WebContentsView({
+    webPreferences: { session: own, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: true, backgroundThrottling: false },
+  });
+  page.webContents.on("will-attach-webview", (event, webPreferences, params) => {
+    configureRemoteWindowWebviewAttach({ event, webPreferences: webPreferences as Record<string, unknown>, params });
+  });
+  // The screen of the other computer can call these on its page's guest, and read the field then: this computer's clipboard, without a press.
+  // The person's own paste goes through none of them.
+  page.webContents.on("did-attach-webview", (_event, guest) => {
+    const nothing = () => undefined;
+    Object.assign(guest, { paste: nothing, pasteAndMatchStyle: nothing, sendInputEvent: nothing });
+  });
   window.contentView.addChildView(page);
   const resize = () => {
     const { width, height } = window.getContentBounds();
@@ -85,7 +101,17 @@ export function createRemoteEnvironmentViews(sender: Pick<OwnComputerSender, "op
       const own = session.fromPartition(`remote-environment:${pairingId}`);
       // The tailnet reaches the computer; a proxy of this one, set by hand, by the system or by a PAC file, does not. Nothing else is loaded here.
       await desktopProxy().setOwnProxy(own, { mode: "direct" });
-      own.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }, ({ url }, answer) => answer({ cancel: new URL(url).origin !== origin }));
+      const pressed = `${origin}/environment/${REMOTE_PRESS_PATH}`;
+      own.webRequest.onBeforeRequest({ urls: ["http://*/*", "https://*/*", "ws://*/*", "wss://*/*"] }, ({ url, webContentsId }, answer) => {
+        const to = new URL(url);
+        const contents = views.get(pairingId)?.page.webContents;
+        if (to.origin + to.pathname !== pressed || webContentsId !== contents?.id) return answer({ cancel: to.origin !== origin });
+        // The page only names a call. Whether the person pressed anything here is for this process to say, once for each press.
+        if (!contents || !securitySettingsGestures.spend(contents)) return answer({ cancel: true });
+        void own.fetch(pressed, { method: "POST", headers: { [REMOTE_PRESS_HEADER]: "1" }, body: to.searchParams.get("call") ?? "" })
+          .catch((err: unknown) => log.warn({ err }, "a press did not reach the opened computer"))
+          .finally(() => answer({ cancel: true }));
+      });
       // Its copy buttons write to this computer's clipboard. Reading it, and everything else, stays refused.
       const mayWrite = (permission: string, from: string | undefined, isMainFrame: boolean) =>
         permission === "clipboard-sanitized-write" && isMainFrame && from !== undefined && URL.canParse(from) && new URL(from).origin === origin;

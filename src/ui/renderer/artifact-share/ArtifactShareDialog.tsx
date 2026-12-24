@@ -14,6 +14,7 @@ import {
 import { NgrokInstallGuide } from "../components/NgrokInstallGuide.js";
 import { NgrokSignInHelp } from "../components/NgrokSignInHelp.js";
 import { useCopyFlash } from "../hooks/use-copy-flash.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 import { artifactShareApi, closeShareDialog, prepareShareAgain, startShare, stepAsideForInstall, useArtifactShare } from "./share-store.js";
 import { useTimeLeft } from "./use-time-left.js";
 
@@ -94,13 +95,13 @@ function ShareSetup() {
       </DialogHeader>
       <div className="grid gap-3 text-body-sm">
         <p className="truncate font-medium">{draft.title}</p>
-        <p className="text-micro text-muted-foreground">{t("artifactShare.relay")}</p>
+        <p className="text-micro text-muted-foreground">{t(isRemoteMainWindow() ? "artifactShare.relayFromAfar" : "artifactShare.relay")}</p>
         <div className="grid justify-items-start gap-1">
           <span className="text-micro text-muted-foreground">{t("artifactShare.duration")}</span>
           <Segmented aria-label={t("artifactShare.duration")} size="sm" value={String(minutes)}
             onValueChange={(value) => setMinutes(ARTIFACT_SHARE_MINUTES.find((entry) => String(entry) === value) as ArtifactShareMinutes)}
             options={ARTIFACT_SHARE_MINUTES.map((value) => ({ value: String(value), label: t(value === null ? "artifactShare.untilStopped" : `artifactShare.minutes.${value}`) }))} />
-          {minutes === null ? <p className="text-micro" data-testid="artifact-share-until-stopped">{t("artifactShare.untilStoppedHint")}</p> : null}
+          {minutes === null ? <p className="text-micro" data-testid="artifact-share-until-stopped">{t(isRemoteMainWindow() ? "artifactShare.untilStoppedHintFromAfar" : "artifactShare.untilStoppedHint")}</p> : null}
         </div>
         {installed ? null : <NgrokInstallGuide checking={busy} onCheckAgain={() => void start()} onRun={stepAsideForInstall} />}
         {needsSignIn ? <NgrokSignInHelp testId="artifact-share-sign-in" /> : null}

@@ -8,6 +8,7 @@ import { RadioGroup, RadioGroupItem } from "../../../components/ui/radio-group.j
 import { useTranslation } from "../../../i18n/react.js";
 import type { OwnComputersApi, OwnComputersSnapshot } from "../../../shared/own-computers.js";
 import { artifactShareApi } from "../artifact-share/share-store.js";
+import { hostPlatform } from "../utils/host-platform.js";
 import { NgrokOpening, useOpenProblem, type Ngrok, type OpenTime } from "./NgrokOpening.js";
 
 /** The choice of a computer that is not connected yet and gets a key. */
@@ -120,7 +121,7 @@ export function GrantWorkDialog({ own, computers, projects, ngrok, hasConnected,
           {reopen ? null : (
             <DialogDescription>
               {t("connections.grantEffect")}
-              {window.navigator.platform === "Win32" ? ` ${t("connections.grantWindowsPrograms")}` : null}
+              {hostPlatform() === "win32" ? ` ${t("connections.grantWindowsPrograms")}` : null}
             </DialogDescription>
           )}
         </DialogHeader>

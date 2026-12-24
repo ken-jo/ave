@@ -297,8 +297,9 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     try {
       const h = await api.chatGetHistory();
       if (token !== sessionReadTokenRef.current) return;
-      // A running answer goes on during the list read. Show its snapshot before yielding to that read, or what arrives meanwhile is lost.
-      if (isRefusedChatHistory(h) || !(h.replay || h.live)) await onSessionsChanged?.();
+      // The conversation goes on during the list read. Show what it holds before yielding to that read, or what arrives meanwhile
+      // meets an empty tile.
+      if (isRefusedChatHistory(h) || !(h.messages?.length > 0 || h.replay || h.live)) await onSessionsChanged?.();
       if (token !== sessionReadTokenRef.current) return;
       if (isRefusedChatHistory(h)) { refuse(h.error); return; }
       if (!h.sessionId || !Array.isArray(h.messages)) { refuse("session-mismatch"); return; }
@@ -322,7 +323,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
         const running = new Set(frames.map(({ messageId }) => messageId));
         const begun = h.messages.findIndex(({ messageId }) => messageId !== undefined && running.has(messageId));
         applyInitialSession?.(historyToEntries(begun < 0 ? h.messages : h.messages.slice(0, begun)), h.replay, h.live && { ...h.live, frames });
-        if (h.replay || h.live) await onSessionsChanged?.();
+        await onSessionsChanged?.();
         return;
       }
       if (!resumeWindowActiveSession) {

@@ -325,7 +325,7 @@ export function SourcesView({ api, sources, onChanged, onAdd, highlightId = null
                           onClick={() => void run(source.id, () => api.revealSource(source.id))}
                           data-testid={`git-marketplace:source:${source.id}:reveal`}
                         >
-                          {t(fileManagerRevealKey(undefined, { includePlatformAliases: true }))}
+                          {t(fileManagerRevealKey())}
                         </Button>
                       )}
                       {source.transport === "git" && source.auth === "token" && source.tokenHost && (

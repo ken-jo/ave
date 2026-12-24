@@ -997,6 +997,20 @@ describe("opening a paired computer", () => {
     expect(await call({ ...fromPage, origin: "https://elsewhere.example", "x-ave-page": pageToken })).toBe(403);
   });
 
+  it("takes the voucher for a press from the other computer's main process alone", async () => {
+    const { office, enter } = await opened();
+    const { cookie } = await enter();
+    const press = (headers: Record<string, string>, path = "pressed", method = "POST") =>
+      browse(office.port, `/environment/${path}`, { cookie, ...headers }, method).then(({ status }) => status);
+    const fromMain = { "sec-fetch-site": "none", "sec-ave-press": "1" };
+    expect(await press(fromMain)).toBe(200);
+    // A page can send neither; without the session, for another path or as a page's own request it opens nothing.
+    expect(await press({ "sec-fetch-site": "none" })).toBe(403);
+    expect(await press({ ...fromMain, ...fromPage })).toBe(403);
+    expect(await press(fromMain, "call")).toBe(403);
+    expect(await press({ ...fromMain, cookie: "" })).toBe(401);
+  });
+
   it.each(["here", "there"])("ends with the pairing, cut off %s", async (side) => {
     const { laptop, office, id, enter } = await opened();
     const { cookie } = await enter();

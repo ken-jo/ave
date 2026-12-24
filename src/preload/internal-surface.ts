@@ -100,6 +100,7 @@ export function buildAveHostWorld() {
 
 export function buildAvePlatformWorld() {
   return {
+    platform: process.platform,
     isDarwin: process.platform === "darwin",
     windowControls: windowControlsPlacement(process.platform),
   };
