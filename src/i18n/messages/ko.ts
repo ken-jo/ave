@@ -8723,7 +8723,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "safetyFilter.description": "에이전트가 웹 페이지와 도구 결과를 읽기 전에 다른 모델이 먼저 읽고, 에이전트에게 지시하는 내용을 숨깁니다.",
   "safetyFilter.judgeHint": "웹 페이지와 도구 결과를 먼저 읽을 모델입니다. 이 컴퓨터에서 실행되는 모델이면 내용이 밖으로 나가지 않습니다.",
   "safetyFilter.judgeLocal": "이 컴퓨터에서 처리합니다.",
-  "safetyFilter.judgeSends": "도구 결과를 {destination}에 보냅니다. 예약 작업의 결과는 보내지 않습니다.",
+  "safetyFilter.judgeSends": "도구 결과를 {destination}에 보냅니다. 예약 작업과 다른 컴퓨터에서 맡긴 일의 결과는 보내지 않습니다.",
   "safetyFilter.consent": "에이전트가 받는 웹 페이지, 검색 결과, MCP와 익스텐션 결과를 {destination}에 보내는 데 동의합니다",
   "safetyFilter.consentElsewhere": "다른 곳에서 실행됩니다. 에이전트가 받는 웹 페이지, 검색 결과, MCP와 익스텐션 결과를 {destination}에 보내는 데 동의합니다",
   "safetyFilter.alsoLocal": "안전 필터도 이 모델로 켜기",
@@ -8770,5 +8770,5 @@ export const ko: Record<MessageCatalogKey, string> = {
   "safetyFilter.miss.invalid": "필터 모델의 답을 읽지 못했습니다.",
   "safetyFilter.miss.unavailable": "필터 모델을 사용할 수 없습니다. 에이전트 구성에서 다시 고르세요.",
   "safetyFilter.miss.consent-required": "이 모델에 도구 결과를 보내는 데 동의하지 않았습니다.",
-  "safetyFilter.miss.scheduled": "예약 작업의 결과는 외부 필터 모델에 보내지 않습니다.",
+  "safetyFilter.miss.scheduled": "예약 작업과 다른 컴퓨터에서 맡긴 일의 결과는 외부 필터 모델에 보내지 않습니다.",
 };

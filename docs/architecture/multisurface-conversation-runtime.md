@@ -410,7 +410,8 @@ does not carry it on.
 
 A job runs on the model in Settings of the computer that runs it. The choice of model
 by task leaves it alone, so its text never goes to a judge service, whether or not
-somebody is there.
+somebody is there. The safety filter treats it like a scheduled run: a filter model on
+this computer checks its results, a service gets none of them.
 
 A job reaches its folder and nothing else here, also when a person is there to
 ask: `PermissionManager` refuses every call whose real target lies outside, after
