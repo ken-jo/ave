@@ -7,13 +7,6 @@ const FEATURE = "worker-link";
 
 export const ngrokComputerHost: OwnComputerTunnelHost = {
   computerName: hostname(),
-  async start({ port }) {
-    try {
-      return await startNgrokTunnel({ port, feature: FEATURE });
-    } catch (error) {
-      // A failed start can leave ngrok running; the port it leads to is given up next.
-      await stopNgrokTunnel(FEATURE);
-      throw error;
-    }
-  },
+  start: ({ port }) => startNgrokTunnel({ port, feature: FEATURE }),
+  stop: () => stopNgrokTunnel(FEATURE),
 };

@@ -29,8 +29,8 @@ const UNTIL_STOPPED = "until-stopped";
 const END_CHECK_MS = 10_000;
 
 /**
- * `start` throws an error with a `code` the page has words for, and with `usedBy` when another feature holds the one tunnel. When it
- * throws, no tunnel is left. The tunnel program must die with this app, also when the app is killed: the port is then free for any
+ * `start` throws an error with a `code` the page has words for, and with `usedBy` when another feature holds the one tunnel. The
+ * tunnel program can be left running then, so `stop` follows it too. The program must die with this app, also when the app is killed: the port is then free for any
  * local program, and nothing of ours stands between that program and the internet.
  */
 export interface OwnComputerTunnelHost {
@@ -39,9 +39,9 @@ export interface OwnComputerTunnelHost {
     readonly publicBaseUrl: string;
     /** Settles when the tunnel is gone, whoever ended it. */
     readonly stopped: Promise<unknown>;
-    /** Rejects while the tunnel still runs, and can be called again. */
-    stop(): Promise<unknown>;
   }>;
+  /** Ends only what `start` started. Rejects while that still runs, and can be called again. */
+  stop(): Promise<unknown>;
 }
 
 interface OpenFailure {
@@ -50,7 +50,8 @@ interface OpenFailure {
 }
 
 interface OpenWay {
-  readonly origin: string;
+  /** Empty until the tunnel is up. */
+  origin: string;
   readonly until: number | null;
   /** False while the tunnel still runs. */
   close(): Promise<boolean>;
@@ -128,23 +129,15 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, post 
 
   const start = async (until: number | null) => {
     const ingress = await startTunnelIngress(receiver);
-    let tunnel: Awaited<ReturnType<OwnComputerTunnelHost["start"]>>;
-    try {
-      tunnel = await host.start({ port: ingress.port });
-    } catch (error) {
-      await ingress.close();
-      throw error;
-    }
-    const origin = tunnelOrigin(tunnel.publicBaseUrl);
     const timer = setInterval(() => { if (until !== null && now() >= until) void close(); }, END_CHECK_MS);
     timer.unref();
-    way = {
-      origin: origin ?? "",
+    const opened: OpenWay = {
+      origin: "",
       until,
       async close() {
         ingress.refuse();
         try {
-          await tunnel.stop();
+          await host.stop();
         } catch (err) {
           log.error({ err }, "the tunnel for own computers still runs");
           return false;
@@ -156,11 +149,14 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, post 
         return true;
       },
     };
-    const opened = way;
+    // Before the start: one that fails can leave a tunnel that leads to this port.
+    way = opened;
+    const tunnel = await host.start({ port: ingress.port });
+    const origin = tunnelOrigin(tunnel.publicBaseUrl);
     const ended = () => { if (way === opened) void close(); };
     tunnel.stopped.then(ended, ended);
-    if (origin === null) void close();
-    if (closing) throw new Error("tunnel-not-usable");
+    if (origin === null || closing) throw new Error("tunnel-not-usable");
+    opened.origin = origin;
     ingress.accept();
     log.info({ until: until === null ? UNTIL_STOPPED : new Date(until).toISOString() }, "the way for own computers is open");
   };
@@ -198,6 +194,7 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, post 
         return null;
       } catch (err) {
         opening = null;
+        if (way) void close();
         await closing;
         const { code, usedBy } = isRecord(err) ? err : {};
         log.warn({ code }, "the way for own computers did not open");

@@ -76,8 +76,9 @@ function instance(name: string, start?: OwnComputerTunnelHost["start"]) {
       computerName: name,
       start: start ?? (async ({ port }) => {
         routes.set(hostname, port);
-        return { publicBaseUrl: `https://${hostname}`, stopped: new Promise<void>((resolve) => { ends.push(resolve); }), stop };
+        return { publicBaseUrl: `https://${hostname}`, stopped: new Promise<void>((resolve) => { ends.push(resolve); }) };
       }),
+      stop,
     },
   });
   cleanups.push(() => tunnel.close());
@@ -277,7 +278,7 @@ describe("the projects a tunnel can release", () => {
         decryptStringAsync: async (value) => ({ shouldReEncrypt: false, result: value.toString() }),
       },
       jobRunner: () => undefined, keepConversation: async () => undefined,
-      tunnelHost: { computerName: "office", start: () => Promise.reject(new Error("not started")) },
+      tunnelHost: { computerName: "office", start: () => Promise.reject(new Error("not started")), stop: async () => undefined },
     });
     const names = () => tunnel?.state().folders.map(({ name }) => name);
     expect(names()).toEqual(["shop-api"]);
@@ -336,25 +337,43 @@ describe("the time the way is open", () => {
   it("says why it did not open and which feature holds the tunnel", async () => {
     const busy = instance("busy", async () => { throw Object.assign(new Error("busy"), { code: "in-use", usedBy: "artifact-share" }); });
     await expect(busy.open(1)).resolves.toEqual({ code: "in-use", usedBy: "artifact-share" });
-    const wrong = instance("wrong", async () => ({ publicBaseUrl: "http://wrong.example.test", stopped: new Promise(() => undefined), stop: async () => undefined }));
+    const wrong = instance("wrong", async () => ({ publicBaseUrl: "http://wrong.example.test", stopped: new Promise(() => undefined) }));
     await expect(wrong.open(1)).resolves.toEqual({ code: "start-failed" });
     expect(wrong.state().state).toBe("closed");
   });
 
+  it("keeps the port of a failed start until the tunnel it left is gone, and refuses everybody there", async () => {
+    let port = 0;
+    const office = instance("office", async (options) => {
+      ({ port } = options);
+      throw Object.assign(new Error("not signed in"), { code: "not-signed-in" });
+    });
+    office.stop.mockRejectedValueOnce(new Error("still running"));
+    await expect(office.open(1)).resolves.toEqual({ code: "not-signed-in" });
+    expect(office.state()).toMatchObject({ state: "close-failed", until: null });
+    await expect(office.open(1)).resolves.toEqual({ code: "not-allowed" });
+    const ask = () => fetch(`http://127.0.0.1:${port}/ave/tunnel/v1/session`, { method: "POST" });
+    expect((await ask()).status).toBe(404);
+    await office.close();
+    expect(office.state().state).toBe("closed");
+    await expect(ask()).rejects.toThrow();
+    await expect(office.open(1)).resolves.toEqual({ code: "not-signed-in" });
+    expect(office.state().state).toBe("closed");
+  });
+
   it("stops a tunnel that comes up after the person closed", async () => {
-    const stop = vi.fn(async () => undefined);
     const finish: Array<() => void> = [];
     const late = instance("late", () => new Promise((resolve) => {
-      finish.push(() => resolve({ publicBaseUrl: "https://late.example.test", stopped: new Promise(() => undefined), stop }));
+      finish.push(() => resolve({ publicBaseUrl: "https://late.example.test", stopped: new Promise(() => undefined) }));
     }));
     const opening = late.open(1);
     expect(late.state().state).toBe("opening");
     await vi.waitFor(() => expect(finish).toHaveLength(1));
-    const closing = Promise.all([late.close(), late.close()]).then(() => { expect(stop).toHaveBeenCalledOnce(); });
+    const closing = Promise.all([late.close(), late.close()]).then(() => { expect(late.stop).toHaveBeenCalledOnce(); });
     finish[0]?.();
     await closing;
     await expect(opening).resolves.toEqual({ code: "start-failed" });
-    expect(stop).toHaveBeenCalledOnce();
+    expect(late.stop).toHaveBeenCalledOnce();
     expect(late.state().state).toBe("closed");
   });
 

@@ -34,8 +34,9 @@ const hostOf = (computerName: string): OwnComputerTunnelHost => ({
   async start({ port }) {
     const hostname = `${computerName}.example.test`;
     routes.set(hostname, port);
-    return { publicBaseUrl: `https://${hostname}`, stopped: new Promise(() => undefined), stop: async () => { routes.delete(hostname); } };
+    return { publicBaseUrl: `https://${hostname}`, stopped: new Promise(() => undefined) };
   },
+  async stop() { routes.delete(`${computerName}.example.test`); },
 });
 
 type Run = Parameters<JobRunner["runOwnComputerJob"]>[0] & { end(summary: string): void; fail(error: string): void; refuse(tool: string): void };
