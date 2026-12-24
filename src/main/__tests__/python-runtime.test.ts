@@ -174,6 +174,7 @@ import {
 } from "../python-runtime.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { t } from "../../i18n/index.js";
+import { closeProxyDoor, configureProxyDoor, proxyDoorUrl } from "../proxy-door.js";
 
 function makeBrowserWindow() {
   return {
@@ -473,6 +474,25 @@ describe("PythonRuntimeBootstrapper", () => {
 
     expect(resolveOsProxy).toHaveBeenCalledWith("https://releases.astral.sh/github/python-build-standalone/releases/download/");
     expect(resolveOsProxy).toHaveBeenCalledTimes(5);
+  });
+
+  it("gives uv Ave's door while a proxy is entered, and asks the computer for nothing", async () => {
+    const manifestPath = "/installed/local-indexer/plugin.json";
+    setupPythonRuntimeSetupSpawns();
+    const resolveOsProxy = vi.fn(async () => "DIRECT");
+    configureProxyDoor({ inUse: () => true, routes: async () => [] });
+    try {
+      await new PythonRuntimeBootstrapper({ pluginManifestPaths: [manifestPath], resolveOsProxy }).ensureReady(makeBrowserWindow());
+      const uvCall = mockedSpawn.mock.calls.find(([, args]) => (args as string[]).includes("venv"));
+      const door = await proxyDoorUrl() ?? "";
+      expect(uvCall?.[2]).toMatchObject({ env: { HTTPS_PROXY: door, HTTP_PROXY: door, UV_SYSTEM_CERTS: "1" } });
+      // Other programs can read a command line.
+      expect(JSON.stringify(mockedSpawn.mock.calls.map(([command, args]) => [command, args]))).not.toContain(new URL(door).password);
+      expect(resolveOsProxy).not.toHaveBeenCalled();
+    } finally {
+      await closeProxyDoor();
+      configureProxyDoor({ inUse: () => false, routes: async () => [] });
+    }
   });
 
   it.each([

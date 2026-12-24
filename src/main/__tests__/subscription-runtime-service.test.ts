@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { StreamEvent, ToolSchema } from "../../engine/llm/types.js";
 import {
   MAX_SUBSCRIPTION_RUNTIME_MODEL_ID_LENGTH,
+  isSubscriptionRuntimeUsable,
 } from "../../shared/subscription-runtime.js";
 import type { AcpSubscriptionStatus } from "../../shared/acp-subscription.js";
 import type { CodexSubscriptionStatus } from "../../shared/codex-subscription.js";
@@ -359,6 +360,49 @@ describe("SubscriptionRuntimeService", () => {
       expect(registry.verify).toHaveBeenCalledTimes(1);
     } finally { unsubscribe(); }
   });
+  describe.each([KIMI_CONNECTED, GROK_CONNECTED])("a configured $provider after a restart", (connected) => {
+    const { provider } = connected;
+    const UNPROVEN: AcpSubscriptionStatus = { ...connected, runtime: "unverified", connection: "unknown", version: null };
+    const restarted = async (proof: () => Promise<AcpSubscriptionStatus>) => {
+      let status = UNPROVEN;
+      const registry = {
+        getStatus: vi.fn(async () => status),
+        verify: vi.fn(async () => (status = await proof())),
+        openTextSession: vi.fn(async () => ({
+          provider, streamTurn: async function* (): AsyncGenerator<StreamEvent> {}, cancelActiveTurn: vi.fn(async () => undefined), stop: vi.fn(async () => undefined),
+        })),
+        stopAll: vi.fn(async () => undefined),
+      };
+      return { registry, service: await runtimeService(registry as unknown as AcpSubscriptionRuntimeRegistry) };
+    };
+    const selection = { kind: "subscription", provider } as const;
+
+    it("is proven by the first turn, once for turns that start together", async () => {
+      const { registry, service } = await restarted(async () => connected);
+      expect(isSubscriptionRuntimeUsable(await service.getStatus(provider))).toBe(true);
+      await Promise.all([service.openTextSession(selection), service.getStatus(provider), service.openTextSession(selection)]);
+      await service.openTextSession(selection);
+      expect(registry.verify).toHaveBeenCalledTimes(1);
+      expect(registry.openTextSession).toHaveBeenCalledTimes(3);
+    });
+
+    it("opens nothing when the proof finds no sign-in, and no longer counts as usable", async () => {
+      const { registry, service } = await restarted(async () => ({ ...connected, connection: "signed-out" }));
+      await expect(service.openTextSession(selection)).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
+      expect(registry.openTextSession).not.toHaveBeenCalled();
+      expect(isSubscriptionRuntimeUsable(await service.getStatus(provider))).toBe(false);
+    });
+
+    it("opens nothing when the check fails, and tries again with the next turn", async () => {
+      const proof = vi.fn(async () => connected).mockRejectedValueOnce(new Error("no answer"));
+      const { registry, service } = await restarted(proof);
+      await expect(service.openTextSession(selection)).rejects.toThrow();
+      expect(registry.openTextSession).not.toHaveBeenCalled();
+      await service.openTextSession(selection);
+      expect(registry.openTextSession).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("prevents a held service reference from opening an in-flight session after stop", async () => {
     const { promise: pendingStatus, resolve: resolveStatus } = deferred<AcpSubscriptionStatus>();
     const registry = {
@@ -927,6 +971,94 @@ describe("SubscriptionRuntimeService", () => {
       await service.stop();
     }
   });
+  describe.each([KIMI_CONNECTED, GROK_CONNECTED])("a prompt that rejects around a tool call ($provider)", (connected) => {
+    // The prompt rejects as the real client's does: on the cancel that ends the tool round, or on its own before that.
+    const toolTurn = async (run: (turn: {
+      iterator: AsyncIterator<StreamEvent>;
+      callTool: () => void;
+      reject: (error: Error) => void;
+      hostRequest: () => void;
+      abort: () => void;
+    }) => Promise<void>, onCancel: (turn: { reject: (error: Error) => void; hostRequest: () => void }) => void = ({ reject }) => {
+      reject(Object.assign(new Error("cancelled"), { name: "AbortError" }));
+    }) => {
+      let rejectPrompt: (error: Error) => void = () => undefined;
+      const prompt = new Promise<never>((_resolve, reject) => { rejectPrompt = reject; });
+      const started = deferred<void>();
+      let onHostRequest: ((request: { kind: "tool" }) => void) | undefined;
+      const hostRequest = () => onHostRequest?.({ kind: "tool" });
+      const session = {
+        provider: connected.provider,
+        streamTurn: () => ({ [Symbol.asyncIterator]: () => ({ next: async () => {
+          started.resolve();
+          return await prompt;
+        } }) }),
+        cancelActiveTurn: vi.fn(async () => { onCancel({ reject: rejectPrompt, hostRequest }); }),
+        stop: vi.fn(async () => undefined),
+      };
+      const registry = {
+        getStatus: vi.fn(async () => connected), verify: vi.fn(async () => connected),
+        openTextSession: vi.fn(async (_provider: string, options?: { onHostRequest?: typeof onHostRequest }) => {
+          onHostRequest = options?.onHostRequest;
+          return session;
+        }),
+        stopAll: vi.fn(async () => undefined),
+      } as unknown as AcpSubscriptionRuntimeRegistry;
+      const setHandler = vi.spyOn(SubscriptionToolBridge.prototype, "setHandler");
+      const service = await runtimeService(registry);
+      const controller = new AbortController();
+      try {
+        const textSession = await service.openTextSession({ kind: "subscription", provider: connected.provider }, { tools: [HOST_TOOL] });
+        const iterator = textSession.streamTurn("Use the tool.", controller.signal)[Symbol.asyncIterator]();
+        const first = iterator.next();
+        await started.promise;
+        const handler = setHandler.mock.calls[0]?.[0];
+        if (!handler) throw new Error("test-bridge-handler-missing");
+        await run({
+          iterator: { next: vi.fn(() => iterator.next()).mockImplementationOnce(() => first) },
+          callTool: () => { void handler({ id: "subscription_test_tool", name: HOST_TOOL.name, input: { path: "README.md" } }); },
+          reject: rejectPrompt, hostRequest, abort: () => controller.abort(),
+        });
+      } finally {
+        await service.stop();
+        setHandler.mockRestore();
+      }
+    };
+    const settled = () => new Promise<void>((resolve) => { setImmediate(() => setImmediate(resolve)); });
+
+    it("keeps the delivered tool round when the cancel rejects the prompt before the round is read to its end", () => toolTurn(async ({ iterator, callTool }) => {
+      callTool();
+      await expect(iterator.next()).resolves.toMatchObject({ value: { type: "tool_call" } });
+      await settled();
+      await expect(iterator.next()).resolves.toMatchObject({ value: { type: "message_complete", stopReason: "tool_use" } });
+      await expect(iterator.next()).resolves.toMatchObject({ done: true });
+    }));
+
+    it("fails the turn when the agent also asks for a capability of its own", () => toolTurn(async ({ iterator, callTool }) => {
+      callTool();
+      await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-chat-unavailable" });
+    }, ({ reject, hostRequest }) => { hostRequest(); reject(new Error("closed")); }));
+
+    it("delivers no tool call when the transport fails before the round is delivered", () => toolTurn(async ({ iterator, callTool, reject }) => {
+      callTool();
+      reject(new Error("closed"));
+      await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-operation-failed" });
+    }));
+
+    it("delivers no tool call when the person stops the turn before the round is delivered", () => toolTurn(async ({ iterator, callTool, abort }) => {
+      callTool();
+      abort();
+      await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-operation-failed" });
+    }));
+
+    it("stays stopped when the person stops the turn after the round is delivered", () => toolTurn(async ({ iterator, callTool, abort }) => {
+      callTool();
+      await expect(iterator.next()).resolves.toMatchObject({ value: { type: "tool_call" } });
+      abort();
+      await expect(iterator.next()).rejects.toMatchObject({ code: "subscription-operation-failed" });
+    }));
+  });
+
   it("does not forward late ACP output after abort before cancellation settles", async () => {
     const { promise: transportStarted, resolve: signalTransportStarted } = deferred<void>();
     const { promise: lateOutputReleased, resolve: releaseLateOutput } = deferred<void>();
@@ -1131,7 +1263,6 @@ describe("SubscriptionRuntimeService", () => {
       const locator = {
         resolve: vi.fn(),
         lastKnownVersion: vi.fn(() => "0.153.4"),
-        dispose: vi.fn(async () => undefined),
       };
       const codexClient = fakeCodexClient();
       const service = await SubscriptionRuntimeService.create(async () => undefined, { claudeCodeReleaseFetch: RELEASE_FETCH,

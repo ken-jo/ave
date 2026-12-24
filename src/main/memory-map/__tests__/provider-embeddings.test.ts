@@ -3,7 +3,9 @@ import { createServer, type Server } from 'node:http';
 import { mkdtemp, mkdir, open, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { type BackgroundCall, setBackgroundUsageRecorder } from '../../../engine/background-usage.js';
+import type { LlmModelListEntry } from '../../../shared/llm-model-list.js';
 import type { SettingsService } from '../../../data/settings-store.js';
 import { MEMORY_EMBEDDING_CONSENT_VERSION, type MemoryEmbeddingConfig } from '../../../shared/memory-embedding-config.js';
 import type { MemoryMapProgress } from '../../../shared/memory-map.js';
@@ -41,8 +43,9 @@ async function fixture(allowedDomains = ['127.0.0.1']) {
       endpointId: provider.namespace().modelRevision, timestamp: new Date().toISOString(),
     };
   };
-  const llm = { vendors: { 'openai-compatible': { baseUrl }, claude: { baseUrl } }, modelListCache: { saved: { vendor: 'openai-compatible', baseUrl, endpoint: `${baseUrl}/models`, models: ['embed-a', 'embed-b'], modelEntries: [{ id: 'embed-a', outputModalities: ['embedding'] }, { id: 'embed-b', outputModalities: ['embedding'] }], fetchedAt: new Date().toISOString() } } };
-  const settings = { get: (name: string) => name === 'memoryEmbedding' ? config : name === 'llm' ? llm : {}, hasStoredSecret: vi.fn(async (name: string) => name === 'llm.apiKey.openai-compatible' || name === 'llm.apiKey.claude'), getSecret: vi.fn(async () => key) } as unknown as SettingsService;
+  const llm = { vendors: { 'openai-compatible': { baseUrl }, claude: { baseUrl } }, modelListCache: { saved: { vendor: 'openai-compatible', baseUrl, endpoint: `${baseUrl}/models`, models: ['embed-a', 'embed-b'], modelEntries: [{ id: 'embed-a', outputModalities: ['embedding'] }, { id: 'embed-b', outputModalities: ['embedding'] }] as LlmModelListEntry[], fetchedAt: new Date().toISOString() } } };
+  const presets: { providerId: string; requiresApiKey: boolean; baseUrl: string }[] = [];
+  const settings = { get: (name: string) => name === 'memoryEmbedding' ? config : name === 'llm' ? llm : name === 'marketplace' ? { installedProviderPresets: presets } : {}, hasStoredSecret: vi.fn(async (name: string) => name === 'llm.apiKey.openai-compatible' || name === 'llm.apiKey.claude'), getSecret: vi.fn(async () => key) } as unknown as SettingsService;
   const nativeFetch = globalThis.fetch;
   const chokepoint = vi.fn<typeof fetch>((input, init) => nativeFetch(input, init));
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Ambient fetch is forbidden'); }));
@@ -58,7 +61,11 @@ async function fixture(allowedDomains = ['127.0.0.1']) {
   const catalog = { authorizationScopeId: 'scope', excluded: 0, records: Array.from({ length: 2 }, (_, i) => ({ memoryId: `id-${i}`, contentRevision: `r-${i}`, title: `Title ${i}`, text: `Private memory ${i}`, sourceKind: 'user' as const })) };
   const progress: MemoryMapProgress[] = [];
   const host = new MemoryMapHost({ namespace, provider, validatedModelPath: async () => { throw new Error('Local model must not load'); }, onProgress: value => progress.push(value) });
-  return { changeEndpoint: () => {
+  return { modelEntries: llm.modelListCache.saved.modelEntries, models: llm.modelListCache.saved.models, baseUrl, addPreset: (preset: { providerId: string; requiresApiKey: boolean; baseUrl: string }) => { presets.push(preset); },
+    addOllamaList: () => {
+      const endpoint = 'http://localhost:11434/v1';
+      Object.assign(llm.modelListCache, { ollama: { vendor: 'ollama', endpoint: `${endpoint}/models`, models: ['vectors'], modelEntries: [{ id: 'vectors', outputModalities: ['embedding'] }] } });
+    }, changeEndpoint: () => {
     const next = `${baseUrl}/alternate`;
     llm.vendors['openai-compatible'].baseUrl = next;
     llm.modelListCache.saved.baseUrl = next;
@@ -66,6 +73,44 @@ async function fixture(allowedDomains = ['127.0.0.1']) {
   }, pauseResponse: () => { let release!: () => void; responseWait = new Promise<void>(resolve => { release = resolve; }); return release; }, provider, host, settings, audit, namespace, catalog, requests, chokepoint, progress, key, consent, get config() { return config; }, set config(value) { config = value; }, set dimensions(value: number) { dimensions = value; }, set inconsistent(value: boolean) { inconsistent = value; }, set fail(value: boolean) { fail = value; } };
 }
 describe('provider memory embeddings', () => {
+  it('reports the tokens of an embedding request as memory work', async () => {
+    const f = await fixture();
+    f.consent();
+    const recorded: BackgroundCall[] = [];
+    setBackgroundUsageRecorder(call => recorded.push(call));
+    onTestFinished(() => setBackgroundUsageRecorder(undefined));
+    await f.provider.embed(f.provider.namespace(), ['Private'], new AbortController().signal);
+    expect(recorded).toMatchObject([{ kind: 'ave.memory-review', vendor: 'openai-compatible', model: 'embed-a', usage: { inputTokens: 1, outputTokens: 0 } }]);
+  });
+  it('reports a request cancelled after sending without a count', async () => {
+    const f = await fixture(); f.consent(); const release = f.pauseResponse();
+    const recorded: BackgroundCall[] = [];
+    setBackgroundUsageRecorder(call => recorded.push(call));
+    onTestFinished(() => setBackgroundUsageRecorder(undefined));
+    const cancel = new AbortController();
+    const pending = f.provider.embed(f.provider.namespace(), ['Private'], cancel.signal).catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+      cancel.abort();
+      expect(await pending).toMatchObject({ code: 'request-stale' });
+    } finally { release(); }
+    expect(recorded).toMatchObject([{ kind: 'ave.memory-review', vendor: 'openai-compatible', model: 'embed-a' }]);
+    expect(recorded[0]?.usage).toBeUndefined();
+  });
+  it.each(['at the last check', 'while connecting'])('does not report a request cancelled %s, before it was sent', async when => {
+    const f = await fixture(); f.consent();
+    const recorded: BackgroundCall[] = [];
+    setBackgroundUsageRecorder(call => recorded.push(call));
+    onTestFinished(() => setBackgroundUsageRecorder(undefined));
+    const cancel = new AbortController();
+    const connect = vi.fn(async () => { cancel.abort(); throw new Error('Cancelled'); });
+    if (when === 'while connecting') Object.assign(f.chokepoint, { sendWithHandoff: connect });
+    else f.audit.mockImplementation(() => cancel.abort());
+    await expect(f.provider.embed(f.provider.namespace(), ['Private'], cancel.signal)).rejects.toMatchObject({ code: 'request-stale' });
+    expect(connect).toHaveBeenCalledTimes(when === 'while connecting' ? 1 : 0);
+    expect(f.requests).toEqual([]);
+    expect(recorded).toEqual([]);
+  });
   it('denies a consented provider absent from the host allow-list before sending credentials or text', async () => {
     const f = await fixture([]);
     f.consent();
@@ -107,6 +152,12 @@ describe('provider memory embeddings', () => {
     const restarted = new MemoryMapHost({ namespace: f.namespace, provider: f.provider, validatedModelPath: async () => '' });
     expect(await restarted.get(() => f.catalog)).toEqual(snapshot);
     expect(JSON.stringify(f.progress)).not.toMatch(/Private|Title|memoryId/);
+  });
+  it('builds an empty map before there is any memory, sending none', async () => {
+    const f = await fixture(); f.consent();
+    const snapshot = await f.host.build(() => ({ ...f.catalog, records: [] }));
+    expect(snapshot).toMatchObject({ status: 'ready', points: [], model: { namespace: { dimensions: 3 } } });
+    expect(f.requests.map(value => value.input)).toEqual([['Ave']]);
   });
   it('requires renewed consent and discards equal-dimension vectors when the endpoint changes', async () => {
     const f = await fixture();
@@ -184,6 +235,54 @@ describe('provider memory embeddings', () => {
       expect(f.chokepoint.mock.calls[0][1]?.signal?.aborted).toBe(true);
       expect(await f.host.get(() => f.catalog)).toBeNull(); expect(f.requests).toHaveLength(1);
     } finally { release(); }
+  });
+  it('offers embedding models the chat list leaves out and those of an unstated kind, never one stated as another kind', async () => {
+    const f = await fixture();
+    f.modelEntries.splice(1, 1, { id: 'embed-outside', outputModalities: ['embeddings'] }, { id: 'embed-b', outputModalities: ['text'] });
+    f.models.push('my-merge');
+    expect((await f.provider.providers()).find(value => value.id === 'openai-compatible')).toMatchObject({ models: ['embed-a', 'embed-outside'], otherModels: ['my-merge'] });
+    await expect(f.provider.validate('openai-compatible', 'my-merge')).resolves.toBeDefined();
+    for (const model of ['embed-b', 'never-listed']) await expect(f.provider.validate('openai-compatible', model)).rejects.toThrow('provider-no-embedding-model');
+  });
+  describe('a model whose kind nobody states', () => {
+    const save = (f: Awaited<ReturnType<typeof fixture>>) => f.provider.issueConsent('openai-compatible', 'my-merge', f.provider.namespace().modelRevision);
+    it('is tried with a fixed text before it is accepted, and a known one is not', async () => {
+      const f = await fixture(); f.models.push('my-merge');
+      await expect(save(f)).resolves.toMatchObject({ modelId: 'my-merge' });
+      await f.provider.issueConsent('openai-compatible', 'embed-a', f.provider.namespace().modelRevision);
+      expect(f.requests).toEqual([expect.objectContaining({ model: 'my-merge', input: ['Ave'] })]);
+    });
+    it('is refused with its own reason when it returns no embedding', async () => {
+      const f = await fixture(); f.models.push('my-merge'); f.fail = true;
+      await expect(save(f)).rejects.toThrow('provider-model-trial-failed');
+    });
+    it('stops being tried when the person chooses something else', async () => {
+      const f = await fixture(); f.models.push('my-merge');
+      const release = f.pauseResponse();
+      const pending = save(f); const refused = expect(pending).rejects.toThrow('request-stale');
+      await vi.waitFor(() => expect(f.requests).toHaveLength(1));
+      f.provider.suspend(); await refused; release();
+    });
+  });
+  it('tells a server on this device apart, and which of its models it passes on', async () => {
+    const f = await fixture();
+    f.modelEntries.splice(0, 1, { id: 'embed-a', outputModalities: ['embedding'], remoteHost: 'models.example' });
+    expect((await f.provider.providers()).find(value => value.id === 'openai-compatible')).toMatchObject({
+      route: { onThisDevice: true }, forwardedTo: { 'embed-a': 'models.example' },
+    });
+  });
+  it('offers a server without a key once its list is there, with no address or chat model saved', async () => {
+    const f = await fixture(['127.0.0.1', 'localhost']);
+    expect((await f.provider.providers()).some(value => value.id === 'ollama')).toBe(false);
+    f.addOllamaList();
+    expect((await f.provider.providers()).find(value => value.id === 'ollama')).toMatchObject({ models: ['vectors'], route: { onThisDevice: true } });
+  });
+  it('does not let an installed preset point at this device', async () => {
+    const f = await fixture();
+    f.addPreset({ providerId: 'preset-a', requiresApiKey: false, baseUrl: f.baseUrl });
+    const listed = await f.provider.providers();
+    expect(listed.find(value => value.id === 'preset-a')).toMatchObject({ models: [], reason: 'provider-route-ineligible' });
+    expect(listed.find(value => value.id === 'openai-compatible')).toMatchObject({ models: ['embed-a', 'embed-b'] });
   });
   it('refuses configured providers without embedding support with a stable reason', async () => {
     const f = await fixture();

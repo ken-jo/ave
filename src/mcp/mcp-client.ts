@@ -1,3 +1,4 @@
+import { proxyDoorEnvironment } from "../main/proxy-door.js";
 import type { McpStdioAccess } from "./stdio-access.js";
 import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
@@ -9,8 +10,10 @@ import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtens
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { waitForMcpExit } from "./stdio-ownership.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { constants as bufferConstants } from "node:buffer";
+import { statSync } from "node:fs";
+import { resolve } from "node:path";
 import { WindowsAveHomeDaclRefusedError } from "../shared/ave-home.js";
 import type { AveHomeAuthorityEffect } from "../shared/ave-home-authority.js";
 import { dispatchMcpRequest, runMcpAdmittedTurn, withMcpStartAdmission } from "./mcp-start-admission.js";
@@ -67,11 +70,14 @@ import {
 import { isMcpAppUiUri } from "../shared/mcp-app-partition.js";
 import { raceWithAbort, sleep } from "../shared/abortable-deadline.js";
 import { createLogger } from "../lib/logger.js";
-import { resolveStdioSpawnCommand, resolveWindowsNpx, type StdioSpawnCommand } from "./stdio-command.js";
+import { batchFileRefusal, resolveHostLaunch, resolveStdioSpawnCommand, resolveWindowsNpx, type StdioSpawnCommand } from "./stdio-command.js";
 export { resolveStdioSpawnCommand } from "./stdio-command.js";
 import {
   assertManagedChildProcessAdmissionOpen,
   processExists,
+  launchGateFailure,
+  launchGateKeepsEnvironment,
+  spawnGatedManagedProcess,
   trackManagedChildProcess,
 } from "../main/managed-child-processes.js";
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
@@ -86,7 +92,7 @@ import {
 } from "../sandbox/wrap-bundled-command.js";
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
-import { HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, resolveHostProgram } from "../shared/host-program-path.js";
+import { findWindowsImage, HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, isWindowsBatchFile, resolveHostProgram } from "../shared/host-program-path.js";
 import { MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
 import type { Readable, Writable } from "node:stream";
 import { terminateChildProcess } from "../tools/terminate-child-process.js";
@@ -383,6 +389,8 @@ const DEFAULT_REQUEST_TIMEOUT_MS = TOOL_TIMEOUT_POLICY.mcpRequestDefaultMs;
 const MAX_REQUEST_TIMEOUT_MS = TOOL_TIMEOUT_POLICY.mcpRequestMaxMs;
 
 const HANDSHAKE_TIMEOUT_MS = 10_000;
+/** A start the user asked for leaves time for a first download or a sign-in: one minute with the probe before it. */
+const REQUESTED_INITIALIZE_TIMEOUT_MS = 50_000;
 const HEALTH_CHECK_INTERVAL_MS = 30_000;
 const MAX_BUFFERED_RESPONSES = 128;
 /** MRTR runaway guard (§8): a server that returns `input_required` forever would loop the client indefinitely. Bound the rounds; exceeding it is a typed error. */
@@ -506,7 +514,7 @@ export class McpClient {
     };
   }
 
-  async connect(signal?: AbortSignal, options?: { requireVerifiedCleanup?: boolean; hostChoice?: { owner: () => boolean; image: string } }): Promise<void> {
+  async connect(signal?: AbortSignal, options?: { requireVerifiedCleanup?: boolean; requested?: boolean; hostChoice?: { owner: () => boolean; image: string } }): Promise<void> {
     signal?.throwIfAborted();
     const verifyCleanup = signal !== undefined || options?.requireVerifiedCleanup === true;
 
@@ -602,10 +610,12 @@ export class McpClient {
             capabilities: { ...this.clientCapabilities(), elicitation: undefined },
             clientInfo: CLIENT_INFO,
           },
-          HANDSHAKE_TIMEOUT_MS,
+          options?.requested && this.config.transport === "stdio" && !this.stdioAccess?.access ? REQUESTED_INITIALIZE_TIMEOUT_MS : HANDSHAKE_TIMEOUT_MS,
         ).catch(refusal => {
           // A server that was only slow to start refuses `initialize`; the user needs to see the timeout.
-          throw err instanceof McpRequestTimeoutError ? err : refusal;
+          // One that exited meanwhile says so itself.
+          const stillStarting = err instanceof McpRequestTimeoutError && (refusal instanceof McpRequestTimeoutError || refusal instanceof McpRpcError);
+          throw stillStarting ? new Error(t("be_mcpClient.startTimeout", { detail: `${errorMessage(err)}; ${errorMessage(refusal)}` }), { cause: err }) : refusal;
         });
         assertHandshakeAnswer("initialize", initResult);
         offersTools = initResult.capabilities.tools != null;
@@ -1917,6 +1927,8 @@ class StdioTransport implements McpTransport {
   private messageHandler: ((msg: JsonRpcResponse) => void) | null = null;
   private closeHandler: ((reason: string) => void) | null = null;
   private closedExternally = false;
+  /** Error output of a gated start until the server's first answer. The gate writes there why it could not start the program. */
+  private launchOutput: string | undefined;
   private wrappedOwner: McpWrappedOwner | null = null;
   /** Streams carrying MCP requests and responses. */
   private processStdin: Writable | null = null;
@@ -2087,6 +2099,18 @@ class StdioTransport implements McpTransport {
     }
   };
 
+  /** The entered proxy for an unconfined server, `npx` and `uvx` included. Proxy variables in the server's own settings win; a confined server has its own relay. */
+  private async withProxy(env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv> {
+    if (Object.keys(env).some((name) => /^(https?|all)_proxy$/iu.test(name))) return env;
+    const door = await proxyDoorEnvironment();
+    // Node's own `fetch` reads the variables only when asked to.
+    if (!door) return env;
+    // Windows keeps one spelling of a name, and not always the server's own.
+    const own = new Set(Object.keys(env).map((name) => name.toLowerCase()));
+    const added = Object.entries({ NODE_USE_ENV_PROXY: "1", ...door }).filter(([name]) => !own.has(name.toLowerCase()));
+    return { ...Object.fromEntries(added), ...env };
+  }
+
   private async openOrdinary(
     spawnCommand: { command: string; args: string[] },
     baseEnv: NodeJS.ProcessEnv,
@@ -2101,20 +2125,28 @@ class StdioTransport implements McpTransport {
       : { key: startKey, identity: mcpStdioStartIdentity(this.config), authority: takeExtensionStartGrant(startKey) };
     if (start) assertExtensionStartAllowed({ start: { ...start, spend: false } });
 
+    const environment = await this.withProxy(baseEnv);
     assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     // A user-configured bare name resolves on PATH only, never in the server or host cwd.
-    const executable = resolveHostProgram(spawnCommand.command, baseEnv);
+    const launch = resolveHostLaunch(spawnCommand, baseEnv);
+    const { command: executable, args, script } = launch;
+    if (process.platform === "win32" && isWindowsBatchFile(executable)) throw batchFileRefusal(spawnCommand.command);
     const assertHostCreate = () => {
       this.assertLaunchCurrent();
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
-      if (this.hostChoice?.image !== reviewedHostImage(this.config, executable).identity) {
+      if (this.hostChoice?.image !== reviewedHostImage(this.config, launch).identity) {
         throw new Error("mcp-trust-stale: Server executable changed");
       }
       const denied = userReadDenyCovering([...getUserReadDenies(), ...getUserWriteDenies()]);
-      if ([executable, this.config.cwd ?? this.config.sandboxRoot].some(path => path && denied(canonicalizePathForMatch(path)))) {
+      if ([executable, script, this.config.cwd ?? this.config.sandboxRoot].some(path => path && denied(canonicalizePathForMatch(path)))) {
         throw new Error("mcp-policy-refused: Server path is denied");
       }
     };
+    const jobInput = () => ({
+      attempt: this.attempt, args,
+      environment: Object.fromEntries(Object.entries(environment).filter((entry): entry is [string, string] => entry[1] !== undefined)),
+      signal: this.startSignal ?? new AbortController().signal,
+    });
     if (!start && process.platform === "win32") {
       const cwd = this.config.cwd ?? this.config.sandboxRoot;
       if (!cwd) throw new Error("MCP host start requires a working directory");
@@ -2122,9 +2154,7 @@ class StdioTransport implements McpTransport {
       this.attempt.assertPrepare("host", true);
       assertHostCreate();
       const job = await startWindowsExtensionJob({
-        attempt: this.attempt, cwd, image: executable, args: spawnCommand.args,
-        environment: Object.fromEntries(Object.entries(baseEnv).filter((entry): entry is [string, string] => entry[1] !== undefined)),
-        signal: this.startSignal ?? new AbortController().signal,
+        ...jobInput(), cwd, image: executable,
         beforeCreate: () => this.attempt.handoff("host"), assertCreate: assertHostCreate,
       });
       this.attachContained(windowsExtensionJobHolder(job));
@@ -2138,27 +2168,64 @@ class StdioTransport implements McpTransport {
       this.startSignal?.throwIfAborted();
       assertManagedChildProcessAdmissionOpen(`mcp:${this.config.id}`);
     }
-    const processGroup = !start && process.platform !== "win32";
-    this.process = this.attempt.createChild("legacy", () => {
-      if (!start) assertHostCreate();
-      else {
-        this.assertLaunchCurrent();
-        assertExtensionStartAllowed({ start: { ...start, spend: true } });
-      }
-      return spawn(executable, spawnCommand.args, {
-        stdio: ["pipe", "pipe", "pipe"],
-        detached: processGroup,
-        // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
-        windowsHide: true,
-        env: baseEnv,
-        ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
+    const assertCreate = () => {
+      if (!start) return assertHostCreate();
+      this.assertLaunchCurrent();
+      assertExtensionStartAllowed({ start: { ...start, spend: true } });
+    };
+    const image = process.platform === "win32" ? findWindowsImage(executable) : undefined;
+    const cwd = resolve(this.config.cwd ?? ".");
+    // Without a startable file and folder, the plain start below runs the app execution alias or gives the reason.
+    if (image !== undefined && statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+      // Killing a launcher such as npx or uv leaves the server it started. The job ends them together.
+      this.assertLaunchCurrent();
+      let refusal: { error: unknown } | undefined;
+      const job = await startWindowsExtensionJob({
+        ...jobInput(), cwd, image, route: "legacy",
+        assertCreate: () => {
+          try { assertCreate(); } catch (error) { refusal = { error }; throw error; }
+        },
+      }).catch((error: unknown) => { throw refusal ? refusal.error : error; });
+      this.attachContained(windowsExtensionJobHolder(job));
+      return;
+    }
+    // Killing a launcher such as npx or uv leaves the server it started. Their own process group ends them together.
+    const processGroup = process.platform !== "win32";
+    // The gate's watcher also ends that group when Ave is killed. It cannot hand on every variable name a config may set.
+    const gated = processGroup && launchGateKeepsEnvironment(environment);
+    const label = `mcp:${this.config.id}`;
+    const options: SpawnOptions = {
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: processGroup,
+      // Windows: 콘솔 창 생성 방지 (창이 뜨면 stdout 파이프 동작이 달라짐)
+      windowsHide: true,
+      env: environment,
+      ...(this.config.cwd ? { cwd: this.config.cwd } : {}),
+    };
+    let released: Promise<ChildProcess> | undefined;
+    try {
+      this.process = this.attempt.createChild("legacy", () => {
+        assertCreate();
+        if (!gated) return spawn(executable, args, options);
+        let launched: ChildProcess | undefined;
+        released = spawnGatedManagedProcess(executable, args, options,
+          { label, onSpawn: (child) => { launched = child; }, assertStillValid: () => this.assertLaunchCurrent() });
+        released.catch(() => undefined);
+        if (!launched) throw new Error("MCP server launch gate did not start");
+        return launched;
       });
-    });
+    } catch (error) {
+      // The gate's own refusal says why there is no process.
+      await released;
+      throw error;
+    }
 
-    trackManagedChildProcess(this.process, { label: `mcp:${this.config.id}`, killProcessGroup: processGroup });
+    this.launchOutput = gated ? "" : undefined;
+    if (!gated) trackManagedChildProcess(this.process, { label, killProcessGroup: processGroup });
     this.processStdin = this.process.stdin;
     this.processStdout = this.process.stdout;
     this.setupProcessHandlers();
+    await released;
   }
 
 
@@ -2348,7 +2415,7 @@ class StdioTransport implements McpTransport {
     }
     if (proc.exitCode === null && proc.signalCode === null) {
       // A descendant can keep the pipes open after the server exits. A signal alone proves nothing.
-      const processGroup = this.config.sandboxEnabled === false && process.platform !== "win32";
+      const processGroup = process.platform !== "win32";
       const stop = () => terminateChildProcess(proc, TOOL_TIMEOUT_POLICY.pluginChildForceKillMs, { processGroup });
       if (proc.pid !== undefined) {
         const exited = new Promise<void>((resolve, reject) => {
@@ -2386,6 +2453,7 @@ class StdioTransport implements McpTransport {
     if (!this.process) return;
     const proc = this.process;
     this.processStdout?.on("data", (chunk: Buffer) => {
+      this.launchOutput = undefined;
       try {
         this.handleStdout(chunk);
       } catch (err) {
@@ -2394,6 +2462,7 @@ class StdioTransport implements McpTransport {
     });
 
     this.process.stderr?.on("data", (chunk: Buffer) => {
+      if (this.launchOutput !== undefined && this.launchOutput.length < 4_096) this.launchOutput += chunk.toString("utf-8");
       const text = chunk.toString("utf-8").trim();
       if (text) {
         // MEDIUM: scrub secrets before logging stderr output from MCP child processes
@@ -2405,7 +2474,9 @@ class StdioTransport implements McpTransport {
       log.warn(`${this.config.id} process exited: code=${code}, signal=${signal}`);
       const setupStatus = sandboxTargetSetupFailed(proc);
       if (setupStatus === undefined) {
-        if (!this.closedExternally) this.closeHandler?.(t("be_mcpClient.processExitedUnexpectedly"));
+        const reason = launchGateFailure(this.launchOutput ?? "");
+        if (!this.closedExternally) this.closeHandler?.(reason
+          ? t("be_mcpClient.processError", { message: scrubSecrets(reason) }) : t("be_mcpClient.processExitedUnexpectedly"));
         return;
       }
       void setupStatus.then(failed => {

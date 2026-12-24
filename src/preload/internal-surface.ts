@@ -222,7 +222,7 @@ export function buildAveNamespaceExtras() {
     dropPrepare: (droppedPath: string) =>
       ipcRenderer.invoke(CHANNELS.workspace.dropPrepare, droppedPath),
     // Composer `@file` autocomplete over the current workspace roots.
-    searchFiles: (query: string, options?: { folder: string }) =>
+    searchFiles: (query: string, options?: { folder?: string; box?: string }) =>
       options === undefined
         ? ipcRenderer.invoke(CHANNELS.workspace.searchFiles, query)
         : ipcRenderer.invoke(CHANNELS.workspace.searchFiles, query, options),

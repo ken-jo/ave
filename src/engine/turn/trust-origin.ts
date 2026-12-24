@@ -237,6 +237,23 @@ function callTookExternalContent(
   });
 }
 
+/** Which switch of the safety filter an outside result belongs to. A re-read of an earlier result belongs to its producer. */
+export function externalSourceOf(
+  call: { name: string; input?: Record<string, unknown> },
+  findTool: (name: string) => Tool | undefined,
+  producerOf: ToolResultProducer,
+): "web" | "extensions" | undefined {
+  if (!callTookExternalContent(call, findTool, producerOf)) return undefined;
+  const tool = findTool(call.name);
+  const isWeb = (candidate: Tool | undefined): boolean => candidate?.source === "builtin" && candidate.arbitraryEgress === true;
+  const isLocal = (candidate: Tool | undefined): boolean => candidate?.source === "builtin" && candidate.externalContentResult === true;
+  const producers = tool?.source === "builtin" && tool.rereadsToolResult === true && typeof call.input?.toolUseId === "string"
+    ? producerOf(call.input.toolUseId).map((name) => name === undefined ? undefined : findTool(name)) : [tool];
+  // Reports of agents were filtered where they read; terminals, skills and agents are neither a page nor a server.
+  if (producers.length > 0 && producers.every((producer) => isLocal(producer) && !isWeb(producer))) return undefined;
+  return producers.some(isWeb) ? "web" : "extensions";
+}
+
 /** The producer lookup over a session history, through the same row lookup the chunk reader uses. */
 export function toolResultProducerIn(messages: readonly GenericMessage[]): ToolResultProducer {
   return (toolUseId) => toolResultRowsWithId(messages, toolUseId).map((row) => row.toolName);

@@ -13,6 +13,7 @@
 import { deepStrictEqual } from "node:assert";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { describeBootTimeout, listWindowsProcesses } from "./lib/packaged-boot-timeout.mjs";
 import { windowsPowerShellEnv } from "./lib/windows-powershell-env.mjs";
 import {
   assertDisposableSmokeGate,
@@ -72,6 +73,7 @@ const WINDOWS_TOAST_ACTIVATOR_CLSID =
 // Fixture setup, verification and restoration, including timeout margins.
 export const TOAST_PROBE_OVERHEAD_MS = 510_000;
 const TOAST_CLSID_REGISTRY_ROOT = "SOFTWARE\\Classes\\CLSID";
+const BOOT_TIMEOUT_LISTING_MS = 8_000;
 let hostedDeadline;
 
 function hostedOperationTimeout(timeoutMs) {
@@ -1991,6 +1993,7 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
       });
 
       const timer = setTimeout(async () => {
+        const timedOutAt = Date.now();
         cleanupListeners();
         try {
           const productionLog = readProductionLogsSince(homeDir, logSnapshot);
@@ -2003,6 +2006,11 @@ async function startInstalledApp(executable, timeoutMs, hostedProfile) {
           const readyAt = bootReadinessTimestamp(productionLog);
           process.stdout.write(`[windows-installer-smoke] startup timing: ${JSON.stringify({ launchedAt, readyAt, durationMs: readyAt === null ? null : readyAt - launchedAt, budgetMs: timeoutMs })}\n`);
           if (hostedProfile && !reachedBootReadiness(productionLog)) {
+            const pending = await describeBootTimeout({
+              logText: productionLog, timedOutAt, rootPid: child.pid,
+              listProcesses: () => listWindowsProcesses(BOOT_TIMEOUT_LISTING_MS),
+            });
+            process.stdout.write(`[windows-installer-smoke] boot time-out: ${pending}\n`);
             throw new Error(`installed app did not report boot readiness within ${timeoutMs}ms`);
           }
           if (hostedProfile) process.stdout.write("[windows-installer-smoke] installed app boot readiness confirmed\n");

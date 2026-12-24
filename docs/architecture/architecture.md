@@ -1779,6 +1779,14 @@ longer than the cache that could use them. Otherwise, or when that request fails
 not a full 12-section summary, the summary request is the digest alone, as
 above. Both go through the shared reviewer queue, where a summary runs ahead of
 queued background memory work.
+  The summary's output limit is an eighth of the summarizing model's window,
+  from 1,200 to 4,000 tokens, and 1,200 when the window is unknown. A summary
+  that ended at its limit counts as a failed try. When the second one is cut
+  off too, its whole lines are kept, and every section the cut reached says
+  that it is missing or incomplete. When no section has a whole line, the
+  compaction fails and the history stays; automatic compaction then asks the
+  same model again only after the request grew by a quarter of the threshold,
+  or when the provider refuses the request.
 
 Images follow VS Code Copilot. A tool-produced image stays in history for the
 whole turn that produced it; there is no age- or round-based eviction inside a
@@ -1827,13 +1835,14 @@ access token goes through one transport,
 [`provider-transport.ts`](../../src/main/provider-transport.ts). There is no
 host-specific route, and a model call without this transport is refused.
 
-- Each connection takes its route from the upstream proxy resolver: proxy
-  variables and `NO_PROXY`, then the computer's proxy or PAC answer. Loopback is
+- Each connection takes its route from the upstream proxy resolver: the proxy
+  entered in Settings → Connections → Proxy, or else the proxy variables and
+  `NO_PROXY`, then the computer's proxy or PAC answer. Loopback is
   always direct. The resolver caches an answer briefly and asks again after a
   failed connection; sockets belong to one route and are never reused on another.
 - A configured proxy that fails is reported and never bypassed. A direct route
   is used only when the PAC answer lists it or the computer has no proxy.
-- A password in a proxy variable is sent to that proxy only. SOCKS is refused,
+- A password is sent to its own proxy only. SOCKS is refused,
   and `ALL_PROXY` is ignored here; only the sandbox's upstream proxy follows it.
 - Node cannot sign in with Kerberos or NTLM, so a proxy that needs either is
   reported as asking for a password.
@@ -1851,8 +1860,47 @@ marketplace downloads take the same route. That session cannot send a password
 and Ave does not support SOCKS, so when a variable carries a password or names a
 SOCKS proxy the session keeps the computer's settings.
 Browser tabs, sign-in windows, MCP apps and the updater keep the computer's
-settings. The sandbox's upstream proxy setting stays separate: it governs what
-confined commands may reach.
+settings.
+
+A proxy entered in Settings (the `upstreamProxy` setting) replaces all of this
+for every session, confined commands included.
+[`desktop-proxy.ts`](../../src/boot/desktop-proxy.ts) hears of each session when
+Electron creates it and sets the proxy at once; a change
+closes the sessions' connections and forgets their sign-ins. Chromium asks for
+the password through `login` events, which `net.fetch` does not raise: the host
+fetch and the updater first sign their session in with one `HEAD` without a key.
+A saved password is tested with one `CONNECT` before it is stored. When the
+proxy later refuses it, Ave holds it back from every following request until a new
+one is saved or a check succeeds, and clears the sessions' remembered sign-ins.
+Until then Chromium attaches the old password by itself, once for every connection
+it is opening at that moment: a page with 20 hosts can send it 20 times. A password that cannot be
+decrypted counts as none; the proxy still applies. The
+renderer gets the user name and whether a password is stored, never the
+password. Remote agents (A2A) do not use the proxy. The agent's
+`browser.fetch` refuses a site behind a proxy, because the site's address cannot be
+checked from here; its error names the browser tab as the way. The public-address guard still looks names up on this
+computer, also for a model server the person entered.
+
+Programs that Ave starts outside the sandbox (the subscription CLIs, marketplace
+git, uv, and local MCP servers with `npx` and `uvx`) get the entered proxy through
+[`proxy-door.ts`](../../src/main/proxy-door.ts): a listener on loopback with a
+random token that takes each route from the same resolver and signs in itself.
+- A program never sees the proxy's password. The token travels in the environment
+  only, never in a command line, and is removed from output before it is logged.
+- The door opens with the first program and stays until Ave ends. It follows a
+  changed setting, and a change ends its open connections.
+- It does not connect to this computer. A sandboxed command would need an approval
+  for the door's port and the token, which it never gets.
+- Git uses it only for a proxied address. An exception keeps git's own address check.
+- Proxy variables in an MCP server's own settings win. Node servers also get
+  `NODE_USE_ENV_PROXY`, without which Node ignores the variables; a program that
+  ignores them still connects directly.
+- While Ave follows the computer, these programs keep what they had.
+
+Marketplace, extension and extension dependency downloads
+([`pinned-fetch.ts`](../../src/marketplace/net/pinned-fetch.ts)) sign in to an entered
+proxy themselves, on the desktop and on the headless host. A refused password is
+sent once, and an exception keeps the address check of a direct connection.
 
 The [installed CLI subscription runtime](claude-code-subscription-runtime.md)
 defines its model selection, billing disclosure and isolated authentication.
@@ -2073,11 +2121,26 @@ run on it; preference refresh, recap and skill lessons stay on chat.
   automatic but is visible and reversible: the save notice names what a save
   retired and its undo restores them; the memory panel lists retired memories
   of its scope (masked title, reason) with a restore action. A restore puts the
-  copy back under its original name with its id, admits it through
-  provenance, records a `restored` row, and is refused when the copy's bytes no
+  copy back under its original name with its id (without an end date that has
+  passed), admits it through provenance, records a `restored` row, keeps a
+  memory the user brought back out of later lifecycle passes, and is refused when the copy's bytes no
   longer match its recorded digest or its title is in use again. Pinned memories
   are never retired or given an expiry.
-- Lifecycle pass. After consolidation in each idle maintenance cycle, at most
+- Idle maintenance. Capture, the lifecycle pass, preference refresh and
+  consolidation run in that order while the computer is idle, not on battery,
+  and no chat, routine or sub-agent turn runs; the last two are on by default
+  (`features.idlePreferenceRefresh`, `features.idleMemoryConsolidation`), and a
+  notice says so once, and these two wait until the person has used an Ave
+  window with that notice in the inbox. Each step stores the fingerprint of the sources it had
+  answered in `memories/idle-work.json`, so unchanged sources are not sent
+  again, also after a restart. The person's return, battery power, sleep or quit
+  cancels the open request and changes nothing; a busy CPU alone does not. The
+  profile is replaced only by a complete answer; an answer that ended at its
+  output limit is refused, and that profile is left alone until it changes. The same file keeps the last
+  thirty changes for thirty days (profile, overview, retirement, end date); the
+  memory panel lists them, and each can be undone unless what it wrote has
+  changed since.
+- Lifecycle pass. Before consolidation in each idle maintenance cycle, at most
   once every six hours per scope (global and the current project; the last run
   per scope is kept in `memories/lifecycle-state.json`, so restarts keep the
   cadence), expired
@@ -2087,7 +2150,7 @@ run on it; preference refresh, recap and skill lessons stay on chat.
   memories to retire (stale, contradicted, superseded) and time-bound ones to
   expire, at most ten in total across both lists, each expiry at least one day
   ahead. One invalid item refuses the whole answer, and a failed request
-  retires nothing.
+  retires nothing. Unchanged memories are looked at again once a week.
 - Capture. A short reply (at most 24 characters and four words) is reviewed
   together with the question that ends the assistant answer just before the
   turn's row; the memory must be what the user affirmed, with evidence quoted
@@ -2123,6 +2186,13 @@ Insights is the default home for calendar-based activity review:
 - daily LLM narrative with deterministic fallback;
 - starred items for the selected day;
 - conversation and project activity summaries.
+
+Token usage covers the main, side chat and subagent conversations and the model
+calls Ave makes on its own, such as memory work, compaction and permission
+review. Those calls have no transcript, so each is recorded when it ends in
+`usage/background.jsonl` (`src/engine/background-usage-log.ts`): counts and price
+only, never text, names, paths or ids. The usage page lists them by kind and
+counts them in its totals (see `docs/references/observability-guide.md`).
 
 Daily narratives are generated through host IPC and must fail closed to the
 deterministic UI fallback when no provider is configured or generation fails.
@@ -4024,7 +4094,7 @@ setting gives that upstream the remote treatment, which accepts the residual
 risk that the local proxy resolves the name to this host after the check.
 
 Where the upstream comes from (owner decision 2026-10-20) is the main-owned
-`upstreamProxy` setting (Settings → Permissions → OS Tool Sandbox; written
+`upstreamProxy` setting (Settings → Connections → Proxy; written
 only through the permissions `upstreamProxySet` channel, refused by
 `settings:update`, absent from the renderer snapshot; manual credentials in
 the secret store, bound to the proxy's scheme, canonical host and effective
@@ -4036,7 +4106,8 @@ process's own `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`/`NO_PROXY` (either case,
 lowercase first) when any is set, and otherwise the OS configuration through
 Chromium's `session.resolveProxy` (macOS system settings, Windows
 WinINET/WinHTTP, Linux environment/GNOME/KDE, PAC and WPAD); "Manual" is a
-URL plus a bypass list; "Off" is direct. `NO_PROXY` and the manual bypass list
+URL plus a bypass list. A stored "Off", which older versions offered, reads as
+"Use system settings", and the inbox says so once. `NO_PROXY` and the manual bypass list
 follow [current curl master `lib/proxy.c`](https://github.com/curl/curl/blob/master/lib/proxy.c):
 comma-separated domains, IP literals and CIDR ranges, with optional spaces or tabs
 around entries. Spaces alone do not separate entries. Older versions differ:

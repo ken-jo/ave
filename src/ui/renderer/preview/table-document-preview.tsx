@@ -51,6 +51,8 @@ function readErrorKey(code: Exclude<PreviewDocumentError, "superseded">): string
       return "chatPreviewRail.tableErrorCorrupt";
     case "parse-limit":
       return "chatPreviewRail.tableErrorParseLimit";
+    case "parse-timeout":
+      return "chatPreviewRail.tableErrorParseTimeout";
     case "busy":
       return "chatPreviewRail.tableErrorBusy";
     case "encrypted":

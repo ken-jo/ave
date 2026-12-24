@@ -1,4 +1,6 @@
+import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
 import type { ModelCallFunctionId } from "../telemetry/model-call-ids.js";
+import { streamBackgroundCall } from "../background-usage.js";
 import { createProvider, secretKeyFor } from "../llm/provider-factory.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import type { LLMProvider, LLMVendor, ProviderConfig, StreamTurnParams, TokenUsage } from "../llm/types.js";
@@ -14,6 +16,8 @@ import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import { selectProviderRuntimeFetch } from "../llm/marketplace-provider-fetch.js";
 import { systemSubagentCurrentRouteIdentity } from "../system-subagent-route.js";
 import { sameSystemSubagentRouteIdentity, type SystemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
+import { chatRouteDestinationUnchanged, llmSettingsForRoute } from "../conversation-route.js";
+import type { ChatRouteRef } from "../../shared/chat-route.js";
 import type { ConversationLoopDeps } from "./types.js";
 import type { PreviousCompactionTurn } from "./compaction.js";
 import {
@@ -33,6 +37,8 @@ export interface GenerateTextOptions {
   // Validate and clamp internal output limits before transport.
   outputTokenLimit?: number;
   modelOverride?: string;
+  /** Throw `CutOffAnswerError` for an answer that ended at its output limit, instead of returning the part that arrived. */
+  rejectCutOff?: boolean;
   /** The call class the one-shot request is recorded under. */
   functionId?: ModelCallFunctionId;
 }
@@ -104,19 +110,23 @@ export function apiRouteIdentity(settingsService: SettingsService, llm: LLMSetti
   return route && !presetId && !getLlmVendorSettings(llm.vendors, vendor).baseUrl?.trim() ? { ...route, baseUrl: "" } : route;
 }
 
-/** `previous` rebuilds the route an earlier turn used, and only while its destination is unchanged. */
+/** `route` is the conversation's own; without one Settings decide. `previous` rebuilds the route an earlier turn used. Both only
+ * while their destination is unchanged. */
 export async function buildProvider(
   deps: ConversationLoopDeps,
-  { fallbackEnabled = true, previous }: {
+  { fallbackEnabled = true, route, previous }: {
     fallbackEnabled?: boolean;
+    route?: ChatRouteRef;
     previous?: Pick<PreviousCompactionTurn, "llmSettings" | "route">;
   } = {},
 ): Promise<LLMProvider | null> {
-    const llmSettings = previous?.llmSettings ?? deps.settingsService.get("llm");
+    const readLlm = (): LLMSettings => llmSettingsForRoute(deps.settingsService, route);
+    const llmSettings = previous?.llmSettings ?? readLlm();
+    const modelOverride = route ? undefined : deps.modelOverride;
     const activeChatRuntime = llmSettings.activeChatRuntime;
     if (activeChatRuntime?.kind === "subscription") {
       try {
-        const selection = selectionWithModelOverride(activeChatRuntime, deps.modelOverride);
+        const selection = selectionWithModelOverride(activeChatRuntime, modelOverride);
         // Validate model candidates against the live catalog; the caller controls parent-model fallback.
         const fallbackSelection = !fallbackEnabled || selection.model === activeChatRuntime.model
           ? undefined
@@ -154,7 +164,10 @@ export async function buildProvider(
     if (hasMarketplaceProviderPresetSelection && !marketplaceProviderPreset) {
       return null;
     }
-    const apiKey = await deps.settingsService.getSecret(
+    const readKey = (key: string) => route
+      ? deps.settingsService.getSecret(key, { forConversationRoute: true })
+      : deps.settingsService.getSecret(key);
+    const apiKey = await readKey(
       marketplaceProviderPreset
         ? marketplaceProviderPresetSecretKey(marketplaceProviderPreset.providerId)
         : secretKeyFor(vendor),
@@ -163,9 +176,11 @@ export async function buildProvider(
       // Compared after the key read, with no await before the build: Settings saves an address before its key, so a new
       // server's key never reaches the old address.
       const { provider, marketplaceProviderPresetId } = llmSettings;
-      const current = apiRouteIdentity(deps.settingsService, { ...deps.settingsService.get("llm"), provider, marketplaceProviderPresetId });
+      const current = apiRouteIdentity(deps.settingsService, { ...readLlm(), provider, marketplaceProviderPresetId });
       if (!previous.route || !current || !sameSystemSubagentRouteIdentity(previous.route, current)) return null;
     }
+    // Checked at the same point for the conversation's own route, for the same reason.
+    if (route && !chatRouteDestinationUnchanged(deps.settingsService, route)) return null;
     const effectiveBaseUrl = marketplaceProviderPreset
       ? marketplaceProviderPreset.baseUrl
       : block.baseUrl;
@@ -183,7 +198,7 @@ export async function buildProvider(
     }
 
     // A credential connects the route; only a selected model configures chat.
-    const effectiveModel = activeLlmRouteModel(llmSettings, deps.modelOverride);
+    const effectiveModel = activeLlmRouteModel(llmSettings, modelOverride);
     if (!effectiveModel) {
       return null;
     }
@@ -209,7 +224,7 @@ export async function buildProvider(
         primaryPresetId: marketplaceProviderPreset?.providerId,
         // The saved-route marker fences API-key dispatch and credential access for the whole walk.
         getBlockedModelId: (): string | undefined => {
-          const { retiredProvider } = deps.settingsService.get("llm");
+          const { retiredProvider } = readLlm();
           return typeof retiredProvider === "object" ? retiredProvider.model : undefined;
         },
         getRetiredModelId: (route: { provider: LLMVendor; model: string; baseUrl?: string; presetId?: string }): string | undefined => {
@@ -259,7 +274,7 @@ export async function buildProvider(
       return new FallbackProvider(
         primary,
         chain,
-        async (v) => (await deps.settingsService.getSecret(secretKeyFor(v))) ?? "",
+        async (v) => (await readKey(secretKeyFor(v))) ?? "",
         createLoopProvider,
         routeRetirement,
       );
@@ -274,6 +289,7 @@ export function resolveVendorName(provider: LLMProvider | null): string {
       : provider?.vendor ?? "none";
 }
 
+/** One-shot work outside any conversation: `provider` and the model both follow Settings. */
 export async function generateText(
   provider: LLMProvider | null,
   settingsService: SettingsService,
@@ -309,7 +325,7 @@ export async function generateTextForRoute(
       model,
       ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
       ...(options?.functionId === undefined ? {} : { functionId: options.functionId }),
-    }, abortSignal, outputTokenLimit);
+    }, llm, abortSignal, outputTokenLimit, undefined, options?.rejectCutOff);
 }
 
 /**
@@ -327,20 +343,23 @@ export async function generateTextOnCachedPrefix(
   abortSignal?: AbortSignal,
   textTokenLimit?: number,
   onUsage?: (usage: TokenUsage | undefined) => void,
+  rejectCutOff?: boolean,
 ): Promise<string> {
   if (!providerMatchesActiveChatRuntime(provider, llm)) throw new Error("LLM provider not configured");
   return collectOneShotText(provider, {
     ...params,
     messages: [...params.messages, { role: "user", content: userText }],
-  }, abortSignal, clampBackgroundOutputTokenLimit(textTokenLimit), onUsage);
+  }, llm, abortSignal, clampBackgroundOutputTokenLimit(textTokenLimit), onUsage, rejectCutOff);
 }
 
 async function collectOneShotText(
   provider: LLMProvider,
   request: Omit<StreamTurnParams, "abortSignal">,
+  llm: LLMSettings,
   abortSignal: AbortSignal | undefined,
   outputTokenLimit: number | undefined,
   onUsage?: (usage: TokenUsage | undefined) => void,
+  rejectCutOff = false,
 ): Promise<string> {
     if (abortSignal?.aborted) throw new Error("LLM generation aborted");
     const outputLimitController = outputTokenLimit === undefined
@@ -352,12 +371,13 @@ async function collectOneShotText(
         : outputLimitController.signal
       : abortSignal;
     let outputLimitReached = false;
+    let stoppedAtLimit = false;
     let text = "";
     try {
-    for await (const ev of provider.streamTurn({ ...request, functionId: request.functionId, abortSignal: providerAbortSignal })) {
+    for await (const ev of streamBackgroundCall(provider, { ...request, functionId: request.functionId, abortSignal: providerAbortSignal }, llm)) {
       if (abortSignal?.aborted) throw new Error("LLM generation aborted");
-      if (ev.type === "text_delta" && ev.text) {
-        const nextText = text + ev.text;
+      if ((ev.type === "text_delta" && ev.text) || ev.type === "text_replaced") {
+        const nextText = ev.type === "text_replaced" ? ev.text : text + ev.text;
         if (outputTokenLimit === undefined) {
           text = nextText;
         } else {
@@ -374,6 +394,7 @@ async function collectOneShotText(
       }
       if (ev.type === "message_complete") {
         onUsage?.(ev.usage);
+        stoppedAtLimit = ev.stopReason === "max_tokens";
         break;
       }
       if (ev.type === "error") throw new Error(`LLM stream error: ${ev.error}`);
@@ -382,5 +403,6 @@ async function collectOneShotText(
       if (!outputLimitReached || abortSignal?.aborted) throw error;
     }
     if (abortSignal?.aborted) throw new Error("LLM generation aborted");
+    if (rejectCutOff && (outputLimitReached || stoppedAtLimit)) throw new CutOffAnswerError(text.trim());
     return text.trim();
 }

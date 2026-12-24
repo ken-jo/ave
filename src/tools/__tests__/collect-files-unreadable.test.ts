@@ -42,7 +42,7 @@ afterAll(async () => {
 
 describe.skipIf(unlockable)("collectFiles with an unreadable subfolder", () => {
   it("skips the unreadable subfolder and lists everything else", async () => {
-    const listed = await collectFiles(base, 1_000);
+    const listed = await collectFiles(base, { pattern: "**/*", limit: 1_000 });
     expect(listed.ok).toBe(true);
     if (!listed.ok) return;
     const paths = listed.value.files.map((file) => file.relativePath).sort();
@@ -57,7 +57,7 @@ describe.skipIf(unlockable)("collectFiles with an unreadable subfolder", () => {
   });
 
   it("still fails clearly when the root itself is unreadable", async () => {
-    const listed = await collectFiles(locked, 1_000);
+    const listed = await collectFiles(locked, { pattern: "**/*", limit: 1_000 });
     expect(listed.ok).toBe(false);
   });
 });

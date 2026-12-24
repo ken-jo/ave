@@ -551,14 +551,21 @@ export interface SubscriptionRuntimeStatus {
 }
 
 /**
- * True when a signed-in runtime may be offered for chat before it is proven: main proves it on the first turn and
- * refuses the turn if that fails. The proof lives in memory, so after a restart the Claude runtime reads as unverified.
+ * True when a configured runtime may be offered for chat before it is proven: main proves it on the first turn and
+ * refuses the turn if that fails. The proof lives in memory, so after a restart a runtime can read as unverified; Kimi and
+ * Grok tell their sign-in only when they run, so theirs is unknown then.
  */
 export function isSubscriptionRuntimeProvableOnUse(
-  status: Pick<SubscriptionRuntimeStatus, "provider" | "runtime" | "connection">,
+  status: Pick<SubscriptionRuntimeStatus, "runtime" | "connection">,
 ): boolean {
   return status.connection === "connected"
-    && (status.runtime === "ready" || (status.provider === "claude-code" && status.runtime === "unverified"));
+    ? status.runtime === "ready" || status.runtime === "unverified"
+    : status.connection === "unknown" && status.runtime === "unverified";
+}
+
+/** Whether a message can be sent with the runtime: it is signed in, or the first turn proves it. */
+export function isSubscriptionRuntimeUsable(status: Pick<SubscriptionRuntimeStatus, "runtime" | "connection">): boolean {
+  return status.connection === "connected" || isSubscriptionRuntimeProvableOnUse(status);
 }
 
 export interface SubscriptionRuntimeModel {

@@ -198,18 +198,38 @@ function subAgentTranscriptEntries(spawn: SubAgentSpawn, sourceEntries: ChatEntr
   return [{ kind: "user", text: prompt }, ...bodyEntries];
 }
 
-function transcriptEntryFingerprint(entry: ChatEntry): string {
-  return JSON.stringify(entry, (key, value) =>
-    key === "createdAt" || key === "streaming" ? undefined : value,
-  );
+/** The names a row goes by, the exact one first: a round's message, a tool group's calls, else what the row says. */
+function transcriptRowNames(entry: ChatEntry): string[] {
+  switch (entry.kind) {
+    case "assistant":
+      return [...(entry.messageId ? [`message:${entry.messageId}`] : []), `text:${entry.text}`];
+    case "tool_group":
+      return [`tools:${JSON.stringify(entry.tools.map((tool) => tool.toolUseId))}`];
+    case "user":
+      return [`user:${entry.text}`];
+    default:
+      return [JSON.stringify(entry, (key, value) => (key === "createdAt" || key === "streaming" ? undefined : value))];
+  }
 }
 
+/** The stored rows, then the live rows they do not hold yet. A stored tool group gives way to its live copy, which knows more. */
 function mergeHydratedTranscriptWithLiveTail(hydratedEntries: ChatEntry[], liveEntries: ChatEntry[]): ChatEntry[] {
   if (hydratedEntries.length === 0) return liveEntries;
   if (liveEntries.length === 0) return hydratedEntries;
-  const seen = new Set(hydratedEntries.map(transcriptEntryFingerprint));
-  const tail = liveEntries.filter((entry) => !seen.has(transcriptEntryFingerprint(entry)));
-  return tail.length > 0 ? [...hydratedEntries, ...tail] : hydratedEntries;
+  const merged = [...hydratedEntries];
+  const stored = new Map(hydratedEntries.flatMap((entry, index) => transcriptRowNames(entry).map((name) => [name, index] as const)));
+  const tail: ChatEntry[] = [];
+  // Backwards, because a thought has no name of its own: it goes with the row it led to.
+  let nextIsStored = false;
+  for (const entry of liveEntries.toReversed()) {
+    const isWritten = entry.kind === "assistant" && entry.streaming === true;
+    const at = isWritten ? undefined : stored.get(transcriptRowNames(entry)[0] ?? "");
+    const isStored: boolean = entry.kind === "reasoning" ? nextIsStored : at !== undefined;
+    if (!isStored) tail.unshift(entry);
+    else if (at !== undefined && entry.kind === "tool_group") merged[at] = entry;
+    nextIsStored = isStored;
+  }
+  return tail.length > 0 ? [...merged, ...tail] : merged;
 }
 
 type TranscriptHydration =

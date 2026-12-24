@@ -40,6 +40,8 @@ export interface MemorySaveResultEvent {
 
 export type MemoryUndoResult =
   | { ok: true; undone: "created" | "updated" | "deleted"; title: string }
+  /** A change idle maintenance made; the memory screen names it itself. */
+  | { ok: true; undone: "idle-work" }
   | { ok: false; error: "not-found" | "changed" };
 
 /** One save retires at most this many memories in a notice; the write decision names at most the five related memories it saw. */
