@@ -83,7 +83,9 @@ export function useAgentDocumentPanel(options: DocumentPanelOptions): Required<P
       const page = htmlPageTarget(toolUseId, payload);
       // The side chat's and a sub-agent's pages are not among this conversation's own.
       if (!targets.some((target) => target.id === page.id)) addTarget(sessionId, page);
-      workspaceTabs[open]({ source: "preview", targetId: page.id });
+      const tab = { source: "preview", targetId: page.id } as const;
+      if (open === "openPinned") workspaceTabs.openPinned(tab);
+      else workspaceTabs.openByItself(tab);
       openPanel();
     };
     return {
