@@ -1095,6 +1095,13 @@ describe("resolveReasoningSupport — one answer for the chooser and the engine"
       .toMatchObject({ supported: true, source: "model-catalog", catalogEntry: "openai/gpt-5.4", efforts: expect.arrayContaining(["high"]) });
   });
 
+  it("knows from the list, or else from the catalog, that reasoning can be switched off", () => {
+    const canTurnOff = (model: string, reasoningCanBeOff?: boolean) =>
+      resolveReasoningSupport({ vendor: "openai", model, reported: { supportedParameters: ["reasoning"], ...(reasoningCanBeOff === undefined ? {} : { reasoningCanBeOff }) } })?.canTurnOff;
+    expect([canTurnOff("gpt-5.4"), canTurnOff("gpt-5-mini"), canTurnOff("unlisted")]).toEqual([true, undefined, undefined]);
+    expect([canTurnOff("gpt-5.4", false), canTurnOff("gpt-5-mini", true)]).toEqual([undefined, true]);
+  });
+
   it("puts the route's report on the resolved route", () => {
     const vendors = freshAllVendorBlocks();
     vendors.openrouter = { ...vendors.openrouter, model: "lab/unlisted-reasoner" };

@@ -386,7 +386,10 @@ export function resolveToolCallSupport(params: {
 const REPORTED_REASONING_CONTROLS = ["reasoning", "reasoning_effort", "include_reasoning"] as const;
 export type ReportedReasoningControl = (typeof REPORTED_REASONING_CONTROLS)[number];
 
-export type ResolvedReasoningSupport =
+export type ResolvedReasoningSupport = {
+  /** The endpoint's list or the catalog states that a request may switch reasoning off. */
+  readonly canTurnOff?: true;
+} & (
   | {
       readonly supported: true;
       readonly source: "endpoint-report";
@@ -401,11 +404,13 @@ export type ResolvedReasoningSupport =
       readonly catalogEntry: string;
       /** The qualitative levels the entry accepts, when it lists them. */
       readonly efforts?: readonly string[];
-    };
+    }
+);
 
 export interface ReportedReasoningFacts {
   readonly supportedParameters?: readonly string[];
   readonly reasoningEfforts?: readonly string[];
+  readonly reasoningCanBeOff?: boolean;
   readonly pricing?: { readonly internalReasoning?: string };
 }
 
@@ -422,12 +427,15 @@ export function resolveReasoningSupport(params: {
 }): ResolvedReasoningSupport | undefined {
   const hit = catalogModelFor(params.vendor, params.model, params.catalogModel, params.baseUrl);
   const stated = hit?.model.reasoning;
+  const off = (params.reported?.reasoningCanBeOff ?? (stated?.toggle === true || stated?.effort?.includes("none")))
+    ? { canTurnOff: true as const } : {};
   const fromCatalog: ResolvedReasoningSupport | undefined = hit && stated
     ? {
         supported: stated.supported,
         source: "model-catalog",
         catalogEntry: `${hit.provider}/${hit.id}`,
         ...(stated.effort !== undefined ? { efforts: stated.effort } : {}),
+        ...off,
       }
     : undefined;
   if (params.catalogModel !== undefined && fromCatalog) return fromCatalog;
@@ -436,11 +444,11 @@ export function resolveReasoningSupport(params: {
   );
   const control = REPORTED_REASONING_CONTROLS.find((candidate) => reportedParameters.has(candidate));
   if (control !== undefined || params.reported?.pricing?.internalReasoning !== undefined) {
-    return { supported: true, source: "endpoint-report", ...(control !== undefined ? { control } : {}) };
+    return { supported: true, source: "endpoint-report", ...(control !== undefined ? { control } : {}), ...off };
   }
   if (fromCatalog) return fromCatalog;
   const reportedEfforts = params.reported?.reasoningEfforts;
-  return reportedEfforts?.length ? { supported: true, source: "endpoint-report", efforts: reportedEfforts } : undefined;
+  return reportedEfforts?.length ? { supported: true, source: "endpoint-report", efforts: reportedEfforts, ...off } : undefined;
 }
 
 /** Capability facts resolved for one route; absent fields stay unknown. */
