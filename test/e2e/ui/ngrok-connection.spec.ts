@@ -224,6 +224,7 @@ test("a key made on one computer connects the other, and both pages show and end
     await expect(list(pages.laptop).getByRole("button", { name: "office A2A 연결(ngrok) 끊기" })).toHaveCount(1);
     await closeInlineSettings(laptop.app, pages.laptop);
     await expect(job.getByRole("heading")).toContainText("office에 맡기지 못했습니다");
+    await expect(who.locator("option:checked")).toHaveText("office · ngrok · 연결 끊김");
     await shoot("laptop", "17-undelivered");
     await job.getByRole("button", { name: "다시 맡기기" }).click();
     await expect(composer).toHaveValue("Sum up June");

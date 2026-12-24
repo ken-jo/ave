@@ -81,6 +81,14 @@ describe("a job card", () => {
 });
 
 describe("choosing who does the work", () => {
+  it("keeps the connection that is over apart from the new one to the same computer", () => {
+    const old = { ...OFFICE, way: "ngrok" as const };
+    render(<WorkerChoice choice={{ workers: [{ ...old, computerId: "o2" }], worker: old, folder: null, gone: "not-permitted", choose: vi.fn() }} onlyText refusal={null} />);
+    const who = screen.getByRole("combobox", { name: "누가 합니까" });
+    expect(within(who).getAllByRole("option").map((option) => option.textContent).slice(1)).toEqual(["office · ngrok", "office · ngrok · 연결 끊김"]);
+    expect(screen.getByRole("alert")).toHaveTextContent("새 연결 키로 다시 연결했다면 여기서 다시 고르세요");
+  });
+
   it("tells one computer over both ways apart, and does not say of a closed one that it is off", () => {
     const over = (computerId: string, way: "tailscale" | "ngrok", state: "connected" | "offline" | "ended") => ({ ...OFFICE, computerId, way, state });
     const workers = [OFFICE, over("g1", "ngrok", "connected"), over("o2", "tailscale", "offline"), over("g2", "ngrok", "offline"), over("g3", "ngrok", "ended")];

@@ -34,6 +34,7 @@ export function WorkerChoice({ choice: { workers, worker, folder, gone, choose }
   const isProblem = refusal !== null || gone !== null;
   const hint = refusal ? t(REFUSAL_KEYS[refusal.error], { name: refusal.computer })
     : !worker ? null
+    : gone === "not-permitted" && worker.way === "ngrok" ? t("givenWork.chooseAgain", { name: worker.name })
     : gone ? t(REFUSAL_KEYS[gone], { name: worker.name })
     : isRefusing(worker) ? t("connections.refusedThere")
     : worker.state !== "connected" ? t("givenWork.unreachable", { name: worker.name })
@@ -47,6 +48,8 @@ export function WorkerChoice({ choice: { workers, worker, folder, gone, choose }
             const { computerId, way, name, state } = computer;
             // The same computer can be there over both ways.
             const label = way === "ngrok" ? `${name} · ngrok` : name;
+            // Connected again, it is in the list a second time.
+            if (gone === "not-permitted" && computer === worker && way === "ngrok") return <NativeSelectOption key={computerId} value={computerId}>{`${label} · ${t("givenWork.connectionOver")}`}</NativeSelectOption>;
             const stateKey = isRefusing(computer) ? "givenWork.notTaking" : way === "ngrok" ? "givenWork.notReached" : "ownComputers.stateOffline";
             return <NativeSelectOption key={computerId} value={computerId}>{state === "connected" ? label : `${label} · ${t(stateKey)}`}</NativeSelectOption>;
           })}

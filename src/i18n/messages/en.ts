@@ -3023,6 +3023,8 @@ export const en = {
   "givenWork.phaseUndelivered": "Not handed over to {name}",
   "givenWork.undelivered": "The connection ended, and {name} never confirmed this job. Once connected again you can hand it over anew.",
   "givenWork.giveAgain": "Hand over again",
+  "givenWork.connectionOver": "Disconnected",
+  "givenWork.chooseAgain": "This connection to {name} is over. If it is connected again with a new key, choose it here again.",
   "givenWork.unreachable": "{name} is off or cannot be reached, so nothing can be handed over.",
   "givenWork.use": "Put into the conversation",
   "givenWork.used": "In the message box",

@@ -3025,6 +3025,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "givenWork.phaseUndelivered": "{name}에 맡기지 못했습니다",
   "givenWork.undelivered": "연결이 끊겼고, {name}에서 이 일을 받았다는 답이 없었습니다. 새로 연결하면 다시 맡길 수 있습니다.",
   "givenWork.giveAgain": "다시 맡기기",
+  "givenWork.connectionOver": "연결 끊김",
+  "givenWork.chooseAgain": "{name}에 대한 이 연결은 끝났습니다. 새 연결 키로 다시 연결했다면 여기서 다시 고르세요.",
   "givenWork.unreachable": "{name}에 닿지 않거나 꺼져 있어 맡길 수 없습니다.",
   "givenWork.use": "대화에 넣기",
   "givenWork.used": "입력창에 넣음",
