@@ -40,7 +40,7 @@ async function withTwoComputers(officeSettings: ReturnType<typeof buildE2eBaseSe
 
   const serve = await startServe({ to: ports.office, host: hostOf("office"), login: OWNER, tls: true });
 
-  const launch = (name: "laptop" | "office", others: Record<string, number | null>, prepareHome?: (aveHome: string) => Promise<void>) => launchSeededElectron({
+  const launch = (name: "laptop" | "office", others: Record<string, number | null>, prepareHome?: (aveHome: string, userDataDir: string) => Promise<void>) => launchSeededElectron({
     ...(prepareHome && { prepareHome }),
     mainEntry: fileURLToPath(new URL("./tailnet-phone-cli-fixture.mjs", import.meta.url)),
     historyRows: [{ role: "user", content: "Own computers", createdAt: Date.now() }],
@@ -92,9 +92,19 @@ async function withTwoComputers(officeSettings: ReturnType<typeof buildE2eBaseSe
       const records = JSON.parse(await readFile(file, "utf8")) as { incoming: { environment?: true }[] };
       for (const incoming of records.incoming) delete incoming.environment;
       await writeFile(file, JSON.stringify(records));
+      // On Windows the key that reads the kept secrets stands here, written some seconds after the start.
+      const keyFile = process.platform === "win32" ? testInfo.outputPath("Local State") : undefined;
+      if (keyFile !== undefined) {
+        const written = join(office.userDataDir, "Local State");
+        await expect.poll(() => readFile(written, "utf8").catch(() => ""), { timeout: 30_000 }).toContain("encrypted_key");
+        await cp(written, keyFile);
+      }
       opened.splice(opened.indexOf(office), 1);
       await teardownSeededElectron(office);
-      const again = await launch("office", { [hostOf("laptop")]: ports.laptop }, (aveHome) => cp(kept, aveHome, { recursive: true }));
+      const again = await launch("office", { [hostOf("laptop")]: ports.laptop }, async (aveHome, userDataDir) => {
+        await cp(kept, aveHome, { recursive: true });
+        if (keyFile !== undefined) await cp(keyFile, join(userDataDir, "Local State"));
+      });
       opened.push(again);
       return openInlineSettings(again.app, again.page, "remote-surfaces");
     };
@@ -278,6 +288,7 @@ test("one computer works in the other: conversation, card, terminal, a broken li
   const model = await startModel({
     "Hello from the laptop": { text: "First answer from the office." },
     "Write the file": { call: ["write_file", { path: outside, content: "written there\n" }], text: "The file is written." },
+    "Run Git Bash": { call: ["bash", { command: "uname -s" }], text: "Git Bash has answered." },
     "Give a link": { text: "Read [the page](https://site.example.test/page)." },
     "A long one": { begin: "It begins well.", text: untilCut.value },
   });
@@ -296,6 +307,8 @@ test("one computer works in the other: conversation, card, terminal, a broken li
       await request.getByRole("button", { name: "허용" }).click();
       await expect(list(pages.laptop)).toContainText("office원격 연결 · 여기서 엶연결됨");
       const inUse = pages.office.getByTestId("remote-use-indicator");
+      // Room for it in the title band, also beside the window buttons of Windows.
+      await (await office.app.browserWindow(office.page)).evaluate((window) => { window.setContentSize(1500, 860); });
       await expect(inUse).toHaveCount(0);
 
       const { strip, there } = await openThere(laptop, pages.laptop);
@@ -334,6 +347,14 @@ test("one computer works in the other: conversation, card, terminal, a broken li
       await expect(there.getByText("The file is written.")).toBeVisible();
       expect(await readFile(outside, "utf8")).toBe("written there\n");
       await expect(there.getByText(/승인에 답하지 않아/u)).toHaveCount(0);
+      if (process.platform === "win32") {
+        // Git Bash runs without isolation, which is allowed there for one command only.
+        await say("Run Git Bash");
+        await expect(there.getByRole("button", { name: "한 번만 허용" })).toBeVisible();
+        await expect(there.getByRole("button", { name: /이 대화|항상/u })).toHaveCount(0);
+        await there.getByRole("button", { name: "한 번만 허용" }).click();
+        await expect(there.getByText("Git Bash has answered.")).toBeVisible();
+      }
       // What stays at the office says so.
       await there.getByTestId("iab-attach-button").click();
       await expect(there.getByTestId("refused-from-afar")).toHaveText("연결한 컴퓨터 앞에서만 할 수 있습니다.");
@@ -372,6 +393,7 @@ test("one computer works in the other: conversation, card, terminal, a broken li
       }, there.url());
       await there.getByText("First answer from the office.").hover();
       await there.getByRole("button", { name: "복사", exact: true }).first().click();
+      await expect.poll(() => laptop.app.evaluate(({ clipboard }) => clipboard.readText())).toBe("First answer from the office.");
       await expect(composer).toHaveValue("");
       await composer.focus();
       await paste();
