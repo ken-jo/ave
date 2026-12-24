@@ -326,6 +326,56 @@ function successfulBrokerResponse(output: string) {
     oomDelta: 0, ownedResourcesZero: true, receiptDigest: "6".repeat(64) };
 }
 
+describe("recorded guest commands with this computer's own isolation switched off", () => {
+  const BARE_REPOSITORY = "set -e\nmkdir -p /git\ngit init --bare /git/project\nchown -R git:git /git\ncat > /git/project/hooks/post-receive <<'EOF'\n#!/bin/bash\nread -r oldrev newrev refname\nEOF\nchmod +x /git/project/hooks/post-receive\necho \"hook ok\"";
+  const BRACED_FOLDERS = "ls -la /var/lib/mailman3/; mkdir -p /var/lib/mailman3/{queue,locks,cache,data,lists,archives,templates,ext,messages}; chown -R list:list /var/lib/mailman3; service mailman3 start; service mailman3 status";
+  const canList = Object.freeze({ ...broker.capability, allowedOperations: Object.freeze(["shell.run", "file.list"]) });
+  /** The guest's folders by path; undefined: this broker does not offer the listing at all. */
+  const run = async (command: string, folders: Readonly<Record<string, readonly string[]>> | undefined, afterRead = false) => {
+    const original = broker.capability;
+    broker.capability = (folders === undefined ? original : canList) as typeof original;
+    onTestFinished(() => { broker.capability = original; });
+    broker.acquire.mockImplementation(async () => broker.capability);
+    broker.execute.mockImplementation(async (_capability: unknown, operation: string, { path }: { path: string }) => {
+      if (operation === "shell.run") return successfulBrokerResponse("guest completed");
+      const names = folders?.[path];
+      return names === undefined ? { output: "not a directory", isError: true } : { isError: false, output: JSON.stringify({ path, truncated: false,
+        entries: names.map((name) => ({ path: posix.join(path, name), relativePath: name, type: "directory" })) }) };
+    });
+    const registry = new ToolRegistry();
+    registry.register(new BashTool());
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("allow");
+    const [result] = await new ToolExecutor(registry, undefined, manager).executeAll([{ id: "recorded", name: "bash", input: { command } }], {
+      sessionId: "recorded", executionCwd: root, permissionContext: { approvalSurface: "unavailable", headless: true, ownerUnattended: true,
+        ...(afterRead ? { trustOrigin: "file-content", floor: { code: "other-principal", reason: "read", fromFileReads: true } } : { trustOrigin: "llm-tool-arg" }) },
+    });
+    return { result, ran: broker.execute.mock.calls.some(([, operation]) => operation === "shell.run") };
+  };
+
+  it.each([false, true])("braced folders need no listing and no isolation (after a read: %s)", async (afterRead) => {
+    const { result, ran } = await run(BRACED_FOLDERS, undefined, afterRead);
+    expect(ran, result?.content).toBe(true);
+    expect(broker.execute).toHaveBeenCalledOnce();
+    expect(result?.executionPlan).toMatchObject({ sandboxed: false });
+  });
+
+  it.each([false, true])("a bare repository is created where the guest shows none (after a read: %s)", async (afterRead) => {
+    const { result, ran } = await run(BARE_REPOSITORY, { "/": ["app", "etc"] }, afterRead);
+    expect(ran, result?.content).toBe(true);
+  });
+
+  it.each([
+    ["the broker offers no listing", undefined], ["the guest shows nothing", {}], ["a repository is there", { "/git/project": ["HEAD", "hooks"] }],
+  ] as const)("a bare repository is refused with its cause when %s", async (_name, folders) => {
+    const { result, ran } = await run(BARE_REPOSITORY, folders);
+    expect(ran).toBe(false);
+    expect(result?.is_error).toBe(true);
+    expect(result?.content).toContain("Creates a git repository");
+    expect(result?.content).toContain("The turn goes on");
+  });
+});
+
 describe("ordinary broker shell consent", () => {
   it.each(["strict"] as const)("%s uses a normal human card for a destructive guest action", async (mode) => {
     const manager = new PermissionManager(join(root, "permissions.json"));

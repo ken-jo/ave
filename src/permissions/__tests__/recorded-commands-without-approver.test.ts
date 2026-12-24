@@ -45,6 +45,16 @@ describe("recorded commands that were refused without a read", () => {
     expect(check(BRACED_FOLDERS, { ...guest, ...who }).decision).toBe("allow");
   });
 
+  it.each([[NOBODY], [{ ...NOBODY, ...READ }], [{}]])("both run on this computer without isolation, where the folder is read here", (who) => {
+    const folder = join(realpathSync.native(resources.makeTmpDir("ave-recorded-bare-")), "git");
+    const here = BARE_REPOSITORY.replaceAll(" /git", ` ${folder}`);
+    expect(check(here, { ...ROUTES["no isolation"], ...who }).decision).toBe("allow");
+    expect(check(BRACED_FOLDERS, { ...ROUTES["no isolation"], ...who }).decision).toBe("allow");
+    mkdirSync(join(folder, "project"), { recursive: true });
+    writeFileSync(join(folder, "project", "HEAD"), "ref: refs/heads/main");
+    expect(check(here, { ...ROUTES["no isolation"], ...who }).decision).toBe("approvalSurface" in who ? "deny" : "ask");
+  });
+
   it("a guest folder that holds a repository, or was not shown to hold none, keeps the floor", () => {
     for (const guestHoldsNoRepository of [undefined, () => false]) {
       expect(check(BARE_REPOSITORY, { ...guest, guestHoldsNoRepository })).toMatchObject({ decision: "ask", reasonCode: "protected-path" });
