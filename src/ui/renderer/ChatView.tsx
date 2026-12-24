@@ -967,7 +967,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   );
 
   return (
-    <PageOpenerContext value={pageOpener}>
+    <PageOpenerContext.Provider value={pageOpener}>
     <div
       ref={handleChatViewRootRef}
       className="relative flex min-h-0 min-w-0 w-full flex-1 flex-row overflow-hidden"
@@ -1255,6 +1255,6 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         return panelHost ? createPortal(wrapper, panelHost) : wrapper;
       })() : null}
     </div>
-    </PageOpenerContext>
+    </PageOpenerContext.Provider>
   );
 }

@@ -61,7 +61,7 @@ function makeMultiGroup(overrides: Partial<ToolGroupEntry> = {}): ToolGroupEntry
 
 const pageResult = (title: string, warnings: string[] = []) => JSON.stringify({ kind: "ave.render_html", title, height: 320, html: "<script>1</script>", warnings });
 const pageOpener = { open: vi.fn(), openFinished: vi.fn() };
-const inChat = (group: ToolGroupEntry) => <PageOpenerContext value={pageOpener}><ToolGroupCard group={group} sessionId="session-1" /></PageOpenerContext>;
+const inChat = (group: ToolGroupEntry) => <PageOpenerContext.Provider value={pageOpener}><ToolGroupCard group={group} sessionId="session-1" /></PageOpenerContext.Provider>;
 
 describe("ToolGroupCard", () => {
   it.each([false, true])("shows the local push refusal on the intake card with grouped=%s", grouped => {
