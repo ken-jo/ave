@@ -8,6 +8,9 @@ import { useTranslation } from "../../../i18n/react.js";
 import type { GivenJob, OwnComputersApi } from "../../../shared/own-computers.js";
 import type { WorkChoice, WorkRefusal } from "../hooks/use-given-work.js";
 
+/** Over ngrok a refusal is no proof that the connection ended, so nothing says that it did. */
+const isRefusing = ({ way, state }: WorkChoice["workers"][number]) => way === "ngrok" && state === "ended";
+
 const REFUSAL_KEYS: Record<WorkRefusal["error"], string> = {
   "not-paired": "givenWork.refusedNotPermitted",
   "not-permitted": "givenWork.refusedNotPermitted",
@@ -32,6 +35,7 @@ export function WorkerChoice({ choice: { workers, worker, folder, gone, choose }
   const hint = refusal ? t(REFUSAL_KEYS[refusal.error], { name: refusal.computer })
     : !worker ? null
     : gone ? t(REFUSAL_KEYS[gone], { name: worker.name })
+    : isRefusing(worker) ? t("connections.refusedThere")
     : worker.state !== "connected" ? t("givenWork.unreachable", { name: worker.name })
     : t(onlyText ? "givenWork.textOnly" : "givenWork.textOnlyBlocked");
   return (
@@ -39,10 +43,12 @@ export function WorkerChoice({ choice: { workers, worker, folder, gone, choose }
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <NativeSelect size="sm" aria-label={t("givenWork.who")} value={worker?.computerId ?? ""} onChange={(event) => choose(event.target.value || null)} className="max-w-full">
           <NativeSelectOption value="">{t("givenWork.thisComputer")}</NativeSelectOption>
-          {computers.map(({ computerId, way, name, state }) => {
+          {computers.map((computer) => {
+            const { computerId, way, name, state } = computer;
             // The same computer can be there over both ways.
             const label = way === "ngrok" ? `${name} · ngrok` : name;
-            return <NativeSelectOption key={computerId} value={computerId}>{state === "connected" ? label : `${label} · ${t(way === "ngrok" ? "givenWork.notReached" : "ownComputers.stateOffline")}`}</NativeSelectOption>;
+            const stateKey = isRefusing(computer) ? "givenWork.notTaking" : way === "ngrok" ? "givenWork.notReached" : "ownComputers.stateOffline";
+            return <NativeSelectOption key={computerId} value={computerId}>{state === "connected" ? label : `${label} · ${t(stateKey)}`}</NativeSelectOption>;
           })}
         </NativeSelect>
         {worker ? (
@@ -67,6 +73,7 @@ const FAILURE_KEYS: Record<NonNullable<GivenJob["failure"]>, string> = {
 
 const PHASE_KEYS = {
   sending: "givenWork.phaseSending",
+  undelivered: "givenWork.phaseUndelivered",
   waiting: "givenWork.phaseWaiting",
   running: "givenWork.phaseRunning",
   done: "givenWork.phaseDone",
@@ -75,9 +82,13 @@ const PHASE_KEYS = {
 } as const;
 
 /** What was handed over, and what became of it. */
-export function GivenJobCard({ given, api, onUseResult }: {
+export function GivenJobCard({ given, worker, api, onGiveAgain, onUseResult }: {
   given: GivenJob;
+  /** The computer it was handed to, while that is connected. */
+  worker?: WorkChoice["workers"][number];
   api: OwnComputersApi;
+  /** Puts the text back into the message box for the same computer, connected anew. Absent while there is none. */
+  onGiveAgain?: () => void;
   /** Puts the result into the message box; false when it did not fit there. */
   onUseResult: (text: string) => boolean;
 }) {
@@ -85,9 +96,13 @@ export function GivenJobCard({ given, api, onUseResult }: {
   const [used, setUsed] = useState(false);
   const [failed, setFailed] = useState(false);
   const { id, computerName: name, folder, text, job, reached, failure } = given;
-  const phase = failure ? "failed" : job?.phase ?? "sending";
+  // The connection ended before the other computer confirmed the job. A new one does not carry it on.
+  const isUndelivered = job === null && (failure === "not-paired" || failure === "not-permitted");
+  const phase = isUndelivered ? "undelivered" : failure ? "failed" : job?.phase ?? "sending";
   const isOpen = phase === "sending" || phase === "waiting" || phase === "running";
-  const note = failure ? t(FAILURE_KEYS[failure], { name })
+  const note = isUndelivered ? t("givenWork.undelivered", { name })
+    : failure ? t(FAILURE_KEYS[failure], { name })
+    : isOpen && !reached && worker && isRefusing(worker) ? t("connections.refusedThere")
     : isOpen && !reached ? t(job ? "givenWork.lost" : "givenWork.notSent", { name })
     // While it runs the note is its last step, a tool, or a sentence of the other computer, which stays as it is.
     : job?.note ? phase === "running" ? getToolDisplayName(job.note) : job.note : null;
@@ -118,6 +133,12 @@ export function GivenJobCard({ given, api, onUseResult }: {
           <div className="flex flex-wrap gap-2">
             {isOpen ? <Button type="button" size="sm" variant="outline" disabled={!reached || job === null} onClick={() => { void change(() => api.stopGivenJob(id)); }}>{t("connections.stop")}</Button> : null}
             {result ? <Button type="button" size="sm" disabled={used} onClick={() => setUsed(onUseResult(`${t("givenWork.resultFrom", { name })}\n\n${result}`))}>{t(used ? "givenWork.used" : "givenWork.use")}</Button> : null}
+            {isUndelivered && onGiveAgain ? (
+              <Button type="button" size="sm" onClick={() => {
+                onGiveAgain();
+                void change(() => api.closeGivenJob(id));
+              }}>{t("givenWork.giveAgain")}</Button>
+            ) : null}
             {!isOpen || !reached ? <Button type="button" size="sm" variant="outline" onClick={() => { void change(() => api.closeGivenJob(id)); }}>{t("givenWork.close")}</Button> : null}
           </div>
         </div>

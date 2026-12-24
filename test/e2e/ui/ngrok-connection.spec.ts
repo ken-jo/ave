@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { expect, type Page, test } from "@playwright/test";
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
-import { openInlineSettings } from "./inline-settings.js";
+import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
 import { buildE2eBaseSettings, launchSeededElectron, MAIN_ENTRY, setWindowSize, type SeededElectronContext, teardownSeededElectron } from "./seeded-electron.js";
 
 const PUBLIC_URL = "https://made-up.example";
@@ -16,7 +16,7 @@ const SYSTEM_PATH = ["/usr/bin", "/bin"];
 test.skip(process.platform === "win32", "the stand-in for ngrok is a shell script");
 
 test("a key made on one computer connects the other, and both pages show and end it", async () => {
-  test.setTimeout(420_000);
+  test.setTimeout(540_000);
   const testInfo = test.info();
   // A real ngrok on this machine must not be reachable.
   for (const directory of SYSTEM_PATH) expect(existsSync(join(directory, "ngrok"))).toBe(false);
@@ -98,7 +98,7 @@ test("a key made on one computer connects the other, and both pages show and end
     await shoot("office", "04-not-signed-in");
     await behave({ failure: "108" });
     await grant.getByRole("button", { name: "다시 확인" }).click();
-    await expect(grant.getByTestId("work-ngrok-problem")).toHaveText("ngrok 계정의 한도에 도달했습니다.", { timeout: 30_000 });
+    await expect(grant.getByTestId("work-ngrok-problem")).toHaveText("ngrok 계정의 한도에 도달했습니다. 이 계정으로 켜 둔 다른 ngrok이 있으면 끄고 다시 시도하세요.", { timeout: 30_000 });
     await shoot("office", "05-limit");
 
     // It runs and never says that it is open: giving up ends it, once the minute that ngrok gets for a start is over.
@@ -191,9 +191,50 @@ test("a key made on one computer connects the other, and both pages show and end
     await expect(grant).toHaveCount(0, { timeout: 30_000 });
     await laptopHears("연결됨 · reports");
 
-    // Cut on one side: gone there too, because it can be reached.
+    // Cut from the other side while a message is on its way there: the page and the job say that it is refused.
+    await closeInlineSettings(laptop.app, pages.laptop);
+    const composer = pages.laptop.getByTestId(TEST_IDS.composerTextarea);
+    const who = pages.laptop.getByRole("combobox", { name: "누가 합니까" });
+    await who.selectOption({ label: "office · ngrok" });
+    await composer.fill("Sum up June");
+    await officeCut.click();
+    await pages.office.getByTestId("connection-question").getByRole("button", { name: "끊기" }).click();
+    await expect(officeCut).toHaveCount(0);
+    await pages.laptop.getByRole("button", { name: "맡기기", exact: true }).click();
+    const job = pages.laptop.getByTestId("given-job");
+    await expect(job.getByRole("status")).toHaveText("지금은 받지 않음 · 그 컴퓨터에서 끊었다면 새 연결 키가 필요합니다", { timeout: 30_000 });
+    await expect(who.locator("option", { hasText: "office · ngrok · 지금은 받지 않음" })).toHaveCount(1);
+    await shoot("laptop", "15-refused-job");
+    await openInlineSettings(laptop.app, pages.laptop, "remote-surfaces");
+    await expect(list(pages.laptop)).toContainText("officeA2A 연결 · 일을 맡김ngrok지금은 받지 않음");
+    await shoot("laptop", "16-refused");
+
+    // Connected again it is a new connection: the job of the old one is over, and can be given anew.
+    await pages.office.getByRole("tab", { name: "A2A 연결" }).click();
+    await pages.office.getByTestId("grant-work").click();
+    await grant.getByRole("checkbox", { name: "reports" }).click();
+    await grant.getByRole("button", { name: "키 만들기", exact: true }).click();
+    const nextLine = await key.getByTestId("work-key-line").textContent({ timeout: 30_000 }) ?? "";
+    await pages.laptop.getByRole("tab", { name: "A2A 연결" }).click();
+    await pages.laptop.getByTestId("enter-work-key").click();
+    await connect.getByRole("textbox").fill(nextLine);
+    await submit.click();
+    await expect(connect).toHaveCount(0, { timeout: 30_000 });
+    await expect(list(pages.laptop)).toContainText("연결됨 · reports", { timeout: 30_000 });
+    await expect(list(pages.laptop).getByRole("button", { name: "office A2A 연결(ngrok) 끊기" })).toHaveCount(1);
+    await closeInlineSettings(laptop.app, pages.laptop);
+    await expect(job.getByRole("heading")).toContainText("office에 맡기지 못했습니다");
+    await shoot("laptop", "17-undelivered");
+    await job.getByRole("button", { name: "다시 맡기기" }).click();
+    await expect(composer).toHaveValue("Sum up June");
+    await expect(who.locator("option:checked")).toHaveText("office · ngrok");
+    await expect(job).toHaveCount(0);
+    await openInlineSettings(laptop.app, pages.laptop, "remote-surfaces");
+    await paired.getByRole("button", { name: "확인" }).click();
+
+    // Cut on this side: gone there too, because it can be reached.
     await list(pages.laptop).getByRole("button", { name: "office A2A 연결(ngrok) 끊기" }).click();
-    await shoot("laptop", "15-cut");
+    await shoot("laptop", "18-cut");
     await pages.laptop.getByTestId("connection-question").getByRole("button", { name: "끊기" }).click();
     await expect(list(pages.laptop)).toContainText("연결된 것이 없습니다");
     await expect(officeCut).toHaveCount(0, { timeout: 20_000 });

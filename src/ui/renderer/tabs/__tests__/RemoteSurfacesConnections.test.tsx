@@ -439,7 +439,7 @@ describe("the way over ngrok", () => {
   });
 
   it.each<[Ngrok["failure"], string]>([
-    [{ code: "limit-reached" }, "ngrok 계정의 한도에 도달했습니다."],
+    [{ code: "limit-reached" }, "이 계정으로 켜 둔 다른 ngrok이 있으면 끄고 다시 시도하세요."],
     [{ code: "start-failed" }, "이 컴퓨터를 열지 못했습니다. 다시 시도하세요."],
     [{ code: "in-use", usedBy: "something-new" }, "이 컴퓨터를 열지 못했습니다. 다시 시도하세요."],
   ])("says why it did not open and lets the person try again: %o", async (failure, text) => {
@@ -546,7 +546,12 @@ describe("the way over ngrok", () => {
     expect(list()).toHaveTextContent("studioA2A 연결 · 일을 받음ngrok허용됨 · reports");
     expect(screen.getAllByText("studio")).toHaveLength(1);
     expect(screen.getAllByText("office")).toHaveLength(1);
-    for (const [name, id, text] of [["studio", "g1", "새 연결 키로 연결해야 합니다"], ["office", "g2", "새 연결 키가 필요합니다"], ["attic", "g3", "그 목록에 이 컴퓨터가 남고"], ["cellar", "g4", "새 연결 키가 필요합니다"]] as const) {
+    for (const [name, id, text] of [
+      ["studio", "g1", "studio에서 이 컴퓨터에 일을 맡길 수 없습니다. 다시 받으려면 새 연결 키로 연결해야 합니다.끊기"],
+      ["office", "g2", "끊을까요?맡긴 일은 중단됩니다. 다시 맡기려면 그 컴퓨터에서 만든 새 연결 키가 필요합니다.끊기"],
+      ["attic", "g3", "끊을까요?다시 맡기려면 그 컴퓨터에서 만든 새 연결 키가 필요합니다. 지금은 attic에 닿지 않습니다. 그쪽에서도 끊을 때까지"],
+      ["cellar", "g4", "끊을까요?다시 맡기려면 그 컴퓨터에서 만든 새 연결 키가 필요합니다.끊기"],
+    ] as const) {
       fireEvent.click(screen.getByRole("button", { name: `${name} A2A 연결(ngrok) 끊기` }));
       const said = await answerDialog("끊기");
       expect(said).toContain(text);

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { GivenJob, GiveWorkResult, OwnComputersApi, OwnComputersSnapshot, SentJob } from "../../../../shared/own-computers.js";
 import { clearComposerDrafts, parkComposerDraft, takeComposerDraft } from "../../state/composer-draft-store.js";
@@ -37,6 +37,31 @@ describe("a job card", () => {
     expect(await screen.findByRole("alert")).toBeInTheDocument();
   });
 
+  it.each([[null, "office에 보내는 중"], [JOB, "office에서 하는 중"]])("says of an open job that the other computer refuses, not that it is out of reach", (job, title) => {
+    const card = (state: "ended" | "offline") => <GivenJobCard given={{ ...GIVEN, job, reached: false }} worker={{ ...OFFICE, way: "ngrok", state }} api={{} as OwnComputersApi} onUseResult={vi.fn()} />;
+    const { rerender } = render(card("ended"));
+    expect(screen.getByRole("heading")).toHaveTextContent(title);
+    expect(screen.getByRole("status")).toHaveTextContent("지금은 받지 않음 · 그 컴퓨터에서 끊었다면 새 연결 키가 필요합니다");
+    expect(screen.getByRole("button", { name: "닫기" })).toBeEnabled();
+    rerender(card("offline"));
+    expect(screen.getByRole("status")).toHaveTextContent("office에 닿지 않아");
+  });
+
+  it("does not wait with a job that was never confirmed once its connection ended, and gives it anew or drops it", async () => {
+    const api = { closeGivenJob: vi.fn(async () => ({ ok: true as const })) };
+    const onGiveAgain = vi.fn();
+    const card = (again?: () => void) => <GivenJobCard given={{ ...GIVEN, job: null, failure: "not-paired" }} api={api as unknown as OwnComputersApi} onGiveAgain={again} onUseResult={vi.fn()} />;
+    const { rerender } = render(card());
+    expect(screen.getByRole("heading")).toHaveTextContent("office에 맡기지 못했습니다");
+    expect(screen.getByRole("status")).toHaveTextContent("새로 연결하면 다시 맡길 수 있습니다");
+    expect(screen.queryByRole("button", { name: "다시 맡기기" })).toBeNull();
+    expect(screen.getByRole("button", { name: "닫기" })).toBeEnabled();
+    rerender(card(onGiveAgain));
+    fireEvent.click(screen.getByRole("button", { name: "다시 맡기기" }));
+    expect(onGiveAgain).toHaveBeenCalledOnce();
+    await waitFor(() => expect(api.closeGivenJob).toHaveBeenCalledWith("here"));
+  });
+
   it("shows the result as text with what was refused, and hands it to the message box once", () => {
     const { onUseResult } = show({ ...GIVEN, job: { ...JOB, phase: "done", note: null, result: "<b>Fixed</b> 3", refused: ["write_file", "write_file"] } });
     expect(screen.getByTestId("given-job-result")).toHaveTextContent("<b>Fixed</b> 3");
@@ -57,10 +82,12 @@ describe("a job card", () => {
 
 describe("choosing who does the work", () => {
   it("tells one computer over both ways apart, and does not say of a closed one that it is off", () => {
-    const over = (computerId: string, way: "tailscale" | "ngrok", state: "connected" | "offline") => ({ ...OFFICE, computerId, way, state });
-    const workers = [OFFICE, over("g1", "ngrok", "connected"), over("o2", "tailscale", "offline"), over("g2", "ngrok", "offline")];
-    render(<WorkerChoice choice={{ workers, worker: null, folder: null, gone: null, choose: vi.fn() }} onlyText refusal={null} />);
-    expect(screen.getAllByRole("option").map((option) => option.textContent).slice(1)).toEqual(["office", "office · ngrok", "office · 꺼져 있음", "office · ngrok · 닿지 않음"]);
+    const over = (computerId: string, way: "tailscale" | "ngrok", state: "connected" | "offline" | "ended") => ({ ...OFFICE, computerId, way, state });
+    const workers = [OFFICE, over("g1", "ngrok", "connected"), over("o2", "tailscale", "offline"), over("g2", "ngrok", "offline"), over("g3", "ngrok", "ended")];
+    render(<WorkerChoice choice={{ workers, worker: workers[4] ?? null, folder: null, gone: null, choose: vi.fn() }} onlyText refusal={null} />);
+    const who = screen.getByRole("combobox", { name: "누가 합니까" });
+    expect(within(who).getAllByRole("option").map((option) => option.textContent).slice(1)).toEqual(["office", "office · ngrok", "office · 꺼져 있음", "office · ngrok · 닿지 않음", "office · ngrok · 지금은 받지 않음"]);
+    expect(screen.getByRole("status")).toHaveTextContent("지금은 받지 않음 · 그 컴퓨터에서 끊었다면 새 연결 키가 필요합니다");
   });
 
   async function hook(answer: GiveWorkResult, workers = [OFFICE]) {

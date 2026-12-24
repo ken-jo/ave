@@ -161,7 +161,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
         {outgoing.filter(isOverNgrok).map(({ id, name, way, state }) => (
           <Row key={id} name={name} kind={t("connections.kindGives")} way={way} detail={line(t(NGROK_STATE_KEYS[state]), workers.find(({ computerId }) => computerId === id)?.folders.map((folder) => folder.name).join(", ") ?? null)} live={state === "connected"}>
             {cut(name, t("connections.workOverNgrok"), t("connections.cutWorkerQuestion", { name }), [
-              t("connections.cutNgrokWorker"), state !== "connected" && t("connections.cutNgrokStaysThere", { name }),
+              state === "connected" && t("connections.cutNgrokWorker"), t("connections.cutNeedsNewKey"), state === "offline" && t("connections.cutNgrokStaysThere", { name }),
             ], () => own.cut(id))}
           </Row>
         ))}
