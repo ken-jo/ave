@@ -3155,15 +3155,16 @@ async function runToolInvocationAttempt(
         realPath: scopeTargets.find((target) => target.filePath === outOfAllowed.filePath)?.runtimePath ?? outOfAllowed.canonicalPath };
       if (!outOfAllowedTarget) {
         // The person allowed this work in this folder, or to this file, for the conversation; the later checks alone would ask about it again.
-        if (fileWritePolicy && invocationPermissionContext.headless !== true && !sessionAuthorityWithheld(sessionId)) {
-          const granted = (invocationPermissionContext.getSessionFolderGrants?.() ?? []).filter((grant) => grant.work === grantedWork).map((grant) => grant.directory);
+        const conversationGrants = invocationPermissionContext.getSessionFolderGrants?.();
+        if (fileWritePolicy && conversationGrants && invocationPermissionContext.headless !== true && !sessionAuthorityWithheld(sessionId)) {
+          const granted = conversationGrants.filter((grant) => grant.work === grantedWork).map((grant) => grant.directory);
           fileWritePolicy.directoryApproved = granted.length > 0 && withLocalityDecision(() => {
             const directories = sanitizeAllowedDirectories(granted);
             return scopeTargets.every((target) => isPathAllowed(target.canonicalPath, { directories }));
           });
           if (grantedWork === "edit" && approvalMemory?.kind === "key") {
-            // An answer is kept under the origin the turn had before it read a file.
-            const origins = invocationPermissionContext.onlyFileReads ? ["llm-tool-arg", "user-keyboard"] : [invocationPermissionContext.trustOrigin];
+            // An answer is kept under the origin the turn had before it took in other content.
+            const origins = ["llm-tool-arg", "user-keyboard"];
             for (const origin of origins) {
               const answer = await lookupUserDecision(tool.name, canonicalStringify(finalInput), source, origin,
                 approvalCacheKeyIdentity(approvalCacheKey, approvalMemory), executionCwd, sessionId).catch(() => null);

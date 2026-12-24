@@ -158,6 +158,7 @@ export interface ToolPermissionContext {
   onTurnDirectoryGrant?: (approvedDirectory: string) => void;
   /** `work` as in {@link SessionFolderGrant}; absent for a read. */
   onSessionDirectoryGrant?: (approvedDirectory: string, work?: string) => void;
+  /** Present where what the person allowed for the conversation holds, also after web or extension content. */
   getSessionFolderGrants?: () => readonly SessionFolderGrant[];
 }
 

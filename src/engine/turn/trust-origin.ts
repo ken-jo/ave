@@ -87,28 +87,42 @@ export function otherPrincipalOf(origin: ToolTrustOrigin, approvalReasonPrefix?:
  * other principal in it than the content its own built-in file reads returned. Pasted text and attachments make the turn start
  * tainted. Web, extension and other-agent content are taint reasons.
  */
-export function onlyFileReadsAddedContent(turn: {
+export function onlyFileReadsAddedContent(turn: PersonsTurn & {
+  startTrustOrigin: ToolTrustOrigin;
+  trustOrigin: ToolTrustOrigin;
+  taintReasons: ReadonlySet<MemoryCaptureTaintReason>;
+  /** Saved memory, a command that contacted a host or ran without isolation, or such content in a turn this one resumes. */
+  tookOtherContent: boolean;
+}): boolean {
+  return isPersonsTurn(turn) && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
+    && turn.trustOrigin === "file-content"
+    && [...turn.taintReasons].every((reason) => turn.inputOrigin === "queue-auto" && reason === "non-keyboard-origin") && !turn.tookOtherContent;
+}
+
+/**
+ * Whether what the person allowed for the conversation still holds in this turn, whatever files, pages or extensions it read (owner decision
+ * 2026-12-24). Not in a turn another agent, a phone or a job started, nor once an agent's message is in it.
+ */
+export function conversationAnswersHold(turn: PersonsTurn & { trustOrigin: ToolTrustOrigin }): boolean {
+  return isPersonsTurn(turn) && !isOwnComputerJob(turn.remoteControllerAuthority) && turn.trustOrigin !== "agent-message";
+}
+
+interface PersonsTurn {
   inputOrigin: ChatInputOrigin;
   keyboardVerified: boolean;
   /** A run under owner-away or routine authority, or the turn of a sub-agent that is not itself such a job. */
   delegated: boolean;
   remoteControllerAuthority: RemoteControllerAuthority | undefined;
-  startTrustOrigin: ToolTrustOrigin;
-  trustOrigin: ToolTrustOrigin;
   approvalReasonPrefix: string | undefined;
   stagedOrigin: string | null;
-  taintReasons: ReadonlySet<MemoryCaptureTaintReason>;
-  /** Saved memory, a command that contacted a host or ran without isolation, or such content in a turn this one resumes. */
-  tookOtherContent: boolean;
-}): boolean {
-  // A queued message is the user's own and carries no fresh keyboard proof.
-  const queued = turn.inputOrigin === "queue-auto";
+}
+
+function isPersonsTurn(turn: PersonsTurn): boolean {
   // The user wrote the job on another of their computers, or sent the turn over their remote connection; any other remote controller keeps the floor.
   const ownComputer = isOwnComputerJob(turn.remoteControllerAuthority) || isRemoteConnection(turn.remoteControllerAuthority);
-  return (turn.keyboardVerified || queued || ownComputer) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
-    && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
-    && turn.trustOrigin === "file-content" && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin)
-    && [...turn.taintReasons].every((reason) => queued && reason === "non-keyboard-origin") && !turn.tookOtherContent;
+  // A queued message is the user's own and carries no fresh keyboard proof.
+  return (turn.keyboardVerified || turn.inputOrigin === "queue-auto" || ownComputer) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
+    && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin);
 }
 
 const MEMORY_CONTENT_TOOLS = new Set(["memory_search", "memory_read"]);

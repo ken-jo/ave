@@ -27,7 +27,7 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
 import { isOwnComputerJob, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
-import { continuedTurnHeldOtherContent, continuedTurnTookExternalContent, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
+import { continuedTurnHeldOtherContent, continuedTurnTookExternalContent, initialToolTrustOrigin, conversationAnswersHold, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
@@ -762,6 +762,10 @@ async function runTurnInSpan(
       && options?.unattendedAuthority === undefined && self.sessionKind !== "subagent"
       ? { sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId } : undefined;
     const stuckWatch = judged || delegated ? watchForStuck(self, turnUserMessage.meta.messageId) : undefined;
+    const sentBy = {
+      inputOrigin, keyboardVerified: userKeyboardVerified, remoteControllerAuthority: options.remoteControllerAuthority,
+      delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent" && !isOwnComputerJob(options.remoteControllerAuthority),
+    };
     const runQueryWithContext = () => runWithTurnDenials(() => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
       queryLoop(
         self,
@@ -792,10 +796,9 @@ async function runTurnInSpan(
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
           onlyFileReadsAddedContent: (current) => onlyFileReadsAddedContent({
-            ...current, tookOtherContent: current.tookOtherContent || resumedOtherContent, inputOrigin, keyboardVerified: userKeyboardVerified, startTrustOrigin: toolTrustOrigin,
-            delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent" && !isOwnComputerJob(options.remoteControllerAuthority),
-            remoteControllerAuthority: options.remoteControllerAuthority, taintReasons: memoryCaptureTaint,
+            ...current, ...sentBy, tookOtherContent: current.tookOtherContent || resumedOtherContent, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint,
           }),
+          conversationAnswersHold: (current) => conversationAnswersHold({ ...current, ...sentBy }),
           ...(stuckWatch ? { stuckWatch } : {}),
           ...(mayMoveUp(self) ? { leaveEasy: (reason: LeaveReason) => leaveEasy(self, turnUserMessage.meta.messageId, reason, turnSignal) } : {}),
           isMemoryExternalToolResult: () => memoryCaptureTaint.has("external-tool-result"),

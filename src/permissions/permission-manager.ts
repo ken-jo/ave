@@ -270,7 +270,7 @@ export interface PermissionCheckContext {
   taintedProjectRead?: true;
   // Rule "Work after reading": the turn's only other principal is what its own built-in file reads returned.
   onlyFileReads?: true;
-  /** Folders allowed for the conversation, each with the work it was allowed for. */
+  /** Folders allowed for the conversation, each with the work it was allowed for; present where the person's conversation answers hold. */
   getSessionFolderGrants?: () => readonly { readonly directory: string; readonly work: string }[];
   exfiltration?: PermissionDecisionRequest["exfiltration"];
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
@@ -2080,7 +2080,9 @@ export class PermissionManager {
     overlayTriggerOrigin: string | null | undefined,
     context: PermissionCheckContext,
   ): PermissionCheckResult {
-    const mayLift = context.onlyFileReads && context.floor?.code === "other-principal" && source === "builtin" && (category === "write" || category === "shell");
+    const allowedForConversation = category === "write" && context.fileWritePolicy?.directoryApproved === true
+      && context.getSessionFolderGrants !== undefined && context.trustOrigin !== "agent-message";
+    const mayLift = (allowedForConversation || context.onlyFileReads && (category === "write" || category === "shell")) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
         const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, reportUnattendedDenials: false });
@@ -2091,7 +2093,8 @@ export class PermissionManager {
   }
 
   /** Rule "Work after reading": a restorable write in the working folder or an isolated command that stays in it takes the decision it had before the
-   * turn read a file; a folder or file allowed for the conversation is not outside for the work it was allowed for. Any other call, and any with a floor of its own, a secret or an exfiltration signal, keeps the floor. */
+   * turn read a file; a folder or file allowed for the conversation is not outside for the work it was
+   * allowed for, also after other content. Any other call, and any with a floor of its own, a secret or an exfiltration signal, keeps the floor. */
   private isWorkAfterReading(request: PermissionCheckResult["pipelineRequest"], category: ToolCategory, context: PermissionCheckContext): boolean {
     if (!request || request.floor || request.admissionDenial || request.exfiltration || request.secretRead || request.manualRerun ||
         request.headless && !isOwnComputerJob(context.remoteControllerAuthority) || request.unattended || request.routineTurn || request.ownerAway || request.userOwnedSurface) return false;

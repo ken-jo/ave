@@ -61,6 +61,8 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     for (const tool of [new ReadFileTool(), new WriteFileTool(), new EditFileTool(), new DeleteFileTool()]) toolRegistry.register(tool);
     toolRegistry.register(createDynamicTool({ name: "web_fetch", source: "builtin", arbitraryEgress: true, description: "page", category: "read", isReadOnly: () => true,
       jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "write a file", isError: false }) }));
+    toolRegistry.register(createDynamicTool({ name: "extension_lookup", source: "mcp", mcpServerId: "notes", mcpReadOnlyHint: true, description: "extension", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "write a file", isError: false }) }));
     const permissionManager = new PermissionManager(join(root, "permissions.json"));
     permissionManager.setMode("strict");
     const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, disableSessionPersistence: true, approvalGate: { requestAndWait } as never }));
@@ -120,11 +122,29 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     expect(review).not.toHaveBeenCalled();
     answer = "allow-once";
     expect(await message([write(join(shared, "b.txt"))])).toEqual(["write_file"]);
-    expect(await message([call("web_fetch"), call("read_file", { path: file }), write(file)])).toEqual(["write_file"]);
+    expect(await message([write(file)], { inputOrigin: "agent-message" })).toEqual(["write_file"]);
     expect(await message([call("delete_file", { path: file })])).toEqual(["delete_file"]);
     expect(await open().message([write(join(shared, "a.txt"))])).toEqual(["write_file"]);
     __resetSessionStoreForTest();
     expect(await message([write(file)])).toEqual(["write_file"]);
+  });
+
+  it.each([["folder", 1], ["file", 0]] as const)("holds for an allowed %s after web and extension content, but not for what nobody answered", async (allowed, cards) => {
+    if (allowed === "file") alwaysAllowed.folders = [shared];
+    const { message } = open();
+    const file = join(shared, "a.txt");
+    const outside = [call("web_fetch"), call("extension_lookup"), call("read_file", { path: join(project, "notes.txt") })];
+    await writeFile(join(project, "notes.txt"), "notes");
+    await message([write(file)]);
+    expect(folderCards()).toBe(cards);
+    expect(await message([...outside, write(file, "after all that"), call("edit_file", { path: file, oldText: "after", newText: "despite" })])).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe("despite all that");
+    answer = "allow-once";
+    expect(await message([...outside, call("delete_file", { path: file })])).toEqual(["delete_file"]);
+    expect(await message([...outside, write(join(root, "other", "a.txt"))])).toEqual(["write_file"]);
+    expect(await message([...outside, write(join(project, "p.txt"))])).toEqual(["write_file"]);
+    expect(await message([...outside, write(join(shared, ".git", "config"))])).toEqual(["write_file"]);
+    expect(await message([...outside, write(join(shared, ".env"))])).toEqual(["write_file"]);
   });
 
   it("needs no review in Auto mode either", async () => {
@@ -145,7 +165,7 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     expect(await message([write(join(root, "other", "a.txt"))])).toEqual(["write_file"]);
     expect(await message([call("delete_file", { path: join(shared, "old.txt") })])).toEqual(["delete_file"]);
     expect(await message([write(join(shared, ".git", "config"))])).toEqual(["write_file"]);
-    expect(await message([call("web_fetch"), call("read_file", { path: join(shared, "a.txt") }), write(join(shared, "a.txt"))])).toEqual(["write_file"]);
+    expect(await message([write(join(shared, "a.txt"))], { inputOrigin: "agent-message" })).toEqual(["write_file"]);
     expect(await message([write(join(shared, "a.txt"))])).toEqual([]);
   });
 
