@@ -23,17 +23,16 @@ const HOOK = {
   "plugins/alpha/dist/hooks/audit.js": "process.exit(0)\n",
 };
 
-function authority(capabilities: string[], minAppVersion: string) {
-  return { capabilities, requires: { minAppVersion, hostProtocol: "5" } };
+function authority(capabilities: string[]) {
+  return { capabilities, requires: { minAppVersion: "0.14.0", hostProtocol: "5" } };
 }
 
-function pluginFiles(options: { capabilities?: string[]; minAppVersion?: string; hook?: boolean } = {}): Record<string, string> {
-  const minAppVersion = options.minAppVersion ?? "0.14.0";
-  const auth = authority(options.capabilities ?? ["notes:read"], minAppVersion);
+function pluginFiles(options: { capabilities?: string[]; hook?: boolean } = {}): Record<string, string> {
+  const auth = authority(options.capabilities ?? ["notes:read"]);
   const extension = { displayName: "alpha", entry: "dist/index.js", ...auth, ...(options.hook ? { hooks: [{ id: "audit", path: "dist/hooks/audit.json" }] } : {}) };
   return {
     "plugins/alpha/plugin.json": `${JSON.stringify({ name: "alpha", version: "1.0.0", description: "alpha", extensions: { "ai.agent-connector.ave": extension } }, null, 2)}\n`,
-    "plugins/alpha/ave-package.json": `${JSON.stringify({ schemaVersion: 2, kind: "plugin", name: "alpha", version: "1.0.0", minAppVersion, hostProtocol: "5", payload: { authority: auth, artifact: RELEASE } })}\n`,
+    "plugins/alpha/ave-package.json": `${JSON.stringify({ schemaVersion: 2, kind: "plugin", name: "alpha", version: "1.0.0", minAppVersion: "0.14.0", hostProtocol: "5", payload: { authority: auth, artifact: RELEASE } })}\n`,
     ...(options.hook ? HOOK : {}),
   };
 }
@@ -146,22 +145,25 @@ describe("checkpoint two (§18.7.3)", () => {
 });
 
 describe("a moved minimum app version", () => {
+  const withMinimum = (minAppVersion: string, capabilities?: string[]): Record<string, string> => Object.fromEntries(
+    Object.entries(pluginFiles({ capabilities })).map(([path, text]) => [path, text.replaceAll('"0.14.0"', JSON.stringify(minAppVersion))]));
+
   it.each(["0.15.0", "0.13.0"])("applies by itself when %s is the only change", async (minAppVersion) => {
-    await edit(pluginFiles({ minAppVersion }));
+    await edit(withMinimum(minAppVersion));
     const [candidate] = await harness.service.updateCandidates(new Set(["team"]));
     expect(candidate?.facts.consent).toEqual([]);
     await expect(harness.service.applyUpdate(target, automatic)).resolves.toEqual({ state: "applied" });
   });
 
   it("next to a new right asks and lists only the right", async () => {
-    await edit(pluginFiles({ minAppVersion: "0.15.0", capabilities: ["notes:read", "notes:write"] }));
+    await edit(withMinimum("0.15.0", ["notes:read", "notes:write"]));
     await expect(harness.service.applyUpdate(target, automatic)).resolves.toEqual({ state: "superseded" });
     expect((await harness.service.planUpdate(KEY)).consentDelta.map((entry) => entry.field)).toEqual(["authority.capabilities"]);
   });
 
   it("is not offered when this Ave does not meet it", async () => {
     const before = harness.installed.get("alpha");
-    await edit(pluginFiles({ minAppVersion: "99.0.0" }));
+    await edit(withMinimum("99.0.0"));
     expect(await harness.service.updates()).toEqual([]);
     expect(await harness.service.updateCandidates(new Set(["team"]))).toEqual([]);
     await expect(harness.service.applyUpdate(target, automatic)).resolves.toEqual({ state: "superseded" });
