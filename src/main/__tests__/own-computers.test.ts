@@ -543,6 +543,22 @@ describe("jobs from a paired computer", () => {
     };
   }
 
+  it("leaves a job of one way waiting when Ave quits and the other way ends its own", async () => {
+    const { office, computer, folder } = await withFolder();
+    const { runs, jobs, notify, loseFolders, start } = await withTunnel(office);
+    await start("first");
+    await start("second");
+    await vi.waitFor(() => expect(runs).toHaveLength(2));
+    const from = office.work.peer(computer.id);
+    assert(from);
+    await jobs.start(from, folder, "third", "waits");
+    jobs.close();
+    loseFolders();
+    notify();
+    expect(jobs.list("remote").map(({ state }) => state)).toEqual(["TASK_STATE_CANCELED", "TASK_STATE_CANCELED"]);
+    expect(jobs.list(computer.id)).toMatchObject([{ state: "TASK_STATE_SUBMITTED", text: "waits" }]);
+  });
+
   it("ends a job with the permission it came in under, also when the same computer is permitted again at once", async () => {
     const { office } = await withFolder();
     const { tunnel, runs, jobs, notify, reopen, start } = await withTunnel(office);

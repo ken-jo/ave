@@ -339,6 +339,8 @@ async function main() {
     | Awaited<ReturnType<typeof createTailnetPairedSharingRuntime>>
     | undefined;
   let ownComputers: Awaited<ReturnType<typeof createOwnComputers>> | undefined;
+  // Before the hooks that createOwnComputers registers: a job that a closing way ends must not make room for one that waits.
+  registerShutdownHook("own-computer-jobs", () => ownComputers?.close());
   let tailnetPairedSharingBootstrapUnavailable = false;
   let tailnetSharingOwnerService:
     | ReturnType<typeof createTailnetSharingOwnerService>
@@ -448,8 +450,6 @@ async function main() {
     log.error({ err }, "telegram connection service failed to initialize (continuing boot)");
   }
   if (isAppQuitRequested()) return;
-
-  registerShutdownHook("own-computer-jobs", () => ownComputers?.close());
 
   const { registerIpcHandlers } = await desktop.ipc().catch((cause: unknown) => {
     throw new DesktopIpcLoadError("Could not load desktop IPC", { cause });
