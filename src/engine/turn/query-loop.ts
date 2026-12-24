@@ -1726,9 +1726,10 @@ export async function queryLoop(
       // Persisted results preserve replay pairing even though intercepted errors have no live tool card.
       for (const tc of pendingToolCallsCapped) {
         if (!tc.invalidInput) continue;
-        const content = t("be_conversationLoop.toolCallInvalidArguments", {
-          excerpt: tc.invalidInput.raw,
-        });
+        const cutOff = stopReason === "max_tokens" && tc === pendingToolCalls.at(-1);
+        const content = cutOff
+          ? t("be_conversationLoop.toolCallCutOff")
+          : t("be_conversationLoop.toolCallInvalidArguments", { excerpt: tc.invalidInput.raw });
         noteFirstBrowserResult(tc.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tc.id,
@@ -1738,6 +1739,7 @@ export async function queryLoop(
         }));
         allToolCalls.push({ name: tc.name, input: {}, result: content });
         refusedToolCalls += 1;
+        toolErrorsRun += 1;
         decide({
           kind: "tool_call.invalid_arguments",
           branch: tc.invalidInput.reason,

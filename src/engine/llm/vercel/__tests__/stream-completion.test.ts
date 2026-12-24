@@ -373,3 +373,30 @@ describe("provider stream completion", () => {
     });
   });
 });
+
+// The fallback chain repeats a failed turn. A second repeat inside the SDK multiplies the requests of an outage.
+describe("requests one turn sends when the provider fails", () => {
+  const overloaded = { error: { message: "Overloaded", type: "server_error", code: 503 } };
+  const sendTurn = async (respond: () => Response) => {
+    const transport = vi.fn<typeof fetch>(async () => respond());
+    const provider = new VercelUnifiedProvider("groq", "fixture-key", "https://gateway.invalid/v1", transport, { getRetiredModelId: noRetirementEvidence });
+    return { events: await collect(provider.streamTurn(TURN_PARAMS)), requests: transport.mock.calls.length };
+  };
+
+  it("does not repeat a request whose open stream reports a transient error", async () => {
+    const opening = { ...CHAT_TEXT_CHUNK, choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }] };
+    const { events, requests } = await sendTurn(() => new Response(
+      [opening, overloaded].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join(""),
+      { headers: { "content-type": "text/event-stream" } },
+    ));
+    expect(requests).toBe(1);
+    expect(events).toEqual([expect.objectContaining({
+      type: "error", error: "Overloaded", providerError: expect.objectContaining({ statusCode: 503, isRetryable: true }),
+    })]);
+  });
+
+  it("still repeats a request that fails before the stream opens", async () => {
+    const { requests } = await sendTurn(() => Response.json(overloaded, { status: 503, headers: { "retry-after-ms": "1" } }));
+    expect(requests).toBe(3);
+  });
+});

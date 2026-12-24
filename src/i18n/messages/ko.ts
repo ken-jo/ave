@@ -932,6 +932,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_conversationLoop.endedAfterRepeatedRefusals": "여기서 멈췄습니다. 승인할 사람이 없어 같은 {name} 호출이 {count}번 거부되었습니다. 그 전에 한 일은 그대로 남아 있고, 거부된 단계는 아직 남아 있어 사람이나 저장된 규칙이 필요합니다.",
   "be_conversationLoop.toolRoundLimitExceeded": "(도구 실행 라운드 한도 초과)",
   "be_conversationLoop.toolCallInvalidArguments": "이 호출의 인자가 올바른 JSON 객체가 아니어서 실행하지 않았습니다. 인자 객체 전체를 한 번에 담아 다시 호출하세요. 전달된 내용은 다음과 같습니다: {excerpt}",
+  "be_conversationLoop.toolCallCutOff": "이 호출이 완성되기 전에 답변이 출력 한도에 도달해 실행하지 않았습니다. 더 짧은 호출로 다시 보내거나, 작업을 여러 번의 작은 호출로 나누세요.",
   "be_conversationLoop.nonKeyboardSlashCommandBlocked": "비키보드 출처의 slash command는 실행하지 않습니다.",
   "be_conversationLoop.cmdNewConversation": "새 대화를 시작합니다.",
   "be_conversationLoop.cmdRememberUsage": "사용법: /remember <content to remember>",
