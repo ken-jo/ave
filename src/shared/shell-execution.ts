@@ -96,7 +96,7 @@ export interface ShellExecutionFacts {
   guestPosixPaths?: true;
   /** Effective POSIX working directory sealed by the confirmed guest execution route. */
   guestCwd?: string;
-  /** Allow mode only: whether this folder holds no repository yet, so `git init` there needs nobody's answer. */
+  /** Allow mode only: whether this folder holds no repository yet, so `git init` or `git clone` there needs nobody's answer. */
   holdsNoRepository?: (folder: string, bare: boolean) => boolean;
   /** Set only for an unsandboxed host route: an observed cd may still fail at execution. */
   hostCdFaults?: true;
@@ -255,6 +255,17 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     const absent = knownUnset || (part.operator.startsWith(":") && value === "");
     return part.operator.endsWith("-") ? absent ? "operand" : "value" : absent ? "empty" : "operand";
   };
+  // `$(mktemp -d)` names a folder nobody has yet, so in Allow mode its template stands for it: no such path exists before the command.
+  const newTemporaryFolder = (statement: ShellStatement, state: ShellState): string | undefined => {
+    const [only, ...others] = statement.kind === "sequence" ? statement.statements : [statement];
+    const body = others.length === 0 && only !== undefined ? only : statement;
+    if (facts.holdsNoRepository === undefined || body.kind !== "command" || body.assignments.length > 0 || body.redirects.length > 0 || state.functions.has("mktemp")) return undefined;
+    const [program, option, template, ...rest] = body.words.map((word) => expandWord(word, state) ?? null);
+    if (program !== "mktemp" || option !== "-d" && option !== "--directory" || rest.length > 0 || template === null) return undefined;
+    if (template !== undefined) return /^\/[^\s*?[\]]*X{6,}$/u.test(template) ? template : undefined;
+    const base = state.variables.has("TMPDIR") && !state.unsetVariables.has("TMPDIR") ? state.variables.get("TMPDIR") : "/tmp";
+    return base !== undefined && /^\/[^\s*?[\]]*$/u.test(base) ? posix.join(base, "tmp.XXXXXXXXXX") : undefined;
+  };
   const expandWord = (word: ShellWord, state: ShellState): string | undefined => {
     let output = "";
     for (const part of word.parts) {
@@ -276,7 +287,11 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         const value = choice === "operand" ? expandWord(part.operand, state) : choice === "value" ? state.variables.get(part.name) : choice === "empty" ? "" : undefined;
         if (value === undefined || (!part.quoted && /[ \t\n*?\[\]]/.test(value))) return undefined;
         output += value;
-      } else if (part.kind === "substitution" || part.kind === "arithmetic-data") {
+      } else if (part.kind === "substitution") {
+        const folder = part.process ? undefined : newTemporaryFolder(part.body, state);
+        if (folder === undefined) return undefined;
+        output += folder;
+      } else if (part.kind === "arithmetic-data") {
         return undefined;
       } else if (part.kind === "pattern") return undefined;
       else decline(part.reason, word);
@@ -647,6 +662,8 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       if (target === undefined) decline("unresolved working-directory destination", effective.words[1]);
       if (state.cwd === null && !isAbsolute(target)) decline("working directory is unresolved", targetWord);
       const label = targetWord?.source.raw ?? head;
+      // errexit ends the shell at a failed cd outside a condition.
+      const leaves = state.errexit === true && !context.condition;
       if (guest) {
         if (physical) decline("cannot resolve working-directory destination", targetWord);
         const destination = resolveGuestShellPath(target, state.cwd);
@@ -656,7 +673,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
         changed.cwd = destination;
         changed.variables.set("PWD", destination);
         // Existence and search permissions are unknown without workload filesystem access.
-        return [{ state: changed, status: "success" }, { state, status: "failure" }];
+        return leaves ? [{ state: changed, status: "success" }] : [{ state: changed, status: "success" }, { state, status: "failure" }];
       }
       const modeledTarget = modelShellPath(target, { dialect: "bash", location: state.cwd ?? undefined }).nativePath;
       if (modeledTarget === undefined) decline("working-directory namespace is unresolved", targetWord);
@@ -685,7 +702,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       const observedDirectory = observed === "directory";
       if (facts.hostCdFaults !== true) {
         // Another process can create the destination before execution.
-        return !observedDirectory || filesystemMayChange
+        return !leaves && (!observedDirectory || filesystemMayChange)
           ? [{ state: changed, status: "success" }, { state, status: "failure" }]
           : [{ state: changed, status: "success" }];
       }
@@ -694,13 +711,13 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       const success: StateResult = { state: changed, status: "success" };
       // On a fault path a directory that failed to open stays missing until something may have changed.
       if (state.cdFault?.some((missing) => within(missing, destination)) && !filesystemMayChange) {
-        const failed: StateResult[] = state.errexit && !context.condition ? [] : [{ state, status: "failure" }];
+        const failed: StateResult[] = leaves ? [] : [{ state, status: "failure" }];
         return state.cdFault.length === 1 ? failed : [success, ...failed];
       }
       // On Windows a spelling with `..` is unobserved; from a plain local-drive cwd its lexical ancestor is still the cwd's own ancestor.
       const ancestor = state.cwd !== null && within(destination, state.cwd)
         && (observedDirectory || process.platform === "win32" && observed === "unknown" && isPlainLocalDrivePath(state.cwd));
-      if (ancestor || state.errexit && !context.condition) return [success];
+      if (ancestor || leaves) return [success];
       // Every other cd forks, on a fault path too: a removed working directory keeps resolving relative operands from its old path,
       // and a directory link or a second removal can fail any later destination.
       if (filesystemMayChange) {

@@ -365,6 +365,13 @@ describe("recorded guest commands with this computer's own isolation switched of
     expect(ran, result?.content).toBe(true);
   });
 
+  it("clones into and works in a folder the same command makes fresh", async () => {
+    const command = "set -e\ncd /tmp && rm -rf e2e && mkdir e2e && cd e2e\nexport GIT_SSH_COMMAND=\"ssh -o StrictHostKeyChecking=no\"\ngit clone ssh://git@localhost/git/project repo 2>&1 | tail -1\ncd repo\ngit config user.email t@t; git config user.name t\ngit checkout -b main 2>/dev/null || git checkout main\necho x > index.html\ngit add . && git commit -qm main\ngit push origin main 2>&1 | tail -2";
+    const { result, ran } = await run(command, { "/": ["app", "tmp"], "/tmp": [], "/app": ["src"] });
+    expect(ran, result?.content).toBe(true);
+    expect((await run("git --git-dir=/git/project update-ref -d refs/heads/main", { "/git/project": ["HEAD"] })).result?.is_error).toBe(true);
+  });
+
   it.each([
     ["the broker offers no listing", undefined], ["the guest shows nothing", {}], ["a repository is there", { "/git/project": ["HEAD", "hooks"] }],
   ] as const)("a bare repository is refused with its cause when %s", async (_name, folders) => {

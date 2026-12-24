@@ -79,6 +79,30 @@ describe("a new repository on this computer", () => {
     expect(inFolder(command, nothing, "strict")).toMatchObject(protectedPath);
   });
 
+  const COMMIT = "git add . && git -c user.email=t@t -c user.name=t commit -qm main";
+  const holding = (folder: string) => (cwd: string) => { mkdirSync(join(cwd, folder, ".git"), { recursive: true }); };
+  it.each<[string, (cwd: string) => void]>([
+    ["git clone ssh://git@localhost/git/project repo", nothing], ["git clone -q --depth 1 -b main https://example.test/a/project.git", nothing], ["git clone --bare /srv/project store", nothing],
+    [`set -e\nrm -rf e2e && mkdir e2e && cd e2e\ngit clone ssh://git@localhost/git/project repo 2>&1 | tail -1\ncd repo\ngit config user.email t@t; git config user.name t\ngit checkout -b main 2>/dev/null || git checkout main\n${COMMIT}\ngit push origin main 2>&1 | tail -2`, nothing],
+    [`set -e\ngit init -q work && cd work\ngit remote add origin ssh://git@localhost/git/project\n${COMMIT}\ngit branch -M main\ngit push -qu origin main`, nothing],
+    [`set -e\nD=/tmp/ave-recorded-none/pushtest\nrm -rf "$D"; mkdir -p "$D"\ncd "$D"\ngit init -q .\n${COMMIT}`, nothing],
+    [`set -e\nD=$(mktemp -d)\ncd "$D"\ngit init -q .\n${COMMIT}`, nothing], ["cd \"$(mktemp -d)\" && git init", holding(".")], ["git clone /srv/project \"$(mktemp -d /tmp/look.XXXXXX)/copy\"", nothing],
+    [`set -e\nrm -rf again\ngit init -q again\ncd again\n${COMMIT}`, holding("again")],
+  ])("%s asks nobody in Allow mode", (command, prepare) => {
+    expect(inFolder(command, prepare)).toMatchObject({ decision: "allow" });
+    expect(inFolder(command, prepare, "auto").decision).toBe("ask");
+  });
+
+  it.each<[string, (cwd: string) => void]>([
+    ["git clone x repo", holding("repo")], ["git clone --template=mine x repo", nothing], ["git clone -c core.hooksPath=/tmp/h x repo", nothing], ["git clone -u ./serve x repo", nothing],
+    ["git init app && cd app && git config core.sshCommand ./run", nothing], ["git init app && cd app && git submodule add x y", nothing], ["git init app && git commit -qm x", holding(".")],
+    ["cd app && git commit -qm x", holding("app")], ["rm -r app; git init app", holding("app")], ["rm -rf other; git init app", holding("app")],
+    ["TMPDIR=$WHERE; cd \"$(mktemp -d)\" && git init", nothing], ["mktemp() { echo app; }; cd \"$(mktemp -d)\" && git init", nothing],
+    ["git init app && cp hook app/.git/hooks/pre-commit", nothing], ["D=.git; mkdir -p \"$D/hooks\"", nothing], ["D=.git; git init app; mkdir -p \"$D/hooks\"", nothing], ["D=/tmp/x; mkdir -p \"$D\"", nothing], ["F=.git/config; echo x > \"$F\"", nothing],
+  ])("%s still asks", (command, prepare) => {
+    expect(inFolder(command, prepare)).toMatchObject(protectedPath);
+  });
+
   it("does the same in PowerShell", () => {
     expect(inFolder("git init", nothing, "allow", "powershell").decision).toBe("allow");
     expect(inFolder("git init", (cwd) => mkdirSync(join(cwd, ".git")), "allow", "powershell")).toMatchObject(protectedPath);

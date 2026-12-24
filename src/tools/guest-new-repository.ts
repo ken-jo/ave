@@ -13,13 +13,19 @@ export async function guestFoldersWithoutRepository(input: {
 }): Promise<(folder: string, bare: boolean) => boolean> {
   const asked = new Map<string, { folder: string; bare: boolean }>();
   const key = (folder: string, bare: boolean) => `${bare ? "bare" : "work-tree"}:${folder}`;
-  if (/\bgit\b/u.test(input.command) && /\binit\b/u.test(input.command)) {
+  if (/\bgit\b/u.test(input.command) && /\b(?:init|clone)\b/u.test(input.command)) {
     inspectPosixShellPermissionPaths(input.command, input.cwd, { dialect: "bash", environment: {}, guestPosixPaths: true, guestCwd: input.cwd,
       holdsNoRepository: (folder, bare) => { asked.set(key(folder, bare), { folder, bare }); return false; } });
   }
   let calls = 0;
+  const listings = new Map<string, Promise<Set<string> | undefined>>();
   /** The folder's own entry names, or undefined when the guest cannot show all of them. */
-  const list = async (path: string): Promise<Set<string> | undefined> => {
+  const list = (path: string): Promise<Set<string> | undefined> => {
+    const known = listings.get(path) ?? readListing(path);
+    listings.set(path, known);
+    return known;
+  };
+  const readListing = async (path: string): Promise<Set<string> | undefined> => {
     calls += 1;
     const request = { path, depth: 1, limit: LIST_LIMIT };
     const grant = issueBrokeredToolExecutionGrant({ capability: input.capability, toolName: "list_files", normalizedInput: request,
