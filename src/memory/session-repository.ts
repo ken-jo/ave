@@ -8,6 +8,7 @@ import { stripStagedEnvelopeTags } from "../shared/staged-origins.js";
 import { readBoundedTextWindow } from "../shared/bounded-tool-output.js";
 import { ToolOutputArtifactStore } from "./tool-output-artifact-store.js";
 import { deleteCodeCheckpoints } from "./code-checkpoints.js";
+import { deleteHeldResults } from "./held-results.js";
 import { MAX_TOOL_RESULT_ARTIFACT_BYTES, MAX_TOOL_OUTPUT_PREVIEW_CHARS, normalizeToolOutputArtifactInfo, type ToolOutputCapture, type ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
 import { isValidSessionId } from "../shared/session-id.js";
 import type { BackgroundShellHandle, BackgroundShellRecovery } from "../shared/shell-tasks.js";
@@ -17,6 +18,8 @@ import { errorMessage } from "../shared/error-message.js";
 import { syncExistingFile, writeUtf8FileAtomic, writeUtf8FileAtomicSync, isMissingPathError, syncExistingFileSync } from "../lib/atomic-file.js";
 import { isSessionTaskItem, type SessionTaskItem } from "../shared/session-tasks.js";
 import { isSessionGoal, type SessionGoal } from "../shared/session-goal.js";
+import { type ChatRouteRef, isChatRouteRef } from "../shared/chat-route.js";
+import { normalizeModelPick, type ModelPick } from "../shared/orchestrator.js";
 import { createLogger } from "../lib/logger.js";
 import { aveHome } from "../shared/ave-home.js";
 import { sessionStorePath } from "../shared/session-store-path.js";
@@ -378,6 +381,10 @@ export interface SessionMetadata {
   tasks?: SessionTaskItem[];
   // Persist goal revival rounds so restart cannot reset the budget.
   goal?: SessionGoal;
+  /** The conversation's own model route; absent follows Settings. */
+  chatRoute?: ChatRouteRef;
+  /** Why it runs there, when the orchestrator or the person picked. */
+  modelPick?: ModelPick;
 }
 
 function asTerminalA2ATaskState(value: unknown): A2AProjectedTaskState | undefined {
@@ -829,6 +836,8 @@ export function normalizeSessionMetadata(raw: Record<string, unknown>): SessionM
     subAgentSuspensionPrompt,
     tasks: tasks.length > 0 ? tasks : undefined,
     goal,
+    chatRoute: isChatRouteRef(raw.chatRoute) ? raw.chatRoute : undefined,
+    modelPick: normalizeModelPick(raw.modelPick),
     archivedAt: typeof raw.archivedAt === "string" ? raw.archivedAt : undefined,
     unreadSince: typeof raw.unreadSince === "string" ? raw.unreadSince : undefined,
     paneTabId: typeof raw.paneTabId === "string" && raw.paneTabId.length > 0 ? raw.paneTabId : undefined,
@@ -2444,6 +2453,7 @@ export class SessionRepository {
   protected async deleteSessionArtifacts(sessionId: string): Promise<void> {
     await withFileLock(this.sessionMetadataLockPath(sessionId), async () => {
       await deleteCodeCheckpoints(sessionId);
+      await deleteHeldResults(sessionId);
       for (const dir of [join(this.sessionsDir, sessionId), join(this.checkpointsDir, sessionId), join(this.aveDir, "diff-cache", sessionId)]) {
         const remove = () => rm(dir, { recursive: true, force: true });
         await platformHost.retryTransientLock(remove, 3);

@@ -31,7 +31,7 @@ case "$phase/$target" in
       exec xvfb-run -a node scripts/published-release-updater.mjs linux
     '
     ;;
-  prior/mac|prior/win)
+  prior/mac)
     node scripts/published-release-updater.mjs "$target"
     ;;
   *) exit 1 ;;

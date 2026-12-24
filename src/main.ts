@@ -27,11 +27,13 @@ import { createLogger } from "./lib/logger.js";
 import { installTurnEventLoopTrace } from "./lib/event-loop-trace.js";
 import { bootstrapErrorForLog } from "./main/bootstrap-error-log.js";
 import { projectRoot } from "./main/main-paths.js";
+import { desktopProxy } from "./boot/desktop-proxy-sessions.js";
 import { applyRuntimeAppIcon, runEarlyBootEnv } from "./main/early-boot-env.js";
 import { isBackgroundWindowRuntime } from "./main/e2e-window-presentation.js";
 import { defaultAveHome, getAveHomePrivacyFailure } from "./shared/ave-home.js";
 import { ensureCorporateCaInjected } from "./main/corp-ca-runtime.js";
 import { readPersistedCorpCaConfigSync } from "./main/persisted-corp-ca.js";
+import { windowsNativeCallsError } from "../scripts/lib/windows-locked-executable.mjs";
 import { DesktopImportError, DesktopIpcLoadError, loadMainStartupDependencies, observeStartupImport } from "./main/startup-dependencies.js";
 import { markPreBoot } from "./main/pre-boot-timing.js";
 import { logStartStep } from "./main/start-step-log.js";
@@ -94,6 +96,9 @@ const log = createLogger("ave");
 // must not fail here, before the anchor gives the process a directory again.
 const launchCwd = execModeRequested(process.argv) ? process.cwd() : null;
 runEarlyBootEnv(launchCwd === null);
+// Watches for sessions from here on. Some exist before the settings are read and get the proxy setting then; until that point
+// the boot only shows the splash page and serves its own files, so nothing of Ave's goes out on the other route.
+desktopProxy();
 const preLockHomeUnavailable = getAveHomePrivacyFailure()?.category === "helper-unavailable";
 
 /**
@@ -183,6 +188,8 @@ async function main() {
     if (win) await showStartupSplash(win);
     // A missing protected home cannot hold the host lock or store service state. Keep the window available for the restart notice.
     if (preLockHomeUnavailable) {
+      const cause = windowsNativeCallsError();
+      if (cause) throw new DesktopIpcLoadError("Could not load the native calls the home check needs", { cause });
       updateSplashStatus("shellExecution.homePrivacyHelperUnavailable");
       return null;
     }
@@ -726,7 +733,8 @@ if (!gotSingleInstanceLock) {
     installHtmlPreviewPartitionBlock();
     void main().catch(async (error) => {
       retireWindowsDesktopPathFacts();
-      const ipcLoadFailed = error instanceof DesktopIpcLoadError;
+      // Without its native calls Ave can verify neither home nor configuration, so neither is at fault.
+      const ipcLoadFailed = error instanceof DesktopIpcLoadError || windowsNativeCallsError() !== undefined;
       if (isAppQuitRequested()) {
         // Deferred imports can outlive resource startup and its cancellation signal.
         const { signal } = resourceStartupController;

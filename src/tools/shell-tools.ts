@@ -103,6 +103,7 @@ import { createPowerShellParserResponse, writePowerShellParserText, type PowerSh
 import { containedCommandLengthRefusal } from "./contained-command-length.js";
 import { hasVerifiedHostRead, holdVerifiedShellInputs, verifiedShellEnvironment, verifiedShellExecution, verifiedShellLaunchRefusal, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
 import { resolveTrustedPowerShellExecutable } from "../shared/powershell-executable.js";
+import { adoptOfferedWindowsInstallation } from "../shared/verified-executable.js";
 import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from "../shared/powershell-startup-policy.js";
 import {
   validateShellWorkingDirectory,
@@ -4559,11 +4560,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     if (disposableExecution && ctx.verifiedShellCommand !== undefined) {
       return { output: "Verified shell commands require a native host execution route.", isError: true };
     }
-    const cwdViolation = validateShellWorkingDirectory(
+    const cwdViolation = withWindowsRuntimePathFacts(() => validateShellWorkingDirectory(
       resolvedCwd,
       ctx.cwd,
       ctx.extraAllowedDirectories,
-    );
+    ));
     if (cwdViolation) {
       const kind = cwdViolation.startsWith("Sensitive")
         ? "sensitive-path"
@@ -4597,7 +4598,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     let hostSpawnAuthorization: HostShellSpawnAuthorization | undefined;
     const authorizeHostSpawn = (): void => {
       if (ctx.hostShellExecutionPermit || !disposableExecution && requiresExplicitHostShellApproval(hostShellPlan, "powershell")) {
-        const spawnAuthorization = consumeHostShellExecutionPermitForSpawn({
+        const spawnAuthorization = withWindowsRuntimePathFacts(() => consumeHostShellExecutionPermitForSpawn({
           permit: ctx.hostShellExecutionPermit,
           plan: hostShellPlan,
           toolName: "powershell",
@@ -4616,7 +4617,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           allowedDirectories: process.platform === "win32"
             ? () => canonicalizeHostShellAllowedDirectories(ctx.extraAllowedDirectories)
             : canonicalizeHostShellAllowedDirectories(ctx.extraAllowedDirectories),
-        });
+        }));
         if (spawnAuthorization === undefined) {
           if (authorizeShellStart(hostShellPlan) === "route-changed") throw new ConversationShellRouteChangedError();
           throw new Error(HOST_SHELL_AUTHORIZATION_REVOKED_ERROR);
@@ -4640,7 +4641,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     const mxcCwdIdentity = parsesInMxc && process.platform === "win32"
       ? ctx.windowsContainerShellCwd !== undefined ? ctx.windowsContainerShellCwd
         : ctx.hostShellExecutionPermit !== undefined ? hostShellPermitDirectoryIdentity(ctx.hostShellExecutionPermit)
-          : captureShellWorkingDirectoryIdentity(resolvedCwd)
+          : withWindowsRuntimePathFacts(() => captureShellWorkingDirectoryIdentity(resolvedCwd))
       : undefined;
     const markMxcTiming = parsesInMxc ? startMxcPowerShellTiming() : undefined;
     // A command that ends before its own launch still gets its row in the chat.
@@ -4670,6 +4671,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         }
         protectedReadPayload = protectedRead;
       }
+      if (preCardAst === undefined && mxcCwdIdentity != null) await adoptOfferedWindowsInstallation(ctx.abortSignal);
       const parsed = preCardAst ?? (mxcCwdIdentity != null
         ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
         : await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined));
@@ -4678,7 +4680,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     } catch (error) {
       if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError) throw error;
       return notStarted({ output: `PowerShell parser failed: ${(error as Error).message}`, isError: true,
-        metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }, parsesInMxc ? "container-refused" : "denied");
+        metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }, ctx.abortSignal?.aborted ? "cancelled-before-start" : parsesInMxc ? "container-refused" : "denied");
     }
     const structuralViolation = validatePowerShellAstStructure(commandAst);
     if (structuralViolation !== null) {
@@ -4689,7 +4691,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     // A shell held to its folder never gets the repository around it.
     const enclosingRepository = protectedReadPayload !== undefined ? protectedReadPayload.enclosingRepository
       : hostShellPlan.substrate === "mxc" && !unattendedShellProfileOf(boundarySessionOf(ctx)) ? await discoverEnclosingRepository(ctx.cwd, policyCwd, ctx.abortSignal) : undefined;
-    const commandPathViolation = findPowerShellAstPathViolation(
+    const commandPathViolation = withWindowsRuntimePathFacts(() => findPowerShellAstPathViolation(
       protectedReadPayload?.resolvedAst ?? commandAst,
       policyCwd,
       ctx.cwd,
@@ -4701,7 +4703,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         : undefined,
       enclosingRepository?.root,
       ctx.windowsNativeInvocation,
-    );
+    ));
     // The host preflight raised an unknown operand or analysis limit to the floor, and the user admitted it.
     const floorAdmitted = hostShellPlan.mode === "plain" && hostShellPlan.platform === "win32" && ctx.shellAnalysisLimitAdmitted === true &&
       (commandPathViolation?.kind === "analysis-limit" || commandPathViolation?.unresolvedOperand === true);
@@ -4769,7 +4771,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
           return notStarted(mxcSpawnFailure("protected read command changed before launch"), "container-refused");
         }
         if (protectedReadPayload && (mxcCwdIdentity.realpath !== protectedReadPayload.cwdIdentity.realpath
-          || !matchesShellWorkingDirectoryIdentity(resolvedCwd, protectedReadPayload.cwdIdentity))) {
+          || !withWindowsRuntimePathFacts(() => matchesShellWorkingDirectoryIdentity(resolvedCwd, protectedReadPayload.cwdIdentity)))) {
           return notStarted({ output: protectedReadPayload.refusal, isError: true }, "denied");
         }
         const currentGit = powerShellMxcLinkedReadScope(containerShellAllowedDirectories(spawnCwd, ctx.extraAllowedDirectories), protectedReadPayload !== undefined);
@@ -5663,10 +5665,10 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
   try {
     const pinned = pinnedContainerParses.get(parse);
     if (pinned === undefined || pinned.capability !== detectMxcShellCapability()) return;
-    const cwdIdentity = captureShellWorkingDirectoryIdentity(parse.cwd);
+    const cwdIdentity = withWindowsRuntimePathFacts(() => captureShellWorkingDirectoryIdentity(parse.cwd));
     if (cwdIdentity === undefined) return;
     const cwd = cwdIdentity.realpath;
-    const physicalProject = admitMxcGitDiscoveryProject(project, cwd);
+    const physicalProject = withWindowsRuntimePathFacts(() => admitMxcGitDiscoveryProject(project, cwd));
     let proof = proveContainedVariableReads(parse, project);
     // Only a read outside the project pays for the enclosing repository and its scan.
     const enclosingRepository = proof?.violation?.kind === "sandbox-boundary" && !unattendedShellProfileOf(pinned.sessionId)
@@ -5683,13 +5685,15 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
     const sandboxHome = createSandboxProcessHome();
     home = sandboxHome;
     const boundary = createAveHomeBoundarySnapshot(pinned.sessionId);
-    const readPolicy = getBuiltinShellReadPolicy([cwd, ...writePaths, sandboxHome.path, ...linked.reads], undefined, sandboxHome.path, boundary, "mxc");
-    const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withLocalityDecision(getDefaultSensitiveWriteDenyPaths));
-    const { filesystem, vacantWriteDenies } = powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite);
-    const policy = boundary.run(() => observeMxcShellFilesystem({ cwd, filesystem, sandboxHome: sandboxHome.path,
+    const readPolicy = withWindowsRuntimePathFacts(() =>
+      getBuiltinShellReadPolicy([cwd, ...writePaths, sandboxHome.path, ...linked.reads], undefined, sandboxHome.path, boundary, "mxc"));
+    const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
+    const { filesystem, vacantWriteDenies } = withWindowsRuntimePathFacts(() =>
+      powerShellMxcFilesystem([...writePaths, sandboxHome.path], readPolicy, sensitiveDenyWrite));
+    const policy = withWindowsRuntimePathFacts(() => boundary.run(() => observeMxcShellFilesystem({ cwd, filesystem, sandboxHome: sandboxHome.path,
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
       ...(enclosingRepository === undefined ? {} : { enclosingRepository, enclosingReads: proof.enclosingReads }),
-      protectedReadScan: scan, assertWorkingDirectory }));
+      protectedReadScan: scan, assertWorkingDirectory })));
     const prepared: PreparedPowerShellVariableRead = {
       ...pinned, ...proof, cwdIdentity, filesystem, scan, boundary, policy, refusal,
       ...(enclosingRepository === undefined ? {} : { enclosingRepository }),
@@ -5749,6 +5753,8 @@ export async function parsePowerShellAstBeforeCard(
   const capability = detectMxcShellCapability();
   if (capability === undefined) return undefined;
   const contained = isWindowsContainerShell(plan);
+  // This parse runs in a container on either plan. The installation check comes before its budget.
+  await adoptOfferedWindowsInstallation(signal);
   // Non-candidates keep the three-second budget and may settle earlier than an abort-and-wait parse.
   const budgetMs = contained
     ? preCardParseBudgetForTestMs ?? (isContainedVariableReadCandidate(command)
@@ -6227,16 +6233,15 @@ async function spawnPowerShellInMxc(
   let deniedWriteRows: readonly string[] = [];
   const cwd = cwdIdentity.realpath;
   const assertWorkingDirectory = (): void => {
-    // A parser launch checks in the warm path-facts session its launch preparation holds.
-    const matches = (): boolean => matchesShellWorkingDirectoryIdentity(requestedCwd, cwdIdentity);
-    if (!(parserResponse !== undefined ? withWindowsRuntimePathFacts(matches) : matches())) throw new HostShellDirectoryHoldError();
+    // Each synchronous check of this launch asks afresh, in the process's one path-facts session.
+    if (!withWindowsRuntimePathFacts(() => matchesShellWorkingDirectoryIdentity(requestedCwd, cwdIdentity))) throw new HostShellDirectoryHoldError();
   };
   try {
     const sandboxHome = protectedRead?.claimHome() ?? parserResponse?.home ?? createSandboxProcessHome();
     failurePrefix = "";
     lifecycle.defer(() => sandboxHome.cleanup());
     const physicalProject = parserResponse === undefined && projectDirectory !== undefined
-      ? admitMxcGitDiscoveryProject(projectDirectory, cwd) : undefined;
+      ? withWindowsRuntimePathFacts(() => admitMxcGitDiscoveryProject(projectDirectory, cwd)) : undefined;
     parserResponse?.homeReady?.(sandboxHome.path);
     markParserTiming?.("home-ready");
     assertWorkingDirectory();
@@ -6257,7 +6262,8 @@ async function spawnPowerShellInMxc(
     const hostHome = process.env["USERPROFILE"] ?? process.env["HOME"];
     // One Ave home boundary snapshot serves this command's read policy and its container grants.
     const boundarySnapshot = protectedRead?.boundary ?? createAveHomeBoundarySnapshot(sessionId);
-    const readPolicy = getBuiltinShellReadPolicy([cwd, ...sandboxWritePaths, ...runtimeReadPaths, ...(verified === undefined ? [] : [verified.executable])], hostHome, sandboxHome.path, boundarySnapshot, "mxc");
+    const readPolicy = withWindowsRuntimePathFacts(() =>
+      getBuiltinShellReadPolicy([cwd, ...sandboxWritePaths, ...runtimeReadPaths, ...(verified === undefined ? [] : [verified.executable])], hostHome, sandboxHome.path, boundarySnapshot, "mxc"));
     markParserTiming?.("read-policy-ready");
     policyNotices = [...readPolicy.policyNotices, ...savedSessionReadNotices(readPolicy.withheldSessionReadRoot, commandReadPaths)];
     const egress = openEgressInvocation(
@@ -6271,9 +6277,11 @@ async function spawnPowerShellInMxc(
     // controls, .vscode, .husky, .envrc, …) and Ave's permission,
     // approval and egress grant stores. Ranking keeps a deny inside a granted
     // directory as read-only (existing) or denied (absent).
-    const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () => withLocalityDecision(getDefaultSensitiveWriteDenyPaths));
+    const sensitiveDenyWrite = await runWithSandboxWritePreflight(signal, () =>
+      withWindowsRuntimePathFacts(() => withLocalityDecision(getDefaultSensitiveWriteDenyPaths)));
     markParserTiming?.("sensitive-write-floor-ready");
-    const { filesystem, vacantWriteDenies, narrowedWriteRoots } = powerShellMxcFilesystem(sandboxWritePaths, readPolicy, sensitiveDenyWrite);
+    const { filesystem, vacantWriteDenies, narrowedWriteRoots } =
+      withWindowsRuntimePathFacts(() => powerShellMxcFilesystem(sandboxWritePaths, readPolicy, sensitiveDenyWrite));
     policyNotices = [...policyNotices, ...withheldWriteNotices(narrowedWriteRoots)];
     if (protectedRead && JSON.stringify(filesystem) !== JSON.stringify(protectedRead.filesystem)) {
       throw new MxcProtectedReadCoverageError(new Error("Container read scope changed"));
@@ -6311,7 +6319,7 @@ async function spawnPowerShellInMxc(
       ...(protectedRead === undefined ? {} : { protectedReadScan: protectedRead.scan, preparedReadPolicy: protectedRead.policy }),
       // A parser launch runs no command code, so its rows are scoped to its working directory and HOME: an empty folder
       // before the card, the project after consent (write roots outside the project are left out of that scope).
-      ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path], holdPathFactsSession: true } : {}),
+      ...(parserResponse !== undefined ? { rowScope: [cwd, sandboxHome.path] } : {}),
       ...(physicalProject === undefined ? {} : { gitDiscovery: { project: physicalProject, vacantWriteDenies } }),
     }, lifecycle));
     signal?.throwIfAborted();

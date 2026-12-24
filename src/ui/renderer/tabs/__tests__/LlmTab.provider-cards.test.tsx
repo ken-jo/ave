@@ -3,15 +3,11 @@ import { useState } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { assert, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from "vitest";
-import { installMockAveApi, makeMockAveNamespace, mockJudgeGet, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
+import { installMockAveApi, makeMockAveNamespace, type MockAveApi } from "../../../../../test/renderer/mock-ave-api.js";
 import { deferred } from "../../../../../test/renderer/helpers.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { llmModelListCacheKey, type LlmModelListCache, type LlmModelListRequest, type LlmModelListResult } from "../../../../shared/llm-model-list.js";
-import {
-  marketplaceProviderPresetSecretKey,
-  type MarketplaceInstalledProviderPreset,
-  type MarketplaceProviderModelDiscoveryPolicy,
-} from "../../../../shared/marketplace-package-assets.js";
+import type { MarketplaceInstalledProviderPreset, MarketplaceProviderModelDiscoveryPolicy } from "../../../../shared/marketplace-package-assets.js";
 import type { SubscriptionProviderView } from "../SubscriptionProvidersSection.js";
 import { subscriptionRuntimeDescriptor } from "../../../../shared/subscription-runtime.js";
 import { TEST_IDS } from "../../../../shared/test-ids.js";
@@ -51,19 +47,6 @@ const NO_PRESETS: readonly MarketplaceInstalledProviderPreset[] = [];
 
 /** The endpoint the custom provider is configured with. */
 const CUSTOM_ENDPOINT = "http://localhost:30000/v1";
-
-const SUMMARY_MODEL = {
-  vendor: "claude", model: "summary-model",
-  route: { vendor: "claude", baseUrl: "https://summary.example.test/v1", credentialScope: "llm.apiKey.claude" },
-} satisfies SystemSubagentModelRef;
-
-const PRESET_SUMMARY_MODEL = {
-  vendor: "openai-compatible", model: "summary-model",
-  route: {
-    vendor: "openai-compatible", baseUrl: "https://preset.example.test/v1", credentialScope: marketplaceProviderPresetSecretKey("preset-summary"),
-    marketplaceProviderPresetId: "preset-summary",
-  },
-} satisfies SystemSubagentModelRef;
 
 function preset(
   providerId: string,
@@ -608,165 +591,6 @@ describe("LlmTab provider cards", () => {
     expect(within(menu).getByTestId("llm-tab:add-provider-item:deepseek")).toBeVisible();
   });
 
-  async function pickCompactionModel(label: string) {
-    const trigger = screen.getByTestId("compaction-model");
-    await waitFor(() => expect(trigger).toBeEnabled());
-    openMenu(trigger);
-    await screen.findByTestId("model-picker-list");
-    const option = onEachTab(() => screen.queryByRole("option", { name: new RegExp(label) }) ?? undefined);
-    assert.exists(option);
-    fireEvent.click(option);
-  }
-
-  function offerCompactionModels(models: SystemSubagentModelRef[] = [SUMMARY_MODEL]) {
-    const readSnapshot = mockJudgeGet();
-    window.ave.permission.judgeGet = vi.fn(async () => {
-      const snapshot = await readSnapshot();
-      return {
-        ...snapshot,
-        settings: { ...snapshot.settings, model: null },
-        modelOptions: models,
-      };
-    });
-  }
-
-  it("refreshes compaction model choices after an independent evaluator change", async () => {
-    const api = makeApi();
-    const listeners = new Set<() => void>();
-    Object.assign(window.ave.permission, { onConfigChanged: vi.fn((listener: () => void) => {
-      listeners.add(listener); return () => { listeners.delete(listener); };
-    }) });
-    offerCompactionModels();
-    await renderTab(api);
-    await waitFor(() => expect(screen.getByTestId("compaction-model")).toBeEnabled());
-    offerCompactionModels([]);
-    act(() => { for (const listener of listeners) listener(); });
-    await waitFor(() => expect(window.ave.permission.judgeGet).toHaveBeenCalled());
-    openMenu(screen.getByTestId("compaction-model"));
-    await screen.findByRole("listbox");
-    expect(screen.queryByRole("option", { name: /summary-model/ })).toBeNull();
-  });
-
-  it.each(["chatgpt-plan", "claude-code", "kimi-code"] as const)("enables the compaction picker on %s", async (provider) => {
-    installSubscription([], {}, { kind: "subscription", provider });
-    const api = makeApi();
-    offerCompactionModels();
-    await renderTab(api);
-    await waitFor(() => expect(screen.getByTestId("compaction-model")).toBeEnabled());
-    await pickCompactionModel("summary-model");
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: SUMMARY_MODEL } }));
-    expect(screen.queryByTestId("compaction-model-save")).toBeNull();
-  });
-
-  it("rolls back a failed immediate compaction selection and follows authoritative broadcasts", async () => {
-    const api = makeApi();
-    offerCompactionModels();
-    await renderTab(api);
-    api.updateSettings.mockRejectedValueOnce(new Error("unavailable"));
-    await pickCompactionModel("summary-model");
-    await waitFor(() => expect(screen.getByText("압축 모델을 저장하지 못했습니다. 입력한 내용은 유지됩니다. 다시 시도하세요.")).toHaveAttribute("role", "alert"));
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent(t("compactionSettings.currentModel"));
-    await act(async () => { await api.updateSettings({ llm: { pinnedModels: [] } }); });
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent(t("compactionSettings.currentModel"));
-  });
-
-  it("saves a separate provider model and clears it to follow the current model", async () => {
-    const { api } = profileApi({}, { hasApiKey: storedKeysFor("openai") });
-    offerCompactionModels();
-    await renderTab(api);
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent(t("compactionSettings.currentModel"));
-    await pickCompactionModel("summary-model");
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: SUMMARY_MODEL } }));
-    await pickCompactionModel(t("compactionSettings.currentModel"));
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: null } }));
-  });
-
-  it("keeps a disconnected compaction model visible with an unavailable warning", async () => {
-    const { api } = profileApi({ compactionModelSelection: { vendor: "claude", model: "missing-summary" } });
-    await renderTab(api);
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent("missing-summary");
-    expect(await screen.findByTestId("compaction-model-unavailable")).toHaveTextContent("선택한 압축 모델을 사용할 수 없습니다. 사용 가능한 모델을 고르거나 현재 채팅 모델 따르기로 바꾼 뒤 압축하세요.");
-    expect(screen.queryByTestId("compaction-model-save")).toBeNull();
-  });
-
-  it("keeps the saved compaction destination when only the chat provider changes", async () => {
-    const { api } = profileApi({ provider: "openai-compatible", compactionModelSelection: PRESET_SUMMARY_MODEL });
-    offerCompactionModels([PRESET_SUMMARY_MODEL]);
-    await renderTab(api);
-    expect(await screen.findByTestId("compaction-model-destination")).toHaveTextContent("https://preset.example.test/v1");
-    await act(async () => { await api.updateSettings({ llm: { provider: "openai" } }); });
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent("summary-model");
-    expect(screen.getByTestId("compaction-model-destination")).toHaveTextContent("https://preset.example.test/v1");
-    expect(screen.queryByTestId("compaction-model-unavailable")).toBeNull();
-    expect(screen.queryByTestId("compaction-model-save")).toBeNull();
-  });
-
-  it("saves the exact destination when separate routes offer the same model", async () => {
-    const alternate = {
-      ...PRESET_SUMMARY_MODEL,
-      route: {
-        ...PRESET_SUMMARY_MODEL.route, baseUrl: "https://alternate.example.test/v1",
-        marketplaceProviderPresetId: "alternate-summary", credentialScope: marketplaceProviderPresetSecretKey("alternate-summary"),
-      },
-    };
-    const { api } = profileApi({});
-    offerCompactionModels([PRESET_SUMMARY_MODEL, alternate]);
-    await renderTab(api);
-    await pickCompactionModel("alternate.example.test");
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: alternate } }));
-    expect(screen.getByTestId("compaction-model-destination")).toHaveTextContent("https://alternate.example.test/v1");
-    expect(screen.queryByText(alternate.route.credentialScope)).toBeNull();
-  });
-
-  it("keeps a saved endpoint unavailable when another endpoint offers the same model", async () => {
-    const changed = { ...PRESET_SUMMARY_MODEL, route: { ...PRESET_SUMMARY_MODEL.route, baseUrl: "https://changed.example.test/v1" } };
-    const { api } = profileApi({ compactionModelSelection: PRESET_SUMMARY_MODEL });
-    offerCompactionModels([changed]);
-    await renderTab(api);
-    expect(await screen.findByTestId("compaction-model-unavailable")).toBeVisible();
-    expect(screen.getByTestId("compaction-model-destination")).toHaveTextContent("https://preset.example.test/v1");
-    await pickCompactionModel("changed.example.test");
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: changed } }));
-    await waitFor(() => expect(screen.queryByTestId("compaction-model-unavailable")).toBeNull());
-  });
-
-  it("shows the endpoint without URL credentials or query parameters", async () => {
-    const selected = {
-      ...SUMMARY_MODEL,
-      route: { ...SUMMARY_MODEL.route, baseUrl: "https://account:private-password@summary.example.test/v1?token=private-token#fragment" },
-    };
-    const { api } = profileApi({ compactionModelSelection: selected });
-    offerCompactionModels([selected]);
-    await renderTab(api);
-    expect(await screen.findByTestId("compaction-model-destination")).toHaveTextContent("https://summary.example.test/v1");
-    expect(document.body.textContent).not.toContain("private-password");
-    expect(document.body.textContent).not.toContain("private-token");
-  });
-
-  it("shows the configured project and location for a project-authenticated route", async () => {
-    const selected = {
-      vendor: "vertex-ai" as const, model: "summary-model",
-      route: {
-        vendor: "vertex-ai" as const, baseUrl: "", credentialScope: "llm.apiKey.vertex-ai",
-        vertexProject: "summary-project", vertexLocation: "us-central1",
-      },
-    };
-    const { api } = profileApi({ compactionModelSelection: selected });
-    offerCompactionModels([selected]);
-    await renderTab(api);
-    expect(await screen.findByTestId("compaction-model-destination")).toHaveTextContent("summary-project / us-central1");
-  });
-
-  it("keeps an unresolved legacy compaction choice visible until replaced", async () => {
-    const { api } = profileApi({ compactionModel: "legacy-summary", compactionModelRoute: '["subscription","codex"]' });
-    await renderTab(api);
-    expect(screen.getByTestId("compaction-model")).toHaveTextContent("legacy-summary");
-    expect(await screen.findByTestId("compaction-model-unavailable")).toBeVisible();
-    await pickCompactionModel(t("compactionSettings.currentModel"));
-    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ llm: { compactionModelSelection: null } }));
-  });
-
-
   it("enables fallback save only for a complete changed chain", async () => {
     const api = makeApi();
     const view = await renderTab(api, { fallbackOpen: true });
@@ -801,28 +625,40 @@ describe("LlmTab provider cards", () => {
     expect(setFallbackChain).toHaveBeenLastCalledWith([{ provider: "openai", model: "draft-model", midConversation: true }]);
   });
 
-  it("disables the incompatible fallback provider while a marketplace route is active", async () => {
-    const api = makeApi();
-    await renderTab(api, { fallbackOpen: true, marketplaceProviderPresetId: "fixture-preset", fallbackChain: [{ provider: "openai", model: "draft-model" }] });
+  it("shows why the custom provider cannot be a fallback while a marketplace route is active", async () => {
+    const api = profileApi({
+      vendors: { openai: { model: "gpt-5.4" }, "openai-compatible": { model: "own-model", baseUrl: "https://models.example/v1" } },
+    }, { hasApiKey: storedKeysFor("openai", "openai-compatible") }).api;
+    const setFallbackChain = vi.fn();
+    await renderTab(api, { setFallbackChain, fallbackOpen: true, marketplaceProviderPresetId: "fixture-preset", fallbackChain: [{ provider: "openai", model: "draft-model" }] });
     const fallback = screen.getByTestId("fallback-chain-section");
     expect(within(fallback).getByRole("status")).toHaveTextContent("마켓플레이스 공급자를 사용하는 동안에는 사용자 지정 공급자를 대체 모델 목록에 추가할 수 없습니다.");
-    const [providerPicker] = within(fallback).getAllByRole("combobox");
-    assert.exists(providerPicker);
-    openMenu(providerPicker);
-    expect(await screen.findByRole("option", { name: getVendorOption("openai-compatible").label })).toHaveAttribute("aria-disabled", "true");
+    const trigger = within(fallback).getByRole("combobox");
+    expect(trigger).toHaveTextContent("draft-model");
+    openMenu(trigger);
+    fireEvent.click(await screen.findByTestId("model-picker-tab:api:openai-compatible"));
+    const own = screen.getByRole("option", { name: /own-model/ });
+    expect(own).toHaveAttribute("aria-disabled", "true");
+    expect(own).toHaveTextContent(t("modelPicker.notForThisJob"));
+    fireEvent.click(own);
+    expect(setFallbackChain).not.toHaveBeenCalled();
   });
 
-  it("offers the catalog in release order in the fallback chooser without a key", async () => {
-    const api = makeApi();
-    await renderTab(api, { hasKey: false, model: "", fallbackOpen: true, fallbackChain: [{ provider: "claude", model: "" }] });
+  it("offers a connected provider's catalog in release order as fallback, and saves provider and model together", async () => {
+    const api = makeApi({ hasApiKey: storedKeysFor("claude") });
+    const setFallbackChain = vi.fn();
+    await renderTab(api, { setFallbackChain, hasKey: false, model: "", fallbackOpen: true, fallbackChain: [{ provider: "openai", model: "saved-elsewhere", midConversation: true }] });
     await settleModelListRequests();
-    const fallback = screen.getByTestId("fallback-chain-section");
-    openMenu(within(fallback).getAllByRole("combobox")[1]!);
+    const trigger = within(screen.getByTestId("fallback-chain-section")).getByRole("combobox");
+    expect(trigger).toHaveTextContent("saved-elsewhere");
+    openMenu(trigger);
+    // The saved entry keeps its place although its provider is not connected.
+    expect(screen.getByRole("option", { name: /saved-elsewhere/ })).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByTestId("model-picker-tab:api:claude"));
     const ids = [...document.querySelectorAll('[role="option"] [data-model-id]')].map((node) => node.getAttribute("data-model-id"));
     expect(ids).toEqual(catalogChatModelIds("claude"));
-    expect(ids).toEqual(expect.arrayContaining(["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-1"]));
-    expect(document.querySelector('[role="option"][aria-selected="true"]')).toBeNull();
-    expect(api.listLlmModels).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("option", { name: new RegExp(ids[0]!) }));
+    expect(setFallbackChain).toHaveBeenCalledWith([{ provider: "claude", model: ids[0], midConversation: true }]);
   });
 
   it("offers only catalog models in release order on a newly connected route", async () => {

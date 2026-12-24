@@ -136,10 +136,19 @@ jobs:
         run: |
           set -euo pipefail
           bash .github/scripts/published-release-smoke.sh smoke "$INSTALLER_TARGET" 2>&1 | tee published-evidence/smoke.log
-      - name: Observe the prior installed client's exact update offer
+      - name: Observe the exact update offer of the prior macOS or Linux client
+        if: matrix.target != 'win'
         run: |
           set -euo pipefail
           bash .github/scripts/published-release-smoke.sh prior "$INSTALLER_TARGET" 2>&1 | tee published-evidence/prior.log
+      # By default Git Bash makes the user the owner of files its child processes create, so an installer
+      # started from it fails the check for a protected install folder.
+      - name: Observe the exact update offer of the prior Windows client
+        if: matrix.target == 'win'
+        shell: pwsh
+        run: |
+          node scripts/published-release-updater.mjs win 2>&1 | Tee-Object -FilePath published-evidence/prior.log
+          exit $LASTEXITCODE
       - name: Smoke-launch the current Windows ZIP
         if: matrix.target == 'win'
         run: |

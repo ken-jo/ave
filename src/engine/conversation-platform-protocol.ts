@@ -55,6 +55,7 @@ interface ConversationToolEndOwnerDetail {
   readonly executionPlan?: HostShellExecutionPlanAuditProjection;
   readonly uiPayload?: McpUiPayload;
   readonly browserPreview?: BrowserPreviewImage;
+  readonly safetyFilter?: ToolCallMeta["safetyFilter"];
 }
 
 interface ConversationAssistantRound {
@@ -341,6 +342,8 @@ export function createPlatformConversationEventSink(
 export type SharedConversationProjectionEvent =
   | { readonly kind: "turn.started" }
   | { readonly kind: "assistant.text.delta"; readonly text: string }
+  /** The whole text of the current round, in place of what its deltas showed. */
+  | { readonly kind: "assistant.text.replaced"; readonly text: string }
   | { readonly kind: "tool.state"; readonly state: "running" | "completed" | "failed" | "cancelled"; readonly hostDenial?: "headless-host-rule-required" | "no-approver" }
   | {
     readonly kind: "approval.waiting-local";
@@ -364,6 +367,8 @@ export function projectSharedConversationEvent(
       return undefined;
     case "assistant.text.delta":
       return { kind: "assistant.text.delta", text: event.text };
+    case "assistant.text.replaced":
+      return { kind: "assistant.text.replaced", text: event.ownerDetail.text };
     case "tool.started":
       return { kind: "tool.state", state: "running" };
     case "tool.completed":

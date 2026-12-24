@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  basicAuthorization,
   bypassesProxy,
+  clearRejectedProxyCredentials,
   createUpstreamProxyRouter,
   describeUpstreamProxy,
   environmentProxyConfigured,
   environmentProxyFor,
   limitConcurrency,
+  markProxyCredentialsRejected,
   parseProxyUrl,
   parseStoredProxyCredentials,
   upstreamRoutesFor,
@@ -197,12 +200,29 @@ describe("upstreamRoutesFor", () => {
     expect(await upstreamRoutesFor(manual, https(host))).toMatchObject({ source: "manual-bypass", routes: [{ kind: "direct" }] });
   });
 
-  it("off: direct, whatever the environment says", async () => {
-    const result = await upstreamRoutesFor(deps({ settings: { mode: "off" }, envVars: { HTTPS_PROXY: "http://p:1" } }), https("example.com"));
-    expect(result.routes).toEqual([{ kind: "direct" }]);
-    expect(result.source).toBe("off");
+  it("holds back a password the proxy refused, for cached routes too, until it is cleared", async () => {
+    const settings = { ...DEFAULT_UPSTREAM_PROXY, mode: "manual" as const, manualUrl: "http://proxy.test:3128" };
+    let password = "old";
+    const upstream = createUpstreamProxyRouter({
+      settings: () => settings, env: () => ({}),
+      manualCredentials: async () => ({ username: "u", password, origin: "http://proxy.test:3128" }),
+    });
+    const refused = { routes: [], reason: "the proxy did not accept the user name or password" };
+    try {
+      expect(await upstream.router(https("example.com"))).toMatchObject({ routes: [{ auth: { username: "u", password: "old" } }] });
+      markProxyCredentialsRejected("proxy.test", 3128, basicAuthorization({ username: "u", password: "old" }));
+      expect(await upstream.router(https("example.com"))).toMatchObject(refused);
+      expect(await upstream.router(https("other.example"))).toMatchObject(refused);
+      // Another password is not the refused one.
+      password = "new";
+      upstream.invalidate();
+      expect(await upstream.router(https("example.com"))).toMatchObject({ routes: [{ auth: { username: "u", password: "new" } }] });
+      password = "old";
+      upstream.invalidate();
+      clearRejectedProxyCredentials();
+      expect(await upstream.router(https("example.com"))).toMatchObject({ routes: [{ auth: { username: "u", password: "old" } }] });
+    } finally { clearRejectedProxyCredentials(); }
   });
-
   it("system with a proxy environment: the environment decides, with credentials, NO_PROXY and the trusted opt-in", async () => {
     const env = { https_proxy: "http://u:p%40ss@proxy.test:3128", no_proxy: ".internal.test", HTTP_PROXY: "" };
     const resolveProxy = vi.fn(async () => "DIRECT");
@@ -371,7 +391,7 @@ describe("createUpstreamProxyRouter", () => {
   });
 
   it("reads the settings live: a mode change applies on the next lookup after invalidate()", async () => {
-    let settings: UpstreamProxySettings = { ...DEFAULT_UPSTREAM_PROXY, mode: "off" };
+    let settings: UpstreamProxySettings = { ...DEFAULT_UPSTREAM_PROXY, mode: "system" };
     const { router, invalidate } = createUpstreamProxyRouter({ ...deps(), settings: () => settings });
     expect(await router(https("example.com"))).toEqual({ routes: [{ kind: "direct" }] });
     settings = { ...settings, mode: "manual", manualUrl: "http://m.test:3128" };

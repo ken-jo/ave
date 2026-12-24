@@ -21,7 +21,7 @@ describe("MemoryReviewerService", () => {
     await expect(service.review("recap", "history", { recapCaller: recap })).resolves.toBe("compact");
     await expect(service.review("capture", "memory", { recapCaller: recap })).resolves.toBe("active");
     expect(resolve).toHaveBeenCalledTimes(1);
-    expect(recap).toHaveBeenCalledWith("history", expect.objectContaining({ maxTokens: 1_200 }));
+    expect(recap).toHaveBeenCalledWith("history", expect.objectContaining({ maxTokens: 4_000 }));
     expect(active).toHaveBeenCalledTimes(1);
   });
 

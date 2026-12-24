@@ -198,6 +198,28 @@ export const SETTINGS = {
   openFile: "ave:settings:open-file",
   pickDirectory: "ave:settings:pick-directory",
   updated: "ave:settings:updated",
+  // The decision models the user added. Adding, testing and removing need a user gesture; `settings:update` refuses the key.
+  decisionModels: "ave:settings:decision-models",
+  decisionModelAdd: "ave:settings:decision-model-add",
+  decisionModelCheck: "ave:settings:decision-model-check",
+  decisionModelRemove: "ave:settings:decision-model-remove",
+  orchestrator: "ave:settings:orchestrator",
+  orchestratorSet: "ave:settings:orchestrator-set",
+  safetyFilter: "ave:settings:safety-filter",
+  safetyFilterSet: "ave:settings:safety-filter-set",
+  // What the safety filter held back: the person reads it, and showing it to the model needs their gesture.
+  heldResult: "ave:settings:held-result",
+  heldResultAnswer: "ave:settings:held-result-answer",
+  chatRoute: "ave:settings:chat-route",
+} as const;
+
+/** Models for the model server on this computer. What changes something there needs a user gesture. */
+export const LOCAL_MODELS = {
+  status: "ave:local-models:status",
+  offers: "ave:local-models:offers",
+  download: "ave:local-models:download",
+  cancel: "ave:local-models:cancel",
+  remove: "ave:local-models:remove",
 } as const;
 
 export const MARKETPLACE = {
