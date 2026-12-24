@@ -1,5 +1,5 @@
 import { existsSync, promises as fs, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ENCRYPTION, OAUTH_KEY, observeOAuth } from "../../../__tests__/support/content-evidence-fixture.js";
 import { PROVIDER_PRESET, registerSupplementalMutationAdmissionFixture, reopenRecovery, retainProvider, stagedMessaging } from "../../../__tests__/support/mutation-admission-fixture.js";
@@ -293,6 +293,24 @@ describe("content inventory loss", () => {
       expect(second.getSavedMarketplaceContentSelection().status).toBe("verified");
       expect(second.getSaved("marketplace").installedProviderPresets).toMatchObject(preset ? [PROVIDER_PRESET] : []);
       expect(await backups()).toEqual([]);
+    }));
+
+    // Any save under a hold stored the marker, and until 0.16 its backup was named as if the file had been damaged.
+    it.each([
+      ["a document that does not parse", "corrupt", "{", "unavailable"],
+      ["a document that is no object", "corrupt", "[]", "unavailable"],
+      ["selections that do not read", "recovery", JSON.stringify({ marketplace: { contentSelections: { "provider:fixture-router": 1 } } }), "unavailable"],
+      ["whole settings under the old name", "corrupt", "{}", "verified"],
+      ["whole settings", "recovery", "{}", "verified"],
+    ])("reads a stored marker beside a backup of %s", (_backup, kind, bytes, status) => withHome(async () => {
+      await writeAuthorityFileAtomicAtPath(`${settingsFilePath(fixture.root)}.${kind}-fixture.bak`, bytes);
+      await writeSettings({ marketplaceContentRecoveryRequired: true });
+      const first = new SettingsService(options());
+      expect(first.getSavedMarketplaceContentSelection().status).toBe(status);
+      await first.patch({ chat: { autoCompact: false } });
+      expect(persistedMarker()).toBe(status === "verified" ? undefined : true);
+      expect(new SettingsService(options()).getSavedMarketplaceContentSelection().status).toBe(status);
+      expect(await backups()).toContain(`${basename(settingsFilePath(fixture.root))}.${kind}-fixture.bak`);
     }));
 
     // Ave 0.10 and older kept these selections in the settings only. No package stands behind them, so a hold that hid them would let the
