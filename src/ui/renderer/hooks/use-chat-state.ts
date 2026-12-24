@@ -25,6 +25,7 @@ import {
   type ChatEntry,
   type ChatStreamEvent,
 } from "../../../lib/chat-stream-state.js";
+import { isTurnStartEntry } from "../utils/classify-turn-entries.js";
 import { formatLlmStatusMessage } from "../../../lib/llm-status-message.js";
 import { debugLog, isDebugStreamEnabled } from "../../../lib/debug-stream.js";
 import { formatIpcError, resolveIpcErrorKey } from "../format-ipc-error.js";
@@ -723,7 +724,11 @@ export function useChatState(
       setStreaming(true);
     }
     assistantRoundRef.current = null;
-    setEntries((current) => (current.length === 0 ? loaded : current));
+    setEntries((current) => {
+      // Rows without the message that began them are the end of a turn that the history already holds. Only notices are in no history.
+      if (loaded.length === 0 || current.some(isTurnStartEntry)) return current;
+      return [...loaded, ...current.filter(({ kind }) => kind === "system")];
+    });
   }, [setStreaming, releaseActiveStream]);
 
   const truncateToEntry = useCallback((entryIndex: number) => {
