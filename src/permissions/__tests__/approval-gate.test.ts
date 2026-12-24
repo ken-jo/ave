@@ -816,6 +816,21 @@ describe("ApprovalGate", () => {
     await pending;
   });
 
+  it("reads whose conversation keeps the answer as it is stored, and tells the card nothing of it", async () => {
+    const wc = makeMockWebContents();
+    const gate = new ApprovalGate(testSurface(wc));
+    let conversation: string | undefined = "conversation";
+    const req = makeRequest({ sessionId: "helper", answerSessionId: () => conversation });
+    const pending = gate.requestAndWait(req);
+    const [sent] = sentApprovalCards<ApprovalRequest>(wc);
+    expect(sent).not.toHaveProperty("answerSessionId");
+    expect(gate.getRequestSnapshot(req.id)).toMatchObject({ sessionId: "helper", answerSessionId: "conversation" });
+    conversation = undefined;
+    expect(gate.getRequestSnapshot(req.id)?.answerSessionId).toBe("helper");
+    gate.resolveFromDesktopRenderer(req.id, { requestId: req.id, choice: "deny-once", nonce: sent?.nonce, hmac: sent?.hmac }, testSurface(wc));
+    await pending;
+  });
+
   it("webContents.send is called with the correct channel and payload shape", async () => {
     const wc = makeMockWebContents();
     const gate = new ApprovalGate(testSurface(wc));

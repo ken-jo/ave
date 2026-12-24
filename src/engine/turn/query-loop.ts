@@ -24,7 +24,7 @@ import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendo
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
-import { isOwnComputerJob, type ChatInputOrigin } from "../../shared/chat-origin.js";
+import { isUntaintedToolTrustOrigin, isOwnComputerJob, type ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RequestAnchor } from "../../tools/pipeline/rationale-control.js";
@@ -57,7 +57,7 @@ import { withoutRepeatedTail } from "./repeated-tail.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
-import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type floorComesFromFileReads, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
+import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type conversationAnswersHold, type floorComesFromFileReads, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
 import { compactRearmGrowth, contextBudgetForCurrentRuntime, requestPressure, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
@@ -169,6 +169,8 @@ export async function queryLoop(
       /** Rule "Work after reading": the run-turn facts of {@link onlyFileReadsAddedContent} joined with the loop's current ones. */
       onlyFileReadsAddedContent?: (current: Pick<Parameters<typeof onlyFileReadsAddedContent>[0],
         "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookOtherContent">) => boolean;
+      /** {@link conversationAnswersHold} joined with the loop's current facts. */
+      conversationAnswersHold?: (current: Pick<Parameters<typeof conversationAnswersHold>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin">) => boolean;
       /** Rule "Reading in Allow mode": the run-turn facts of {@link floorComesFromFileReads} joined with the loop's current ones. */
       floorComesFromFileReads?: (current: Pick<Parameters<typeof floorComesFromFileReads>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookExternalContent">) => boolean;
       /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
@@ -2011,6 +2013,9 @@ export async function queryLoop(
         appendedToolResultIds.add(tr.tool_use_id);
       };
       let pendingToolResult = Promise.resolve();
+      const conversationAnswers = bounds.conversationAnswersHold?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin })
+        ? self.conversationAnswers(bounds.onlyFileReadsAddedContent?.({ trustOrigin: isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin,
+          approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent }) === true) : undefined;
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),
           onToolResult: async (result) => {
@@ -2099,7 +2104,8 @@ export async function queryLoop(
             currentTaskStep: mergedText.trim().slice(0, 2048) ||
               `Assistant round ${roundIndex}: ${toolUsesForExecutor.map((tool) => tool.name).join(", ").slice(0, 2048)}`,
             onTurnDirectoryGrant: (path) => self.addTurnAdditionalDirectory(path),
-            onSessionDirectoryGrant: (path) => self.addSessionAdditionalDirectory(path),
+            onSessionDirectoryGrant: (path, work) => conversationAnswers === undefined ? self.addSessionAdditionalDirectory(path, work) : conversationAnswers.allowFolder(path, work),
+            ...(conversationAnswers === undefined ? {} : { conversationAnswers }),
           },
       } satisfies ConversationExecuteOptions;
       const orderedMetaToolHandler: InterceptedMetaToolHandler | undefined =

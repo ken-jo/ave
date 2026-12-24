@@ -957,6 +957,7 @@ export async function authorizeToolInvocation(
         // A forced card is graded for display only: it carries the verdict, never a rule basis.
         const forcedCardVerdict = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal === true && !isDirectRuleAsk(permissionResult.reasonCode) && !permissionResult.pipelineRequest?.userOwnedSurface
           ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionFloorCode(permissionResult.reasonCode)) : undefined;
+        const { conversationAnswers: answers, approvalMemory } = invocationPermissionContext;
         const approvalRequestId = context.cardRequestId ?? randomUUID();
         const approvalCard = services.permissionManager ? openPendingAnswerCard(services.permissionManager, permissionResult,
           () => checkCurrentPermission?.() ?? { decision: "deny", reason: "Permission manager is unavailable" }, "stale-refused",
@@ -1001,6 +1002,10 @@ export async function authorizeToolInvocation(
           ...(approvalPolicyEpoch !== undefined && permissionResult.pipelineRequest?.shellConversationSubject !== undefined &&
               permissionResult.pipelineRequest.shellConversationGranted !== true && !context.hostTerminalReapproval
             ? { shellConversationSubject: permissionResult.pipelineRequest.shellConversationSubject, shellConversationPolicyEpoch: approvalPolicyEpoch } : {}),
+          // A helper's card stands in its conversation: the answers that are looked up for the whole conversation are kept there.
+          ...(answers !== undefined && (permissionResult.pipelineRequest?.shellConversationSubject !== undefined
+              || isProjectFileEdit(tool) && approvalMemory?.kind === "key" && !approvalMemory.key.startsWith("apply_patch-delete:"))
+            ? { answerSessionId: () => answers.sessionIds().at(-1) } : {}),
           ...(hostShellExecutionPermitBinding === undefined || !hostShellRequiresExplicitApproval ? {} : { hostShellExecutionPermitBinding }),
           ...(isGitBashHostPlan(hostShellExecutionPermitBinding?.plan) && exactRulePassesUnsandboxedShellAsk(hostShellExecutionPermitBinding?.plan) &&
               permissionResult.pipelineRequest?.floor?.code === "sandbox-unavailable" && !permissionResult.pipelineRequest.competingFloor &&
