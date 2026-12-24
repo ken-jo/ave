@@ -5,7 +5,6 @@ import { lstat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
-import { hasStoredMcpOAuthIndex } from "../../data/secret-document-store.js";
 import type { MarketplaceSettings } from "../../data/settings-store.js";
 import { type AtomicFileIdentity, isCommittedAtomicWriteError, isMissingPathError } from "../../lib/atomic-file.js";
 import { isTransientFsLockError } from "../../lib/transient-fs-lock-retry.js";
@@ -760,7 +759,7 @@ function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean, 
     }
     const state = parseSourceState(input.bytes.toString("utf8"), process.platform);
     if (snapshots.some((file) => !file.isFile() || !file.name.endsWith(".json") || !isSourcePin(file.name.slice(0, -5)))) return true;
-    // Pruning keeps the previous pin beside the pin; only an unrecorded snapshot can be history an install retained. A readable
+    // Pruning keeps the previous pin beside the pin; only an unrecorded snapshot can be history an install retained. A missing or
     // empty ledger answers that: extensions and MCP servers leave such snapshots too, and nothing else on disk points to a loss.
     // The syncer names the revision it is publishing before writing its snapshot (SourceSyncer.prepareSnapshotPublication).
     const expected = [state.pinnedCommit, state.previousPin, state.publishing].map((pin) => `${pin}.json`);
@@ -849,12 +848,12 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
       .some((key) => !accountedKeys.has(key))
       || !established && (Object.keys(selectors).length > 0 || settings?.status === "unavailable"
         || settings?.status === "verified" && (settings.declaredKeys ?? []).some((key) => !accountedKeys.has(key)));
-    const ledgerEmpty = synthesized && !ledger?.settingsRevisions?.length && !ledger?.pendingInstall && !ledger?.retiredPayloads.length
+    const ledgerEmpty = (missing || synthesized) && !ledger?.settingsRevisions?.length && !ledger?.pendingInstall && !ledger?.retiredPayloads.length
       && !unresolvedSelectors && ![...recovery, ...repairKeys].some((key) => !accountedKeys.has(key));
     const source = unaccountedSourceEvidence(join(dirname(root), "marketplaces"), established, ledgerEmpty);
     const sealing = request.purpose === "seal";
-    const retainedOAuth = sealing ? hasStoredMcpOAuthIndex(dirname(request.settingsPath))
-      : "retainedOAuth" in request && request.retainedOAuth;
+    // Only refreshMissingInventory can tell a lost Agent Plugin's sign-in from that of an ordinary MCP server.
+    const retainedOAuth = "retainedOAuth" in request && request.retainedOAuth;
     const complete = !payload && !source && (established || !retainedOAuth)
       && (request.purpose === "absence" || request.purpose === "inventory" || !unresolvedSettings)
       && (!sealing || recovery.size === 0)
