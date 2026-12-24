@@ -118,7 +118,7 @@ describe.each([
     const offered = NGROK_INSTALL_GUIDANCE.commands.flatMap((entry, commandIndex) =>
       within(guide).queryByTestId(`ngrok-setup:run-command:${commandIndex}`) ? [entry] : []);
     expect(offered).toEqual([expect.objectContaining({ platforms: [platform] })]);
-    expect(guide.textContent).toContain(offered[0]!.command);
+    expect(guide.textContent).toContain(offered[0]?.command);
     await userEvent.click(within(guide).getByRole("button", { name: t("ngrokSetup.openDownloadPage") }));
     expect(openPage).toHaveBeenLastCalledWith(NGROK_INSTALL_PAGES[platform].download);
   });
