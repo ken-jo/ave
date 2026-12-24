@@ -4138,7 +4138,7 @@ export const en = {
   "pluginDirectoryRead.unauthorized-frame": "Open extension settings in an Ave window.",
   "mainDialog.marketplacePickFolderTitle": "Choose a marketplace or package folder",
   "mainDialog.pluginDisableNotPermitted": "This extension is managed by your organization and cannot be disabled.",
-  "mainDialog.pluginEnableDeferred": "The extension is still stopping. Ave switches it on as soon as its previous process has ended.",
+  "mainDialog.pluginEnableDeferred": "The extension is still stopping. Ave switches it on when the previous process has ended. If it stays off, switch it on again.",
   "appCommandCard.archiveConversation": "Archive conversation {target}?",
   "appCommandCard.deleteConversation": "Delete conversation {target}?",
   "appCommandCard.deleteConversations": "Delete {count} conversations, including {target}?",

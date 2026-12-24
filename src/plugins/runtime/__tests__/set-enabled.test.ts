@@ -587,6 +587,46 @@ export default async function createPlugin() {
       return { met: () => met };
     }
 
+    function failRetirement(runtime: ReturnType<typeof makeRuntime>, phase: "runtime.stop" | "runtime.drain") {
+      const prepare = runtime.prepareRuntimeRetirement.bind(runtime);
+      const run = vi.fn(async () => { throw new Error("forced retirement failure"); });
+      const spy = vi.spyOn(runtime, "prepareRuntimeRetirement").mockImplementation((view, attempt) =>
+        prepare(view, attempt).map(step => step.phase === phase ? { ...step, run } : step));
+      return { run, restore: () => spy.mockRestore() };
+    }
+
+    it("is refused, not promised, when the retirement it waited behind has already failed", async () => {
+      const runtime = makeRuntime();
+      runtime.setGenerationAccess(makeLifecycle(runtime));
+      await runtime.startAll();
+      const retirement = failRetirement(runtime, "runtime.drain");
+      await expect(runtime.setPluginEnabled("se-plugin", false)).rejects.toThrow("generation retirement failed");
+      await vi.waitFor(() => expect(retirement.run).toHaveBeenCalledTimes(4));
+      const refused = await runtime.setPluginEnabled("se-plugin", true).then(() => undefined, (error: unknown) => error);
+      expect(refused).toMatchObject({ message: expect.stringContaining("shutdown is unconfirmed") });
+      expect(refused).not.toHaveProperty("code");
+      expect(retirement.run).toHaveBeenCalledTimes(9);
+      expect(await saved()).toBe(false);
+      expect(runtime.listPluginCards()[0]).toMatchObject({ loadStatus: "failed", active: false });
+      expect(runtime.listPluginCards()[0]?.enableKept).not.toBe(true);
+
+      retirement.restore();
+      await runtime.setPluginEnabled("se-plugin", true);
+      await expect(runtime.call("se_ping")).resolves.toBe("pong");
+    }, 20_000);
+
+    it("is saved as off when it is repeated behind a retirement that then fails", async () => {
+      const { runtime, end } = await keepSwitchOn();
+      const retirement = failRetirement(runtime, "runtime.stop");
+      end();
+      await vi.waitFor(() => expect(retirement.run).toHaveBeenCalledTimes(1));
+      await expect(runtime.setPluginEnabled("se-plugin", true)).rejects.toThrow("shutdown is unconfirmed");
+      expect(await saved()).toBe(false);
+      retirement.restore();
+      await runtime.setPluginEnabled("se-plugin", true);
+      expect(await saved()).toBe(true);
+    }, 20_000);
+
     it("is saved as off when the start is refused and the file is locked once", async () => {
       const { end } = await keepSwitchOn();
       const entry = join(installedDir, "se-plugin", "entry.mjs");
