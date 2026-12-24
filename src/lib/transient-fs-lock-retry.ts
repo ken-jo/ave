@@ -1,6 +1,7 @@
 import { renameSync as fsRenameSync } from "node:fs";
 import { rename as fsRename } from "node:fs/promises";
 import { sleep } from "../shared/abortable-deadline.js";
+import { RENAME_FILE_LOCK_CODES } from "./file-lock-codes.js";
 
 /** Share Windows lock codes and delay curves across sync and async ladders; separate budgets reflect caller blocking. */
 
@@ -23,13 +24,6 @@ export const SYNC_UI_BLOCKING_BUDGET_MS = totalWaitFor(SYNC_UI_BLOCKING_ATTEMPTS
 /** Async retries can outlast slower scanners without blocking, but must remain bounded. */
 export const BACKGROUND_ATTEMPTS = 10;
 export const BACKGROUND_BUDGET_MS = totalWaitFor(BACKGROUND_ATTEMPTS);
-
-/** File-only retries exclude directory errors and ENOENT so missing sources remain distinguishable from locks. */
-export const RENAME_FILE_LOCK_CODES: ReadonlySet<string> = new Set([
-  "EPERM",
-  "EACCES",
-  "EBUSY",
-]);
 
 /** Directory swaps and removal also retry nonempty or existing targets. */
 const DIRECTORY_OP_LOCK_CODES: ReadonlySet<string> = new Set([

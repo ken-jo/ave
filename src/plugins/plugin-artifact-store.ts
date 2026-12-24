@@ -25,7 +25,8 @@ import {
   type LocalCaptureReceipt,
 } from "./plugin-install-receipt.js";
 import { createLogger } from "../lib/logger.js";
-import { RENAME_FILE_LOCK_CODES, retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
+import { RENAME_FILE_LOCK_CODES } from "../lib/file-lock-codes.js";
+import { retryOnTransientFsLock } from "../lib/transient-fs-lock-retry.js";
 import { assertSafeArtifactSlug } from "./plugin-id.js";
 import { PluginUpdateHeldError } from "./plugin-update-held-error.js";
 import {
