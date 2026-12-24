@@ -48,6 +48,9 @@ const EASY = "claude-sonnet-4-5";
 const HARD = "gpt-5.4";
 const PLAN: SubscriptionChatRuntimeSelection = { kind: "subscription", provider: "claude-code", model: "claude-opus-4-5" };
 
+const LIMIT_MS = TOOL_TIMEOUT_POLICY.orchestratorMs;
+const limit = (orchestratorMs: number) => Object.assign(TOOL_TIMEOUT_POLICY, { orchestratorMs });
+
 /** What the judge on 127.0.0.1 was asked, and how it answers. */
 const asked: { state: string; questions: string }[] = [];
 let judge: (response: ServerResponse) => void;
@@ -80,6 +83,8 @@ beforeAll(async () => {
 });
 afterAll(async () => { await transport.close(); server.closeAllConnections(); server.close(); });
 beforeEach(() => {
+  // A busy test computer is no slow judge. Tests that wait for the limit set the real one.
+  limit(10_000);
   asked.length = 0;
   says({ easy: 0.93 });
   vi.mocked(recordModelCallUsage).mockClear();
@@ -87,6 +92,7 @@ beforeEach(() => {
   vi.stubEnv("AVE_HOME", dir);
 });
 afterEach(async () => {
+  limit(LIMIT_MS);
   vi.unstubAllEnvs();
   await cleanupTmpDir(dir);
 });
@@ -202,6 +208,7 @@ describe("a new conversation gets its model by its task", () => {
 
   it("leaves a judge that missed the limit twice in a row alone for a while, and a test answered in time brings it back", async () => {
     const { entry, models, openLoop } = host();
+    limit(LIMIT_MS);
     judge = () => undefined;
     for (let count = 0; count < 2; count += 1) await send(await openLoop(), "Do it.");
     expect(asked).toHaveLength(2);
@@ -300,6 +307,7 @@ describe("a new conversation gets its model by its task", () => {
 
   it("waits one second at most for a judge that does not answer", async () => {
     const { models, openLoop } = host();
+    limit(LIMIT_MS);
     judge = () => undefined;
     const loop = await openLoop();
     const startedAt = performance.now();
@@ -325,6 +333,7 @@ describe("a new conversation gets its model by its task", () => {
   });
 
   it("does not wait longer for a sign-in check that takes its time, on either side", async () => {
+    limit(LIMIT_MS);
     let checked: Promise<boolean> = new Promise(() => undefined);
     const deps = { isSubscriptionConnected: () => checked };
     const plan = host({ orchestrator: { easy: PLAN }, deps });
@@ -1063,25 +1072,20 @@ describe("a sub-agent gets its model by its task", () => {
 
   it("runs one whose judge stays silent on the hard model", async () => {
     const { models, spawn } = await delegating();
+    limit(LIMIT_MS);
     judge = () => undefined;
     await spawn();
     expect(models).toEqual([HARD]);
   });
 
   it("asks for several side by side, so that they share the wait", async () => {
-    const { orchestratorMs } = TOOL_TIMEOUT_POLICY;
-    Object.assign(TOOL_TIMEOUT_POLICY, { orchestratorMs: 10_000 });
-    try {
-      const { models, spawn } = await delegating();
-      const answer = judge;
-      // Nobody gets an answer before all four have asked: one after another would end on the hard model.
-      const waiting: ServerResponse[] = [];
-      judge = (response) => { if (waiting.push(response) === 4) waiting.forEach(answer); };
-      await Promise.all(["a", "b", "c", "d"].map((spawnId) => spawn({ spawnId })));
-      expect(models).toEqual([EASY, EASY, EASY, EASY]);
-      expect(asked).toHaveLength(4);
-    } finally {
-      Object.assign(TOOL_TIMEOUT_POLICY, { orchestratorMs });
-    }
+    const { models, spawn } = await delegating();
+    const answer = judge;
+    // Nobody gets an answer before all four have asked: one after another would end on the hard model.
+    const waiting: ServerResponse[] = [];
+    judge = (response) => { if (waiting.push(response) === 4) waiting.forEach(answer); };
+    await Promise.all(["a", "b", "c", "d"].map((spawnId) => spawn({ spawnId })));
+    expect(models).toEqual([EASY, EASY, EASY, EASY]);
+    expect(asked).toHaveLength(4);
   });
 });
