@@ -47,13 +47,13 @@ describe("a job card", () => {
     expect(screen.getByRole("status")).toHaveTextContent("office에 닿지 않아");
   });
 
-  it("does not wait with a job that was never confirmed once its connection ended, and gives it anew or drops it", async () => {
+  it.each(["not-paired", "not-permitted"] as const)("does not wait with a job that was never confirmed once it is %s, and gives it anew or drops it", async (failure) => {
     const api = { closeGivenJob: vi.fn(async () => ({ ok: true as const })) };
     const onGiveAgain = vi.fn();
-    const card = (again?: () => void) => <GivenJobCard given={{ ...GIVEN, job: null, failure: "not-paired" }} api={api as unknown as OwnComputersApi} onGiveAgain={again} onUseResult={vi.fn()} />;
+    const card = (again?: () => void) => <GivenJobCard given={{ ...GIVEN, job: null, failure }} api={api as unknown as OwnComputersApi} onGiveAgain={again} onUseResult={vi.fn()} />;
     const { rerender } = render(card());
     expect(screen.getByRole("heading")).toHaveTextContent("office에 맡기지 못했습니다");
-    expect(screen.getByRole("status")).toHaveTextContent("새로 연결하면 다시 맡길 수 있습니다");
+    expect(screen.getByRole("status")).toHaveTextContent("연결이나 허용이 끝났고, office에서 이 일을 받았다는 답이 없었습니다. 다시 허용하거나 새로 연결하면 다시 맡길 수 있습니다.");
     expect(screen.queryByRole("button", { name: "다시 맡기기" })).toBeNull();
     expect(screen.getByRole("button", { name: "닫기" })).toBeEnabled();
     rerender(card(onGiveAgain));

@@ -3023,7 +3023,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "givenWork.notReached": "닿지 않음",
   "givenWork.notTaking": "지금은 받지 않음",
   "givenWork.phaseUndelivered": "{name}에 맡기지 못했습니다",
-  "givenWork.undelivered": "연결이 끊겼고, {name}에서 이 일을 받았다는 답이 없었습니다. 새로 연결하면 다시 맡길 수 있습니다.",
+  "givenWork.undelivered": "연결이나 허용이 끝났고, {name}에서 이 일을 받았다는 답이 없었습니다. 다시 허용하거나 새로 연결하면 다시 맡길 수 있습니다.",
   "givenWork.giveAgain": "다시 맡기기",
   "givenWork.connectionOver": "연결 끊김",
   "givenWork.chooseAgain": "{name}에 대한 이 연결은 끝났습니다. 새 연결 키로 다시 연결했다면 여기서 다시 고르세요.",

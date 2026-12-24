@@ -3021,7 +3021,7 @@ export const en = {
   "givenWork.notReached": "Not reached",
   "givenWork.notTaking": "Not taking work now",
   "givenWork.phaseUndelivered": "Not handed over to {name}",
-  "givenWork.undelivered": "The connection ended, and {name} never confirmed this job. Once connected again you can hand it over anew.",
+  "givenWork.undelivered": "The connection or the permission ended, and {name} never confirmed this job. Once it is allowed again or newly connected, you can hand it over again.",
   "givenWork.giveAgain": "Hand over again",
   "givenWork.connectionOver": "Disconnected",
   "givenWork.chooseAgain": "This connection to {name} is over. If it is connected again with a new key, choose it here again.",
