@@ -213,11 +213,11 @@ export async function prepareMxcPosixShellLaunch(input: PreparePosixShellInput, 
     return { environmentPath, environmentSha256: createHash("sha256").update(bytes).digest("hex") };
   })();
   const writeRoots = mandatory.allowWrite.filter(path => grants.readwrite.includes(lookups.canonical(path)));
-  const excluded = gitExclusions(grants);
-  const cleanupGit = mandatory.gitControlSnapshot === undefined ? undefined : await prepareSandboxBareRepositoryCleanup(
-    writeRoots, basename(staging), restrictSandboxGitControlSnapshot(mandatory.gitControlSnapshot, writeRoots,
-      (path, includesChildren) => excluded(path, includesChildren) || newRepositories.some(control => atOrUnder(path, control, foldsCase))),
-  );
+  const cleanupGit = mandatory.gitControlSnapshot === undefined ? undefined : await (async (snapshot) => {
+    const excluded = gitExclusions(grants);
+    return await prepareSandboxBareRepositoryCleanup(writeRoots, basename(staging), restrictSandboxGitControlSnapshot(snapshot, writeRoots,
+      (path, includesChildren) => excluded(path, includesChildren) || newRepositories.some(control => atOrUnder(path, control, foldsCase))));
+  })(mandatory.gitControlSnapshot);
 
   return {
     carvedReadLimitedAt: grants.carvedReadLimitedAt,
