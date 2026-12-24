@@ -144,8 +144,8 @@ test("a chat turn edits and runs an isolated command after reading without a car
       expect(cards, mode).toEqual(index === 0 ? ["bash", "host contact"] : mode === "allow" ? [] : ["host contact"]);
     }
 
-    // A helper of the conversation, after its own read: the command allowed above does not ask. A new isolated command and its edit, which has
-    // no restore point, ask once with the card that can be answered for the conversation.
+    // A helper of the conversation, after its own read: the command allowed above does not ask. A new isolated command asks
+    // once with the card that can be answered for the conversation, and its edit, which can be undone, does not ask.
     cards.length = 0;
     writeFileSync(source, "const a = 1;\n");
     rmSync(join(project, "build"), { recursive: true });
@@ -163,7 +163,7 @@ test("a chat turn edits and runs an isolated command after reading without a car
       }
       expect(existsSync(join(project, "build"))).toBe(true);
     }).toPass({ timeout: 60_000 });
-    expect(cards).toEqual(["agent_spawn", "bash", "edit_file"]);
+    expect(cards).toEqual(["agent_spawn", "bash"]);
     expect(readFileSync(source, "utf8")).toBe("const a = 2;\n");
     // Both have ended: the turn that started the helper gave its answer, and the helper's report was answered.
     await expect(finished).toHaveCount(answers + 1, { timeout: 60_000 });

@@ -3109,9 +3109,7 @@ async function runToolInvocationAttempt(
     // Outside project roots, preserve the existing reviewer lane for supported host edits.
     const unsupportedTransfer = nativeFileWrite && insideProject && (tool.name === "extract_archive" || (tool.name === "copy_path"
       && !(typeof finalInput.sourcePath === "string" && await isFileCopyCheckpointSupported(finalInput.sourcePath, executionCwd))));
-    // A helper's edits are recorded in the turn that started it, but they ask as edits without a restore point do.
-    const helperOfConversation = (invocationPermissionContext.conversationAnswers?.sessionIds().length ?? 0) > 1;
-    const checkpointAvailable = !nativeFileWrite || unsupportedTransfer || helperOfConversation
+    const checkpointAvailable = !nativeFileWrite || unsupportedTransfer
       ? false
       // The recorder keys each mutation on the realpath-native identity
       // (canonicalPath∘resolve); feed the pre-check the same spelling so a win32

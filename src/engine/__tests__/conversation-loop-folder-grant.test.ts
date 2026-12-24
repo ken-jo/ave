@@ -213,9 +213,7 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     for (const path of [file, notes, other]) await writeFile(path, "one");
     const edit = (path: string) => [call("read_file", { path }), write(path)];
     const offered = () => requestAndWait.mock.calls.filter(([{ toolName }]) => toolName === "write_file").map(([request]) => request.allowedChoices);
-    // A helper's edits have no restore point, so the first one in the project shows the ordinary card.
-    expect(await helper(edit(notes))).toEqual(["write_file"]);
-    expect(offered()).toEqual([undefined]);
+    // In the project both can be undone, so neither asks.
     expect(await helper(edit(notes))).toEqual([]);
     expect(await message(edit(notes))).toEqual([]);
     answer = "allow-once";
@@ -240,7 +238,10 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     expect(offered()).toEqual(once);
     await helper(edit(other), { inputOrigin: "agent-message" });
     expect(offered()).toEqual(once);
-    expect(await helper([call("read_file", { path: notes }), call("delete_file", { path: notes })])).toEqual(["delete_file"]);
+    // A deletion in the project can be undone like an edit.
+    for (const [send, path] of [[message, notes], [helper, other]] as const) {
+      expect(await send([call("read_file", { path }), call("delete_file", { path })])).toEqual([]);
+    }
   });
 
   it("keeps the answer with the helper once its conversation is no longer open", async () => {

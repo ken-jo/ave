@@ -15,7 +15,7 @@ import { __resetSessionStoreForTest } from "../../permissions/user-approval-stor
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
-import { ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
+import { DeleteFileTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
@@ -59,7 +59,7 @@ function open(background: boolean) {
   const gate = new ApprovalGate(surface);
   gates.push(gate);
   const toolRegistry = new ToolRegistry();
-  for (const tool of [new ReadFileTool(), new WriteFileTool()]) toolRegistry.register(tool);
+  for (const tool of [new ReadFileTool(), new WriteFileTool(), new DeleteFileTool()]) toolRegistry.register(tool);
   let runner: SubAgentRunner | undefined;
   const helpers: Promise<void>[] = [];
   toolRegistry.register(createAgentSpawnTool({ getRunner: () => runner, emit: () => undefined, _onBackgroundCompletionForTest: (completion) => { helpers.push(completion); } }));
@@ -99,15 +99,15 @@ const text = (file: string) => existsSync(file) ? readFileSync(file, "utf8") : n
 describe.each([["inside the turn", false], ["in the background", true]] as const)("a helper that works %s", (_kind, background) => {
   it("is undone together with the turn that started it, whose own edits keep their restore point", async () => {
     const { message, cards, helpersEnd, file, undo } = open(background);
-    const [old, made, own, after] = [file("old.txt"), file("made.txt"), file("own.txt"), file("after.txt")];
-    writeFileSync(old, "old");
-    await message("first", [writes(own, "own"), HELPER, writes(after, "after")], [[reads(old), writes(old, "helper"), writes(made, "helper")]]);
+    const [old, made, own, after, gone] = [file("old.txt"), file("made.txt"), file("own.txt"), file("after.txt"), file("gone.txt")];
+    for (const path of [old, gone]) writeFileSync(path, "old");
+    await message("first", [writes(own, "own"), HELPER, writes(after, "after")], [[reads(old), writes(old, "helper"), writes(made, "helper"), call("delete_file", { path: gone })]]);
     await helpersEnd();
-    expect([old, made, own, after].map(text)).toEqual(["helper", "helper", "own", "after"]);
-    // The conversation's own edits ask nothing, before and after it started the helper; the helper's still ask.
-    expect(cards.filter((tool) => tool === "write_file")).toHaveLength(2);
+    expect([old, made, own, after, gone].map(text)).toEqual(["helper", "helper", "own", "after", null]);
+    // Nothing here asks: neither the conversation's own edits, before and after it started the helper, nor the helper's.
+    expect(cards.filter((tool) => /_file$/u.test(tool))).toEqual([]);
     expect(await undo("first")).toEqual({ ok: true });
-    expect([old, made, own, after].map(text)).toEqual(["old", null, null, null]);
+    expect([old, made, own, after, gone].map(text)).toEqual(["old", null, null, null, "old"]);
   });
 });
 
@@ -161,8 +161,9 @@ it("undoes two helpers that wrote the same file, back to what it was before both
 });
 
 it("records nothing for a helper that a turn from another agent started", async () => {
-  const { message, file, undo } = open(false);
+  const { message, cards, file, undo } = open(false);
   await message("first", [HELPER], [[writes(file("made.txt"), "helper")]], undefined, { inputOrigin: "agent-message" });
   expect(text(file("made.txt"))).toBe("helper");
+  expect(cards).toContain("write_file");
   expect(await undo("first")).toEqual({ ok: false, error: "code-checkpoint-unavailable" });
 });
