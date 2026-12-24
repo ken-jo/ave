@@ -142,6 +142,7 @@ function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, spl
     createTailnetObserverConfigService: vi.fn(), localMemoryEmbeddings: vi.fn(),
     applySettingsPatchFromMain: vi.fn(), broadcastSettingsFromMain: vi.fn(),
     maybeStartRemoteA2AReceiverServer: vi.fn(),
+    createOwnComputers: vi.fn(async () => undefined), ngrokComputerHost: {}, createRemoteEnvironments: vi.fn(), createRemoteEnvironmentViews: vi.fn(),
     stopTelegramBridgeServer: vi.fn(), stopRemoteA2AReceiverServer: vi.fn(),
   };
   const bootstrap = vi.fn(async (...args: unknown[]) => {
@@ -293,6 +294,15 @@ describe("deferred desktop startup", () => {
       boot.win, recovery ? "bootstrap-recovery" : "bootstrap-complete",
     );
     expect(boot.quit).not.toHaveBeenCalled();
+  });
+
+  it("offers own computers without Tailscale sharing, and hears of the quit before what they register", async () => {
+    const { connections, context, settle } = await pendingDesktopStartup();
+    await settle();
+    expect(connections.createOwnComputers).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ authorizer: undefined, tunnelHost: connections.ngrokComputerHost }));
+    const { calls, invocationCallOrder } = context.registerShutdownHook.mock;
+    const hook = invocationCallOrder[calls.findIndex(([name]) => name === "own-computer-jobs")];
+    expect(hook).toBeLessThan(connections.createOwnComputers.mock.invocationCallOrder[0] ?? 0);
   });
 
   it("stops desktop startup when quit arrives during listener startup", async () => {
