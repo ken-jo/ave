@@ -191,7 +191,13 @@ function SurfaceWorkPanel({
               />
             </PageOpenerContext.Provider>
           </div>
-          {page && shownTab === "page" ? <div className="min-h-0 flex-1"><HtmlPageView target={page} /></div> : null}
+          {/* The page stays mounted, too: unmounted it would start over. Hidden by visibility, so its guest keeps a size. */}
+          {page ? (
+            <div className={shownTab === "page" ? "min-h-0 flex-1" : "pointer-events-none invisible absolute inset-0"}
+              aria-hidden={shownTab === "page" ? undefined : true} data-testid="pane-work-panel-page">
+              <HtmlPageView target={page} />
+            </div>
+          ) : null}
           {shownTab === "changes" ? <TerminalChangesView api={api} tabId={surface.tabId} visible={open} /> : null}
         </div>
       </WorkPanelCard>

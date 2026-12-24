@@ -567,10 +567,15 @@ describe("SurfacePane chat and Getting Started's first reply", () => {
     fireEvent.click(open);
     expect(within(panel).getByTestId("html-page-view")).toHaveTextContent("매출 보고서");
     expect(within(panel).getByTestId("pane-work-panel-tab-page")).toHaveAttribute("aria-selected", "true");
+    // The same guest goes on, out of sight, while the chat is up.
+    const guest = within(panel).getByTestId("html-page-webview");
+    const host = within(panel).getByTestId("pane-work-panel-page");
     fireEvent.click(within(panel).getByTestId("pane-work-panel-tab-chat"));
-    expect(within(panel).queryByTestId("html-page-view")).toBeNull();
+    expect(host).toHaveClass("invisible");
+    expect(host).toHaveAttribute("aria-hidden", "true");
     fireEvent.click(within(panel).getByTestId("pane-work-panel-tab-page"));
-    expect(within(panel).getByTestId("html-page-view")).toBeVisible();
+    expect(host).not.toHaveClass("invisible");
+    expect(within(panel).getByTestId("html-page-webview")).toBe(guest);
 
     view.rerender(ui("terminal:91other"));
     expect(screen.queryByTestId("html-page-view")).toBeNull();
