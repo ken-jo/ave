@@ -157,6 +157,7 @@ test("a paired computer opens this one, works and answers there as the remote us
     const once = (page: Page) => page.getByRole("button", { name: "한 번만 허용" });
     let shellPid = 0;
     await test.step("a person types into a terminal of the office", async () => {
+      const windows = process.platform === "win32";
       const rows = laptop.locator(".xterm-rows").first();
       const text = async () => await rows.textContent() ?? "";
       const type = async (line: string) => {
@@ -165,7 +166,7 @@ test("a paired computer opens this one, works and answers there as the remote us
       };
       await laptop.getByRole("button", { name: "새 터미널" }).first().click();
       await expect(laptop.locator(".xterm-helper-textarea").first()).toBeAttached({ timeout: 30_000 });
-      await type("PS1='% '; clear; KEPT=7; echo pid-$$-");
+      await type(windows ? "function prompt {'% '}; clear; $KEPT=7; echo \"pid-$PID-\"" : "PS1='% '; clear; KEPT=7; echo pid-$$-");
       await expect(rows).toContainText(/pid-\d+-/u, { timeout: 30_000 });
       shellPid = Number(/pid-(\d+)-/u.exec(await text())?.[1]);
       expect(() => process.kill(shellPid, 0)).not.toThrow();
@@ -184,7 +185,10 @@ test("a paired computer opens this one, works and answers there as the remote us
       });
       const before = await memory();
       const began = Date.now();
-      await type("yes 0123456789012345678901234567890123456789 | head -c 100000000; echo flood-$((1+1))-");
+      const flood = (megabytes: number, name: string) => type(windows
+        ? `$b=('0123456789012345678901234567890123456789'+[char]10)*2500; 1..${Math.ceil(megabytes * 1_000_000 / 102_500)}|%{[Console]::Out.Write($b)}; echo "${name}-$(1+1)-"`
+        : `yes 0123456789012345678901234567890123456789 | head -c ${megabytes}000000; echo ${name}-$((1+1))-`);
+      await flood(100, "flood");
       let slowest = 0;
       let most = before;
       const over = async () => (await text()).includes("flood-2-");
@@ -203,8 +207,17 @@ test("a paired computer opens this one, works and answers there as the remote us
       expect(slowest, measured).toBeLessThan(2_000);
       expect(most - before, measured).toBeLessThan(30);
 
+      // A window that is not drawn gives its page no idle time. The shell must not wait for it.
+      await laptop.evaluate(() => {
+        window.requestIdleCallback = (then, options) => window.setTimeout(() => then({ didTimeout: true, timeRemaining: () => 0 }), options?.timeout ?? 60_000);
+      });
+      const undrawn = Date.now();
+      await flood(10, "undrawn");
+      await expect(rows).toContainText("undrawn-2-", { timeout: 25_000 });
+      console.log(`10 MB without idle time in ${Date.now() - undrawn} ms`);
+
       const columns = async () => {
-        await type("clear; echo columns-$(tput cols)-");
+        await type(windows ? "clear; echo \"columns-$([Console]::WindowWidth)-\"" : "clear; echo columns-$(tput cols)-");
         await expect(rows).toContainText(/columns-\d+-/u);
         return Number(/columns-(\d+)-/u.exec(await text())?.[1]);
       };
@@ -218,7 +231,7 @@ test("a paired computer opens this one, works and answers there as the remote us
       await resize(1280, 860);
       await expect.poll(columns).toBeGreaterThanOrEqual(wide);
 
-      await type("clear; sleep 2; echo later-$((1+2))-");
+      await type(windows ? "clear; sleep 2; echo \"later-$(1+2)-\"" : "clear; sleep 2; echo later-$((1+2))-");
       serve.cutLine();
       await expect(laptop.getByTestId("connection-broken")).toBeVisible();
       await laptop.keyboard.type("echo typed-blind\n");
@@ -250,7 +263,14 @@ test("a paired computer opens this one, works and answers there as the remote us
 
     await test.step("what is allowed there for the conversation holds for it", async () => {
       await say("Write a third");
-      await laptop.getByRole("button", { name: "이번 대화 동안 허용", exact: true }).click();
+      await expect(once(laptop)).toBeVisible();
+      const forConversation = laptop.getByRole("button", { name: "이번 대화 동안 허용", exact: true });
+      // A card can keep the choice in the menu of its button, which then carries it.
+      if (!await forConversation.isVisible()) {
+        await laptop.getByTestId("approval-allow-menu").click();
+        await laptop.getByRole("menuitem", { name: /^이번 대화 동안 허용/u }).click();
+      }
+      await forConversation.click();
       await expect(laptop.getByText("A third is written.")).toHaveCount(1);
       await say("Write a third");
       await expect(laptop.getByText("A third is written.")).toHaveCount(2);

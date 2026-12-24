@@ -48,7 +48,10 @@ function openViewWindow(name: string, own: Electron.Session): { readonly window:
     ...(mac ? { trafficLightPosition: { ...TRAFFIC_LIGHT_POSITION } } : { titleBarOverlay: overlay() }),
     webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, javascript: false },
   });
-  const page = new WebContentsView({ webPreferences: { session: own, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: true } });
+  // Not throttled, as Ave's own window is not: a hidden page would take terminal output so slowly that the shell there has to wait for it.
+  const page = new WebContentsView({
+    webPreferences: { session: own, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: true, backgroundThrottling: false },
+  });
   page.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     configureRemoteWindowWebviewAttach({ event, webPreferences: webPreferences as Record<string, unknown>, params });
   });

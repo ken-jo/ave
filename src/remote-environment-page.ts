@@ -17,6 +17,8 @@ const RETRY_MS = 1_000;
 const SILENT_MS = 40_000;
 const CONFIRM_CHARS = 64 * 1024;
 const CONFIRM_MS = 1_000;
+/** A page that is not drawn, in a hidden or covered window, may have no idle time: the shell must not wait long for it. */
+const DRAWING_MS = 100;
 /** Keeps the confirmations of a flood well below the requests that the opened computer takes in a minute. */
 const CONFIRM_PAUSE_MS = 40;
 const REFUSAL_MS = 4_000;
@@ -82,7 +84,7 @@ async function confirmOutput(): Promise<void> {
   while (unconfirmed > 0) {
     if (unconfirmed < CONFIRM_CHARS) await Promise.race([pause(CONFIRM_MS), new Promise<void>((resolve) => { enough = resolve; })]);
     // Drawing comes first, so that a flood does not pile up here instead.
-    await new Promise<void>((resolve) => { requestIdleCallback(() => resolve(), { timeout: CONFIRM_MS }); });
+    await new Promise<void>((resolve) => { requestIdleCallback(() => resolve(), { timeout: DRAWING_MS }); });
     unconfirmed = 0;
     const answer = await post("seen", String(at), line.signal).catch(() => null);
     await pause(answer?.ok ? CONFIRM_PAUSE_MS : RETRY_MS);
