@@ -33,7 +33,7 @@ function host(change: Partial<LocalModelStatus> = {}, models: OfferedModel[] = [
     status: vi.fn(answer),
     offers: vi.fn<LocalModelsApi["offers"]>(async () => ({ ok: true, models, fetchedAt: "2026-12-24T03:00:00.000Z" })),
     download: vi.fn<LocalModelsApi["download"]>(async (repo, job) => {
-      status = { ...status, download: { repo, name: `hf.co/${repo}:latest`, job, bytes: 2 * GIB, doneBytes: GIB, state: "running" } };
+      status = { ...status, download: { repo, name: `hf.co/${repo}:latest`, job, bytes: 2 * GIB, safeguardsRemoved: false, doneBytes: GIB, state: "running" } };
       return await answer();
     }),
     cancel: vi.fn(answer),
@@ -160,6 +160,14 @@ describe("models to download, in the model list", () => {
     expect(within(panel).getByTestId("local-model-download")).toBeEnabled();
   });
 
+  it("marks a downloaded model that only its tags gave away, from the record of the download", async () => {
+    const tagged = model("maker/plain-name");
+    host({ installed: [tagged.name], owned: [{ name: tagged.name, job: "decision", bytes: GIB, safeguardsRemoved: true }] });
+    renderPicker([optionOf(tagged), optionOf(model("maker/other"))]);
+    const mark = await screen.findByTestId("safeguards-removed");
+    expect(mark.closest("[data-model-row]")).toHaveTextContent(tagged.name);
+  });
+
   it("stays out of the list for chat", () => {
     host();
     render(<ModelPickerList options={[optionOf(JUDGE)]} tabs={[{ id: "api:ollama", label: "Ollama" }]} value="" onPick={vi.fn()} job="chat" />);
@@ -169,7 +177,7 @@ describe("models to download, in the model list", () => {
 
 describe("the downloaded models in the settings", () => {
   it("names what uses a model before it is deleted", async () => {
-    const { api, localModels } = host({ owned: [{ name: JUDGE.name, job: "decision", bytes: 2 * GIB }], installed: [JUDGE.name] });
+    const { api, localModels } = host({ owned: [{ name: JUDGE.name, job: "decision", bytes: 2 * GIB, safeguardsRemoved: false }], installed: [JUDGE.name] });
     const settings = structuredClone(DEFAULT_SETTINGS) as unknown as AppSettings;
     const ref = { vendor: "ollama" as const, model: JUDGE.name };
     settings.llm.compactionModelSelection = ref;
@@ -192,7 +200,7 @@ describe("the downloaded models in the settings", () => {
 
   it("mark one whose name says that its safeguards were removed", async () => {
     const open = "hf.co/maker/judge-abliterated:latest";
-    const { api } = host({ owned: [JUDGE.name, open].map((name) => ({ name, job: "decision", bytes: GIB })) });
+    const { api } = host({ owned: [JUDGE.name, open].map((name) => ({ name, job: "decision", bytes: GIB, safeguardsRemoved: name === open })) });
     render(<LocalModelsSection api={api} settings={null} orchestrator={null} />);
     const mark = await screen.findByTestId("safeguards-removed");
     expect(mark.closest("[data-local-model]")).toHaveAttribute("data-local-model", open);

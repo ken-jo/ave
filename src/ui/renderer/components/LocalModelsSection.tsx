@@ -5,7 +5,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import type { I18nContextValue } from "../../../i18n/react.js";
 import { formatBytes } from "../../../lib/turn-summary-format.js";
 import { getLlmVendorSettings, llmRouteModel } from "../../../shared/llm-vendor-defaults.js";
-import { LOCAL_MODEL_JOBS, saysSafeguardsRemoved, type OfferedModel } from "../../../shared/local-models.js";
+import { LOCAL_MODEL_JOBS, type OfferedModel } from "../../../shared/local-models.js";
 import type { EmbeddingNamespace } from "../../../shared/memory-map.js";
 import type { ModelKind } from "../../../shared/model-kind.js";
 import type { PermissionJudgeSettings } from "../../../shared/permission-judge-settings.js";
@@ -69,14 +69,14 @@ export function LocalModelsSection({ api, settings, orchestrator }: {
     <SettingsSection data-settings-section="local-models" title={t("localModels.title")} description={t("localModels.description")}>
       <div className="space-y-4" data-settings-transient="local-models">
         <div className={SETUP_ROWS_CLASS} data-testid="local-models-owned">
-          {status?.owned.length ? status.owned.map(({ name, job: kind, bytes }) => {
+          {status?.owned.length ? status.owned.map(({ name, job: kind, bytes, safeguardsRemoved }) => {
             const uses = settings ? usesOf(settings, orchestrator, otherUses, name, t) : [];
             return (
               <div key={name} className="space-y-2 px-4 py-3" data-local-model={name}>
                 <SetupRow label={name} detail={(
                   <span className="flex flex-wrap items-center gap-x-2">
                     {`${t(KIND_LABEL_KEYS[kind])} · Ollama · ${formatBytes(bytes)}${uses.length > 0 ? ` · ${t("localModels.inUse")}` : ""}`}
-                    {saysSafeguardsRemoved(name) ? <SafeguardsRemoved /> : null}
+                    {safeguardsRemoved ? <SafeguardsRemoved /> : null}
                   </span>
                 )} inline>
                   <Button type="button" size="sm" variant="outline" disabled={status.server !== "running"} aria-label={t("localModels.removeModel", { model: name })}

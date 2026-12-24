@@ -28,7 +28,7 @@ import {
   type ModelProviderTab,
   type UnifiedModelOption,
 } from "../utils/model-options.js";
-import { useLocalModels } from "../hooks/use-local-models.js";
+import { useKnownWithoutSafeguards, useLocalModels } from "../hooks/use-local-models.js";
 import { LocalModelPanel, OfferedModels } from "./LocalModelDownloads.js";
 import { ModelSelectItemContent } from "./ModelSelectItemContent.js";
 import { SafeguardsRemoved } from "./SafeguardsRemoved.js";
@@ -188,6 +188,7 @@ export function ModelPickerList({
   const tabId = (id: string) => `${baseId}-tab-${id}`;
   const columnRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const withoutSafeguards = useKnownWithoutSafeguards();
   const [query, setQuery] = useState("");
   const [favoritesFull, setFavoritesFull] = useState(false);
   const favorites = useMemo(() => favoriteModelOptions(options, pinned), [options, pinned]);
@@ -403,7 +404,7 @@ export function ModelPickerList({
                 />
               </span>
             ) : <span className="min-w-0 wrap-anywhere" data-model-id={option.modelId}>{option.modelId}</span>}
-            {option.providerId === LOCAL_PROVIDER_ID && saysSafeguardsRemoved(option.modelId) ? <SafeguardsRemoved /> : null}
+            {option.providerId === LOCAL_PROVIDER_ID && (saysSafeguardsRemoved(option.modelId) || withoutSafeguards.has(option.modelId)) ? <SafeguardsRemoved /> : null}
             {showsFavorites ? <span className="min-w-0 wrap-anywhere text-caption text-muted-foreground" data-model-where="">{where}</span> : null}
             {remark ? <span className="basis-full text-caption wrap-anywhere text-muted-foreground" data-model-remark="">{remark}</span> : null}
           </span>

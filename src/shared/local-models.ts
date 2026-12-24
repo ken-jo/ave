@@ -40,6 +40,7 @@ export interface LocalModelDownload {
   name: string;
   job: ModelKind;
   bytes: number;
+  safeguardsRemoved: boolean;
   doneBytes: number;
   state: "running" | "done" | "failed" | "cancelled";
   /** Whether the server says the model can do the job it was downloaded for. Absent on a finished one: the server did not say. */
@@ -53,6 +54,8 @@ export interface OwnedLocalModel {
   name: string;
   job: ModelKind;
   bytes: number;
+  /** As the list said when it was downloaded, or as its name says. */
+  safeguardsRemoved: boolean;
 }
 
 export interface LocalModelStatus {
