@@ -30,7 +30,6 @@ import { PARENT_ALL_TOOL_SCOPE, SubAgentRunner, type SubAgentSpawnInput } from "
 import { createProvider } from "../llm/provider-factory.js";
 import type { GenericMessage, StreamEvent } from "../llm/types.js";
 import { resumeJudge, wakeLocalJudge } from "../orchestrator.js";
-import { SubAgentRunner } from "../subagent-runner.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { recordModelCallUsage } from "../telemetry/model-call-usage.js";
 import type { ConversationLoopDeps, RunTurnOptions, TurnCallbacks } from "../turn/types.js";
