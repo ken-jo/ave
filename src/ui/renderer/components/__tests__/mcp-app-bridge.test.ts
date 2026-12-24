@@ -61,7 +61,7 @@ const ALL_CAPABILITIES = ["serverResources", "serverTools", "message", "updateMo
 
 function build(declaredCapabilities: unknown = ALL_CAPABILITIES) {
   return createMcpAppBridge(
-    { serverId: "s1" },
+    { serverId: "s1", resourceUri: "ui://s1/card" },
     "<html><body>card</body></html>",
     fakeEl as never,
     {},
