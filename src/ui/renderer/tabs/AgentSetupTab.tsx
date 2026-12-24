@@ -4,6 +4,7 @@ import { Segmented } from "../../../components/ui/segmented.js";
 import { Switch } from "../../../components/ui/switch.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { DEFAULT_ORCHESTRATOR_SETTINGS, type OrchestratorSettings } from "../../../shared/orchestrator.js";
+import { AgentPresetsSection } from "../components/AgentPresetsSection.js";
 import { BackgroundModelSections } from "../components/BackgroundModelSection.js";
 import { LocalModelsSection } from "../components/LocalModelsSection.js";
 import { MemoryEmbeddingsSection } from "../components/MemoryEmbeddingsSection.js";
@@ -40,6 +41,7 @@ export function AgentSetupTab({ api, background, settingsLoaded, onSaved, onOpen
   return (
     <div>
       <SettingsPageHeader title={t("agentSetup.title")} description={t("agentSetup.description")} />
+      <AgentPresetsSection api={api} settings={settings} orchestrator={orchestrator} onSaved={onSaved} />
       {orchestrator && settings
         ? <OrchestratorSection api={api} settings={settings} orchestrator={orchestrator} onOpenProviders={onOpenProviders} />
         : (

@@ -630,6 +630,8 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:session-goal:resume",
         "ave:session-tasks:clear",
         "ave:session-tasks:list",
+        "ave:settings:agent-setup-export",
+        "ave:settings:agent-setup-import",
         "ave:settings:chat-route",
         "ave:settings:decision-model-add",
         "ave:settings:decision-model-check",

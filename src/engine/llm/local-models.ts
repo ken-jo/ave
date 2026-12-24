@@ -11,6 +11,7 @@ import {
   LOCAL_MODEL_JOBS, memoryVerdict, OFFERED_MODEL_LIMIT,
   type LocalModelDownload, type LocalModelError, type LocalModelStatus, type LocalModelStatusResult,
   type OfferedModel, type OfferedModelsResult, type OwnedLocalModel,
+  saysSafeguardsRemoved,
 } from "../../shared/local-models.js";
 import { isLoopbackUrlHostname } from "../../shared/loopback-url.js";
 import type { ModelKind } from "../../shared/model-kind.js";
@@ -148,7 +149,7 @@ export class LocalModels {
       this.controller = null;
       return { ok: false, error: server.state };
     }
-    this.download = { repo: model.repo, name: model.name, job, bytes: model.bytes, doneBytes: 0, state: "running" };
+    this.download = { repo: model.repo, name: model.name, job, bytes: model.bytes, safeguardsRemoved: model.safeguardsRemoved, doneBytes: 0, state: "running" };
     void this.pull(this.download, server.installed.includes(model.name), controller.signal).finally(() => { this.controller = null; });
     return this.status();
   }
@@ -181,8 +182,9 @@ export class LocalModels {
   private async owned(): Promise<OwnedLocalModel[]> {
     const saved = asRecord(await this.deps.store.readJson<unknown>(OWNED_FILE, null));
     return asList(saved.models).flatMap((value) => {
-      const { name, job, bytes } = asRecord(value);
-      return typeof name === "string" && isLocalModelJob(job) ? [{ name, job, bytes: asSize(bytes) }] : [];
+      const { name, job, bytes, safeguardsRemoved } = asRecord(value);
+      return typeof name === "string" && isLocalModelJob(job)
+        ? [{ name, job, bytes: asSize(bytes), safeguardsRemoved: safeguardsRemoved === true || saysSafeguardsRemoved(name) }] : [];
     });
   }
 
@@ -219,7 +221,8 @@ export class LocalModels {
       // A model the person already had stays theirs.
       if (!wasHere) {
         const owned = (await this.owned()).filter(({ name }) => name !== download.name);
-        await this.deps.store.writeJson(OWNED_FILE, { models: [...owned, { name: download.name, job: download.job, bytes: download.bytes }] });
+        const { name, job, bytes, safeguardsRemoved } = download;
+        await this.deps.store.writeJson(OWNED_FILE, { models: [...owned, { name, job, bytes, safeguardsRemoved }] });
       }
       const fits = await this.canDo(download).catch(() => undefined);
       report({ state: "done", doneBytes: download.bytes, ...(fits === undefined ? {} : { fits }) });
@@ -287,7 +290,8 @@ export class LocalModels {
       const words = asList(tags).filter((tag) => typeof tag === "string");
       if (typeof id !== "string" || !REPO.test(id) || words.includes("testing")) return [];
       const licence = words.find((tag) => tag.startsWith("license:"))?.slice("license:".length).slice(0, LICENCE_MAX_LENGTH) || null;
-      return [{ repo: id, name: `hf.co/${id}:latest`, licence, downloads: asSize(downloads), gated: Boolean(gated) }];
+      return [{ repo: id, name: `hf.co/${id}:latest`, licence, downloads: asSize(downloads), gated: Boolean(gated),
+        safeguardsRemoved: saysSafeguardsRemoved(id, words) }];
     });
   }
 
