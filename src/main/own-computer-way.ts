@@ -14,6 +14,10 @@ export interface PairedPeer {
 export interface WorkSource {
   /** Null once the permission or its connection ended. */
   peer(computerId: string): PairedPeer | null;
+  /** The permission stands, but its way is not there since this start. Asks nothing about whether the other computer can be reached. */
+  isAway?(computerId: string): boolean;
+  /** The permission stands, but the person or the clock closed the way. */
+  isClosed?(computerId: string): boolean;
   /** Calls at once when a permission, one of its folders or its connection ends. */
   subscribe(listener: () => void): void;
 }

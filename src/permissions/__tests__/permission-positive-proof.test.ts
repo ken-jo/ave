@@ -26,14 +26,14 @@ const REFUSED = [
   "npm exec printf ready '--call=printf done'", "npx printf ready '--call=printf done'",
   "powershell 'Write-Output(1);#x.ps1'", "pwsh -Command 'Write-Output ready' --unknown",
   "sort -o sorted.txt input.txt; printf ready", "uniq input.txt output.txt; cat output.txt",
-  "git branch temporary; git status", "curl -osaved.txt https://x.invalid; printf ready",
+  "git branch -D temporary; git status", "curl -osaved.txt https://x.invalid; printf ready",
   "curl -w '%output{out.txt}ready' https://x.invalid; cat out.txt",
   "printf '%n' PATH; git status", "rg -r", "constructor ready", "__proto__ ready",
   "constructor --unknown", "__proto__ --unknown", "bun run --future-option task", "deno future-command --unknown",
   "grep", "rg", "cut notes.txt", "Select-String -Path notes.txt",
 ] as const;
 describe.each(["bash", "powershell"] as const)("closed positive command proof (%s)", (dialect: ShellRuleDialect) => {
-  const cases = (dialect === "bash" ? [...REFUSED, "wget https://x.invalid/file; cat file"] : REFUSED).map((command) => ({ command, protectedMutation: command === "git branch temporary; git status" }));
+  const cases = (dialect === "bash" ? [...REFUSED, "wget https://x.invalid/file; cat file"] : REFUSED).map((command) => ({ command, protectedMutation: command === "git branch -D temporary; git status" }));
   it.each(cases)("keeps unproven syntax outside reusable approval: $command", ({ command, protectedMutation }) => {
     const inspect = dialect === "bash" ? inspectShellCommand : inspectPowerShellCommand;
     expect(inspect(command, cwd).outcome).toBe("unproven");

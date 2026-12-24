@@ -11,7 +11,7 @@ import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookS
 import { t } from "../i18n/index.js";
 import { analyzeShell, displayShellWord, shellWordHasSingleField, staticShellWord, type PreparedShellAnalysis, type ShellWord } from "../shared/shell-analysis.js";
 import { commandLeaf, effectiveShellWords, namesCommandPath, stripCommandPath } from "../shared/shell-effective-command.js";
-import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGuestShellPath, ShellExecutionError, type ShellExecutionFacts, type ShellCommandEvent } from "../shared/shell-execution.js";
+import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGuestShellPath, ShellExecutionError, type EverydayGitFacts, type ShellExecutionFacts, type ShellCommandEvent } from "../shared/shell-execution.js";
 import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "../sandbox/path-validator.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
@@ -1507,6 +1507,83 @@ const GIT_INIT_OPTIONS: GitOptionTable = {
   short: { q: "quiet", b: "initial-branch" },
 };
 
+// Everyday work in a repository that exists. The tables are closed: an option missing here deletes or overwrites history, throws
+// changes away, or names a program, and the command keeps its floor. `settings` are the options that write the repository's configuration.
+const EVERYDAY_GIT: Readonly<Record<string, GitOptionTable & { settings?: readonly string[] }>> = {
+  add: {
+    values: ["chmod"], flags: ["all", "update", "force", "verbose", "dry-run", "intent-to-add", "renormalize", "ignore-errors", "sparse"],
+    short: { A: "all", u: "update", f: "force", v: "verbose", n: "dry-run", N: "intent-to-add" },
+  },
+  commit: {
+    values: ["message", "file", "author", "date", "trailer", "reuse-message", "cleanup", "fixup", "squash"],
+    flags: ["all", "quiet", "verbose", "no-verify", "allow-empty", "allow-empty-message", "signoff", "no-gpg-sign", "only", "include", "no-edit", "dry-run"],
+    short: { m: "message", F: "file", C: "reuse-message", a: "all", q: "quiet", v: "verbose", n: "no-verify", s: "signoff", o: "only", i: "include" },
+  },
+  branch: {
+    values: ["set-upstream-to"], flags: ["quiet", "track", "no-track", "move", "unset-upstream"],
+    short: { u: "set-upstream-to", t: "track", m: "move", q: "quiet" }, settings: ["set-upstream-to", "track", "move", "unset-upstream"],
+  },
+  checkout: { values: ["new-branch"], flags: ["quiet", "track", "no-track", "detach", "progress"], short: { b: "new-branch", q: "quiet", t: "track", d: "detach" }, settings: ["track"] },
+  switch: { values: ["create"], flags: ["quiet", "track", "no-track", "detach", "progress"], short: { c: "create", q: "quiet", t: "track", d: "detach" }, settings: ["track"] },
+  merge: {
+    values: ["message", "file", "into-name"],
+    flags: ["ff", "no-ff", "ff-only", "squash", "no-squash", "commit", "no-commit", "no-edit", "quiet", "verbose", "stat", "no-stat", "signoff", "allow-unrelated-histories", "continue"],
+    short: { m: "message", F: "file", q: "quiet", v: "verbose", n: "no-stat" },
+  },
+  fetch: {
+    values: ["depth", "deepen", "shallow-since", "jobs"], flags: ["all", "tags", "no-tags", "quiet", "verbose", "unshallow", "multiple", "progress", "dry-run"],
+    short: { t: "tags", n: "no-tags", q: "quiet", v: "verbose", m: "multiple", j: "jobs" },
+  },
+  pull: {
+    values: ["depth", "jobs"], flags: ["all", "tags", "no-tags", "ff", "no-ff", "ff-only", "no-rebase", "no-edit", "squash", "quiet", "verbose", "progress"],
+    short: { q: "quiet", v: "verbose", t: "tags", j: "jobs" },
+  },
+  push: {
+    values: ["push-option", "repo"], flags: ["all", "tags", "follow-tags", "set-upstream", "atomic", "no-verify", "quiet", "verbose", "progress", "porcelain", "dry-run"],
+    short: { u: "set-upstream", q: "quiet", v: "verbose", n: "dry-run", o: "push-option" }, settings: ["set-upstream"],
+  },
+};
+// Settings given for one command that name no program.
+const HARMLESS_GIT_SETTING = /^(?:(?:user\.(?:name|email)|init\.defaultbranch|core\.quotepath|color\.[a-z.]+|advice\.[a-z.]+)(?:=|$)|(?:commit|tag)\.gpgsign=(?:false|no|off|0)$)/iu;
+const HARMLESS_GIT_OPTIONS = new Set(["--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs"]);
+// Variables through which git runs a program or reads other settings. The author's are none.
+const GIT_PROGRAM_VARIABLE = /^(?:GIT_(?!(?:(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)|TERMINAL_PROMPT|MERGE_AUTOEDIT)$)\w+|EDITOR|VISUAL|PAGER|SSH_ASKPASS|HOME|XDG_CONFIG_HOME)$/u;
+
+/** Whether the command gave such a variable another value than the one it started with. */
+function setsGitProgramVariable(environment: EverydayGitFacts["environment"], started: EverydayGitFacts["environment"]): boolean {
+  const nameOf = (name: string): string => process.platform === "win32" ? name.toUpperCase() : name;
+  return Object.entries(environment).some(([name, value]) => GIT_PROGRAM_VARIABLE.test(nameOf(name))
+    && (value === undefined || value !== Object.entries(started).find(([key]) => nameOf(key) === nameOf(name))?.[1]));
+}
+// Operands known only when the command runs that are still harmless: a file pattern gives add and commit file names, and these two give push the current branch.
+const FILE_PATTERN = /^(?!-)(?=.*[*?[])[\w.@%+=,:~/\\*?[\]!^-]+$/u;
+const CURRENT_BRANCH = /^("?)\$\((?:git branch --show-current|git rev-parse --abbrev-ref HEAD)\)\1$/u;
+
+/** Whether these arguments are everyday work of `verb`: nothing is deleted, overwritten or thrown away, and no program is named. "settings" when it also writes the repository's settings. */
+function isEverydayGit(verb: string, args: readonly (string | undefined)[], written: readonly (string | undefined)[], facts: EverydayGitFacts, pathOf: (operand: string) => string): boolean | "settings" {
+  const table = EVERYDAY_GIT[verb];
+  // A message made at run time is still only a message.
+  const harmless = verb === "push" ? CURRENT_BRANCH : verb === "add" || verb === "commit" ? FILE_PATTERN : undefined;
+  const known = args.map((arg, index) => arg ?? (/^(?:-[a-zA-Z]*m|--message)$/u.test(args[index - 1] ?? "") || harmless?.test(written[index] ?? "") ? "operand" : undefined));
+  const parsed = table && parseGitOptions(known, table);
+  if (table === undefined || parsed === undefined) return false;
+  const { options, operands } = parsed;
+  if (verb === "checkout" && !options.has("new-branch")) {
+    const [name, ...others] = operands;
+    return !args.includes("--") && name !== undefined && others.length === 0 && /^(?![./])[\w@{}~^/.-]+$/u.test(name) && facts.absent(pathOf(name));
+  }
+  // `+a:b` overwrites and `:b` deletes.
+  if (["push", "fetch", "pull"].includes(verb) && operands.some((operand) => /^[+:]/u.test(operand))) return false;
+  return table.settings?.some((name) => options.has(name)) ? "settings" : true;
+}
+
+/** A push that overwrites or deletes at the remote: `--force`, `--delete`, `--mirror`, `--prune` (also shortened), `+a:b` or `:b`. */
+function isOverwritingPush(args: readonly (string | undefined)[], options: readonly (string | undefined)[]): boolean {
+  return args.some((arg) => arg !== undefined && /^[+:]/u.test(arg)) || options.some((arg) => arg !== undefined && (arg.startsWith("--")
+    ? ["--force", "--force-with-lease", "--force-if-includes", "--delete", "--mirror", "--prune"].some((name) => name.startsWith(arg.split("=", 1)[0] ?? arg))
+    : /^-[a-np-z0-9]*[fd]/iu.test(arg)));
+}
+
 // Reads options as git does (unique long prefixes, bundled short letters); undefined when a word could be read more than one way.
 function parseGitOptions(args: readonly (string | undefined)[], table: GitOptionTable): { options: Map<string, string | undefined>; operands: string[] } | undefined {
   const options = new Map<string, string | undefined>(), operands: string[] = [];
@@ -1838,7 +1915,8 @@ export function inspectImplicitGitWriteTargets(
   environment: Readonly<Record<string, string | undefined>>,
   checkPath: (path: string, label: string, cwd: string | null, effect: PathEffect) => void,
   onCommand?: (verb: string) => void,
-  inspectionOptions: { inspectHostFiles?: boolean; onRepositoryCreation?: (verb: "init" | "clone") => void; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"];
+  inspectionOptions: { inspectHostFiles?: boolean; onRepositoryCreation?: (verb: "init" | "clone") => void; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts;
+    /** Each argument as the command writes it. */ written?: readonly (string | undefined)[];
     /** The repositories this same command creates, by control directory. */ repositories?: { attempted: boolean; created: Set<string>; clonedInto: Set<string> } } = {},
 ): string | undefined {
   if (argv[0] === undefined || stripCommandPath(argv[0]).toLowerCase().replace(/\.exe$/u, "") !== "git") return undefined;
@@ -1860,10 +1938,12 @@ export function inspectImplicitGitWriteTargets(
   let bare = false;
   // A template puts hooks of its own choice into the new repository.
   let ownTemplate = environment.GIT_TEMPLATE_DIR !== undefined;
+  // Options before the command that leave everyday work what it is.
+  let everyday = true;
   while (index < argv.length) {
     const arg = argv[index];
     if (["--help", "-h", "--version"].includes(arg ?? "")) return undefined;
-    if (arg === "--bare") { bare = true; index++; continue; }
+    if (arg === "--bare") { bare = true; everyday = false; index++; continue; }
     if (arg === "-C") {
       const value = argv[++index];
       if (value === undefined || directory === null) directory = null;
@@ -1880,6 +1960,7 @@ export function inspectImplicitGitWriteTargets(
       index++; continue;
     }
     if (arg === "--config-env" || arg?.startsWith("--config-env=") || arg === "-c" && /^init\.templatedir/iu.test(argv[index + 1] ?? "init.templatedir")) ownTemplate = true;
+    if (arg === "-c" ? !HARMLESS_GIT_SETTING.test(argv[index + 1] ?? "") : arg?.startsWith("-") && !HARMLESS_GIT_OPTIONS.has(arg)) everyday = false;
     if (arg === "-c" || arg === "--work-tree" || arg === "--namespace" || arg === "--config-env") { index += 2; continue; }
     if (arg?.startsWith("-")) { index++; continue; }
     break;
@@ -1893,6 +1974,13 @@ export function inspectImplicitGitWriteTargets(
   const options = separator < 0 ? args : args.slice(0, separator);
   if (options.includes("--help") || options.includes("-h")) return undefined;
   const { repositories } = inspectionOptions;
+  const facts = inspectionOptions.everydayGit;
+  const everydayGit = facts && everyday && gitDirectory === undefined && !unknownGitDirectory && !setsGitProgramVariable(environment, facts.environment) ? facts : undefined;
+  /** Whether nobody is asked for a change of the settings; where the isolation holds them, the caller hears that it cannot succeed. */
+  const settingsPass = (base: string): boolean => {
+    if (everydayGit?.settings === false && repositories?.attempted !== true) everydayGit.onHeldSettings?.(base);
+    return everydayGit?.settings === true && everydayGit.allowed;
+  };
   if (verb === "init" || verb === "clone") {
     inspectionOptions.onRepositoryCreation?.(verb);
     if (repositories) repositories.attempted = true;
@@ -1941,7 +2029,7 @@ export function inspectImplicitGitWriteTargets(
     if (directory === null || unknownGitDirectory) return query ? undefined : "The implicit repository write target is unresolved.";
     const base = gitDirectory === undefined ? joinPath(directory, ".git") : resolveDirectory(gitDirectory, directory);
     // Who commits in a repository this command creates; any other setting can name a program or a hooks folder.
-    if (operands.every((operand) => operand !== undefined) && /^user\.(?:name|email)$/iu.test(operands[0] ?? "") && touchesNoEarlierRepository(base)) return undefined;
+    if (operands.every((operand) => operand !== undefined) && /^user\.(?:name|email)$/iu.test(operands[0] ?? "") && !query && (touchesNoEarlierRepository(base) || settingsPass(base))) return undefined;
     checkPath(joinPath(base, "config"), "repository configuration", directory, effect);
     return query ? undefined : "The command mutates protected repository configuration.";
   }
@@ -1953,11 +2041,11 @@ export function inspectImplicitGitWriteTargets(
     const [source, named] = parsed.operands;
     if (source === undefined || directory === null) return "The new repository write target is unresolved.";
     const destination = resolveDirectory(named ?? cloneDirectoryName(source, bare), directory);
+    repositories?.clonedInto.add(destination);
     // Configuration, a template or a server program of the command's own choice keeps the floor, as it does for git init.
     if (gitDirectory === undefined && !ownTemplate && !["config", "template", "upload-pack"].some((option) => parsed.options.has(option)) && inspectionOptions.holdsNoRepository?.(destination, bare)) {
       checkPath(destination, "new repository", directory, "write");
       repositories?.created.add(bare ? destination : joinPath(destination, ".git"));
-      repositories?.clonedInto.add(destination);
       return undefined;
     }
     checkPath(bare ? destination : joinPath(destination, ".git"), "new repository control directory", directory, "write");
@@ -1969,6 +2057,8 @@ export function inspectImplicitGitWriteTargets(
     if (!["add", "set-url", "remove", "rm", "rename", "set-head", "set-branches", "update", "prune"].includes(action ?? "")) return undefined;
   }
   if (verb === "symbolic-ref" && !args.includes("--delete") && !args.includes("-d") && args.filter((arg) => arg !== undefined && !arg.startsWith("-")).length < 2) return undefined;
+  // However the remote is written, and also from a repository just made: what it held would be lost.
+  const overwritesRemote = verb === "push" && isOverwritingPush(args, options);
   if (verb === "push") {
     if (options.includes("--dry-run") || options.includes("-n")) return undefined;
     const upstream = options.includes("--set-upstream") || options.includes("-u");
@@ -1977,7 +2067,7 @@ export function inspectImplicitGitWriteTargets(
     const repositoryIndex = options.indexOf("--repo");
     const remote = repositoryFlag?.slice(7) ?? (repositoryIndex >= 0 ? options[repositoryIndex + 1]
       : gitActionOperand(args, ["--receive-pack", "--exec", "-o", "--push-option"]));
-    if (!upstream && remote !== undefined && (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote) || /^(?:[^/\s]+@)?[^/:\s]+:.+/u.test(remote) || /^(?:[/.~]|[a-z]:[\\/])/iu.test(remote))) return undefined;
+    if (!upstream && !overwritesRemote && remote !== undefined && (/^[a-z][a-z0-9+.-]*:\/\//iu.test(remote) || /^(?:[^/\s]+@)?[^/:\s]+:.+/u.test(remote) || /^(?:[/.~]|[a-z]:[\\/])/iu.test(remote))) return undefined;
   }
   if (verb === "branch" || verb === "tag") {
     const mutationFlags = verb === "branch"
@@ -2016,12 +2106,15 @@ export function inspectImplicitGitWriteTargets(
   const base = gitDirectory === undefined ? joinPath(directory, ".git") : resolveDirectory(gitDirectory, directory);
   // The first commits, branches and remotes of a repository this command creates touch nothing that was there before. A submodule or a
   // worktree reaches into other repositories and keeps the floor.
-  if (verb !== "submodule" && verb !== "worktree" && touchesNoEarlierRepository(base)) return undefined;
+  if (verb !== "submodule" && verb !== "worktree" && !overwritesRemote && touchesNoEarlierRepository(base)) return undefined;
+  const inside = directory;
+  const work = everydayGit !== undefined && isEverydayGit(verb, args, inspectionOptions.written?.slice(index + 1) ?? [], everydayGit, (operand) => resolveDirectory(operand, inside));
+  if (work === "settings" ? settingsPass(base) : work && everydayGit?.allowed) return undefined;
   checkPath(joinPath(base, metadataTarget), "implicit repository control write", directory, "write");
   return "The command mutates protected repository control metadata.";
 }
 
-type PowerShellPathInspector = (command: string, cwd: string, environment: Readonly<Record<string, string | undefined>>, budget: LiteralBodyBudget, options?: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"] }) => {
+type PowerShellPathInspector = (command: string, cwd: string, environment: Readonly<Record<string, string | undefined>>, budget: LiteralBodyBudget, options?: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"]; everydayGit?: EverydayGitFacts }) => {
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
   unknownProtectedWrite?: string;
@@ -2037,7 +2130,7 @@ interface ShellWriteTargetProof {
   createsRepository?: true;
   /** Control folders of the repositories the command creates where none was before. */
   newRepositories?: ReadonlySet<string>;
-  /** Folders without a repository that it clones into. */
+  /** Folders it clones into, in every mode. */
   clonedInto?: ReadonlySet<string>;
   /** Allow mode: a write through a variable the command itself set. Its path is known and checked. */
   unboundWrite?: string;
@@ -2289,7 +2382,7 @@ function findShellPathPolicyViolationInDecision(
       if (evidence && !nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected) for (const body of literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw))) {
         if (body.dialect !== "powershell") continue;
         if (!inspectPowerShellBody) throw new Error("Missing cross-dialect shell path inspector");
-        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository });
+        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository, everydayGit: facts.everydayGit });
         evidence.push(...nested.paths);
         if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
         if (nested.createsRepository && targetProof) targetProof.createsRepository = true;
@@ -2359,7 +2452,7 @@ function findShellPathPolicyViolationInDecision(
       let implicitGitCommand: string | undefined;
       if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {
         const unknownTarget = inspectImplicitGitWriteTargets(argv, projectedCwd, projectedEnvironment, checkPath, (command) => { implicitGitCommand = command; },
-          { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: holdsNoRepositoryNow(event.removedFolders ?? []), repositories, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; } });
+          { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: holdsNoRepositoryNow(event.removedFolders ?? []), everydayGit: facts.everydayGit, written: words.map((word) => word.source.raw), repositories, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; } });
         if (unknownTarget) onUnknownWrite?.(unknownTarget);
       }
       // Text checks protect startup config paths and refuse selector overrides without rewriting commands.
@@ -2509,7 +2602,7 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   resolvedWriteTargetsOnly?: true;
   /** Control folders of the repositories it creates where the check found none before. */
   newRepositories?: readonly string[];
-  /** Folders without a repository that it clones into. */
+  /** Folders it clones into, in every mode. */
   clonedInto?: readonly string[];
   /** A stage runs git init or git clone. */
   createsRepository?: true;

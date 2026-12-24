@@ -445,13 +445,22 @@ describe("executor canonical file workload-broker route", () => {
       return names === undefined ? { output: "not a directory", isError: true } : { isError: false, output: JSON.stringify({ path, truncated: false,
         entries: names.map((name) => ({ path: posix.join(path, name), relativePath: name, type: "directory" })) }) };
     });
-    const { guestFoldersWithoutRepository } = await import("../guest-new-repository.js");
-    const holdsNone = await guestFoldersWithoutRepository({ capability: broker.current as never, command, cwd: "/git", executionCwd: "/git", toolUseId: "probe" });
+    const { guestRepositoryFacts } = await import("../guest-new-repository.js");
+    const { holdsNoRepository: holdsNone } = await guestRepositoryFacts({ capability: broker.current as never, command, cwd: "/git", executionCwd: "/git", toolUseId: "probe" });
     const seen: boolean[] = [];
     const { inspectPosixShellPermissionPaths } = await import("../shell-path-policy.js");
     inspectPosixShellPermissionPaths(command, "/git", { dialect: "bash", environment: {}, guestPosixPaths: true, guestCwd: "/git",
       holdsNoRepository: (folder, bare) => { seen.push(holdsNone(folder, bare)); return true; } });
     expect(seen).toEqual([expected]);
+  });
+
+  it("asks the guest whether a checked out name is a file, whose changes the checkout would throw away", async () => {
+    broker.execute.mockImplementation(async (_capability: unknown, _operation: string, { path }: { path: string }) => path === "/git/app"
+      ? { isError: false, output: JSON.stringify({ path, truncated: false, entries: [{ path: "/git/app/notes", relativePath: "notes", type: "file" }] }) }
+      : { output: "not a directory", isError: true });
+    const { guestRepositoryFacts } = await import("../guest-new-repository.js");
+    const { isAbsent } = await guestRepositoryFacts({ capability: broker.current as never, command: "cd app && git checkout main && git checkout notes", cwd: "/git", executionCwd: "/git", toolUseId: "probe" });
+    expect(["/git/app/main", "/git/app/notes", "/git/app/never-asked"].map(isAbsent)).toEqual([true, false, false]);
   });
 
   it.each([[[], true], [[".git"], false]] as const)("a guest command creates a repository without a person where the folder holds %j: %s", async (names, ran) => {

@@ -7,15 +7,17 @@ import { inspectPosixShellPermissionPaths } from "./shell-path-policy.js";
 
 const LIST_LIMIT = 1_000;
 
-/** The folders, keyed with their kind, in which this guest command creates a repository and which the guest shows to hold none yet. */
-export async function guestFoldersWithoutRepository(input: {
+/** What the guest shows about this command: the folders in which it creates a repository and that hold none yet, and the names it checks out at which nothing lies. */
+export async function guestRepositoryFacts(input: {
   capability: BrokeredWorkloadCapability; command: string; cwd: string; executionCwd: string; toolUseId: string; signal?: AbortSignal;
-}): Promise<(folder: string, bare: boolean) => boolean> {
+}): Promise<{ holdsNoRepository: (folder: string, bare: boolean) => boolean; isAbsent: (path: string) => boolean }> {
   const asked = new Map<string, { folder: string; bare: boolean }>();
+  const checkedOut = new Set<string>();
   const key = (folder: string, bare: boolean) => `${bare ? "bare" : "work-tree"}:${folder}`;
-  if (/\bgit\b/u.test(input.command) && /\b(?:init|clone)\b/u.test(input.command)) {
+  if (/\bgit\b/u.test(input.command) && /\b(?:init|clone|checkout)\b/u.test(input.command)) {
     inspectPosixShellPermissionPaths(input.command, input.cwd, { dialect: "bash", environment: {}, guestPosixPaths: true, guestCwd: input.cwd,
-      holdsNoRepository: (folder, bare) => { asked.set(key(folder, bare), { folder, bare }); return false; } });
+      holdsNoRepository: (folder, bare) => { asked.set(key(folder, bare), { folder, bare }); return false; },
+      everydayGit: { allowed: true, environment: {}, settings: true, absent: (path) => { checkedOut.add(path); return false; } } });
   }
   let calls = 0;
   const listings = new Map<string, Promise<Set<string> | undefined>>();
@@ -52,5 +54,7 @@ export async function guestFoldersWithoutRepository(input: {
     const names = await list(folder);
     if (names === undefined ? await isAbsent(folder) : repositoryMarkers(bare).every((marker) => !names.has(marker))) empty.add(name);
   }
-  return (folder, bare) => empty.has(key(folder, bare));
+  const absent = new Set<string>();
+  for (const path of checkedOut) if (await isAbsent(path)) absent.add(path);
+  return { holdsNoRepository: (folder, bare) => empty.has(key(folder, bare)), isAbsent: (path) => absent.has(path) };
 }

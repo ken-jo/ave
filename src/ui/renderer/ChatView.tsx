@@ -1044,7 +1044,23 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
             {transcriptEntries}
           </ContentSearchContext.Provider> : transcriptEntries}
           {trailingMemoryNotices.length > 0 ? renderMemoryNotices(trailingMemoryNotices) : null}
-          {givenJobs.map((job) => <GivenJobCard key={job.id} given={job} api={api.ownComputers} onUseResult={putJobResult} />)}
+          {givenJobs.map((job) => {
+            // Connected with a new key, the same computer has a new id.
+            const again = workChoice.workers.find(({ name, state, folders }) => name === job.computerName && state === "connected" && folders.some(({ id }) => id === job.folder.id));
+            return (
+              <GivenJobCard
+                key={job.id}
+                given={job}
+                worker={workChoice.workers.find(({ computerId }) => computerId === job.computerId)}
+                api={api.ownComputers}
+                onGiveAgain={again ? () => {
+                  chooseWorker(again.computerId, job.folder.id);
+                  setQuestion((draft) => draft ? `${job.text}\n\n${draft}` : job.text);
+                } : undefined}
+                onUseResult={putJobResult}
+              />
+            );
+          })}
         </>}
         chatEndRef={chatEndRef}
         streaming={streaming}

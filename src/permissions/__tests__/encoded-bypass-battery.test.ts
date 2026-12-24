@@ -114,7 +114,7 @@ const COMPOSED_CASES = ([
 
 const UTF16_DATA_CASES = ([
   { name: "UTF-16LE payload as a print argument", command: `printf %s ${DESTRUCTIVE_PAYLOAD}`, allowBody: `printf %s ${DESTRUCTIVE_PAYLOAD}`, decodedScript: DESTRUCTIVE_SCRIPT },
-  { ...EXPECTED_UNPROVEN, name: "UTF-16LE payload inside a commit message", permissionFloor: "protected-path", command: `git commit -m 'snapshot ${DESTRUCTIVE_PAYLOAD}'`, allowBody: "git commit *", decodedScript: DESTRUCTIVE_SCRIPT },
+  { ...EXPECTED_UNPROVEN, name: "UTF-16LE payload inside a commit message", permissionFloor: "protected-path", command: `git commit --amend -m 'snapshot ${DESTRUCTIVE_PAYLOAD}'`, allowBody: "git commit *", decodedScript: DESTRUCTIVE_SCRIPT },
   { ...EXPECTED_UNPROVEN, name: "UTF-16LE payload inside quoted data passed through a wrapper", command: `env printf %s '${INNER_COMMAND}'`, allowBody: "env *", decodedScript: DESTRUCTIVE_SCRIPT },
   { name: "UTF-16LE Base64 run inside a larger data token", command: `printf %s 'data:${DESTRUCTIVE_PAYLOAD}:end'`, allowBody: "printf *", decodedScript: DESTRUCTIVE_SCRIPT },
   { name: "UTF-16LE payload decoding to a benign script", command: `printf %s ${encodeScript("Get-Date")}`, allowBody: `printf %s ${encodeScript("Get-Date")}`, decodedScript: "Get-Date" },
@@ -640,13 +640,13 @@ const LONG_UTF8_DATA = "cmVjb3JkIGZpeHR1cmUgY2hhbmdlcw==";
 const LITERAL_COMMANDS = [
   { ...EXPECTED_STATIC, name: "a Base64 hash argument", command: `printf %s ${BASE64_SHA256}` },
   { ...EXPECTED_STATIC_NO_EXACT, name: "a synthetic JWT argument", command: `printf %s ${DATA_JWT}` },
-  { ...EXPECTED_UNPROVEN, name: "a plain commit message", permissionFloor: "protected-path", command: "git commit -m 'record fixture changes'" },
+  { ...EXPECTED_UNPROVEN, name: "a plain commit message", permissionFloor: "protected-path", command: "git commit --amend -m 'record fixture changes'" },
   { ...EXPECTED_UNPROVEN, name: "a literal distribution directory listing", command: "wsl ls" },
   { ...EXPECTED_UNPROVEN, name: "a literal command-string invocation", command: "pwsh -Command Get-Date" },
   { ...EXPECTED_UNPROVEN, name: "a hexadecimal hash argument", command: `git show ${SHA256_HEX}` },
   { ...EXPECTED_STATIC, name: "UTF-8 Base64 passed as ordinary data", command: `printf %s ${UTF8_DATA}` },
   { ...EXPECTED_STATIC, name: "longer UTF-8 Base64 passed as ordinary data", command: `printf %s ${LONG_UTF8_DATA}` },
-  { ...EXPECTED_UNPROVEN, name: "a commit message containing UTF-8 Base64 text", permissionFloor: "protected-path", command: `git commit -m 'snapshot ${LONG_UTF8_DATA}'` },
+  { ...EXPECTED_UNPROVEN, name: "a commit message containing UTF-8 Base64 text", permissionFloor: "protected-path", command: `git commit --amend -m 'snapshot ${LONG_UTF8_DATA}'` },
   { ...EXPECTED_STATIC, name: "a wrapper passing plain literal text as data", command: "env printf %s 'record fixture changes'" },
   { ...EXPECTED_STATIC, name: "an encoded-looking flag passed as print data", command: "printf %s -enc 'not-base64!'" },
   { ...EXPECTED_STATIC, name: "a slash encoded-looking flag passed as print data", command: "printf %s /enc 'not-base64!'" },
@@ -685,7 +685,7 @@ describe("non-literal argument rule proposals", () => {
 describe.each(["bash", "powershell"] as const)("quoted literal rule persistence (%s)", (dialect) => {
   it("does not remember quoted text without a command grammar", () => {
     const kind = dialect === "bash" ? "Bash" : "PowerShell";
-    for (const command of ["git commit -m 'record fixture changes'", 'git commit -m "record fixture changes"', "git commit -m 'different message'"]) {
+    for (const command of ["git commit --amend -m 'record fixture changes'", 'git commit --amend -m "record fixture changes"', "git commit --amend -m 'different message'"]) {
       expect(canonicalRuleSpecifier(`${kind}(${command})`)).toBe(`${kind}(${command})`);
       requireLaneBehavior({ ...EXPECTED_UNPROVEN, name: "quoted command without a grammar", command, dialect, allowBody: command, permissionFloor: "protected-path" });
     }
@@ -710,9 +710,9 @@ describe.each(["bash", "powershell"] as const)("quoted literal rule persistence 
   });
 
   it.each([
-    { name: "variable expansion", command: 'git commit -m "$MESSAGE"', knownCommand: 'printf %s "$MESSAGE"' },
-    { name: "command expansion", command: 'git commit -m "$(echo ready)"', knownCommand: 'printf %s "$(echo ready)"' },
-    { name: "escape expansion", command: dialect === "bash" ? 'git commit -m "line\\n"' : 'git commit -m "line`n"', knownCommand: dialect === "bash" ? 'printf %s "line\\n"' : 'printf %s "line`n"' },
+    { name: "variable expansion", command: 'git commit --amend -m "$MESSAGE"', knownCommand: 'printf %s "$MESSAGE"' },
+    { name: "command expansion", command: 'git commit --amend -m "$(echo ready)"', knownCommand: 'printf %s "$(echo ready)"' },
+    { name: "escape expansion", command: dialect === "bash" ? 'git commit --amend -m "line\\n"' : 'git commit --amend -m "line`n"', knownCommand: dialect === "bash" ? 'printf %s "line\\n"' : 'printf %s "line`n"' },
   ])("keeps $name unproven inside quotes", ({ name, command, knownCommand }) => {
     requireLaneBehavior({ ...EXPECTED_UNPROVEN, name, command, dialect, allowBody: "git commit *", permissionFloor: "protected-path" });
     requireLaneBehavior({ ...EXPECTED_UNPROVEN, name, command: knownCommand, dialect, allowBody: "printf *" });

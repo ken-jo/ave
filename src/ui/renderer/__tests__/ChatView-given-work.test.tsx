@@ -7,7 +7,7 @@ import type { GiveWorkResult, OwnComputersSnapshot } from "../../../shared/own-c
 import { TEST_IDS } from "../../../shared/test-ids.js";
 import { rendererShortcutPlatform } from "../hooks/use-shortcuts.js";
 
-const OFFICE: OwnComputersSnapshot["workers"][number] = { computerId: "o1", name: "office", state: "connected", folders: [{ id: "f1", name: "shop-api" }] };
+const OFFICE: OwnComputersSnapshot["workers"][number] = { computerId: "o1", way: "tailscale", name: "office", state: "connected", folders: [{ id: "f1", name: "shop-api" }] };
 
 /** The message box with the other computer chosen. */
 async function chooseOffice() {
@@ -15,7 +15,7 @@ async function chooseOffice() {
   let workers = [OFFICE];
   const giveWork = vi.fn(async (): Promise<GiveWorkResult> => ({ ok: true }));
   const own = app.api.ownComputers as unknown as Record<string, unknown> & { onChanged: ReturnType<typeof vi.fn> };
-  Object.assign(own, { snapshot: async () => ({ ok: true, snapshot: { workers } }), giveWork });
+  Object.assign(own, { snapshot: async () => ({ ok: true, snapshot: { workers, incoming: [] } }), giveWork });
   const changed = () => act(async () => { for (const [handler] of own.onChanged.mock.calls) handler(); });
   await changed();
   const who = () => screen.getByRole("combobox", { name: "누가 합니까" });
@@ -60,4 +60,25 @@ it("guides the turn here once this computer is chosen", async () => {
   app.type("Look at the log first");
   await app.press({ key: "k", code: "KeyK", ...(rendererShortcutPlatform() === "darwin" ? { metaKey: true } : { ctrlKey: true }) });
   expect(app.api.chatGuide).toHaveBeenCalledOnce();
+});
+
+it("gives an undelivered job anew to the computer that connected again, and never to this one", async () => {
+  const app = await chooseOffice();
+  const job = { id: "j1", conversationId: "c1", computerId: "o1", computerName: "office", folder: { id: "f1", name: "shop-api" }, text: "Run the tests", createdAt: 0, job: null, reached: true, failure: "not-paired" };
+  const closeGivenJob = vi.fn(async () => ({ ok: true }));
+  Object.assign(app.api.ownComputers, { givenJobs: async () => [job], closeGivenJob });
+  fireEvent.change(app.who(), { target: { value: "" } });
+  await app.permit([]);
+  expect(await screen.findByTestId("given-job")).toHaveTextContent("office에 맡기지 못했습니다");
+  expect(screen.queryByRole("button", { name: "다시 맡기기" })).toBeNull();
+  await app.permit([{ ...OFFICE, computerId: "o2", way: "ngrok" }]);
+  app.type("And the linter");
+  fireEvent.click(await screen.findByRole("button", { name: "다시 맡기기" }));
+  await waitFor(() => expect(app.textarea.value).toBe("Run the tests\n\nAnd the linter"));
+  expect(app.who()).toHaveValue("o2");
+  expect(closeGivenJob).toHaveBeenCalledWith("j1");
+  expect(app.giveWork).not.toHaveBeenCalled();
+  await app.press({ key: "Enter" });
+  await waitFor(() => expect(app.giveWork).toHaveBeenCalledWith(expect.any(String), "o2", "f1", "Run the tests\n\nAnd the linter"));
+  expect(app.api.chatSend).not.toHaveBeenCalled();
 });
