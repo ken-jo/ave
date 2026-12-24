@@ -205,7 +205,8 @@ None of these has a development bypass.
 - `src/plugins/orphan-uninstall-sweeper.ts` deletes leftover tombstones at
   boot.
 - `src/plugins/leftover-stage-sweeper.ts` clears the `.<id>.stage-<uuid>`
-  directories of installs and updates that a quit cut short, at boot.
+  directories of installs and updates that a quit cut short, at boot. It does
+  the same in `<AVE_HOME>/mcp`.
 
 ## Tests
 

@@ -4,6 +4,7 @@ import AdmZip from "adm-zip";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { discardMarketplaceScratch } from "../../marketplace/content/removal.js";
 import { TOMBSTONE_SUBDIR } from "../installed-entry-layout.js";
+import { PluginArtifactStore } from "../plugin-artifact-store.js";
 import { sweepLeftoverStageDirs } from "../leftover-stage-sweeper.js";
 import { cleanupTmpDir, makeStore, makeTmpDir } from "./artifact-store-test-helpers.js";
 import { agentPluginsDocument } from "./test-helpers.js";
@@ -45,12 +46,16 @@ describe("sweepLeftoverStageDirs", () => {
   }
 
   /** Unpack an update that waits before its commit until `finish` is called. */
-  async function waitingUpdate(): Promise<{ stage: string; finish: () => Promise<unknown> }> {
+  async function waitingUpdate(
+    store = makeStore(tmp),
+    id = "acme",
+    zip = acmeZip(),
+  ): Promise<{ stage: string; finish: () => Promise<unknown> }> {
     let release = (): void => undefined;
     const released = new Promise<void>((done) => { release = done; });
     let installed: Promise<unknown> = Promise.resolve();
     const stage = await new Promise<string>((staged, failed) => {
-      installed = makeStore(tmp).extractZipWithCommit("acme", acmeZip(), async () => undefined, {
+      installed = store.extractZipWithCommit(id, zip, async () => undefined, {
         coordinateCommit: async ({ pluginRoot, durableCommit }) => {
           staged(pluginRoot);
           await released;
@@ -73,10 +78,26 @@ describe("sweepLeftoverStageDirs", () => {
     const { stage } = await waitingUpdate();
     expect(readdirSync(pluginsRoot)).toEqual([basename(stage)]);
 
-    await (await sweepLeftoverStageDirs(pluginsRoot, owner)).removal;
+    await (await sweepLeftoverStageDirs(pluginsRoot, owner))();
 
     expect(readdirSync(pluginsRoot)).toEqual([]);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("removes the stage of an MCP server package and keeps the installed servers", async () => {
+    const mcpRoot = join(tmp, "mcp");
+    mkdirSync(join(mcpRoot, "files", "server"), { recursive: true });
+    writeFileSync(join(mcpRoot, "servers.json"), "{}");
+    const zip = new AdmZip();
+    zip.addFile("server/index.js", Buffer.from("export {};"));
+    const store = new PluginArtifactStore({ installRoot: mcpRoot, cacheRoot: join(mcpRoot, ".cache") });
+    const { stage } = await waitingUpdate(store, "files", zip.toBuffer());
+    expect(readdirSync(mcpRoot)).toContain(basename(stage));
+
+    await (await sweepLeftoverStageDirs(mcpRoot, owner))();
+
+    expect(readdirSync(mcpRoot).sort()).toEqual(["files", "servers.json"]);
+    expect(existsSync(join(mcpRoot, "files", "server"))).toBe(true);
   });
 
   it("keeps everything that is not a stage directly in the plugins folder", async () => {
@@ -94,7 +115,7 @@ describe("sweepLeftoverStageDirs", () => {
     writeFileSync(join(pluginsRoot, file), "x");
     seedDir(`.acme.stage-${UUID}`);
 
-    await (await sweepLeftoverStageDirs(pluginsRoot, owner)).removal;
+    await (await sweepLeftoverStageDirs(pluginsRoot, owner))();
 
     expect(readdirSync(pluginsRoot).sort()).toEqual([...kept, file].sort());
     expect(existsSync(join(nested, "plugin.json"))).toBe(true);
@@ -106,7 +127,7 @@ describe("sweepLeftoverStageDirs", () => {
     writeFileSync(join(outside, "data", "keep"), "keep");
     symlinkSync(outside, join(pluginsRoot, `.acme.stage-${UUID}`), "junction");
 
-    await (await sweepLeftoverStageDirs(pluginsRoot, owner)).removal;
+    await (await sweepLeftoverStageDirs(pluginsRoot, owner))();
 
     expect(readdirSync(pluginsRoot)).toEqual([]);
     expect(readFileSync(join(outside, "data", "keep"), "utf8")).toBe("keep");
@@ -115,7 +136,7 @@ describe("sweepLeftoverStageDirs", () => {
   it("hands a stage that holds a runtime directory to the tombstone sweep", async () => {
     seedDir(`.acme.stage-${UUID}`, join("data", "state"));
 
-    await (await sweepLeftoverStageDirs(pluginsRoot, owner)).removal;
+    await (await sweepLeftoverStageDirs(pluginsRoot, owner))();
 
     expect(readdirSync(pluginsRoot)).toEqual([TOMBSTONE_SUBDIR]);
     const tombstones = join(pluginsRoot, TOMBSTONE_SUBDIR);
@@ -125,7 +146,7 @@ describe("sweepLeftoverStageDirs", () => {
   it("leaves the running update of the process that holds the home alone", async () => {
     const { stage, finish } = await waitingUpdate();
 
-    await (await sweepLeftoverStageDirs(pluginsRoot, () => false)).removal;
+    await (await sweepLeftoverStageDirs(pluginsRoot, () => false))();
 
     expect(existsSync(stage)).toBe(true);
     await finish();
@@ -139,7 +160,7 @@ describe("sweepLeftoverStageDirs", () => {
     const original = vi.mocked(discardMarketplaceScratch).getMockImplementation();
     vi.mocked(discardMarketplaceScratch).mockImplementationOnce(async (path) => { await held; await original?.(path); });
 
-    const { removal } = await sweepLeftoverStageDirs(pluginsRoot, owner);
+    const removal = (await sweepLeftoverStageDirs(pluginsRoot, owner))();
     const { finish } = await waitingUpdate();
     remove();
     await removal;
@@ -161,7 +182,7 @@ describe("sweepLeftoverStageDirs", () => {
     });
 
     try {
-      await (await sweepLeftoverStageDirs(pluginsRoot, owner)).removal;
+      await (await sweepLeftoverStageDirs(pluginsRoot, owner))();
     } finally {
       if (original) remove.mockImplementation(original);
     }
