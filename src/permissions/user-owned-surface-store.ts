@@ -1,6 +1,6 @@
 import { isUserOwnedSurface, isUserOwnedSurfaceChoice, type UserOwnedSurface, type UserOwnedSurfaceChoice } from "../shared/permissions-events.js";
 
-/** Conversation-local choices; no child inheritance and no persisted authority. */
+/** Conversation-local choices, by who holds them (`PermissionManager.holdersFor`); no child inheritance and no persisted authority. */
 export class UserOwnedSurfaceStore {
   private readonly sessions = new Map<string, UserOwnedSurfaceChoice>();
 
@@ -13,8 +13,6 @@ export class UserOwnedSurfaceStore {
     if (!sessionId.trim() || !isUserOwnedSurface(surface) || !isUserOwnedSurfaceChoice(choice)) throw new Error("Invalid user-owned surface choice");
     this.sessions.set(sessionId, choice);
   }
-
-  clear(sessionId: string): boolean { return this.sessions.delete(sessionId); }
 
   clearMatching(matches: (sessionId: string) => boolean): boolean {
     let cleared = false;

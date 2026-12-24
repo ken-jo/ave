@@ -670,6 +670,10 @@ export type AvePreloadApi = {
   chatNew: (project?: { projectRoot?: string; projectName?: string }, options?: import("../../shared/chat-history-types.js").ChatNewOptions) => Promise<import("../../shared/chat-history-types.js").ChatNewReply>;
   chatSessions: (opts?: SessionListQuery) => Promise<SessionListResult>;
   /** Conversation rows or pins changed outside this renderer (the app-control API); refetch the list and pins. */
+  /** On the screen of a paired computer: whether this conversation waits for a card that is answered at the opened one. */
+  onChatWaitsAtComputer?: (handler: (state: { waiting: boolean }) => void) => () => void;
+  /** A tile of this window lost its conversation to another computer, or got one from there: what it shows has to be read again. */
+  onChatGroupMoved?: (handler: (moved: import("../../shared/chat-history-types.js").ChatGroupMoved) => void) => () => void;
   onChatSessionsChanged: (handler: () => void) => () => void;
   /** Conversations deleted outside this renderer (the app-control API); close what showed them, as a sidebar delete does. */
   onChatSessionsDeleted: (handler: (event: import("../../shared/app-control-events.js").ChatSessionsDeletedEvent) => void) => () => void;
@@ -744,11 +748,16 @@ export type AvePreloadApi = {
   >;
   /** `focus` steers what the summary keeps (`/compact <focus>`). */
   chatCompact: (focus?: string) => Promise<{ compacted: boolean; compactedAt: string | null; summary: string; removedMessageCount: number }>;
-  chatSessionResume: (sessionId: string) => Promise<{
+  /** `take` also brings a conversation here that is open on a paired computer or in a tile this page no longer has. */
+  chatSessionResume: (sessionId: string, options?: { take: boolean }) => Promise<{
     ok: boolean; compacted: boolean; compactedAt: string | null; removedMessageCount: number;
     error?: string;
     /** On `session-open-in-other-group`: the chat group whose loop holds the session. */
     holderChatGroupId?: string;
+    /** On the same refusal: the paired computer that has it open. */
+    heldBy?: string;
+    /** The live conversation came from another tile; this tile is told to read itself again. */
+    moved?: boolean;
   }>;
   // Checkpoint view and explicit branch actions.
   // Note: enter/branch return discriminated unions without `ok`; exit follows the

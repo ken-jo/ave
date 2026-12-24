@@ -1,4 +1,5 @@
 import type { CoreSurfaceRef } from "../core-protocol/messages.js";
+import type { RemoteControllerAuthority } from "../shared/chat-origin.js";
 
 export type SurfaceRef = CoreSurfaceRef;
 
@@ -8,6 +9,8 @@ export function sameSurface(a: SurfaceRef | null | undefined, b: SurfaceRef | nu
 
 interface Attachment {
   readonly surface: SurfaceRef;
+  /** The remote connection that shows it on another computer of the owner; absent for a window at this one. */
+  readonly connection?: RemoteControllerAuthority;
   state: "destroyed" | "offline" | "running";
   unresponsive: boolean;
 }
@@ -28,6 +31,23 @@ export function isSurfaceAttached(surface: SurfaceRef | null | undefined): surfa
 export function registeredSurface(surface: SurfaceRef | null | undefined, checkProcess = false): SurfaceRef | null {
   const current = attachment(surface);
   return current && current.state !== "destroyed" && (!checkProcess || current.state === "running") ? current.surface : null;
+}
+
+/** Whether the person who answers there sits at a paired computer. */
+export function isRemoteSurface(surface: SurfaceRef | null | undefined): boolean {
+  return connectionOf(surface) !== undefined;
+}
+
+/** The remote connection of a window that is shown on a paired computer. */
+export function connectionOf(surface: SurfaceRef | null | undefined): RemoteControllerAuthority | undefined {
+  return attachment(surface)?.connection;
+}
+
+/** The connection that holds what this answer remembers; see `PermissionManager.holdersFor`. */
+const answerConnections = new WeakMap<object, RemoteControllerAuthority>();
+export const connectionOfAnswer = (decision: object): RemoteControllerAuthority | undefined => answerConnections.get(decision);
+export function bindAnswerConnection(decision: object, connection: RemoteControllerAuthority): void {
+  answerConnections.set(decision, connection);
 }
 
 export function isApprovalRendererUnresponsive(surface: SurfaceRef): boolean {
@@ -174,7 +194,8 @@ export class ApprovalSurfaceRegistry {
 }
 
 export type ApprovalSurfaceUpdate =
-  | { kind: "surface/attached" | "surface/process"; surface: SurfaceRef; state: Attachment["state"] }
+  | { kind: "surface/attached"; surface: SurfaceRef; state: Attachment["state"]; connection?: RemoteControllerAuthority }
+  | { kind: "surface/process"; surface: SurfaceRef; state: Attachment["state"] }
   | { kind: "surface/detached" | "surface/unresponsive" | "surface/responsive"; surface: SurfaceRef }
   | { kind: "surface/focused"; surface: SurfaceRef | null }
   | { kind: "attach"; sessionId: string; surface: SurfaceRef | null }
@@ -225,7 +246,7 @@ export function updateApprovalSurface(update: ApprovalSurfaceUpdate): void {
     case "surface/attached": {
       requireSurface(update.surface);
       if (attachments.has(update.surface.surfaceId)) throw new Error("approval-surface: duplicate attachment");
-      attachments.set(update.surface.surfaceId, { surface: update.surface, state: update.state, unresponsive: false });
+      attachments.set(update.surface.surfaceId, { surface: update.surface, ...(update.connection && { connection: update.connection }), state: update.state, unresponsive: false });
       return;
     }
     case "surface/process": {

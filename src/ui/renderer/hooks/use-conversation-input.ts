@@ -13,6 +13,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import { queueRefusalMessage } from "../utils/queue-refusal-message.js";
 import { blockingSurfaceCovers } from "../components/permissions/ApprovalDock.js";
 import { captureComposerKeyboardIntent, type ComposerHandle } from "../components/Composer.js";
+import { commandRefusedFromAfar } from "../components/slash-picker-data.js";
 import type { Attachment } from "../types/attachments.js";
 import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
 import { getRefusedDrafts, hasPendingQueueDraft, subscribeToRefusedDrafts, takeRefusedDraft, trackQueueDraft } from "../state/refused-conversation-drafts.js";
@@ -272,6 +273,7 @@ export function useConversationInput({
   const enqueue = useCallback((mode: "steer" | "queue") => {
     const draft = draftRef.current;
     if (isSubmitBlocked() || !draft.question.trim() || submittedDrafts.current.has(draft)) return;
+    if (commandRefusedFromAfar(draft.question)) return;
     if (!fitsInText(draft.attachments)) {
       setNotice({ draft, error: "attachment-while-running" });
       return;

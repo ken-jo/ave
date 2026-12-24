@@ -106,6 +106,7 @@ const renderer = {
   entry: {
     renderer: path.resolve(rootDir, "src/renderer.tsx"),
     "floating-dock-window": path.resolve(rootDir, "src/floating-dock-window.tsx"),
+    "remote-environment-page": path.resolve(rootDir, "src/remote-environment-page.ts"),
   },
   experiments: {
     outputModule: true,

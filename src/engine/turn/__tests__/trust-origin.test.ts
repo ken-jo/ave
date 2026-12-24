@@ -1,3 +1,4 @@
+import { remoteConnectionFixture } from "../../../__tests__/support/remote-connection.js";
 import { describe, expect, it } from "vitest";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import type { ToolPermissionContext, ToolResult, ToolUseBlock } from "../../../tools/executor-contract.js";
@@ -176,6 +177,12 @@ describe("onlyFileReadsAddedContent", () => {
   it("holds for a turn the user typed or queued", () => {
     expect(onlyFileReadsAddedContent(turn)).toBe(true);
     expect(onlyFileReadsAddedContent({ ...turn, inputOrigin: "queue-auto", keyboardVerified: false, taintReasons: new Set(["non-keyboard-origin"]) })).toBe(true);
+  });
+
+  it("holds for a turn the owner sent over their remote connection", () => {
+    const sent = { ...turn, inputOrigin: "tailnet-surface" as const, keyboardVerified: false };
+    expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture().authority })).toBe(true);
+    expect(onlyFileReadsAddedContent({ ...sent, remoteControllerAuthority: remoteConnectionFixture({ phone: true }).authority })).toBe(false);
   });
 
   it.each<[string, Partial<typeof turn> | Record<string, unknown>]>([
