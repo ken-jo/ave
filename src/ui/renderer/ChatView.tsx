@@ -382,10 +382,8 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const tileElement = panelSlot?.tile ?? null;
   const { width: containerWidth, isNarrow } = useContainerNarrow(inFrame ? tileElement : chatViewRootElement);
   const columns = chatColumnsLayout(containerWidth, thumbnailOpen, sidePanelOpen, sidePanelWidth, isNarrow);
-  // An explicitly revealed file or page remains reachable when the chat cannot spare a docked column.
-  const [pageRevealedIn, setPageRevealedIn] = useState<string | null>(null);
-  const revealedPanelOverlay = sidePanelOpen && columns.panelHiddenForWidth
-    && currentSessionId !== null && (fileReveal?.sessionId === currentSessionId || pageRevealedIn === currentSessionId);
+  // An explicitly revealed file remains reachable when the chat cannot spare a docked column.
+  const revealedPanelOverlay = sidePanelOpen && columns.panelHiddenForWidth && fileReveal?.sessionId === currentSessionId;
   useEffect(() => {
     onColumnsVisibilityChange?.({ thumbnailHiddenForWidth: columns.thumbnailHiddenForWidth, panelHiddenForWidth: columns.panelHiddenForWidth && !revealedPanelOverlay });
   }, [onColumnsVisibilityChange, columns.thumbnailHiddenForWidth, columns.panelHiddenForWidth, revealedPanelOverlay]);
@@ -441,7 +439,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     addTarget: (sessionId, target) => setOpenedDocuments((previous) => ({ sessionId, targets: [
       ...(previous?.sessionId === sessionId ? previous.targets.filter((existing) => existing.id !== target.id) : []), target,
     ] })),
-    openPanel: () => onSidePanelOpenChange(true), revealPanel: setPageRevealedIn,
+    openPanel: () => onSidePanelOpenChange(true),
   });
 
   const handleSidePanelWidthChange = useCallback(

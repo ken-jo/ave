@@ -105,11 +105,16 @@ interface PastePreviewTarget extends ChatPreviewTargetBase {
   chars: number;
 }
 
-export function htmlTargetId(toolUseId: string): string {
+function htmlTargetId(toolUseId: string): string {
   return `html:${toolUseId}`;
 }
 
-interface HtmlPreviewTarget extends ChatPreviewTargetBase {
+/** A page opened from its card, wherever the conversation it is in is drawn. */
+export function htmlPageTarget(toolUseId: string, payload: RenderHtmlPayload): HtmlPreviewTarget {
+  return { id: htmlTargetId(toolUseId), kind: "html", title: payload.title ?? getToolDisplayName("render_html"), sourceLabel: "render_html", createdOrder: 0, toolUseId, payload };
+}
+
+export interface HtmlPreviewTarget extends ChatPreviewTargetBase {
   kind: "html";
   payload: RenderHtmlPayload;
 }

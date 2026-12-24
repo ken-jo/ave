@@ -1,8 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { AvePreviewApi, RenderHtmlPayload } from "../types.js";
-import { getToolDisplayName } from "../utils/tool-display.js";
 import type { WorkspaceTabsStore } from "./workspace-tabs.js";
-import { htmlTargetId, type ChatPreviewTarget } from "./preview-targets.js";
+import { htmlPageTarget, type ChatPreviewTarget } from "./preview-targets.js";
 import { registerDocumentPanelHost } from "./agent-document-bridge.js";
 import type { PageOpener } from "./open-page.js";
 
@@ -16,8 +15,6 @@ interface DocumentPanelOptions {
   targets: readonly ChatPreviewTarget[];
   addTarget: (sessionId: string, target: ChatPreviewTarget) => void;
   openPanel: () => void;
-  /** Shows the open panel also where the chat has no room to dock it. */
-  revealPanel: (sessionId: string) => void;
 }
 interface PendingDocument {
   sessionId: string;
@@ -81,26 +78,22 @@ export function useAgentDocumentPanel(options: DocumentPanelOptions): PageOpener
   }, [options]);
   useEffect(() => () => { pendingRef.current?.finish(false); }, []);
   return useMemo<PageOpener>(() => {
-    const show = (sessionId: string, toolUseId: string, payload: RenderHtmlPayload): void => {
+    const show = (sessionId: string, toolUseId: string, payload: RenderHtmlPayload, open: "openPinned" | "openByItself"): void => {
       const { targets, addTarget, workspaceTabs, openPanel } = current.current;
-      const targetId = htmlTargetId(toolUseId);
+      const page = htmlPageTarget(toolUseId, payload);
       // The side chat's and a sub-agent's pages are not among this conversation's own.
-      if (!targets.some((target) => target.id === targetId)) {
-        addTarget(sessionId, { id: targetId, kind: "html", title: payload.title ?? getToolDisplayName("render_html"), sourceLabel: "render_html", createdOrder: 0, toolUseId, payload });
-      }
-      workspaceTabs.openInEphemeral({ source: "preview", targetId });
+      if (!targets.some((target) => target.id === page.id)) addTarget(sessionId, page);
+      workspaceTabs[open]({ source: "preview", targetId: page.id });
       openPanel();
     };
     return {
       open: (toolUseId, payload) => {
-        const { sessionId, revealPanel } = current.current;
-        if (!sessionId) return;
-        show(sessionId, toolUseId, payload);
-        revealPanel(sessionId);
+        const { sessionId } = current.current;
+        if (sessionId) show(sessionId, toolUseId, payload, "openPinned");
       },
       openFinished: (toolUseId, payload, finishedIn) => {
         const { sessionId } = current.current;
-        if (sessionId && finishedIn === sessionId && onScreen(current.current) && !typingElsewhere()) show(sessionId, toolUseId, payload);
+        if (sessionId && finishedIn === sessionId && onScreen(current.current) && !typingElsewhere()) show(sessionId, toolUseId, payload, "openByItself");
       },
     };
   }, []);

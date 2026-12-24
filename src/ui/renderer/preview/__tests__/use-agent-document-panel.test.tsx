@@ -12,7 +12,6 @@ afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
 
 function mount(options: { initialTargets?: ChatPreviewTarget[]; allowOpen?: boolean } = {}) {
   const element = document.createElement("div"); document.body.append(element);
-  const revealPanel = vi.fn();
   vi.spyOn(element, "getClientRects").mockReturnValue([{}] as unknown as DOMRectList);
   const addTarget = vi.fn();
   const hook = renderHook(({ sessionId }: { sessionId: string }) => {
@@ -22,11 +21,11 @@ function mount(options: { initialTargets?: ChatPreviewTarget[]; allowOpen?: bool
     const pageOpener = useAgentDocumentPanel({ api: undefined, sessionId, workspaceTabs, targets,
       panelVisible, panelHidden: false, element: () => element,
       addTarget: (_sessionId, target) => { addTarget(target); setTargets((previous) => [...previous, target]); },
-      openPanel: () => { if (options.allowOpen !== false) setPanelVisible(true); }, revealPanel,
+      openPanel: () => { if (options.allowOpen !== false) setPanelVisible(true); },
     });
     return { pageOpener, workspaceTabs, panelVisible, targets };
   }, { initialProps: { sessionId: "one" } });
-  return { ...hook, addTarget, element, revealPanel };
+  return { ...hook, addTarget, element };
 }
 
 describe("agent document panel commit", () => {
@@ -83,12 +82,11 @@ describe("a page the conversation made", () => {
     return input;
   };
 
-  it("opens in its tab on a click, fronts that tab the next time, and shows the panel where it has no room", () => {
+  it("opens in its tab on a click, and fronts that tab the next time", () => {
     const hook = mount({ initialTargets: [own] });
     act(() => hook.result.current.pageOpener.open("own", payload));
     expect(shown(hook)).toEqual({ source: "preview", targetId: "html:own" });
     expect(hook.result.current.panelVisible).toBe(true);
-    expect(hook.revealPanel).toHaveBeenCalledWith("one");
     act(() => hook.result.current.workspaceTabs.addTab("browser"));
     act(() => hook.result.current.pageOpener.open("own", payload));
     expect(shown(hook)).toEqual({ source: "preview", targetId: "html:own" });
@@ -101,6 +99,30 @@ describe("a page the conversation made", () => {
     act(() => hook.result.current.pageOpener.open("theirs", payload));
     expect(hook.result.current.targets).toEqual([expect.objectContaining({ id: "html:theirs", kind: "html", title: "보고서", payload })]);
     expect(shown(hook)).toEqual({ source: "preview", targetId: "html:theirs" });
+  });
+
+  it("takes only the tab of an earlier page that opened by itself", () => {
+    const page = (id: string): ChatPreviewTarget => ({ ...own, id: `html:${id}`, toolUseId: id });
+    const hook = mount({ initialTargets: ["first", "second", "clicked", "last"].map(page).concat(existing) });
+    const { result } = hook;
+    const contents = () => result.current.workspaceTabs.tabs.map(({ content }) => content?.source === "preview" ? content.targetId : content?.url);
+    const finish = (id: string) => act(() => result.current.pageOpener.openFinished(id, payload, "one"));
+    act(() => result.current.workspaceTabs.openInEphemeral({ source: "browser", url: "https://a.example/" }));
+    finish("first");
+    expect(contents()).toEqual(["https://a.example/", "html:first"]);
+    finish("second");
+    expect(contents()).toEqual(["https://a.example/", "html:second"]);
+    // A file or site the person opens leaves the page alone, too.
+    act(() => result.current.workspaceTabs.openInEphemeral({ source: "preview", targetId: existing.id }));
+    expect(contents()).toEqual([existing.id, "html:second"]);
+    // Asked for with the button, the page stays.
+    act(() => result.current.pageOpener.open("second", payload));
+    finish("last");
+    expect(contents()).toEqual([existing.id, "html:second", "html:last"]);
+    // Picked from the panel's list, it stays as well.
+    act(() => result.current.workspaceTabs.openInEphemeral({ source: "preview", targetId: "html:last" }));
+    finish("clicked");
+    expect(contents()).toEqual([existing.id, "html:second", "html:last", "html:clicked"]);
   });
 
   it("opens by itself when it is finished, and leaves the caret in the message box", () => {
