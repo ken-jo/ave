@@ -97,7 +97,10 @@ describe("GitMarketplaceTab browse", () => {
     applyInstalledContent({ fonts: [], routineTemplates: [], broken: [], marketplaceRecoveryPackages: ["provider:fixture-router"], marketplaceRepairPackages: ["provider:fixture-router"] });
     try {
       renderTab(fake);
-      fireEvent.click(within(await screen.findByTestId("git-marketplace:card:team:provider:fixture-router")).getByRole("button", { name: /fixture-router/ }));
+      const card = await screen.findByTestId("git-marketplace:card:team:provider:fixture-router");
+      // The key matters where Reinstall is.
+      expect(within(card).getByTestId("git-marketplace:card:unavailable")).toHaveTextContent("설치 상태를 확인할 수 없어 사용하지 않습니다.");
+      fireEvent.click(within(card).getByRole("button", { name: /fixture-router/ }));
       const sheet = await screen.findByTestId("git-marketplace:sheet");
       await within(sheet).findByTestId("git-marketplace:plan");
       if (required) {
@@ -174,7 +177,7 @@ describe("GitMarketplaceTab browse", () => {
 
   it.each([
     ["a source offers it", "provider", "fixture-router", "team", ["다시 설치", "제거"], true],
-    ["no source offers it", "provider", "fixture-router", undefined, ["제거"], true],
+    ["no source offers it", "provider", "fixture-router", undefined, ["제거"], false],
     ["it is a provider Ave has built in", "provider", "openai", "team", ["다시 설치", "제거"], false],
     ["it is a skill", "skill", "review", "team", ["다시 설치", "제거"], false],
     ["the organization requires it", "skill", "review", "team", ["다시 설치"], false, true],

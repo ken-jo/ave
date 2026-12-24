@@ -110,7 +110,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
       )}
       {unavailable && (
         <p className="text-micro text-muted-foreground" data-testid="git-marketplace:card:unavailable">
-          {t(repair && needsKeyAgain(entry.key) ? "gitMarketplace.state.keyAgain" : "gitMarketplace.state.withheld")}
+          {t(reinstall && needsKeyAgain(entry.key) ? "gitMarketplace.state.keyAgain" : "gitMarketplace.state.withheld")}
         </p>
       )}
       <div className="mt-auto flex flex-wrap items-center gap-1.5">
