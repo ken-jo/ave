@@ -84,6 +84,11 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
   const bound = entry.key.sourceId !== null;
   const { reinstallSourceId } = entry;
   const repair = useInstalledContent().marketplaceRepairPackages?.includes(`${entry.key.kind}:${entry.key.name}`);
+  const reinstall = repair && reinstallSourceId !== undefined && (
+    <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={() => onReinstall(reinstallSourceId)}>
+      {t("gitMarketplace.action.reinstall")}
+    </Button>
+  );
   return (
     <div
       className="flex min-w-0 flex-col gap-2 rounded-lg border bg-card p-3 text-left"
@@ -123,8 +128,11 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
               <DropdownMenuItem onSelect={() => onExport(true)}>{t("pluginStudio.exportCompatible")}</DropdownMenuItem></DropdownMenuContent>
           </DropdownMenu>}
         {entry.required ? (
-          <span className="ml-auto rounded px-1.5 py-0.5 text-tiny font-medium text-muted-foreground" title={t("gitMarketplace.state.requiredHint")}>
-            {t("gitMarketplace.state.required")}
+          <span className="ml-auto flex items-center gap-1.5">
+            <span className="rounded px-1.5 py-0.5 text-tiny font-medium text-muted-foreground" title={t("gitMarketplace.state.requiredHint")}>
+              {t("gitMarketplace.state.required")}
+            </span>
+            {reinstall}
           </span>
         ) : bound ? (
           <button type="button" onClick={onOpen} className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))} data-testid="git-marketplace:card:state">
@@ -134,11 +142,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
           <span className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))}>{stateLabel(t, entry.state)}</span>
         ) : (
           <span className="ml-auto flex items-center gap-1.5">
-            {repair && reinstallSourceId !== undefined && (
-              <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={() => onReinstall(reinstallSourceId)}>
-                {t("gitMarketplace.action.reinstall")}
-              </Button>
-            )}
+            {reinstall}
             <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={onUninstallUnbound}>
               {t("gitMarketplace.uninstall.button")}
             </Button>

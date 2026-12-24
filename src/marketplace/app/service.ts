@@ -1332,7 +1332,9 @@ export class MarketplaceService implements RetirementEntryLookup {
       for (const item of installed.values()) {
         if (listed.has(keyOf(item.kind, item.name))) continue;
         if (item.sourceId === null) {
-          const offer = offers.find((row) => row.kind === item.kind && row.name === item.name && row.choice.state === "candidate");
+          const required = requiredByPolicy(this.policy, item.kind, item.name);
+          const offer = offers.find((row) => row.kind === item.kind && row.name === item.name && row.choice.state === "candidate"
+            && (!required || row.sourceId === required.source));
           entries.push({
             key: { sourceId: null, kind: item.kind, name: item.name },
             ...(item.repairAllowed && offer ? { reinstallSourceId: offer.sourceId } : {}),
@@ -1342,7 +1344,7 @@ export class MarketplaceService implements RetirementEntryLookup {
             description: "",
             keywords: [],
             state: item.held ? { state: "unavailable" } : { state: "unbound", version: item.version },
-            required: requiredByPolicy(this.policy, item.kind, item.name) !== undefined,
+            required: required !== undefined,
             runsCode: runsCode(item.kind),
             sourceBadges: [],
           });
