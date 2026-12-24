@@ -577,6 +577,9 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                   </div>
                 </Section>
               )}
+              {isUpdatePlan(reviewPlan) && reviewPlan.newBackgroundWorkAtSwitchOn && (
+                <p className="text-micro font-medium" data-testid="git-marketplace:background-work:at-switch-on">{t("backgroundWork.asksAtSwitchOn")}</p>
+              )}
               {isUpdatePlan(reviewPlan) && (
                 <>
                   {reviewPlan.historyRewritten && (

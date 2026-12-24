@@ -150,6 +150,11 @@ export function stagedBackgroundReview(pluginId: string, document: unknown, orig
   return { source, scopeSha256, effects, work: declaredBackgroundWork(manifest), declared: true, reviewSha256: sourceReviewSha256(pluginId, source, scopeSha256) };
 }
 
+/** Whether an update declares work that the installed version does not. */
+export function addsBackgroundWork(staged: StagedBackgroundScope | null, installed: StagedBackgroundScope | null): boolean {
+  return staged !== null && (!installed || workParts(workWithin(staged.work, installed.effects)) < workParts(staged.work));
+}
+
 /** Whether a standalone effect's own target is one the manifest declares; the gate keeps own-storage writes inside that storage. */
 export function withinBackgroundScope(effects: AllowedEffects, methodPath: string, target: string | undefined): boolean {
   switch (methodPath) {
@@ -409,6 +414,11 @@ export class PluginBackgroundEffectApprovals {
       return;
     }
     if (this.subjects.get(pluginId)?.at(-1) !== read) return;
+    this.moveTo(subject);
+  }
+
+  /** `carry` calls this for a live binding; the update of a switched-off plugin, which binds none, calls it once it has committed. */
+  moveTo(subject: PluginBackgroundEffectSubject): void {
     const record = this.approvals.get(subject.pluginId);
     if (!record || record.source !== subject.source || !(record.allowed || record.scopeSha256 === subject.scopeSha256)) return;
     if (sameInstall(record, subject)) {

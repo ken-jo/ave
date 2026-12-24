@@ -391,6 +391,57 @@ describe("the update review (§18.7.3)", () => {
     expect(harness.installed.get("alpha")?.componentConsents).toEqual([hook!.consent]);
   });
 
+  function switchOff() {
+    const { baseline } = harness.installers.plugin;
+    harness.installers.plugin.baseline = async (name) => {
+      const found = await baseline(name);
+      return found && { ...found, enabled: false };
+    };
+  }
+
+  it.each([
+    ["asks nothing about what a switched-off extension would run, and still shows what changed", false],
+    ["asks for a switched-off extension that policy requires, because the update switches it on", true],
+  ])("%s", async (_name, required) => {
+    switchOff();
+    if (required) harness.policy.change(policyLoad({ requiredInstalls: [{ source: "team", kind: "plugin", name: "alpha" }] }));
+    await edit(pluginFiles({ hook: true, alerts: true }));
+    const install = vi.spyOn(harness.installers.plugin, "install");
+
+    const review = await harness.service.planUpdate(KEY);
+
+    expect(review.consentDelta).toEqual(expect.arrayContaining([expect.objectContaining({ field: "hook:audit", before: null })]));
+    expect(review.reviewComponents.map(({ field }) => field)).toEqual(required ? ["hook:audit"] : []);
+    expect(review.backgroundWork === null).toBe(!required);
+    expect(review.newBackgroundWorkAtSwitchOn).toBe(required ? undefined : true);
+    await harness.service.executeInstall(review.planId, [], true);
+    expect(install.mock.lastCall?.[1].requiredByPolicy).toBe(required ? true : undefined);
+  });
+
+  it("does not announce background work of a switched-off extension when the update adds none", async () => {
+    await edit(pluginFiles({ alerts: true }));
+    await harness.service.executeInstall((await harness.service.planUpdate(KEY)).planId, [], true);
+    switchOff();
+    await edit(pluginFiles({ alerts: true, hook: true }));
+
+    const review = await harness.service.planUpdate(KEY);
+
+    expect(review.consentDelta).toEqual(expect.arrayContaining([expect.objectContaining({ field: "hook:audit" })]));
+    expect(review.newBackgroundWorkAtSwitchOn).toBeUndefined();
+  });
+
+  it.each([
+    ["asks nothing when a switched-off extension is installed again", false],
+    ["asks when an extension that is on is installed again", true],
+  ])("%s", async (_name, enabled) => {
+    if (!enabled) switchOff();
+    await edit(pluginFiles({ alerts: true }));
+
+    const review = await harness.service.planInstall(KEY);
+
+    expect(review.backgroundWork !== null).toBe(enabled);
+  });
+
   it("a code-free release of a package with a hook is the one-row review", async () => {
     await edit({ ...pluginFiles({ hook: true }) });
     await harness.service.executeInstall((await harness.service.planUpdate(KEY)).planId, [], true);

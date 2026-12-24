@@ -72,6 +72,8 @@ export interface PluginInstallerPort {
       componentConsents?: readonly ExtensionComponentConsent[];
       /** The background work review the person was shown and installed; recorded only if the installed scope is that one. */
       backgroundConsent?: string;
+      /** Policy requires this extension, so the install switches it on. */
+      requiredByPolicy?: true;
     },
   ): Promise<{ action: InstallAction; staged: StagedPluginArtifact }>;
   /** What the running version declares it does by itself, and whether everything `staged` declares is already allowed; null when it is not running. */

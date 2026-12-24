@@ -165,6 +165,7 @@ function failedSyncLabel(t: Translate, code: Extract<SourceStatusView, { state: 
     case "PLAN_EXPIRED":
     case "PACKAGE_INCOMPATIBLE":
     case "PACKAGE_COMPAT_UNDECLARED":
+    case "PACKAGE_IN_USE":
     case "PACKAGE_YANKED":
     case "PACKAGE_REVOKED":
     case "PACKAGE_ID_CONFLICT":
@@ -568,6 +569,16 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
         case "min_app_version": return t("gitMarketplace.error.incompatible.minAppVersion", { name: detail.name, version: detail.version });
         case "platform": return t("gitMarketplace.error.incompatible.platform", { name: detail.name, platform: platformName(detail.platform) });
         case "host_protocol": return t("gitMarketplace.error.incompatible.hostProtocol", { name: detail.name });
+      }
+      return unhandled(detail);
+    }
+    case "PACKAGE_IN_USE": {
+      const detail = parseMarketplaceErrorDetail(code, failure.detail);
+      if (!detail) return t("gitMarketplace.error.inUse");
+      switch (detail.reason) {
+        case "call": return t("gitMarketplace.error.inUse.call", { name: detail.name });
+        case "worker": return t("gitMarketplace.error.inUse.worker", { name: detail.name });
+        case "folder": return t("gitMarketplace.error.inUse.folder", { name: detail.name });
       }
       return unhandled(detail);
     }

@@ -19,6 +19,7 @@ import {
   type UpdateStatusView,
 } from "../../shared/git-marketplace.js";
 import { isSkippedPackageUpdate, packageUpdateSkipKey, readSkippedPluginUpdates } from "../../shared/skipped-plugin-updates.js";
+import { PluginUpdateHeldError } from "../../plugins/plugin-update-held-error.js";
 import { isMarketplaceError, scrubMarketplaceErrorDetail } from "../errors.js";
 import { ApplyQueue, type ApplyItem, type ApplyOutcome } from "../updates/apply.js";
 import { classifyUpdate, requiresPackage, resolvePackageSwitch, resolveSourceSwitch, type AutoUpdateSettings, type UpdateClassification } from "../updates/eligibility.js";
@@ -91,6 +92,12 @@ function failureView(record: PackageUpdateRecord & { lastError: UpdateFailureRec
 
 interface QueuedUpdate extends ApplyItem {
   candidate: UpdateCandidate;
+}
+
+/** A running call or a slow worker start passes by itself and nothing was interrupted, so the refusal uses up no attempt. */
+function stillWorking(error: unknown): boolean {
+  const held = isMarketplaceError(error) ? error.cause : undefined;
+  return held instanceof PluginUpdateHeldError && held.reason !== "folder" && !held.stoppedWorker;
 }
 
 /** Unexpected pre-commit failures use unavailable; marketplace refusals retain their code and detail. */
@@ -683,8 +690,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
         await recheck();
         return;
       case "failed":
-        record = { ...base, state: "failed", attempts: attempts + 1, lastError: failureRecord(outcome.error, iso(now())) };
-        log.warn(`marketplace update of ${item.id} to ${candidate.to} failed (attempt ${attempts + 1}): ${errorMessage(outcome.error)}`);
+        record = { ...base, state: "failed", attempts: attempts + (stillWorking(outcome.error) ? 0 : 1), lastError: failureRecord(outcome.error, iso(now())) };
+        log.warn(`marketplace update of ${item.id} to ${candidate.to} failed (${record.attempts} attempts counted): ${errorMessage(outcome.error)}`);
         break;
       case "needs-review":
         // Consent deferral counts as neither a failure nor an attempt.
