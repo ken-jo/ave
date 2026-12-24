@@ -55,7 +55,7 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
-import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
+import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
 import { compactRearmGrowth, contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
@@ -2028,6 +2028,7 @@ export async function queryLoop(
           // A caller that does not report the turn's taint gets no memory writes.
           memoryWriteTainted: bounds.isMemoryWriteTainted ? bounds.isMemoryWriteTainted() : true,
           ...(bounds.isMemoryExternalToolResult?.() === true ? { memoryExternalToolResult: true as const } : {}),
+          earlierOutsideContent: () => earlierTurnsMayHoldOutsideContent(self.history.getMessages(), (name) => self.deps.toolRegistry.findByName(name)),
           supportsA2AParentDelivery: self.deps.supportsA2AParentDelivery === true,
           approvalReasonPrefix: activeApprovalReasonPrefix,
           // Pass the turn abort signal so blocking tools honor user stop.

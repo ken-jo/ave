@@ -18,7 +18,9 @@ const JUDGE = "tiny-judge";
 
 test.use({ seedApiKey: false, seedLlmProvider: "openai-compatible", seedLlmVendors: { "openai-compatible": { model: HARD }, lmstudio: { model: EASY } } });
 
-type ChatRequest = { path: string; model: string };
+type ChatRequest = { path: string; model: string; task: string };
+/** What the parent hands to sub-agents, all in one round. */
+const TASKS = ["List the files with the old name.", "Redesign the storage layer.", "Count the tests."];
 let server: Server;
 /** The easy vendor alone, so it can be closed. */
 let easyServer: Server;
@@ -39,7 +41,7 @@ test.beforeAll(async () => {
     }
     let text = "";
     for await (const chunk of request) text += String(chunk);
-    const body = JSON.parse(text) as { model: string; tools?: unknown[]; state?: unknown; questions?: Record<string, unknown> };
+    const body = JSON.parse(text) as { model: string; tools?: unknown[]; messages?: { role: string; content?: unknown }[]; state?: unknown; questions?: Record<string, unknown> };
     if (body.questions) {
       const state = typeof body.state === "string" ? body.state : JSON.stringify(body.state);
       const ids = Object.keys(body.questions);
@@ -48,11 +50,20 @@ test.beforeAll(async () => {
       json({ model: JUDGE, answers: Object.fromEntries(ids.map((id) => [id, { type: "noul", noul: yes(id) ? 0.96 : 0.04 }])), usage: { input_tokens: 90, output_tokens: 2 } });
       return;
     }
-    if (body.tools?.length) chats.push({ path, model: body.model });
+    const said = body.messages?.filter(({ role }) => role === "user").map(({ content }) => typeof content === "string" ? content : JSON.stringify(content)) ?? [];
+    const task = TASKS.find((known) => said.some((message) => message.includes(known))) ?? "";
+    if (body.tools?.length) chats.push({ path, model: body.model, task });
     const chunk = (delta: object, finish: string | null) => ({ id: "c", object: "chat.completion.chunk", created: 0, model: body.model, choices: [{ index: 0, delta, finish_reason: finish }] });
     const content = body.model === EASY ? "Renamed the file." : "Looked at it again and corrected it.";
     response.writeHead(200, { "content-type": "text/event-stream" });
-    for (const part of [chunk({ role: "assistant", content }, null), chunk({}, "stop")]) response.write(`data: ${JSON.stringify(part)}\n\n`);
+    const delegates = !task && body.tools?.length && /Hand this out/u.test(said.at(-1) ?? "") && body.messages?.at(-1)?.role !== "tool";
+    const parts = delegates
+      ? [chunk({ role: "assistant", tool_calls: TASKS.map((instructions, index) => ({
+        index, id: `call-${chats.length}-${index}`, type: "function",
+        function: { name: "agent_spawn", arguments: JSON.stringify({ title: instructions.slice(0, -1), instructions }) },
+      })) }, null), chunk({}, "tool_calls")]
+      : [chunk({ role: "assistant", content }, null), chunk({}, "stop")];
+    for (const part of parts) response.write(`data: ${JSON.stringify(part)}\n\n`);
     response.end("data: [DONE]\n\n");
   };
   const open = async (opened: Server) => {
@@ -204,6 +215,82 @@ for (const { mode, language, width } of [
     await shot("10-reopened");
     await send("One more.", 6);
     expect(chats[5]).toMatchObject({ model: EASY });
+  });
+
+  test(`sub-agents get their model by their task (${mode}, ${language}, ${width})`, async ({ app, mainWindow: page }, testInfo) => {
+    const t = makeTestT(language);
+    await connect(page, mode, language);
+    await setWindowSize(app, width, 860);
+    const shot = async (name: string) => {
+      await page.waitForTimeout(400);
+      await page.screenshot({ path: testInfo.outputPath(`${name}-${mode}-${language}-${width}.png`) });
+    };
+    await page.locator(`${MAIN}[data-testid="iab-status-model"]`).click();
+    await page.getByRole("option", { name: new RegExp(`^${t("modelPick.auto")}`) }).click();
+    const setup = page.getByTestId("orchestrator-setup");
+    const list = page.getByTestId("model-picker-list").last();
+    await setup.getByTestId("agent-setup-easy").click();
+    await list.getByTestId("model-picker-tab:api:lmstudio").click();
+    await list.getByRole("option").filter({ hasText: EASY }).first().click();
+    await setup.getByTestId("agent-setup-judge").click();
+    await list.getByTestId("model-picker-tab:api:openai-compatible").click();
+    await list.getByRole("option").filter({ hasText: JUDGE }).click();
+    await setup.getByRole("radio", { name: t("agentSetup.runsHere") }).click();
+    await setup.getByTestId("agent-setup-confirm").click();
+    await setup.getByRole("button", { name: t("agentSetup.done") }).click();
+
+    const input = page.locator(MAIN + testIdSelector(TEST_IDS.composerTextarea));
+    const handOut = async () => {
+      await input.fill("Hand this out, then redesign the rest.");
+      await input.press("Enter");
+      // Each start asks as it does on any model.
+      const approve = page.getByTestId(TEST_IDS.approvalDock).first().getByTestId(TEST_IDS.approveButton);
+      const before = chats.filter(({ task }) => task !== "").length;
+      await expect.poll(async () => {
+        if (await approve.isVisible()) await approve.click({ timeout: 1_000 }).catch(() => undefined);
+        return chats.filter(({ task }) => task !== "").length;
+      }, { timeout: 45_000 }).toBe(before + TASKS.length);
+    };
+    const ranOn = (task: string) => chats.filter((chat) => chat.task === task).map(({ model }) => model);
+    await handOut();
+    await expect.poll(() => TASKS.map(ranOn), { timeout: 30_000 }).toEqual([[EASY], [HARD], [EASY]]);
+    // The judge read each task alone.
+    expect(judged.map((state) => JSON.parse(state) as unknown)).toEqual(expect.arrayContaining(TASKS.map((message) => ({ message }))));
+    await page.getByTestId(TEST_IDS.panePanelToggle).click();
+    const rows = page.getByTestId("chat-side-panel-subagent-row");
+    await expect(rows).toHaveCount(3);
+    for (const [index, model] of [EASY, HARD, EASY].entries()) {
+      await expect(rows.filter({ hasText: TASKS[index]?.slice(0, -1) }).getByTestId("chat-side-panel-subagent-model")).toHaveText(model);
+    }
+    await rows.filter({ hasText: "List the files" }).click();
+    const line = page.getByTestId("chat-side-panel-subagent-transcript").getByTestId("model-pick-line");
+    await expect(line).toHaveAttribute("data-reason", "easy");
+    await shot("sub-1-rows");
+
+    // The next ones stay on the hard model, and are not judged.
+    await line.getByRole("button", { name: t("modelPick.subAgent.keepHard", { model: HARD }) }).click();
+    await expect(line.getByRole("button", { name: t("modelPick.subAgent.byTask") })).toBeVisible();
+    await expect(page.locator(`${MAIN}[data-testid="composer-send-button"]`)).toBeVisible();
+    const asked = judged.length;
+    await handOut();
+    await expect.poll(() => TASKS.map((task) => ranOn(task).at(-1)), { timeout: 30_000 }).toEqual([HARD, HARD, HARD]);
+    expect(judged.slice(asked).filter((state) => TASKS.some((task) => state.includes(task)))).toEqual([]);
+    await expect(rows).toHaveCount(6);
+    await shot("sub-2-next-on-hard");
+
+    // A model picked for the conversation covers its sub-agents.
+    await expect(page.locator(`${MAIN}[data-testid="composer-send-button"]`)).toBeVisible();
+    await page.locator(`${MAIN}[data-testid="iab-status-model"]`).click();
+    await list.getByTestId("model-picker-tab:api:lmstudio").click();
+    // The row "Auto" names the easy model too.
+    await list.getByRole("option").filter({ hasText: EASY }).last().click();
+    await expect(page.locator(`${MAIN}[data-testid="iab-status-model"]`)).toContainText(EASY);
+    await handOut();
+    await expect.poll(() => TASKS.map((task) => ranOn(task).at(-1)), { timeout: 30_000 }).toEqual([EASY, EASY, EASY]);
+    expect(judged.slice(asked).filter((state) => TASKS.some((task) => state.includes(task)))).toEqual([]);
+    await rows.last().click();
+    await expect(line).toHaveText(t("modelPick.subAgent.picked", { model: EASY }));
+    await shot("sub-3-picked");
   });
 
   test(`the guide offers the choice by task (${mode}, ${language}, ${width})`, async ({ app, mainWindow }, testInfo) => {
