@@ -361,9 +361,10 @@ describe("installed content mutation admission", () => {
     expect(makeSettings().get("marketplace").installedMessagingConnections).toEqual([]);
   });
 
-  it.runIf(process.platform === "win32").each([
+  it.runIf(process.platform === "win32").each(([
     "ledger-backed provider", "ledger-backed messaging", "sealed settings-only provider", "refused adoption",
-  ] as const)("keeps a legacy selection after staging a candidate for a %s", async (scenario) => {
+  ] as const).flatMap((scenario) => ([["was refused", false], ["was cut off", true]] as const).map(([end, cutOff]) => [scenario, end, cutOff] as const)))(
+    "keeps a legacy selection after a candidate for a %s %s", async (scenario, _end, cutOff) => {
     await bootFixture();
     const packageRoot = join(fixture.root, "packages");
     const options = { userDataPath: fixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development" } as const;
@@ -392,6 +393,8 @@ describe("installed content mutation admission", () => {
     const settingsPath = settingsFilePath(fixture.root);
     const original = readFileSync(settingsPath);
     const refused = new Error("Fixture refused before settings write");
+    // A cut-off install never reaches the step that takes its row back.
+    if (cutOff) vi.spyOn(ledgerModule.ContentLedger.prototype, "discardRefusedRevision").mockRejectedValueOnce(new Error("Fixture cut off"));
     if (scenario === "ledger-backed provider") {
       vi.spyOn(settings, "installMarketplaceProviderPreset").mockRejectedValueOnce(refused);
       await expect(active.install(stagedProvider({ ...PROVIDER_PRESET, label: "Replacement" }, "2.0.0", "b"))).rejects.toBe(refused);
@@ -408,9 +411,9 @@ describe("installed content mutation admission", () => {
     const ledgerPath = join(packageRoot, "ledger.json");
     const stagedLedger = readFileSync(ledgerPath);
     const stagedDocument = JSON.parse(stagedLedger.toString("utf8"));
-    const revisions = stagedDocument.settingsRevisions as storeModule.LoadedContent["entry"][];
-    expect(revisions.map((entry) => existsSync(active.packageDir(entry)))).toEqual([true]);
-    if (process.platform === "win32") expect(stagedDocument).toMatchObject({ version: 3, selectionPublication: "rename" });
+    const revisions = (stagedDocument.settingsRevisions ?? []) as storeModule.LoadedContent["entry"][];
+    expect(revisions.map((entry) => existsSync(active.packageDir(entry)))).toEqual(cutOff ? [true] : []);
+    if (cutOff && process.platform === "win32") expect(stagedDocument).toMatchObject({ version: 3, selectionPublication: "rename" });
     const sweptLedger = process.platform === "win32"
       ? Buffer.from(`${JSON.stringify({ ...stagedDocument, selectionPublication: "write-through" }, null, 2)}\n`)
       : stagedLedger;

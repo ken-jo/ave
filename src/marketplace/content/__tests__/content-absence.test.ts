@@ -11,6 +11,7 @@ import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { SettingsService, settingsFilePath } from "../../../data/settings-store.js";
+import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
 import { AppliedDefaults } from "../../boot-installs/applied.js";
 import { DEFAULT_INSTALLS } from "../../boot-installs/default-installs.js";
 import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
@@ -529,6 +530,63 @@ describe("content inventory loss", () => {
       const saveTimes = async (settings: SettingsService, count: number) => {
         for (let index = 0; index < count; index++) await settings.patch({ chat: { autoCompact: index % 2 === 0 } });
       };
+
+      it.each([1, 3])("loads and offers nothing of a provider after damaged settings and %i saves, until the settings are back", (saves) => withHome(async () => {
+        const secured = { userDataPath: fixture.root, encryption: ENCRYPTION, secretPolicy: "development" as const, sealLegacyMarketplace: true };
+        const credential = marketplaceProviderPresetSecretKey("other-router");
+        await writeSettings({});
+        const installed = await reopenRecovery(secured, packages());
+        const { entry } = await installed.content.install(other(), {});
+        await installed.settings.setSecret(credential, "fixture-selected-key");
+        const original = readFileSync(settingsFilePath(fixture.root));
+        const ledger = readFileSync(join(packages(), "ledger.json"));
+        await damageSettings();
+        await saveTimes((await reopenRecovery(secured, packages())).settings, saves);
+        for (let restart = 0; restart < 3; restart++) {
+          const { settings, content, view } = await reopenRecovery(secured, packages());
+          expect(view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
+          expect(settings.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: {} });
+          expect(content.lifecycle()).toMatchObject([{ state: "withheld-ambiguous", target: { name: "other-router" } }]);
+          expect(content.list()).toEqual([]);
+          expect((await content.load()).loaded).toEqual([]);
+          expect(settings.get("marketplace").installedProviderPresets).toEqual([]);
+          expect(await settings.hasStoredSecret(credential)).toBe(false);
+          expect(await settings.getSecret(credential)).toBeNull();
+          await expect(content.install(other(), {})).rejects.toThrow("recovery");
+          await expect(settings.installMarketplaceProviderPreset({ ...PROVIDER_PRESET, providerId: "other-router" })).rejects.toThrow("recovery");
+          expect(existsSync(content.packageDir(entry))).toBe(true);
+          expect(readFileSync(join(packages(), "ledger.json"))).toEqual(ledger);
+          await saveTimes(settings, 1);
+        }
+        await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), original);
+        const restored = await reopenRecovery(secured, packages());
+        expect(restored.content.list()).toEqual([entry]);
+        expect(await restored.settings.getSecret(credential)).toBe("fixture-selected-key");
+      }));
+
+      it.each(["at once", "after a restart"])("keeps what a refused reinstall of a named provider needs for the next attempt %s", (retry) => withHome(async () => {
+        await writeSettings({});
+        await (await reopenRecovery(options(), packages())).content.install(other(), {});
+        await damageSettings();
+        await saveTimes((await reopenRecovery(options(), packages())).settings, 1);
+        const held = await reopenRecovery(options(), packages());
+        vi.spyOn(held.settings, "installMarketplaceProviderPreset").mockRejectedValueOnce(new Error("refused"));
+        await expect(held.content.install(other(), { repair: true })).rejects.toThrow("refused");
+        expect(JSON.parse(readFileSync(join(packages(), "ledger.json"), "utf8")).settingsRepairs).toHaveProperty(["provider:other-router"]);
+        expect(held.content.lifecycle()).toMatchObject([{ state: "repairing", target: { canRepair: true } }]);
+        expect((await held.content.load()).loaded).toEqual([]);
+        if (retry === "at once") await held.content.install(other(), { repair: true });
+        else {
+          const { content, view } = await reopenRecovery(options(), packages());
+          expect(view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
+          expect((await content.load()).loaded).toEqual([]);
+          await content.install(other(), { repair: true });
+        }
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        expect(next.content.list().map(({ name }) => name)).toEqual(["other-router"]);
+        expect(JSON.parse(readFileSync(join(packages(), "ledger.json"), "utf8"))).not.toHaveProperty("settingsRepairs");
+      }));
 
       it.each([["Windows", "rename"], ["macOS and Linux", undefined]].flatMap(([platform, publication]) =>
         [[3], [1, 2]].flatMap((saves) => ["reinstall", "remove"].map((way) => [platform, publication, saves, way] as const))))(

@@ -570,9 +570,9 @@ describe("createContentActivation", () => {
       notifications: [],
       liveEntries: [first.entry],
       ledgerBeforeReopen: { ...(process.platform === "win32"
-        ? { version: 3, selectionPublication: "rename" }
+        ? { version: 3, selectionPublication: "write-through" }
         : { version: 1 }), packages: [],
-        settingsRevisions: [first.entry, expect.objectContaining({ version: "2.0.0" })] },
+        settingsRevisions: [first.entry] },
       reopenedEntries: [first.entry],
     });
   });

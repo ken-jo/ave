@@ -494,7 +494,8 @@ export class ContentStore {
         await this.ledger.collectLeftover(entry);
         return { action, entry };
       } catch (error) {
-        const discarded = admission && await this.ledger.discardRefusedRevision(entry).catch((error: unknown) => {
+        // A refused repair keeps its intent, so that the next attempt or start can finish it.
+        const discarded = admission && !admission.repairBasis && await this.ledger.discardRefusedRevision(entry).catch((error: unknown) => {
           log.warn({ err: errorMessage(error) }, "Refused settings revision retained");
           return false;
         });

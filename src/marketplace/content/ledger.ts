@@ -1,6 +1,6 @@
 /** Ledger entries bind installed bytes and provenance; unreadable ledgers stop the store.
  * Current installs have unique payload directories; legacy installs use version directories. */
-import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -12,7 +12,7 @@ import { createMarketplaceLogger } from "../log.js";
 import { withInstalledStateMutation } from "../../main/installed-state-mutation.js";
 import { AVE_HOME_INPUT_MAX_BYTES, readAveHomeInput, readAveHomeInputSync } from "../../shared/ave-home-trust.js";
 import { AveHomeConfigurationRefusedWriteError } from "../../shared/ave-home.js";
-import { openReadOnlyFile } from "../../shared/ave-home-authority.js";
+import { bindAveHomeFiles, openReadOnlyFile } from "../../shared/ave-home-authority.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { CONTENT_INSTALL_ID as INSTALL_ID, isMarketplaceContentKey, isSettingsContentKey } from "../../shared/marketplace-content-key.js";
 import { normalizeMarketplaceProviderPreset } from "../../shared/marketplace-package-assets.js";
@@ -1401,7 +1401,7 @@ export class ContentLedger {
     });
   }
 
-  /** A refused install leaves no revision and no repair of its own, provided the settings on disk never selected it. */
+  /** A refused install leaves no revision of its own, provided the settings on disk never selected it. */
   async discardRefusedRevision(entry: LedgerEntry): Promise<boolean> {
     const key = ledgerKey(entry.kind, entry.name);
     const installId = entry.origin.installId;
@@ -1414,10 +1414,8 @@ export class ContentLedger {
         throw new Error("Refused settings revision may be selected");
       }
     };
-    const { [key]: repair, ...repairs } = this.settingsRepairs;
     await this.write(this.entries, { validate, publish: () => this.#stagedFromAbsence.delete(installId) },
-      this.settingsRevisions.filter((revision) => revision !== entry), undefined, undefined,
-      repair?.installId === installId ? repairs : this.settingsRepairs, true);
+      this.settingsRevisions.filter((revision) => revision !== entry), undefined, undefined, undefined, true);
     return true;
   }
 
@@ -1662,7 +1660,8 @@ export class ContentLedger {
       if (input.status === "untrusted") throw new AveHomeConfigurationRefusedWriteError(this.path, "change content ledger", "pending");
       return input.status === "trusted" ? parse(input.bytes.toString("utf8"), this.path) : undefined;
     };
-    for (const relative of this.#leftovers ?? []) mkdirSync(join(dirname(this.path), relative, LEFTOVER_MARK), { recursive: true });
+    const { mkdir } = bindAveHomeFiles(this.path);
+    for (const relative of this.#leftovers ?? []) await mkdir(join(dirname(this.path), relative, LEFTOVER_MARK), { recursive: true });
     const previousInput = readAveHomeInputSync(this.path, { requireRegularFile: true });
     const before = readCurrent();
     if (!isDeepStrictEqual(before?.entries ?? [], [...this.entries.values()])
