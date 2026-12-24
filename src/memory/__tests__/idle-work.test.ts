@@ -86,13 +86,16 @@ it.each([
   expect(readIdleWork(store, {}).filter((entry) => entry.kind === "preferences")).toEqual([]);
 });
 
-it("leaves a profile alone once its rewrite was cut off, until the person changes it", async () => {
+it.each([
+  ["was cut off", () => { throw new CutOffAnswerError(PROFILE); }],
+  ["came back too long to be refreshed again", () => PROFILE + "- Prefers short answers.\n".repeat(400)],
+])("leaves a profile alone once its rewrite %s, until the person changes it", async (_case, badAnswer) => {
   await store.updateUserPreferences("# User Preferences\n- 금요일에는 배포하지 않기\n");
   await save("Language", "Answer in Korean.");
   const cut: Answer = (task, _prompt, options) => {
     if (task !== "preference") return goodAnswer(task, "", options);
     expect(options.rejectCutOff).toBe(true);
-    throw new CutOffAnswerError(PROFILE);
+    return badAnswer();
   };
   await wire(store, cut).coordinator.runOnIdle();
   expect(store.getUserPreferences()).toBe("# User Preferences\n- 금요일에는 배포하지 않기\n");
