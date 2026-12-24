@@ -57,6 +57,7 @@ test("a paired computer opens this one, works and answers there as the remote us
     "And one more": { text: duringBreak.value },
     "Write the file": { call: ["write_file", { path: outside, content: "written there\n" }], text: "The file is written." },
     "Ask me": { call: ["ask_user_question", { questions: [{ question: "Which one?", choices: ["The first", "The second"] }] }], text: "The first, then." },
+    "Make a page": { call: ["render_html", { title: "Sales page", html: "<h1>Sales of the office</h1>" }], text: "The page is made." },
     "Write another": { call: ["write_file", { path: testInfo.outputPath("another.txt"), content: "too\n" }], text: "Another is written." },
     "Write a third": { call: ["write_file", { path: testInfo.outputPath("third.txt"), content: "three\n" }], text: "A third is written." },
     "A long one": { begin: "It begins well.", text: untilCut.value },
@@ -256,6 +257,22 @@ test("a paired computer opens this one, works and answers there as the remote us
       await laptop.getByTestId("ask-user-question-card").getByRole("option", { name: "The first" }).click();
       await expect(laptop.getByText("The first, then.")).toBeVisible();
       await expect(office.page.getByTestId("ask-user-question-card")).toHaveCount(0);
+    });
+
+    await test.step("a page made there says where it can be seen", async () => {
+      await say("Make a page");
+      await expect(laptop.getByText("The page is made.")).toBeVisible();
+      const made = laptop.getByTestId("html-page-view");
+      const open = laptop.getByTestId("html-preview-open");
+      // Finished work folds itself away, and the page's card with it.
+      await expect(async () => {
+        if (!await open.isVisible()) await laptop.getByRole("button", { name: /^작업 완료/u }).last().click();
+        await open.click({ timeout: 2_000 });
+      }).toPass();
+      await expect(made).toContainText("Sales page");
+      await expect(made).toContainText("연결한 컴퓨터 앞에서만 할 수 있습니다.");
+      await laptop.screenshot({ path: testInfo.outputPath("laptop-page.png") });
+      await expect(laptop.locator("webview")).toHaveCount(0);
     });
 
     await test.step("it says that a card waits at the office", async () => {
