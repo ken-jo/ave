@@ -43,6 +43,7 @@ export function HtmlPageView({ target }: { target: Extract<ChatPreviewTarget, { 
         title,
         src: address,
         partition: RENDER_HTML_PARTITION,
+        webpreferences: "contextIsolation=yes, sandbox=yes, nodeIntegration=no, javascript=yes",
         className: "min-h-0 w-full flex-1 bg-background",
         style: { display: "flex", border: 0 },
       })}

@@ -72,6 +72,7 @@ const TABLE: Table = JSON.parse(readFileSync(resolve(ROOT, "src/shared/preload-b
 const WEBVIEW_SITES: Record<string, string | null> = {
   "src/ui/renderer/components/McpAppView.tsx": "mcpAppPreload",
   "src/ui/renderer/components/ChatSidePanelPreview.tsx": null,
+  "src/ui/renderer/components/HtmlPageView.tsx": null,
   // Browser tabs use the preview guest partition and sandbox policy.
   "src/ui/renderer/components/WebSurfaceLayer.tsx": null,
   "src/main/link-window-service.ts": null,
@@ -1021,7 +1022,6 @@ describe("preload sites follow the preload table", () => {
       "src/main/main-window-host.ts configureMainWindowWebviewAttach",
     ]);
     expect(real.sites.filter((site) => site.kind === "window" && site.id === null).map((site) => site.file).sort()).toEqual([
-      "src/ipc/domains/window.ts",
       "src/main/auth-partition-viewer-service.ts",
       // Login popup window and its adopted guest view, then the login shell: none runs a host preload.
       "src/main/auth-window-content.ts",
@@ -1038,6 +1038,7 @@ describe("preload sites follow the preload table", () => {
       "html-webview src/main/auth-window-content.ts null",
       "html-webview src/main/link-window-service.ts null",
       "webview src/ui/renderer/components/ChatSidePanelPreview.tsx null",
+      "webview src/ui/renderer/components/HtmlPageView.tsx null",
       "webview src/ui/renderer/components/McpAppView.tsx mcpAppPreload",
       "webview src/ui/renderer/components/WebSurfaceLayer.tsx null",
     ]);

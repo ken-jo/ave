@@ -994,9 +994,6 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       error: "production-disabled",
     })),
     openExternalUrl: vi.fn(async () => ({ ok: true })),
-    window: {
-      openHtmlPreview: vi.fn(async () => ({ ok: true, windowId: 2 })),
-    },
 
     getRecentNotes: vi.fn(async () => []),
 
