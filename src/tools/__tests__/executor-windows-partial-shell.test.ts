@@ -348,7 +348,8 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       }
       // The contained parser tags the variable as the real parse does; the decision refuses it whether or not that parse ran.
       const parse = vi.spyOn(shellTools, "parsePowerShellAstBeforeCard").mockImplementation(async (text, cwd, plan) => ({ command: text, cwd, plan,
-        ast: { errors: [], members: [], redirections: [], commands: [], unsupported: DENIED.includes(text) ? ["ProviderVariable"] : [] } }));
+        ast: { errors: [], members: [], redirections: [...text.matchAll(/>\s*(\$\S+)/gu)].map(([, target = ""]) => ({ kind: "dynamic" as const, text: target })),
+          commands: [], unsupported: DENIED.includes(text) ? ["ProviderVariable"] : [] } }));
       const manager = new PermissionManager(join(testRoot, "permissions.json"));
       manager.setMode(mode);
       if (mode === "auto") {
@@ -386,6 +387,18 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
         const ordinary = await outcome("$x = 1", route, mode);
         expect(ordinary).not.toContain("provider-variable");
         for (const command of ORDINARY.slice(1)) expect(`${command}: ${await outcome(command, route, mode)}`).toBe(`${command}: ${ordinary}`);
+      });
+
+    it.runIf(ORIGINAL_PLATFORM === "win32").each(ROUTES.flatMap((route) => (["strict", "auto", "allow"] as const).map((mode) => [route, mode] as const)))(
+      "decides a command whose redirect goes to $null as the command alone, %s route in %s mode", async (route, mode) => {
+        for (const command of ["Get-Content README.md", "New-Item build -ItemType Directory", "git status"]) {
+          const alone = await outcome(command, route, mode);
+          expect(alone).toMatch(/run$/u);
+          for (const redirect of [" 2>$null", " > $null", " *>> $null"]) {
+            expect(`${command}${redirect}: ${await outcome(command + redirect, route, mode)}`).toBe(`${command}${redirect}: ${alone}`);
+          }
+        }
+        expect(await outcome("git status > $x", route, mode)).toBe(route === "contained" ? "deny" : "card1+run");
       });
   });
 

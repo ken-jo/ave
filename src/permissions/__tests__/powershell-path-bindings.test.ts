@@ -388,3 +388,31 @@ it.each(["tar -xpf a.tar", "tar -xf a.tar -C out", "tar -tvf a.tar", "tar -cPf o
   "cpio -i --no-absolute-filenames -F a.cpio", "bsdcpio -i -F a.cpio", "star -x -f a.tar", "pax -f a.tar", "busybox tar -xf a.tar"])("keeps a known archive target in %s", (command) => {
   expect(inspectPowerShellPermissionPaths(command, project).unknownProtectedWrite).toBeUndefined();
 });
+
+it.each([
+  ["Get-Content notes.txt 2>$null", "Get-Content notes.txt"],
+  ["Get-Content notes.txt > $null", "Get-Content notes.txt"],
+  ["Get-Content notes.txt>$NULL", "Get-Content notes.txt"],
+  ["Get-Content notes.txt 3>$null 2>>$null", "Get-Content notes.txt"],
+  ["Get-Content notes.txt *> $null | Select-Object -First 1", "Get-Content notes.txt | Select-Object -First 1"],
+  ["(Get-Content notes.txt 2>$null)", "(Get-Content notes.txt)"],
+  ["$out = $(git status 2>$null; (npm test *>$null)) > $null", "$out = $(git status; (npm test))"],
+  ["(Write-Output x 2>$null > $x)", "(Write-Output x > $x)"],
+  ["Set-Content out.txt 2>$null hi; npm test 2>$null", "Set-Content out.txt hi; npm test"],
+  ["Set-Content .git/config x 2>$null", "Set-Content .git/config x"],
+  ["Remove-Item 2 2>$null", "Remove-Item 2"],
+  ["Remove-Item 2 > $null", "Remove-Item 2"],
+  ["Write-Output x 2>$null > .git/config", "Write-Output x > .git/config"],
+])("reads %s as %s", (redirected, plain) => {
+  expect(inspectPowerShellPermissionPaths(redirected, project)).toEqual(inspectPowerShellPermissionPaths(plain, project));
+});
+
+it.each(["$null/x", "$null.x", "$null[0]", "$null,x", "$nullx", "$" + "{null}", "$global:null", "$env:X", "$x", "\"$null\"", "\"$nullx\"", "$(1)", "$null > $x"])(
+  "keeps the unresolved write target of > %s", (target) => {
+    expect(inspectPowerShellPermissionPaths(`Write-Output x > ${target}`, project).unknownProtectedWrite).toBeDefined();
+  });
+
+it.each(["$null = 'a.txt'", "$null += 'a.txt'", "$global:null = 'a.txt'", "Set-Variable null a.txt", "Set-Content variable:null a.txt"])(
+  "keeps the unresolved write target of > $null after %s", (attempt) => {
+    expect(inspectPowerShellPermissionPaths(`${attempt}; Write-Output x > $null`, project).unknownProtectedWrite).toBeDefined();
+  });
