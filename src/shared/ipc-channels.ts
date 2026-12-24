@@ -207,6 +207,9 @@ export const SETTINGS = {
   orchestratorSet: "ave:settings:orchestrator-set",
   safetyFilter: "ave:settings:safety-filter",
   safetyFilterSet: "ave:settings:safety-filter-set",
+  // The agent setup as a file. The person picks where; neither call changes a setting.
+  agentSetupExport: "ave:settings:agent-setup-export",
+  agentSetupImport: "ave:settings:agent-setup-import",
   // What the safety filter held back: the person reads it, and showing it to the model needs their gesture.
   heldResult: "ave:settings:held-result",
   heldResultAnswer: "ave:settings:held-result-answer",

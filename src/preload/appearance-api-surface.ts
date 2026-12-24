@@ -16,6 +16,8 @@ export const appearanceApiSurface = {
   orchestratorSet: async (settings: Parameters<AvePreloadApi["orchestratorSet"]>[0]) => ipcRenderer.invoke(SETTINGS.orchestratorSet, { ...settings, intent: ipcUserKeyboardIntent() }),
   safetyFilter: async () => ipcRenderer.invoke(SETTINGS.safetyFilter),
   safetyFilterSet: async (settings: Parameters<AvePreloadApi["safetyFilterSet"]>[0]) => ipcRenderer.invoke(SETTINGS.safetyFilterSet, { ...settings, intent: ipcUserKeyboardIntent() }),
+  agentSetupExport: async () => ipcRenderer.invoke(SETTINGS.agentSetupExport, { intent: ipcUserKeyboardIntent() }),
+  agentSetupImport: async () => ipcRenderer.invoke(SETTINGS.agentSetupImport, { intent: ipcUserKeyboardIntent() }),
   heldResult: async (result: Parameters<AvePreloadApi["heldResult"]>[0]) => ipcRenderer.invoke(SETTINGS.heldResult, result),
   heldResultAnswer: async (result: Parameters<AvePreloadApi["heldResultAnswer"]>[0]) => ipcRenderer.invoke(SETTINGS.heldResultAnswer, { ...result, intent: ipcUserKeyboardIntent() }),
   chatRoute: async (choice: Parameters<AvePreloadApi["chatRoute"]>[0]) => ipcRenderer.invoke(SETTINGS.chatRoute, { choice }),
@@ -28,4 +30,4 @@ export const appearanceApiSurface = {
   },
   notifyPluginTheme: (payload: Parameters<AvePreloadApi["notifyPluginTheme"]>[0]) =>
     ipcRenderer.invoke(CHANNELS.host.pluginThemeNotify, payload),
-} satisfies Pick<AvePreloadApi, "getSettingsDefaults" | "openSettingsFile" | "pickSettingsDirectory" | "orchestrator" | "orchestratorSet" | "safetyFilter" | "safetyFilterSet" | "heldResult" | "heldResultAnswer" | "chatRoute" | "decisionModels" | "decisionModelAdd" | "decisionModelCheck" | "decisionModelRemove" | "getSettings" | "updateSettings" | "onSettingsUpdated" | "notifyPluginTheme">;
+} satisfies Pick<AvePreloadApi, "getSettingsDefaults" | "openSettingsFile" | "pickSettingsDirectory" | "orchestrator" | "orchestratorSet" | "safetyFilter" | "safetyFilterSet" | "agentSetupExport" | "agentSetupImport" | "heldResult" | "heldResultAnswer" | "chatRoute" | "decisionModels" | "decisionModelAdd" | "decisionModelCheck" | "decisionModelRemove" | "getSettings" | "updateSettings" | "onSettingsUpdated" | "notifyPluginTheme">;

@@ -50,7 +50,7 @@ export const SETTINGS_TAB_LABEL_KEYS: Record<SettingsTab, string> = {
 export const SETTINGS_SECTIONS: Record<SettingsTab, readonly string[]> = {
   llm: ["llm-providers", "llm-model-chooser", "llm-thinking", "llm-fallback", "llm-pricing-overrides", "llm-model-catalog"],
   "agent-setup": [
-    "agent-orchestrator", "agent-safety-filter", "llm-compaction", "llm-memory-manager", "memory-embeddings", "agent-background", "local-models",
+    "agent-presets", "agent-orchestrator", "agent-safety-filter", "llm-compaction", "llm-memory-manager", "memory-embeddings", "agent-background", "local-models",
   ],
   appearance: ["appearance-language", "appearance-theme", "appearance-font", "appearance-terminal", "appearance-zoom"],
   chat: [

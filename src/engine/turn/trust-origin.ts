@@ -260,6 +260,21 @@ export function toolResultProducerIn(messages: readonly GenericMessage[]): ToolR
 }
 
 /**
+ * Whether what came before the running turn may hold outside content: an external-content call or an attachment in any earlier turn, or
+ * a summary, which no longer tells. The running turn has its own record. No permission and no memory rule reads this.
+ */
+export function earlierTurnsMayHoldOutsideContent(
+  messages: readonly GenericMessage[],
+  findTool: (name: string) => Tool | undefined,
+): boolean {
+  if (messages.some((message) => message.meta?.compactBoundary === true)) return true;
+  const producerOf = toolResultProducerIn(messages);
+  return messages.slice(0, Math.max(0, messages.findLastIndex(isTurnStartMessage))).some((message) =>
+    message.role === "assistant" ? message.toolCalls?.some((call) => callTookExternalContent(call, findTool, producerOf)) === true
+      : message.role === "user" && Array.isArray(message.content));
+}
+
+/**
  * Whether the turn a resumed turn continues already called an external-content tool: the assistant rows after the last turn-start
  * row. A resumed turn carries the interrupted turn's results in context, so it inherits the memory taint (owner decision 2026-12-21).
  */

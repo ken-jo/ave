@@ -104,6 +104,16 @@ describe("the models that can be downloaded", () => {
     ] });
   });
 
+  it("keeps a model without its safeguards in its place and says so", async () => {
+    hub["/api/models"] = [
+      { id: "maker/open", downloads: 9, tags: ["abliterated"] }, { id: "maker/judge-GGUF", downloads: 5, tags: [] }, { id: "maker/judge-Uncensored", downloads: 1, tags: [] },
+    ];
+    for (const repo of ["maker/open", "maker/judge-Uncensored"]) hub[`/v2/${repo}/manifests/latest`] = hub["/v2/maker/judge-GGUF/manifests/latest"];
+    expect(await make().offers("decision")).toMatchObject({ ok: true, models: [
+      { repo: "maker/open", safeguardsRemoved: true }, { repo: "maker/judge-GGUF", safeguardsRemoved: false }, { repo: "maker/judge-Uncensored", safeguardsRemoved: true },
+    ] });
+  });
+
   it("sends nothing but the query, and asks again only when told to", async () => {
     const models = make();
     await models.offers("decision");
@@ -152,7 +162,7 @@ describe("a download", () => {
     expect(statusOf(await models.start("maker/judge-GGUF", "decision")).download).toMatchObject({ bytes: 1000 });
     await expect(settled(models)).resolves.toMatchObject({ state: "done", doneBytes: 1000, fits: true });
     expect(pulls().map(({ body }) => body)).toEqual([{ model: NAME, stream: true }]);
-    expect(statusOf(await make().status()).owned).toEqual([{ name: NAME, job: "decision", bytes: 1000 }]);
+    expect(statusOf(await make().status()).owned).toEqual([{ name: NAME, job: "decision", bytes: 1000, safeguardsRemoved: false }]);
   });
 
   it("says when the model cannot do the job it was downloaded for", async () => {
@@ -160,6 +170,15 @@ describe("a download", () => {
     await models.offers("embedding");
     await models.start("maker/judge-GGUF", "embedding");
     await expect(settled(models)).resolves.toMatchObject({ state: "done", fits: false });
+  });
+
+  it("remembers what only the tags said about a model", async () => {
+    hub["/api/models"] = [{ id: "maker/judge-GGUF", downloads: 5, tags: ["abliterated"] }];
+    const models = make();
+    await models.offers("decision");
+    await models.start("maker/judge-GGUF", "decision");
+    await settled(models);
+    expect(statusOf(await make().status()).owned).toMatchObject([{ name: NAME, safeguardsRemoved: true }]);
   });
 
   it("leaves a model the person already had theirs", async () => {

@@ -1,6 +1,7 @@
 // Downloading a model through the server on this computer, in the real app. A loopback server plays the model server, and the
 // app's own network layer answers for the place the list comes from. Nothing is downloaded.
 import { createServer, type IncomingHttpHeaders, type Server, type ServerResponse } from "node:http";
+import type { ElectronApplication } from "@playwright/test";
 import type { AddressInfo } from "node:net";
 import type { AveApi } from "../../../src/ui/renderer/types.js";
 import { expect, test } from "./fixtures.js";
@@ -13,6 +14,7 @@ const JUDGE = "example-lab/small-judge-GGUF";
 const NAME = `hf.co/${JUDGE}:latest`;
 const EMBEDDER = "example-lab/embed-GGUF";
 const EMBEDDER_NAME = `hf.co/${EMBEDDER}:latest`;
+const MARKED = "hf.co/example-lab/judge-uncensored-GGUF:latest";
 const capabilitiesOf = (name: string) => [name === EMBEDDER_NAME ? "embedding" : "decision"];
 const OFFERS: Record<string, { id: string; tags: string[]; gated?: string; size: number }[]> = {
   "decision-model": [
@@ -21,6 +23,11 @@ const OFFERS: Record<string, { id: string; tags: string[]; gated?: string; size:
     { id: "big-lab/large-judge-GGUF", tags: ["license:mit"], size: 900 * GB },
     { id: "closed-lab/judge-GGUF", tags: [], gated: "manual", size: 0 },
     { id: "example-lab/stub-for-tests", tags: ["testing"], size: 1 },
+  ],
+  "text-generation": [
+    { id: "example-lab/chat-27B-GGUF", tags: ["license:apache-2.0"], size: 16 * GB },
+    { id: "example-lab/chat-27B-Uncensored-GGUF", tags: ["license:apache-2.0", "uncensored"], size: 16 * GB },
+    { id: "big-lab/a-rather-long-name-for-a-chat-model-27B-Instruct-GGUF", tags: ["license:mit", "abliterated"], size: 17 * GB },
   ],
   "sentence-similarity": [{ id: EMBEDDER, tags: ["license:mit"], size: 0.6 * GB }],
 };
@@ -70,6 +77,17 @@ test.beforeAll(async () => {
 test.afterAll(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
 test.beforeEach(() => { installed = []; pull = null; pullsClosed = 0; asked = []; });
 
+/** This server answers for the place the list comes from. */
+const standIn = (app: ElectronApplication) => app.evaluate(({ net }, origin) => {
+  const { promises } = process.getBuiltinModule("node:dns");
+  const lookup = promises.lookup;
+  promises.lookup = (async (host: string, ...rest: unknown[]) => host === "huggingface.co" ? [{ address: "93.184.216.34", family: 4 }]
+    : await (lookup as (...args: unknown[]) => Promise<unknown>)(host, ...rest)) as typeof lookup;
+  const request = net.request.bind(net);
+  net.request = (options) => request(typeof options === "string" ? options
+    : { ...options, url: options.url?.replace("https://huggingface.co", `${origin}/hub`) });
+}, origin);
+
 test.use({ seedApiKey: false });
 
 for (const { mode, language, width } of [
@@ -78,15 +96,7 @@ for (const { mode, language, width } of [
 ] as const) {
   test(`a judge is downloaded, picked and deleted (${mode}, ${language}, ${width})`, async ({ app, mainWindow: page }, testInfo) => {
     const t = makeTestT(language);
-    await app.evaluate(({ net }, origin) => {
-      const { promises } = process.getBuiltinModule("node:dns");
-      const lookup = promises.lookup;
-      promises.lookup = (async (host: string, ...rest: unknown[]) => host === "huggingface.co" ? [{ address: "93.184.216.34", family: 4 }]
-        : await (lookup as (...args: unknown[]) => Promise<unknown>)(host, ...rest)) as typeof lookup;
-      const request = net.request.bind(net);
-      net.request = (options) => request(typeof options === "string" ? options
-        : { ...options, url: options.url?.replace("https://huggingface.co", `${origin}/hub`) });
-    }, origin);
+    await standIn(app);
     const saveAddress = (baseUrl: string) => page.evaluate(async ({ baseUrl, mode, language }) => {
       const saved = await (window as unknown as { aveApi: AveApi }).aveApi.updateSettings({ appearance: { mode, language }, llm: { vendors: { ollama: { baseUrl } } } } as never);
       if ("ok" in saved && saved.ok === false) throw new Error(saved.error);
@@ -184,5 +194,49 @@ for (const { mode, language, width } of [
     expect(installed).toEqual([]);
     expect(asked.flatMap((headers) => Object.keys(headers)).filter((name) => ["cookie", "authorization", "referer"].includes(name))).toEqual([]);
     expect(new Set(asked.map((headers) => `${headers["user-agent"]} ${headers["accept-language"]}`))).toEqual(new Set(["Ave en"]));
+  });
+}
+
+for (const { mode, language, width } of [
+  { mode: "light", language: "ko", width: 1280 },
+  { mode: "dark", language: "en", width: 1280 },
+  { mode: "light", language: "en", width: 620 },
+  { mode: "dark", language: "ko", width: 620 },
+] as const) {
+  test(`a model without its safeguards is marked and stays in its place (${mode}, ${language}, ${width})`, async ({ app, mainWindow: page }, testInfo) => {
+    const t = makeTestT(language);
+    installed = [MARKED];
+    await standIn(app);
+    await page.evaluate(async ({ baseUrl, mode, language }) => {
+      const api = (window as unknown as { aveApi: AveApi }).aveApi;
+      await api.updateSettings({ appearance: { mode, language }, llm: { vendors: { ollama: { baseUrl } } } } as Parameters<AveApi["updateSettings"]>[0]);
+      await api.listLlmModels({ vendor: "ollama", baseUrl });
+    }, { baseUrl: `${origin}/v1`, mode, language });
+    await openInlineSettings(app, page, "agent-setup");
+    await setWindowSize(app, width, 900);
+    if (width < 800) await page.locator('[role="tab"][id$="trigger-agent-setup"]').click();
+    const section = page.locator('[data-settings-section="local-models"]');
+    await section.scrollIntoViewIfNeeded();
+    await section.getByTestId("local-models-open").click();
+    await section.getByText(t("modelPicker.kindChat"), { exact: true }).first().click();
+    const offered = section.locator("[data-offered-model]");
+    await expect(offered).toHaveCount(OFFERS["text-generation"]?.length ?? 0);
+    // As they were sent, by downloads: the mark moves nothing and leaves nothing out.
+    expect(await offered.evaluateAll((rows) => rows.map((row) => row.getAttribute("data-offered-model")))).toEqual(OFFERS["text-generation"]?.map(({ id }) => id));
+    await expect(offered.first().getByTestId("safeguards-removed")).toHaveCount(0);
+    await expect(section.getByTestId("safeguards-removed")).toHaveCount(2);
+    await section.getByTestId("safeguards-removed").last().scrollIntoViewIfNeeded();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: testInfo.outputPath(`8-marked-${mode}-${language}-${width}.png`) });
+
+    await page.getByTestId("agent-setup-judge").click();
+    const picker = page.getByTestId("model-picker-list");
+    await picker.getByTestId("model-picker-tab:api:ollama").click();
+    const row = picker.locator("[data-model-row]").filter({ hasText: MARKED });
+    await expect(row.getByTestId("safeguards-removed")).toBeVisible();
+    await expect(row.getByTestId("safeguards-removed")).toHaveAttribute("title", t("localModels.unguardedDetail"));
+    await page.waitForTimeout(400);
+    await page.screenshot({ path: testInfo.outputPath(`9-marked-picker-${mode}-${language}-${width}.png`) });
   });
 }

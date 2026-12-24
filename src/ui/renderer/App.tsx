@@ -1982,7 +1982,7 @@ export function App() {
     }
   }, [chatGroups.groups, dismissNewChatNotice, isNewChatGroupBusy, newChatNotice]);
 
-  const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening): Promise<boolean> => {
+  const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening, keepsPickedModel = false): Promise<boolean> => {
     if (!canLaunchNewChat()) return false;
     const groups = chatGroupsRef.current;
     const sourceId = groups.focusedId;
@@ -2096,6 +2096,7 @@ export function App() {
       let unavailable = false;
       const started = await tile.startNewChat(projectPayload, opening, {
         acceptsDraft: id === sourceId,
+        keepsPickedModel: keepsPickedModel && id === sourceId,
         preserveResumeTarget: id !== sourceId && id === MAIN_CHAT_GROUP_ID && !isSecondaryMainWindow(),
         isCurrent: () => isCurrent() && ownsFocus(),
         onUnavailable: () => { unavailable = true; },
@@ -2390,6 +2391,10 @@ export function App() {
   const onNewChatForProject = useCallback((project: { projectRoot?: string; projectName?: string }) => {
     void handleNewChat(project);
   }, [handleNewChat]);
+  /** The project chosen in the composer of an empty chat. */
+  const onChooseChatProject = useCallback((project: { projectRoot?: string; projectName?: string }) => {
+    void handleNewChat(project, undefined, true);
+  }, [handleNewChat]);
   const handleMarketplaceAnnouncementDismiss = useCallback(
     (id: number) => {
       dismissMarketplaceAnnouncement(id).catch((err) => {
@@ -2456,7 +2461,7 @@ export function App() {
     activeProject: activeProject ?? defaultWorkspaceProject,
     workspaceProjects,
     projectName: projectDisplayName,
-    onNewChatForProject,
+    onNewChatForProject: onChooseChatProject,
     onProjectError: handleProjectError,
     pendingAnswers,
   }), [
@@ -2476,7 +2481,7 @@ export function App() {
     commandActions, slashPickerOpen,
     interceptApprovalSentence,
     activeProject, defaultWorkspaceProject, workspaceProjects, projectDisplayName,
-    onNewChatForProject, handleProjectError,
+    onChooseChatProject, handleProjectError,
     pendingAnswers,
   ]);
 
