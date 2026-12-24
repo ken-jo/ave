@@ -350,8 +350,14 @@ test("one computer works in the other: conversation, card, terminal, a broken li
       if (process.platform === "win32") {
         // Git Bash runs without isolation, which is allowed there for one command only.
         await say("Run Git Bash");
-        await expect(there.getByRole("button", { name: "한 번만 허용" })).toBeVisible();
-        await expect(there.getByRole("button", { name: /이 대화|항상/u })).toHaveCount(0);
+        await expect(there.getByRole("button", { name: "한 번만 허용" })).toBeEnabled();
+        await expect(there.getByRole("button", { name: /항상 허용/u })).toBeDisabled();
+        const more = there.getByRole("button", { name: "허용 선택지 더 보기" });
+        await more.click();
+        await expect(there.getByRole("menuitem").first()).toBeVisible();
+        for (const choice of await there.getByRole("menuitem").all()) await expect(choice).toHaveAttribute("aria-disabled", "true");
+        await more.click();
+        await expect(there.getByRole("menuitem")).toHaveCount(0);
         await there.getByRole("button", { name: "한 번만 허용" }).click();
         await expect(there.getByText("Git Bash has answered.")).toBeVisible();
       }
