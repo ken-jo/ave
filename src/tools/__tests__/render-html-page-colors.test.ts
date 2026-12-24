@@ -25,6 +25,7 @@ function colors(page: string): [text: string, background: string] {
 
 it.each([
   ["without colours of its own has the theme's", "<p>x</p>", ["rgb(9, 13, 16)", "rgb(255, 255, 255)"]],
+  ["with colours on its root only stays readable", "<style>html{color:#fff;background:#111}</style><p>x</p>", ["rgb(9, 13, 16)", "rgb(255, 255, 255)"]],
   ["with its own colours keeps them", "<style>body{color:#eee;background:#111}</style><p>x</p>", ["rgb(238, 238, 238)", "rgb(17, 17, 17)"]],
 ])("a page %s, in the panel and shared", async (_what, html, expected) => {
   const [panel, shared] = await drawn(html);
