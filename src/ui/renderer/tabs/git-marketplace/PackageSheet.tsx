@@ -25,6 +25,7 @@ import type {
   UpdatePlanView,
 } from "../../../../shared/git-marketplace.js";
 import { BackgroundWorkList } from "../../components/BackgroundWorkList.js";
+import type { PluginBackgroundWork } from "../../../../shared/plugin-background-work.js";
 import { ComponentStartNotice } from "./ComponentStartNotice.js";
 import { MarketplaceProblem } from "./MarketplaceProblem.js";
 import { actionLabel, allowableWarning, exclusionLabel, kindLabel, originLabel, OTHER_SUBJECT, relativeTime, shortSha, sourceSubject, stateLabel } from "./labels.js";
@@ -96,6 +97,18 @@ function Section({ title, children }: { title: string; children: React.ReactNode
     </section>
   );
 }
+
+/** The permissions the background work list above does not already show. */
+function beyondBackgroundWork(authority: AuthorityView, work: PluginBackgroundWork): AuthorityView {
+  const shown = new Set([...(work.llm ? ["background:call-llm"] : []), ...(work.workers ? ["background:spawn-worker"] : [])]);
+  return {
+    ...authority,
+    networkHosts: authority.networkHosts.filter((host) => !work.networkHosts.includes(host)),
+    capabilities: authority.capabilities.filter((capability) => !shown.has(capability)),
+  };
+}
+
+const hasAuthority = (authority: AuthorityView) => Object.values(authority).some((rows) => rows.length > 0);
 
 function AuthorityList({ authority, sign }: { authority: AuthorityView; sign?: "+" | "-" }) {
   const { t } = useTranslation();
@@ -373,6 +386,13 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
   const required = entry?.required ?? installedWithoutDetail?.required ?? false;
   const expiresIn = stage.stage === "review" ? Math.max(0, Math.round((new Date(stage.plan.expiresAt).getTime() - now) / 1000)) : 0;
   const reviewPlan = stage.stage === "review" ? stage.plan : null;
+  // The background work list says these in plain words, so the raw rows below leave them out; with nothing left, so does the heading.
+  const background = reviewPlan?.backgroundWork ?? null;
+  const authority = !reviewPlan || isUpdatePlan(reviewPlan) || !reviewPlan.authority ? null
+    : background ? beyondBackgroundWork(reviewPlan.authority, background.work) : reviewPlan.authority;
+  const authorityDelta = reviewPlan && isUpdatePlan(reviewPlan) ? reviewPlan.authorityDelta : null;
+  // Only a list that knows the installed version marks what is new.
+  const delta = authorityDelta && background?.installed ? { ...authorityDelta, added: beyondBackgroundWork(authorityDelta.added, background.work) } : authorityDelta;
   const needsRewriteTrust = reviewPlan !== null && isUpdatePlan(reviewPlan) && reviewPlan.historyRewritten !== null;
   const isSwitch = reviewPlan?.action.action === "switch";
   const confirmDisabled = busy || expiresIn === 0 || (needsRewriteTrust && !trustRewrite) || (isSwitch && !switchConsent);
@@ -568,10 +588,10 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                     {t("gitMarketplace.review.versionChange", { from: reviewPlan.from ?? "—", to: reviewPlan.version })} ·{" "}
                     {t("gitMarketplace.review.commitRange", { from: reviewPlan.commitRange.from ? shortSha(reviewPlan.commitRange.from) : "—", to: shortSha(reviewPlan.commitRange.to) })}
                   </p>
-                  {reviewPlan.authorityDelta && (
+                  {delta && (!background || hasAuthority(delta.added) || hasAuthority(delta.removed)) && (
                     <Section title={t("gitMarketplace.review.whatChanges")}>
-                      <AuthorityList authority={reviewPlan.authorityDelta.added} sign="+" />
-                      <AuthorityList authority={reviewPlan.authorityDelta.removed} sign="-" />
+                      <AuthorityList authority={delta.added} sign="+" />
+                      <AuthorityList authority={delta.removed} sign="-" />
                     </Section>
                   )}
                   {reviewPlan.componentsDelta && (
@@ -592,9 +612,9 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                   />
                 </>
               )}
-              {!isUpdatePlan(reviewPlan) && reviewPlan.authority && (
+              {authority && (!background || hasAuthority(authority)) && (
                 <Section title={t("gitMarketplace.detail.permissions")}>
-                  <AuthorityList authority={reviewPlan.authority} />
+                  <AuthorityList authority={authority} />
                 </Section>
               )}
               {reviewPlan.components && (

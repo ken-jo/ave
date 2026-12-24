@@ -147,6 +147,7 @@ for (const [locale, width, height] of [['ko', 1280, 860], ['en', 620, 860]] as c
         await expect(section).toContainText('api.example.com');
         await expect(section).toContainText(t('backgroundWork.llm'));
         await expect(section).toContainText(locale === 'ko' ? '요약 준비 완료' : 'Digest is ready');
+        await expect(sheet.getByText('background:call-llm')).toHaveCount(0);
         const consent = sheet.getByTestId('git-marketplace:background-work:consent');
         await expect(consent).toHaveText(t('backgroundWork.installAllows'));
         await expectOnScreen(consent);

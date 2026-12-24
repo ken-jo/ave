@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "../../../../../../test/renderer/setup.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { makeMockAveApi } from "../../../../../../test/renderer/mock-ave-api.js";
 import { deferred } from "../../../../../../test/renderer/helpers.js";
 import type { AveApi } from "../../../types.js";
@@ -498,6 +498,29 @@ describe("GitMarketplaceTab package sheet", () => {
     expect(work.compareDocumentPosition(confirm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(confirm);
     expect(fake.market.executeInstall).toHaveBeenCalledExactlyOnceWith("plan-1", [], reviewSha256);
+  });
+
+  it("does not repeat under the permissions what the background work list shows, and drops the heading when nothing is left", async () => {
+    const calendar = entry("team", "plugin", "calendar");
+    const backgroundWork = { reviewSha256: "c".repeat(64), work: shownWork, installed: null, allowed: false };
+    const authority = { capabilities: ["background:call-llm"], networkHosts: ["api.example.com"], secrets: [] as string[], pluginAccess: [], dependencies: [], filesystem: [] };
+    const review = async (value: typeof authority) => {
+      const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
+      fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(calendar, { backgroundWork, authority: value }) });
+      const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:plugin:calendar");
+      fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
+      return within(sheet).findByTestId("git-marketplace:review");
+    };
+    const repeated = await review(authority);
+    expect(within(repeated).getAllByText("api.example.com")).toHaveLength(1);
+    expect(repeated).not.toHaveTextContent("background:call-llm");
+    expect(within(repeated).queryByText("권한")).toBeNull();
+    cleanup();
+    const more = await review({ ...authority, capabilities: ["background:call-llm", "notes:read"], networkHosts: ["api.example.com", "other.example.com"], secrets: ["llm"] });
+    const heading = within(more).getByText("권한");
+    expect(heading.parentElement?.querySelectorAll("li")).toHaveLength(3);
+    expect(heading.parentElement).toHaveTextContent("other.example.com");
+    expect(heading.parentElement).toHaveTextContent("notes:read");
   });
 
   it("never shows one package's review in a sheet opened for another while it was being read", async () => {

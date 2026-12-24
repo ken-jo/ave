@@ -694,6 +694,10 @@ describe("the update review's consent rows (§18.7.3)", () => {
     const reviewSha256 = "c".repeat(64);
     fake.market.planUpdate.mockResolvedValue({ ok: true, value: plan({
       backgroundWork: { reviewSha256, work: { ...work, networkHosts: ["api.example.com", "upload.example.com"], llm: true }, installed: work, allowed: false },
+      authorityDelta: {
+        added: { capabilities: ["background:call-llm"], networkHosts: ["upload.example.com"], secrets: [], pluginAccess: [], dependencies: [], filesystem: [] },
+        removed: { capabilities: [], networkHosts: [], secrets: [], pluginAccess: [], dependencies: [], filesystem: [] },
+      },
     }) });
     fake.market.executeInstall.mockImplementation(() => new Promise(() => {}));
     renderTab(fake);
@@ -703,6 +707,7 @@ describe("the update review's consent rows (§18.7.3)", () => {
       "upload.example.com새로 추가됨", "AI 모델을 사용합니다 (사용량이 나갈 수 있음)새로 추가됨",
     ]);
     expect(list).toHaveTextContent("업데이트하면 위 작업이 허용됩니다.");
+    expect(within(sheet).getByTestId("git-marketplace:review")).not.toHaveTextContent("background:call-llm");
     expect(within(sheet).queryByTestId("git-marketplace:consent-unchanged")).toBeNull();
     fireEvent.click(within(sheet).getByTestId("git-marketplace:confirm"));
     expect(fake.market.executeInstall).toHaveBeenCalledExactlyOnceWith("plan-1", [], reviewSha256);
