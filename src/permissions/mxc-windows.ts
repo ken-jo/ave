@@ -2178,15 +2178,15 @@ async function withHostMxcDeps<T extends MxcSupport>(
   assertRoot?: () => void,
   probeHelper?: MxcStartProbeHelper,
 ): Promise<T> {
-  const [{ execFile }, { existsSync }, { mkdtemp, rm }, os, path] = await Promise.all([
+  const [{ execFile }, { existsSync }, { createMxcProbeDirectory, removeMxcProbeDirectory }, os, path] = await Promise.all([
     import("node:child_process"),
     import("node:fs"),
-    import("node:fs/promises"),
+    import("./mxc-probe-directory.js"),
     import("node:os"),
     import("node:path"),
   ]);
   // The probe containers write only into a fresh directory of their own.
-  const probeDirectory = process.platform === "win32" ? await mkdtemp(path.join(os.tmpdir(), "ave-mxc-probe-")) : os.tmpdir();
+  const probeDirectory = process.platform === "win32" ? await createMxcProbeDirectory() : os.tmpdir();
   const assertLaunch = () => {
     assertRoot?.();
     if (expectedLauncherIdentity === undefined || getHostWxcExecIdentity() !== expectedLauncherIdentity) {
@@ -2219,7 +2219,7 @@ async function withHostMxcDeps<T extends MxcSupport>(
         }),
     }, assertLaunch);
   } finally {
-    if (probeDirectory !== os.tmpdir()) await rm(probeDirectory, { recursive: true, force: true });
+    if (probeDirectory !== os.tmpdir()) await removeMxcProbeDirectory(probeDirectory);
   }
   if (expectedLauncherIdentity !== undefined) assertLaunch();
   return result;
