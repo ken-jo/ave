@@ -11,7 +11,7 @@ vi.mock("../../artifact-share/share-store.js", () => ({ artifactShareApi: () => 
 
 const page = (html: string): Extract<ChatPreviewTarget, { kind: "html" }> => ({
   id: "html:one", kind: "html", title: "render_html", sourceLabel: "builtin", createdOrder: 0,
-  payload: { kind: "ave.render_html", title: "매출 보고서", html, height: 400, warnings: [] },
+  payload: { kind: "ave.render_html", title: "매출 보고서", html, warnings: [] },
 });
 
 afterEach(() => {

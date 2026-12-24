@@ -1762,7 +1762,6 @@ export type AveMcpApi = {
 export type RenderHtmlPayload = {
   kind: "ave.render_html";
   title?: string;
-  height: number;
   html: string;
   warnings?: string[];
 };

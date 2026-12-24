@@ -30,14 +30,13 @@ own `kind` fields.
 {
   "kind": "ave.render_html",
   "title": "optional title",
-  "height": 360,
   "html": "<!doctype html>...",
   "warnings": ["removed <iframe>"]
 }
 ```
 
 - `html` is already sanitized and wrapped with a restrictive CSP by the
-  producer; `height` is clamped to the tool's bounds.
+  producer. Results of older conversations also carry a `height`, which nothing reads.
 - The conversation shows a card; the page itself opens in a side-panel tab
   (`src/ui/renderer/components/HtmlPageView.tsx`), by itself when it finishes in
   the visible conversation and from the card's button at any time.

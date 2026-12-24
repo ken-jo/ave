@@ -571,7 +571,7 @@ describe("ChatSidePanel", () => {
         subtitle: "render_html",
         sourceLabel: "builtin",
         createdOrder: 1,
-        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", height: 200 },
+        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard" },
       },
       {
         id: "url-1",
@@ -775,7 +775,7 @@ describe("ChatSidePanel", () => {
         subtitle: "render_html",
         sourceLabel: "builtin",
         createdOrder: 1,
-        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", height: 200 },
+        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard" },
       },
       {
         id: "url-1",
@@ -806,7 +806,7 @@ describe("ChatSidePanel", () => {
   it("shows a page the conversation made in a tab of its own, without an address row, and keeps it while another tab is up", async () => {
     const page: ChatPreviewTarget = {
       id: "html:one", kind: "html", title: "Artifact dashboard", sourceLabel: "builtin", createdOrder: 1,
-      payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", height: 200, warnings: [] },
+      payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", warnings: [] },
     };
     renderPanel(<HarnessPanel api={api()} sessionId="session-1" targets={[page]} files={[]} initialSelectedId={null} />);
     await act(async () => { fireEvent.click(screen.getByTestId("chat-side-panel-browser-row")); });

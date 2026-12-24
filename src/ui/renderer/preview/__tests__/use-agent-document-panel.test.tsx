@@ -71,7 +71,7 @@ describe("agent document panel commit", () => {
 });
 
 describe("a page the conversation made", () => {
-  const payload = { kind: "ave.render_html" as const, title: "보고서", html: "<p>x</p>", height: 400, warnings: [] };
+  const payload = { kind: "ave.render_html" as const, title: "보고서", html: "<p>x</p>", warnings: [] };
   const own: ChatPreviewTarget = { id: "html:own", kind: "html", title: "보고서", sourceLabel: "builtin", createdOrder: 3, toolUseId: "own", payload };
   const shown = (hook: ReturnType<typeof mount>) => {
     const { tabs, activeTabId } = hook.result.current.workspaceTabs;
