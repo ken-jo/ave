@@ -1169,7 +1169,7 @@ describe("transcript window", () => {
       settled();
     });
 
-    it("starts anew with a far click with Shift when the row of the last click came back with other text", () => {
+    it.each([["is there", 101], ["left again", 400]])("starts anew with a far click with Shift when the row of the last click came back with other text and %s", (_name, last) => {
       const { around, row, text, show, select, selection } = selectable(100, answered("Answer one"));
       const target = text(100).parentElement as HTMLElement;
       fireEvent.pointerDown(target);
@@ -1180,7 +1180,8 @@ describe("transcript window", () => {
       show(answered("The first answer"));
       around(101);
       expect(text(100).data).toBe("The first answer");
-      fireEvent.pointerDown(text(101).parentElement as HTMLElement, { shiftKey: true });
+      around(last);
+      fireEvent.pointerDown(text(last).parentElement as HTMLElement, { shiftKey: true });
       expect(selection.rangeCount).toBe(0);
     });
 

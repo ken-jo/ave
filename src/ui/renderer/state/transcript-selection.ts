@@ -634,17 +634,18 @@ export function bindTranscriptSelection(
     dataTransfer.clearData();
     write(dataTransfer, content);
   }, options);
-  const observer = new win.MutationObserver(() => {
+  const changed = () => {
     const current = caret && !short() ? elementsOf(turns().findIndex(({ messageKey }) => messageKey === caret?.message)) : [];
     if (caret && current.length) caret.elements = current;
     refresh();
-  });
+  };
+  const observer = new win.MutationObserver(changed);
   observer.observe(root, { childList: true, characterData: true, subtree: true });
   // A layout correction can commit a second range before mutation delivery.
   // Save the displayed runs synchronously before those siblings disappear.
   state.onLayout = () => {
     state.projected();
-    if (observer.takeRecords().length) refresh();
+    if (observer.takeRecords().length) changed();
   };
   refresh();
   return () => {
