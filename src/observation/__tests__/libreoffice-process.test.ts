@@ -536,6 +536,31 @@ describe("private conversion process ownership", () => {
     expect(children).toHaveLength(3);
   });
 
+  it.each(["refused document", "ended resident", "app admitted anew"] as const)("replaces the instance for the next document after: %s", async (cause) => {
+    const signal = new AbortController().signal;
+    const convert = () => pool.convert(installation, "one", Buffer.from("bytes"), "docx", signal);
+    if (cause === "refused document") {
+      const good = conversion;
+      conversion = async (client, resident) => {
+        resident.stderr.write("Error: Please verify input parameters... (SfxBaseModel::impl_store failed)\n");
+        await publish(client, resident);
+      };
+      await expect(convert()).rejects.toMatchObject({ code: "engine-failed" });
+      conversion = good;
+    } else {
+      await convert();
+      expect(pool.isReusable("one")).toBe(true);
+      await pool.replaceStale("one", installation);
+      expect(residents()).toHaveLength(1);
+      if (cause === "ended resident") children[0].end(1);
+      else installation = { ...installation };
+    }
+    if (cause !== "app admitted anew") expect(pool.isReusable("one")).toBe(false);
+    await pool.replaceStale("one", installation);
+    await convert();
+    expect(residents().map(({ ended }) => ended)).toEqual([true, false]);
+  });
+
   it("rejects a forwarded conversion whose promised document output is missing", async () => {
     conversion = async (client, resident) => {
       const job = client.job!;
