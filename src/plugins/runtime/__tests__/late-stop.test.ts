@@ -1,5 +1,6 @@
 /** A predecessor that ends after the stop limit no longer blocks its running successor until host restart. */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { ChildProcess } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -476,4 +477,58 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     await expect(runtime.call("late_stop_pid")).resolves.toEqual(expect.any(Number));
     expect(await storedEnabled()).toBe(true);
   });
+
+  const HANGING_STOP = "new Promise(() => {})";
+
+  it("can be switched on again once a process whose stop handler never answers was ended", async () => {
+    const { runtime } = await start(0, HANGING_STOP);
+    const first = await runtime.call("late_stop_pid") as number;
+    await expect(runtime.setPluginEnabled(ID, false)).rejects.toThrow();
+    await vi.waitFor(() => expect(card(runtime)).toMatchObject({ loadStatus: "disabled", endedAtStopLimit: true }), { timeout: 15_000 });
+    expect(() => process.kill(first, 0)).toThrow(/ESRCH/);
+    expect(card(runtime)?.lifecycleQuarantined).toBeUndefined();
+    await runtime.setPluginEnabled(ID, true);
+    await expect(runtime.call("late_stop_pid")).resolves.not.toBe(first);
+    expect(card(runtime)?.loadStatus).toBe("loaded");
+    expect(card(runtime)?.endedAtStopLimit).toBeUndefined();
+  }, 40_000);
+
+  it("waits for the user after a save when the old process had to be ended", async () => {
+    const { runtime } = await start(0, HANGING_STOP);
+    const logged = vi.spyOn(console, "log");
+    const ends = () => logged.mock.calls.filter(([message]) => String(message).includes("plugin process ended")).length;
+    await expect(runtime.restartPlugin(ID)).resolves.toBe("started");
+    await vi.waitFor(() => expect(card(runtime)).toMatchObject({ loadStatus: "failed", endedAtStopLimit: true }), { timeout: 15_000 });
+    expect(card(runtime)?.lifecycleQuarantined).toBeUndefined();
+    const waiting = runtime.getRuntimeGenerationProjection(ID)?.instance;
+    // An automatic replacement would stop the waiting process, which hangs for another ten seconds.
+    await new Promise((resolve) => setTimeout(resolve, 12_000));
+    expect(ends()).toBe(1);
+    expect(runtime.getRuntimeGenerationProjection(ID)?.instance).toBe(waiting);
+    await expect(runtime.setPluginEnabled(ID, false)).rejects.toThrow();
+    await vi.waitFor(() => expect(card(runtime)).toMatchObject({ loadStatus: "disabled", endedAtStopLimit: true }), { timeout: 15_000 });
+    await runtime.setPluginEnabled(ID, true);
+    await expect(runtime.call("late_stop_pid")).resolves.toEqual(expect.any(Number));
+    expect(card(runtime)?.loadStatus).toBe("loaded");
+  }, 70_000);
+
+  it("stays blocked while the end of the process is not confirmed", async () => {
+    const { runtime } = await start(0, HANGING_STOP);
+    const held: (() => void)[] = [];
+    const emit = vi.spyOn(ChildProcess.prototype, "emit").mockImplementation(function (this: ChildProcess, event, ...args) {
+      held.push(() => { this.emit(event, ...args); });
+      return true;
+    });
+    await expect(runtime.restartPlugin(ID)).resolves.toBe("started");
+    // The process is told to end only when its stop call has reached the limit.
+    await vi.waitFor(() => expect(held).not.toEqual([]), { timeout: 20_000 });
+    expect(card(runtime)).toMatchObject({ loadStatus: "failed", lifecycleQuarantined: { grantsRetained: false } });
+    expect(card(runtime)?.endedAtStopLimit).toBeUndefined();
+    await expect(runtime.setPluginEnabled(ID, false).then(() => runtime.setPluginEnabled(ID, true))).rejects.toThrow();
+    expect(card(runtime)?.lifecycleQuarantined).toBeDefined();
+    emit.mockRestore();
+    for (const replay of held) replay();
+    await vi.waitFor(() => expect(card(runtime)).toMatchObject({ loadStatus: "disabled", endedAtStopLimit: true }), { timeout: 20_000 });
+    expect(card(runtime)?.lifecycleQuarantined).toBeUndefined();
+  }, 80_000);
 });

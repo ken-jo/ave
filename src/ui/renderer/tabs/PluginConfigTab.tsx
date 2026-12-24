@@ -1209,7 +1209,18 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                   </p>
                 ) : null}
 
-                {selectedPlugin.loadStatus === "failed" && (
+                {selectedPlugin.endedAtStopLimit ? (
+                  <p
+                    data-testid={`plugin-config:ended-at-stop-limit:${selectedPlugin.id}`}
+                    role="status"
+                    className="rounded-md border border-warning/(--opacity-medium) bg-warning/(--opacity-soft) px-3 py-2 text-dense text-warning"
+                  >
+                    {t("pluginConfigTab.endedAtStopLimit")}
+                    {selectedPlugin.loadStatus === "failed" ? ` ${t("pluginConfigTab.endedAtStopLimitSwitch")}` : ""}
+                  </p>
+                ) : null}
+
+                {selectedPlugin.loadStatus === "failed" && !selectedPlugin.endedAtStopLimit && (
                   <div
                     data-testid={`plugin-config:doctor-panel:${selectedPlugin.id}`}
                     className="rounded-md border border-destructive/(--opacity-muted) bg-destructive/(--opacity-subtle) px-3 py-2"

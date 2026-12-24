@@ -2049,6 +2049,17 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
     expect(screen.queryByTestId("plugin-config:doctor-panel:meeting") !== null).toBe(doctor);
   });
 
+  it.each([
+    ["failed", "이 익스텐션이 제때 멈추지 않아 Ave 가 종료했습니다. 다시 쓰려면 껐다가 켜 주세요."],
+    ["disabled", "이 익스텐션이 제때 멈추지 않아 Ave 가 종료했습니다."],
+  ] as const)("says that a %s plugin did not stop in time, without repair advice", async (loadStatus, text) => {
+    showCards([{ ...base, id: "meeting", loadStatus, endedAtStopLimit: true }]);
+    render(<PluginConfigTab />);
+    const line = await screen.findByTestId("plugin-config:ended-at-stop-limit:meeting");
+    expect(line.textContent?.trim()).toBe(text);
+    expect(screen.queryByTestId("plugin-config:doctor-panel:meeting")).toBeNull();
+  });
+
   it("shows no quarantine line for a plugin that is not quarantined", async () => {
     showCards([{ ...base, id: "meeting", loadStatus: "failed" as const }]);
     render(<PluginConfigTab />);

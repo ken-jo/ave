@@ -63,7 +63,7 @@ import { assertPluginDirectoryReadBoundary, probeExtensionStart } from "../../pe
 import { backgroundEffectSubject } from "../plugin-background-effects.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrantPrincipal } from "../../permissions/plugin-directory-read-grant-types.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
-import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessPluginFactory, getMxcPluginRetirement, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs } from "../isolation/out-of-process-plugin.js";
+import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessPluginFactory, getMxcPluginRetirement, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs, wasEndedAtStopLimit } from "../isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../isolation/plugin-child-transport.js";
 import { bindPluginInstanceIntegrity, readPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../runtime-integrity-evidence.js";
 import { assertLocalExtensionStart, type LocalExtensionStartBinding } from "../plugin-contribution-trust.js";
@@ -136,6 +136,8 @@ export interface PluginCard {
    * unverified child termination); it cannot restart until then. `grantsRetained` is true only when a quarantined sandbox
    * grant incarnation still holds its registered filesystem grants, even past a narrowed ceiling. */
   lifecycleQuarantined?: { grantsRetained: boolean };
+  /** The previous process did not stop within its limit and was ended. */
+  endedAtStopLimit?: boolean;
   retryStartAvailable?: boolean;
   restarting?: boolean;
 }
@@ -1714,6 +1716,8 @@ abstract class PluginRuntimeState {
   private readonly pluginStopOperations = new WeakMap<RuntimePlugin, Promise<boolean>>();
   protected readonly pluginStopSettlements = new WeakMap<RuntimePlugin, Promise<void>>();
   protected readonly pendingDisabledRetirements = new Set<string>();
+  /** Extensions whose process was ended at the stop limit, with what ran then: a later start makes the entry stale. */
+  protected readonly stopLimitEnds = new Map<string, LoadedPlugin | undefined>();
   protected readonly stoppingPluginIds = new Set<string>();
   protected readonly disabledStopSettlements = new Map<string, Promise<void>>();
   /** Switched-off plugins whose process has not ended yet; `enable` keeps a later switch-on until it has. */
@@ -2557,11 +2561,14 @@ abstract class PluginRuntimeState {
     return !off;
   }
 
-  /** The predecessor ended after its last stop attempt. Calls to the successor are closed by then, so replace it. */
+  /** The predecessor ended after its last stop attempt. Calls to the successor are closed by then, so replace it. One
+   * whose predecessor had to be ended would hang again on that replacement, so it waits for the user. */
   private async restartAfterLateStop(pluginId: string, instance: RuntimePlugin): Promise<void> {
     // A switch-off in progress finishes first; whether the extension is off is not settled before. No lock is given while Ave updates itself.
     if (!await withPluginInstallLock(pluginId, async () => true).catch(() => false)) return;
-    if (!this.recoverFromLateStop(pluginId, instance)) return;
+    const ended = wasEndedAtStopLimit(instance);
+    if (ended) this.stopLimitEnds.set(pluginId, this.plugins.get(pluginId));
+    if (!this.recoverFromLateStop(pluginId, instance) || ended) return;
     const closed = this.plugins.get(pluginId);
     let failure = "restart after a late stop failed";
     try {
@@ -2711,6 +2718,9 @@ abstract class PluginRuntimeState {
         ? this.untilRuntimeShutdown(pluginId, "stop retry", work, this.runtimeShutdownAdmission.signal)
         : work;
       this.pluginStopSettlements.set(instance, stop);
+      void stop.then(() => {
+        if (wasEndedAtStopLimit(instance) && !this.plugins.has(pluginId)) this.stopLimitEnds.set(pluginId, undefined);
+      }, () => undefined);
       if (!quarantineOnTimeout) this.disabledStopSettlements.set(pluginId, stop);
     }
     let settled = false;
@@ -2913,6 +2923,7 @@ abstract class PluginRuntimeState {
     this.failedPluginIds.add(pluginId);
     // Any further failure is a reason of its own, which a late stop does not settle.
     this.lateStops.delete(pluginId);
+    this.stopLimitEnds.delete(pluginId);
     this.disabledPluginIds.delete(pluginId);
     if (stub) {
       this.failedPluginStubs.set(pluginId, stub);
@@ -8296,6 +8307,8 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
       const restarting = this.restartingPluginIds.has(pluginId) && !runtimeLoaded;
       const enableKept = this.pendingDisabledRetirements.has(pluginId) && !this.isPluginLifecycleQuarantined(pluginId)
         ? this.awaitedDisabledStops.get(pluginId)?.enable : undefined;
+      const endedAtStopLimit = this.stopLimitEnds.has(pluginId) && this.stopLimitEnds.get(pluginId) === this.plugins.get(pluginId)
+        && !this.isPluginLifecycleQuarantined(pluginId);
       const loadStatus = stopping ? "disabled" : restarting || this.preparation.isPreparing(pluginId)
         || this.capabilityBlockedPluginIds.has(pluginId)
         ? "preparing"
@@ -8305,9 +8318,9 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
           : !enabled
           ? "disabled"
           // A quarantined lifecycle (an unverified child termination) is never reported as healthy.
-          : runtimeLoaded && !this.isPluginLifecycleQuarantined(pluginId)
+          : runtimeLoaded && !this.isPluginLifecycleQuarantined(pluginId) && !endedAtStopLimit
           ? "loaded"
-          : this.failedPluginIds.has(pluginId) || this.isPluginLifecycleQuarantined(pluginId)
+          : this.failedPluginIds.has(pluginId) || this.isPluginLifecycleQuarantined(pluginId) || runtimeLoaded
           ? "failed"
           : this.disabledPluginIds.has(pluginId)
             ? "disabled"
@@ -8348,6 +8361,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
       if (this.isPluginLifecycleQuarantined(pluginId)) {
         card.lifecycleQuarantined = { grantsRetained: this.hasQuarantinedSandboxGrants(pluginId) };
       }
+      if (endedAtStopLimit && (loadStatus === "failed" || loadStatus === "disabled")) card.endedAtStopLimit = true;
       cards.set(pluginId, card);
     }
     for (const [pluginId, stub] of this.failedPluginStubs) {
