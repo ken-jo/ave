@@ -16,11 +16,11 @@ import { bindRemoteControllerToSession, isRemoteControllerAuthorityCurrent } fro
 import type {
   PlatformBridgeBinding,
   PlatformBridgeGuard,
-  RemoteControllerAuthority,
   TailnetPairedShareGuard,
   TailnetPairingShareBinding,
 } from "../shared/chat-origin.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
+import { remoteControllerAuthorityFor } from "./remote-controller-authority.js";
 
 function isPlatformBridgeActorOptions(
   value: unknown,
@@ -304,33 +304,6 @@ export function bindMessageSendPayload(
       ? "tailnet-surface"
       : actor.kind === "platform-bridge" ? "platform-bridge" : "surface-user",
   };
-}
-
-export function remoteControllerAuthorityFor(
-  actor: ConversationCommandActor,
-): RemoteControllerAuthority | undefined {
-  if (actor.kind === "tailnet-controller") {
-    return Object.freeze({
-      kind: "tailnet-controller",
-      actorId: actor.actorId,
-      ...(actor.pairedShare === undefined
-        ? {}
-        : {
-            pairedShare: actor.pairedShare,
-            pairedShareGuard: actor.pairedShareGuard,
-            ...(actor.remoteConnection && { remoteConnection: true as const }),
-          }),
-    });
-  }
-  if (actor.kind === "platform-bridge") {
-    return Object.freeze({
-      kind: "platform-bridge",
-      actorId: actor.actorId,
-      bridgeBinding: actor.bridgeBinding,
-      bridgeGuard: actor.bridgeGuard,
-    });
-  }
-  return undefined;
 }
 
 // Cancellation capabilities require a current paired share; unpaired controllers retain send-only authority.

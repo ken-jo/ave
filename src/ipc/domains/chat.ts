@@ -87,8 +87,8 @@ import { desktopTurnQueue, desktopTurnStream } from "../../boot/desktop-turn-str
 import {
   createConversationCommandPort,
   DESKTOP_CONVERSATION_ACTOR,
-  remoteControllerAuthorityFor,
 } from "../../main/conversation-command-port.js";
+import { remoteControllerAuthorityFor } from "../../main/remote-controller-authority.js";
 import { createLogger } from "../../lib/logger.js";
 import { readDiffSidecar, isSafeId } from "../../tools/write-diff-cache.js";
 import type { WriteDiffRecord } from "../../shared/line-diff.js";

@@ -1,6 +1,7 @@
 import { assert, describe, expect, it } from "vitest";
 import { isRemoteConnection } from "../../shared/chat-origin.js";
-import { createTailnetControllerActor, remoteControllerAuthorityFor } from "../conversation-command-port.js";
+import { createTailnetControllerActor } from "../conversation-command-port.js";
+import { remoteControllerAuthorityFor } from "../remote-controller-authority.js";
 import { createRemoteEnvironmentAdmission } from "../remote-environment-admission.js";
 import type { TailnetShareActorId } from "../tailnet-pairing-share-store.js";
 

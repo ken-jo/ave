@@ -1,6 +1,6 @@
 import { requireServiceShutdown } from "./service-shutdown.js";
 import type { RemoteEnvironment } from "./remote-environment-admission.js";
-import { remoteControllerAuthorityFor } from "./conversation-command-port.js";
+import { remoteControllerAuthorityFor } from "./remote-controller-authority.js";
 import type { MainWindow } from "./main-window-host.js";
 // Shared runtime accessors return live values, never snapshots.
 import type { Tray, WebContents } from "electron";
