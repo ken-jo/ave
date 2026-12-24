@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import ReactMarkdown, { type Components } from "react-markdown";
 import { useTranslation } from "../../../i18n/react.js";
 import { MARKDOWN_REMARK_PLUGINS } from "../utils/markdown-plugins.js";
-import { wrapRenderHtmlInlineFrameDocument } from "../../../shared/render-html-preview.js";
+import { wrapRenderHtmlDocument } from "../../../shared/render-html-preview.js";
 import { previewDocumentFormatOf, type PreviewDocumentFormat } from "../../../shared/preview-document.js";
 import { previewPageFormatOf, type PreviewPageFormat } from "../../../shared/preview-page-document.js";
 import { highlightedLines, resolveGrammar, useHighlightedCode } from "../hooks/use-highlighted-code.js";
@@ -146,7 +146,7 @@ function MermaidBlock({ code, onRendered, onPending }: { code: string; onRendere
         if (cancelled) return;
         // No bindFunctions() call — interaction/scripts stay disabled. The SVG
         // is displayed in the script-less, no-network sandboxed inline frame.
-        setSvgDoc(wrapRenderHtmlInlineFrameDocument(svg, { allowScripts: false }));
+        setSvgDoc(wrapRenderHtmlDocument(`<style>body{background:hsl(var(--background))}</style>${svg}`, { allowScripts: false }));
       } catch {
         if (!cancelled) setFailed(true);
       }

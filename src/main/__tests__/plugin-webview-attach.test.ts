@@ -1,5 +1,5 @@
 // Request deliberately weak webview preferences to prove that main enforces hardening instead of echoing renderer attributes.
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // The side browser's guard reads `session` only when its policy is installed, which these tests never do.
 vi.mock("electron", () => ({ session: {} }));
@@ -11,6 +11,8 @@ import {
 } from "../webview-attach.js";
 import { MCP_APP_PARTITION_PREFIX, mcpAppPartitionName } from "../../shared/mcp-app-partition.js";
 import { PRELOAD_BUNDLES } from "../../shared/preload-bundles.js";
+import { installHtmlPreviewPartitionBlock } from "../html-preview-partition.js";
+import { RENDER_HTML_PARTITION, renderHtmlPageAddress } from "../../shared/render-html-preview.js";
 import { AVE_SIDE_BROWSER_PARTITION } from "../../shared/side-browser.js";
 
 // What a compromised or mistyped renderer would ask for.
@@ -23,6 +25,7 @@ function weakRequest(): Record<string, unknown> {
     sandbox: false,
     webSecurity: false,
     webviewTag: true,
+    preload: "file:///anything.js",
   };
 }
 
@@ -113,13 +116,13 @@ describe("MCP app webview attach", () => {
 });
 
 describe("main window webview attach", () => {
-  const attach = (partition: string, src: string) => {
+  const attach = (partition: string, src: string, more: Record<string, string> = {}) => {
     const event = attachEvent();
     const webPreferences = weakRequest();
     const result = configureMainWindowWebviewAttach({
       event,
       webPreferences,
-      params: { partition, src },
+      params: { partition, src, ...more },
     });
     return { result, event, webPreferences };
   };
@@ -149,5 +152,48 @@ describe("main window webview attach", () => {
     const guest = attach(mcpAppPartitionName("weather"), "https://example.com/");
     expect(guest.result).toEqual({ owner: "mcp-app", result: "blocked" });
     expect(guest.event.preventDefault).toHaveBeenCalledTimes(1);
+  });
+
+  const installPartition = (setProxy: () => Promise<void>) => installHtmlPreviewPartitionBlock({ setOwnProxy: setProxy }, {
+    fromPartition: () => ({
+      webRequest: { onBeforeRequest: vi.fn() }, setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(),
+      setDevicePermissionHandler: vi.fn(), on: vi.fn(),
+    }) as unknown as Electron.Session,
+  });
+  beforeEach(() => installPartition(async () => undefined));
+
+  it("opens no rendered page while its partition is not closed off, or when that failed", async () => {
+    const result = () => attach(RENDER_HTML_PARTITION, renderHtmlPageAddress("<p>x</p>")).result;
+    let hold = (): void => undefined;
+    const installed = installPartition(() => new Promise((resolve) => { hold = resolve; }));
+    expect(result()).toEqual({ owner: "render-html", result: "blocked" });
+    hold();
+    await installed;
+    expect(result()).toEqual({ owner: "render-html", result: "enforced" });
+    await installPartition(() => Promise.reject(new Error("refused")));
+    expect(result()).toEqual({ owner: "render-html", result: "blocked" });
+  });
+
+  it("shows a rendered page without host access, dialogs or a claim on the keyboard", () => {
+    // The element hands main the resolved address.
+    const guest = attach(RENDER_HTML_PARTITION, new URL(renderHtmlPageAddress("<p>보고서</p><script>1</script>")).href);
+    expect(guest.result).toEqual({ owner: "render-html", result: "enforced" });
+    expect(guest.event.preventDefault).not.toHaveBeenCalled();
+    expect(guest.webPreferences).toEqual({
+      nodeIntegration: false, nodeIntegrationInWorker: false, nodeIntegrationInSubFrames: false,
+      contextIsolation: true, sandbox: true, webSecurity: true, webviewTag: false, javascript: true,
+      disableDialogs: true, focusOnNavigation: false,
+    });
+  });
+
+  it.each([
+    ["a site", RENDER_HTML_PARTITION, "https://example.com/", {}],
+    ["a document without the page policy", RENDER_HTML_PARTITION, "data:text/html;charset=utf-8,<script>1</script>", {}],
+    ["nothing", RENDER_HTML_PARTITION, "", {}],
+    ["a page that wants pop-ups", RENDER_HTML_PARTITION, renderHtmlPageAddress("<p>x</p>"), { allowpopups: "true" }],
+    ["a page in the partition of sites", AVE_SIDE_BROWSER_PARTITION, renderHtmlPageAddress("<p>x</p>"), {}],
+    ["a page in a lookalike partition", `persist:${RENDER_HTML_PARTITION}`, renderHtmlPageAddress("<p>x</p>"), {}],
+  ])("refuses %s as a rendered page", (_what, partition, src, more) => {
+    expect(attach(partition, src, more).event.preventDefault).toHaveBeenCalledTimes(1);
   });
 });

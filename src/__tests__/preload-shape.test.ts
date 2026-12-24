@@ -545,7 +545,6 @@ describe("preload contextBridge world shape lock", () => {
           "e2ePluginBundleSnapshot": "function",
           "envForcedSettings": "function",
           "exportUsageCsv": "function",
-          "finishPluginBackgroundEffectsUpgrade": "function",
           "generateWorkBoardReport": "function",
           "getAppInfo": "function",
           "getAppUpdateState": "function",
@@ -553,7 +552,6 @@ describe("preload contextBridge world shape lock", () => {
           "getErrorReportContext": "function",
           "getModelCatalog": "function",
           "getPluginBackgroundEffects": "function",
-          "getPluginBackgroundEffectsUpgrade": "function",
           "getPricingOverrides": "function",
           "getRuntimeCounts": "function",
           "getSessionGoal": "function",
@@ -933,9 +931,6 @@ describe("preload contextBridge world shape lock", () => {
           "updateRoutine": "function",
           "updateSettings": "function",
           "updateWorkBoardItem": "function",
-          "window": [
-            "openHtmlPreview",
-          ],
         },
         "aveDrop": {
           "prepareFileDrop": "function",

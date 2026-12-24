@@ -571,7 +571,7 @@ describe("ChatSidePanel", () => {
         subtitle: "render_html",
         sourceLabel: "builtin",
         createdOrder: 1,
-        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", height: 200 },
+        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard" },
       },
       {
         id: "url-1",
@@ -775,7 +775,7 @@ describe("ChatSidePanel", () => {
         subtitle: "render_html",
         sourceLabel: "builtin",
         createdOrder: 1,
-        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", height: 200 },
+        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard" },
       },
       {
         id: "url-1",
@@ -801,6 +801,22 @@ describe("ChatSidePanel", () => {
     // A browser content tab, its page a web surface.
     expect(screen.queryByTestId("chat-side-panel-launcher")).toBeNull();
     expect(document.querySelector('[data-testid="chat-side-panel-browser-webview"]')?.getAttribute("src")).toBe("https://example.com/docs");
+  });
+
+  it("shows a page the conversation made in a tab of its own, without an address row, and keeps it while another tab is up", async () => {
+    const page: ChatPreviewTarget = {
+      id: "html:one", kind: "html", title: "Artifact dashboard", sourceLabel: "builtin", createdOrder: 1,
+      payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", warnings: [] },
+    };
+    renderPanel(<HarnessPanel api={api()} sessionId="session-1" targets={[page]} files={[]} initialSelectedId={null} />);
+    await act(async () => { fireEvent.click(screen.getByTestId("chat-side-panel-browser-row")); });
+    const guest = screen.getByTestId("html-page-webview");
+    expect(guest).toBeVisible();
+    expect(screen.queryByTestId("chat-side-panel-browser-address")).toBeNull();
+    // A browser tab is for sites: it starts empty, and the page behind it goes on.
+    addTabViaMenu("browser");
+    expect(screen.getByTestId("chat-side-panel-browser-blank")).toBeVisible();
+    expect(screen.getAllByTestId("html-page-webview")).toEqual([guest]);
   });
 
   it("marks the page whose own tool call waits for its site approval, until the user answers it", () => {

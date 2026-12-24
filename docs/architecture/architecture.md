@@ -945,11 +945,9 @@ mount and forwards theme and terminal font changes on `ave:dock:theme`. MCP app 
 from the theme already written to `:root` (`appliedTheme` / `appliedRevision`),
 so an app never receives one theme's shell with another theme's tokens. An open
 HTML preview is a snapshot: it keeps the theme it was created with, and the next
-preview uses the current theme. Its LLM HTML runs in an opaque-origin sandboxed
-`iframe srcdoc`, often with scripts disabled. The host cannot restyle that document
-by setting variables on the frame or by reaching into it. Live updates would need
-a message receiver inside the document, which the scripts-disabled path cannot
-run. Reloading the preview would discard the document's state.
+preview uses the current theme. Its LLM HTML runs in a sandboxed `<webview>` guest
+of its own, which the host does not reach into. Reloading the preview would
+discard the document's state.
 
 MCP servers are treated as external tool providers. Their tools are normalized
 into the same registry and are subject to the same permission and audit
@@ -3262,8 +3260,10 @@ Key boundaries:
 - extension work outside a tool call (timers, events, startup) carries no
   invocation token. It may write its own storage with no card, and the gate
   denies any storage path outside that folder. Every other gated effect needs a
-  **declared background effect** the user approved on the enable card (owner
-  decision 2026-11-23). The manifest fields define them: `hostFetch`
+  **declared background effect** the user approved (owner decision 2026-11-23).
+  Installing the extension is that approval when its page showed what it does by
+  itself (owner decision 2026-12-24); otherwise the user approves it later. The
+  manifest fields define them: `hostFetch`
   to `networkAccess.allowedDomains`; `raiseAlert` for the declared `alerts.kinds`;
   `triggerConversation` for the declared `alerts.suggestions` sources; `callLlm`
   when `capabilities` lists `background:call-llm`; and `spawnWorker` when it lists
@@ -3272,48 +3272,54 @@ Key boundaries:
   `openExternalUrl` and the auth methods. Storage reads need no approval.
   The approval is keyed by the extension id, the install source pinned at
   install (the marketplace source and package path, or for a local development
-  install the manifest it installed) and the hash of the canonical declared set,
-  and it is bound to the registry install stamp it was given for (the origin's, or
+  install the manifest it installed). It records the list of what was allowed,
+  and is bound to the registry install stamp it was given for (the origin's, or
   for a local development install the stamp its entry gets when first installed
   and keeps across an in-place reinstall). A version-only update keeps it and
   moves it to the update's new stamp once the registry commits that stamp and the
   update's generation publishes, so an update that rolls back keeps the old one; a
-  scope or source change asks again. The pin is the declared-scope hash (owner
-  2026-12-21). Uninstall drops it and disable keeps it; boot
+  source change is unapproved again. An effect is allowed when it is in the saved
+  list and in the running version's declaration, so an update that adds work
+  leaves only the added part open and one that removes work leaves nothing open. A
+  record from before the list was saved holds only the hash of the declared set and
+  allows exactly that set until the next approval. The install and update review
+  reads the declared set from the staged package, since the catalog carries no
+  alert kinds or suggestion sources. Main holds the hash of the source and set
+  with the plan and sends it with the list. The page returns the hash it showed
+  when the user presses Install or Update. Main then records an approval only if
+  that hash, the plan's and the one derived from the committed install are the
+  same. The consent also answers for the extension while its install runs, so the
+  startup work it does in `onPublished` is inside it, and a failed install records
+  nothing. A generation still preparing cannot perform any of these effects,
+  approved or not. An install that returns no shown hash (a default or required
+  install, an automatic update, a repair) approves nothing new. Uninstall drops the
+  approval and disable keeps it; boot
   also drops any approval whose extension the registry no longer names or names
   for another install (none while any entry fails to load). An approval for an
   earlier install never approves a reinstall, so a removal that failed to save is
   not inherited. An install with no pinned source (admin, bundled
-  or a legacy row) cannot be approved, and its Review row says the source is not
-  pinned and asks for a reinstall from the marketplace. A missing or unreadable
+  or a legacy row) cannot be approved, and its settings and inbox entry ask for a
+  reinstall from the marketplace. A missing or unreadable
   approvals file loads as empty. Within the approved scope a deny or a forced floor still
-  denies, and the card answers only ordinary asks (`file-write`,
+  denies, and the approval answers only ordinary asks (`file-write`,
   `shell-approval`, `network-approval`, and `review-required` only when the ask
   under the review is one of those, so a user ask rule, the exfiltration guard or
   a secret read still denies). An own-storage write
   also passes the application-home floor, because extension storage sits in the
-  app home and the host confines the path. Any other ask is denied. The card
-  appears when an extension starts running unapproved after an install, update
-  or enable, so its startup work has already been denied. Any Allow (this card,
-  the first-launch card or the Review row) restarts the running, enabled
-  extension so its startup runs inside the approved scope; a second Allow of the
-  same scope restarts nothing. The restart is best-effort: a failed restart (a
-  local build, a queued all-plugin lifecycle change) is not retried, keeps the
-  approval, takes effect at the next start, and raises a notice saying so. A
-  restart deferred behind an admission lease that later fails is only logged.
-  Boot starts installed extensions without such an event, so the
-  first interactive launch of this version shows one card listing every enabled
-  extension with a declared scope and no approval, each with its own Allow, and
-  a Later that leaves the Review badge in its settings. Only the first window
-  that lists it shows it while that window is open; if that window closes
-  unanswered, the next window focused shows it. Answering it is saved
-  with the approvals, so later launches show no such card; a headless launch has
-  no window and leaves it owed. If any enabled extension cannot be read, the
-  card lists the rest but answering it does not count, so the next launch asks
-  again. Once that card is no longer owed, each window load shows one passive
-  notice for every enabled extension whose declared scope is still not
-  approved, with a Review link that opens its Review row (for an unpinned
-  source it asks for a reinstall instead); the notice approves nothing.
+  app home and the host confines the path. Any other ask is denied. An
+  extension with declared work nobody allowed (a default or required install, a
+  wider automatic update, an install from before this approval) still runs, what
+  was allowed keeps working, and no dialog asks about the rest. Each window keeps
+  one inbox entry for it while it is enabled, and its settings list what it does by itself, say whether that is
+  allowed, and hold the one button that allows it; the entry opens those
+  settings. When part of the work is allowed, the entry speaks only of the new part and
+  the settings mark it in the list. A refused effect raises no notice of its own. Allowing it
+  in settings restarts the running, enabled extension so its startup runs inside
+  the approved scope; a second Allow of the same scope restarts nothing. The
+  restart is best-effort: a failed restart (a local build, a queued all-plugin
+  lifecycle change) is not retried, keeps the approval, takes effect at the next
+  start, and raises a notice saying so. A restart deferred behind an admission
+  lease that later fails is only logged.
 
 ### Plugin runtime dependencies
 
