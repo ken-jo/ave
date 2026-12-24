@@ -9,6 +9,7 @@ import type {
 } from "../shared/authorization-required.js";
 import type { McpUiPayload } from "../mcp/types.js";
 import type { BrowserPreviewImage } from "../shared/browser-workspace.js";
+import type { SafetyFilterMark } from "../shared/safety-filter.js";
 import type { HostShellExecutionPlanAuditProjection } from "../permissions/host-shell-execution-plan.js";
 import type { DisposableSubstrate } from "../permissions/sandbox-capability.js";
 import type { PluginOperationPrincipal } from "../permissions/plugin-operation-grant.js";
@@ -45,6 +46,8 @@ export interface ToolCallMeta {
   cancelled?: boolean;
   hostDenial?: "headless-host-rule-required" | "no-approver";
   hostDenialReason?: typeof RULE_ASK_NO_APPROVER_CODE;
+  /** What the safety filter says about the result. Display only. */
+  safetyFilter?: SafetyFilterMark;
   /** Renderer-only page thumbnail from a builtin browser tool. */
   browserPreview?: BrowserPreviewImage;
 }
@@ -171,7 +174,15 @@ export interface HostPluginAuthLifecycle {
   completeFailure(reason: unknown): void;
 }
 
+/** What the safety filter made of one result. `content` replaces what the model gets. */
+export interface CheckedToolResult { mark: SafetyFilterMark; content?: string; held?: true }
+export type ToolResultCheck = (result: {
+  name: string; input: Record<string, unknown>; content: string; tokenCap: number; signal: AbortSignal | undefined;
+}) => Promise<CheckedToolResult | undefined>;
+
 export interface ExecuteOptions {
+  /** Reads a finished result before hooks, history and the model do. Set only by a conversation's own rounds. */
+  checkToolResult?: ToolResultCheck;
   callbacks?: ToolExecutorCallbacks;
   /** When set, only names advertised in the provider request may be invoked. */
   advertisedToolNames?: ReadonlySet<string>;

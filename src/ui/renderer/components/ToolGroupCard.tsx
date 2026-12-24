@@ -23,6 +23,7 @@ import { McpAppView } from "./McpAppView.js";
 import { isToolResultStubContent } from "../../../shared/tool-result-stub.js";
 import { CompactedToolResult } from "./CompactedToolResult.js";
 import { ToolPayloadBlock } from "./ToolPayloadBlock.js";
+import { groupMark, SafetyFilterBadge, SafetyFilterNote } from "./SafetyFilterNote.js";
 import { DocumentToolLink } from "./DocumentToolLink.js";
 import { ScheduleToolResultLine } from "./schedule/ScheduleChatChip.js";
 import { WorkflowTemplateProposalCard } from "./work-board/WorkflowTemplateProposalCard.js";
@@ -328,6 +329,8 @@ function SingleToolInline({
           compactedResultText={tool.result}
           sessionId={sessionId}
         />
+        {tool.safetyFilter ? <div className="px-3 pb-1.5"><SafetyFilterBadge mark={tool.safetyFilter} /></div> : null}
+        <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open />
         <AttachedPermissionReview review={review} className="px-3 pb-1.5" />
       </>
     );
@@ -367,7 +370,7 @@ function SingleToolInline({
         {isRunning ? (
           <Loader size={12} />
         ) : (
-          <ToolStatusBadge status={tool.status} />
+          tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
         )}
         {isRunning
           ? <RunningDurationBadge startedAt={tool.startedAt} />
@@ -375,6 +378,7 @@ function SingleToolInline({
         {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
       </div>
       <WorkflowOutputRefusal tool={tool} />
+      <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={open} />
       <LiveToolOutput tool={tool} />
       <BrowserCodeIsolationNotice tool={tool} />
       <ToolBrowserPreview tool={tool} />
@@ -498,6 +502,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
     })
     .filter((entry): entry is { toolUseId: string; data: FileEditDiffData } => entry !== null);
 
+  const worst = groupMark(tools);
   const latestPreviewTool = [...tools].reverse().find((tool) => tool.status === "done" && tool.browserPreview !== undefined);
   // MCP Apps §3.2 — collect tools that carry a uiPayload
   const mcpAppPreviews = tools.filter(
@@ -538,6 +543,7 @@ export const ToolGroupCard = memo(function ToolGroupCard({
             {groupStatus === "error" ? t("toolGroupCard.hasErrors") : t("toolGroupCard.done")}
           </Badge>
         )}
+        {!open && worst ? <SafetyFilterBadge mark={worst} /> : null}
         {open ? <ChevronDown className="h-3 w-3 flex-shrink-0" /> : <ChevronRight className="h-3 w-3 flex-shrink-0" />}
       </button>
       {tools.map(tool => <WorkflowOutputRefusal key={tool.toolUseId} tool={tool} />)}
@@ -573,12 +579,13 @@ export const ToolGroupCard = memo(function ToolGroupCard({
                   {tool.status === "running" ? (
                     <Loader size={12} />
                   ) : (
-                    <ToolStatusBadge status={tool.status} />
+                    tool.safetyFilter ? <SafetyFilterBadge mark={tool.safetyFilter} /> : <ToolStatusBadge status={tool.status} />
                   )}
                   {tool.status === "running"
                     ? <RunningDurationBadge startedAt={tool.startedAt} />
                     : <ToolDurationBadge durationMs={tool.durationMs} />}
                 </div>
+                <SafetyFilterNote mark={tool.safetyFilter} sessionId={sessionId} open={isExpanded} />
                 <LiveToolOutput tool={tool} />
                 <BrowserCodeIsolationNotice tool={tool} inset="px-2" />
                 <ToolBrowserPreview tool={tool} inset="px-2" />

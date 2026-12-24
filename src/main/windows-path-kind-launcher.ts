@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { accessSync, readFileSync, statSync } from "node:fs";
 import { access } from "node:fs/promises";
 import { dirname, join, win32 } from "node:path";
@@ -9,6 +9,7 @@ import { win32SystemBinary } from "../shared/windows-system-path.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "../shared/windows-native-host.js";
 import { RESTART, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../shared/windows-path-kind-errors.js";
 import { getHostResources } from "./host-resources.js";
+import { execProcessSync, spawnProcessSync } from "../shared/sync-process.js";
 
 export { isWindowsPathKindHelperUnavailable, WindowsPathKindHelperMissingError, windowsPathKindHelperUnavailable } from "../shared/windows-path-kind-errors.js";
 
@@ -25,9 +26,9 @@ const REPAIR = "Reinstall Ave; in a development checkout, build it with bun run 
 const WINDOWS_SERVICING_KEY = String.raw`HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`;
 
 export function queryWindowsServicingValue(name: "DisplayVersion" | "CurrentBuildNumber" | "UBR"): string {
-  return execFileSync(win32SystemBinary("reg.exe"), ["query", WINDOWS_SERVICING_KEY, "/v", name, "/reg:64"], {
-    encoding: "utf8", windowsHide: true, timeout: TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs,
-  });
+  return execProcessSync(win32SystemBinary("reg.exe"), ["query", WINDOWS_SERVICING_KEY, "/v", name, "/reg:64"], {
+    timeout: TOOL_TIMEOUT_POLICY.windowsPathKindQueryMs,
+  }).toString("utf8");
 }
 
 /** Where the helper ships inside the host resources folder `resourcePath`; it may be missing from an incomplete install. */
@@ -360,7 +361,7 @@ export function queryWindowsSystemDirectorySync(): string {
     const pin = pinned() && pathKindPin?.path === helper ? pathKindPin : undefined;
     if (pin?.systemDirectory) return pin.systemDirectory;
     const options = windowsSystemDirectorySpawnOptions(helper);
-    const result = spawnSync(helper, ["--system-directory"], options);
+    const result = spawnProcessSync(helper, ["--system-directory"], options);
     if (isWindowsPathKindHelperTimeout(result.error)) throw helperTimeout("The Windows system directory query", options.timeout);
     if (result.error || result.status !== 0 || result.stderr.length > 0) {
       throw new Error(`Windows system directory query failed. ${REPAIR}`, { cause: result.error });

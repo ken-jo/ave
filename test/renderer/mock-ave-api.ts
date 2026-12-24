@@ -772,6 +772,10 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     chatGroupRelease,
     orchestrator: vi.fn(async (): ReturnType<AveApi["orchestrator"]> => ({ ok: true, settings: { mode: "same", raise: true }, proposedEasy: null })),
     orchestratorSet: vi.fn(async (settings: Parameters<AveApi["orchestratorSet"]>[0]): ReturnType<AveApi["orchestratorSet"]> => ({ ok: true, settings })),
+    safetyFilter: vi.fn(async (): ReturnType<AveApi["safetyFilter"]> => ({ ok: true, settings: { on: false, web: true, extensions: true, hideFrom: 0.85, unchecked: "pass" } })),
+    safetyFilterSet: vi.fn(async (settings: Parameters<AveApi["safetyFilterSet"]>[0]): ReturnType<AveApi["safetyFilterSet"]> => ({ ok: true, settings })),
+    heldResult: vi.fn(async (): ReturnType<AveApi["heldResult"]> => ({ ok: false, error: "held-result-gone" })),
+    heldResultAnswer: vi.fn(async (): ReturnType<AveApi["heldResultAnswer"]> => ({ ok: false, error: "held-result-gone" })),
     decisionModels: vi.fn(async (): ReturnType<AveApi["decisionModels"]> => ({ ok: true, models: [] })),
     chatRoute: vi.fn(async (): ReturnType<AveApi["chatRoute"]> => ({ ok: false, error: "invalid-args" })),
     // A conversation without a model of its own and no orchestrator: the composer shows Settings.
