@@ -2,7 +2,7 @@ import { contentRemovalViolations } from "./lib/content-removal-gate.mjs";
 import assert from "node:assert/strict";
 import { globSync, readFileSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
-import { isCallExpression, isExportDeclaration, isExternalModuleReference, isIdentifier, isImportDeclaration, isImportEqualsDeclaration, isImportSpecifier, isNamedImports, isObjectLiteralExpression, isPropertyAccessExpression, isPropertyAssignment, isQualifiedName, isStringLiteral, NodeFlags, SyntaxKind } from "typescript/unstable/ast";
+import { isCallExpression, isExportDeclaration, isExternalModuleReference, isIdentifier, isImportDeclaration, isImportEqualsDeclaration, isImportSpecifier, isNamedImports, isObjectLiteralExpression, isPropertyAccessExpression, isPropertyAssignment, isQualifiedName, isStringLiteral, NodeFlags, SyntaxKind } from "typescript/ast";
 import { parseSourceFiles, parseSourceTexts } from "./lib/ts7-ast.mjs";
 
 const authorityModules = [

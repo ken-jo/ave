@@ -1,3 +1,4 @@
+import { getDownloads } from "./downloads";
 import type { Locale } from "./i18n";
 import { enclosingRepository, extensionApproval, hostApproval } from "./permission-copy";
 
@@ -32,6 +33,11 @@ export interface DocPage {
 export const DOC_SLUGS = ["start", "models", "workbench", "permissions", "plugins", "marketplace", "automation", "data"] as const;
 export type DocSlug = (typeof DOC_SLUGS)[number];
 
+/** The first-launch commands of the unsigned Mac build, as the download page shows them. */
+const macFirstLaunch: Block[] = getDownloads("en")
+  .filter((d) => d.os === "mac")
+  .flatMap((d) => d.steps.flatMap((s) => (s.command ? [{ code: s.command }] : [])));
+
 const ko: Record<DocSlug, DocPage> = {
   start: {
     slug: "start",
@@ -43,11 +49,19 @@ const ko: Record<DocSlug, DocPage> = {
         h: "지원 환경",
         blocks: [
           { dl: [
-            ["macOS", "Apple Silicon(arm64)만 지원합니다. Intel Mac은 지원하지 않습니다."],
+            ["macOS", "macOS 15 이상, Apple Silicon(arm64)만 지원합니다. Intel Mac은 지원하지 않습니다."],
             ["Windows", "Windows 10 이상, x64 설치 파일."],
             ["Linux", "x86_64 AppImage."],
           ] },
           { link: "download" },
+        ],
+      },
+      {
+        id: "mac-first-launch",
+        h: "Mac에서 처음 열기",
+        blocks: [
+          { p: "Mac용 Ave는 서명되지 않은 빌드입니다. DMG를 열어 Ave를 응용 프로그램 폴더로 옮긴 뒤 터미널에서 아래 두 명령을 차례로 실행하세요. 첫 번째 명령은 macOS의 격리 표시를 지우며 Mac 암호를 묻습니다. 두 번째 명령은 Ave를 엽니다." },
+          ...macFirstLaunch,
         ],
       },
       {
@@ -56,7 +70,7 @@ const ko: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "환영 창에서 연결 방법을 고르고 설정 → 모델에서 연결 상태를 확인하세요. 첫 메시지를 보내고 답장이 오면 시작하기 탭의 체크리스트에 표시됩니다." },
           { link: "models" },
-          { p: "터미널, 브라우저, 마켓플레이스, 작업 보드, 메모리에는 처음 열 때 간단한 안내가 표시됩니다. 안내는 실행할 때마다 각 화면에서 한 번만 나타납니다. 시작하기에서 끄거나 다시 볼 수 있으며, 투어에는 직접 지정한 단축키가 표시됩니다." },
+          { p: "터미널, 브라우저, 마켓플레이스, 작업 보드, 메모리에는 처음 열 때 간단한 안내가 표시됩니다. 각 안내는 한 번만 자동으로 뜨며, Ave를 켤 때마다 많아야 하나씩 나타납니다. 시작하기에서 끄거나 다시 볼 수 있으며, 투어에는 직접 지정한 단축키가 표시됩니다." },
           { p: "제목 표시줄의 ✦ 배지를 누르면 이번 버전의 새 기능을 볼 수 있습니다." },
         ],
       },
@@ -96,7 +110,7 @@ const ko: Record<DocSlug, DocPage> = {
         id: "openai-login",
         h: "OpenAI 로그인",
         blocks: [
-          { p: "OpenAI는 세 가지로 연결합니다. 브라우저에서 로그인, 디바이스 코드 사용, API 키 대화 사용. 로그인 주소와 토큰은 설정 화면에 나타나지 않습니다." },
+          { p: "OpenAI는 ChatGPT 구독, ChatGPT 플랜(ChatGPT 계정으로 로그인), API 키 중 하나로 연결합니다. ChatGPT 구독은 codex CLI로 브라우저나 디바이스 코드를 사용해 로그인합니다. ChatGPT 플랜은 CLI 없이 브라우저에서 로그인합니다. 로그인 주소와 토큰은 설정 화면에 나타나지 않습니다." },
         ],
       },
       {
@@ -104,8 +118,9 @@ const ko: Record<DocSlug, DocPage> = {
         h: "구독으로 연결",
         blocks: [
           { dl: [
-            ["ChatGPT 요금제", "내가 설치한 codex CLI를 Ave 전용 격리 폴더에서 실행해 로그인합니다. Ave에는 codex CLI가 들어 있지 않으며, 찾지 못하면 설정에서 공식 설치 방법을 안내합니다."],
-            ["Claude 구독", "Ave가 자동으로 찾은 공식 claude CLI를 실행합니다. 앱 전용 설정 폴더를 쓰고, OAuth 토큰을 읽거나 API 키를 재사용하지 않습니다. CLI 자체 도구는 꺼지고 Ave의 도구만 MCP 브리지로 쓰입니다. 이 경로에서는 모델 선택과 이미지 첨부가 없습니다."],
+            ["ChatGPT 구독", "내가 설치한 codex CLI를 Ave 전용 격리 폴더에서 실행해 로그인합니다. Ave에는 codex CLI가 들어 있지 않으며, 찾지 못하면 설정에서 공식 설치 방법을 안내합니다."],
+            ["ChatGPT 플랜", "브라우저에서 ChatGPT 계정으로 로그인하고 Ave가 플랜을 사용하도록 허용합니다. 로그인 정보는 이 컴퓨터에 암호화해 보관합니다. 계정, 워크스페이스, 정책에 따라 사용할 수 없을 수 있습니다."],
+            ["Claude 구독", "Ave가 자동으로 찾은 공식 claude CLI를 실행합니다. 앱 전용 설정 폴더를 쓰고, OAuth 토큰을 읽거나 API 키를 재사용하지 않습니다. CLI 자체 도구는 꺼지고 Ave의 도구만 MCP 브리지로 쓰입니다. 모델을 직접 고르거나 CLI 기본값을 쓸 수 있습니다. 이 경로에서는 이미지를 첨부할 수 없습니다."],
           ] },
           { p: "구독 자격 증명은 API 키가 되지 않고, 경로 사이에서 몰래 다른 경로로 넘어가지 않습니다." },
         ],
@@ -156,7 +171,8 @@ const ko: Record<DocSlug, DocPage> = {
         h: "입력창",
         blocks: [
           { dl: [
-            ["Enter", "답변이 진행 중일 때 메시지를 대기열에 넣습니다."],
+            ["Enter", "답변이 진행 중이면 메시지를 그 답변의 다음 단계에 반영합니다. 설정 → 채팅에서 답변이 끝난 뒤 보내도록 바꿀 수 있습니다."],
+            ["⌥ / Alt + Enter", "Enter와 반대로 동작합니다. 기본 설정에서는 메시지를 대기열에 넣고 답변이 끝난 뒤 보냅니다."],
             ["⌘ / Ctrl + Enter", "진행 중인 턴을 멈추고 바로 보냅니다."],
           ] },
           { p: "대기 메시지는 보낼 수 있을 때까지 상태와 함께 남습니다. 응답을 중단하면 출력이 멈추고 중단 표시가 남습니다. 새 대화를 열거나 현재 대화를 삭제하면 이전 대화의 응답이 다시 나타나지 않습니다." },
@@ -186,9 +202,9 @@ const ko: Record<DocSlug, DocPage> = {
         id: "commands",
         h: "터미널과 백그라운드 명령",
         blocks: [
-          { p: "직접 연 터미널은 호스트 셸입니다. 사이드 패널에서는 공유할 출력을 직접 첨부하세요. 지원되는 작업 공간 터미널에서 명령을 맡기려면 해당 터미널에 연결한 대화에서 요청하세요." },
+          { p: "직접 연 터미널은 호스트 셸입니다. 사이드 패널에서는 공유할 출력을 직접 첨부하세요. 에이전트가 입력할 수 있는 터미널은 셸 통합이 작동하는 zsh와 bash입니다. 이런 작업 공간 터미널에서 명령을 맡기려면 해당 터미널에 연결한 대화에서 요청하세요." },
           { p: "격리 작업을 오래 실행하려면 대화에서 백그라운드 명령을 사용하세요. macOS와 Linux에서는 격리된 Bash 명령의 출력을 작업 패널에서 확인하거나 실행을 중지할 수 있습니다." },
-          { p: "Windows에서는 PowerShell 출력이 UTF-8로 표시되며 PowerShell 7이 없어도 Windows PowerShell 터미널을 열 수 있습니다. 큰 프로젝트의 파일 목록과 검색이 빨라졌으며 연결된 Git 작업 트리와 저장소 밖 폴더도 열 수 있습니다." },
+          { p: "Windows에서는 PowerShell 출력이 UTF-8로 표시되며 PowerShell 7이 없어도 Windows PowerShell 터미널을 열 수 있습니다. 연결된 Git 작업 트리와 저장소 밖 폴더도 열 수 있습니다." },
         ],
       },
       {
@@ -269,7 +285,7 @@ const ko: Record<DocSlug, DocPage> = {
           { dl: [
             ["macOS", "Seatbelt로 셸을 격리합니다."],
             ["Linux", "격리 검사를 통과하면 bubblewrap을 사용합니다."],
-            ["Windows", "시작 검사에서 MXC 컨테이너가 준비될 때까지 기다리세요. 이전 셸 로컬 네트워크 설정은 무시되고 다음 저장 때 삭제됩니다."],
+            ["Windows", "시작 검사에서 MXC 컨테이너가 준비될 때까지 기다리세요. 이 PC에서 컨테이너를 사용할 수 없다면 Windows 11을 업데이트하면 해결될 수 있습니다. 이전 셸 로컬 네트워크 설정은 무시되고 다음 저장 때 삭제됩니다."],
           ] },
           { p: hostApproval.ko },
           { p: "연결한 호스트 터미널에서는 이 확인을 통과한 뒤에도 대화에서 정한 승인 방식이 적용됩니다." },
@@ -474,7 +490,7 @@ const ko: Record<DocSlug, DocPage> = {
         h: "훅",
         blocks: [
           { p: "pre-*.sh 는 PreToolUse, post-*.sh 는 PostToolUse, perm-*.sh 는 PermissionRequest 에 연결되는 셸 스크립트입니다. 그 밖의 이벤트는 신뢰 확인을 거친 hooks.json 설정으로만 연결합니다. 사용자 훅과 프로젝트 훅은 현재 정의가 승인되어 있어야 하며, 프로젝트 훅에는 프로젝트 신뢰도 필요합니다." },
-          { code: "PreToolUse  PostToolUse  PostToolUseFailure\nPermissionRequest  PermissionDenied\nUserPromptSubmit  SessionStart  Stop\nPreCompact  PostCompact" },
+          { code: "PreToolUse  PostToolUse  PostToolUseFailure\nPermissionRequest  PermissionDenied\nUserPromptSubmit  SessionStart  SessionEnd  Stop\nSubagentStart  SubagentStop  Notification\nPreCompact  PostCompact" },
         ],
       },
       {
@@ -498,7 +514,7 @@ const ko: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "Ave는 데이터 디렉터리의 하위 폴더에 기능별 파일을 저장합니다. 앱 환경설정은 앱 프로필에 따로 저장합니다." },
           { dl: [
-            ["settings.json", "허용 폴더 등 권한 설정. 앱 설정은 앱 프로필의 ave-settings.json에 저장됩니다."],
+            ["config/settings.json", "허용 폴더 등 권한 설정. 앱 설정은 앱 프로필의 ave-settings.json에 저장됩니다."],
             ["secrets/", "비밀 값"],
             ["plugins/", "설치한 플러그인과 registry.json"],
             ["skills/", "스킬과 승인 기록"],
@@ -511,7 +527,7 @@ const ko: Record<DocSlug, DocPage> = {
         id: "documents",
         h: "문서 편집",
         blocks: [
-          { p: "Windows에서 통합 문서를 편집할 때 변경 사항이 더 안정적으로 반영됩니다. Linux에서는 필요한 필터가 확인된 경우에만 문서 엔진을 사용할 수 있습니다." },
+          { p: "Windows에서 통합 문서를 편집할 수 있습니다. 문서 엔진의 변환 기능은 아직 Windows에서 사용할 수 없습니다. Linux에서는 필요한 필터가 확인된 경우에만 문서 엔진을 사용할 수 있습니다." },
         ],
       },
       {
@@ -535,7 +551,7 @@ const ko: Record<DocSlug, DocPage> = {
         id: "outbound",
         h: "앱이 스스로 여는 외부 연결",
         blocks: [
-          { p: "내가 연결한 제공자, 플러그인, 서버 말고도 앱이 스스로 여는 연결이 몇 가지 있습니다. 업데이트 확인, 이 사이트의 서비스 문서, 그리고 기본으로 켜져 있는 모델 카탈로그 갱신입니다. 이 고정된 출처들은 플러그인에게 추가 접근을 주지 않습니다." },
+          { p: "내가 연결한 제공자, 플러그인, 서버 말고도 앱이 스스로 여는 연결이 몇 가지 있습니다. 업데이트 확인, GitHub에 있는 공식 마켓플레이스 확인, 이 사이트의 서비스 문서, 그리고 기본으로 켜져 있는 모델 카탈로그 갱신입니다. 이 고정된 출처들은 플러그인에게 추가 접근을 주지 않습니다." },
           { p: "모델 카탈로그 갱신은 컨텍스트 창과 출력 한도 정보를 models.dev 에서 받습니다. 공급자 응답과 사용자 설정도 실제 한도를 정합니다. 사용량의 비용 계산은 기존 단가표와 사용자 단가 설정을 따릅니다." },
           { dl: [
             ["접속 대상", "공개 문서 https://models.dev/api.json 만 요청합니다. 일반 앱은 실행할 때와 매시간 확인하되 하루에 많아야 한 번 요청하고, 실패한 시도도 이 간격에 들어갑니다. 헤드리스 실행은 갱신 요청을 보내지 않습니다."],
@@ -568,11 +584,19 @@ const en: Record<DocSlug, DocPage> = {
         h: "Supported systems",
         blocks: [
           { dl: [
-            ["macOS", "Apple Silicon (arm64) only. Intel Macs are not supported."],
+            ["macOS", "macOS 15 or later on Apple Silicon (arm64). Intel Macs are not supported."],
             ["Windows", "Windows 10 or later, x64 installer."],
             ["Linux", "x86_64 AppImage."],
           ] },
           { link: "download" },
+        ],
+      },
+      {
+        id: "mac-first-launch",
+        h: "First launch on a Mac",
+        blocks: [
+          { p: "Ave for Mac is an unsigned build. Open the DMG, drag Ave into Applications, then run these two commands in Terminal, one after the other. The first clears the macOS quarantine flag and asks for your Mac password. The second opens Ave." },
+          ...macFirstLaunch,
         ],
       },
       {
@@ -581,7 +605,7 @@ const en: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "Choose a connection in the welcome window and check its status in Settings → Model. Send a message. When the first reply arrives, Getting Started marks it on your checklist." },
           { link: "models" },
-          { p: "A short guide appears the first time you open Terminal, Browser, Marketplace, Work Board or Memory, once per surface per launch. Turn guides off or replay them in Getting Started. The tour uses your own shortcuts." },
+          { p: "A short guide appears the first time you open Terminal, Browser, Marketplace, Work Board or Memory. Each guide opens by itself only once, and at most one appears each time Ave starts. Turn guides off or replay them in Getting Started. The tour uses your own shortcuts." },
           { p: "Select ✦ in the title bar to see what’s new in this version." },
         ],
       },
@@ -621,7 +645,7 @@ const en: Record<DocSlug, DocPage> = {
         id: "openai-login",
         h: "Signing in to OpenAI",
         blocks: [
-          { p: "OpenAI offers three ways in: Sign in in browser, Use device code, and Use API-key chat. Sign-in URLs and tokens never appear on the settings page." },
+          { p: "Connect OpenAI with a ChatGPT subscription, a ChatGPT plan (Sign in with ChatGPT) or an API key. The ChatGPT subscription choice signs in through the codex CLI, in the browser or with a device code. The ChatGPT plan choice signs in through the browser without a CLI. Sign-in URLs and tokens never appear on the settings page." },
         ],
       },
       {
@@ -629,8 +653,9 @@ const en: Record<DocSlug, DocPage> = {
         h: "Using a subscription",
         blocks: [
           { dl: [
-            ["ChatGPT plan", "Sign in through the codex CLI you installed, run in an Ave-only isolated folder. Ave does not ship the CLI; if it is not found, Settings shows the official install methods."],
-            ["Claude subscription", "Ave launches the official claude CLI Ave discovers automatically. It uses an app-owned config folder and never reads OAuth tokens or reuses API keys. The CLI’s own tools are off; only Ave’s tools are offered, through its MCP bridge. This route has no model choice and no image attachments."],
+            ["ChatGPT subscription", "Sign in through the codex CLI you installed, run in an Ave-only isolated folder. Ave does not ship the CLI; if it is not found, Settings shows the official install methods."],
+            ["ChatGPT plan", "Sign in with ChatGPT in the browser and allow Ave to use your plan. Ave keeps the sign-in encrypted on this computer. Your account, workspace or policy may not allow plan usage."],
+            ["Claude subscription", "Ave launches the official claude CLI Ave discovers automatically. It uses an app-owned config folder and never reads OAuth tokens or reuses API keys. The CLI’s own tools are off; only Ave’s tools are offered, through its MCP bridge. Choose a model or keep the CLI default. This route does not accept image attachments."],
           ] },
           { p: "Subscription credentials never become API keys, and there is no silent fallback from one route to another." },
         ],
@@ -681,7 +706,8 @@ const en: Record<DocSlug, DocPage> = {
         h: "The composer",
         blocks: [
           { dl: [
-            ["Enter", "Queues your message during a reply."],
+            ["Enter", "During a reply, your message steers it at the next step. In Settings → Chat you can make Enter send after the reply finishes instead."],
+            ["⌥ / Alt + Enter", "Does the opposite of Enter. By default, it queues your message and sends it after the reply finishes."],
             ["⌘ / Ctrl + Enter", "Stops the running turn and sends now."],
           ] },
           { p: "Queued messages stay visible with their status until sent. Stopping a reply ends the stream and marks it as stopped. Opening a new chat or deleting the current one keeps the previous reply out of view." },
@@ -711,9 +737,9 @@ const en: Record<DocSlug, DocPage> = {
         id: "commands",
         h: "Terminals and background commands",
         blocks: [
-          { p: "A terminal you open runs a host shell. In the side panel, attach the output you want to share. To delegate a command in a supported workspace terminal, ask in the chat bound to that terminal." },
+          { p: "A terminal you open runs a host shell. In the side panel, attach the output you want to share. Agents can type only into zsh and bash terminals with shell integration. To delegate a command in such a workspace terminal, ask in the chat bound to that terminal." },
           { p: "For long isolated jobs, use a background command in the conversation. On macOS and Linux, track the output of an isolated Bash task or stop it in the task panel." },
-          { p: "PowerShell output uses UTF-8 on Windows. You can open Windows PowerShell if PowerShell 7 is missing. Large projects list and search faster, including linked Git worktrees and folders outside repositories." },
+          { p: "PowerShell output uses UTF-8 on Windows. You can open Windows PowerShell if PowerShell 7 is missing. You can also open linked Git worktrees and folders outside repositories." },
         ],
       },
       {
@@ -794,7 +820,7 @@ const en: Record<DocSlug, DocPage> = {
           { dl: [
             ["macOS", "Seatbelt isolates the shell."],
             ["Linux", "Ave uses bubblewrap when the isolation checks pass."],
-            ["Windows", "Wait for the startup check to confirm MXC is ready. Ave ignores the previous shell local network setting and removes it on the next save."],
+            ["Windows", "Wait for the startup check to confirm MXC is ready. If this PC cannot provide the containers, updating Windows 11 may add them. Ave ignores the previous shell local network setting and removes it on the next save."],
           ] },
           { p: hostApproval.en },
           { p: "In a bound host terminal, the conversation’s shared approval choice still applies after this check." },
@@ -999,7 +1025,7 @@ const en: Record<DocSlug, DocPage> = {
         h: "Hooks",
         blocks: [
           { p: "Shell scripts named pre-*.sh, post-*.sh and perm-*.sh run on PreToolUse, PostToolUse and PermissionRequest. The other events are reached only through a hooks.json configuration you have trusted. User and project hooks require approval of their current definition. Project hooks also require project trust." },
-          { code: "PreToolUse  PostToolUse  PostToolUseFailure\nPermissionRequest  PermissionDenied\nUserPromptSubmit  SessionStart  Stop\nPreCompact  PostCompact" },
+          { code: "PreToolUse  PostToolUse  PostToolUseFailure\nPermissionRequest  PermissionDenied\nUserPromptSubmit  SessionStart  SessionEnd  Stop\nSubagentStart  SubagentStop  Notification\nPreCompact  PostCompact" },
         ],
       },
       {
@@ -1023,7 +1049,7 @@ const en: Record<DocSlug, DocPage> = {
         blocks: [
           { p: "Ave stores feature files in subfolders of its data directory. App preferences are stored separately in the app profile." },
           { dl: [
-            ["settings.json", "Permission settings such as allowed folders. App settings are stored in ave-settings.json in the app profile."],
+            ["config/settings.json", "Permission settings such as allowed folders. App settings are stored in ave-settings.json in the app profile."],
             ["secrets/", "Secret values"],
             ["plugins/", "Installed plugins and registry.json"],
             ["skills/", "Skills and their approvals"],
@@ -1036,7 +1062,7 @@ const en: Record<DocSlug, DocPage> = {
         id: "documents",
         h: "Edit documents",
         blocks: [
-          { p: "Workbook editing is more reliable on Windows. On Linux, the document engine is available only after Ave verifies the required filter." },
+          { p: "You can edit workbooks on Windows. The document engine cannot convert documents on Windows yet. On Linux, the document engine is available only after Ave verifies the required filter." },
         ],
       },
       {
@@ -1060,7 +1086,7 @@ const en: Record<DocSlug, DocPage> = {
         id: "outbound",
         h: "Connections the app opens by itself",
         blocks: [
-          { p: "Besides the providers, plugins and servers you connect, the app opens a few connections of its own: the update check, this site’s service document, and the model catalog refresh, which is on by default. These fixed sources grant plugins no additional access." },
+          { p: "Besides the providers, plugins and servers you connect, the app opens a few connections of its own: the update check, the official marketplace check on GitHub, this site’s service document, and the model catalog refresh, which is on by default. These fixed sources grant plugins no additional access." },
           { p: "The model catalog refresh fetches context-window and output-limit metadata from models.dev. Endpoint reports and your settings also determine the effective limits. Usage pricing still uses the app’s existing price table and your overrides." },
           { dl: [
             ["Where", "Only https://models.dev/api.json, a public document. The interactive app checks at launch and hourly, but requests at most once a day; failed attempts count too. Headless runs send no refresh request."],

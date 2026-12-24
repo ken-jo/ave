@@ -545,7 +545,7 @@ describe("handleAsk — a send while a turn is still running", () => {
     expect(chatAbort).not.toHaveBeenCalled();
     expect(markLastAssistantInterrupted).toHaveBeenCalledTimes(1);
     expect(chatSend).toHaveBeenCalledTimes(1);
-    expect(chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session", interrupt: true });
+    expect(chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session", interrupt: true, sendRequestId: expect.any(String) });
     // The interrupted turn's closing frame finalizes its own entry from the accumulators; clearing them here would leave that
     // entry open.
     expect(resetStreamAccumulators).not.toHaveBeenCalled();
@@ -669,7 +669,7 @@ describe("handleAsk — a send while a turn is still running", () => {
     });
 
     expect(markLastAssistantInterrupted).not.toHaveBeenCalled();
-    expect(chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session" });
+    expect(chatSend.mock.calls[0]?.[5]).toEqual({ expectedSessionId: "fixture-session", sendRequestId: expect.any(String) });
     expect(resetStreamAccumulators).toHaveBeenCalledTimes(1);
   });
 });

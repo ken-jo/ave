@@ -5,7 +5,7 @@ vi.mock("../../shared/windows-configuration-handles.js", async original => (awai
 vi.mock("node:fs", async original => (await import("../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 import { RuntimeProcessFixture as FakeAppServerProcess } from "./support/runtime-process.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, promises as fs, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { configureHostResources } from "../host-resources.js";
@@ -38,6 +38,7 @@ import { createSubscriptionLlmProvider, serializeSubscriptionConversationPayload
 import { MAX_SUBSCRIPTION_ATTACHMENT_BYTES, MAX_SUBSCRIPTION_PROMPT_ATTACHMENTS } from "../subscription-attachment-input.js";
 import { SubscriptionRuntimeService, type AcpSubscriptionRuntimeRegistry } from "../subscription-runtime-service.js";
 import type { CodexAppServerClient } from "../codex-app-server-client.js";
+import { FallbackProvider } from "../../engine/llm/vercel/fallback-chain.js";
 import { collectRoundStream } from "../../engine/turn/stream-collector.js";
 import type { ProviderTransportDiagnostics } from "../../engine/llm/provider-error-diagnostics.js";
 import * as managedChildProcesses from "../managed-child-processes.js";
@@ -45,10 +46,8 @@ import { ConversationLoop } from "../../engine/conversation-loop.js";
 import { makeConversationLoopDeps } from "../../engine/__tests__/conversation-loop-test-helpers.js";
 import { createStepTracer } from "../../engine/telemetry/tracing.js";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
-import { codexExecutableArtifactFixture, NATIVE_LOCATION_WAIT, NATIVE_PROBE_HEAVY_TIMEOUT_MS, normalizeFixtureAncestorPermissions } from "../../__tests__/support/native-executable.js";
+import { codexExecutableFixture, NATIVE_LOCATION_WAIT, NATIVE_PROBE_HEAVY_TIMEOUT_MS, normalizeFixtureAncestorPermissions } from "../../__tests__/support/native-executable.js";
 import { createPrivateDirectory } from "../codex-executable-location.js";
-import * as executableArtifacts from "../codex-executable-artifact.js";
-import type { CodexExecutableArtifact } from "../codex-executable-artifact.js";
 import type { LLMProvider } from "../../engine/llm/types.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
@@ -75,7 +74,7 @@ interface Harness {
   workspaceDir: string;
   spawnCalls: Array<{ command: string; args: ReadonlyArray<string>; options: SpawnOptions }>;
   messages: JsonRecord[];
-  artifact: CodexExecutableArtifact;
+  executable: string;
 }
 
 const harnesses: Harness[] = [];
@@ -91,7 +90,7 @@ async function createHarness(onMessage?: (message: JsonRecord, harness: Harness)
   await createPrivateDirectory(runtimeHome);
   await createPrivateDirectory(sqliteHome);
   await createPrivateDirectory(workspaceDir);
-  const artifact = await codexExecutableArtifactFixture(runtimeHome);
+  const { executable } = await codexExecutableFixture(runtimeHome);
 
   const child = new FakeAppServerProcess();
   const spawnCalls: Harness["spawnCalls"] = [];
@@ -101,12 +100,15 @@ async function createHarness(onMessage?: (message: JsonRecord, harness: Harness)
     runtimeHome,
     sqliteHome,
     workspaceDir,
-    resolveRuntime: async () => artifact,
+    resolveRuntime: async () => {
+      await programCheck?.();
+      return { executable };
+    },
     spawn,
     clientVersion: "test-version",
     onPlanUsage,
   });
-  const harness = { runtime, child, runtimeRoot, workspaceDir, spawnCalls, messages, artifact };
+  const harness = { runtime, child, runtimeRoot, workspaceDir, spawnCalls, messages, executable };
   child.stdin.on("data", (chunk: Buffer | string) => {
     for (const line of String(chunk).split("\n")) {
       if (!line.trim()) continue;
@@ -168,15 +170,17 @@ function requestId(message: JsonRecord): number {
   return message.id as number;
 }
 
+// What the next start of the program waits for, in place of a real check.
+let programCheck: (() => Promise<void>) | null = null;
+afterEach(() => { programCheck = null; });
+
 function holdExecutableVerification() {
   const entered = deferred<void>();
   const released = deferred<void>();
-  const verify = executableArtifacts.verifyCodexExecutableArtifact;
-  vi.spyOn(executableArtifacts, "verifyCodexExecutableArtifact").mockImplementation(async (...args) => {
+  programCheck = async () => {
     entered.resolve();
     await released.promise;
-    return verify(...args);
-  });
+  };
   return {
     async advancePastPollingDeadline(completion: Promise<unknown>, signal: AbortSignal, checkWhileHeld?: () => void) {
       try {
@@ -295,7 +299,7 @@ describe("native RPC timeout context", () => {
     const home = mkdtempSync(join(TEST_RUNTIME_PARENT, "ave-codex-native-admission-"));
     try {
       if (process.platform !== "win32") normalizeFixtureAncestorPermissions(home);
-      await executableArtifacts.verifyCodexExecutableArtifact(await codexExecutableArtifactFixture(home));
+      await codexExecutableFixture(home);
     } finally {
       await cleanupTmpDir(home);
     }
@@ -477,14 +481,6 @@ describe("CodexConversationRuntime", () => {
     expect(harness.spawnCalls).toHaveLength(1);
   });
 
-  it("refuses a qualified executable replaced before app-server spawn", async () => {
-    const harness = await createHarness();
-    chmodSync(harness.artifact.executable, 0o700);
-    writeFileSync(harness.artifact.executable, "#!/bin/sh\necho substituted\n");
-    chmodSync(harness.artifact.executable, 0o500);
-    await expect(harness.runtime.verifyIsolation()).rejects.toMatchObject({ code: "codex-runtime-unavailable" });
-    expect(harness.spawnCalls).toEqual([]);
-  });
   it("rejects a non-string method envelope before it can consume a pending response", async () => {
     const harness = await createHarness((message, current) => {
       if (message.method !== "initialize") return;
@@ -606,46 +602,36 @@ describe("CodexConversationRuntime", () => {
     }
   });
 
-  it.each([
-    { label: "complete fragments", text: ["alpha\n \tbeta\r\n\ngamma "], reasoning: ["first\n\tsecond\r\n third "] },
-    {
-      label: "split whitespace fragments",
-      text: ["alpha", "\n", " ", "\t", "beta", "\r\n", "\n", "gamma", " "],
-      reasoning: ["first", "\n", "\t", "second", "\r\n", " ", "third", " "],
-    },
-    { label: "only whitespace fragments", text: ["\n", " ", "\t", "\r\n"], reasoning: ["\t", "\n", " "] },
-    { label: "completion snapshots without deltas", text: [], reasoning: [] },
-  ])("preserves $label through the runtime, provider and conversation collector", async ({ text, reasoning }) => {
-    const completedText = text.length ? text.join("") : "Snapshot text is not a stream fallback.";
-    const completedThought = reasoning.length ? reasoning.join("") : "Snapshot reasoning is not a stream fallback.";
-    const verification = await createHarness((message, current) => {
-      if (message.method === "initialize") reply(current.child, requestId(message), {});
-      if (message.method === "account/read") reply(current.child, requestId(message), { account: { type: "chatgpt" } });
+  const signedInHarness = () => createHarness((message, current) => {
+    if (message.method === "initialize") reply(current.child, requestId(message), {});
+    if (message.method === "account/read") reply(current.child, requestId(message), { account: { type: "chatgpt" } });
+  });
+  const turnHarness = (
+    beforeReply: readonly (readonly [string, JsonRecord])[],
+    records: readonly (readonly [string, JsonRecord])[],
+    turn: JsonRecord,
+  ) => createHarness((message, current) => {
+    if (message.method === "initialize") reply(current.child, requestId(message), {});
+    if (message.method === "thread/start") reply(current.child, requestId(message), { thread: { id: "thread-1" } });
+    if (message.method !== "turn/start") return;
+    const identity = { threadId: "thread-1", turnId: "turn-1" };
+    for (const [method, payload] of beforeReply) notify(current.child, method, { ...identity, ...payload });
+    reply(current.child, requestId(message), { turn: { id: "turn-1", status: "inProgress" } });
+    // Let the response bind the turn, as it does before a model can answer.
+    setImmediate(() => {
+      for (const [method, payload] of records) notify(current.child, method, { ...identity, ...payload });
+      notify(current.child, "turn/completed", { threadId: "thread-1", turn: { id: "turn-1", ...turn } });
     });
-    const harness = await createHarness((message, current) => {
-      if (message.method === "initialize") reply(current.child, requestId(message), {});
-      if (message.method === "thread/start") reply(current.child, requestId(message), { thread: { id: "thread-1" } });
-      if (message.method !== "turn/start") return;
+  });
 
-      const identity = { threadId: "thread-1", turnId: "turn-1" };
-      for (const delta of text) {
-        notify(current.child, "item/agentMessage/delta", { ...identity, itemId: "message-1", delta });
-      }
-      reply(current.child, requestId(message), { turn: { id: "turn-1", status: "inProgress" } });
-      for (const delta of reasoning) {
-        notify(current.child, "item/reasoning/summaryTextDelta", {
-          ...identity, itemId: "reasoning-1", summaryIndex: 0, delta,
-        });
-      }
-      const items = [
-        { id: "message-1", type: "agentMessage", text: completedText, phase: null, memoryCitation: null },
-        { id: "reasoning-1", type: "reasoning", summary: [completedThought], content: [] },
-      ];
-      for (const item of items) notify(current.child, "item/completed", { ...identity, item });
-      notify(current.child, "turn/completed", {
-        threadId: "thread-1", turn: { id: "turn-1", status: "completed", items },
-      });
-    });
+  // One turn from App Server records through the runtime, the service and the provider to the conversation collector.
+  async function collectTurn(
+    beforeReply: readonly (readonly [string, JsonRecord])[],
+    records: readonly (readonly [string, JsonRecord])[],
+    turn: JsonRecord = { status: "completed" },
+  ) {
+    const verification = await signedInHarness();
+    const harness = await turnHarness(beforeReply, records, turn);
     const { service, runtimes } = await createServiceForRuntimes(harness, [verification.runtime, harness.runtime]);
     const textDeltas: string[] = [];
     const reasoningDeltas: string[] = [];
@@ -664,16 +650,103 @@ describe("CodexConversationRuntime", () => {
         onTextDelta: (delta) => textDeltas.push(delta),
         onReasoningDelta: (delta) => reasoningDeltas.push(delta),
       });
-
-      expect(result).toMatchObject({ kind: "ok", text: text.join(""), thought: reasoning.join(""), stopReason: "end_turn" });
-      expect(textDeltas).toEqual(text);
-      expect(reasoningDeltas).toEqual(reasoning);
       expect(runtimes).toHaveLength(0);
       expect(methodMessages(harness, "turn/start")).toHaveLength(1);
       expect(harness.child.kill).toHaveBeenCalled();
+      return { result, textDeltas, reasoningDeltas };
     } finally {
       await service.stop();
     }
+  }
+  const partial = (itemId: string, delta: string) => ["item/agentMessage/delta", { itemId, delta }] as const;
+  const complete = (id: string, text: string) => ["item/completed", { item: { id, type: "agentMessage", text, phase: null } }] as const;
+
+  it.each([
+    { label: "complete fragments", text: ["alpha\n \tbeta\r\n\ngamma "], reasoning: ["first\n\tsecond\r\n third "] },
+    {
+      label: "split whitespace fragments",
+      text: ["alpha", "\n", " ", "\t", "beta", "\r\n", "\n", "gamma", " "],
+      reasoning: ["first", "\n", "\t", "second", "\r\n", " ", "third", " "],
+    },
+    { label: "only whitespace fragments", text: ["\n", " ", "\t", "\r\n"], reasoning: ["\t", "\n", " "] },
+  ])("preserves $label through the runtime, provider and conversation collector", async ({ text, reasoning }) => {
+    const items = [
+      { id: "message-1", type: "agentMessage", text: text.join(""), phase: null, memoryCitation: null },
+      { id: "reasoning-1", type: "reasoning", summary: [reasoning.join("")], content: [] },
+    ];
+    const { result, textDeltas, reasoningDeltas } = await collectTurn(
+      text.map((delta) => partial("message-1", delta)),
+      [
+        ...reasoning.map((delta) => ["item/reasoning/summaryTextDelta", { itemId: "reasoning-1", summaryIndex: 0, delta }] as const),
+        ...items.map((item) => ["item/completed", { item }] as const),
+      ],
+      { status: "completed", items },
+    );
+    expect(result).toMatchObject({ kind: "ok", text: text.join(""), thought: reasoning.join(""), stopReason: "end_turn" });
+    expect(textDeltas).toEqual(text);
+    expect(reasoningDeltas).toEqual(reasoning);
+  });
+
+  it.each([
+    { label: "adds an answer that came only whole", records: [complete("m1", "whole")], text: "whole" },
+    { label: "adds the missing end", records: [partial("m1", "one "), complete("m1", "one two")], text: "one two" },
+    { label: "replaces wrong text", records: [complete("m1", "kept "), partial("m2", "wrong"), complete("m2", "right")], text: "kept right" },
+    {
+      label: "keeps two messages apart and shows a repeated one once",
+      records: [partial("m1", "one "), complete("m1", "one "), complete("m1", "one "), partial("m1", "one "), partial("m2", "two"), complete("m2", "two")],
+      text: "one two",
+    },
+    {
+      label: "drops the half message of an announced retry",
+      records: [
+        complete("m1", "kept "), partial("m2", "half"),
+        ["error", { willRetry: true, error: { message: "Reconnecting... 1/5" } }] as const,
+      ],
+      text: "kept ",
+    },
+    { label: "drops the half message of a silent retry", records: [partial("m1", "half"), partial("m2", "wh"), complete("m2", "whole")], text: "whole" },
+  ])("$label", async ({ records, text }) => {
+    const { result } = await collectTurn([], records);
+    expect(result).toMatchObject({ kind: "ok", text, stopReason: "end_turn" });
+  });
+
+  it.each([
+    { codexErrorInfo: "usageLimitExceeded", code: "subscription-usage-limit" },
+    { codexErrorInfo: "unauthorized", code: "subscription-sign-in-rejected" },
+    { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } }, code: "subscription-sign-in-rejected" },
+    { codexErrorInfo: "cyberPolicy", code: "subscription-request-declined" },
+    { codexErrorInfo: "modelNotFound", code: "subscription-model-not-supported" },
+  ])("names $code from $codexErrorInfo and sends the message once", async ({ codexErrorInfo, code }) => {
+    const { result } = await collectTurn([], [], { status: "failed", error: { message: "private detail", codexErrorInfo } });
+    expect(result).toMatchObject({ kind: "stream_error", providerError: { providerCode: code, isRetryable: false } });
+    expect(JSON.stringify(result)).not.toContain("private detail");
+  });
+
+  it("sends the message again after a short rate limit", async () => {
+    const verification = await signedInHarness();
+    const limited = await turnHarness([], [], {
+      status: "failed", error: { message: "private detail", codexErrorInfo: { responseTooManyFailedAttempts: { httpStatusCode: 429 } } },
+    });
+    const answering = await turnHarness([], [partial("m1", "answer"), complete("m1", "answer")], { status: "completed" });
+    const { service } = await createServiceForRuntimes(answering, [verification.runtime, limited.runtime, answering.runtime]);
+    try {
+      const provider = createSubscriptionLlmProvider({ selection: { kind: "subscription", provider: "codex" }, service });
+      const result = await collectRoundStream({
+        provider: new FallbackProvider(provider, [], () => ""), model: "default", systemPrompt: "Answer.",
+        messages: [{ role: "user", content: "Hello" }], toolSchemas: [], llmSettings: { streamSmoothing: "none", enableThinking: false },
+      });
+      expect(result).toMatchObject({ kind: "ok", text: "answer" });
+      expect([limited, answering].map((harness) => methodMessages(harness, "turn/start").length)).toEqual([1, 1]);
+    } finally {
+      await service.stop();
+    }
+  });
+
+  it.each(["", "stream disconnected before completion: "])("keeps an answer cut at the output limit and says so (%j)", async (prefix) => {
+    const { result } = await collectTurn([], [partial("m1", "cut ans")], {
+      status: "failed", error: { message: `${prefix}Incomplete response returned, reason: max_output_tokens`, codexErrorInfo: "other" },
+    });
+    expect(result).toMatchObject({ kind: "ok", text: "cut ans", stopReason: "max_tokens" });
   });
 
   it.each(["item/agentMessage/delta", "item/reasoning/summaryTextDelta"])(
@@ -795,7 +868,7 @@ describe("CodexConversationRuntime", () => {
     expect(harness.spawnCalls).toHaveLength(1);
     expect(harness.spawnCalls[0]?.args).toBe(CODEX_APP_SERVER_ARGV);
     expect(harness.spawnCalls[0]).toMatchObject({
-      command: harness.artifact.executable,
+      command: harness.executable,
       options: {
         cwd: harness.workspaceDir,
         shell: false,

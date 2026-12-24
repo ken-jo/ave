@@ -24,7 +24,8 @@ let lastAttachments: Attachment[] = [];
 function Harness({
   filesEnabled,
   onDropFiles,
-}: { filesEnabled?: boolean; onDropFiles?: (files: FileList | readonly File[]) => void }) {
+  onSend = vi.fn(),
+}: { filesEnabled?: boolean; onSend?: () => void; onDropFiles?: (files: FileList | readonly File[]) => void }) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const counter = useRef(0);
@@ -37,7 +38,7 @@ function Harness({
       onAttachmentsChange={setAttachments}
       allocateN={() => ++counter.current}
       saveClipboardImage={vi.fn(async () => ({ ok: false }))}
-      onSend={vi.fn()}
+      onSend={onSend}
       filesEnabled={filesEnabled}
       onDropFiles={onDropFiles}
     />
@@ -201,7 +202,7 @@ describe("Composer — @file mention", () => {
     fireEvent.change(ta, { target: { value: "explain @app" } });
 
     await waitFor(() => expect(screen.getAllByTestId(/^resource-mention-item-/)).toHaveLength(2));
-    expect(searchFiles).toHaveBeenLastCalledWith("app");
+    expect(searchFiles).toHaveBeenLastCalledWith("app", { box: expect.any(String) });
     expect(screen.getByTestId("resource-mention-hint").textContent).toMatch(/reference|참조/);
 
     await act(async () => { fireEvent.keyDown(ta, { key: "ArrowDown" }); });
@@ -244,7 +245,7 @@ describe("Composer — @file mention", () => {
     await act(async () => { fireEvent.keyDown(ta, { key: "Enter" }); });
     expect(lastAttachments).toEqual([]);
 
-    await waitFor(() => expect(searchFiles).toHaveBeenLastCalledWith("zzz"));
+    await waitFor(() => expect(searchFiles).toHaveBeenLastCalledWith("zzz", { box: expect.any(String) }));
     await act(async () => { resolveSecond({ ok: true, matches: [MATCHES[1]], truncated: false }); });
     await waitFor(() => expect(screen.getAllByTestId(/^resource-mention-item-/)).toHaveLength(1));
   });
@@ -261,6 +262,52 @@ describe("Composer — @file mention", () => {
     expect(ta.value).toBe("@app");
   });
 
+  it("says that the search stopped at its limit, with rows and without, and Enter without rows still sends", async () => {
+    installWorkspace(vi.fn(async (query: string) => ({ ok: true, matches: query === "app" || query === "more" ? MATCHES : [], truncated: true, listingCut: query !== "none" && query !== "more" })) as never);
+    const onSend = vi.fn();
+    render(<Harness onSend={onSend} />);
+    const ta = textarea();
+    fireEvent.change(ta, { target: { value: "@app" } });
+    await screen.findByTestId("resource-mention-limit");
+    expect(screen.getAllByTestId(/^resource-mention-item-/)).toHaveLength(2);
+
+    fireEvent.change(ta, { target: { value: "@zzz" } });
+    expect(screen.queryByTestId("resource-mention-limit")).toBeNull();
+    await screen.findByTestId("resource-mention-limit");
+    expect(screen.queryByTestId("resource-mention-hint")).toBeNull();
+    fireEvent.keyDown(ta, { key: "Escape" });
+    expect(screen.queryByTestId("resource-mention-menu")).toBeNull();
+
+    fireEvent.change(ta, { target: { value: "@zzzz" } });
+    await screen.findByTestId("resource-mention-limit");
+    await act(async () => { fireEvent.keyDown(ta, { key: "Enter" }); });
+    expect(onSend).toHaveBeenCalledTimes(1);
+
+    // More matches than rows is the everyday case and no reason for the message.
+    fireEvent.change(ta, { target: { value: "@more" } });
+    await waitFor(() => expect(screen.getAllByTestId(/^resource-mention-item-/)).toHaveLength(2));
+    expect(screen.queryByTestId("resource-mention-limit")).toBeNull();
+
+    fireEvent.change(ta, { target: { value: "@none" } });
+    await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+    expect(screen.queryByTestId("resource-mention-menu")).toBeNull();
+  });
+
+  it("names its own search box, so that two message boxes do not cancel each other", async () => {
+    const searchFiles = vi.fn(async (_query: string, _options?: { box?: string }) => ({ ok: true, matches: MATCHES, truncated: false }));
+    installWorkspace(searchFiles as never);
+    render(<><Harness /><Harness /></>);
+    const [first, second] = screen.getAllByRole("textbox") as [HTMLElement, HTMLElement];
+    fireEvent.change(first, { target: { value: "@a" } });
+    fireEvent.change(second, { target: { value: "@b" } });
+    await waitFor(() => expect(searchFiles).toHaveBeenCalledTimes(2));
+    fireEvent.change(first, { target: { value: "@ab" } });
+    await waitFor(() => expect(searchFiles).toHaveBeenCalledTimes(3));
+    const [a, b, ab] = searchFiles.mock.calls.map(([, options]) => options?.box);
+    expect(ab).toBe(a);
+    expect(b).not.toBe(a);
+  });
+
   it("offers no file rows when the runtime cannot take file attachments", async () => {
     const searchFiles = installWorkspace();
     render(<Harness filesEnabled={false} />);
@@ -272,7 +319,11 @@ describe("Composer — @file mention", () => {
 });
 
 /** The composer inside a surface that is its drop zone, with a conversation area beside the input, as both chats mount it. */
-function Surface({ onDropFiles, disabled = false }: { onDropFiles?: (files: FileList | readonly File[]) => void; disabled?: boolean }) {
+function Surface({ onDropFiles, disabled = false, covered = false }: {
+  onDropFiles?: (files: FileList | readonly File[]) => void;
+  disabled?: boolean;
+  covered?: boolean;
+}) {
   const [text, setText] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const counter = useRef(0);
@@ -284,7 +335,7 @@ function Surface({ onDropFiles, disabled = false }: { onDropFiles?: (files: File
       <Composer ref={composer} text={text} onTextChange={setText} attachments={attachments}
         onAttachmentsChange={setAttachments} allocateN={() => ++counter.current}
         saveClipboardImage={vi.fn(async () => ({ ok: false }))} onSend={vi.fn()}
-        onDropFiles={onDropFiles} disabled={disabled} />
+        onDropFiles={onDropFiles} disabled={disabled} covered={covered} />
     </div>
   );
 }
@@ -381,6 +432,53 @@ describe("Composer — drop zone and pasted files", () => {
     expect(onDropFiles).not.toHaveBeenCalled();
     expect(lastAttachments).toEqual([]);
   });
+
+  it("refuses a drop while an approval card covers it, and shows that at the pointer", () => {
+    const onDropFiles = vi.fn();
+    const { rerender } = render(<Surface onDropFiles={onDropFiles} />);
+    const conversation = screen.getByTestId("conversation");
+    fireEvent.dragEnter(conversation, fileDrag("dragenter"));
+    expect(screen.getByTestId("composer-drop-overlay")).toBeTruthy();
+    rerender(<Surface onDropFiles={onDropFiles} covered />);
+    for (const drag of [fileDrag("dragover", [new File(["x"], "notes.txt")]), mentionDrag("/w/src/app.ts")]) {
+      drag.dataTransfer.dropEffect = "copy";
+      const over = createEvent.dragOver(conversation, drag);
+      fireEvent(conversation, over);
+      expect(over.defaultPrevented).toBe(true);
+      expect((over as unknown as { dataTransfer: DataTransfer }).dataTransfer.dropEffect).toBe("none");
+      expect(screen.queryByTestId("composer-drop-overlay")).toBeNull();
+      expect(fireEvent.drop(conversation, drag)).toBe(false);
+    }
+    expect(onDropFiles).not.toHaveBeenCalled();
+    expect(lastAttachments).toEqual([]);
+    expect(textarea().value).toBe("");
+
+    rerender(<Surface onDropFiles={onDropFiles} />);
+    fireEvent.drop(conversation, fileDrag("drop", [new File(["x"], "notes.txt")]));
+    expect(onDropFiles).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["/se", "inline-slash-menu"], ["@app", "resource-mention-menu"]])(
+    "closes the menu of %s when an approval card covers it, and keeps it closed", async (draft, menu) => {
+      installWorkspace();
+      const { rerender } = render(<Surface />);
+      const ta = textarea();
+      ta.focus();
+      fireEvent.change(ta, { target: { value: draft } });
+      await waitFor(() => expect(screen.getByTestId(menu)).toBeTruthy());
+      rerender(<Surface covered />);
+      expect(screen.queryByTestId(menu)).toBeNull();
+      // Longer than the file search takes: a late answer opens nothing.
+      await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+      fireEvent.select(ta);
+      expect(screen.queryByTestId(menu)).toBeNull();
+      expect(ta.value).toBe(draft);
+
+      rerender(<Surface />);
+      expect(ta.value).toBe(draft);
+      fireEvent.change(ta, { target: { value: draft.slice(0, -1) } });
+      await waitFor(() => expect(screen.getByTestId(menu)).toBeTruthy());
+    });
 
   function paste(files: File[], text = "") {
     const items = files.map((file) => ({ kind: "file", type: file.type, getAsFile: () => file }));

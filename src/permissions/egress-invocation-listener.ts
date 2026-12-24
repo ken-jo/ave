@@ -46,7 +46,7 @@ export interface InvocationProxySocketListener {
 /** The longest Unix socket path `sockaddr_un` holds, without its terminating NUL: 107 bytes on Linux, 103 on macOS. */
 export const UNIX_SOCKET_PATH_MAX = process.platform === "linux" ? 107 : 103;
 
-export class ProxySocketPathTooLong extends Error {
+class ProxySocketPathTooLong extends Error {
   readonly code = "proxy-socket-path-too-long";
 
   constructor(readonly path: string) {

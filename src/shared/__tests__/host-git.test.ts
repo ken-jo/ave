@@ -230,6 +230,8 @@ describe("host git starts only where the hold is asked", () => {
     ["shared/host-git-probe.ts", "runGitProbeSync"],
     ["shared/host-git-probe.ts", "runWorkspaceGitProbe"],
     ["shared/host-git.ts", "spawnHostGitIfWorkspaceFree"],
+    ["shared/sync-process.ts", "execProcessSync"],
+    ["shared/sync-process.ts", "spawnProcessSync"],
     ["tools/shell-tools.ts", "_spawnPowerShellForTest"],
     ["tools/shell-tools.ts", "spawnWithSandbox"],
   ] as const;

@@ -25,11 +25,11 @@ class ScriptedProvider implements LLMProvider {
 
   constructor(
     private readonly turns: (StreamEvent[] | Error)[],
-    private readonly onStreamStart?: () => void,
+    private readonly onStreamStart?: (params: StreamTurnParams) => void,
   ) {}
 
-  async *streamTurn(_params: StreamTurnParams): AsyncIterable<StreamEvent> {
-    this.onStreamStart?.();
+  async *streamTurn(params: StreamTurnParams): AsyncIterable<StreamEvent> {
+    this.onStreamStart?.(params);
     const turn = this.turns[this.index++];
     if (turn instanceof Error) throw turn;
     yield* turn ?? [];
@@ -213,6 +213,69 @@ describe("transcript durability", () => {
         (m) => m.role === "assistant" && m.meta?.systemNotice === "stream-error",
       );
       expect(notice).toBeDefined();
+    });
+  });
+
+  it.each([
+    ["stream-error", { type: "error", error: "provider exploded" }],
+    ["context-error", { type: "error", error: "This model's maximum context length is 1000 tokens" }],
+  ] as const)("keeps the text shown before a %s above its notice and sends it with the next turn", async (notice, failure) => {
+    await withTmpMemory(async (memoryManager) => {
+      const requests: StreamTurnParams[] = [];
+      const provider = new ScriptedProvider([
+        [{ type: "text_delta", text: "부분 응답" }, failure],
+        ...endTurnScript("이어서 답합니다"),
+      ], (params) => requests.push(structuredClone({ messages: params.messages }) as StreamTurnParams));
+      const loop = buildLoop(memoryManager, new ToolRegistry(), provider);
+
+      await loop.runTurn("스트림 실패", undefined, undefined, { ...userKeyboardTurn() });
+
+      const messages = persisted(memoryManager);
+      expect(messages.map((m) => [m.role, m.meta?.systemNotice])).toEqual([
+        ["user", undefined], ["assistant", undefined], ["assistant", notice],
+      ]);
+      expect(messages[1]?.content).toBe("부분 응답");
+      expect(messages[1]?.meta?.interrupted).toBeUndefined();
+      const entries = historyToEntries(messages.map((message, index) => serializeHistoryMessage(message, index)));
+      expect(entries.filter((e) => e.kind === "assistant")).toMatchObject([
+        { text: "부분 응답", phase: "final" }, { systemNotice: notice },
+      ]);
+
+      if (notice === "context-error") return;
+      await loop.runTurn("계속", undefined, undefined, { ...userKeyboardTurn() });
+      expect(requests.at(-1)?.messages.some((m) => m.role === "assistant" && m.content === "부분 응답")).toBe(true);
+    });
+  });
+
+  it("leaves the text of a declined answer out of the conversation and the next request", async () => {
+    await withTmpMemory(async (memoryManager) => {
+      const requests: StreamTurnParams[] = [];
+      const provider = new ScriptedProvider([
+        [
+          { type: "text_delta", text: "거절 전 텍스트" },
+          { type: "error", error: "Provider declined the request", code: "provider-refusal", classification: "refusal" },
+        ],
+        ...endTurnScript("답합니다"),
+      ], (params) => requests.push(structuredClone({ messages: params.messages }) as StreamTurnParams));
+      const loop = buildLoop(memoryManager, new ToolRegistry(), provider);
+      const shown: string[] = [];
+
+      await loop.runTurn("질문", { onTextDelta: (text) => shown.push(text) }, undefined, { ...userKeyboardTurn() });
+      expect(shown.join("")).toBe("거절 전 텍스트");
+      expect(persisted(memoryManager).map((m) => [m.role, m.meta?.systemNotice])).toEqual([["user", undefined], ["assistant", "stream-error"]]);
+
+      await loop.runTurn("다시 질문", undefined, undefined, { ...userKeyboardTurn() });
+      expect(requests).toHaveLength(2);
+      expect(JSON.stringify(requests[1]?.messages)).not.toContain("거절 전 텍스트");
+    });
+  });
+
+  it("saves only the notice when a failed stream showed no text", async () => {
+    await withTmpMemory(async (memoryManager) => {
+      const provider = new ScriptedProvider([[{ type: "error", error: "provider exploded" }]]);
+      await buildLoop(memoryManager, new ToolRegistry(), provider)
+        .runTurn("스트림 실패", undefined, undefined, { ...userKeyboardTurn() });
+      expect(persisted(memoryManager).map((m) => m.role)).toEqual(["user", "assistant"]);
     });
   });
 

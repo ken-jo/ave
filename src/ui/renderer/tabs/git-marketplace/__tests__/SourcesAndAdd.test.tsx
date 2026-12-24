@@ -763,17 +763,15 @@ describe("folder sources (§18.4.8)", () => {
     await waitFor(() => expect(fake.market.revealSource).toHaveBeenCalledWith("team"));
   });
 
-  it("names the file manager of the platform it runs on", async () => {
+  it.each([["Macintosh; Intel Mac OS X 10_15_7", "Finder"], ["Windows NT 10.0; Win64; x64", "Explorer"], ["X11; Linux x86_64", "file manager"]])("names the file manager on %s", async (userAgent, name) => {
     const { fileManagerRevealKey } = await import("../../../utils/file-manager-reveal-key.js");
     const { translate } = await import("../../../../../i18n/translate.js");
-    const t = (key: string) => translate("en", key);
-    expect(t(fileManagerRevealKey("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", { includePlatformAliases: true }))).toBe("Show in Finder");
-    expect(t(fileManagerRevealKey("Mozilla/5.0 (Windows NT 10.0; Win64; x64)", { includePlatformAliases: true }))).toBe("Show in Explorer");
-    expect(t(fileManagerRevealKey("Mozilla/5.0 (X11; Linux x86_64)", { includePlatformAliases: true }))).toBe("Show in file manager");
-    expect(fileManagerRevealKey("darwin", { includePlatformAliases: true })).toBe("folderView.revealFinder");
-    expect(fileManagerRevealKey("win32", { includePlatformAliases: true })).toBe("folderView.revealExplorer");
-    expect(fileManagerRevealKey("darwin")).toBe("folderView.revealFileManager");
-    expect(fileManagerRevealKey("win32")).toBe("folderView.revealFileManager");
+    const browser = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+    try {
+      expect(translate("en", fileManagerRevealKey())).toBe(`Show in ${name}`);
+    } finally {
+      browser.mockRestore();
+    }
   });
 
   it("says why a folder could not be shown, in the row's own words", async () => {

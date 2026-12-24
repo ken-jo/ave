@@ -346,6 +346,12 @@ export class DocumentObservationAdapter {
     return false;
   }
 
+  /** Ends reconciliation once its view is no longer current; releasing the view aborts the signal. */
+  private assertCurrent(view: DocumentView, signal: AbortSignal): void {
+    this.current(view);
+    signal.throwIfAborted();
+  }
+
   private invalidate(view: DocumentView, code: DocumentObservationStatus = "reload-required"): void {
     view.version += 1;
     view.blocked = true;
@@ -454,6 +460,7 @@ export class DocumentObservationAdapter {
         signal.throwIfAborted();
         if ((error as { code?: string }).code !== "busy" || attempt === OBSERVATION_LIMITS.settleAttempts - 1) throw error;
         await delay(OBSERVATION_LIMITS.settleMs, undefined, { signal });
+        this.assertCurrent(view, signal);
       }
     }
     signal.throwIfAborted();
@@ -556,6 +563,7 @@ export class DocumentObservationAdapter {
           throw new Error("Invalid observed document.");
         }
         if (previous && !changed && sameRevision(previous, current)) {
+          this.assertCurrent(view, signal);
           const bytes = await readPreviewDocumentInput(path, signal, maxBytes);
           const after = await lstat(path, { bigint: true });
           if (!view.dirty && sameRevision(current, after)) return { bytes, identity: after };

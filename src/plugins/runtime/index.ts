@@ -7904,6 +7904,16 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     }
   }
 
+  /** Static toggles are session-local; installed toggles persist under the raw registry id. */
+  private async savePluginEnabled(installClaim: string | null, enabled: boolean): Promise<void> {
+    if (!this.registryPath || installClaim === null) return;
+    await updatePluginRegistry(this.registryPath, (registry) => {
+      const entry = registry.plugins.find(({ id }) => id === installClaim);
+      if (!entry) throw new Error(`Plugin not found in registry: ${installClaim}`);
+      entry.enabled = enabled;
+    });
+  }
+
   private async changePluginEnabled(
     pluginId: string, enabled: boolean, retirementOnly = false, kept?: { readonly enable: boolean },
   ): Promise<void> {
@@ -7946,7 +7956,10 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
           // A change queued before this kept switch-on took it back.
           if (kept && !kept.enable) return;
           const awaited = retirementOnly ? undefined : this.awaitedDisabledStops.get(canonicalPluginId);
-          const takenBack = !enabled && awaited?.enable;
+          // A kept switch-on is shown and saved as on until it is taken back or its start fails.
+          const savedOn = awaited?.enable === true;
+          const takenBack = !enabled && savedOn;
+          if (takenBack) await this.savePluginEnabled(installClaim, false);
           if (awaited) awaited.enable = false;
           if (takenBack && this.pendingDisabledRetirements.has(canonicalPluginId)) {
             this.onRuntimeUpdated?.(canonicalPluginId);
@@ -7967,6 +7980,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
             } catch (error) {
               if (enabled && awaited && this.awaitedDisabledStops.get(canonicalPluginId) === awaited
                 && !this.isShuttingDown() && !this.isPluginLifecycleQuarantined(canonicalPluginId)) {
+                if (!savedOn) await this.savePluginEnabled(installClaim, true);
                 awaited.enable = true;
                 this.onRuntimeUpdated?.(canonicalPluginId);
                 throw new PluginEnableDeferredError(canonicalPluginId, { cause: error });
@@ -7984,16 +7998,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
           if (retirementOnly || !this.inactivePluginIds.has(canonicalPluginId) === enabled) return;
           let persisted = false;
           const persist = async (): Promise<void> => {
-            // Static toggles are session-local; installed toggles persist under the raw registry id.
-            if (this.registryPath && installClaim !== null) {
-              await updatePluginRegistry(this.registryPath, (registry) => {
-                const entry = registry.plugins.find(({ id }) => id === installClaim);
-                if (!entry) {
-                  throw new Error(`Plugin not found in registry: ${installClaim}`);
-                }
-                entry.enabled = enabled;
-              });
-            }
+            await this.savePluginEnabled(installClaim, enabled);
             persisted = true;
           };
 
@@ -8123,55 +8128,61 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
               }
             }
           } else {
-            if (generationLifecycle.getActive(canonicalPluginId)) {
-              throw new Error(
-                `cannot re-enable plugin while a generation is active: ${canonicalPluginId}`,
+            try {
+              if (generationLifecycle.getActive(canonicalPluginId)) {
+                throw new Error(
+                  `cannot re-enable plugin while a generation is active: ${canonicalPluginId}`,
+                );
+              }
+              if (!this.installReceiptCacheRoot) {
+                throw new Error("plugin re-enable requires installReceiptCacheRoot");
+              }
+              const loadPlan = await this.resolveManifestLoadPlanInternal();
+              const targetPlan = loadPlan.find((plan) =>
+                plan.pluginIdHint === canonicalPluginId
+                || (installClaim !== null && plan.pluginIdHint === installClaim)
+                || this.matchesManifestPath(plan.manifestPath, canonicalPluginId)
               );
+              if (!targetPlan) {
+                throw new Error(`Plugin not found in registry: ${canonicalPluginId}`);
+              }
+              const manifest = await this.readManifest(targetPlan.manifestPath);
+              if (manifest.id !== canonicalPluginId) {
+                throw new Error(
+                  `plugin re-enable manifest identity changed: expected ${canonicalPluginId}, got ${manifest.id}`,
+                );
+              }
+              const pluginRoot = dirname(targetPlan.manifestPath);
+              const receiptPluginId = installClaim ?? canonicalPluginId;
+              const integrity = await this.verifyReceiptAndDevGuard(receiptPluginId, pluginRoot);
+              if (!integrity.ok) {
+                throw new Error(
+                  `plugin re-enable receipt verification failed: ${canonicalPluginId}`,
+                );
+              }
+              this.assertEnabledCapabilityDependencies(manifest);
+              const receiptRaw = await readInstallReceiptText(this.installReceiptCacheRoot, receiptPluginId);
+              await this.activatePreparedArtifact({
+                installId: receiptPluginId,
+                pluginRoot,
+                manifest,
+                receiptRaw,
+                // Preserve origin trust so re-enabled official plugins retain their host-secret grant.
+                registryEntry: {
+                  installSource: targetPlan.installSource,
+                  manifestSha256: targetPlan.manifestSha256,
+                  ...(targetPlan.origin ? { origin: targetPlan.origin } : {}),
+                },
+                approvedPluginAccess:
+                  targetPlan.approvedPluginAccess
+                  ?? this.knownPluginAccessGrants.get(canonicalPluginId),
+                durableCommit: persist,
+              });
+            } catch (error) {
+              // The switch shows off after a refused start, so a start of Ave must not bring it back on. Quitting is no refusal.
+              if (savedOn && !persisted && !this.isShuttingDown()) await this.savePluginEnabled(installClaim, false);
+              throw error;
             }
-            if (!this.installReceiptCacheRoot) {
-              throw new Error("plugin re-enable requires installReceiptCacheRoot");
-            }
-            const loadPlan = await this.resolveManifestLoadPlanInternal();
-            const targetPlan = loadPlan.find((plan) =>
-              plan.pluginIdHint === canonicalPluginId
-              || (installClaim !== null && plan.pluginIdHint === installClaim)
-              || this.matchesManifestPath(plan.manifestPath, canonicalPluginId)
-            );
-            if (!targetPlan) {
-              throw new Error(`Plugin not found in registry: ${canonicalPluginId}`);
-            }
-            const manifest = await this.readManifest(targetPlan.manifestPath);
-            if (manifest.id !== canonicalPluginId) {
-              throw new Error(
-                `plugin re-enable manifest identity changed: expected ${canonicalPluginId}, got ${manifest.id}`,
-              );
-            }
-            const pluginRoot = dirname(targetPlan.manifestPath);
-            const receiptPluginId = installClaim ?? canonicalPluginId;
-            const integrity = await this.verifyReceiptAndDevGuard(receiptPluginId, pluginRoot);
-            if (!integrity.ok) {
-              throw new Error(
-                `plugin re-enable receipt verification failed: ${canonicalPluginId}`,
-              );
-            }
-            this.assertEnabledCapabilityDependencies(manifest);
-            const receiptRaw = await readInstallReceiptText(this.installReceiptCacheRoot, receiptPluginId);
-            await this.activatePreparedArtifact({
-              installId: receiptPluginId,
-              pluginRoot,
-              manifest,
-              receiptRaw,
-              // Preserve origin trust so re-enabled official plugins retain their host-secret grant.
-              registryEntry: {
-                installSource: targetPlan.installSource,
-                manifestSha256: targetPlan.manifestSha256,
-                ...(targetPlan.origin ? { origin: targetPlan.origin } : {}),
-              },
-              approvedPluginAccess:
-                targetPlan.approvedPluginAccess
-                ?? this.knownPluginAccessGrants.get(canonicalPluginId),
-              durableCommit: persist,
-            });
             this.inactivePluginIds.delete(canonicalPluginId);
             this.disabledPluginIds.delete(canonicalPluginId);
           }
@@ -8217,6 +8228,14 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
       void stop.then(() => this.changePluginEnabled(canonicalPluginId, false, true)).then(() => {
         if (!awaited.enable || this.isShuttingDown()) return;
         return this.changePluginEnabled(canonicalPluginId, true, false, awaited);
+      }).catch(async (error: unknown) => {
+        // The end was never confirmed, so nothing carries the kept switch-on out: it is off, and saved as off. Quitting keeps it.
+        await withPluginInstallLock(canonicalPluginId, async () => {
+          if (!awaited.enable || this.isShuttingDown()) return;
+          awaited.enable = false;
+          await this.savePluginEnabled(this.getPluginInstallClaim(canonicalPluginId) ?? null, false);
+        });
+        throw error;
       }).finally(() => {
         if (this.awaitedDisabledStops.get(canonicalPluginId) === awaited) this.awaitedDisabledStops.delete(canonicalPluginId);
       }).catch(error => {

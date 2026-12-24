@@ -5,7 +5,7 @@
 import { readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { describe, expect, it } from "vitest";
 
 import { parseSourceFiles, parseSourceTexts } from "../../../../scripts/lib/ts7-ast.mjs";
@@ -331,6 +331,10 @@ const CLASSIFIED: Record<string, Classified> = {
   "routines/routine-engine.ts": {
     sites: { runTurn: 1 },
     classification: "headless scheduled routines: plugin-emitted, including wakes of linked or first-run reserved chats that have no open tile. These wakes withhold session authority",
+  },
+  "shared/agent-setup-file.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: the agent setup file's per-field reader table, called for each named field; no turn entry",
   },
   "shared/appearance-settings.ts": {
     sites: { computedCall: 1 },

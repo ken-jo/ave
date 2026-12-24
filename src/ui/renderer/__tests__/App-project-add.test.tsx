@@ -138,7 +138,7 @@ describe("App add-project flow", () => {
     // The callback still holds the old project list while refresh is in flight; the explicit new folder must survive
     // reconciliation.
     await waitFor(() =>
-      expect(api.chatNew).toHaveBeenCalledWith({ projectRoot: ADDED_ROOT, projectName: "beta" }),
+      expect(api.chatNew).toHaveBeenCalledWith({ projectRoot: ADDED_ROOT, projectName: "beta" }, { keepsPickedModel: true }),
     );
     await waitFor(() => {
       const trigger = getByTestId("composer-project-selector-trigger");

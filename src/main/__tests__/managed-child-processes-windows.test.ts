@@ -8,6 +8,7 @@ import { win32 } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", () => ({ spawn: vi.fn(), spawnSync: vi.fn() }));
 const { warn, info } = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn() }));
 vi.mock("../../lib/logger.js", () => ({ createLogger: () => ({ warn, info }) }));

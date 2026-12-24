@@ -1,3 +1,4 @@
+import type { SubscriptionConnectionReader } from "../engine/turn/active-chat-model.js";
 import type { ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import { postNotice } from "./desktop-loopback.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../engine/telemetry/model-call-ids.js";
@@ -212,6 +213,7 @@ export interface ConversationDeps {
     selection: SubscriptionChatRuntimeSelection,
     fallbackSelection?: SubscriptionChatRuntimeSelection,
   ) => LLMProvider | null;
+  isSubscriptionConnected?: SubscriptionConnectionReader;
 }
 
 export type CommonConversationServices = Pick<ConversationDeps,
@@ -383,6 +385,8 @@ export function createConversationLoop(deps: ConversationDeps,
 ): ConversationLoop {
   const { notificationService } = deps;
   const loop = new ConversationLoop({
+    picksModelByTask: true,
+    isSubscriptionConnected: deps.isSubscriptionConnected,
     settingsService: deps.settingsService,
     systemPromptBuilder: deps.systemPromptBuilder,
     toolRegistry: deps.toolRegistry,
@@ -443,6 +447,8 @@ type CallLlmOptions = {
   maxTokens?: number;
   systemPrompt?: string;
   signal?: AbortSignal;
+  /** See `GenerateTextOptions.rejectCutOff`. */
+  rejectCutOff?: boolean;
   /** Host-side call class; the wiring of each consumer sets it, never a plugin. */
   functionId?: ModelCallFunctionId;
 };
@@ -456,6 +462,7 @@ function callLlmWithOptionalOutputLimit(
   return conversationLoop.generateText(prompt, opts?.systemPrompt, opts?.signal, {
     ...(opts?.maxTokens === undefined ? {} : { outputTokenLimit: opts.maxTokens }),
     ...(opts?.functionId === undefined ? {} : { functionId: opts.functionId }),
+    ...(opts?.rejectCutOff ? { rejectCutOff: true } : {}),
   });
 }
 

@@ -43,6 +43,10 @@ export interface ChatComposerDockProps {
   dockColumnClass: string;
   /** Next-send notices belong inside the composer's reading column, above its frame. */
   notices?: React.ReactNode;
+  /** Who does the work: this computer, or another one that takes it. */
+  workerChoice?: React.ReactNode;
+  /** Another computer does the next message, so the model chosen here has no say in it. */
+  givesWork?: boolean;
   /** Empty conversation: offer the new-chat project selector. The composer itself stays bottom-docked whether or
    * not the conversation is empty — there is no centered placement and no descent on first send. */
   emptyConversation?: boolean;
@@ -137,6 +141,8 @@ export interface ChatComposerDockProps {
   onOpenApprovalQueue?: () => void;
   /** Approvals this conversation's turn is parked on; the band above the queue names them. */
   pendingApprovals: readonly ApprovalRequest[];
+  /** A card for this conversation waits at the computer that is opened here. */
+  waitsAtComputer?: boolean;
   askQuestions: AskUserQuestionRequest[];
   onResolveAskQuestion: (id: string) => void;
   /** Active project — drives the empty-state project selector trigger label. */
@@ -272,6 +278,8 @@ export function resolveComposerRuntimeGates({
 export function ChatComposerDock({
   dockColumnClass,
   notices,
+  workerChoice,
+  givesWork = false,
   emptyConversation = false,
   workflowApi,
   api,
@@ -347,6 +355,7 @@ export function ChatComposerDock({
   onOpenPermissions,
   onOpenApprovalQueue,
   pendingApprovals,
+  waitsAtComputer = false,
   askQuestions,
   onResolveAskQuestion,
   activeProject,
@@ -384,15 +393,14 @@ export function ChatComposerDock({
     llmModel,
     llmRouteModalities,
   });
-  const composerInputDisabled = sessionChangePending || viewMode !== null || (hasApiKey === false && (
+  const composerInputDisabled = sessionChangePending || viewMode !== null || (!givesWork && hasApiKey === false && (
     runtimeUnavailable
     || runtimePending
     || !question.trimStart().startsWith("/")
   ));
   const composerSendDisabled = composerSubmitBlocked
-    || !attachmentInputsReady
     || composerInputDisabled
-    || draftHasUnsupportedAttachment;
+    || (!givesWork && (!attachmentInputsReady || draftHasUnsupportedAttachment));
   // The Enter mode applies only while a turn runs and the opposite action is wired; otherwise Enter and Alt+Enter both send.
   const busyEnterModeNow = streaming && onSendOtherMode ? busyEnterMode : undefined;
   const composerReadOnly = sessionChangePending && !acceptsPendingDraft;
@@ -419,7 +427,7 @@ export function ChatComposerDock({
       data-composer-surface="main"
     >
       <div className={`${dockColumnClass} px-3`} data-testid="composer-queue-dock">
-        <ApprovalWaitingBand pendingApprovals={pendingApprovals} />
+        {waitsAtComputer ? <WaitsAtComputer /> : null}
         <MessageQueuePanel
           store={messageQueueStore}
           onSendNow={onMessageQueueSendNow}
@@ -515,6 +523,7 @@ export function ChatComposerDock({
           inlinePlugins={plugins}
           onSelectPlugin={onSelectPlugin}
           disabled={composerInputDisabled}
+          covered={pendingApprovals.length > 0}
           textareaDisabled={sessionChangePending && !departurePending && !currentSessionId && !acceptsPendingDraft}
           readOnly={composerReadOnly}
           isInputLocked={isInputLocked}
@@ -524,17 +533,18 @@ export function ChatComposerDock({
           onWarning={onComposerWarning}
           onImageAttachmentUnavailable={onImageAttachmentUnavailable}
           onImageAttachmentLimitExceeded={onImageAttachmentLimitExceeded}
-          placeholder={departurePending && composerReadOnly ? t("composerPlaceholder.openingConversation") : computeComposerPlaceholder({
+          placeholder={departurePending && composerReadOnly ? t("composerPlaceholder.openingConversation") : givesWork ? t("givenWork.placeholder") : computeComposerPlaceholder({
             hasApiKey,
             streaming,
-            awaitingApproval: pendingApprovals.length > 0,
             suggestedReplies,
             subscriptionUnavailable: runtimeUnavailable,
             subscriptionPending: runtimePending,
           })}
         />
         {draftImagesRejectedByModel && <ComposerVisionUnsupportedHint llmModel={llmModel} />}
+        {workerChoice}
         <InputActionBar
+          {...(givesWork ? { sendLabel: t("givenWork.give") } : {})}
           statusSlot={
             <ComposerStatusRow
               key={currentSessionId}
@@ -620,28 +630,19 @@ export function ComposerVisionUnsupportedHint({ llmModel }: { llmModel: string }
   );
 }
 
-/**
- * The dock strip for a turn parked on an approval. It sits in the tile whose
- * conversation asked, beside the queue it explains: the approval card is drawn
- * in that tile's own overlay lane, away from the composer, so the dock alone
- * would show a turn that has simply stopped moving and a queue that never
- * drains. Its frame follows the queue card below it; the icon carries the warning state.
- */
-function ApprovalWaitingBand({ pendingApprovals }: { pendingApprovals: readonly ApprovalRequest[] }) {
+/** On the screen of an opened computer: the turn waits for an answer that is given only there, so no card stands here. */
+function WaitsAtComputer() {
   const { t } = useTranslation();
-  if (pendingApprovals.length === 0) return null;
-  const tools = [...new Set(pendingApprovals.map((req) => req.toolName))].join(", ");
   return (
     <div
       role="status"
       aria-live="polite"
       className={`${chatSurface()} mb-2 flex min-w-0 items-center gap-2 px-3 py-2 text-micro text-foreground`}
-      data-testid="approval-waiting-band"
-      data-tool-names={tools}
+      data-testid="waits-at-computer"
       data-signal="approval"
     >
       <ShieldQuestion className="h-3 w-3 shrink-0 text-signal" aria-hidden="true" />
-      <span className="min-w-0 truncate">{t("chatView.approvalWaitingBand", { tools })}</span>
+      <span className="min-w-0 truncate">{t("chatView.waitsAtComputer")}</span>
     </div>
   );
 }

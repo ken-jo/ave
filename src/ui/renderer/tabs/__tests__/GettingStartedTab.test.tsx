@@ -9,6 +9,7 @@ import { GUIDE_MILESTONES } from "../../onboarding/getting-started.js";
 import { SURFACE_GUIDE_IDS } from "../../onboarding/surface-guides.js";
 import { en } from "../../../../i18n/messages/en.js";
 import { ko } from "../../../../i18n/messages/ko.js";
+import { t } from "../../../../i18n/runtime.js";
 import { retiredPluginIdsIn } from "../../../../../scripts/lib/retired-plugin-ids.mjs";
 
 const DONE = { completedAt: "2026-01-01T00:00:00.000Z" };
@@ -134,6 +135,11 @@ describe("GettingStartedRailButton", () => {
     return onOpen;
   };
 
+  it("does not count the extra step", () => {
+    renderRow({ ...DEFAULT_TOUR_STATE, guideMilestones: { "first-reply": DONE, "model-by-task": DONE } });
+    expect(screen.getByTestId("sidebar-getting-started").getAttribute("aria-label")).toBe(t("gettingStarted.railLabel", { completed: "1", total: "4" }));
+  });
+
   it("shows progress and opens the guide", () => {
     const onOpen = renderRow({ ...DEFAULT_TOUR_STATE, guideMilestones: { "first-reply": DONE } });
     const row = screen.getByTestId("sidebar-getting-started");
@@ -145,7 +151,7 @@ describe("GettingStartedRailButton", () => {
   it.each([
     ["state is not read yet", null],
     ["the user hid it", { ...DEFAULT_TOUR_STATE, guideHidden: true }],
-    ["every milestone is complete", {
+    ["every milestone but the extra one is complete", {
       ...DEFAULT_TOUR_STATE,
       guideMilestones: { "provider-ready": DONE, "first-reply": DONE, "first-tool-tab": DONE, "first-knowledge-view": DONE },
     }],

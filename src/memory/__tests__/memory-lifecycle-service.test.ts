@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { requiredFixture } from "../../__tests__/support/required-fixture.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { MemoryManager, RETIRED_MEMORY_DIR } from "../memory-manager.js";
 import { MemoryLifecycleService, type MemoryLifecycleReviewer } from "../memory-lifecycle-service.js";
@@ -126,7 +127,7 @@ describe("memory lifecycle pass", () => {
     expect(notes.find((note) => note.id === used.entry.id)?.conversationsWithoutUse).toBe(0);
   });
 
-  it("runs each scope at most once per interval on idle", async () => {
+  it("runs each scope at most once per interval on idle, and unchanged memories once a week", async () => {
     await save("A fact", "Alpha.");
     await save("B fact", "Beta.");
     const quiet = reviewer(() => answer());
@@ -137,7 +138,29 @@ describe("memory lifecycle pass", () => {
     expect(quiet.review).toHaveBeenCalledTimes(1);
     now += 1_001;
     await service.runOnIdle();
+    expect(quiet.review).toHaveBeenCalledTimes(1);
+    await save("C fact", "Gamma.");
+    now += 1_001;
+    await service.runOnIdle();
     expect(quiet.review).toHaveBeenCalledTimes(2);
+    now += 7 * 24 * 60 * 60 * 1000;
+    await service.runOnIdle();
+    expect(quiet.review).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not offer a memory again that the person brought back, and a passed end date does not follow it", async () => {
+    const keptId = requiredFixture((await save("Office", "The office is on the third floor.")).entry.id);
+    await save("A fact", "Alpha.");
+    await save("B fact", "Beta.");
+    await store.setMemoryExpiresAt(keptId, "2020-01-01T00:00:00.000Z", {});
+    const asked = reviewer(() => answer());
+    const service = new MemoryLifecycleService({ memoryManager: store, memoryReviewer: asked, now: () => NOW });
+    expect((await service.runPass({})).expiredRetired).toBe(1);
+    await store.restoreRetiredMemory(requiredFixture(retiredFiles()[0]), {}, "user");
+    expect(store.listMemoryEntries().map((entry) => entry.title)).toContain("Office");
+    await service.runPass({});
+    expect(store.listMemoryEntries().map((entry) => entry.title)).toContain("Office");
+    expect(asked.review.mock.calls.every(([, prompt]) => !prompt.includes(keptId))).toBe(true);
   });
 
   it("keeps the cadence across a restart: a new service on the same store does not run a pass again", async () => {

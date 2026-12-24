@@ -87,6 +87,7 @@ describe("tableErrorKey", () => {
     expect(tableErrorKey("unsupported-encoding")).toBe("chatPreviewRail.tableErrorEncoding");
     expect(tableErrorKey("encrypted")).toBe("chatPreviewRail.tableErrorEncrypted");
     expect(tableErrorKey("parse-limit")).toBe("chatPreviewRail.tableErrorParseLimit");
+    expect(tableErrorKey("parse-timeout")).toBe("chatPreviewRail.tableErrorParseTimeout");
     expect(tableErrorKey("busy")).toBe("chatPreviewRail.tableErrorBusy");
     expect(tableErrorKey("invalid-index")).toBe("formatIpcError.invalidIndex");
     expect(tableErrorKey("page-not-found")).toBe("pagePreview.notFound");
@@ -315,7 +316,8 @@ describe("file preview routing", () => {
   it.each([
     ["corrupt-document", /damaged|손상/],
     ["encrypted", /ncrypt|암호/],
-    ["parse-limit", /./],
+    ["parse-limit", /smaller file|더 작은 파일/],
+    ["parse-timeout", /Try again|다시 시도/],
     ["page-not-found", /page isn't available|페이지를 찾을 수 없/],
     ["renderer-unavailable", /renderer|렌더러/],
   ] as const)("localizes a %s page refusal with a retry", async (code, text) => {
@@ -376,7 +378,7 @@ describe("file preview routing", () => {
     readDocument.mockResolvedValueOnce({ ok: false, error: "parse-limit", message: "private parser diagnostic" });
     render(<PreviewBody observe api={{} as never} target={fileTarget("/w/cyclic.xls")} />);
     const error = await screen.findByTestId("chat-side-panel-file-error");
-    expect(error.textContent).toMatch(/time or memory|시간이나 메모리/);
+    expect(error.textContent).toMatch(/too large or complex|너무 크거나 복잡/);
     expect(error.textContent).not.toContain("private parser diagnostic");
   });
 

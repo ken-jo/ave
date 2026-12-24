@@ -31,6 +31,13 @@ describe("scanAndRaiseDueSoon", () => {
     expect(raise).toHaveBeenCalledOnce();
   });
 
+  it("does not remind about the sample items Ave put on the board", async () => {
+    const due_at = new Date(NOW + 60 * 60_000).toISOString();
+    const raise = vi.fn(raiseAlert);
+    await scanAndRaiseDueSoon(okListReader([item({ id: 1, title: "[Sample] Draft the weekly work report", due_at })]), NOW, raise);
+    expect(raise).not.toHaveBeenCalled();
+  });
+
   it("raises the same deadline on every scan with its remaining lifetime", async () => {
     const dueAt = new Date(NOW + 60 * 60_000).toISOString();
     const store = okListReader([item({ id: 7, title: "Report", due_at: dueAt })]);

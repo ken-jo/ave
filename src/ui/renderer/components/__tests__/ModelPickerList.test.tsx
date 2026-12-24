@@ -224,3 +224,111 @@ describe("model picker keyboard", () => {
     expect(onPick).not.toHaveBeenCalled();
   });
 });
+
+describe("a list that picks for a job", () => {
+  const JOB_OPTIONS: UnifiedModelOption[] = [
+    { ...apiOption("claude", "talker", "Claude"), kinds: ["chat"] },
+    { ...apiOption("openai", "vectors", "OpenAI"), kinds: ["embedding"] },
+    { ...apiOption("openai", "judge", "OpenAI"), kinds: ["decision"] },
+    { ...apiOption("openai", "watcher", "OpenAI"), kinds: ["chat", "guard"] },
+    apiOption("openai", "my-merge", "OpenAI"),
+    { ...PLAN_MODEL, kinds: ["chat"], blocked: "not here" },
+  ];
+  const LOCAL = { value: "local::", label: "On this computer" };
+  const list = (overrides: Partial<ModelPickerListProps> = {}) =>
+    renderList({ options: JOB_OPTIONS, job: "embedding", value: LOCAL.value, leadingOption: LOCAL, ...overrides });
+  const group = (name: string) => screen.queryByRole("group", { name });
+
+  it("opens where something fits, with unstated kinds under their own heading and the rest left out", () => {
+    list();
+    expect(tab("api:openai")).toHaveAttribute("aria-selected", "true");
+    expect(shown()).toEqual([LOCAL.value, "api:openai::vectors", "api:openai::my-merge"]);
+    expect(group(t("modelPicker.kindUnknown"))).toHaveTextContent("my-merge");
+  });
+
+  it("adds the other kinds on request, each named, and they can be picked", () => {
+    const { onPick } = list();
+    fireEvent.click(screen.getByRole("switch", { name: t("modelPicker.showAll") }));
+    expect(group(t("modelPicker.kindOther"))).toHaveTextContent(`judge${t("modelPicker.kindDecision")}watcher${t("modelPicker.kindGuard")}`);
+    fireEvent.click(option("api:openai::judge"));
+    expect(onPick).toHaveBeenCalledWith("api:openai::judge");
+  });
+
+  it("finds every model by name, and Enter takes the first that fits", () => {
+    const { onPick } = list({ options: [{ ...apiOption("claude", "e-talker", "Claude"), kinds: ["chat"] }, { ...apiOption("openai", "e-vectors", "OpenAI"), kinds: ["embedding"] }] });
+    const search = screen.getByRole("searchbox");
+    fireEvent.change(search, { target: { value: "e-" } });
+    expect(option("api:claude::e-talker")).toHaveTextContent(t("modelPicker.kindChat"));
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onPick).toHaveBeenCalledWith("api:openai::e-vectors");
+  });
+
+  it("keeps the model in use listed although its kind does not fit", () => {
+    list({ value: "api:openai::judge" });
+    expect(option("api:openai::judge")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("says when a provider or the favorites hold nothing for the job, and offers to connect one", () => {
+    const { onOpenProvider } = list({ pinned: ["talker"] });
+    fireEvent.click(tab("api:claude"));
+    expect(screen.getByTestId("model-picker-nothing-fits")).toHaveTextContent(t("modelPicker.noFittingModel"));
+    fireEvent.click(screen.getByRole("button", { name: t("modelPicker.connectProvider") }));
+    expect(onOpenProvider).toHaveBeenCalledWith();
+    fireEvent.click(tab("favorites"));
+    expect(screen.getByTestId("model-picker-nothing-fits")).toHaveTextContent(t("modelPicker.noFittingFavorite"));
+  });
+
+  it("announces that nothing fits in the region that announced the loading", () => {
+    const chatOnly = JOB_OPTIONS.filter((entry) => entry.providerId === "api:claude");
+    const { update } = list({ options: chatOnly, tabs: [{ id: "api:claude", label: "Claude", loading: true }] });
+    const region = screen.getByText(t("modelPicker.loading")).closest('[role="status"]');
+    update({ options: chatOnly, tabs: [{ id: "api:claude", label: "Claude" }] });
+    expect(region).toBeInTheDocument();
+    expect(region).toHaveTextContent(t("modelPicker.noFittingModel"));
+  });
+
+  it.each<[string, UnifiedModelOption]>([
+    ["only models of another kind", requiredFixture(JOB_OPTIONS[0])],
+    ["only a model the row cannot save", { ...apiOption("claude", "unstated", "Claude"), blocked: "not here" }],
+  ])("says that the model list failed where the provider has %s", (_what, only) => {
+    const { onOpenProvider } = list({ options: [only], tabs: [{ id: "api:claude", label: "Claude", listFailed: true }] });
+    expect(screen.queryByTestId("model-picker-nothing-fits")).toBeNull();
+    expect(screen.getByTestId("model-picker-problem").closest('[role="status"]')).toHaveTextContent(t("llmTab.chatCatalogueFailed"));
+    expect(screen.queryByRole("button", { name: t("modelPicker.connectProvider") })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: t("modelPicker.openProvider") }));
+    expect(onOpenProvider).toHaveBeenCalledWith("api:claude");
+  });
+
+  it.each(["chat", undefined] as const)("leaves the reason on each blocked model to speak for a failed list where the job is %s", (job) => {
+    const blocked = { ...apiOption("claude", "talker", "Claude"), blocked: "not here" };
+    list({ job, options: [blocked], tabs: [{ id: "api:claude", label: "Claude", listFailed: true }] });
+    expect(option(blocked.value)).toHaveTextContent("not here");
+    expect(screen.queryByTestId("model-picker-problem")).toBeNull();
+  });
+
+  it("does not mention a failed list while the provider still has a model to pick", () => {
+    list({ tabs: [{ id: "api:openai", label: "OpenAI", listFailed: true }] });
+    expect(shown()).toContain("api:openai::vectors");
+    expect(screen.queryByTestId("model-picker-problem")).toBeNull();
+  });
+
+  it("shows a model the row cannot save with the reason, by pointer and by key", () => {
+    const { onPick } = list({ job: "chat" });
+    fireEvent.click(tab("codex"));
+    expect(option(PLAN_MODEL.value)).toHaveAttribute("aria-disabled", "true");
+    expect(option(PLAN_MODEL.value)).toHaveTextContent("not here");
+    fireEvent.click(option(PLAN_MODEL.value));
+    fireEvent.keyDown(option(PLAN_MODEL.value), { key: "Enter" });
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "plan" } });
+    fireEvent.keyDown(screen.getByRole("searchbox"), { key: "Enter" });
+    expect(onPick).not.toHaveBeenCalled();
+  });
+
+  it("treats every model alike, without a switch, where no job is named", () => {
+    renderList({ options: JOB_OPTIONS, value: "" });
+    fireEvent.click(tab("api:openai"));
+    expect(shown()).toHaveLength(4);
+    expect(screen.queryByRole("switch")).toBeNull();
+    expect(group(t("modelPicker.kindUnknown"))).toBeNull();
+  });
+});

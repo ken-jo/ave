@@ -287,7 +287,7 @@ describe("standalone frames run only the approved background scope", () => {
   });
 });
 
-describe("standalone frames take only the asks the enable card answers", () => {
+describe("standalone frames take only the asks an approved background scope answers", () => {
   const standalone = (toolName: string) => ({ headless: false, standalone: true, toolName }) as const;
   const asking = (result: Record<string, unknown>) => {
     const real = permissionManager.checkDetailed.bind(permissionManager);
@@ -750,7 +750,7 @@ describe("gateMutatingEffect — direct unit behaviour", () => {
 
   it("keeps unavailable routine execution on the existing headless denial lane", async () => {
     const { gate, requests } = makeGate("allow-once");
-    const onAuthorizationRequired = vi.fn();
+    const onNoApprover = vi.fn();
     let caught: unknown;
 
     await runWithEffectGateContext(
@@ -776,18 +776,18 @@ describe("gateMutatingEffect — direct unit behaviour", () => {
           caught = error;
         }
       },
-      onAuthorizationRequired,
+      onNoApprover,
     );
 
     expect(caught).toBeInstanceOf(EffectBoundaryDeniedError);
     expect((caught as EffectBoundaryDeniedError).reason).toBe("headless");
-    expect(onAuthorizationRequired).not.toHaveBeenCalled();
+    expect(onNoApprover).toHaveBeenCalledOnce();
     expect(requests).toHaveLength(0);
   });
 
-  it("keeps the windowless terminal latch private until a write chokepoint trips it", async () => {
+  it("keeps the no-approver latch private until a write chokepoint trips it", async () => {
     const { gate, requests } = makeGate("allow-once");
-    const onAuthorizationRequired = vi.fn();
+    const onNoApprover = vi.fn();
     let caught: unknown;
 
     await runWithEffectGateContext(
@@ -798,10 +798,10 @@ describe("gateMutatingEffect — direct unit behaviour", () => {
       },
       async () => {
         const ambient = currentEffectGateContext() as
-          | (EffectGateContext & { onAuthorizationRequired?: unknown })
+          | (EffectGateContext & { onNoApprover?: unknown })
           | undefined;
         expect(ambient).toBeDefined();
-        expect(ambient).not.toHaveProperty("onAuthorizationRequired");
+        expect(ambient).not.toHaveProperty("onNoApprover");
         try {
           await gateMutatingEffect({
             pluginId: "windowless-plugin",
@@ -818,12 +818,12 @@ describe("gateMutatingEffect — direct unit behaviour", () => {
           caught = error;
         }
       },
-      onAuthorizationRequired,
+      onNoApprover,
     );
 
     expect(caught).toBeInstanceOf(EffectBoundaryDeniedError);
     expect((caught as EffectBoundaryDeniedError).reason).toBe("approval-unavailable");
-    expect(onAuthorizationRequired).toHaveBeenCalledOnce();
+    expect(onNoApprover).toHaveBeenCalledOnce();
     expect(requests).toHaveLength(0);
   });
 });

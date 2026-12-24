@@ -4,7 +4,7 @@ import { ConversationHistory } from "../conversation-history.js";
 import { MAX_SKILL_READ_RESULT_CHARS } from "../../main/skill-overlay.js";
 import type { GenericMessage } from "../llm/types.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { MAX_TOOL_RESULT_TOKENS, MIN_TOOL_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
 
 const SMALL_CONTENT = "ok\nfine";
@@ -260,7 +260,7 @@ describe("ConversationHistory — per-model tool_result cap", () => {
     expect(toolRow(h, "t2").meta?.truncated).toBeUndefined();
     const afterShrink = prepareMarkedToolResultsForWire([...h.getMessages()]);
     for (const row of afterShrink) {
-      if (row.role === "tool_result") expect(estimateTokens(row.content)).toBeLessThanOrEqual(5_120);
+      if (row.role === "tool_result") expect(budgetTokens(row.content)).toBeLessThanOrEqual(5_120);
     }
     // Append-only resumes: the same cap again, and an in-place restore under it, change nothing.
     setCap(h, 5_120);
@@ -299,7 +299,7 @@ describe("ConversationHistory — per-model tool_result cap", () => {
       for (const id of order) result(h, id, content(sizes[id]));
       const stubbed = h.enforceToolResultRoundBudget(["a", "b", "c", "d"]).sort();
       const wire = prepareMarkedToolResultsForWire([...h.getMessages()]);
-      const roundTokens = wire.filter((m) => m.role === "tool_result").reduce((sum, m) => sum + estimateTokens(m.content), 0);
+      const roundTokens = wire.filter((m) => m.role === "tool_result").reduce((sum, m) => sum + budgetTokens(m.content), 0);
       expect(roundTokens).toBeLessThanOrEqual(12_000);
       return stubbed;
     };
@@ -317,7 +317,7 @@ describe("ConversationHistory — per-model tool_result cap", () => {
     for (const id of ids) result(h, id, "y".repeat(1_999 * 4));
     expect(h.enforceToolResultRoundBudget(ids)).toEqual([]);
     const onWire = () => prepareMarkedToolResultsForWire([...h.getMessages()])
-      .filter((m) => m.role === "tool_result").reduce((sum, m) => sum + estimateTokens(m.content), 0);
+      .filter((m) => m.role === "tool_result").reduce((sum, m) => sum + budgetTokens(m.content), 0);
     expect(onWire()).toBeGreaterThan(5_000);
 
     const stubbed = h.stubLargestToolResultsUntil(() => onWire() <= 5_000, NO_THINKING);
@@ -345,7 +345,7 @@ describe("ConversationHistory — per-model tool_result cap", () => {
       return h;
     };
     const onWire = (h: ConversationHistory) => prepareMarkedToolResultsForWire([...h.getMessages()])
-      .filter((m) => m.role === "tool_result").reduce((sum, m) => sum + estimateTokens(m.content), 0);
+      .filter((m) => m.role === "tool_result").reduce((sum, m) => sum + budgetTokens(m.content), 0);
 
     const h = build();
     const start = onWire(h);

@@ -1,4 +1,6 @@
 // Public chat actions share gesture tokens; mutating permission and policy operations remain internal.
+import type { ConversationModelReadResult, ConversationModelRequest, ConversationModelSetResult } from "../shared/conversation-model.js";
+import type { RaiseReason } from "../shared/orchestrator.js";
 import type { RewindMode, RewindResult } from "../shared/code-rewind.js";
 import type { TurnReviewDecisionRequest, TurnReviewResult } from "../shared/turn-change-review.js";
 import type { ShellTask, ShellTaskAction, ShellTaskActionResult } from "../shared/shell-tasks.js";
@@ -8,6 +10,7 @@ import { CHANNELS, MAIN_CHAT_GROUP_ID } from "../contract/app-contract.js";
 import {
   captureUserKeyboardIntent,
   consumeUserKeyboardIntent,
+  ipcUserKeyboardIntent,
 } from "./gesture-intent.js";
 import { hasActiveUserGesture } from "./user-activation.js";
 import type {
@@ -16,7 +19,7 @@ import type {
   ContinueAuthority,
   UserKeyboardIntentSnapshot,
 } from "../shared/chat-origin.js";
-import type { ChatNewOptions, ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../shared/chat-history-types.js";
+import type { ChatGroupMoved, ChatNewOptions, ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../shared/chat-history-types.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../shared/subagent-transcript.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery, SessionListResult } from "../shared/session-lookup.js";
 import type { ChatStreamEvent } from "../lib/chat-stream-state.js";
@@ -112,6 +115,11 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
     command.kind === "interrupt"
       ? ipcRenderer.invoke(CHANNELS.chat.queueInput, command, chatGroupId, consumeUserKeyboardIntent(intent))
       : ipcRenderer.invoke(CHANNELS.chat.queueInput, command, chatGroupId),
+  chatConversationModel: async () => ipcRenderer.invoke(CHANNELS.chat.conversationModel, chatGroupId) as Promise<ConversationModelReadResult>,
+  chatConversationModelSet: async (request: ConversationModelRequest) =>
+    ipcRenderer.invoke(CHANNELS.chat.conversationModelSet, { ...request, intent: ipcUserKeyboardIntent() }, chatGroupId) as Promise<ConversationModelSetResult>,
+  onChatConversationModelChanged: (handler: () => void) =>
+    subscribeForChatGroup(CHANNELS.chat.conversationModelChanged, chatGroupId, handler),
   onChatQueueUpdated: (handler: (state: ConversationInputState) => void) =>
     subscribeForChatGroup(CHANNELS.chat.queueUpdated, chatGroupId, handler),
   // The same one-shot keyboard intent chatSend consumes; a guide without one (a queue flush) carries none, so main treats it as another principal's.
@@ -126,6 +134,13 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       : ipcRenderer.invoke(CHANNELS.chat.new, project, chatGroupId, options),
   chatSessions: async (opts?: SessionListQuery) =>
     ipcRenderer.invoke(CHANNELS.chat.sessions, opts) as Promise<SessionListResult>,
+  onChatWaitsAtComputer: (handler: (state: { waiting: boolean }) => void) =>
+    subscribeForChatGroup(CHANNELS.chat.waitsAtComputer, chatGroupId, handler),
+  onChatGroupMoved: (handler: (moved: ChatGroupMoved) => void) => {
+    const listener = (_event: unknown, moved: ChatGroupMoved) => handler(moved);
+    ipcRenderer.on(CHANNELS.chat.groupMoved, listener);
+    return () => ipcRenderer.removeListener(CHANNELS.chat.groupMoved, listener);
+  },
   onChatSessionsChanged: (handler: () => void) => {
     const listener = () => handler();
     ipcRenderer.on(CHANNELS.chat.sessionsChanged, listener);
@@ -199,7 +214,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       { ok: true; sessionId: string; messageCount: number } | { ok: false; error?: string; canceled?: boolean }
     >,
   chatCompact: async (focus?: string) => ipcRenderer.invoke(CHANNELS.chat.compact, chatGroupId, focus),
-  chatSessionResume: async (sessionId: string) => ipcRenderer.invoke(CHANNELS.chat.sessionResume, sessionId, chatGroupId),
+  chatSessionResume: async (sessionId: string, options?: { take: boolean }) => ipcRenderer.invoke(CHANNELS.chat.sessionResume, sessionId, chatGroupId, options),
   chatEnterCheckpointView: async (sessionId: string, compactNum: number) =>
     ipcRenderer.invoke(CHANNELS.chat.enterCheckpointView, { sessionId, compactNum }, chatGroupId) as Promise<
       { messageIndexAtCreation: number } | { error: string }
@@ -242,7 +257,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
   onChatStream: (handler: (event: ChatStreamEvent) => void) =>
     subscribeForChatGroup<ChatStreamEvent>(CHANNELS.chat.stream, chatGroupId, handler),
   // Filter provider-fallback banners by the same group label as stream frames.
-  onChatFallback: (handler: (payload: { from: string; to: string; streamId?: number }) => void) =>
+  onChatFallback: (handler: (payload: { from: string; to: string; cause?: RaiseReason; streamId?: number }) => void) =>
     subscribeForChatGroup(CHANNELS.chat.fallback, chatGroupId, handler),
   listPluginCards: async () => ipcRenderer.invoke(CHANNELS.plugins.cards),
   plugins: {

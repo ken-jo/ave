@@ -4,7 +4,6 @@ import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { NotificationService } from "../../main/notification-service.js";
-import { issueAuthorizationRequiredControl } from "../../shared/authorization-required.js";
 import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { deferred } from "../../__tests__/support/deferred.js";
@@ -287,9 +286,12 @@ describe("turn completion notification delivery", () => {
     { outcome: "complete", masterEnabled: false, focused: false, count: 0 },
     { outcome: "complete", masterEnabled: true, focused: true, count: 0 },
     { outcome: "interrupted", masterEnabled: true, focused: false, count: 0 },
-    { outcome: "stream-error", masterEnabled: true, focused: false, count: 0 },
-    { outcome: "context-error", masterEnabled: true, focused: false, count: 0 },
-    { outcome: "authorization-required", masterEnabled: true, focused: false, count: 0 },
+    { outcome: "stream-error", masterEnabled: true, focused: false, count: 1 },
+    { outcome: "stream-error", masterEnabled: false, focused: false, count: 0 },
+    { outcome: "stream-error", masterEnabled: true, focused: true, count: 0 },
+    { outcome: "context-error", masterEnabled: true, focused: false, count: 1 },
+    { outcome: "context-error", masterEnabled: false, focused: false, count: 0 },
+    { outcome: "context-error", masterEnabled: true, focused: true, count: 0 },
     { outcome: "empty", masterEnabled: true, focused: false, count: 0 },
   ])("$outcome, master=$masterEnabled, focused=$focused", async ({ outcome, masterEnabled, focused, count }) => {
     const show = vi.fn();
@@ -302,25 +304,7 @@ describe("turn completion notification delivery", () => {
       isReady: () => true,
       isTestEnv: () => false,
     });
-    const { loop, toolRegistry } = makeHarness(notificationService);
-    toolRegistry.register(createDynamicTool({
-      name: "authorization_probe",
-      description: "Return a host-issued authorization terminal",
-      source: "builtin",
-      category: "read",
-      jsonSchema: { type: "object", properties: {} },
-      execute: async () => ({
-        output: "Authorization required",
-        isError: true,
-        authorizationRequired: issueAuthorizationRequiredControl({
-          kind: "tool",
-          toolName: "authorization_probe",
-          source: "builtin",
-          category: "read",
-          reason: "approval-surface-unavailable",
-        }),
-      }),
-    }));
+    const { loop } = makeHarness(notificationService);
     const abort = new AbortController();
     (loop as { provider: LLMProvider }).provider = {
       vendor: "openai",
@@ -332,19 +316,39 @@ describe("turn completion notification delivery", () => {
           yield { type: "error", error: "prompt is too long for this model" };
           return;
         }
-        if (outcome === "authorization-required") {
-          yield { type: "tool_call", id: "authorization-probe", name: "authorization_probe", input: {} };
-          yield { type: "message_complete", stopReason: "tool_use" };
-          return;
-        }
         yield { type: "message_complete", stopReason: "end_turn" };
       },
     };
     const result = await loop.runTurn("hi", {}, abort.signal, { ...userKeyboardTurn() });
-    if (["interrupted", "stream-error", "context-error", "authorization-required"].includes(outcome)) expect(result.stopReason).toBe(outcome);
-    if (outcome === "authorization-required") expect(result.text).not.toBe("");
+    if (["interrupted", "stream-error", "context-error"].includes(outcome)) expect(result.stopReason).toBe(outcome);
     expect(notificationFactory).toHaveBeenCalledTimes(count);
     expect(show).toHaveBeenCalledTimes(count);
     if (count) expect(notificationFactory).toHaveBeenCalledWith(expect.objectContaining({ silent: true, urgency: "normal" }));
+  });
+});
+
+describe("a failed turn's notification", () => {
+  const run = async (streamTurn: (() => AsyncGenerator<unknown>) | null, stop?: AbortController) => {
+    const fire = vi.fn();
+    const { loop } = makeHarness({ fire } as unknown as NotificationService);
+    loop.provider = streamTurn && { vendor: "openai", streamTurn } as unknown as typeof loop.provider;
+    await loop.runTurn("my private question", undefined, stop?.signal, userKeyboardTurn()).catch(() => {});
+    return { cues: fire.mock.calls.map(([cue]) => cue as { kind: string; title: string; body: string }), sessionId: loop.sessionId };
+  };
+
+  it("is sent once, names the conversation and carries nothing the turn said", async () => {
+    const { cues, sessionId } = await run(async function* () { yield { type: "error", error: "secret provider detail" }; });
+    expect(cues).toEqual([expect.objectContaining({ kind: "turn-failed", contextRef: { sessionId } })]);
+    expect(JSON.stringify(cues)).not.toMatch(/private question|secret provider/);
+  });
+
+  it("is sent when the turn cannot start", async () => {
+    expect((await run(null)).cues.map(({ kind }) => kind)).toEqual(["turn-failed"]);
+  });
+
+  it("is not sent when the person stops the turn", async () => {
+    const stop = new AbortController();
+    const { cues } = await run(async function* () { stop.abort(); yield { type: "error", error: "aborted" }; }, stop);
+    expect(cues).toEqual([]);
   });
 });

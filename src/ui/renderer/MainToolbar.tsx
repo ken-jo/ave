@@ -12,9 +12,12 @@ import { RemoteA2AActionButton, useRemoteA2ATargets } from "./components/RemoteA
 import { ToolbarStatusPill } from "./components/ToolbarStatusPill.js";
 import { ToolbarStatusIndicator, type ToolbarStatusItem } from "./components/ToolbarStatusIndicator.js";
 import { bootstrapStatusItem, type BootstrapStatusProps } from "./components/bootstrap-status-item.js";
+import { useShareStatusItem } from "./artifact-share/use-share-status-item.js";
 import { pluginUpdatesItem, type PluginUpdatesProps } from "./components/plugin-updates-item.js";
 import type { WorkApprovalsProps } from "./components/work-approvals/WorkApprovalsList.js";
 import { NotificationBell } from "./components/NotificationBell.js";
+import { RemoteUseIndicator } from "./components/RemoteUseIndicator.js";
+import type { AveApi } from "./types.js";
 import type { NoticeRecord, NotificationHistory } from "./notification-history.js";
 
 const STATUS_OVERFLOW_WIDTH = 768;
@@ -42,6 +45,8 @@ function isDevMode(): boolean {
 }
 
 export interface MainToolbarProps {
+  /** Shows which other computer works here. */
+  api?: AveApi;
   notificationHistory?: NotificationHistory;
   onOpenNotification?: (notice: NoticeRecord) => void;
   /** Current location path. Rendered on the band's leading edge, immediately after the sidebar-clearance reserve. */
@@ -69,6 +74,7 @@ export interface MainToolbarProps {
 }
 
 export function MainToolbar({
+  api,
   notificationHistory,
   onOpenNotification,
   viewNav,
@@ -94,7 +100,9 @@ export function MainToolbar({
   const zoomLevel = useZoomLevel();
   const hasCommands = hasDevTools || zoomLevel !== 0 || (remoteTargets?.length ?? 0) > 0;
   const appUpdate: AppUpdateProps = { state: appUpdateState, inFlight: appUpdateInFlight, onDownload: onDownloadAppUpdate, onInstall: onInstallAppUpdate, onSkip: onSkipAppUpdate };
+  const shareItem = useShareStatusItem();
   const statusItems = [
+    shareItem,
     bootstrapStatus ? bootstrapStatusItem(t, bootstrapStatus) : null,
     appUpdateItem(t, appUpdate),
     pluginUpdates ? pluginUpdatesItem(t, pluginUpdates) : null,
@@ -158,6 +166,11 @@ export function MainToolbar({
       <div className="min-w-0 flex-1" data-testid="main-toolbar-drag-band" />
 
       {!overflow && commandControls}
+      {api && (
+        <NoDrag className="shrink-0 empty:hidden">
+          <RemoteUseIndicator api={api} iconOnly={overflow} />
+        </NoDrag>
+      )}
       <NoDrag className="shrink-0 empty:hidden">
         <ToolbarStatusIndicator items={statusItems} iconOnly={overflow} onEmptied={focusInbox} />
       </NoDrag>

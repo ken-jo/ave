@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { parseSourceTexts } from "../../../scripts/lib/ts7-ast.mjs";
 import { describe, expect, it } from "vitest";
 import { proofOf } from "../../__tests__/support/standing-answer.js";
@@ -430,7 +430,7 @@ describe("authority from a person's answer", () => {
     const sends = calls("send").filter(({ node }) => channels.includes(node.arguments[0]?.getText().replace(/["']/g, "") ?? ""));
     expect(sends.map(({ where }) => where)).toEqual(["main/desktop-approval-presentation.ts#presentApprovalCard"]);
     const presenters = calls("presentApprovalCard");
-    expect(presenters.filter(({ where }) => where.startsWith(gate))).toHaveLength(4);
+    expect(presenters.filter(({ where }) => where.startsWith(gate))).toHaveLength(2);
     expect(presenters.filter(({ where }) => !where.startsWith(gate)).map(({ where }) => where))
       .toEqual(["boot/desktop-loopback.ts#desktopCardPresenters"]);
 

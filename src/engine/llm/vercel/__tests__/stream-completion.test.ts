@@ -250,7 +250,7 @@ describe("provider stream completion", () => {
   );
 
   it.each(["openai", "gemini", "openai-compatible"] as const)(
-    "preserves an explicit content filter response on %s",
+    "reports an answer that the filter stopped on %s as a refusal",
     async (vendor) => {
       const fixture = createResponseFixture(vendor);
       if (vendor === "gemini") {
@@ -260,7 +260,7 @@ describe("provider stream completion", () => {
       }
       fixture.close();
       expect(await collect(fixture.provider.streamTurn(TURN_PARAMS))).toEqual([
-        expect.objectContaining({ type: "message_complete", stopReason: "end_turn" }),
+        expect.objectContaining({ type: "error", code: "provider-refusal", classification: "refusal" }),
       ]);
     },
   );
@@ -332,7 +332,6 @@ describe("provider stream completion", () => {
     ["stop", "end_turn"],
     ["length", "max_tokens"],
     ["tool-calls", "tool_use"],
-    ["content-filter", "end_turn"],
   ] as const)("preserves the supported finish reason %s", async (finishReason, stopReason) => {
     const events: StreamEvent[] = await collect(fullStreamToStreamEvent(streamFromArray([
       { type: "finish", finishReason },
@@ -340,14 +339,14 @@ describe("provider stream completion", () => {
     expect(events).toEqual([{ type: "message_complete", stopReason, usage: undefined }]);
   });
 
-  it.each([
-    ["before any output", []],
-    ["after partial output", [{ type: "text-delta", id: "t1", text: "partial" }]],
-  ] as const)("fails a declined round %s instead of completing it", async (_when, before) => {
+  it.each((["claude", "gemini", "openai", "openai-compatible", "deepseek"] as const).flatMap((vendor) => [
+    [vendor, "before any output", []],
+    [vendor, "after partial output", [{ type: "text-delta", id: "t1", text: "partial" }]],
+  ] as const))("fails a declined round of %s %s instead of completing it", async (vendor, _when, before) => {
     const events: StreamEvent[] = await collect(fullStreamToStreamEvent(streamFromArray([
       ...before,
       { type: "finish", finishReason: "content-filter" },
-    ]), "claude"));
+    ]), vendor));
     expect(events.at(-1)).toEqual({
       type: "error",
       error: expect.any(String),
@@ -372,5 +371,32 @@ describe("provider stream completion", () => {
       code: "provider-refusal",
       usage: { inputTokens: 120, outputTokens: 7, cacheReadTokens: 100, cacheWriteTokens: 0 },
     });
+  });
+});
+
+// The fallback chain repeats a failed turn. A second repeat inside the SDK multiplies the requests of an outage.
+describe("requests one turn sends when the provider fails", () => {
+  const overloaded = { error: { message: "Overloaded", type: "server_error", code: 503 } };
+  const sendTurn = async (respond: () => Response) => {
+    const transport = vi.fn<typeof fetch>(async () => respond());
+    const provider = new VercelUnifiedProvider("groq", "fixture-key", "https://gateway.invalid/v1", transport, { getRetiredModelId: noRetirementEvidence });
+    return { events: await collect(provider.streamTurn(TURN_PARAMS)), requests: transport.mock.calls.length };
+  };
+
+  it("does not repeat a request whose open stream reports a transient error", async () => {
+    const opening = { ...CHAT_TEXT_CHUNK, choices: [{ index: 0, delta: { role: "assistant", content: "" }, finish_reason: null }] };
+    const { events, requests } = await sendTurn(() => new Response(
+      [opening, overloaded].map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join(""),
+      { headers: { "content-type": "text/event-stream" } },
+    ));
+    expect(requests).toBe(1);
+    expect(events).toEqual([expect.objectContaining({
+      type: "error", error: "Overloaded", providerError: expect.objectContaining({ statusCode: 503, isRetryable: true }),
+    })]);
+  });
+
+  it("still repeats a request that fails before the stream opens", async () => {
+    const { requests } = await sendTurn(() => Response.json(overloaded, { status: 503, headers: { "retry-after-ms": "1" } }));
+    expect(requests).toBe(3);
   });
 });

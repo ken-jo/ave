@@ -600,7 +600,7 @@ describe("A2A question control and causal propagation", () => {
   );
 
   it.each(["request_plugin", "tool_search"])(
-    "terminalizes intercepted %s when a foreground host has no approval surface",
+    "refuses intercepted %s and goes on when a foreground host has no approval surface",
     async (name) => {
       const toolRegistry = new ToolRegistry();
       toolRegistry.register(createDynamicTool({
@@ -642,17 +642,8 @@ describe("A2A question control and causal propagation", () => {
         testApprovalRequestAndWait: ReturnType<typeof vi.fn>;
       }).testApprovalRequestAndWait;
       expect(gate).not.toHaveBeenCalled();
-      expect(provider.turnsServed).toBe(1);
-      expect(result).toMatchObject({
-        stopReason: "authorization-required",
-        authorizationRequired: {
-          kind: "tool",
-          toolName: name,
-          source: "builtin",
-          category: "meta",
-          reason: "approval-surface-unavailable",
-        },
-      });
+      expect(provider.turnsServed).toBe(2);
+      expect(result).toMatchObject({ stopReason: "end_turn", allToolCallsRefused: true });
       expect(loop.getHistory().getMessages().filter((message) =>
         message.role === "tool_result" && message.toolUseId === `windowless-${name}`
       )).toHaveLength(1);
@@ -705,7 +696,6 @@ describe("A2A question control and causal propagation", () => {
       expect(gate).toHaveBeenCalledOnce();
       expect(provider.turnsServed).toBe(2);
       expect(result.stopReason).toBe("end_turn");
-      expect(result.authorizationRequired).toBeUndefined();
     },
   );
 });

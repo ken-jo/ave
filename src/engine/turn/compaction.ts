@@ -3,9 +3,11 @@ import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
 import type { ConversationLoop } from "../conversation-loop.js";
 import { subscriptionModelRefusesImages, supportsVision } from "../llm/vendor-capabilities.js";
 import { compactionModelSelection } from "../../shared/compaction-model.js";
+import { COUNT_PER_ESTIMATE, tokensFromCount } from "../request-input-projection.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import type { LLMSettings } from "../../data/settings-store.js";
 import { buildProvider, generateTextForRoute, providerMatchesActiveChatRuntime } from "./provider.js";
+import { conversationLlmSettings, conversationModelOverride } from "../conversation-route.js";
 import { systemSubagentLlmSettings } from "../system-subagent-route.js";
 import type { SystemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
@@ -44,6 +46,7 @@ import { createLogger } from "../../lib/logger.js";
 import { FALLBACK_CONTEXT_WINDOW } from "../../shared/model-host-policy.js";
 import {
   getPreflightThreshold,
+  getSummaryOutputLimit,
   getUsableContext,
   llmRouteCatalogAddress,
   resolveContextWindowForRoute,
@@ -56,6 +59,7 @@ import {
   type LlmRouteProviderPreset,
   type LlmRouteSettings,
 } from "../../shared/context-budget.js";
+import { CutOffAnswerError } from "../../shared/cut-off-answer.js";
 import { refreshRouteModelList } from "../llm/model-list.js";
 import type { ReasoningPlan } from "../llm/reasoning-plan.js";
 import type { SubscriptionChatRuntimeSelection } from "../../shared/subscription-runtime.js";
@@ -132,7 +136,7 @@ export function warnUnstatedReasoningOnce(
 
 // Probe unknown capacity without blocking preflight; only later budgets use the persisted answer.
 function probeRouteModelListInBackground(
-  self: ConversationLoop,
+  self: RouteRuntime,
   llm: LlmRouteSettings,
   presets: readonly LlmRouteProviderPreset[] | undefined,
   options: { evenIfFresh?: boolean } = {},
@@ -165,11 +169,11 @@ function safeReportedContextBudget(
 
 // Keep candidate and stale subscription models on one conservative child budget until capacity is verified.
 function hasPendingCodexProfileFallback(
-  self: ConversationLoop,
+  self: RouteRuntime,
   subscriptionRuntime: SubscriptionChatRuntimeSelection,
 ): boolean {
   if (subscriptionRuntime.provider !== "codex" || subscriptionRuntime.model === undefined) return false;
-  const activeChatRuntime = self.deps.settingsService.get("llm").activeChatRuntime;
+  const activeChatRuntime = conversationLlmSettings(self).activeChatRuntime;
   return activeChatRuntime?.kind === "subscription"
     && activeChatRuntime.provider === "codex"
     && activeChatRuntime.model !== subscriptionRuntime.model;
@@ -180,9 +184,13 @@ function wireEstimateRoute(self: ConversationLoop, budget: Pick<RuntimeContextBu
   return { ...(self.provider ? { vendor: self.provider.vendor } : {}), imageRoute: budget.imageTokenRoute };
 }
 
+/** What a route's limits are read from: a conversation as it runs, or as it would run on another route. */
+export type RouteRuntime = Pick<ConversationLoop, "deps" | "conversationRoute" | "lastReportedSubscriptionContextWindow">
+  & { readonly provider: { readonly subscriptionRuntime?: SubscriptionChatRuntimeSelection } | null };
+
 /** Whether the current route's model refuses image input: the predicate the transport applies on send. The turn's tool
  * list, preflight, manual compaction and request estimates all read it, so they see the request the wire sends. */
-export function currentRouteRefusesImageInput(self: ConversationLoop): boolean {
+export function currentRouteRefusesImageInput(self: RouteRuntime): boolean {
   // Without a selected model there is no route to judge, so nothing is withheld: the verdict is route-bound, never a default.
   const subscriptionRuntime = self.provider?.subscriptionRuntime;
   if (subscriptionRuntime) {
@@ -191,13 +199,13 @@ export function currentRouteRefusesImageInput(self: ConversationLoop): boolean {
   const budget = contextBudgetForCurrentRuntime(self);
   if (budget.model.trim().length === 0) return false;
   return !supportsVision(
-    self.deps.settingsService.get("llm").provider,
+    conversationLlmSettings(self).provider,
     budget.model,
     budget.inputModalities !== undefined ? { inputModalities: budget.inputModalities } : {},
   );
 }
 
-export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeContextBudget {
+export function contextBudgetForCurrentRuntime(self: RouteRuntime): RuntimeContextBudget {
   const subscriptionRuntime = self.provider?.subscriptionRuntime;
   if (subscriptionRuntime) {
     const model = subscriptionRuntime.model ?? "default";
@@ -255,14 +263,14 @@ export function contextBudgetForCurrentRuntime(self: ConversationLoop): RuntimeC
     };
   }
 
-  const llmSettings = self.deps.settingsService.get("llm");
+  const llmSettings = conversationLlmSettings(self);
   const provider = llmSettings.provider;
   // Engine preflight and UI fullness use the same route resolution.
   const installedProviderPresets =
     provider === "openai-compatible" && llmSettings.marketplaceProviderPresetId
       ? self.deps.settingsService.get("marketplace").installedProviderPresets
       : undefined;
-  const route = resolveContextWindowForRoute(llmSettings, installedProviderPresets, self.deps.modelOverride);
+  const route = resolveContextWindowForRoute(llmSettings, installedProviderPresets, conversationModelOverride(self));
   const model = route.model;
   const identity = `${provider}/${model}`;
   if (route.unresolvedCatalogModel !== undefined) warnUnresolvedCatalogModelOnce(identity, route.unresolvedCatalogModel);
@@ -303,7 +311,7 @@ export interface PreviousCompactionTurn {
   /** Where the turn's API route sent the chat; a subscription checks its own account. */
   route: SystemSubagentRouteIdentity | null;
   modelOverride: string | undefined;
-  budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource" | "imageTokenRoute">;
+  budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource" | "imageTokenRoute" | "contextWindow" | "contextWindowSource">;
   vendor: LLMVendor;
 }
 
@@ -333,12 +341,16 @@ function compactionReviewer(self: ConversationLoop, previous?: PreviousCompactio
               functionId: MODEL_CALL_FUNCTION_IDS.compaction,
               modelOverride,
               outputTokenLimit: generation.maxTokens,
+              rejectCutOff: generation.rejectCutOff,
+              strictLength: true,
+              installedProviderPresets: self.deps.settingsService.get("marketplace").installedProviderPresets,
             });
           }
           return cachedPrefix === undefined
-            ? self.generateCompactionText(text, generation.systemPrompt, generation.signal, generation.maxTokens)
+            ? self.generateCompactionText(text, generation.systemPrompt, generation.signal, generation.maxTokens, generation.rejectCutOff)
             : self.generateCompactionTextOnCachedPrefix(
               cachedPrefix as CachedChatRequest, text, generation.systemPrompt, generation.signal, generation.maxTokens,
+              generation.rejectCutOff,
             );
         },
       });
@@ -362,7 +374,7 @@ function withCachedPrefix(cachedPrefix: CompactionCachedPrefix | undefined): { c
 function compactionCachedPrefix(self: ConversationLoop, forced = false): CompactionCachedPrefix | undefined {
   const request = self.lastCachedChatRequest;
   if (!request || forced || !self.provider || request.chatProvider !== self.provider || !request.appendKeepsThinking) return undefined;
-  const llm = self.deps.settingsService.get("llm");
+  const llm = conversationLlmSettings(self);
   const selection = compactionModelSelection(llm, self.deps.settingsService.get("marketplace").installedProviderPresets);
   if (selection.model || selection.unavailableLabel) return undefined;
   if (!providerMatchesActiveChatRuntime(request.provider, llm)) return undefined;
@@ -378,11 +390,11 @@ function compactionCachedPrefix(self: ConversationLoop, forced = false): Compact
   return { coveredKeys: request.coveredKeys, prefixTokens, maxInputTokens: budget.usableContext, request };
 }
 
-function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryWireRoute"> {
-  const llm = self.deps.settingsService.get("llm");
+function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudget): Pick<CompactWithBoundaryArgs, "summaryInputTokens" | "summaryMaxTokens" | "summaryWireRoute"> {
+  const llm = conversationLlmSettings(self);
   const presets = self.deps.settingsService.get("marketplace").installedProviderPresets;
   const { model } = compactionModelSelection(llm, presets);
-  if (!model) return {};
+  if (!model) return summaryOutputLimit(chat);
   const summaryLlm = systemSubagentLlmSettings(self.deps.settingsService, model);
   const route = resolveContextWindowForRoute(summaryLlm, presets, model.model);
   const capacity = {
@@ -394,8 +406,31 @@ function compactionInputBudget(self: ConversationLoop, chat: RuntimeContextBudge
     summaryInputTokens: summaryRouteInputLimit(capacity) > summaryRouteInputLimit(chat)
       ? summaryRouteInputLimit(capacity)
       : Math.min(chat.preflight, capacity.preflight),
+    summaryMaxTokens: getSummaryOutputLimit(route.contextWindow, route.source),
     summaryWireRoute: { vendor: model.vendor, imageRoute: route.imageTokenRoute },
   };
+}
+
+/** A subscription that states no window keeps the recap limit: its models are large. */
+function summaryOutputLimit(
+  budget: Pick<RuntimeContextBudget, "contextWindow" | "contextWindowSource">,
+): Pick<CompactWithBoundaryArgs, "summaryMaxTokens"> {
+  return budget.contextWindow === undefined
+    ? {}
+    : { summaryMaxTokens: getSummaryOutputLimit(budget.contextWindow, budget.contextWindowSource) };
+}
+
+function summarizerIdentity(self: ConversationLoop, chatIdentity: string): string {
+  const { model } = compactionModelSelection(
+    conversationLlmSettings(self),
+    self.deps.settingsService.get("marketplace").installedProviderPresets,
+  );
+  return model ? JSON.stringify(model) : chatIdentity;
+}
+
+/** How much a request grows before an ineffective automatic compaction is tried again. */
+export function compactRearmGrowth(preflight: number): number {
+  return Math.max(1_000, Math.floor(preflight * 0.25));
 }
 
 function summaryRouteInputLimit(budget: Pick<RuntimeContextBudget, "usableContext" | "preflight" | "thresholdSource">): number {
@@ -415,7 +450,7 @@ async function compactAfterModelSwitch(
     return compactWithBoundary(args);
   }
   const selection = compactionModelSelection(
-    self.deps.settingsService.get("llm"),
+    conversationLlmSettings(self),
     self.deps.settingsService.get("marketplace").installedProviderPresets,
   );
   if (selection.model || selection.unavailableLabel) return compactWithBoundary(args);
@@ -427,6 +462,7 @@ async function compactAfterModelSwitch(
       memoryReviewer,
       cachedPrefix: undefined,
       summaryInputTokens: summaryRouteInputLimit(previous.budget),
+      summaryMaxTokens: summaryOutputLimit(previous.budget).summaryMaxTokens,
       summaryWireRoute: { vendor: previous.vendor, imageRoute: previous.budget.imageTokenRoute },
       requireStructuredSummary: true,
     });
@@ -644,6 +680,7 @@ export async function applyBoundaryToSession(
     acceptReplay?: () => void,
   ): Promise<void> {
     const sessionId = self.sessionId;
+    self.cutOffCompaction = undefined;
     queueMemoryHarvest(self, sessionId, messagesBefore, result.newHistory);
     // The rewrite below drops the first request from the transcript; an untitled conversation keeps the title it gave.
     try {
@@ -804,10 +841,22 @@ function tracePreflightGuard(
 
 /** Pair the local projection with the provider-calibrated context fill; cumulative billing is not context pressure. */
 function calibratedContextTokens(self: ConversationLoop, estimated: number): number {
-  const pendingInputDelta = self.lastContextInputProjectionTokens > 0
-    ? Math.max(0, estimated - self.lastContextInputProjectionTokens)
-    : 0;
-  return self.lastContextInputTokens > 0 ? self.lastContextInputTokens + pendingInputDelta : estimated;
+  if (self.lastContextInputTokens <= 0) return estimated;
+  if (self.lastContextInputProjectionTokens <= 0) return self.lastContextInputTokens;
+  return tokensFromCount(
+    self.lastContextInputTokens, self.lastContextInputProjectionTokens, Math.max(estimated, self.lastContextInputProjectionTokens),
+  );
+}
+
+/**
+ * What is held against the threshold: this model's own count where a complete one exists, else the larger of the estimate and the count.
+ * A count is taken as incomplete below half of its estimate; one that leaves out less than that cannot be told from a light count and decides.
+ */
+export function requestPressure(self: ConversationLoop, estimated: number): number {
+  const counted = calibratedContextTokens(self, estimated);
+  const complete = self.lastContextInputProjectionTokens > 0
+    && self.lastContextInputTokens >= self.lastContextInputProjectionTokens * COUNT_PER_ESTIMATE.min;
+  return complete ? counted : Math.max(estimated, counted);
 }
 
 /**
@@ -827,7 +876,7 @@ export function clearAgedToolResultsAtTurnStart(
   if (preflight <= 0) return;
   const estimated = projectionContext.estimateCurrent().totalTokens;
   const pass = clearAgedToolResults(self.history, {
-    requestTokens: Math.max(estimated, calibratedContextTokens(self, estimated)),
+    requestTokens: requestPressure(self, estimated),
     preflight,
     armedAbove: self.toolResultClearArmedAbove,
     // No request with reported cache use since the session started or resumed: nothing is known to be cached.
@@ -949,10 +998,16 @@ export async function runPreflightGuard(
     const requestProjection = projectionContext.estimateCurrent();
     const estimated = requestProjection.totalTokens;
     const contextTokensIn = calibratedContextTokens(self, estimated);
-    if (!forceRecover && !forceRateLimit && !forceImageCount && estimated < preflight && contextTokensIn < preflight) {
+    const pressure = requestPressure(self, estimated);
+    if (!forceRecover && !forceRateLimit && !forceImageCount && pressure < preflight) {
       tracePreflightGuard(self, "not-reached", "below-threshold", {
         threshold: preflight, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry, model: identity, estimated, contextTokensIn,
       });
+      return false;
+    }
+    const summarizer = summarizerIdentity(self, identity);
+    if (!forceRecover && !forceRateLimit && self.cutOffCompaction?.summarizer === summarizer && pressure < self.cutOffCompaction.armedAbove) {
+      tracePreflightGuard(self, "skipped", "summary-cut-off", { threshold: preflight, armedAbove: self.cutOffCompaction.armedAbove, estimated, contextTokensIn });
       return false;
     }
     const triggerSource: Exclude<CompactTriggerSource, "manual"> = forceRecover
@@ -968,6 +1023,8 @@ export async function runPreflightGuard(
       threshold: preflight, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry, model: identity, estimated, contextTokensIn,
     });
 
+    // The threshold in the measure of the estimate, which is all a shortened history can be sized with.
+    const preflightEstimate = pressure > 0 ? Math.floor(preflight * estimated / pressure) : preflight;
     self.isCompacting = true;
     // Notify before blocking summary generation so the renderer can show compact progress.
     callbacks?.onCompactStarted?.({
@@ -980,8 +1037,7 @@ export async function runPreflightGuard(
         `preflight: TRIGGER — source=${triggerSource} estimated=${estimated} contextTokensIn=${contextTokensIn} preflight=${preflight} (model=${identity}) → LLM compact #${self.compactNum + 1}`,
       );
       // Reduce token preservation under pressure; forced recovery uses zero token preserve but retains the turn floor.
-      const preflightPressure = Math.max(estimated, contextTokensIn);
-      const usagePct = preflight > 0 ? preflightPressure / preflight : 0;
+      const usagePct = preflight > 0 ? pressure / preflight : 0;
       const basePreserveRecentTokens = forceRecover || forceRateLimit || forceImageCount || usagePct >= 1.0
         ? 0
         : usagePct >= 0.8
@@ -1025,7 +1081,7 @@ export async function runPreflightGuard(
         self.lastContextInputTokens = contextTokensIn;
         self.lastContextInputProjectionTokens = estimated;
         // Nothing outside the protected rounds to summarize; their largest results can still become stubs.
-        const stubbed = stubToolResultsToFit(self, projectionContext, preflight);
+        const stubbed = stubToolResultsToFit(self, projectionContext, preflightEstimate);
         if (stubbed.length > 0) {
           self.tracer.step("COMPACTION_RESULT", { status: "stubbed", triggerSource, stubbedResults: stubbed.length });
           return true;
@@ -1048,7 +1104,7 @@ export async function runPreflightGuard(
       );
 
       // The summary cannot shrink the protected recent rounds; their largest results become stubs if still too big.
-      const stubbed = stubToolResultsToFit(self, projectionContext, preflight);
+      const stubbed = stubToolResultsToFit(self, projectionContext, preflightEstimate);
       log.info(
         `preflight: APPLIED — removed=${compactResult.removedCount} estimatedAfter=${compactResult.estimatedAfter} compactNum=${self.compactNum} stubbedResults=${stubbed.length}`,
       );
@@ -1073,6 +1129,10 @@ export async function runPreflightGuard(
       // Failed compaction leaves history and the chat turn intact; report a nonterminal maintenance notice.
       log.warn(`preflight: LLM compact failed — ${(err as Error).message}. Delegating to context_error safety net.`);
       self.tracer.step("COMPACTION_RESULT", { status: "error", triggerSource, message: (err as Error).message });
+      // The same model would most likely be cut off again, at the price of two requests a turn: wait for growth or another model.
+      if (err instanceof CutOffAnswerError) {
+        self.cutOffCompaction = { summarizer, armedAbove: pressure + compactRearmGrowth(preflight) };
+      }
       if (!abortSignal?.aborted) callbacks?.onError?.("Automatic compaction failed", undefined, undefined, "compaction");
       return false;
     } finally {

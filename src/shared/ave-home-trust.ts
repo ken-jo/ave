@@ -21,7 +21,7 @@ import { bindAveHomeAuthority, withAveHomeAuthorityLock } from "./ave-home-autho
 import { isWindowsPathKindHelperUnavailable, RESTART, windowsPathKindHelperUnavailable } from "./windows-path-kind-errors.js";
 import { isPendingAgentsMdEdit } from "./agents-md-contract.js";
 
-export type AveHomeTrustState = "fresh" | "bootstrapped:false" | "bootstrapped:true";
+type AveHomeTrustState = "fresh" | "bootstrapped:false" | "bootstrapped:true";
 
 interface ManifestEntry {
   /** The SHA-256 (hex) Ave last wrote or the user approved. */
@@ -695,7 +695,7 @@ function exists(path: string): boolean {
 }
 
 /** Every covered input present in `home`, in a stable order. */
-export function listAveHomeCoveredInputs(home: string): CoveredInput[] {
+function listAveHomeCoveredInputs(home: string): CoveredInput[] {
   const root = resolve(home);
   const found: CoveredInput[] = [];
   const keys = new Set<string>();
@@ -1055,7 +1055,7 @@ export function summarizeAveHomeInput(key: string, current: { bytes?: Buffer; fi
 }
 
 /** An ACL-only reason: the item's owner is fine and another account's access is what withdraws it, so its permissions can be repaired. */
-export function isAccessReason(reason: AveHomeTrustReason): reason is "foreign-access" | "foreign-read" {
+function isAccessReason(reason: AveHomeTrustReason): reason is "foreign-access" | "foreign-read" {
   return reason === "foreign-access" || reason === "foreign-read";
 }
 

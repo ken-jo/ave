@@ -11,6 +11,7 @@ import { SettingsService, settingsFilePath } from "../../data/settings-store.js"
 import { unavailableSecretEncryption } from "../../__tests__/support/host-runtime.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
+import { endDocumentEngineStandby, keepDocumentEngineStandby } from "../document-engine-standby.js";
 
 type Listener = (...args: unknown[]) => void;
 
@@ -153,6 +154,7 @@ await import("../app-shutdown.js");
 const appState = await import("../app-state.js");
 const approvalSurfaces = await import("../../permissions/approval-surface-registry.js");
 const { createWindow, getAppWindows, loadInitialMainInterface, loadMainInterface, rendererIndexUrl, showMainWindow, showStartupSplash } = await import("../main-window.js");
+const { APP_SHELL_DRAWN_SCRIPT } = await import("../interface-drawn.js");
 const { openNewMainWindow, showOrCreatePrimaryMainWindow } = await import("../app-tray.js");
 const { applyAppZoomLevel } = await import("../app-zoom.js");
 const browserWorkspace = await import("../browser/browser-workspace-desktop.js");
@@ -443,6 +445,24 @@ describe("main windows", () => {
       expect(window.destroyed).toBe(false);
       expect(window.hide).not.toHaveBeenCalled();
     } finally { appState.setAppShutdownStarted(false); }
+  });
+
+  it("ends the document engine that waits for a conversation of the closed window, not of another one", () => {
+    const [shown, other] = [open(), open()];
+    const contents = shown.webContents as never;
+    const close = (window: typeof shown) => { window.destroyed = true; window.emit("closed"); };
+    appState.setSessionContentsLookup(() => contents);
+    const stop = vi.fn();
+    try {
+      keepDocumentEngineStandby("shown", stop);
+      close(other);
+      expect(stop).not.toHaveBeenCalled();
+      close(shown);
+      expect(stop).toHaveBeenCalledOnce();
+    } finally {
+      appState.setSessionContentsLookup(null);
+      endDocumentEngineStandby(() => true);
+    }
   });
 
   it("updates the native ground from host theme changes and releases its subscription", async () => {
@@ -974,6 +994,15 @@ describe("main windows", () => {
       expect.stringMatching(/index\.html$/),
       { query: { aveWindow: "secondary" } },
     );
+  });
+
+  it("asks the loaded page whether the app shell was drawn", async () => {
+    const win = open();
+    const executeJavaScript = vi.fn(async () => undefined);
+    Object.assign(win.webContents, { executeJavaScript });
+    await loadMainInterface(win as never, "test");
+    expect(executeJavaScript).toHaveBeenCalledExactlyOnceWith(APP_SHELL_DRAWN_SCRIPT);
+    expect(executeJavaScript).toHaveBeenCalledAfter(win.loadFile);
   });
 
   it("lets a main window navigate only to the app document", () => {

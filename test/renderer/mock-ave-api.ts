@@ -302,6 +302,7 @@ export const DEFAULT_APP_INFO = {
   userDataPath: "/tmp/ave-test-user-data",
   startupSettings: { hardwareAcceleration: true, corpCaEnabled: true, corpCaCommonName: DEFAULT_CORP_CA_COMMON_NAME, corpCaDebugLog: false },
   bootCrashReportEndpoint: undefined,
+  bootLocalApi: false,
 };
 
 /** The terminal surface: every shell spawns, and output reaches the app through the `onData` listeners the app registered; a test drives them with `emitTerminalData` below. */
@@ -617,6 +618,13 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       cancel: vi.fn(async () => ({ ok: true })),
       uninstall: vi.fn(async () => ({ ok: true })),
     } as unknown as Mock,
+    localModels: {
+      status: vi.fn(async () => ({ ok: true, status: { server: "not-running", installed: [], owned: [], download: null, memoryBytes: 16 * 1024 ** 3, disk: null } })),
+      offers: vi.fn(async () => ({ ok: true, models: [], fetchedAt: "2026-01-01T00:00:00.000Z" })),
+      download: vi.fn(async () => ({ ok: false, error: "not-running" })),
+      cancel: vi.fn(async () => ({ ok: false, error: "not-running" })),
+      remove: vi.fn(async () => ({ ok: false, error: "not-running" })),
+    } as unknown as Mock,
     tour: overrides.tourStore ? storedTour(overrides.tourStore, tourStartHandlers) : {
       getState: vi.fn(async () => ({
         ok: true,
@@ -763,6 +771,20 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       return made;
     }),
     chatGroupRelease,
+    orchestrator: vi.fn(async (): ReturnType<AveApi["orchestrator"]> => ({ ok: true, settings: { mode: "same", raise: true }, proposedEasy: null })),
+    orchestratorSet: vi.fn(async (settings: Parameters<AveApi["orchestratorSet"]>[0]): ReturnType<AveApi["orchestratorSet"]> => ({ ok: true, settings })),
+    safetyFilter: vi.fn(async (): ReturnType<AveApi["safetyFilter"]> => ({ ok: true, settings: { on: false, web: true, extensions: true, hideFrom: 0.85, unchecked: "pass" } })),
+    safetyFilterSet: vi.fn(async (settings: Parameters<AveApi["safetyFilterSet"]>[0]): ReturnType<AveApi["safetyFilterSet"]> => ({ ok: true, settings })),
+    agentSetupExport: vi.fn(async (): ReturnType<AveApi["agentSetupExport"]> => ({ ok: true, saved: true, leftOut: 0 })),
+    agentSetupImport: vi.fn(async (): ReturnType<AveApi["agentSetupImport"]> => ({ ok: true, setup: null })),
+    heldResult: vi.fn(async (): ReturnType<AveApi["heldResult"]> => ({ ok: false, error: "held-result-gone" })),
+    heldResultAnswer: vi.fn(async (): ReturnType<AveApi["heldResultAnswer"]> => ({ ok: false, error: "held-result-gone" })),
+    decisionModels: vi.fn(async (): ReturnType<AveApi["decisionModels"]> => ({ ok: true, models: [] })),
+    chatRoute: vi.fn(async (): ReturnType<AveApi["chatRoute"]> => ({ ok: false, error: "invalid-args" })),
+    // A conversation without a model of its own and no orchestrator: the composer shows Settings.
+    chatConversationModel: vi.fn(async (): ReturnType<AveApi["chatConversationModel"]> => ({ ok: false, error: "unavailable" })),
+    chatConversationModelSet: vi.fn(async (): ReturnType<AveApi["chatConversationModelSet"]> => ({ ok: true })),
+    onChatConversationModelChanged: vi.fn(() => () => undefined),
     chatQueueInput: primaryInput.chatQueueInput,
     onChatQueueUpdated: primaryInput.onChatQueueUpdated,
     captureUserKeyboardIntent: vi.fn(() => ({ inputOrigin: "user-keyboard", token: "mock-user-intent" })),
@@ -975,15 +997,16 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       error: "production-disabled",
     })),
     openExternalUrl: vi.fn(async () => ({ ok: true })),
-    window: {
-      openHtmlPreview: vi.fn(async () => ({ ok: true, windowId: 2 })),
-    },
 
     getRecentNotes: vi.fn(async () => []),
 
     getUsageDailySummary: vi.fn(async () => ({ ok: false, error: "mock-unavailable" })),
     getPricingOverrides: vi.fn(async () => []),
     getAppInfo: vi.fn(async () => appInfo),
+    getErrorReportContext: vi.fn(async (scope: import("../../src/shared/error-report.js").ErrorReportScope): Promise<import("../../src/shared/error-report.js").ErrorReportContextResult> =>
+      scope !== "current"
+        ? { ok: true, context: null }
+        : { ok: true, context: { version: "0.17.0", platform: "darwin", osVersion: "15.5", arch: "arm64", lines: [] } }),
     relaunchApp: vi.fn(async (): Promise<import("../../src/shared/app-relaunch.js").AppRelaunchResult> => ({ ok: true })),
     checkForAppUpdates: vi.fn(async (): Promise<import("../../src/shared/restart-settings.js").AppUpdateCheckResult> => ({ ok: true })),
     // Routine API
@@ -1161,7 +1184,8 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
       onChanged: vi.fn(() => () => undefined),
     },
     tailnetObserver: { snapshot: vi.fn(async () => ({ ok: false, error: "observer-unavailable" })) },
-    tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })) },
+    ownComputers: { snapshot: vi.fn(async () => ({ ok: false, error: "own-computers-unavailable" })), givenJobs: vi.fn(async () => []), onChanged: vi.fn(() => () => {}) },
+    tailnetSharing: { snapshot: vi.fn(async () => ({ ok: false, error: "tailnet-sharing-unavailable" })), onChanged: vi.fn(() => () => {}) },
     getUsageRange: vi.fn(async () => { throw new Error("Usage fixture unavailable"); }),
   });
   api.starredAdd = api.addStarred;

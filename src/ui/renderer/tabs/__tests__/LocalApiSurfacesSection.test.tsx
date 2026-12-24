@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import { LocalApiSurfacesSection } from "../LocalApiSurfacesSection.js";
+import { SECTION_SETTING_CONTROLS } from "../../settings-modified.js";
 
 const getSettings = vi.fn();
 const updateSettings = vi.fn();
@@ -36,29 +37,30 @@ afterEach(() => {
 });
 
 describe("LocalApiSurfacesSection", () => {
-  it("offers all four gates a packaged app had no way to reach", async () => {
+  it("offers the gates a packaged app had no way to reach, and no switch for remote agents even while one is saved on", async () => {
+    getSettings.mockResolvedValue({ system: {}, features: { a2aRemoteRouting: true, a2aRemoteReceiver: true } });
     render(<LocalApiSurfacesSection />);
 
     for (const id of [
       "local-api-surfaces-local-api",
       "local-api-surfaces-a2a-loopback",
-      "local-api-surfaces-a2a-remote-routing",
-      "local-api-surfaces-a2a-remote-receiver",
     ]) {
       await waitFor(() => expect(screen.getByTestId(id)).toBeTruthy());
     }
+    expect(screen.getAllByRole("switch")).toHaveLength(2);
+    expect(SECTION_SETTING_CONTROLS["remote-local-api"]?.map(({ path }) => path)).toEqual(["system.localApiServer", "features.a2aLoopbackServer"]);
     // The gates are read once at boot, so the section must not imply the surface came up the moment the switch moved.
     expect(screen.getByTestId("local-api-surfaces-restart-note")).toBeTruthy();
   });
 
   it("writes only the settings key behind the switch that moved", async () => {
     render(<LocalApiSurfacesSection />);
-    const toggle = await screen.findByTestId("local-api-surfaces-a2a-remote-routing");
+    const toggle = await screen.findByTestId("local-api-surfaces-a2a-loopback");
 
     fireEvent.click(toggle);
 
     await waitFor(() => expect(updateSettings).toHaveBeenCalledWith({
-      features: { a2aRemoteRouting: true },
+      features: { a2aLoopbackServer: true },
     }));
   });
 
@@ -99,8 +101,6 @@ describe("LocalApiSurfacesSection", () => {
     ).toBe("true"));
     expect(screen.getByTestId("local-api-surfaces-a2a-loopback").getAttribute("aria-checked"))
       .toBe("true");
-    expect(screen.getByTestId("local-api-surfaces-a2a-remote-routing").getAttribute("aria-checked"))
-      .toBe("false");
   });
 
   it("says why a switched-on remote gate did not start, instead of reading it as off", async () => {
@@ -116,9 +116,6 @@ describe("LocalApiSurfacesSection", () => {
     expect(notice.textContent).toContain("did not start this launch");
     expect(notice.textContent).toContain("have not been provisioned");
     expect(notice.textContent).not.toContain("turned off");
-    // The owner's switch still reads as they set it.
-    expect(screen.getByTestId("local-api-surfaces-a2a-remote-routing").getAttribute("aria-checked"))
-      .toBe("true");
   });
 
   it("names an unclassified start failure by its code rather than guessing", async () => {
@@ -135,7 +132,7 @@ describe("LocalApiSurfacesSection", () => {
     expect(screen.queryByTestId("local-api-surfaces-remote-a2a-restart-pending")).toBeNull();
 
     remoteA2aStatus.mockResolvedValue({ ok: false, error: "a2a-remote-disabled", restartPending: true });
-    fireEvent.click(screen.getByTestId("local-api-surfaces-a2a-remote-routing"));
+    fireEvent.click(screen.getByTestId("local-api-surfaces-a2a-loopback"));
 
     const notice = await screen.findByTestId("local-api-surfaces-remote-a2a-restart-pending");
     expect(notice.textContent).toContain("Restart Ave");
@@ -164,7 +161,7 @@ describe("LocalApiSurfacesSection", () => {
 it('restores security toggle state and permits retry after an IPC rejection', async () => {
   updateSettings.mockRejectedValueOnce(new Error('Disconnected host'));
   render(<LocalApiSurfacesSection />);
-  const toggle = await screen.findByTestId('local-api-surfaces-a2a-remote-routing');
+  const toggle = await screen.findByTestId('local-api-surfaces-a2a-loopback');
   await waitFor(() => expect(toggle).not.toBeDisabled());
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
@@ -176,11 +173,11 @@ it('restores security toggle state and permits retry after an IPC rejection', as
 });
 
 it('reconciles a persisted reset broadcast without remounting the security section', async () => {
-  getSettings.mockResolvedValue({ system: {}, features: { a2aRemoteRouting: true } });
+  getSettings.mockResolvedValue({ system: {}, features: { a2aLoopbackServer: true } });
   render(<LocalApiSurfacesSection />);
-  const toggle = await screen.findByTestId('local-api-surfaces-a2a-remote-routing');
+  const toggle = await screen.findByTestId('local-api-surfaces-a2a-loopback');
   await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'true'));
-  act(() => requiredFixture(broadcastSettings)({ system: {}, features: { a2aRemoteRouting: false } }));
+  act(() => requiredFixture(broadcastSettings)({ system: {}, features: { a2aLoopbackServer: false } }));
   await waitFor(() => expect(toggle).toHaveAttribute('aria-checked', 'false'));
   expect(updateSettings).not.toHaveBeenCalled();
 });

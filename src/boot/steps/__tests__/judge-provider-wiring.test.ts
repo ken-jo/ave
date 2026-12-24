@@ -8,6 +8,7 @@ import { unusedNetworkFetch } from "../../../__tests__/support/network-fetch-stu
 import { PermissionManager } from "../../../permissions/permission-manager.js";
 import type { JudgeModelRef, JudgeSettings } from "../../../permissions/judge/judge-settings.js";
 import type { LLMProvider } from "../../../engine/llm/types.js";
+import type { LLMSettings } from "../../../data/settings-store.js";
 import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
 import { getLlmVendorSettings, llmVendorModelOptions } from "../../../shared/llm-vendor-defaults.js";
 import { systemSubagentRouteIdentity } from "../../../shared/system-subagent-model.js";
@@ -16,10 +17,12 @@ type ReviewerDeps = {
   readActiveLlm: () => { provider: string; model: string; baseUrl?: string };
   streamProviderFor: (vendor: string) => LLMProvider | null;
   selectedModel?: { label: string; available: boolean };
+  selectedModelLlm?: () => LLMSettings;
 };
 
 type JudgeDeps = {
   providerForModel: (model: JudgeModelRef) => LLMProvider | null;
+  llmForModel: (model: JudgeModelRef) => LLMSettings;
   selectedModelCacheScope: (model: JudgeModelRef) => Record<string, unknown>;
   networkFetch: typeof unusedNetworkFetch;
   settings: JudgeSettings;
@@ -137,6 +140,8 @@ describe("judge configured provider wiring", () => {
       expect(lastJudge().providerForModel(selected)).toBe(provider);
       expect(createProvider).toHaveBeenLastCalledWith(expect.objectContaining({ baseUrl: selectedPreset.baseUrl, apiKey: "review-route-secret" }));
       expect(lastJudge().selectedModelCacheScope(selected)).toEqual(initialScope);
+      expect(lastReviewer().selectedModelLlm?.().marketplaceProviderPresetId).toBe(selectedPreset.providerId);
+      expect(lastJudge().llmForModel(selected).marketplaceProviderPresetId).toBe(selectedPreset.providerId);
       expect(settingsService.getSecret).not.toHaveBeenCalledWith("llm.apiKey.openai-compatible");
       expect(context.subscriptionProviderFactory).not.toHaveBeenCalled();
 

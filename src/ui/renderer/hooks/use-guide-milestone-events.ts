@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { GuideMilestoneId } from "../../../shared/tour-contract.js";
-import { onKnowledgeViewShown, onReplyShown, onToolTabShown } from "../onboarding/guide-signals.js";
+import { onKnowledgeViewShown, onModelByTaskOn, onReplyShown, onToolTabShown } from "../onboarding/guide-signals.js";
 
 interface GuideMilestoneEventsInput {
   completeMilestone: (id: GuideMilestoneId) => void;
@@ -23,6 +23,8 @@ export function useGuideMilestoneEvents({ completeMilestone, providerReady }: Gu
 
   useEffect(() => onToolTabShown(() => completeMilestone("first-tool-tab")), [completeMilestone]);
   useEffect(() => onKnowledgeViewShown(() => completeMilestone("first-knowledge-view")), [completeMilestone]);
+
+  useEffect(() => onModelByTaskOn(() => completeMilestone("model-by-task")), [completeMilestone]);
 
   // Each pane and the side chat report a finished reply once they show it; a stop, failure or bare completion is no reply.
   useEffect(() => onReplyShown(() => completeMilestone("first-reply")), [completeMilestone]);

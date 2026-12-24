@@ -2925,10 +2925,8 @@ returns malformed output, the host fails closed:
 - headless calls deny only after review falls back to a human card, with no-retry guidance;
 - structured reviewer events identify the failure category.
 
-A windowless host reports `authorization-required` only after a completed
-policy outcome actually needs human consent. Missing reviewer wiring, timeout,
-malformed output, and provider failure remain ordinary failed assessments;
-exit `77` does not claim that approval can repair them.
+A windowless host refuses a call that needs a person, tells the model why, and
+the turn goes on. Exit `77` means only that nothing could run at all.
 
 An unavailable or failed assessment does not prevent the user from remembering
 an ordinary request. The approval gate derives `persistentAllowAllowed` from

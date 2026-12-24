@@ -58,7 +58,7 @@ afterAll(async () => {
 describe("collectFiles skip path", () => {
   it("skips a subfolder the OS refuses with EPERM and reports it", async () => {
     refuse.set(join(base, "locked"), { op: "readdir", code: "EPERM" });
-    const listed = await collectFiles(base, 1_000);
+    const listed = await collectFiles(base, { pattern: "**/*", limit: 1_000 });
     expect(listed.ok).toBe(true);
     if (!listed.ok) return;
     expect(listed.value.files.map((file) => file.relativePath).sort()).toEqual(["gone/old.txt", "src/main.ts", "src/vanished.ts"]);
@@ -68,7 +68,7 @@ describe("collectFiles skip path", () => {
   it("skips a subfolder and a file deleted mid-walk (ENOENT)", async () => {
     refuse.set(join(base, "gone"), { op: "readdir", code: "ENOENT" });
     refuse.set(join(base, "src", "vanished.ts"), { op: "stat", code: "ENOENT" });
-    const listed = await collectFiles(base, 1_000);
+    const listed = await collectFiles(base, { pattern: "**/*", limit: 1_000 });
     expect(listed.ok).toBe(true);
     if (!listed.ok) return;
     expect(listed.value.files.map((file) => file.relativePath).sort()).toEqual(["locked/secret.txt", "src/main.ts"]);
@@ -77,14 +77,14 @@ describe("collectFiles skip path", () => {
 
   it("still fails when the root itself is refused or gone", async () => {
     refuse.set(base, { op: "readdir", code: "EPERM" });
-    expect((await collectFiles(base, 1_000)).ok).toBe(false);
+    expect((await collectFiles(base, { pattern: "**/*", limit: 1_000 })).ok).toBe(false);
     refuse.set(base, { op: "readdir", code: "ENOENT" });
-    expect((await collectFiles(base, 1_000)).ok).toBe(false);
+    expect((await collectFiles(base, { pattern: "**/*", limit: 1_000 })).ok).toBe(false);
   });
 
   it("still fails on an error that is not a refusal or a race", async () => {
     refuse.set(join(base, "locked"), { op: "readdir", code: "EIO" });
-    expect((await collectFiles(base, 1_000)).ok).toBe(false);
+    expect((await collectFiles(base, { pattern: "**/*", limit: 1_000 })).ok).toBe(false);
   });
 
   it("fails the whole glob on EIO between the first match and the extra match", async () => {
@@ -232,7 +232,7 @@ describe("glob_files across directories", () => {
       mkdirSync(dir);
       for (let j = 49; j >= 0; j--) writeFileSync(join(dir, `file-${j}.ts`), "x");
     }
-    const listed = await collectFiles(root, 50_000);
+    const listed = await collectFiles(root, { pattern: "**/*", limit: 50_000 });
     if (!listed.ok) throw new Error(listed.error.output);
     full = listed.value.files.map(file => file.relativePath);
     expect(full).toHaveLength(300);

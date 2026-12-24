@@ -66,7 +66,7 @@ export function makeBasicConversationLoopDeps(
     settingsService: { get: () => fakeLlmSettings(), getSecret: () => "test-key" },
     systemPromptBuilder: { build: () => "system" },
     toolRegistry: new ToolRegistry(),
-    memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession: () => {}, listSessions: () => [] } },
+    memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession: () => {}, listSessions: () => [], loadSessionMetadata: () => null } },
     ...makeConversationPermissionDeps(),
     ...overrides,
   } as unknown as ConversationLoopDeps;

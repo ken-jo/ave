@@ -1,3 +1,5 @@
+import { reasonToLeave, refusesImages, type StuckWatch } from "../orchestrator.js";
+import type { LeaveReason } from "../../shared/orchestrator.js";
 import type { ApprovalPort } from "../../permissions/approval-gate.js";
 import { MODEL_CALL_FUNCTION_IDS } from "../telemetry/model-call-ids.js";
 import { browserHandbacks } from "../browser-handbacks.js";
@@ -13,7 +15,8 @@ import {
 import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
 import { hostContextBaseline, hostPartsPatch, latestSystemPromptSha256, SKILL_MEMORY_KEY, systemPromptSha256, turnContextBaseline } from "./host-parts.js";
 import { renderTurnContext } from "../../prompts/turn-context.js";
-import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { NO_APPROVER_MESSAGE, otherPrincipalFloor } from "../../permissions/decision-pipeline.js";
+import { isUnattendedTurn, turnExtensionPolicyContext, turnFloor } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
 import type { CachedChatRequest, GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
@@ -21,7 +24,7 @@ import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendo
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
-import type { ChatInputOrigin } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, type ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RequestAnchor } from "../../tools/pipeline/rationale-control.js";
@@ -52,8 +55,9 @@ import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
-import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
-import { contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
+import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
+import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type floorComesFromFileReads, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
+import { compactRearmGrowth, contextBudgetForCurrentRuntime, requestPressure, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
@@ -61,7 +65,7 @@ import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
 import { isStagedTurnSource, parseStagedEnvelope } from "../../shared/staged-origins.js";
-import { clearTurnDenials } from "../../tools/pipeline/turn-denials.js";
+import { clearTurnDenials, clearUnansweredInTurn, UNANSWERED_REPEAT_LIMIT } from "../../tools/pipeline/turn-denials.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
 import { MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
@@ -70,15 +74,16 @@ import { apiRoundLlmSettings } from "./round-llm-settings.js";
 import { planReasoning } from "../llm/reasoning-plan.js";
 import { activeModelCatalog } from "../../shared/model-catalog/active.js";
 import type { ContextWindowSource } from "../../shared/context-budget.js";
+import type { ImageTokenRoute } from "../../shared/multimodal-token-estimate.js";
+import { backgroundOutputTokenLimitWithRoom, type OutputRoomRoute } from "../llm/output-token-limit.js";
+import { estimateRequestInputProjection } from "../request-input-projection.js";
 import type { RunModelSettings } from "../../shared/run-model-settings.js";
 import {
   resolveModelPricing,
   type ModelPricingRoute,
   type ResolvedModelPricing,
-  type ServedPricingRoute,
-  type ServedRouteEvidence,
 } from "../../shared/model-pricing.js";
-import { configuredEndpointId } from "../llm/pricing.js";
+import { servedPricingRoute } from "../llm/pricing.js";
 import { resolvePricingOverrides, type PricingOverride } from "../../shared/pricing-overrides.js";
 import { isA2AQuestionInputRequiredControl } from "../../tools/agent-send.js";
 import {
@@ -88,19 +93,15 @@ import {
 } from "../a2a-agent-message-envelope.js";
 import { createSubscriptionUsageCollector, recordSubscriptionRoundTelemetry } from "./subscription-usage-telemetry.js";
 import { errorMessage } from "../../shared/error-message.js";
+import { isConnectionFailure } from "../llm/error-classifier.js";
 import { directoryInstructionsForToolResult, liveDirectoryInstructions } from "./directory-instructions.js";
 import { toolResultContentReachesWire } from "../wire-serialize.js";
 import { stripRoutineSummary } from "../../shared/routine-summary.js";
 import { toolResultCaps } from "../../shared/tool-result-trim.js";
+import { conversationLlmSettings, conversationModelOverride } from "../conversation-route.js";
 import type { TurnMemoryUse } from "../../prompts/system-prompt-builder.js";
 import type { MemoryTurnQuery } from "../../memory/memory-manager.js";
-import {
-  authorizationRequiredStateOf,
-  issueAuthorizationRequiredControl,
-  type AuthorizationRequiredControl,
-  type AuthorizationRequiredState,
-  type UnattendedTurnAuthority,
-} from "../../shared/authorization-required.js";
+import type { UnattendedTurnAuthority } from "../../shared/authorization-required.js";
 
 const log = createLogger("ave");
 
@@ -123,7 +124,6 @@ const MAX_TOOL_SCHEMA_DROPS_PER_TURN = 5;
 // A few recoverable tool failures do not justify an early progress notification.
 const PROGRESS_NUDGE_TOOL_ERROR_THRESHOLD = 3;
 // Retry ineffective compaction only after substantial new growth can produce a different boundary.
-const ROUND_COMPACT_REARM_GROWTH_FACTOR = 0.25;
 // Images from earlier turns become a placeholder at the turn boundary; inside a turn they stay, so a long screenshot
 // turn compacts before it reaches the smallest documented per-request image limit (Claude: 100 images on models with
 // a 200k-token window, platform.claude.com/docs/en/build-with-claude/vision), at the same 0.8 fill as the token preflight.
@@ -131,6 +131,9 @@ const REQUEST_IMAGE_COMPACT_THRESHOLD = 80;
 // The bound itself does not depend on compaction: when compaction cannot run or leaves the request at the threshold, the
 // oldest images become the placeholder down to this count, one declared prefix break that leaves room for 10 more.
 const REQUEST_IMAGE_PLACEHOLDER_TARGET = 70;
+
+/** Conversations in which a command contacted a host or ran without isolation. */
+const loopsWithOtherCommandContent = new WeakSet<object>();
 
 export async function queryLoop(
   self: LoopContext,
@@ -156,14 +159,23 @@ export async function queryLoop(
       permissionUserIntent?: string;
       rolePrompt?: ActiveRolePrompt;
       onMemoryCaptureTaint?: (reason: "staged-guidance" | "external-tool-result") => void;
-      onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string }) => void;
+      onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string; fromFileReads?: boolean }) => void;
       memoryQuery?: MemoryTurnQuery;
       /** The user message that opened this turn; anchors memory use rows. */
       turnMessageId?: string;
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
       isMemoryWriteTainted?: () => boolean;
+      /** Rule "Work after reading": the run-turn facts of {@link onlyFileReadsAddedContent} joined with the loop's current ones. */
+      onlyFileReadsAddedContent?: (current: Pick<Parameters<typeof onlyFileReadsAddedContent>[0],
+        "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookOtherContent">) => boolean;
+      /** Rule "Reading in Allow mode": the run-turn facts of {@link floorComesFromFileReads} joined with the loop's current ones. */
+      floorComesFromFileReads?: (current: Pick<Parameters<typeof floorComesFromFileReads>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookExternalContent">) => boolean;
       /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
       isMemoryExternalToolResult?: () => boolean;
+      /** Set while the conversation may still move up to the model for hard tasks. */
+      stuckWatch?: StuckWatch;
+      /** Set while the turn runs on an easy model the orchestrator chose: moves it to the hard one, true when it did. */
+      leaveEasy?: (reason: LeaveReason) => Promise<boolean>;
       onStopHook?: (state: { toolCount: number; stopHookActive: boolean }) => Promise<string | undefined>;
     },
   ): Promise<{
@@ -174,7 +186,6 @@ export async function queryLoop(
     usage?: TokenUsage;
     stopReason?: TurnStopReason;
     inputRequired?: TurnInputRequired;
-    authorizationRequired?: AuthorizationRequiredState;
     usageByModel: TokenUsageByModel[];
     subscriptionUsage: ReturnType<typeof createSubscriptionUsageCollector>["values"];
     vendorProvider?: LLMVendor;
@@ -185,11 +196,11 @@ export async function queryLoop(
   }> {
     // What history stores of an answer. A routine loop keeps its <summary> block out of the conversation; the turn's return keeps it.
     const storedText = (text: string, partial = false): string => (self.deps.stripRoutineSummary ? stripRoutineSummary(text, { partial }) : text);
-    const llmSettings = self.deps.settingsService.get("llm");
-    const modelOverride = self.deps.modelOverride;
+    const llmSettings = conversationLlmSettings(self);
+    const modelOverride = conversationModelOverride(self);
     const route = apiRouteIdentity(self.deps.settingsService, llmSettings);
     const activeRuntime: ActiveRuntimeStreamGuard = {
-      getLlm: () => self.deps.settingsService.get("llm"),
+      getLlm: () => conversationLlmSettings(self),
       onMismatch: () => self.abortCurrentTurn(new Error("active chat route became unavailable")),
     };
     const storedBlock = getLlmVendorSettings(
@@ -316,7 +327,6 @@ export async function queryLoop(
         usage?: TokenUsage;
         stopReason?: TurnStopReason;
         inputRequired?: TurnInputRequired;
-        authorizationRequired?: AuthorizationRequiredState;
       },
     ) => ({
       ...result,
@@ -338,13 +348,28 @@ export async function queryLoop(
     });
     // A fallback model answered the current round: its cache is not the one the chat route keeps.
     let roundFellBack = false;
+    // Whether the turn already has something of an answer. Until then it may start over on another model.
+    let answered = false;
+    let unreachable = false;
+    let triesUsedUp = false;
+    // The turn starts over: everything above and below is bound to the route, so the loop is entered anew instead of changed.
+    const startOver = () => queryLoop(self, initialSystemPrompt, scope, callbacks, abortSignal, overlayTriggerOrigin,
+      { ...bounds, leaveEasy: undefined, stuckWatch: undefined });
     const turnProvider = self.provider instanceof FallbackProvider
       ? self.provider.withCallbacks({
         onAttempt: (provider, params) => callbacks?.onModelAttempt?.({
           provider, model: params.model, catalogModel: params.catalogModel,
         }),
         onFallback: callbacks?.onFallback,
+        get givesUpOn() {
+          return bounds.leaveEasy && !answered
+            ? (error: unknown) => {
+              unreachable = isConnectionFailure(errorMessage(error));
+              return unreachable || refusesImages(errorMessage(error));
+            } : undefined;
+        },
         onStatus: (status) => {
+          if (status.phase === "attempt") triesUsedUp = status.attempt === status.maxAttempts;
           if (status.phase === "fallback") {
             turnModelSettings = undefined;
             roundFellBack = true;
@@ -474,6 +499,10 @@ export async function queryLoop(
       recorded: new Set<string>(),
     };
     let toolTrustOrigin = bounds.toolTrustOrigin;
+    // Kept apart from the rows: compaction can drop the row that shows it.
+    let tookOtherContent = false;
+    let tookExternalContent = false;
+    const onOtherCommandContent = (): void => { tookOtherContent = true; loopsWithOtherCommandContent.add(self); };
     // Staged origin only tightens; non-user guidance forces remaining write, shell, and network calls to ask.
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
@@ -488,6 +517,7 @@ export async function queryLoop(
       && self.sessionKind === "main" && self.deps.headless !== true && self.deps.approvalSurface !== "unavailable"
       && bounds.unattendedAuthority === undefined && !execTurnRequested(process.argv);
     let firstBrowserResultId: string | undefined;
+    wakeSafetyFilter(self.deps);
     // Tool result rows stay built inside history.appendToolResult (the host-terminal chokepoint);
     // this only records which committed row was the round's first browser result.
     const noteFirstBrowserResult = (toolName: string | undefined, result: { meta: { messageId: string } }) => {
@@ -500,16 +530,17 @@ export async function queryLoop(
         ? bounds.a2aCausalContext
         : undefined;
     if (activeA2ACausalContext) toolTrustOrigin = "agent-message";
+    const isFloorFromFileReads = (): boolean => bounds.floorComesFromFileReads?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookExternalContent }) === true;
     const refreshExtensionPolicy = (): void => {
       const inherited = turnExtensionPolicyContext.getStore();
       const otherPrincipal = otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix) || isStagedTurnSource(stagedOrigin);
       turnExtensionPolicyContext.enterWith(Object.freeze({
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks !== false,
-        floor: inherited?.floor ?? (otherPrincipal ? { code: "other-principal" as const, reason: activeApprovalReasonPrefix ?? "This principal requires local approval for the action." } : undefined),
+        floor: turnFloor(inherited?.floor, otherPrincipal ? otherPrincipalFloor(activeApprovalReasonPrefix ?? "This principal requires local approval for the action.", isFloorFromFileReads()) : undefined),
         overlayTriggerOrigin: stagedOrigin,
       }));
-      bounds.onPermissionProvenanceChanged?.({ toolTrustOrigin, overlayTriggerOrigin: stagedOrigin, approvalReasonPrefix: activeApprovalReasonPrefix });
+      bounds.onPermissionProvenanceChanged?.({ toolTrustOrigin, overlayTriggerOrigin: stagedOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, fromFileReads: isFloorFromFileReads() });
     };
     refreshExtensionPolicy();
 
@@ -524,10 +555,7 @@ export async function queryLoop(
       self.deps.settingsService.get("chat").progressNudgeRounds;
     // Re-arm only after sufficient growth following an ineffective in-turn compaction.
     let roundCompactArmedAbove = 0;
-    const roundCompactRearmGrowth = Math.max(
-      1_000,
-      Math.floor(runtimeContextBudget.preflight * ROUND_COMPACT_REARM_GROWTH_FACTOR),
-    );
+    const roundCompactRearmGrowth = compactRearmGrowth(runtimeContextBudget.preflight);
     // Accumulate raw continuation text and reasoning; append and notify once for the final merged answer.
     let continuationsRun = 0;
     let continuationCarryText = "";
@@ -653,7 +681,7 @@ export async function queryLoop(
         self.history.restore(withoutImages, "image-placeholder");
         // The placeholder rewrites what those rows sent, so later replayed thinking no longer matches its prefix.
         const firstChanged = self.history.getMessages()[withoutImages.findIndex((row, index) => row !== withImages[index])];
-        // An earlier turn can end with its tool round still open (the authorization-required exit adds no assistant row).
+        // An earlier turn can end with its tool round still open (one that ends with a question adds no assistant row).
         if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged, { keepOpenToolRound: keepOpenToolRound() });
         // The last request carried those images; it can no longer be repeated as a prefix, so its bytes are let go.
         self.rememberCachedChatRequest(undefined);
@@ -669,7 +697,7 @@ export async function queryLoop(
       if (self.lastSentSystemPromptSha256 === undefined || self.lastSentSystemPromptSha256 === sha || sha === withheldForSha) return;
       withheldForSha = sha;
       const first = self.history.getMessages()[0];
-      // A round can be open at turn start too: the authorization-required exit ends a turn on a tool
+      // A round can be open at turn start too: one that ends with a question stops on a tool
       // result without an assistant row, so the next user row joins that result. A no-op when no round is open.
       const withheld = first ? self.history.withholdReplayedThinkingAfter(first, { keepOpenToolRound: keepOpenToolRound() }) : 0;
       decide({ kind: "system_prompt.changed", branch, data: { withheldThinking: withheld } });
@@ -719,6 +747,16 @@ export async function queryLoop(
           messages: request.messages,
           onResponse: () => commitRequestHandbacks(request),
           ...(apiRound?.modelCapabilities !== undefined ? { modelCapabilities: apiRound.modelCapabilities } : {}),
+          ...(modelSettingsBase === undefined ? {} : {
+            route: {
+              vendor: llmSettings.provider,
+              contextWindow: modelSettingsBase.contextWindow.tokens,
+              source: modelSettingsBase.contextWindow.source,
+              ...(runtimeContextBudget.baseUrl !== undefined ? { baseUrl: runtimeContextBudget.baseUrl } : {}),
+              output: modelSettingsBase.output,
+              imageTokenRoute: runtimeContextBudget.imageTokenRoute,
+            },
+          }),
           ...(abortSignal ? { abortSignal } : {}),
         });
         turnUsage = mergeFinalizeUsage(turnUsage, finalized);
@@ -890,6 +928,7 @@ export async function queryLoop(
             toolErrors: toolErrorsRun,
           },
         });
+        if (progressNudgeBranch === "cadence") bounds.stuckWatch?.progressNote();
         toolErrorsAtLastProgressNudge = toolErrorsRun;
         roundIndexAtLastProgressNudge = roundIndex;
       }
@@ -920,6 +959,13 @@ export async function queryLoop(
           pendingBuiltinNotice = "";
         }
         if (progressNudgeText !== undefined) texts.push(progressNudgeText);
+        // Results the safety filter held back and the person chose to show. As outside content they weigh on memory like the first time.
+        const shownResults = await shownResultTexts(effectiveSessionId, turnToolResultTokenCap);
+        if (lastRow && shownResults.texts.length > 0) {
+          texts.push(...shownResults.texts);
+          bounds.onMemoryCaptureTaint?.("external-tool-result");
+          tookOtherContent = true;
+        }
         // Skill memory grows as skills load during the turn; it is written again only when it changed.
         const skillMemory = self.deps.skillMemory?.recallForCurrentTurn();
         if (skillMemory && baseline[SKILL_MEMORY_KEY] !== skillMemory) {
@@ -927,7 +973,10 @@ export async function queryLoop(
           emitted = { ...emitted, [SKILL_MEMORY_KEY]: skillMemory };
         }
         const patch = lastRow ? hostPartsPatch(lastRow, texts, emitted) : undefined;
-        if (lastRow && patch) self.history.updateRowMeta(lastRow, patch);
+        if (lastRow && patch) {
+          self.history.updateRowMeta(lastRow, patch);
+          await shownResults.delivered();
+        }
         stampSystemPrompt();
       }
       // A tool loaded, activated or dropped during the turn changes the definitions every sent block follows.
@@ -961,7 +1010,8 @@ export async function queryLoop(
         !self.deps.disableSessionPersistence &&
         runtimeContextBudget.preflight > 0
       ) {
-        const projected = self.lastRoundInputProjection.totalTokens;
+        const estimated = self.lastRoundInputProjection.totalTokens;
+        const projected = requestPressure(self, estimated);
         // Images stay for the whole turn, so their count, not only their tokens, can outgrow a request.
         const projectedImages = countRequestImages(requestForRound.messages);
         const imageBound = projectedImages >= REQUEST_IMAGE_COMPACT_THRESHOLD;
@@ -1028,8 +1078,10 @@ export async function queryLoop(
             while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
             requestForRound = assembleRoundRequest();
             self.lastRoundInputProjection = projectRound(requestForRound.messages);
-            // Re-arm after compaction or require real growth after a no-op.
-            roundCompactArmedAbove = (compacted ? self.lastRoundInputProjection.totalTokens : projected) + roundCompactRearmGrowth;
+            // Re-arm after compaction or require real growth after a no-op. The next check has the model's count, so the estimate of the
+            // shortened request is taken to that measure.
+            roundCompactArmedAbove = roundCompactRearmGrowth
+              + (compacted ? self.lastRoundInputProjection.totalTokens * projected / Math.max(1, estimated) : projected);
           }
         }
       }
@@ -1108,6 +1160,17 @@ export async function queryLoop(
         content: storedText(carryTextAtStreamStart + streamedText, true),
         thought: carryThoughtAtStreamStart + streamedThought,
       });
+      // A failed round's shown text stays above the notice that ends the turn. Not marked interrupted: nobody stopped it.
+      const keepShownText = () => {
+        const { content } = renderPartial();
+        if (content.trim() === "") return;
+        self.history.append({
+          role: "assistant",
+          content,
+          // Reuse the snapshot row ID to prevent recovery from displaying both copies.
+          ...(roundJournal ? { meta: { messageId: roundJournal.currentRoundRowId() } } : {}),
+        });
+      };
       // The rows this request carries; a row appended after assembly was not sent with it.
       const requestRows = requestForRound.messages;
       // The request as sent, kept for compaction's cached prefix once the provider reports prompt-cache use for it.
@@ -1145,17 +1208,22 @@ export async function queryLoop(
             round,
             ...(self.lastRoundInputProjection === null ? {} : { projection: self.lastRoundInputProjection }),
           },
-          onReasoningDelta: roundJournal
-            ? (text: string) => {
-                streamedThought += text;
-                roundJournal.notePartial(renderPartial);
-                callbacks?.onReasoningDelta?.(text);
-              }
-            : callbacks?.onReasoningDelta,
+          onReasoningDelta: (text: string) => {
+            answered = true;
+            streamedThought += text;
+            roundJournal?.notePartial(renderPartial);
+            callbacks?.onReasoningDelta?.(text);
+          },
           onTextDelta: (text: string) => {
+            answered = true;
             streamedText += text;
             roundJournal?.notePartial(renderPartial);
             callbacks?.onTextDelta?.(text);
+          },
+          onTextReplaced: (text: string) => {
+            streamedText = text;
+            roundJournal?.notePartial(renderPartial);
+            callbacks?.onTextReplaced?.(carryTextAtStreamStart + text);
           },
           // A later request that ends without usage must not put the projection back.
           onRequestStarted: (request) => {
@@ -1208,6 +1276,7 @@ export async function queryLoop(
       // Consume prefill once; the continuation branch re-arms it only if the chain extends.
       continuationPrefillText = undefined;
       // Only a request the provider answered while reporting prompt-cache use proves a reusable cached prefix.
+      if (stream.kind === "ok") answered = true;
       const cacheReported = stream.kind === "ok" && ((stream.usage?.cacheReadTokens ?? 0) + (stream.usage?.cacheWriteTokens ?? 0)) > 0;
       // A fallback model's cache is not the one the chat route reads, so neither the clock nor the request counts it.
       if (cacheReported && !roundFellBack && sentRequest) {
@@ -1220,6 +1289,8 @@ export async function queryLoop(
 
       // End on context drift instead of mutating active tool history in a mid-loop retry.
       if (stream.kind === "context_error") {
+        // The easy model's window was not known, or smaller than stated.
+        if (!answered && await bounds.leaveEasy?.("too-long")) return startOver();
         log.warn(
           `queryLoop: EARLY-EXIT(context_error after token preflight) — round=${roundIndex} err="${(stream.errorMessage ?? "").slice(0, 100)}" (estimator drift suspected)`,
         );
@@ -1233,6 +1304,7 @@ export async function queryLoop(
         const userMsg =
           t("be_conversationLoop.contextErrorUserMessage");
         callbacks?.onError?.(userMsg, "context-error");
+        keepShownText();
         // Host error notices need systemNotice metadata so they cannot impersonate assistant replies.
         self.history.append({
           role: "assistant",
@@ -1262,7 +1334,6 @@ export async function queryLoop(
           `queryLoop: EARLY-EXIT(stream-error) — round=${roundIndex} userMessage="${stream.userMessage.slice(0, 100)}"`,
         );
         self.tracer.step("LLM_STREAM_ERROR", streamErrorMeta);
-
         // Drop only the rejected tool still present in schemas; each retry shrinks the finite set.
         const rejectedTool = rejectedToolNameFromError(
           stream.providerError,
@@ -1324,6 +1395,11 @@ export async function queryLoop(
           continue;
         }
 
+        // The easy model cannot answer and has said nothing: the hard one does. When that one cannot be used either, a model that could
+        // not be reached gets its usual tries.
+        const leaving = bounds.leaveEasy && !answered ? reasonToLeave(stream, { unreachable, triesUsedUp, fellBack: roundFellBack }) : undefined;
+        if (leaving && (await bounds.leaveEasy?.(leaving) || unreachable)) return startOver();
+
         if (
           self.shouldAutoCompactForRateLimit(stream) &&
           !self.rateLimitRecoveryAttempted &&
@@ -1344,10 +1420,12 @@ export async function queryLoop(
           );
           if (compacted) {
             const recoveredMessage = self.rateLimitCompactMessage(stream);
-            callbacks?.onTextDelta?.(recoveredMessage);
+            const { content: shownText } = renderPartial();
+            const addedText = shownText.trim() === "" ? recoveredMessage : `\n\n${recoveredMessage}`;
+            callbacks?.onTextDelta?.(addedText);
             self.history.append({
               role: "assistant",
-              content: recoveredMessage,
+              content: shownText + addedText,
             });
             return withServingIdentity({
               text: recoveredMessage,
@@ -1358,6 +1436,8 @@ export async function queryLoop(
           }
         }
         callbacks?.onError?.(stream.userMessage, "stream-error", stream.classification);
+        // A declined answer stays out: later requests keep being declined while its text is in them.
+        if (stream.classification !== "refusal") keepShownText();
         self.history.append({
           role: "assistant",
           content: stream.userMessage,
@@ -1410,7 +1490,7 @@ export async function queryLoop(
       // Keep cache reads and writes separate for their distinct prices.
       if (stream.usage) recordProviderUsage(stream.usage, true);
 
-      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, toolCalls: pendingToolCalls, stopReason } = stream;
+      const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: pendingToolCalls, stopReason } = stream;
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
@@ -1506,7 +1586,7 @@ export async function queryLoop(
         content: wasCapped
           ? `${storedText(mergedText)}\n\n[capped at ${MAX_TOOL_CALLS_PER_ROUND} of ${pendingToolCalls.length} tool_use blocks]`
           : storedText(mergedText),
-        ...(mergedThought && { thought: mergedThought }),
+        ...(mergedThought && { thought: mergedThought, ...(thoughtVendor ? { thoughtVendor } : {}) }),
         ...(preserveThinkingBlocks && roundThinkingBlocks.length > 0 && { thinkingBlocks: roundThinkingBlocks }),
         // Persist only executed calls; live UI may still report the full intended count.
         ...(persistedToolCalls.length > 0 && { toolCalls: persistedToolCalls }),
@@ -1644,9 +1724,10 @@ export async function queryLoop(
       // Persisted results preserve replay pairing even though intercepted errors have no live tool card.
       for (const tc of pendingToolCallsCapped) {
         if (!tc.invalidInput) continue;
-        const content = t("be_conversationLoop.toolCallInvalidArguments", {
-          excerpt: tc.invalidInput.raw,
-        });
+        const cutOff = stopReason === "max_tokens" && tc === pendingToolCalls.at(-1);
+        const content = cutOff
+          ? t("be_conversationLoop.toolCallCutOff")
+          : t("be_conversationLoop.toolCallInvalidArguments", { excerpt: tc.invalidInput.raw });
         noteFirstBrowserResult(tc.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tc.id,
@@ -1656,6 +1737,7 @@ export async function queryLoop(
         }));
         allToolCalls.push({ name: tc.name, input: {}, result: content });
         refusedToolCalls += 1;
+        toolErrorsRun += 1;
         decide({
           kind: "tool_call.invalid_arguments",
           branch: tc.invalidInput.reason,
@@ -1728,9 +1810,6 @@ export async function queryLoop(
         toolTrustOrigin,
         effectiveSessionId,
       );
-      const interceptedAuthorizationRequired = interceptedMetaGate.denied
-        .map((denied) => authorizationRequiredStateOf(denied.authorizationRequired))
-        .find((state): state is AuthorizationRequiredState => state !== undefined);
       refusedToolCalls += interceptedMetaGate.denied.length;
       for (const denied of interceptedMetaGate.denied) {
         self.history.append({
@@ -1869,20 +1948,6 @@ export async function queryLoop(
 
       // Successful meta-only promotion refunds its assistant-round budget.
       if (toolUsesForExecutor.length === 0) {
-        if (interceptedAuthorizationRequired) {
-          decide({
-            kind: "early_exit",
-            branch: "authorization-required",
-            reason: interceptedAuthorizationRequired.reason,
-          });
-          return withServingIdentity({
-            text: mergedText,
-            toolCalls: allToolCalls,
-            usage: turnUsage,
-            stopReason: "authorization-required",
-            authorizationRequired: interceptedAuthorizationRequired,
-          });
-        }
         const promotedSomething =
           pluginOutcome.activatedPluginIds.length > 0 || searchPromotedThisRound;
         if (promotedSomething) round--;
@@ -1912,6 +1977,7 @@ export async function queryLoop(
           stubbedOnWire: !toolResultContentReachesWire(resultMeta),
           attached: attachedDirectoryInstructions,
           gitIgnoreVerdicts: self.gitIgnoreVerdicts,
+          folderOnly: isOwnComputerJob(bounds?.remoteControllerAuthority),
           toolResultTokenCap: turnToolResultTokenCap,
         });
         const pointerTo = toolUse?.name === "read_file" && tr.is_error !== true
@@ -1970,12 +2036,21 @@ export async function queryLoop(
           // A caller that does not report the turn's taint gets no memory writes.
           memoryWriteTainted: bounds.isMemoryWriteTainted ? bounds.isMemoryWriteTainted() : true,
           ...(bounds.isMemoryExternalToolResult?.() === true ? { memoryExternalToolResult: true as const } : {}),
+          earlierOutsideContent: () => earlierTurnsMayHoldOutsideContent(self.history.getMessages(), (name) => self.deps.toolRegistry.findByName(name)),
           supportsA2AParentDelivery: self.deps.supportsA2AParentDelivery === true,
           approvalReasonPrefix: activeApprovalReasonPrefix,
           // Pass the turn abort signal so blocking tools honor user stop.
           a2aCausalContext: activeA2ACausalContext,
           abortSignal,
           toolResultChunkReader: (toolUseId) => self.readToolResultForChunk(toolUseId),
+          checkToolResult: createToolResultCheck({
+            deps: self.deps,
+            sessionId: bounds?.sessionIdOverride ?? self.sessionId,
+            unattended: isUnattendedTurn(bounds.sessionIdOverride ?? self.sessionId),
+            canShow: self.sessionKind === "main" && self.deps.headless !== true && (bounds.spawnDepth ?? 0) === 0,
+            findTool: (name) => self.deps.toolRegistry.findByName(name),
+            producerOf: toolResultProducerIn(self.history.getMessages()),
+          }),
           toolResultTokenCap: turnToolResultTokenCap,
           toolOutputCaptureFactory: (toolUseId) => {
             const capture = self.deps.memoryManager.sessions.startToolOutputCapture(bounds?.sessionIdOverride ?? self.sessionId, toolUseId);
@@ -1995,6 +2070,10 @@ export async function queryLoop(
             getAdditionalDirectories: () => self.getTurnAdditionalDirectories(),
             trustOrigin: toolTrustOrigin,
             otherPrincipal: otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix),
+            ...(bounds.onlyFileReadsAddedContent?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent })
+              ? { onlyFileReads: true as const } : {}),
+            ...(isFloorFromFileReads() ? { floorFromFileReads: true as const } : {}),
+            onOtherCommandContent,
             ...(bounds.remoteControllerAuthority
               ? { remoteControllerAuthority: bounds.remoteControllerAuthority }
               : {}),
@@ -2029,9 +2108,6 @@ export async function queryLoop(
                   content: denied.content,
                   is_error: true,
                   hostRefused: true,
-                  ...(denied.authorizationRequired
-                    ? { authorizationRequired: denied.authorizationRequired }
-                    : {}),
                   durationMs: 0,
                 };
               }
@@ -2192,14 +2268,21 @@ export async function queryLoop(
       if (rationaleBatch.rationaleUsage) {
         recordProviderUsage(rationaleBatch.rationaleUsage, false);
       }
-      // Memory only (owner decision 2026-12-21): external tool output blocks memory writes and capture for the rest of the turn. It does
-      // not change the permission trust origin, so the other-principal floor and its tree rows are untouched.
-      if (roundTookExternalContent(toolUsesForExecutor, (name) => self.deps.toolRegistry.findByName(name),
-        toolResultProducerIn(self.history.getMessages()))) {
-        bounds.onMemoryCaptureTaint?.("external-tool-result");
-      }
+      // External tool output blocks memory writes and capture for the rest of the turn (owner decision 2026-12-21). It does not change the
+      // permission trust origin; it only keeps the other-principal floor that "Work after reading" would lift.
+      const tookExternal = (toolUses: readonly ToolUseBlock[]): boolean => roundTookExternalContent(toolUses,
+        (name) => self.deps.toolRegistry.findByName(name), toolResultProducerIn(self.history.getMessages()));
+      const wasFromFileReads = isFloorFromFileReads();
+      if (tookExternal(toolUsesForExecutor)) bounds.onMemoryCaptureTaint?.("external-tool-result");
+      // A web or extension call the host refused before it ran mixed nothing in, so it does not count for that rule.
+      tookExternalContent ||= tookExternal(toolUsesForExecutor.filter((_, index) => toolResults[index]?.refusedBeforeRun !== true));
+      tookOtherContent ||= tookExternalContent
+        || turnTookMemoryContent(self.history.getMessages())
+        // The output of a command an earlier turn started.
+        || loopsWithOtherCommandContent.has(self) && toolUsesForExecutor.some(({ name }) =>
+          name === "bash_output" || self.deps.toolRegistry.findByName(name)?.rereadsToolResult === true);
       const nextTrustOrigin = nextToolTrustOrigin(toolTrustOrigin, toolUsesForExecutor, toolResults);
-      if (nextTrustOrigin !== toolTrustOrigin) {
+      if (nextTrustOrigin !== toolTrustOrigin || wasFromFileReads) {
         toolTrustOrigin = nextTrustOrigin;
         refreshExtensionPolicy();
       }
@@ -2212,7 +2295,12 @@ export async function queryLoop(
         });
       }
 
-      refusedToolCalls += toolResults.filter(result => result.hostRefused).length;
+      bounds.stuckWatch?.toolResults(toolUsesForExecutor, toolResults);
+      for (const [index, result] of toolResults.entries()) {
+        if (!result.hostRefused) continue;
+        refusedToolCalls += 1;
+        callbacks?.onToolRefused?.(toolUsesForExecutor[index]?.name ?? "");
+      }
       toolErrorsRun += toolResults.filter((tr) => tr.is_error === true).length;
 
       // Synthetic terminal results have no invocation callback; completed calls are already stored.
@@ -2244,22 +2332,20 @@ export async function queryLoop(
           stopReason: "interrupted",
         });
       }
-      const authorizationRequired = interceptedAuthorizationRequired
-        ?? toolResults
-          .map((toolResult) => authorizationRequiredStateOf(toolResult.authorizationRequired))
-          .find((state): state is AuthorizationRequiredState => state !== undefined);
-      if (authorizationRequired) {
-        decide({
-          kind: "early_exit",
-          branch: "authorization-required",
-          reason: authorizationRequired.reason,
-        });
+      const changedSomething = toolResults.some((result, index) => result.hostRefused !== true
+        && self.deps.toolRegistry.findByName(toolUsesForExecutor[index]?.name ?? "")?.category !== "read");
+      if (changedSomething) clearUnansweredInTurn();
+      const repeated = changedSomething ? undefined
+        : toolUsesForExecutor.find((_use, index) => (toolResults[index]?.unansweredRefusals ?? 0) >= UNANSWERED_REPEAT_LIMIT);
+      if (repeated && self.guidanceQueue.length === 0) {
+        decide({ kind: "early_exit", branch: "repeated-refusal", data: { assistantRoundsRun, toolCalls: allToolCalls.length } });
+        const text = t("be_conversationLoop.endedAfterRepeatedRefusals", { name: repeated.name, count: UNANSWERED_REPEAT_LIMIT });
+        const row = self.history.append({ role: "assistant", content: text });
+        callbacks?.onTextDelta?.(text);
+        callbacks?.onAssistantRound?.({ roundIndex, text, thought: "", stopReason: "end_turn", messageId: row.meta.messageId, hasToolCalls: false });
         return withServingIdentity({
-          text: mergedText,
-          toolCalls: allToolCalls,
-          usage: turnUsage,
-          stopReason: "authorization-required",
-          authorizationRequired,
+          text, toolCalls: allToolCalls, usage: turnUsage, stopReason: "end_turn",
+          ...(refusedToolCalls === attemptedToolCalls && { allToolCallsRefused: true }),
         });
       }
       const inputRequiredControls = toolResults.flatMap((toolResult) => {
@@ -2384,6 +2470,7 @@ function toolResultMeta(
         ...(callMeta?.mcpServerId ? { mcpServerId: callMeta.mcpServerId } : {}),
         ...(callMeta?.cancelled ? { cancelled: true } : {}),
         ...("uiPayload" in result && result.uiPayload ? { uiPayload: result.uiPayload } : {}),
+        ...(callMeta?.safetyFilter ? { safetyFilter: callMeta.safetyFilter } : {}),
       }
     : undefined;
   const permissionReview = review
@@ -2399,22 +2486,6 @@ function toolResultMeta(
     ...(result.outputArtifact ? { outputArtifact: result.outputArtifact } : {}),
     ...(permissionReview ? { permissionReview } : {}),
   };
-}
-
-/**
- * A request answered from under a configured endpoint can use the primary route's report
- * only when that endpoint is the primary's own setting. A fallback that keeps the vendor
- * and model but is configured elsewhere, even on the same host or under the vendor's own
- * API path, does not qualify. A request on a vendor's default route names its canonical base.
- */
-function servedPricingRoute(evidence: ServedRouteEvidence, primaryBaseUrl: string | undefined): ServedPricingRoute {
-  if (evidence.kind === "unknown") return { kind: "unknown" };
-  const servedByPrimarySetting = primaryBaseUrl !== undefined && evidence.configuredBaseId === configuredEndpointId(primaryBaseUrl);
-  if (evidence.kind === "vendor-native") {
-    if (evidence.configuredBaseId === undefined) return { kind: "vendor-native", base: evidence.base };
-    return servedByPrimarySetting ? { kind: "vendor-native", base: primaryBaseUrl } : { kind: "vendor-native" };
-  }
-  return servedByPrimarySetting ? { kind: "report-endpoint", base: primaryBaseUrl } : { kind: "unknown" };
 }
 
 // Record API usage only with a verified serving identity.
@@ -2455,6 +2526,8 @@ export interface RoundCapFinalizeParams {
   systemPrompt: string;
   messages: GenericMessage[];
   modelCapabilities?: import("../llm/types.js").StreamTurnParams["modelCapabilities"];
+  /** The serving API route's limits; a subscription runtime owns its own. */
+  route?: OutputRoomRoute & { readonly imageTokenRoute: ImageTokenRoute };
   abortSignal?: AbortSignal;
   onResponse?: () => void;
 }
@@ -2476,9 +2549,18 @@ export async function finalizeAfterRoundCap(
     { role: "user", content: t("be_conversationLoop.roundCapFinalizePrompt") },
   ];
 
+  const outputTokenLimit = params.route === undefined
+    ? FINALIZE_OUTPUT_TOKEN_LIMIT
+    : backgroundOutputTokenLimitWithRoom(FINALIZE_OUTPUT_TOKEN_LIMIT, params.route, estimateRequestInputProjection({
+      systemPrompt: params.systemPrompt,
+      messages,
+      toolSchemas: [],
+      imageTokenRoute: params.route.imageTokenRoute,
+    }, params.provider).totalTokens);
   let text = "";
   let usage: TokenUsage | undefined;
   let completed = false;
+  let cutOff = false;
   try {
     for await (const event of params.provider.streamTurn({
       model: params.model,
@@ -2486,13 +2568,16 @@ export async function finalizeAfterRoundCap(
       messages,
       ...(params.modelCapabilities !== undefined ? { modelCapabilities: params.modelCapabilities } : {}),
       // No tools: finalization reports work without extending it.
-      outputTokenLimit: FINALIZE_OUTPUT_TOKEN_LIMIT,
+      outputTokenLimit,
+      requestedOutputTokenLimit: FINALIZE_OUTPUT_TOKEN_LIMIT,
       functionId: MODEL_CALL_FUNCTION_IDS.finalize,
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     })) {
       if (event.type === "text_delta") text += event.text;
+      else if (event.type === "text_replaced") text = event.text;
       else if (event.type === "message_complete") {
         completed = true;
+        cutOff = event.stopReason === "max_tokens";
         usage = event.usage;
       }
       else if (event.type === "error") {
@@ -2512,7 +2597,8 @@ export async function finalizeAfterRoundCap(
   if (completed) params.onResponse?.();
   const trimmed = text.trim();
   if (trimmed.length === 0) return null;
-  return usage ? { text: trimmed, usage } : { text: trimmed };
+  const answer = cutOff ? `${trimmed}\n\n${t("be_conversationLoop.roundCapTextCutOff")}` : trimmed;
+  return usage ? { text: answer, usage } : { text: answer };
 }
 
 /** Prefer the final handoff, then real partial text, then a notice only when no answer exists. */
@@ -2912,7 +2998,6 @@ interface InterceptedMetaGateResult {
     toolUseId: string;
     toolName: string;
     content: string;
-    authorizationRequired?: AuthorizationRequiredControl;
   }>;
 }
 
@@ -2939,31 +3024,7 @@ export async function gateCrossAgentInterceptedMetaTools(
       continue;
     }
 
-    if (
-      self.deps.headless !== true
-      && self.deps.approvalSurface === "unavailable"
-      && self.currentAbortController?.signal.aborted !== true
-    ) {
-      const content =
-        "Authorization required: this cross-agent meta operation requires local approval, "
-        + "but this host has no approval surface. The turn has stopped and will not retry automatically.";
-      logPermissionEvent("cross_agent_authorization_required", { sessionId: permissionLogId(sessionId, "session") }, "warn");
-      denied.push({
-        toolUseId: toolUse.id,
-        toolName: toolUse.name,
-        content,
-        authorizationRequired: issueAuthorizationRequiredControl({
-          kind: "tool",
-          toolName: toolUse.name,
-          source: "builtin",
-          category: "meta",
-          reason: "approval-surface-unavailable",
-        }),
-      });
-      continue;
-    }
-
-    const gate = self.deps.approvalGate;
+    const gate = self.deps.headless !== true && self.deps.approvalSurface === "unavailable" ? undefined : self.deps.approvalGate;
     let failure: ApprovalFailureKind | undefined = "unavailable";
     let detail: string | undefined;
     if (gate) {
@@ -3004,7 +3065,7 @@ export async function gateCrossAgentInterceptedMetaTools(
       denied.push({
         toolUseId: toolUse.id,
         toolName: toolUse.name,
-        content: `cross-agent-approval-${failure}: ${toolUse.name}${detail === undefined ? "" : ` (${detail})`}`,
+        content: `cross-agent-approval-${failure}: ${toolUse.name}${detail !== undefined ? ` (${detail})` : failure === "unavailable" ? ` (${NO_APPROVER_MESSAGE})` : ""}`,
       });
     }
   }

@@ -8,6 +8,7 @@ export { startCore } from "./start-core.js";
 export { maybeStartRemoteA2AReceiverServer, stopRemoteA2AReceiverServer } from "./a2a-remote-receiver-server.js";
 export { loadTailnetObserverConfig } from "./tailnet-surface-server.js";
 export { createTailnetObserverConfigService } from "./tailnet-observer-config-service.js";
+export { createOwnComputers } from "./own-computers.js";
 export { createTailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runtime.js";
 export { nudgeTelegramBridgeServer, stopTelegramBridgeServer } from "./telegram-bridge-server.js";
 export { createTelegramConnectionStore } from "./telegram-connection-store.js";
@@ -18,4 +19,6 @@ export {
   telegramConversationDigest,
   telegramConversationDigestFor,
 } from "./telegram-connection-activation.js";
+export { createRemoteEnvironments } from "./remote-environments.js";
+export { createRemoteEnvironmentViews } from "./remote-environment-view.js";
 export { createTailnetSharingOwnerService } from "./tailnet-sharing-owner-service.js";

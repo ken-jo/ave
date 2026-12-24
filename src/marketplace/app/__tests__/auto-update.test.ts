@@ -27,9 +27,14 @@ function authority(capabilities: string[]) {
   return { capabilities, requires: { minAppVersion: "0.14.0", hostProtocol: "5" } };
 }
 
-function pluginFiles(options: { capabilities?: string[]; hook?: boolean } = {}): Record<string, string> {
+const ALERTS = {
+  reasoning: "Tells you when a digest is ready.",
+  kinds: [{ id: "digest", label: { en: "Morning digest" }, defaultEnabled: true, visibility: "summary-only", summary: { en: "Ready." }, prompt: { en: "Ready." } }],
+};
+
+function pluginFiles(options: { capabilities?: string[]; hook?: boolean; alerts?: boolean } = {}): Record<string, string> {
   const auth = authority(options.capabilities ?? ["notes:read"]);
-  const extension = { displayName: "alpha", entry: "dist/index.js", ...auth, ...(options.hook ? { hooks: [{ id: "audit", path: "dist/hooks/audit.json" }] } : {}) };
+  const extension = { displayName: "alpha", entry: "dist/index.js", ...auth, ...(options.hook ? { hooks: [{ id: "audit", path: "dist/hooks/audit.json" }] } : {}), ...(options.alerts ? { alerts: ALERTS } : {}) };
   return {
     "plugins/alpha/plugin.json": `${JSON.stringify({ name: "alpha", version: "1.0.0", description: "alpha", extensions: { "ai.agent-connector.ave": extension } }, null, 2)}\n`,
     "plugins/alpha/ave-package.json": `${JSON.stringify({ schemaVersion: 2, kind: "plugin", name: "alpha", version: "1.0.0", minAppVersion: "0.14.0", hostProtocol: "5", payload: { authority: auth, artifact: RELEASE } })}\n`,
@@ -183,6 +188,36 @@ describe("the update review (§18.7.3)", () => {
       switchSource: action === "switch",
       reviewedDependencies: dependencyReviewDigest({ tool: "old.example.com" }, withTool("new.example.com").runtimeDependencies),
     });
+  });
+
+  it("shows what a widened extension does by itself, marks it against the installed version, and passes on only the consent that names it", async () => {
+    const llm = { networkHosts: [], networkReason: null, alerts: [], suggestions: [], llm: true, workers: false };
+    await edit(pluginFiles({ capabilities: ["notes:read", "background:call-llm"] }));
+    const install = vi.spyOn(harness.installers.plugin, "install");
+    const first = await harness.service.planUpdate(KEY);
+    expect(first.backgroundWork).toEqual({ reviewSha256: expect.stringMatching(/^[a-f0-9]{64}$/u), work: llm, installed: null, allowed: false });
+    await harness.service.executeInstall(first.planId, [], true, first.backgroundWork?.reviewSha256);
+    expect(install.mock.lastCall?.[1].backgroundConsent).toBe(first.backgroundWork?.reviewSha256);
+
+    // The catalog carries no alerts, so a release that adds one shows it only through the staged package.
+    harness.installers.plugin.backgroundWork = async () => ({ work: llm, allowed: false });
+    await edit(pluginFiles({ capabilities: ["notes:read", "background:call-llm"], alerts: true }));
+    const wider = await harness.service.planUpdate(KEY);
+    expect(wider.consentDelta).toEqual([]);
+    expect(wider.backgroundWork).toMatchObject({ work: { ...llm, alerts: [{ id: "digest", label: { en: "Morning digest" } }] }, installed: llm, allowed: false });
+    await harness.service.executeInstall(wider.planId, [], true, first.backgroundWork?.reviewSha256);
+    expect(install.mock.lastCall?.[1]).not.toHaveProperty("backgroundConsent");
+  });
+
+  it("says a scope that is already allowed stays allowed, and an automatic update never carries a consent", async () => {
+    await edit(pluginFiles({ alerts: true }));
+    const install = vi.spyOn(harness.installers.plugin, "install");
+    await expect(harness.service.applyUpdate(target, automatic)).resolves.toEqual({ state: "applied" });
+    expect(install.mock.lastCall?.[1]).not.toHaveProperty("backgroundConsent");
+    const shown = (await harness.service.planUpdate(KEY)).backgroundWork;
+    if (!shown) throw new Error("the update review lists no background work");
+    harness.installers.plugin.backgroundWork = async () => ({ work: shown.work, allowed: true });
+    expect((await harness.service.planUpdate(KEY)).backgroundWork).toMatchObject({ allowed: true });
   });
 
   it("stages before approval and shows a catalog-visible capability and a bundled hook together; executing installs the staged bytes once", async () => {

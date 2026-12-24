@@ -13,6 +13,7 @@ import {
 import type { PermissionCheckResult } from "../../permissions/permission-manager.js";
 import type { ToolExecutionAuditMetadata } from "./permission-decision.js";
 import { t } from "../../i18n/index.js";
+import { isOwnComputerJob } from "../../shared/chat-origin.js";
 import type { ToolSource, TrustLevel, ToolCategory } from "../types.js";
 import type {
   ToolCallMeta,
@@ -65,10 +66,12 @@ export function createInvocationContext(
     permissionContext.getAdditionalDirectories?.()
     ?? permissionContext.additionalDirectories
     ?? [];
-  const allowedScope = buildAllowedScope(baseAdditionalDirectories, executionCwd);
+  const jobFolderOnly = isOwnComputerJob(permissionContext.remoteControllerAuthority);
+  const allowedScope = buildAllowedScope(baseAdditionalDirectories, executionCwd, jobFolderOnly);
   const runtimeAllowedDirectories = buildRuntimeAllowedDirectories(
     baseAdditionalDirectories,
     executionCwd,
+    jobFolderOnly,
   );
   // Capture the parent ledger first so delegated mutations propagate to wrappers and cannot appear read-only.
   const parentEffectLedger = currentEffectLedger();

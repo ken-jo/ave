@@ -36,7 +36,8 @@ function child(home: string, contents: string): string {
     configureHostResources({ resourcePath: ${JSON.stringify(resolve("resources"))}, isPackaged: false });\n${contents}`;
   buildSync({ stdin: { contents: initialized, resolveDir: dirname(settingsSource) }, bundle: true, platform: "node", format: "cjs", outfile: script, external: ["electron"] });
   return execFileSync(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath, [script, home], {
-    encoding: "utf8", windowsHide: true, env: { ...process.env, AVE_HOME: home },
+    // The bundle lies in a temporary folder, so koffi is found only through this path.
+    encoding: "utf8", windowsHide: true, env: { ...process.env, AVE_HOME: home, NODE_PATH: resolve("node_modules") },
   }).trim();
 }
 

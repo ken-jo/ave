@@ -1,7 +1,7 @@
 /** The folder view's file viewer. It routes like the side-panel preview (table, page, then the text registry), shows images
  * with fit and zoom, and gives anything it cannot show to the info card. */
 import { forwardRef, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, Code, Copy, ExternalLink, FileText, FolderOpen, Link2, MessageSquarePlus, Minus, Pencil, Plus, Save, Scan, SquarePen, Undo2 } from "lucide-react";
+import { Check, Code, Copy, ExternalLink, FileText, FolderOpen, Globe, Link2, Lock, MessageSquarePlus, Minus, Pencil, Plus, Save, Scan, SquarePen, Undo2 } from "lucide-react";
 import { Button } from "../../../../components/ui/button.js";
 import { Segmented } from "../../../../components/ui/segmented.js";
 import { useLoadingReveal } from "../../../../components/ui/loader.js";
@@ -20,6 +20,9 @@ import { FOLDER_KIND_LABEL_KEYS, folderFileKind, type FolderEntry } from "./fold
 import { useOpenInDefaultApp } from "./use-open-in-default-app.js";
 import { canOpenInDefaultApp } from "../../../../shared/preview-external-open.js";
 import { subscribeWorkspaceFilesChanged } from "../../utils/workspace-files-signal.js";
+import type { ArtifactShareContent } from "../../../../shared/artifact-share.js";
+import { renderedMarkdownContent } from "../../artifact-share/share-markdown.js";
+import { artifactShareApi, openShareDialog } from "../../artifact-share/share-store.js";
 import { FileActionNotice } from "../files/FileActionNotice.js";
 import { openInEditor } from "../files/open-in-editor.js";
 import { FileTextEditor } from "./FileTextEditor.js";
@@ -113,6 +116,7 @@ export const FileViewer = forwardRef<HTMLDivElement, FileViewerProps>(function F
   const clearNotices = (): void => { setNotice(null); open.clearError(); };
   const edit = useFileTextEdit(projectRoot, entry.path, setNotice);
   const [markdownSource, setMarkdownSource] = useState(false);
+  const renderedRef = useRef<HTMLDivElement>(null);
   const kind = folderFileKind(entry.name);
   const route = useMemo(() => resolveFilePreviewRoute(entry.path), [entry.path]);
   // Formats with no viewer skip the read; table and page documents read through their own components.
@@ -254,6 +258,16 @@ export const FileViewer = forwardRef<HTMLDivElement, FileViewerProps>(function F
       if (result !== true) setNotice(result === false ? "folderView.addToContextFull" : "folderView.addToContextNoComposer");
     } });
   }
+  const shareContent = state.phase === "image" ? (): ArtifactShareContent => ({ kind: "image", dataUrl: state.dataUrl })
+    : isMarkdown && !markdownSource && !state.truncated ? () => renderedMarkdownContent(renderedRef.current) : null;
+  if (shareContent && artifactShareApi()) {
+    for (const mode of ["private", "public"] as const) {
+      actions.push({ id: `share-${mode}`, label: t(`artifactShare.${mode}Action`), icon: mode === "private" ? Lock : Globe, onSelect: () => {
+        const content = shareContent();
+        if (content) openShareDialog({ mode, title: entry.name, content });
+      } });
+    }
+  }
   actions.push(...exits);
   if (canOpenInDefaultApp(entry.path)) {
     actions.push({ id: "open-external", label: t("folderView.openExternal"), icon: ExternalLink, disabled: open.pending,
@@ -284,7 +298,7 @@ export const FileViewer = forwardRef<HTMLDivElement, FileViewerProps>(function F
         ? <CodePreview descriptor={{ text: state.content, path: entry.path, truncated: state.truncated }} />
         : isMarkdown
           // The reading typography chat answers use, so headings, lists and tables look like a document.
-          ? <div className="prose prose-sm ave-prose max-w-none px-4 py-3" data-testid="folder-markdown-rendered">
+          ? <div ref={renderedRef} className="prose prose-sm ave-prose max-w-none px-4 py-3" data-testid="folder-markdown-rendered">
             <PreviewContent descriptor={{ text: state.content, path: entry.path, truncated: state.truncated }} />
           </div>
           : <PreviewContent descriptor={{ text: state.content, path: entry.path, truncated: state.truncated }} />}

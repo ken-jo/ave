@@ -12,7 +12,7 @@ import {
   trimOversizedToolResult,
   type ToolResultCaps,
 } from "../shared/tool-result-trim.js";
-import { estimateTokens } from "../shared/token-estimate.js";
+import { budgetTokens } from "../shared/token-estimate.js";
 import { isBoundedSkillReadResult } from "../main/skill-overlay.js";
 import { normalizeLocalUserContentParts } from "../main/subscription-attachment-input.js";
 import { createHash } from "node:crypto";
@@ -110,7 +110,7 @@ export class ConversationHistory {
     const ids = new Set(toolUseIds);
     const rows = this.messages.filter((row): row is ToolResultRow => row.role === "tool_result" && ids.has(row.toolUseId));
     const cost = (row: ToolResultRow): number =>
-      toolResultIsStubbed(row) ? TOOL_RESULT_STUB_TOKENS : estimateTokens(row.content);
+      toolResultIsStubbed(row) ? TOOL_RESULT_STUB_TOKENS : budgetTokens(row.content);
     let total = rows.reduce((sum, row) => sum + cost(row), 0);
     const stubbed: string[] = [];
     if (total <= this.toolResultCaps.perRound) return stubbed;
@@ -273,7 +273,7 @@ export class ConversationHistory {
     const clear = reason === "turn-start-clear";
     return rows
       .map((row, order) => ({
-        row, order, tokens: estimateTokens(row.content), unseen: this.wasSent(row) ? 0 : 1, pin: pinned.has(row.toolUseId) ? 1 : 0,
+        row, order, tokens: budgetTokens(row.content), unseen: this.wasSent(row) ? 0 : 1, pin: pinned.has(row.toolUseId) ? 1 : 0,
       }))
       // The preview stub is worth it only for a result larger than the preview; the clear's short named stub is smaller,
       // and the clear applies its own size floor (TOOL_RESULT_CLEAR_MIN_TOKENS).

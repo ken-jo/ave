@@ -16,6 +16,7 @@ const BASE_FILES = [
   "src/cli/index.ts",
   "src/mcp-app-preload.ts",
   "src/floating-dock-preload.ts",
+  "src/remote-environment-relay-preload.ts",
   "src/boot/bootstrap-status.ts",
   "src/boot/plugins.ts",
   "src/boot/steps/post-boot.ts",

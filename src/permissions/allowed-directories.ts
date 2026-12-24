@@ -316,7 +316,9 @@ export function isFilesystemRootPath(foldedPath: string): boolean {
 export function buildAllowedScope(
   userAdditions: readonly string[] | undefined,
   cwd: string = process.cwd(),
+  folderOnly = false,
 ): { directories: string[] } {
+  if (folderOnly) return { directories: sanitizeAllowedDirectories([cwd]) };
   return withLocalityDecision(() => {
     const defaults = computeDefaultAllowedDirectories(cwd);
     const sanitized = sanitizeAllowedDirectories(userAdditions);
@@ -335,7 +337,9 @@ export function buildAllowedScope(
 export function buildRuntimeAllowedDirectories(
   userAdditions: readonly string[] | undefined,
   cwd: string = process.cwd(),
+  folderOnly = false,
 ): string[] {
+  if (folderOnly) return sanitizeRuntimeAllowedDirectories([cwd]);
   return withLocalityDecision(() => {
     const defaults = computeDefaultRuntimeAllowedDirectories(cwd);
     const sanitized = sanitizeRuntimeAllowedDirectories(userAdditions);

@@ -2,8 +2,8 @@
 import { subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { OAuthLoginAttempt, type OpenOAuthLogin } from "./oauth-login.js";
-import { constants as fsConstants, promises as fs } from "node:fs";
-import { isAbsolute, join, resolve, win32 } from "node:path";
+import { promises as fs } from "node:fs";
+import { join, resolve, win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import {
   acpSubscriptionPromptCapabilitiesFromInitialize,
@@ -21,6 +21,9 @@ import {
   GROK_BUILD_REQUIRED_MINIMUM_VERSION,
   grokBuildGovernedAgentDefinitionPath,
 } from "./acp-subscription-runtime-config.js";
+import { openExecutableFile } from "./codex-executable-artifact.js";
+import { InstalledCliCheck, resolveRunnableFile } from "./installed-cli.js";
+import { isNativeExecutableFile } from "./native-executable-format.js";
 import { isRecord } from "../shared/is-record.js";
 import { JsonLineReader } from "../lib/json-line-reader.js";
 import { JsonRpcPendingRequests } from "../lib/json-rpc-pending-request.js";
@@ -97,6 +100,11 @@ export class AcpSubscriptionRuntimeError extends Error {
   }
 }
 
+/** The program never ran: the system could not start it, or its script's launcher found no interpreter. */
+class AcpProgramNotStartedError extends AcpSubscriptionRuntimeError {}
+
+const isNotStartedExit = (code: number | null): boolean => code === 126 || code === 127;
+
 export interface AcpSubscriptionRuntimeClientOptions {
   provider: AcpSubscriptionProviderId;
   // Existing, app-owned isolated data root for exactly one provider.
@@ -109,8 +117,6 @@ export interface AcpSubscriptionRuntimeClientOptions {
   executablePath?: string | null;
   // Test seam; production uses the managed-child registry.
   spawn?: SpawnAcpRuntime;
-  // Test seam for filesystem-based executable validation.
-  resolveExecutable?: (candidate: string) => Promise<string>;
   // Test seam for platform-sensitive validation and environment creation.
   platform?: NodeJS.Platform;
   clientVersion?: string;
@@ -118,6 +124,8 @@ export interface AcpSubscriptionRuntimeClientOptions {
 
 interface PendingLogin {
   window: OAuthLoginAttempt;
+  executable: string;
+  notStarted: boolean;
   child: ChildProcess;
   timer: NodeJS.Timeout;
   outputBytes: number;
@@ -277,6 +285,8 @@ export function sanitizedAcpSubscriptionEnvironment(
   env.TMP = isolatedTemp;
   env.TMPDIR = isolatedTemp;
   env[ACP_SUBSCRIPTION_RUNTIME_MANIFESTS[provider].homeEnv] = isolatedHome;
+  // A program that replaced itself while a session runs would miss its full check.
+  if (provider === "kimi-code") env.KIMI_CODE_NO_AUTO_UPDATE = "1";
   if (provider === "grok-build") {
     for (const key of GROK_DISABLED_FEATURE_ENV_NAMES) env[key] = "false";
     env.GROK_AGENT = grokBuildGovernedAgentDefinitionPath(isolatedHome, platform);
@@ -287,45 +297,17 @@ export function sanitizedAcpSubscriptionEnvironment(
   return env;
 }
 
-function unsafeWindowsPath(path: string): boolean {
-  return path.startsWith("\\\\") || path.startsWith("\\\\?\\") || path.startsWith("\\\\.\\");
-}
-
 function normalizedRuntimeDirectory(candidate: string, platform: NodeJS.Platform): string {
   return platform === "win32" ? win32.normalize(candidate) : resolve(candidate);
 }
 
-// Canonicalize a picker-approved executable before persisting or spawning it. The caller must repeat this immediately before every execution because the
-// persisted config is not a trusted input and the filesystem can change.
+// The real path of a picker-approved program. It may be a script, so nothing is asked of its format; Windows starts only an `.exe` without a shell.
 export async function resolveAcpSubscriptionExecutable(
   candidate: string,
   platform: NodeJS.Platform = process.platform,
 ): Promise<string> {
-  const absolute = platform === "win32" ? win32.isAbsolute(candidate) : isAbsolute(candidate);
-  if (
-    !candidate ||
-    candidate.length > 4_096 ||
-    CONTROL_CHARACTERS.test(candidate) ||
-    !absolute ||
-    (platform === "win32" && unsafeWindowsPath(candidate))
-  ) {
-    throw new AcpSubscriptionRuntimeError("acp-runtime-invalid-executable");
-  }
-  let executable: string;
-  try {
-    executable = await fs.realpath(candidate);
-    const stat = await fs.stat(executable);
-    if (!stat.isFile()) throw new Error("not-a-file");
-    if (platform === "win32") {
-      if (unsafeWindowsPath(executable) || !executable.toLocaleLowerCase().endsWith(".exe")) {
-        throw new Error("not-a-native-windows-executable");
-      }
-    } else {
-      await fs.access(executable, fsConstants.X_OK);
-    }
-  } catch {
-    throw new AcpSubscriptionRuntimeError("acp-runtime-invalid-executable");
-  }
+  const executable = await resolveRunnableFile(candidate, platform, { names: /\.exe$/iu });
+  if (executable === null) throw new AcpSubscriptionRuntimeError("acp-runtime-invalid-executable");
   return executable;
 }
 
@@ -477,11 +459,12 @@ class AcpAuthProbe {
 export class AcpSubscriptionRuntimeClient {
   private readonly manifest: AcpSubscriptionRuntimeManifest;
   private readonly spawn: SpawnAcpRuntime;
-  private readonly resolveExecutable: (candidate: string) => Promise<string>;
+  private readonly installed: InstalledCliCheck<{ readonly version: string | null }>;
   private readonly platform: NodeJS.Platform;
   private readonly clientVersion: string;
   private executablePath: string | null;
-  private verifiedExecutable: string | null = null;
+  // The sign-in was proven with the program as it was at its full check.
+  private verified = false;
   private status: AcpSubscriptionStatus;
   private pendingLogin: PendingLogin | null = null;
   private completedLoginError: AcpSubscriptionErrorCode | null = null;
@@ -491,8 +474,13 @@ export class AcpSubscriptionRuntimeClient {
     this.manifest = ACP_SUBSCRIPTION_RUNTIME_MANIFESTS[options.provider];
     this.spawn = options.spawn ?? spawnAcpSubscriptionRuntime;
     this.platform = options.platform ?? process.platform;
-    this.resolveExecutable = options.resolveExecutable
-      ?? ((candidate) => resolveAcpSubscriptionExecutable(candidate, this.platform));
+    this.installed = new InstalledCliCheck<{ readonly version: string | null }>({
+      // The person picks the file, so there is one place to look, and no publisher, folder or format is asked for.
+      candidates: () => (this.executablePath ? [this.executablePath] : []),
+      resolve: (candidate) => resolveRunnableFile(candidate, this.platform, { names: /\.exe$/iu }),
+      qualify: (cli) => this.qualify(cli.executable),
+      isVerdict: (error) => error instanceof AcpSubscriptionRuntimeError && error.code === "acp-runtime-version-unsupported",
+    });
     this.clientVersion = options.clientVersion ?? getAveAppVersion();
     this.executablePath = options.executablePath ?? null;
     this.status = this.executablePath
@@ -518,14 +506,17 @@ export class AcpSubscriptionRuntimeClient {
       return this.currentStatus();
     }
     try {
-      const executable = await this.resolveExecutable(this.executablePath);
-      if (this.verifiedExecutable === executable && this.status.runtime === "ready") {
+      const found = await this.installed.peek();
+      if (found?.checked && this.verified && this.status.runtime === "ready") {
+        this.status = { ...this.status, version: found.checked.version };
         return this.currentStatus();
       }
-      this.verifiedExecutable = null;
-      this.status = unverifiedStatus(this.options.provider);
+      // A sign-out is known until the person signs in again or the file changes.
+      if (found?.checked && this.status.connection === "signed-out") return this.currentStatus();
+      this.verified = false;
+      this.status = found ? unverifiedStatus(this.options.provider) : unavailableStatus(this.options.provider);
     } catch {
-      this.verifiedExecutable = null;
+      this.verified = false;
       this.status = unavailableStatus(this.options.provider);
     }
     return this.currentStatus();
@@ -535,19 +526,19 @@ export class AcpSubscriptionRuntimeClient {
     return this.currentStatus();
   }
 
-  // Main-only canonical path for the config store; never crosses IPC.
+  // Main-only path for the config store; never crosses IPC.
   getConfiguredExecutable(): string | null {
     return this.executablePath;
   }
 
-  // Store only a canonical, non-executed picker-approved path.
+  // Checks the picked file without running it, and keeps the path as picked: an installer that moves a link to its new version is followed.
   async setExecutable(candidate: string): Promise<AcpSubscriptionStatus> {
     return this.withOperationLock(async () => {
-      const executable = await this.resolveExecutable(candidate);
+      await resolveAcpSubscriptionExecutable(candidate, this.platform);
       await this.stopUnsafe();
       this.completedLoginError = null;
-      this.executablePath = executable;
-      this.verifiedExecutable = null;
+      this.executablePath = candidate;
+      this.verified = false;
       this.status = unverifiedStatus(this.options.provider);
       return this.currentStatus();
     });
@@ -558,35 +549,25 @@ export class AcpSubscriptionRuntimeClient {
       await this.stopUnsafe();
       this.completedLoginError = null;
       this.executablePath = null;
-      this.verifiedExecutable = null;
+      this.verified = false;
       this.status = configuredStatus(this.options.provider);
       return this.currentStatus();
     });
   }
 
-  // Explicit verification is the only path that executes the selected binary.
+  // Verification runs the program: from Settings, or for the first turn after a start.
   async verify(): Promise<AcpSubscriptionStatus> {
     return this.withOperationLock(async () => {
       if (this.pendingLogin) throw new AcpSubscriptionRuntimeError("acp-login-in-progress");
-      const executable = await this.requireExecutable();
+      const { executable, version } = await this.requireChecked();
       try {
-        const version = await this.runCommand(executable, this.manifest.probeArgs, true);
-        const reportedVersion = safeVersion(version);
-        if (
-          this.options.provider === "grok-build"
-          && (!reportedVersion || !versionAtLeast(reportedVersion, GROK_BUILD_REQUIRED_MINIMUM_VERSION))
-        ) {
-          this.verifiedExecutable = null;
-          this.status = unverifiedStatus(this.options.provider);
-          throw new AcpSubscriptionRuntimeError("acp-runtime-unavailable");
-        }
         const authentication = await this.probeAuthentication(executable);
-        this.verifiedExecutable = executable;
+        this.verified = true;
         this.status = acpSubscriptionStatus(
           this.options.provider,
           "ready",
           authentication.connection,
-          reportedVersion,
+          version,
           null,
           null,
           false,
@@ -614,6 +595,8 @@ export class AcpSubscriptionRuntimeClient {
       }
       const pending = {
         window: new OAuthLoginAttempt(),
+        executable,
+        notStarted: false as boolean,
         child,
         timer: undefined as unknown as NodeJS.Timeout,
         outputBytes: 0,
@@ -631,7 +614,7 @@ export class AcpSubscriptionRuntimeClient {
       pending.timer.unref?.();
       this.pendingLogin = pending;
       this.completedLoginError = null;
-      this.verifiedExecutable = null;
+      this.verified = false;
       this.status = acpSubscriptionStatus(
         this.options.provider,
         "unverified",
@@ -643,8 +626,12 @@ export class AcpSubscriptionRuntimeClient {
       );
       child.stdout.on("data", (chunk: Buffer | string) => this.consumeLoginOutput(pending, "stdout", chunk));
       child.stderr.on("data", (chunk: Buffer | string) => this.consumeLoginOutput(pending, "stderr", chunk));
-      child.once("error", () => this.queueFinishPendingLogin(pending, "failed"));
+      child.once("error", () => {
+        pending.notStarted = true;
+        this.queueFinishPendingLogin(pending, "failed");
+      });
       child.once("close", (code: number | null) => {
+        if (isNotStartedExit(code)) pending.notStarted = true;
         this.queueFinishPendingLogin(pending, code === 0 ? "succeeded" : "failed");
       });
       return this.currentStatus();
@@ -686,7 +673,7 @@ export class AcpSubscriptionRuntimeClient {
         if (error instanceof AcpSubscriptionRuntimeError) throw error;
         throw new AcpSubscriptionRuntimeError("acp-operation-failed");
       }
-      this.verifiedExecutable = null;
+      this.verified = false;
       this.status = acpSubscriptionStatus(this.options.provider, "unverified", "signed-out");
       return this.currentStatus();
     });
@@ -701,17 +688,72 @@ export class AcpSubscriptionRuntimeClient {
   // Resolved with the executable, immediately before each start.
   private proxyEnvironment: Record<string, string> = {};
 
-  private async requireExecutable(): Promise<string> {
+  private async prepareStart(): Promise<void> {
     if (!this.executablePath) throw new AcpSubscriptionRuntimeError("acp-runtime-not-configured");
     this.proxyEnvironment = await subscriptionProxyEnvironment(this.options.provider);
     await this.requireRuntimeDirectories();
+  }
+
+  private noRunnableProgram(): AcpSubscriptionRuntimeError {
+    this.verified = false;
+    this.status = unavailableStatus(this.options.provider);
+    return new AcpSubscriptionRuntimeError("acp-runtime-invalid-executable");
+  }
+
+  // Signing in and out works with any version, so an outdated program can still sign out.
+  private async requireExecutable(): Promise<string> {
+    await this.prepareStart();
+    const found = await this.installed.peek().catch(() => null);
+    if (!found) throw this.noRunnableProgram();
+    return found.executable;
+  }
+
+  private async requireChecked(): Promise<{ readonly executable: string; readonly version: string | null }> {
+    await this.prepareStart();
+    let found: Awaited<ReturnType<typeof this.installed.current>>;
     try {
-      return await this.resolveExecutable(this.executablePath);
-    } catch {
-      this.verifiedExecutable = null;
-      this.status = unavailableStatus(this.options.provider);
-      throw new AcpSubscriptionRuntimeError("acp-runtime-invalid-executable");
+      found = await this.installed.current();
+    } catch (error) {
+      this.verified = false;
+      this.status = unverifiedStatus(this.options.provider);
+      throw error instanceof AcpSubscriptionRuntimeError ? error : new AcpSubscriptionRuntimeError("acp-operation-failed");
     }
+    if (!found) throw this.noRunnableProgram();
+    return { executable: found.executable, version: found.checked.version };
+  }
+
+  // The program a session starts now.
+  async checkedExecutable(): Promise<string> {
+    return (await this.requireChecked()).executable;
+  }
+
+  // Asked only about a program that did not start: a script runs when the system folders hold its interpreter.
+  private async isNative(executable: string): Promise<boolean> {
+    try {
+      const input = await openExecutableFile(executable);
+      try {
+        return await isNativeExecutableFile(input, this.platform, process.arch);
+      } finally {
+        await input.close();
+      }
+    } catch {
+      return true;
+    }
+  }
+
+  private async qualify(executable: string): Promise<{ readonly version: string | null }> {
+    let version: string | null;
+    try {
+      version = safeVersion(await this.runCommand(executable, this.manifest.probeArgs, true));
+    } catch (error) {
+      if (error instanceof AcpProgramNotStartedError && !await this.isNative(executable)) throw new AcpSubscriptionRuntimeError("acp-runtime-native-required");
+      throw error;
+    }
+    // Ave's tool limits need this version of the program; older ones ignore them.
+    if (this.options.provider === "grok-build" && (!version || !versionAtLeast(version, GROK_BUILD_REQUIRED_MINIMUM_VERSION))) {
+      throw new AcpSubscriptionRuntimeError("acp-runtime-version-unsupported");
+    }
+    return { version };
   }
 
   private launch(executable: string, args: readonly string[]): ChildProcess {
@@ -791,11 +833,11 @@ export class AcpSubscriptionRuntimeClient {
       stderrStream.on("data", () => {});
       child.once("error", () => {
         termination = forceKillManagedChildProcess(child, "acp subscription command error");
-        finish(new AcpSubscriptionRuntimeError("acp-runtime-unavailable"));
+        finish(new AcpProgramNotStartedError("acp-runtime-unavailable"));
       });
       child.once("close", (code: number | null) => {
         if (code === 0) finish();
-        else finish(new AcpSubscriptionRuntimeError("acp-operation-failed"));
+        else finish(new (isNotStartedExit(code) ? AcpProgramNotStartedError : AcpSubscriptionRuntimeError)("acp-operation-failed"));
       });
     });
   }
@@ -951,13 +993,15 @@ export class AcpSubscriptionRuntimeClient {
     pending.verificationUrl = null;
     pending.deviceCode = null;
     await forceKillManagedChildProcess(pending.child, `acp subscription login ${outcome}`);
-    this.verifiedExecutable = null;
+    this.verified = false;
     this.status = acpSubscriptionStatus(
       this.options.provider,
       "unverified",
       outcome === "succeeded" ? "unknown" : "signed-out",
     );
-    if (outcome === "failed") this.completedLoginError = "acp-login-failed";
+    if (outcome === "failed") {
+      this.completedLoginError = pending.notStarted && !await this.isNative(pending.executable) ? "acp-runtime-native-required" : "acp-login-failed";
+    }
   }
 
   private async stopUnsafe(): Promise<void> {

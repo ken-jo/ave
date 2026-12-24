@@ -81,7 +81,7 @@ export function useMemorySaveNotices(
     const notice = noticesRef.current.find((n) => n.key === key);
     if (!notice || notice.state.kind !== "saved" || !notice.state.result.undoToken) return;
     const token = notice.state.result.undoToken;
-    const { title } = notice.state.result.entry;
+    const { op, entry: { title } } = notice.state.result;
     replace(key, (n) => ({ ...n, busy: true }));
     const keepForRetry = () => replace(key, (n) => ({ ...n, busy: false, undoFailed: true }));
     try {
@@ -95,7 +95,7 @@ export function useMemorySaveNotices(
         key: n.key,
         ...(n.anchorMessageId ? { anchorMessageId: n.anchorMessageId } : {}),
         state: answer.ok
-          ? { kind: "undone", op: answer.undone, title }
+          ? { kind: "undone", op, title }
           : { kind: "not-undone", why: answer.error === "changed" ? "changed" : "expired", title },
       }));
     } catch {

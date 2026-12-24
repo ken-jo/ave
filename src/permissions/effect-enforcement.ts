@@ -51,6 +51,8 @@ export const pathReadEffectPaths: ReadonlySet<string> = new Set(Object.entries(H
 // The executor binds a context for each invocation; exact one-shot grants live only in that frame.
 export interface EffectGateContext {
   readonly assertShellAttendance?: () => void;
+  /** The command of this call was let through to a host. */
+  readonly onNetworkContact?: () => void;
   // True iff this invocation runs in a headless/routine policy lane.
   readonly headless: boolean;
   // Whether this host process can present and settle a local approval.
@@ -78,8 +80,7 @@ export function verifyStorageEffectTargets(): void {
   const seal = storageTargetSeal.getStore();
   if (seal) holdEffectTargets(seal);
 }
-const authorizationRequiredLatch = new WeakMap<EffectGateContext, (permission: PermissionCheckResult) => void>();
-const noApproverLatch = new WeakMap<EffectGateContext, () => void>();
+const noApproverLatch = new WeakMap<EffectGateContext, (permission?: PermissionCheckResult) => void>();
 export type EffectApprovalRefusal = Extract<PendingAnswerVerdict, { kind: "recheck-failed" | "denied" }>
   | { readonly kind: "host-refused"; readonly reason: string }
   | { readonly kind: "person-denied"; readonly reason: string; readonly provenance: AnsweredProvenance };
@@ -94,15 +95,10 @@ const poppedFrames = new WeakSet<EffectGateContext>();
 export function runWithEffectGateContext<T>(
   context: Omit<EffectGateContext, "onceGrants">,
   fn: () => Promise<T>,
-  onAuthorizationRequired?: (permission: PermissionCheckResult) => void,
-  onNoApprover?: () => void,
+  onNoApprover?: (permission?: PermissionCheckResult) => void,
   onApprovalRefusal?: (verdict: EffectApprovalRefusal) => void,
 ): Promise<T> {
   const frame: EffectGateContext = { ...context, onceGrants: new Set<string>() };
-  if (onAuthorizationRequired) {
-    // Keep the host-owned terminal latch off the context returned by currentEffectGateContext. An in-process adapter may inspect that context, but cannot manufacture a terminal control without reaching an actual host-classified write chokepoint.
-    authorizationRequiredLatch.set(frame, onAuthorizationRequired);
-  }
   if (onNoApprover) noApproverLatch.set(frame, onNoApprover);
   if (onApprovalRefusal) approvalRefusalLatch.set(frame, onApprovalRefusal);
   const pop = () => {
@@ -161,6 +157,7 @@ function sameRemoteController(a: RemoteControllerAuthority | undefined, b: Remot
   if (a.kind === "tailnet-controller" && b.kind === "tailnet-controller") {
     return a.pairedShareGuard === b.pairedShareGuard && canonicalStringify(a.pairedShare ?? null) === canonicalStringify(b.pairedShare ?? null);
   }
+  if (a.kind === "own-computer" && b.kind === "own-computer") return a.isCurrent === b.isCurrent;
   return a.kind === "platform-bridge" && b.kind === "platform-bridge"
     && a.bridgeGuard === b.bridgeGuard && canonicalStringify(a.bridgeBinding) === canonicalStringify(b.bridgeBinding);
 }
@@ -397,7 +394,7 @@ export interface EffectEnforcementDeps {
 
 export type StandaloneScope = (methodPath: string, target: string | undefined) => boolean | Promise<boolean>;
 
-// The enable-time card is the explicit allow for these category asks; floors, guardrails, secret reads, ask rules and unknown reasons still need a person.
+// The person's approval of the declared scope is the explicit allow for these category asks; floors, guardrails, secret reads, ask rules and unknown reasons still need a person.
 const CARD_ANSWERED_ASKS: ReadonlySet<string> = new Set(["file-write", "shell-approval", "network-approval"]);
 
 function cardAnswersAsk(permission: Pick<PermissionCheckResult, "decision" | "reasonCode" | "reason" | "forceModal" | "pipelineRequest">, ownStorageWrite: boolean): boolean {
@@ -529,7 +526,7 @@ export async function gateMutatingEffect(params: {
       : permission.decision !== "allow" && (storageRead || !cardAnswersAsk(permission, ownStorageWrite)) ? "needs an approval that work outside a tool call cannot ask for"
         : ownStorageWrite ? insideOwnStorage(paths, ownStorageRoot()) ? undefined : "outside the plugin's own storage"
           : !storageRead && await params.standaloneScope?.(params.methodPath, params.target) !== true
-            ? "outside the background effects approved when the plugin was enabled" : undefined;
+            ? "outside the background effects the user allowed for this plugin" : undefined;
     if (denial !== undefined) throw new EffectBoundaryDeniedError(params.pluginId, params.methodPath, params.target, "denied", denial);
     assertTargets();
     return;
@@ -564,10 +561,7 @@ export async function gateMutatingEffect(params: {
   }
   if (permission.decision === "deny" || headless) {
     const absentApprover = permission.reasonCode === "no-approver";
-    if (absentApprover && attributed) noApproverLatch.get(ctx)?.();
-    if (isNoApproverDenial(permission.reasonCode) && attributed && !ctx.headless && ctx.approvalSurface === "unavailable") {
-      authorizationRequiredLatch.get(ctx)?.(permission);
-    }
+    if (isNoApproverDenial(permission.reasonCode) && attributed) noApproverLatch.get(ctx)?.(permission);
     throw new EffectBoundaryDeniedError(params.pluginId, params.methodPath, params.target,
       absentApprover ? ctx.headless ? "headless" : "approval-unavailable" : "denied", permission.reason);
   }

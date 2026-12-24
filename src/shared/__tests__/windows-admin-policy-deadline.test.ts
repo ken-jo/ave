@@ -20,6 +20,7 @@ const native = vi.hoisted(() => ({
   lock: undefined as undefined | ((executable: string) => Promise<HeldLock>),
 }));
 
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:child_process")>()),
   execFileSync: () => {

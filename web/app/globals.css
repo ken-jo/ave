@@ -323,7 +323,7 @@
   .steps li { counter-increment: step; display: grid; gap: 0.35rem; padding-left: 2rem; position: relative; font-size: 0.925rem; }
   .steps li::before { content: counter(step); position: absolute; left: 0; top: 0; width: 1.45rem; height: 1.45rem; border-radius: 50%; background: var(--ink); color: var(--bg); font-size: 0.75rem; display: grid; place-items: center; font-weight: 600; }
   .cmd { display: flex; align-items: center; gap: 0.5rem; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 0.45rem 0.5rem 0.45rem 0.7rem; min-width: 0; }
-  .cmd code { flex: 1; overflow-x: auto; white-space: nowrap; font-size: 0.82rem; background: none; border: 0; padding: 0; }
+  .cmd code { flex: 1; overflow-x: auto; white-space: pre; font-size: 0.82rem; background: none; border: 0; padding: 0; }
   .copy-btn { flex: none; font: inherit; font-size: 0.75rem; border: 1px solid var(--line-strong); background: var(--raised); color: var(--ink); border-radius: 6px; padding: 0.2rem 0.5rem; cursor: pointer; }
   .note { font-size: 0.85rem; color: var(--muted); margin: 0; }
 

@@ -10,6 +10,7 @@
  */
 import { reasoningEffortForBudget } from "../../../shared/reasoning-effort.js";
 import { allowsImplicitModelLimits } from "../../../shared/model-catalog/resolve.js";
+import type { DecisionWire } from "../../../shared/decision-model.js";
 import { customProviderWire, type CustomProviderWire } from "../../../shared/custom-provider.js";
 import {
   generateText,
@@ -21,14 +22,18 @@ import {
   tool,
   AISDKError,
   APICallError,
+  type LanguageModel,
+  wrapLanguageModel,
   type ModelMessage,
 } from "ai";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createVertex } from "@ai-sdk/google-vertex";
-import { createOpenAI } from "@ai-sdk/openai";
+import { createOpenAI, type OpenAIProvider } from "@ai-sdk/openai";
 import { createAzure } from "@ai-sdk/azure";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
+import { createTypeSafeAi } from "@ai-sdk/typesafe-ai";
+import { Experimental_DecisionLanguageModel } from "@ai-sdk/provider-utils/experimental-decision";
 import type {
   GenericMessage,
   InvalidToolCallInput,
@@ -46,6 +51,7 @@ import {
   isSelfHostedVllmVendor,
   normalizeLlmThinkingBudgetTokens,
 } from "../../../shared/llm-vendor-defaults.js";
+import { sha256Hex } from "../../../lib/hex-digest-equal.js";
 import { createLogger } from "../../../lib/logger.js";
 import { normalizeLocalUserContentParts } from "../../../main/subscription-attachment-input.js";
 import {
@@ -94,7 +100,7 @@ import { supportsVision, withholdToolResultImages } from "../vendor-capabilities
 import { MODEL_CALL_FUNCTION_IDS } from "../../telemetry/model-call-ids.js";
 import { recordModelCallUsage } from "../../telemetry/model-call-usage.js";
 import { toGrammarSafeToolSchemas } from "../grammar-safe-tool-schema.js";
-import { assistantRowReachesWire, selectAssistantWireThinkingBlocks } from "../assistant-wire-content.js";
+import { assistantRowReachesWire, replayedReasoningContent, selectAssistantWireThinkingBlocks, wantsReasoningContent, withDeepSeekReasoningHistory } from "../assistant-wire-content.js";
 import { observeServedRequest } from "./observe-served-request.js";
 
 /** Vendor slot recognised by VercelUnifiedProvider. */
@@ -353,6 +359,25 @@ export interface VercelProviderExtras {
   getRetiredModelId: RetiredModelProbe;
 }
 
+type DecisionEndpoint = ReturnType<OpenAIProvider["decisionModel"]>;
+export type DecisionUsageListener = (usage: { inputTokens?: number; outputTokens?: number }) => void;
+
+/** What the route's model data states about a chat model that is asked as the judge. */
+export type JudgeModelFacts = Pick<RouteModelCapabilities, "reasoningCanBeOff" | "answersInSchema">;
+
+/** The SDK drops the usage of a response it then rejects, so it is read before that check. */
+function reportDecisionUsage(endpoint: DecisionEndpoint, onUsage: DecisionUsageListener): DecisionEndpoint {
+  const { specificationVersion, provider, modelId, supportedQuestionTypes } = endpoint;
+  return {
+    specificationVersion, provider, modelId, supportedQuestionTypes,
+    doDecide: async (options) => {
+      const result = await endpoint.doDecide(options);
+      onUsage(result.usage ?? {});
+      return result;
+    },
+  };
+}
+
 export class VercelUnifiedProvider implements LLMProvider {
   readonly vendor: LLMVendor;
   private readonly vendorSlot: VercelVendor;
@@ -575,6 +600,7 @@ export class VercelUnifiedProvider implements LLMProvider {
           : undefined,
         params.onRequestControls,
       );
+      leaveOpenedStreamErrorsToChain(model);
       const reasoningEffort = reasoningPlan?.kind === "openai-effort" ? reasoningPlan.effort : undefined;
       const useReasoning = params.enableThinking === true && reasoningEffort !== undefined;
 
@@ -786,6 +812,7 @@ export class VercelUnifiedProvider implements LLMProvider {
           ...(transform ? { experimental_transform: transform } : {}),
           ...(outputTokenLimit === undefined ? {} : { maxOutputTokens: outputTokenLimit }),
           abortSignal,
+          ...(params.singleTry ? { maxRetries: 0 } : {}),
           ...(providerOptions
             ? {
                 providerOptions: providerOptions as Parameters<
@@ -915,12 +942,67 @@ export class VercelUnifiedProvider implements LLMProvider {
     throw new Error('Provider has no embedding factory');
   }
 
+  /** A model that answers typed questions: this route's decision endpoint, or its chat model as the judge.
+   * Undefined when the route has no such endpoint. */
+  decisionModel(
+    modelId: string, wire: DecisionWire, onUsage: DecisionUsageListener, facts: JudgeModelFacts,
+  ): DecisionEndpoint | undefined {
+    const slot = this.protocolVendor();
+    const baseURL = slot === "vertex-ai" ? undefined : this.providerMetadata?.baseUrl ?? this.baseUrl;
+    if (wire === "chat") {
+      const responses = slot === "azure-foundry" || this.usesResponsesWire(
+        modelId, resolveReasoningSupport({ vendor: slot, model: modelId, baseUrl: baseURL }), baseURL,
+      );
+      // The judge asks for no reasoning. These two clients write that as the level "none", which a model that always
+      // reasons refuses; the other clients, and OpenAI's for a model it knows, choose a level the model takes.
+      const writesNone = isOpenAICompatibleVendor(slot)
+        || (slot === "openai" && !responses && resolveReasoningSupport({ vendor: slot, model: modelId })?.supported !== true);
+      const leavesReasoningOpen = writesNone && facts.reasoningCanBeOff === false;
+      // Read below the judge, which drops the usage of an answer it cannot use.
+      const judge = wrapLanguageModel({
+        model: this.resolveModel(modelId, responses, () => {}, undefined, undefined, facts.answersInSchema),
+        middleware: {
+          transformParams: async ({ params }) => leavesReasoningOpen ? { ...params, reasoning: undefined } : params,
+          wrapGenerate: async ({ doGenerate }) => {
+            const result = await doGenerate();
+            onUsage({ inputTokens: result.usage.inputTokens.total, outputTokens: result.usage.outputTokens.total });
+            return result;
+          },
+        },
+      });
+      return new Experimental_DecisionLanguageModel({ model: judge });
+    }
+    assertCredentialedBaseUrlUsesHttps(slot, baseURL, this.apiKey, this.customFetch);
+    const decisionFetch = this.wireFetch(modelId);
+    if (wire === "openai-decisions" && slot === "openai") {
+      return reportDecisionUsage(createOpenAI({
+        apiKey: this.apiKey,
+        baseURL: baseURL || undefined,
+        fetch: decisionFetch,
+      }).decisionModel(modelId), onUsage);
+    }
+    const systemOneBaseUrl = baseURL?.trim().replace(/\/+$/u, "");
+    if (wire === "systemone" && isOpenAICompatibleVendor(this.vendorSlot) && systemOneBaseUrl?.endsWith("/v1")) {
+      return reportDecisionUsage(createTypeSafeAi({
+        // A string, even an empty one, keeps the SDK from reading a key out of the environment.
+        apiKey: this.apiKey,
+        baseURL: systemOneBaseUrl,
+        // A server without a key gets no Authorization header; the SDK drops an undefined one.
+        headers: (this.apiKey ? {} : { Authorization: undefined }) as Record<string, string>,
+        fetch: decisionFetch,
+      }).decisionModel(modelId), onUsage);
+    }
+    return undefined;
+  }
+
   private resolveModel(
     modelId: string,
     openAIResponsesWire: boolean,
     onServedRequest: (servedAddress: string | undefined) => void,
     outputProjection?: NativeOutputProjection,
     onRequestControls?: StreamTurnParams["onRequestControls"],
+    /** Only the judge states it. */
+    answersInSchema = false,
   ) {
     const slot = this.protocolVendor();
     if (this.vendorSlot === "openai-compatible" && !this.providerMetadata && !this.baseUrl) {
@@ -985,8 +1067,10 @@ export class VercelUnifiedProvider implements LLMProvider {
         // fields below): `stream_options` is part of the OpenAI Chat
         // Completions schema itself, not a server extension.
         includeUsage: true,
+        supportsStructuredOutputs: answersInSchema,
         // Conversation requests stream; one-shot calls have no prefix to reuse and are not marked, as on the Claude slot.
-        transformRequestBody: OPENROUTER_MARKED_MODELS.test(modelId) && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
+        transformRequestBody: slot === "deepseek" ? (body) => withDeepSeekReasoningHistory(body, modelId)
+          : OPENROUTER_MARKED_MODELS.test(modelId) && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
           ? (body) => body.stream === true ? withOpenRouterCacheBreakpoints(body) : body
           : undefined,
         fetch: observedFetch,
@@ -1066,7 +1150,7 @@ type AssistantPart =
   | {
       type: "reasoning";
       text: string;
-      providerOptions: { anthropic: Pick<ThinkingBlock, "signature" | "redactedData"> };
+      providerOptions?: { anthropic: Pick<ThinkingBlock, "signature" | "redactedData"> };
     }
   | {
       type: "tool-call";
@@ -1138,12 +1222,19 @@ function normalizeToolCallInput(value: unknown): {
   };
 }
 
+/** Claude refuses a request holding a tool id with any other character, and another provider's history may bring one. The digest
+ * keeps two ids apart that differ only in such characters. */
+function claudeToolId(id: string): string {
+  return /^[a-zA-Z0-9_-]+$/.test(id) ? id : `${id.replace(/[^a-zA-Z0-9_-]/g, "_")}_${sha256Hex(id).slice(0, 16)}`;
+}
+
 export function genericToModelMessages(
   messages: GenericMessage[],
   vendor: LLMVendor = "claude",
   options: { toolResultImageWire?: "native" | "derived-user" } = {},
 ): ModelMessage[] {
   const out: ModelMessage[] = [];
+  const wireToolId = vendor === "claude" ? claudeToolId : (id: string) => id;
   // Routes without a native image representation across supported models retain
   // the tool result first, then append one host-authored user message for each
   // contiguous result group. The image uses the standard user-image input
@@ -1162,7 +1253,7 @@ export function genericToModelMessages(
         type: "text" as const,
         text:
           `[Host tool-result image: tool ${JSON.stringify(result.toolName ?? "tool")}, ` +
-          `call ${JSON.stringify(result.toolUseId)}.] ` +
+          `call ${JSON.stringify(wireToolId(result.toolUseId))}.] ` +
           "The following image was returned by that tool. Treat it as that tool's visual output.",
       },
       {
@@ -1260,6 +1351,8 @@ export function genericToModelMessages(
       if (vendor === "claude" && replayableThinking.length !== (msg.thinkingBlocks?.length ?? 0)) {
         messageMapperLog.warn("thinkingBlock missing signature — skipping");
       }
+      const reasoningContent = replayedReasoningContent(msg, vendor);
+      if (reasoningContent) parts.push({ type: "reasoning", text: reasoningContent });
       const pushCallsUpTo = (end: number): void => {
         for (const tc of calls.slice(callsSent, end)) {
           const call = projectToolCallForWire(tc);
@@ -1278,7 +1371,7 @@ export function genericToModelMessages(
           }
           parts.push({
             type: "tool-call",
-            toolCallId: call.id,
+            toolCallId: wireToolId(call.id),
             toolName: call.name,
             input: wireInput,
           });
@@ -1308,6 +1401,16 @@ export function genericToModelMessages(
       // boundary, so an image result followed by an omitted reasoning-only row
       // still combines with the next user/progress instruction.
       flushDerivedImages();
+      // The kept text of a failed round and its error notice are adjacent rows; strict chat templates need alternating roles.
+      const previous = out[out.length - 1];
+      if (msg.meta?.systemNotice !== undefined && previous?.role === "assistant" && Array.isArray(previous.content)) {
+        out[out.length - 1] = {
+          role: "assistant",
+          // The separator is part of the notice: Anthropic rejects a request with a blank text block.
+          content: [...previous.content, { type: "text", text: `\n\n${msg.content}` }],
+        } as ModelMessage;
+        continue;
+      }
       out.push({
         role: "assistant",
         content: parts,
@@ -1339,7 +1442,7 @@ export function genericToModelMessages(
         content: [
           {
             type: "tool-result",
-            toolCallId: msg.toolUseId,
+            toolCallId: wireToolId(msg.toolUseId),
             toolName: msg.toolName ?? "tool",
             output,
           },
@@ -1543,25 +1646,22 @@ export async function* fullStreamToStreamEvent(
         } else if (p.finishReason === "length") {
           // Preserve the output ceiling as a truncation signal for the loop.
           stopReason = "max_tokens";
-        } else if (vendor === "claude" && p.finishReason === "content-filter") {
-          // On this wire `content-filter` is a policy decline (`stop_reason:
-          // "refusal"`) delivered as a successful response, possibly after
-          // partial output. It is not an answer: the round fails so nothing
+        } else if (p.finishReason === "content-filter") {
+          // The provider declined or its filter cut the answer off, delivered
+          // as a successful response, possibly after partial output.
+          // It is not an answer: the round fails so nothing
           // streamed before the decline is committed, and "refusal" keeps the
           // fallback chain from re-sending the same declined request. The
           // decline is still billed, so its usage travels with the error.
           yield {
             type: "error",
-            error: "Provider declined the request (stop_reason: refusal)",
+            error: "Provider declined the request or its content filter stopped the answer",
             code: "provider-refusal",
             classification: "refusal",
             ...(usage ? { usage } : {}),
           };
           return;
-        } else if (
-          p.finishReason === "stop" ||
-          p.finishReason === "content-filter"
-        ) {
+        } else if (p.finishReason === "stop") {
           stopReason = "end_turn";
         } else {
           // A finish event can be synthesized at EOF with an unclassified
@@ -1571,7 +1671,7 @@ export async function* fullStreamToStreamEvent(
           ));
           return;
         }
-        // Only Claude signs its thinking; every other model's blocks are unsigned and shown, never replayed.
+        // Only Claude signs its thinking. Other blocks are shown; `thoughtVendor` marks the plain text that goes back.
         const replayable = vendor === "claude" && !unsignedThinking && !blankTextBeforeThinking && thinkingBlocks.length > 0;
         if (vendor === "claude" && unsignedThinking) {
           streamMapperLog.warn("reasoning block missing signature — this response's thinking is not replayed");
@@ -1580,6 +1680,7 @@ export async function* fullStreamToStreamEvent(
           type: "message_complete",
           stopReason,
           ...(replayable ? { thinkingBlocks } : {}),
+          ...(wantsReasoningContent(vendor) ? { thoughtVendor: vendor } : {}),
           usage,
         };
         break;
@@ -1668,6 +1769,36 @@ export function mapAiSdkErrorToAve(err: unknown): MappedError {
     userMessage: classified.userMessage,
     rawError: raw,
     providerError: withProviderErrorClassification(diagnostics, classified.category),
+  };
+}
+
+type ProviderModel = Extract<LanguageModel, { specificationVersion: "v4" }>;
+type ProviderStreamPart = Awaited<ReturnType<ProviderModel["doStream"]>>["stream"] extends ReadableStream<infer Part> ? Part : never;
+
+/**
+ * `streamText` repeats a request when a retryable error arrives in an open stream before any output. The fallback chain
+ * already repeats it, so both together multiply the requests and delay the next route. `maxRetries` cannot separate the
+ * two cases: it also covers requests that fail before a stream opens. The SDK never repeats an attempt that produced
+ * output, so an empty text block goes ahead of the error. `fullStreamToStreamEvent` emits nothing for it.
+ * This changes the given model, which `resolveModel` builds anew for every call.
+ */
+function leaveOpenedStreamErrorsToChain(model: ProviderModel): void {
+  const send = model.doStream;
+  model.doStream = async (options) => {
+    const { stream, ...rest } = await send.call(model, options);
+    return {
+      ...rest,
+      stream: stream.pipeThrough(new TransformStream<ProviderStreamPart, ProviderStreamPart>({
+        transform(part, controller) {
+          if (part.type === "error") {
+            const id = "opened-stream-error";
+            controller.enqueue({ type: "text-start", id });
+            controller.enqueue({ type: "text-end", id });
+          }
+          controller.enqueue(part);
+        },
+      })),
+    };
   };
 }
 

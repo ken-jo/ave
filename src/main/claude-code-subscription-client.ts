@@ -3,7 +3,7 @@
 import { SubscriptionProxyError, subscriptionProxyEnvironment } from "./subscription-proxy.js";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 import { OAuthLoginAttempt, type OpenOAuthLogin } from "./oauth-login.js";
-import { constants as fsConstants, promises as fs } from "node:fs";
+import { promises as fs } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { isAbsolute, join, posix, win32 } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -28,6 +28,7 @@ import {
   type CliDiscoveryEnvironment,
 } from "./user-cli-discovery.js";
 
+import { InstalledCliCheck, InstalledCliUnsettledError, resolveRunnableFile, type InstalledCli } from "./installed-cli.js";
 import { admitClaudeCodeExecutable, ClaudeCodeNativeRequiredError } from "./claude-code-executable.js";
 import { ClaudeCodeAuthenticityError, ClaudeCodeVersionUnsupportedError } from "./claude-code-authenticity.js";
 import { assertCodexLocations, CodexExecutableLocationError, createPrivateTempDirectory } from "./codex-executable-location.js";
@@ -35,7 +36,6 @@ import { removeClaudeCodeCopies } from "./subscription-runtime-copies.js";
 
 const PROBE_TIMEOUT_MS = 15_000;
 const LOGIN_TIMEOUT_MS = 15 * 60_000;
-const MAX_EXECUTABLE_PATH_LENGTH = 4_096;
 const MAX_VERSION_LENGTH = 80;
 const MAX_OUTPUT_BYTES = 64 * 1024;
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
@@ -82,19 +82,6 @@ export interface ClaudeCodeSubscriptionClientOptions {
   candidates?: () => readonly string[];
 }
 
-// An answer about the file itself, remembered while the file stays the same; anything else is asked again.
-function isBinaryVerdict(error: unknown): boolean {
-  return error instanceof ClaudeCodeSubscriptionError
-    && (error.code === "claude-code-runtime-incompatible" || error.code === "claude-code-runtime-version-unsupported");
-}
-
-// The installed CLI a discovery found. `key` holds the values that stand for its content: the paths and the real file's size and modification time.
-interface InstalledClaudeCode {
-  readonly candidate: string;
-  readonly executable: string;
-  readonly key: string;
-}
-
 // An installed CLI that passed the full check.
 interface CheckedClaudeCode {
   readonly executable: string;
@@ -131,11 +118,6 @@ function configuredStatus(): ClaudeCodeSubscriptionStatus {
 
 function unavailableStatus(): ClaudeCodeSubscriptionStatus {
   return claudeCodeSubscriptionStatus("unavailable", "unknown");
-}
-
-function isAbsent(error: unknown): boolean {
-  const code = (error as NodeJS.ErrnoException | null)?.code;
-  return code === "ENOENT" || code === "ENOTDIR";
 }
 
 function blocksInheritedEnvironment(key: string): boolean {
@@ -182,39 +164,14 @@ function normalizedRuntimeDirectory(candidate: string, platform: NodeJS.Platform
   return platform === "win32" ? win32.normalize(candidate) : posix.resolve(candidate);
 }
 
-function unsafeWindowsPath(path: string): boolean {
-  return path.startsWith("\\") || path.startsWith("\\?\\") || path.startsWith("\\.\\");
-}
-
 export async function resolveClaudeCodeSubscriptionExecutable(
   candidate: string,
   platform: NodeJS.Platform = process.platform,
 ): Promise<string> {
-  const absolute = platform === "win32" ? win32.isAbsolute(candidate) : isAbsolute(candidate);
-  if (
-    !candidate
-    || candidate.length > MAX_EXECUTABLE_PATH_LENGTH
-    || CONTROL_CHARACTERS.test(candidate)
-    || !absolute
-    || (platform === "win32" && unsafeWindowsPath(candidate))
-  ) {
-    throw new ClaudeCodeSubscriptionError("claude-code-runtime-invalid-executable");
-  }
-  try {
-    const executable = await fs.realpath(candidate);
-    const stat = await fs.stat(executable);
-    if (!stat.isFile()) throw new Error("not-a-file");
-    if (platform === "win32") {
-      if (unsafeWindowsPath(executable) || !/\.(?:exe|cmd)$/i.test(executable)) {
-        throw new Error("not-a-native-windows-executable");
-      }
-    } else {
-      await fs.access(executable, fsConstants.X_OK);
-    }
-    return executable;
-  } catch {
-    throw new ClaudeCodeSubscriptionError("claude-code-runtime-invalid-executable");
-  }
+  // npm's `.cmd` launcher counts as found, so the full check can name the unsupported install.
+  const executable = await resolveRunnableFile(candidate, platform, { names: /\.(?:exe|cmd)$/iu });
+  if (executable === null) throw new ClaudeCodeSubscriptionError("claude-code-runtime-invalid-executable");
+  return executable;
 }
 
 // Search absolute PATH entries before standard install locations; unsupported launchers are identified without execution.
@@ -333,9 +290,7 @@ export class ClaudeCodeSubscriptionClient {
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
   private readonly homeDir: string;
-  private readonly candidates: () => readonly string[];
-  // The full check of the file seen last. Simultaneous callers share it, and it stands until the file changes.
-  private check: { readonly key: string; readonly result: Promise<CheckedClaudeCode | null> } | null = null;
+  private readonly installed: InstalledCliCheck<string>;
   private pendingLogin: PendingLogin | null = null;
   // The version the last probed CLI reported, kept when it failed qualification.
   private lastVersion: string | null = null;
@@ -362,9 +317,24 @@ export class ClaudeCodeSubscriptionClient {
     const releaseFetch = options.releaseFetch;
     this.admitExecutable = options._admitExecutableForTest
       ?? ((candidate, executable) => admitClaudeCodeExecutable(candidate, executable, this.runtimeTempDir, this.platform, releaseFetch));
-    this.candidates = options.candidates ?? (() => claudeCodeExecutableCandidates({
-      platform: this.platform, env: this.env, homeDir: this.homeDir,
-    }));
+    this.installed = new InstalledCliCheck<string>({
+      candidates: options.candidates ?? (() => claudeCodeExecutableCandidates({
+        platform: this.platform, env: this.env, homeDir: this.homeDir,
+      })),
+      resolve: async (candidate) => {
+        try {
+          return await this.resolveExecutable(candidate);
+        } catch (error) {
+          if (error instanceof ClaudeCodeSubscriptionError && error.code === "claude-code-runtime-invalid-executable") return null;
+          throw error;
+        }
+      },
+      admit: (cli) => this.admit(cli),
+      qualify: (cli) => this.qualify(cli.executable),
+      passed: () => removeClaudeCodeCopies(this.runtimeHome, this.platform),
+      isVerdict: (error) => error instanceof ClaudeCodeSubscriptionError
+        && (error.code === "claude-code-runtime-incompatible" || error.code === "claude-code-runtime-version-unsupported"),
+    });
   }
 
   // The installed CLI to start now, checked if its file is new, after `verify()` confirmed the sign-in.
@@ -533,69 +503,29 @@ export class ClaudeCodeSubscriptionClient {
     return checked;
   }
 
-  // The installed CLI after its full check, or null when none is installed. A file whose values were not seen yet is checked first; one that changes
-  // during its own check is checked once more.
+  // The installed CLI after its full check, or null when none is installed.
   private async ensureChecked(): Promise<CheckedClaudeCode | null> {
     const epoch = this.epoch;
     this.assertCurrent(epoch);
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const file = await this.find();
-      this.assertCurrent(epoch);
-      if (!file) {
-        this.check = null;
-        this.lastVersion = null;
-        this.verified = false;
-        return null;
-      }
-      const checked = await this.checkOnce(file);
-      this.assertCurrent(epoch);
-      if (checked) return checked;
+    let found: Awaited<ReturnType<typeof this.installed.current>>;
+    try {
+      found = await this.installed.current(() => this.assertCurrent(epoch));
+    } catch (error) {
+      if (error instanceof ClaudeCodeSubscriptionError || error instanceof SubscriptionProxyError) throw error;
+      throw new ClaudeCodeSubscriptionError(error instanceof InstalledCliUnsettledError
+        ? "claude-code-runtime-unverified" : "claude-code-runtime-unavailable");
     }
-    throw new ClaudeCodeSubscriptionError("claude-code-runtime-unverified");
-  }
-
-  private checkOnce(file: InstalledClaudeCode): Promise<CheckedClaudeCode | null> {
-    if (this.check?.key === file.key) return this.check.result;
-    const check = { key: file.key, result: this.fullCheck(file) };
-    this.check = check;
-    const forget = () => { if (this.check === check) this.check = null; };
-    // Only an answer about the file is remembered; a check that could not finish says nothing and is made again next time.
-    check.result.then((checked) => { if (!checked) forget(); }, (error: unknown) => { if (!isBinaryVerdict(error)) forget(); });
-    return check.result;
-  }
-
-  // The first candidate that exists decides: an unusable one is reported, never skipped for the next, so Ave does not run a different `claude` than the
-  // user's own shell would.
-  private async find(): Promise<InstalledClaudeCode | null> {
-    for (const candidate of this.candidates()) {
-      try {
-        await fs.lstat(candidate);
-      } catch (error) {
-        if (isAbsent(error)) continue;
-        throw new ClaudeCodeSubscriptionError("claude-code-runtime-unavailable");
-      }
-      // Like a shell, pass over an entry that is not a runnable file — a dangling link left by an old install, a directory, a file without the execute bit —
-      // and keep looking. A runnable file decides.
-      try {
-        const executable = await this.resolveExecutable(candidate);
-        // The real file, not the candidate: a link keeps its own size and time when its target changes.
-        const { size, mtimeMs } = await fs.stat(executable);
-        return { candidate, executable, key: JSON.stringify([candidate, executable, size, mtimeMs]) };
-      } catch (error) {
-        if (error instanceof ClaudeCodeSubscriptionError && error.code === "claude-code-runtime-invalid-executable") continue;
-        if (error instanceof ClaudeCodeSubscriptionError) throw error;
-        throw new ClaudeCodeSubscriptionError("claude-code-runtime-unavailable");
-      }
-    }
+    if (found) return { executable: found.executable, version: found.checked };
+    this.lastVersion = null;
+    this.verified = false;
     return null;
   }
 
-  // Location, publisher and probes, in that order, so nothing of an unauthenticated file runs. Null when the file changed meanwhile.
-  private async fullCheck(file: InstalledClaudeCode): Promise<CheckedClaudeCode | null> {
-    const unchanged = async (): Promise<boolean> => (await this.find())?.key === file.key;
+  // Location and publisher, before anything of the file runs.
+  private async admit(cli: InstalledCli): Promise<void> {
     this.lastVersion = null;
     await validateClaudeCodeRuntimeDirectories([this.runtimeTempDir]);
-    try { await this.admitExecutable(file.candidate, file.executable); } catch (error) {
+    try { await this.admitExecutable(cli.candidate, cli.executable); } catch (error) {
       if (error instanceof CodexExecutableLocationError) throw claudeCodeLocationError();
       if (error instanceof ClaudeCodeNativeRequiredError) throw new ClaudeCodeSubscriptionError("claude-code-runtime-native-required");
       if (error instanceof ClaudeCodeVersionUnsupportedError) {
@@ -608,11 +538,6 @@ export class ClaudeCodeSubscriptionClient {
       }
       throw new ClaudeCodeSubscriptionError("claude-code-runtime-invalid-executable");
     }
-    if (!await unchanged()) return null;
-    const version = await this.qualify(file.executable);
-    if (!await unchanged()) return null;
-    await removeClaudeCodeCopies(this.runtimeHome, this.platform);
-    return Object.freeze({ executable: file.executable, version });
   }
 
   private async qualify(executable: string): Promise<string> {

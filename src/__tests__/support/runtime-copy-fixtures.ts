@@ -1,8 +1,5 @@
 import { execFile } from "node:child_process";
-import { statSync } from "node:fs";
 import { expect, vi } from "vitest";
-
-export const fileInode = (path: string): bigint => statSync(path, { bigint: true }).ino;
 
 // The pid of a process that has exited, for leases left by an earlier Ave.
 export async function exitedPid(): Promise<number> {

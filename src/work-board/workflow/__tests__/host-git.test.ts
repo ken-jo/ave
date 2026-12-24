@@ -470,7 +470,7 @@ describe("host git", () => {
     const sources = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
       ? entry.name === "__tests__" ? [] : sources(join(dir, entry.name))
       : entry.name.endsWith(".ts") ? [join(dir, entry.name)] : []);
-    const starting = sources(board).filter(file => /child_process/u.test(readFileSync(file, "utf8")));
+    const starting = sources(board).filter(file => /child_process|sync-process/u.test(readFileSync(file, "utf8")));
     expect(starting.map(file => relative(board, file).split(sep).join("/"))).toEqual(["workflow/host-git.ts"]);
     const text = readFileSync(join(board, "workflow", "host-git.ts"), "utf8");
     expect(text.match(/\bspawn\(/gu)).toBeNull();

@@ -78,16 +78,18 @@ export async function directoryInstructionsForToolResult(input: {
   stubbedOnWire: boolean;
   attached: Map<string, number>;
   gitIgnoreVerdicts?: GitIgnoreVerdicts;
+  /** Imports stay inside the project folder, also when a repository lies around it. */
+  folderOnly: boolean;
   /** The turn's result cap; the combined result must stay under it to reach the model whole. */
   toolResultTokenCap: number;
 }): Promise<{ text: string; attached: AttachedDirectoryInstruction[] } | undefined> {
-  const { projectRoot, source, toolInput, isError, toolResultContent, stubbedOnWire, attached, gitIgnoreVerdicts, toolResultTokenCap } = input;
+  const { projectRoot, source, toolInput, isError, toolResultContent, stubbedOnWire, attached, gitIgnoreVerdicts, folderOnly, toolResultTokenCap } = input;
   if (!projectRoot || source !== "builtin" || isError || stubbedOnWire) return undefined;
   const path = toolInput && typeof toolInput === "object"
     ? (toolInput as Record<string, unknown>).path
     : undefined;
   if (typeof path !== "string" || path.length === 0) return undefined;
-  const layers = await discoverDirectoryInstructions(projectRoot, path, attached, gitIgnoreVerdicts ? { gitIgnoreVerdicts } : {});
+  const layers = await discoverDirectoryInstructions(projectRoot, path, attached, { folderOnly, ...(gitIgnoreVerdicts ? { gitIgnoreVerdicts } : {}) });
   if (layers.length === 0) return undefined;
   let sessionBytes = [...attached.values()].reduce((sum, bytes) => sum + bytes, 0);
   let combined = toolResultContent;

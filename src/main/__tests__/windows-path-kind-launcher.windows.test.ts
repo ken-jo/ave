@@ -23,6 +23,7 @@ vi.mock("../../../scripts/lib/windows-path-kind-image-digest.mjs", async origina
   return { ...actual, windowsPeImageDigest: (bytes: Buffer) => { digests.count += 1; return actual.windowsPeImageDigest(bytes); } };
 });
 
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async original => {
   const actual = await original<typeof import("node:child_process")>();
   return { ...actual, execFile: vi.fn(actual.execFile), spawnSync: vi.fn(actual.spawnSync) };

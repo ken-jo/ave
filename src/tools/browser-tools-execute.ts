@@ -51,7 +51,7 @@ import type { BrowserSessionActor } from "../shared/browser-surface.js";
 import type { BrowserPreviewImage } from "../shared/browser-workspace.js";
 import { t } from "../i18n/index.js";
 import { parseBrowserScreenshotOptions } from "../shared/browser-capture.js";
-import { estimateTokens } from "../shared/token-estimate.js";
+import { budgetTokens } from "../shared/token-estimate.js";
 import { errorMessage } from "../shared/error-message.js";
 import { BROWSER_READ_RESULT_TOKENS } from "../shared/tool-result-trim.js";
 
@@ -141,7 +141,7 @@ function fenceBrowserJsonContent(header: Record<string, unknown>, value: unknown
 // Bound both the host's raw result and its escaped transport form with shared estimation and headroom.
 export function fenceBrowserReadContent(header: Record<string, unknown>, body: string): string {
   const budget = BROWSER_READ_RESULT_TOKENS;
-  const fits = (output: string) => estimateTokens(output) <= budget && estimateTokens(JSON.stringify(output)) <= budget;
+  const fits = (output: string) => budgetTokens(output) <= budget && budgetTokens(JSON.stringify(output)) <= budget;
   const render = (length: number) => {
     const truncated = length < body.length;
     let end = length;

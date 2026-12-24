@@ -8,7 +8,7 @@ import { basename, join, resolve } from "node:path";
 import { EventEmitter } from "node:events";
 
 import {
-  EXEC_AUTHORIZATION_REQUIRED_EXIT_CODE,
+  EXEC_NOTHING_ALLOWED_EXIT_CODE,
   EXEC_USAGE_EXIT_CODE,
   execModeRequested,
   execTurnRequested,
@@ -31,8 +31,6 @@ import type { TurnCallbacks } from "../../engine/turn/types.js";
 import { t } from "../../i18n/index.js";
 import {
   isIssuedUnattendedTurnAuthority,
-  issueAuthorizationRequiredControl,
-  type AuthorizationRequiredState,
 } from "../../shared/authorization-required.js";
 
 const COMPLETED_TURN: TurnResult = {
@@ -173,7 +171,7 @@ describe("retained headless session", () => {
     expect(harness.runTurn).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["stream-error", "input-required", "authorization-required"] as const)("does not retain an unsuccessful %s turn", async (stopReason) => {
+  it.each(["stream-error", "input-required"] as const)("does not retain an unsuccessful %s turn", async (stopReason) => {
     const harness = makeDeps({ turnResult: { ...COMPLETED_TURN, stopReason } });
     const waitForRelease = vi.fn(async () => {});
     const code = await runExecTurn({ ...harness.deps, waitForRelease }, turnRequest({ keepAlive: true }));
@@ -492,35 +490,6 @@ describe("runExecTurn — stream-json output", () => {
     expect(harness.stderr.text()).toContain(dir);
   }));
 
-  it("publishes a structured authorization terminal without raw tool input", async () => {
-    const authorizationRequired = issueAuthorizationRequiredControl({
-      kind: "tool" as const,
-      toolName: "dangerous_tool",
-      source: "builtin" as const,
-      category: "write" as const,
-      reason: "approval-surface-unavailable" as const,
-      command: "super-secret-command",
-    } as AuthorizationRequiredState & { command: string }).state;
-    const harness = makeDeps({
-      turnResult: {
-        ...COMPLETED_TURN,
-        text: "",
-        stopReason: "authorization-required",
-        authorizationRequired,
-      },
-    });
-
-    const code = await runExecTurn(harness.deps, turnRequest());
-
-    expect(code).toBe(EXEC_AUTHORIZATION_REQUIRED_EXIT_CODE);
-    const events = harness.stdout.lines().map((line) => JSON.parse(line));
-    expect(events.at(-1)).toEqual({
-      kind: "turn.completed",
-      authorizationRequired,
-    });
-    expect(harness.stdout.text()).not.toContain("super-secret-command");
-  });
-
   it("opens the session on the requested project root", withTempDirectory("exec-project-", async (dir) => {
     const harness = makeDeps();
     await runExecTurn(harness.deps, turnRequest({ cwd: dir }));
@@ -563,72 +532,6 @@ describe("runExecTurn — json output", () => {
     expect(JSON.parse(lines[0]!)).toEqual(COMPLETED_TURN);
   });
 
-  it("emits only safe terminal metadata for an authorization-required result", async () => {
-    const authorizationRequired = issueAuthorizationRequiredControl({
-      kind: "host-execution" as const,
-      toolName: "bash",
-      source: "builtin" as const,
-      category: "shell" as const,
-      reason: "host-execution-authorization-required" as const,
-    }).state;
-    const harness = makeDeps({
-      turnResult: {
-        ...COMPLETED_TURN,
-        text: "partial super-secret-command",
-        toolCalls: [{
-          name: "bash",
-          input: { command: "super-secret-command" },
-          result: "not executed",
-        }],
-        stopReason: "authorization-required",
-        authorizationRequired,
-      },
-    });
-
-    const code = await runExecTurn(
-      harness.deps,
-      turnRequest({ output: "json" }),
-    );
-
-    expect(code).toBe(EXEC_AUTHORIZATION_REQUIRED_EXIT_CODE);
-    expect(harness.stdout.lines()).toHaveLength(1);
-    expect(JSON.parse(harness.stdout.lines()[0]!)).toEqual({
-      stopReason: "authorization-required",
-      authorizationRequired,
-    });
-    expect(harness.stdout.text()).not.toContain("super-secret-command");
-  });
-
-  it("still redacts raw tool calls if an authorization terminal is malformed", async () => {
-    const harness = makeDeps({
-      turnResult: {
-        ...COMPLETED_TURN,
-        toolCalls: [{
-          name: "bash",
-          input: { command: "super-secret-command" },
-          result: "not executed",
-        }],
-        stopReason: "authorization-required",
-        authorizationRequired: {
-          kind: "host-execution",
-          toolName: "bash",
-          source: "builtin",
-          category: "shell",
-          reason: "host-execution-authorization-required",
-          command: "super-secret-command",
-        } as never,
-      },
-    });
-
-    expect(await runExecTurn(
-      harness.deps,
-      turnRequest({ output: "json" }),
-    )).toBe(EXEC_AUTHORIZATION_REQUIRED_EXIT_CODE);
-    expect(JSON.parse(harness.stdout.lines()[0]!)).toEqual({
-      stopReason: "authorization-required",
-    });
-    expect(harness.stdout.text()).not.toContain("super-secret-command");
-  });
 });
 
 describe("runExecTurn — permission mode", () => {
@@ -803,22 +706,21 @@ describe("runExecTurn — exit codes", () => {
     expect(await runExecTurn(harness.deps, turnRequest())).toBe(2);
   });
 
-  it("returns EX_NOPERM when local authorization is required", async () => {
-    const harness = makeDeps({
-      turnResult: {
-        ...COMPLETED_TURN,
-        text: "",
-        stopReason: "authorization-required",
-        authorizationRequired: {
-          kind: "host-execution",
-          toolName: "bash",
-          source: "builtin",
-          category: "shell",
-          reason: "host-execution-authorization-required",
-        },
-      },
-    });
-    expect(await runExecTurn(harness.deps, turnRequest())).toBe(77);
+  it.each([
+    { name: "everything was refused and nobody could approve it", unanswered: true, allRefused: true, code: EXEC_NOTHING_ALLOWED_EXIT_CODE },
+    { name: "something ran beside the refusal", unanswered: true, allRefused: false, code: 0 },
+    { name: "a rule refused everything", unanswered: false, allRefused: true, code: 0 },
+  ])("exits $code when $name, and lists the refusal on stderr", async ({ unanswered, allRefused, code }) => {
+    for (const output of ["json", "stream-json"] as const) {
+      const harness = makeDeps();
+      harness.runTurn.mockImplementationOnce(async (_prompt, callbacks) => {
+        const denied = { groupId: "exec", toolUseId: "one", displayOrder: 0, ...(unanswered ? { hostDenial: "no-approver" as const, hostDenialReason: "no-approver" as const } : {}) };
+        (callbacks as TurnCallbacks).onToolEnd?.("bash", "Refused: a protected path", true, denied, undefined, 0);
+        return { ...COMPLETED_TURN, ...(allRefused ? { allToolCallsRefused: true as const } : {}) };
+      });
+      expect(await runExecTurn(harness.deps, turnRequest({ output }))).toBe(code);
+      expect(harness.stderr.lines()).toEqual(unanswered ? ["Refused: a protected path"] : []);
+    }
   });
 });
 

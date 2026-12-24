@@ -21,7 +21,7 @@ import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { useTranslation } from "../../../i18n/react.js";
-import { getPluginViewLabel, isDarwin, toViewKey } from "../api-client.js";
+import { getPluginViewLabel, toViewKey } from "../api-client.js";
 import { toPluginDoctorViewKey, toPluginSettingsViewKey } from "../utils/plugin-doctor-view.js";
 import { pluginIconFor } from "../utils/plugin-icon.js";
 import { BUILTIN_LABEL_KEYS, BUILTIN_VIEW_ICONS } from "../utils/view-location.js";
@@ -55,6 +55,8 @@ import {
 } from "../../../shared/side-panel.js";
 import type { SidebarQueueCount } from "../hooks/use-sidebar-queue-counts.js";
 import { useShortcutHint } from "../hooks/use-shortcuts.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
+import { keyboardPlatform } from "../utils/host-platform.js";
 
 // A nav row draws the same glyph the pane header draws for the view it opens — one map, so a row and the header it
 // produces cannot disagree.
@@ -915,6 +917,8 @@ export function Sidebar({
     onAddProject: () => void addFlow.addProject(),
     onRemoveProject,
   }), [allProjectList, projectSelection, recentProjectRoots, projectName, isProjectPinned, onSelectProjectRoot, onSelectAllProjects, addFlow, onRemoveProject]);
+  // Pages, files, plans, memory, search and settings stay at the computer itself.
+  const remote = isRemoteMainWindow();
   const menuOpenChange = (from: "rail" | "header") => (open: boolean) => setMenuFrom(open ? from : null);
   const launchLabel = (kind: SidebarLaunchKind) => kind === "chat"
     ? t("mainToolbar.newChat")
@@ -1067,8 +1071,8 @@ export function Sidebar({
     : runtimeUnavailable
       ? t("formatIpcError.subscriptionChatUnavailable")
       : settingsNeedsApiKey ? t("mainToolbar.apiKeyRequired") : undefined;
-  // Shortcut labels follow the OS modifier; without a preload bridge they read as Ctrl.
-  const darwin = isDarwin();
+  // Shortcut labels follow the modifier of the keyboard.
+  const darwin = keyboardPlatform() === "darwin";
   const homeChord = darwin ? "⌘0" : "Ctrl+0";
 
   // The scroller the conversation list reveals itself against, handed down rather than looked up: the list is inside this
@@ -1094,12 +1098,12 @@ export function Sidebar({
       launchers={(
         <>
           {launcher("chat", <MessageSquarePlus className="h-4 w-4" />, "sidebar-new-chat")}
-          {launcher("web", <WebViewIcon className="h-4 w-4" />, "sidebar-web")}
+          {remote ? null : launcher("web", <WebViewIcon className="h-4 w-4" />, "sidebar-web")}
           {launcher("terminal", <TerminalViewIcon className="h-4 w-4" />, "sidebar-terminal")}
-          {launcher("folder", <FolderViewIcon className="h-4 w-4" />, "sidebar-folder")}
+          {remote ? null : launcher("folder", <FolderViewIcon className="h-4 w-4" />, "sidebar-folder")}
         </>
       )}
-      views={(
+      views={remote ? null : (
         <>
           {railView("work-board", "toolbar-work-board", WorkBoardIcon, activeView === "work-board")}
           {railView("routines", "sidebar-routines", RoutinesIcon, activeView === "routines")}
@@ -1166,7 +1170,7 @@ export function Sidebar({
           ) : null}
         </>
       )}
-      footer={(
+      footer={remote ? null : (
         <>
           {gettingStartedEntry}
           <RailButton
@@ -1378,6 +1382,7 @@ export function Sidebar({
           </div>
         </ScrollArea>
         {/* The work board and memory stay under the list, outside its scroller (case 18). */}
+        {remote ? null : <>
         <div className="mx-2 h-px shrink-0 bg-border" aria-hidden="true" />
         <PlateList selectedId={activeView} className="mx-2 my-1.5 shrink-0 space-y-0.5" plateClassName="rounded-nested" data-testid="sidebar-card-footer">
           <NavItem
@@ -1399,6 +1404,7 @@ export function Sidebar({
             data-testid="sidebar-card-memory"
           />
         </PlateList>
+        </>}
       </div>
       ) : null}
     </aside>

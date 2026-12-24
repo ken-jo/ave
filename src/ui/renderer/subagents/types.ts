@@ -1,5 +1,6 @@
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type {
+  SubAgentModel,
   SubAgentRunStatus,
   SubAgentSuspension,
 } from "../../../shared/subagent-events.js";
@@ -20,6 +21,7 @@ export interface SubAgentSpawn {
   entries: ChatEntry[];
   summary?: string;
   toolCallCount: number;
+  model?: SubAgentModel;
   errorMessage?: string;
   /** The originating `agent_spawn` tool_use id. Set on `start` event and preserved across activity/done/error updates. */
   toolUseId?: string;

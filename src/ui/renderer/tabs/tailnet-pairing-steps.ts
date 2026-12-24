@@ -1,5 +1,5 @@
 import type { TailnetObserverSnapshot } from "../../../shared/tailnet-observer-config.js";
-import type { TailnetSharingSnapshot } from "../../../shared/tailnet-sharing.js";
+import { isTailnetShareOver, type TailnetSharingSnapshot } from "../../../shared/tailnet-sharing.js";
 import { isTailnetWebOrigin } from "../../../shared/tailnet-web-origin.js";
 
 export function verifiedTailnetPhoneOrigin(snapshot: TailnetObserverSnapshot | null): string | null {
@@ -26,7 +26,7 @@ export function projectTailnetPairingSteps(input: {
   const pairings = sharing?.pairings.filter(pairing => pairing.expiresAt === null || pairing.expiresAt > now) ?? [];
   const pending = pairings.filter(pairing => pairing.state === "pending");
   const active = pairings.filter(pairing => pairing.state === "active");
-  const shares = sharing?.shares.filter(share => share.expiresAt > now) ?? [];
+  const shares = sharing?.shares.filter(share => !isTailnetShareOver(share.expiresAt, now)) ?? [];
   const sharingCurrentConversation = shares.some(share => share.isCurrentConversation);
   const hasInvitation = sharing?.invitations.some(invitation => invitation.expiresAt > now) ?? false;
   const done: Step = { status: "done" };

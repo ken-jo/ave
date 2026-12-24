@@ -7,8 +7,7 @@ import {
 import { getAveHomePrivacyFailure } from "../shared/ave-home.js";
 import { isAveHomeTrustPendingAtBoot } from "../shared/ave-home-trust.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
-import { resolveHostProgram } from "../shared/host-program-path.js";
-import { resolveStdioSpawnCommand } from "./stdio-command.js";
+import { resolveHostLaunch, resolveStdioSpawnCommand, type StdioLaunch } from "./stdio-command.js";
 import type { McpLaunchRoute, McpStdioServerConfig } from "./types.js";
 import { userServerFingerprint } from "./user-server-trust.js";
 
@@ -56,12 +55,15 @@ export function stdioRoute(override: boolean | undefined, owner: boolean): McpLa
 }
 
 /** The same resolved executable and launch definition must still be selected when the reviewed host process starts. */
-export function reviewedHostImage(config: McpStdioServerConfig, executable?: string): { path: string; identity: string } {
-  const command = resolveStdioSpawnCommand(config.command, config.args).command;
-  const path = realpathSync.native(executable ?? resolveHostProgram(command, { PATH: process.env.PATH, ...config.env }));
-  const { dev, ino, size, mtimeNs, ctimeNs } = statSync(path, { bigint: true });
-  const identity = sha256Hex(JSON.stringify([userServerFingerprint({ ...config, sandboxEnabled: false }),
-    path, String(dev), String(ino), String(size), String(mtimeNs), String(ctimeNs)]));
+export function reviewedHostImage(config: McpStdioServerConfig, launch?: StdioLaunch): { path: string; identity: string } {
+  const { command, script } = launch
+    ?? resolveHostLaunch(resolveStdioSpawnCommand(config.command, config.args), { PATH: process.env.PATH, ...config.env });
+  const path = realpathSync.native(command);
+  const files = script === undefined ? [path] : [path, realpathSync.native(script)];
+  const identity = sha256Hex(JSON.stringify([userServerFingerprint({ ...config, sandboxEnabled: false }), ...files.flatMap(file => {
+    const { dev, ino, size, mtimeNs, ctimeNs } = statSync(file, { bigint: true });
+    return [file, String(dev), String(ino), String(size), String(mtimeNs), String(ctimeNs)];
+  })]));
   return { path, identity };
 }
 

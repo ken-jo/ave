@@ -57,7 +57,8 @@ vi.mock("../../permissions/windows-extension-lifecycle.js", async original => {
   } };
 });
 vi.mock("../../main/managed-child-processes.js", async (original) => {
-  const actual = await original<typeof import("../../main/managed-child-processes.js")>();
+  const { withoutLaunchGate } = await import("../../__tests__/support/ungated-managed-spawn.js");
+  const actual = withoutLaunchGate(await original());
   return {
     ...actual,
     spawnManaged: (...args: Parameters<typeof actual.spawnManaged>) => args[3]?.label === "windows:extension-job"

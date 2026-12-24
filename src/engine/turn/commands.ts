@@ -19,6 +19,12 @@ import { activeModelCatalog } from "../../shared/model-catalog/active.js";
 import { CATALOG_PROVIDERS_BY_VENDOR } from "../../shared/model-catalog/provider-map.js";
 import { allowsImplicitModelLimits } from "../../shared/model-catalog/resolve.js";
 import { refreshRouteModelList } from "../llm/model-list.js";
+import {
+  chatRouteUnavailableMessage,
+  conversationLlmSettings,
+  conversationModelOverride,
+  conversationRouteWithModel,
+} from "../conversation-route.js";
 import { cleanModelOverride, subscriptionAcceptsModelOverride } from "./provider.js";
 
 function toolProvenanceLabel(tool: {
@@ -67,13 +73,13 @@ async function verifySubscriptionModel(self: ConversationLoop, model: string): P
 /** Validate against route-owned catalog or endpoint knowledge; absent knowledge never implies support. */
 async function verifyRouteModel(self: ConversationLoop, model: string): Promise<ModelVerification> {
   const settings = self.deps.settingsService;
-  const llm = settings.get("llm");
+  const llm = conversationLlmSettings(self);
   const presets = llm.provider === "openai-compatible" && llm.marketplaceProviderPresetId
     ? settings.get("marketplace").installedProviderPresets
     : undefined;
   const address: LlmRouteCatalogAddress = llmRouteCatalogAddress(llm, presets);
   const key = llmModelListCacheKey(address.vendor, address.baseUrl, address.credentialScope);
-  const listing = (): LlmModelListCacheEntry | undefined => settings.get("llm").modelListCache?.[key];
+  const listing = (): LlmModelListCacheEntry | undefined => conversationLlmSettings(self).modelListCache?.[key];
   const retired = (): boolean => resolveModelRetirement({
     vendor: address.vendor,
     model,
@@ -114,24 +120,35 @@ function catalogSpeaksFor(address: LlmRouteCatalogAddress): boolean {
   return providers.some((provider) => Object.keys(catalog.providers[provider]?.models ?? {}).length > 0);
 }
 
-/** Session model overrides last until switching sessions; accept only route-verified choices. */
+/** A choice pins this conversation's route and is stored with it; accept only route-verified choices. */
 async function handleModelCommand(self: ConversationLoop, args: string, onSuccess?: () => void): Promise<string> {
   const requested = args.trim();
-  const llm = self.deps.settingsService.get("llm");
-  const runtime = llm.activeChatRuntime;
-  const subscription = runtime?.kind === "subscription" ? runtime : undefined;
-  const currentModel = (): string => subscription
-    ? self.provider?.subscriptionRuntime?.model ?? subscription.model ?? MODEL_COMMAND_RESET
-    : activeLlmRouteModel(llm, self.deps.modelOverride);
+  const currentSubscription = () => {
+    const runtime = conversationLlmSettings(self).activeChatRuntime;
+    return runtime?.kind === "subscription" ? runtime : undefined;
+  };
+  const currentModel = (): string => {
+    const active = currentSubscription();
+    return active
+      ? self.provider?.subscriptionRuntime?.model ?? active.model ?? MODEL_COMMAND_RESET
+      : activeLlmRouteModel(conversationLlmSettings(self), conversationModelOverride(self));
+  };
+  const subscription = currentSubscription();
   if (!requested) {
     onSuccess?.();
     return t("be_conversationLoop.cmdModelCurrent", { model: currentModel() || "-" });
+  }
+  // Before the capability check: a conversation can sit on a plan whose model cannot be named and still return to Settings.
+  // Said before the first message, it also keeps the orchestrator out.
+  if (requested === MODEL_COMMAND_RESET && (self.conversationRoute || self.deps.picksModelByTask)) {
+    await self.setConversationRoute(undefined);
+    onSuccess?.();
+    return t("be_conversationLoop.cmdModelReset", { model: currentModel() || "-" });
   }
   if (subscription && !subscriptionAcceptsModelOverride(subscription)) {
     return t("be_conversationLoop.cmdModelUnsupported");
   }
   if (requested === MODEL_COMMAND_RESET) {
-    await self.setSessionModelOverride(undefined);
     onSuccess?.();
     return t("be_conversationLoop.cmdModelReset", { model: currentModel() || "-" });
   }
@@ -141,14 +158,16 @@ async function handleModelCommand(self: ConversationLoop, args: string, onSucces
   if (self.providerPending) await self.whenProviderReady();
   // A failed rebuild left no provider: say why, as a turn would, instead of switching a model nothing can serve.
   const buildError = self.providerBuildError;
-  if (buildError) return `${t("be_conversationLoop.llmProviderNotConfigured")} (${buildError})`;
+  if (buildError) return chatRouteUnavailableMessage(self, buildError);
   const verification = subscription
     ? await verifySubscriptionModel(self, model)
     : await verifyRouteModel(self, model);
   if (verification === "unknown") return t("be_conversationLoop.cmdModelUnknown", { model });
   if (verification === "retired") return t("be_conversationLoop.cmdModelRetired", { model });
   if (verification === "unverifiable") return t("be_conversationLoop.cmdModelUnverifiable", { model });
-  await self.setSessionModelOverride(model);
+  const route = conversationRouteWithModel(self, model);
+  if (!route) return chatRouteUnavailableMessage(self, null);
+  await self.setConversationRoute(route);
   onSuccess?.();
   return verification === "deployment"
     ? t("be_conversationLoop.cmdModelSetUnverifiedDeployment", { model })

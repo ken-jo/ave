@@ -44,8 +44,8 @@ vi.mock("../../memory/memory-capture-service.js", () => ({ MemoryCaptureService:
 async function registeredBuiltins() {
   // Run the actual registration paths; only infrastructure with disk/process side effects is replaced.
   const { toolRegistry: registry, settingsService } = await bootstrapCoreServices(null, {
-    userDataPath: tmpdir(), systemLocale: "en", isPackaged: false,
-  } as Parameters<typeof bootstrapCoreServices>[1]);
+    userDataPath: tmpdir(), systemLocale: "en", isPackaged: false, followProxySetting: async (_source: unknown) => undefined,
+  } as unknown as Parameters<typeof bootstrapCoreServices>[1]);
   const available = {};
   registerBuiltinTools(registry, settingsService, {
     networkFetch: unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,

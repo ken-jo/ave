@@ -1,6 +1,6 @@
 import type { GenericMessage, LLMVendor, UserContentPart } from "./llm/types.js";
 import { serializeMessageForEstimation } from "./llm/types.js";
-import { selectAssistantWireThinkingBlocks } from "./llm/assistant-wire-content.js";
+import { replayedReasoningContent, selectAssistantWireThinkingBlocks } from "./llm/assistant-wire-content.js";
 import { hostTpmDefault } from "../shared/model-host-policy.js";
 import {
   getUsableContext,
@@ -199,7 +199,7 @@ function serializeMessageForWireEstimate(message: GenericMessage, vendor?: LLMVe
   if (message.role === "assistant") {
     return serializeMessageForEstimation({
       ...message,
-      thought: undefined,
+      thought: replayedReasoningContent(message, vendor),
       thinkingBlocks: message.meta?.replayedThinkingWithheld === true ? [] : selectAssistantWireThinkingBlocks(message.thinkingBlocks, vendor),
     });
   }
@@ -405,6 +405,12 @@ export function isContextLengthError(err: unknown): boolean {
   if (msg.includes("prompt is too long")) return true;
 
   if (msg.includes("maximum context length")) return true;
+
+  // llama.cpp's server: "request (9000 tokens) exceeds the available context size (4096 tokens), try increasing it".
+  if (msg.includes("exceeds the available context size")) return true;
+
+  // LM Studio: "The number of tokens to keep from the initial prompt is greater than the context length".
+  if (msg.includes("tokens to keep") && msg.includes("greater than the context length")) return true;
 
   if ((msg.includes("exceeds the maximum") && msg.includes("token")) ||
       msg.includes("input token count") ||

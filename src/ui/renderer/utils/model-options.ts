@@ -10,17 +10,22 @@ import {
   type LLMVendorSettings,
   type LlmModelRetirementReason,
 } from "../../../shared/llm-vendor-defaults.js";
+import { customProviderWire } from "../../../shared/custom-provider.js";
 import {
+  STANDARD_CATALOGUE_ENDPOINT_VENDORS,
   cachedModelListEntry,
   chatRouteModelOptions,
   llmModelListCacheKey,
+  usesEndpointModelCatalogue,
   type LlmModelListCache,
   type LlmModelListCacheEntry,
   type LlmModelListEntry,
+  type LlmModelListRequest,
 } from "../../../shared/llm-model-list.js";
 import {
   marketplaceProviderPresetIdFromSecretId,
   marketplaceProviderPresetSecretId,
+  modelDiscoveryPolicyAllowsFetch,
   modelDiscoveryPolicyUsesSeededOptions,
   type MarketplaceInstalledProviderPreset,
   type MarketplaceProviderModelDiscoveryPolicy,
@@ -40,6 +45,7 @@ import {
   type ResolvedReasoningSupport,
   type ResolvedToolCallSupport,
 } from "../../../shared/context-budget.js";
+import { modelFit, modelKinds, type ModelKind } from "../../../shared/model-kind.js";
 import { parseSubscriptionModelPin, subscriptionModelPin } from "../../../shared/pinned-models.js";
 import { planReasoning } from "../../../engine/llm/reasoning-plan.js";
 import { supportsVision } from "../../../engine/llm/vendor-capabilities.js";
@@ -129,7 +135,11 @@ export function credentialCandidateKeyFor(presets: readonly MarketplaceInstalled
   ])].filter(Boolean).sort().join("\n");
 }
 
-export function modelOptionsFor(
+export function credentialPresenceCacheKey(candidateKey: string): string {
+  return `llm.credentialPresence\n${candidateKey}`;
+}
+
+function modelOptionsFor(
   vendorId: string,
   selectedModel: string,
   syncedOptions?: readonly string[],
@@ -165,7 +175,7 @@ export function modelRetirementOn(
 }
 
 /** Whether a model is in either retirement tier; both are hidden from the pickers. */
-export function modelRetiredOn(
+function modelRetiredOn(
   cache: LlmModelListCache,
   modelListKey: string | undefined,
   vendorId: string,
@@ -242,6 +252,10 @@ export interface UnifiedModelOption {
   fixed?: boolean;
   /** Saved, but no longer in the endpoint's catalogue; see `unlistedSavedModel`. */
   unlisted?: boolean;
+  /** What the model answers with; absent when no source says. Read only by a list that picks for a job. */
+  kinds?: readonly ModelKind[];
+  /** Why this row cannot take the model: it is shown with the reason and cannot be picked. */
+  blocked?: string;
   /** This model's entry in `llm.pinnedModels`; absent where models cannot be favorites. */
   pin?: string;
 }
@@ -405,6 +419,40 @@ export function apiRowRequiresApiKey(
   return !(isLLMVendor(vendorId) && canUseLlmVendorWithoutApiKey(vendorId, { baseUrl: vendors[vendorId]?.baseUrl ?? "" }));
 }
 
+/** Whether this provider has a model list worth asking its endpoint for. The two contract questions come FIRST, before any address is considered: may the host fetch this provider's list at all, and does this provider have an endpoint list at all. An address is not a catalogue; Azure AI Foundry's `baseUrl` names one deployment
+ * while its models are the curated table here; so letting a configured endpoint short-circuit these made a card fetch a list it does not read, and paint itself red when the fetch failed. Only once both are answered does the address decide: a user-supplied endpoint is asked, and so are the vendors whose `/models` is fixed and known. */
+export function shouldSyncModelList(
+  vendorId: string,
+  baseUrl?: string,
+  modelDiscoveryPolicy?: MarketplaceProviderModelDiscoveryPolicy,
+): boolean {
+  if (!vendorId) return false;
+  if (!modelDiscoveryPolicyAllowsFetch(modelDiscoveryPolicy)) return false;
+  if (STANDARD_CATALOGUE_ENDPOINT_VENDORS.has(vendorId)) return true;
+  if (!usesEndpointModelCatalogue(vendorId)) return false;
+  return Boolean(baseUrl?.trim());
+}
+
+/** The request that fetches this row's list, or null when it has none to fetch or its key is missing. Read out of
+ * `modelListKey`, so the answer lands where the row is looking. */
+export function apiRowModelListRequest(
+  { vendors, presets, credentialedIds }: Pick<ApiModelCatalog, "vendors" | "presets" | "credentialedIds">,
+  row: ApiModelRow,
+): LlmModelListRequest | null {
+  const [vendor, baseUrl, credentialScope] = row.modelListKey?.split("\n") ?? [];
+  if (!row.apiVendorId || !vendor) return null;
+  const modelDiscoveryPolicy = credentialScope ? presets.get(credentialScope)?.modelDiscoveryPolicy : undefined;
+  if (!shouldSyncModelList(vendor, baseUrl, modelDiscoveryPolicy)) return null;
+  if (apiRowRequiresApiKey({ vendors, presets }, row) && !credentialedIds?.has(apiRowCredentialId(row))) return null;
+  return {
+    vendor,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(vendor === "openai-compatible" && !credentialScope ? { wire: customProviderWire(vendors[vendor]?.wire) } : {}),
+    ...(credentialScope ? { credentialScope } : {}),
+    ...(modelDiscoveryPolicy ? { modelDiscoveryPolicy } : {}),
+  };
+}
+
 /** Every way in to an API vendor that is set up: the active route, each catalogue that landed, and each stored key. */
 export function configuredApiRoutes(
   { vendors, presets, modelLists, credentialedIds }: Pick<ApiModelCatalog, "vendors" | "presets" | "modelLists" | "credentialedIds">,
@@ -496,11 +544,11 @@ export function apiRowChatBlocker(catalog: ApiModelCatalog, row: ApiModelRow): C
   return state?.status === "ready" ? "catalogue-empty" : "awaiting-catalogue";
 }
 
-/** The models of every API row chat can use. */
+/** The models of every API row chat can use; `otherKinds` adds what the same routes list for other jobs. */
 export function apiModelOptions(
   catalog: ApiModelCatalog,
   rows: readonly ApiModelRow[],
-  { unlistedModel, t }: { unlistedModel?: string | null; t: I18nContextValue["t"] },
+  { unlistedModel, otherKinds = false, t }: { unlistedModel?: string | null; otherKinds?: boolean; t: I18nContextValue["t"] },
 ): UnifiedModelOption[] {
   const options: UnifiedModelOption[] = [];
   const pushed = new Set<string>();
@@ -518,7 +566,7 @@ export function apiModelOptions(
     const catalogModel = row.presetId ? undefined : block?.catalogModel;
     const billingRoute = apiModelBillingRoute(
       row.apiVendorId, apiRowRequiresApiKey(catalog, row), catalog.credentialedIds?.has(rowId) === true);
-    for (const modelId of apiRowModelIds(catalog, row)) {
+    for (const modelId of new Set([...apiRowModelIds(catalog, row), ...(otherKinds ? entries.keys() : [])])) {
       // Keyed by the row, not the vendor: two presets are two providers reached through one vendor.
       const value = unifiedValue(apiProviderId(rowId), modelId);
       if (pushed.has(value)) continue;
@@ -573,6 +621,7 @@ export function apiModelOptions(
             catalogModel,
           }),
         }) ? { vision: true } : {}),
+        ...statedKinds({ vendor: row.apiVendorId, model: modelId, baseUrl: reportedBaseUrl || undefined, entry }),
         ...(rowId === catalog.activeRowId && modelId === unlistedModel
           ? { unlisted: true, facts: t("llmTab.modelUnlisted") }
           : {}),
@@ -580,6 +629,56 @@ export function apiModelOptions(
     }
   }
   return options;
+}
+
+function statedKinds(params: Parameters<typeof modelKinds>[0]): Pick<UnifiedModelOption, "kinds"> {
+  const kinds = modelKinds(params);
+  return kinds ? { kinds } : {};
+}
+
+/** How well an option fits the job a list picks for. */
+export function optionFit(role: ModelKind, option: UnifiedModelOption): ReturnType<typeof modelFit> {
+  return modelFit(role, option.modelId, option.kinds);
+}
+
+/** An API model a settings row may save, for the closed field and wherever no catalogue describes it better. */
+export function apiModelOption(params: { vendor: string; presetId?: string | undefined; model: string; label?: string }): UnifiedModelOption {
+  const label = params.label ?? getVendorInfo(params.vendor).label;
+  const rowLabel = params.presetId ? `${label} · ${params.presetId}` : label;
+  const providerId = apiProviderId(params.presetId ? marketplaceProviderPresetSecretId(params.presetId) : params.vendor);
+  return {
+    value: unifiedValue(providerId, params.model),
+    providerId,
+    providerLabel: rowLabel,
+    vendorLabel: rowLabel,
+    modelId: params.model,
+    pin: params.model,
+    ...statedKinds({ vendor: params.vendor, model: params.model }),
+  };
+}
+
+/** The catalogue as one settings row sees it: what the row can save, described by the catalogue where that lists it. With `blocked`,
+ * the rest of the catalogue carries the reason it cannot be saved. */
+export function rowModelChoices(
+  catalog: { options: readonly UnifiedModelOption[]; tabs: readonly ModelProviderTab[] },
+  offered: readonly UnifiedModelOption[],
+  blocked?: (option: UnifiedModelOption) => string,
+): { options: UnifiedModelOption[]; tabs: ModelProviderTab[] } {
+  const byValue = new Map(offered.map((option) => [option.value, option]));
+  const described = new Set(catalog.options.map((option) => option.value));
+  const options = [
+    ...offered.filter((option) => !described.has(option.value)),
+    ...catalog.options.map((option) => {
+      const own = byValue.get(option.value);
+      if (!own) return blocked ? { ...option, blocked: blocked(option) } : option;
+      // The row's own source may know the kind where the listing does not.
+      return option.kinds === undefined && own.kinds ? { ...option, kinds: own.kinds } : option;
+    }),
+  ];
+  const known = new Set(catalog.tabs.map((tab) => tab.id));
+  const added = new Map(options.filter((option) => !known.has(option.providerId))
+    .map((option) => [option.providerId, { id: option.providerId, label: option.providerLabel }]));
+  return { options, tabs: [...catalog.tabs, ...added.values()] };
 }
 
 export interface SubscriptionModelRef {
@@ -613,6 +712,7 @@ export function subscriptionModelOptions(
       providerLabel: label,
       vendorLabel: label,
       modelId: name,
+      kinds: ["chat"],
       pin: subscriptionModelPin(provider, modelId),
       ...extra,
     });
@@ -655,6 +755,8 @@ export interface ModelProviderTab {
   problem?: "not-connected" | ChatBlocker;
   /** The list may still grow. */
   loading?: boolean;
+  /** The last request for its list failed; the built-in or saved models it still offers may not fit every job. */
+  listFailed?: boolean;
 }
 
 function subscriptionKindLabel(t: I18nContextValue["t"], view: SubscriptionProviderView): string {
@@ -691,12 +793,17 @@ export function modelProviderTabs(
   }
   for (const row of rows) {
     if (!row.apiVendorId) continue;
+    const state = row.modelListKey ? catalog.modelLists[row.modelListKey] : undefined;
+    const loading = state?.status === "loading" && !hasUsableModelListOptions(state);
     const blocker = apiRowChatBlocker(catalog, row);
+    const problem = loading && blocker === "awaiting-catalogue" ? null : blocker;
     tabs.push({
       id: apiProviderId(apiRowCredentialId(row)),
       label: row.label,
       ...(row.apiVendorId !== "vertex-ai" && apiRowRequiresApiKey(catalog, row) ? { kind: t("modelPicker.kindApiKey") } : {}),
-      ...(blocker ? { problem: blocker === "needs-api-key" ? "not-connected" as const : blocker } : {}),
+      ...(problem ? { problem: problem === "needs-api-key" ? "not-connected" as const : problem } : {}),
+      ...(state?.status === "error" && !problem ? { listFailed: true } : {}),
+      ...(loading ? { loading: true } : {}),
     });
   }
   return tabs

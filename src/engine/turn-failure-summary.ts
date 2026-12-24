@@ -1,18 +1,9 @@
 // Shared failures use closed categories and fixed sentences, never raw errors, secrets, or paths.
 // Derive once at publication and revalidate at every serialization boundary.
 
-export const TURN_FAILURE_CATEGORIES = Object.freeze([
-  "provider",
-  "auth",
-  "rate-limit",
-  "context",
-  "network",
-  "model",
-  "refusal",
-  "internal",
-] as const);
+import { TURN_FAILURE_CATEGORIES, type TurnFailureCategory } from "../shared/turn-failure-categories.js";
 
-export type TurnFailureCategory = (typeof TURN_FAILURE_CATEGORIES)[number];
+export { TURN_FAILURE_CATEGORIES, type TurnFailureCategory };
 
 export interface TurnFailureSummary {
   readonly category: TurnFailureCategory;

@@ -10,6 +10,7 @@ vi.mock("../windows-path-facts.js", async (original) => {
       ? dacls.override(paths, (rest) => (actual.readWindowsDacls as (p: readonly string[], o?: unknown) => unknown[])(rest, options))
       : (actual.readWindowsDacls as (p: readonly string[], o?: unknown) => unknown)(paths, options) };
 });
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (original) => {
   const actual = await original<typeof import("node:child_process")>();
   return { ...actual, execFileSync: vi.fn(actual.execFileSync) };

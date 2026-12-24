@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import * as dlpFilter from "../../audit/dlp-filter.js";
 import { SubAgentTranscriptAccumulator } from "../subagent-transcript.js";
 import type { ChatEntry } from "../../lib/chat-stream-state.js";
 import type { ToolCallMeta } from "../../tools/executor.js";
@@ -247,6 +248,75 @@ describe("SubAgentTranscriptAccumulator", () => {
     if (reasoning?.kind !== "reasoning") throw new Error("expected reasoning");
     expect(reasoning.streaming).toBe(false);
     expect(reasoning.text).toBe("mid-stream reasoning");
+  });
+
+  describe("live answer text", () => {
+    const answers = (acc: SubAgentTranscriptAccumulator) => acc.snapshot().filter((entry) => entry.kind === "assistant");
+
+    it("grows while the child writes and is masked as a whole", () => {
+      const acc = new SubAgentTranscriptAccumulator();
+      acc.onLlmStatus({ phase: "retry", attempt: 2, maxAttempts: 5 });
+      acc.onTextDelta("mail leak");
+      expect(answers(acc)).toEqual([expect.objectContaining({ text: "mail leak", streaming: true })]);
+      acc.onTextDelta("@example.com now");
+      expect(answers(acc)).toEqual([expect.objectContaining({ text: expect.stringContaining("***@example.com"), streaming: true })]);
+    });
+
+    it("masks once for each snapshot, not for each delta", () => {
+      const mask = vi.spyOn(dlpFilter, "maskSensitiveData");
+      try {
+        const acc = new SubAgentTranscriptAccumulator();
+        for (let index = 0; index < 50; index += 1) { acc.onReasoningDelta("plan "); acc.onTextDelta("word "); }
+        expect(mask).not.toHaveBeenCalled();
+        expect(acc.snapshot().map((entry) => (entry.kind === "reasoning" || entry.kind === "assistant" ? entry.text.length : 0))).toEqual([250, 250]);
+        acc.snapshot();
+        expect(mask).toHaveBeenCalledTimes(2);
+      } finally {
+        mask.mockRestore();
+      }
+    });
+
+    it("names a finished answer by its message", () => {
+      const acc = new SubAgentTranscriptAccumulator();
+      acc.onTextDelta("Do");
+      expect(answers(acc)[0]).not.toHaveProperty("messageId");
+      acc.onAssistantRound("", "Done.", "end_turn", false, "round-1");
+      expect(answers(acc)).toEqual([expect.objectContaining({ text: "Done.", messageId: "round-1" })]);
+    });
+
+    it("follows a replacement, also to nothing", () => {
+      const acc = new SubAgentTranscriptAccumulator();
+      acc.onTextDelta("draft");
+      acc.onTextReplaced("first part ");
+      acc.onTextDelta("and more");
+      expect(answers(acc)).toEqual([expect.objectContaining({ text: "first part and more" })]);
+      acc.onTextReplaced("");
+      expect(answers(acc)).toEqual([]);
+    });
+
+    it("stores the same rounds as without live text, each answer once", () => {
+      vi.useFakeTimers({ now: 1_700_000_000_000 });
+      try {
+        const run = (live: boolean) => {
+          const acc = new SubAgentTranscriptAccumulator();
+          const meta = { groupId: "group", toolUseId: "tool", displayOrder: 0 };
+          if (live) { acc.onReasoningDelta("plan"); acc.onTextDelta("I look "); acc.onTextDelta("first."); }
+          acc.onAssistantRound("plan", "I look first.", "tool_use", true);
+          acc.onToolStart("read_item", { path: "item" }, meta);
+          acc.onToolEnd("read_item", "value", false, meta, undefined, 1);
+          if (live) acc.onTextDelta("a draft the round does not keep");
+          acc.onAssistantRound("", "", "tool_use", true);
+          if (live) acc.onTextDelta("Do");
+          acc.onAssistantRound("", "Done.", "end_turn", false);
+          if (live) acc.onTextDelta("a round that is cut off");
+          acc.finish();
+          return acc.snapshot();
+        };
+        expect(run(true)).toEqual(run(false));
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 
   it("starts each round's reasoning fresh", () => {

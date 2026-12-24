@@ -1,15 +1,11 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { computeComposerPlaceholder } from "../composer-placeholder.js";
 import type { SuggestedRepliesSnapshot } from "../../hooks/use-suggested-replies.js";
 
-/** The preload platform bridge the renderer reads. Absent in jsdom by default, which is the same answer a non-macOS host
- * gives, so the darwin case has to plant it rather than assume it. */
+/** jsdom names no Mac, which reads as a keyboard with Ctrl. */
 function setPlatform(isDarwin: boolean | undefined): void {
-  if (isDarwin === undefined) {
-    delete window.avePlatform;
-    return;
-  }
-  window.avePlatform = { isDarwin, windowControls: isDarwin ? "native" : "trailing" };
+  vi.restoreAllMocks();
+  if (isDarwin !== undefined) vi.spyOn(navigator, "userAgent", "get").mockReturnValue(isDarwin ? "Macintosh; Intel Mac OS X 10_15_7" : "Windows NT 10.0; Win64; x64");
 }
 
 afterEach(() => {
@@ -50,17 +46,6 @@ describe("computeComposerPlaceholder", () => {
         suggestedReplies: EMPTY,
       }),
     ).toBe("메시지 작성");
-  });
-
-  it("승인 카드가 composer 를 덮으면 큐 안내 대신 승인 대기 안내", () => {
-    expect(
-      computeComposerPlaceholder({
-        hasApiKey: true,
-        streaming: true,
-        awaitingApproval: true,
-        suggestedReplies: EMPTY,
-      }),
-    ).toBe("승인 카드에 답할 때까지 메시지는 대기합니다");
   });
 
   it("suggested-replies 가 활성 (text != null, !dismissed) 이면 placeholder 가 빈 문자열", () => {

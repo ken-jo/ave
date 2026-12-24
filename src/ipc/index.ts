@@ -24,7 +24,7 @@ import type { MainWindow } from "../main/main-window-host.js";
  *   diagnostics   ave:diagnostics:*, ave:logs:tail
  *   permissions   ave:permission:*, ave:permissions:*, ave:approval:respond,
  *                 ave:policy:*
- *   window        window:*, ave:window:open-html-preview
+ *   window        window:*
  *   routines      ave:routines:*
  *   session-tasks  ave:session-tasks:*
  *   app           ave:app:*
@@ -36,6 +36,7 @@ import type { MainWindow } from "../main/main-window-host.js";
  *   ui            ave:ui:*
  *   terminal      ave:terminal:*
  *   remote-a2a    ave:a2a-remote:*
+ *   own-computers       ave:own-computers:*
  *   tailnet-sharing     ave:tailnet-sharing:*
  *   telegram-connection ave:telegram-connection:*
  *   dev           ave:dev:*  (registered only when `getIsPackaged()` is false)
@@ -57,6 +58,11 @@ import { registerPluginStudioHandlers } from "./domains/plugin-studio.js";
 import { registerDiagnosticsHandlers } from "./domains/diagnostics.js";
 import { registerPermissionsHandlers } from "./domains/permissions.js";
 import { registerPermissionJudgeHandlers } from "./domains/permission-judge.js";
+import { registerDecisionModelHandlers } from "./domains/decision-models.js";
+import { registerOrchestratorHandlers } from "./domains/orchestrator.js";
+import { registerLocalModelHandlers } from "./domains/local-models.js";
+import { registerSafetyFilterHandlers } from "./domains/safety-filter.js";
+import { registerAgentSetupHandlers } from "./domains/agent-setup.js";
 import { registerWindowHandlers } from "./domains/window.js";
 import { registerRoutineHandlers } from "./domains/routines.js";
 import { registerSessionTasksHandlers } from "./domains/session-tasks.js";
@@ -75,14 +81,17 @@ import { registerBrowserHandlers } from "./domains/browser.js";
 import { registerDevHandlers } from "./domains/dev.js";
 import { registerRemoteA2AHandlers } from "./domains/remote-a2a.js";
 import { registerTailnetObserverHandlers } from "./domains/tailnet-observer.js";
+import { registerOwnComputersHandlers } from "./domains/own-computers.js";
 import { registerTailnetSharingHandlers } from "./domains/tailnet-sharing.js";
 import { registerTelegramConnectionHandlers } from "./domains/telegram-connection.js";
 import { registerCliCommandHandlers } from "./domains/cli-command.js";
+import { registerArtifactShareHandlers } from "./domains/artifact-share.js";
 import type { IpcDeps } from "./types.js";
 import type { AppServices } from "../boot/types.js";
 
 import type { ConversationSurfaceRuntime } from "../engine/conversation-surface-runtime.js";
 import type { ConversationCommandPort } from "../main/conversation-command-port.js";
+import type { OwnComputers } from "../main/own-computers.js";
 import type { TailnetSharingOwnerService } from "../main/tailnet-sharing-owner-service.js";
 import type { TelegramConnectionService } from "../main/telegram-connection-service.js";
 import type { TailnetObserverConfigService } from "../main/tailnet-observer-config-service.js";
@@ -112,6 +121,7 @@ export function registerIpcHandlers(
   tailnetSharingOwnerService?: TailnetSharingOwnerService,
   telegramConnectionService?: TelegramConnectionService,
   tailnetObserverConfigService?: TailnetObserverConfigService,
+  ownComputers?: OwnComputers,
 ): IpcRegistration {
   const deps: IpcDeps = {
     ...services,
@@ -122,6 +132,7 @@ export function registerIpcHandlers(
     ...(tailnetSharingOwnerService ? { tailnetSharingOwnerService } : {}),
     ...(telegramConnectionService ? { telegramConnectionService } : {}),
     ...(tailnetObserverConfigService ? { tailnetObserverConfigService } : {}),
+    ...(ownComputers ? { ownComputers } : {}),
   };
 
   // Resolve the session at each DLP hit: chat new/resume/fork can change the
@@ -149,6 +160,11 @@ export function registerIpcHandlers(
   registerDiagnosticsHandlers(deps);
   registerPermissionsHandlers(deps);
   registerPermissionJudgeHandlers(deps);
+  registerDecisionModelHandlers(deps);
+  registerOrchestratorHandlers(deps);
+  registerLocalModelHandlers(deps);
+  registerSafetyFilterHandlers(deps);
+  registerAgentSetupHandlers(deps);
   registerWindowHandlers(deps);
   registerRoutineHandlers(deps);
   registerSessionTasksHandlers(deps);
@@ -166,9 +182,11 @@ export function registerIpcHandlers(
   registerBrowserHandlers(deps);
   registerRemoteA2AHandlers(deps);
   registerTailnetSharingHandlers(deps);
+  registerOwnComputersHandlers(deps);
   registerTailnetObserverHandlers(deps);
   registerTelegramConnectionHandlers(deps);
   registerCliCommandHandlers();
+  registerArtifactShareHandlers(deps);
   // Dev IPC is *not* registered in packaged builds — the channels never
   // exist on `ipcMain`, so a compromised renderer/preload cannot probe them.
   if (!getIsPackaged()) {

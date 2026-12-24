@@ -39,7 +39,6 @@ import type { RationaleCoordinatorFactory } from "./rationale-conversation-orche
 import type { ExecutionMode } from "../../shared/permission-mode.js";
 import type {
   ApprovalSurface,
-  AuthorizationRequiredState,
   UnattendedTurnAuthority,
 } from "../../shared/authorization-required.js";
 
@@ -112,6 +111,8 @@ export interface TurnCallbacks {
     uiPayload: import("../../mcp/types.js").McpUiPayload | undefined,
     durationMs: number,
   ) => void;
+  /** The host refused this call: a rule, a declined or unanswered question. */
+  onToolRefused?: (name: string) => void;
   onAssistantRound?: (round: {
     roundIndex: number;
     text: string;
@@ -159,6 +160,7 @@ export interface TurnCallbacks {
   }) => void;
   // Recovery exhaustion requires a persistent renderer notice that manual intervention is needed.
   onRecoveryExhausted?: () => void;
+  /** The model changed in a running conversation: unreachable without a `cause`, else moved up by the orchestrator. */
   onFallback?: (from: string, to: string) => void;
   onLlmStatus?: (status: FallbackStatus) => void;
 
@@ -172,6 +174,13 @@ export interface TurnCallbacks {
 }
 
 export type CommandReplay = NonNullable<RunTurnOptions["replay"]> & { signal: AbortSignal };
+
+/** A task as the parent of a sub-agent wrote it. */
+export interface DelegatedTask {
+  text: string;
+  /** The parent had read outside content, or could have, when it wrote this. */
+  fromOutside: boolean;
+}
 
 export interface RunTurnOptions {
   /** The host-resolved allow-list for a scheduled wake of an open conversation. */
@@ -189,6 +198,8 @@ export interface RunTurnOptions {
   sessionIdOverride?: string;
   // Spawn depth must reach execution so nested agent_spawn calls are refused.
   spawnDepth?: number;
+  /** What a parent wrote for this sub-agent, which picks its model by it. Absent where the model is not to be picked. */
+  delegatedTask?: DelegatedTask;
   stageSubAgents?: true;
   approvalReasonPrefix?: string;
   // Remote-controller authority is host-owned and never parsed from input.
@@ -237,7 +248,6 @@ export type TurnStopReason =
   // Input-required ends the loop; continuation rehydrates persisted state rather than parking a coroutine.
   | "input-required"
   // Authorization-required is terminal without a local approval surface; retries cannot repair authority.
-  | "authorization-required"
   // Blocking hook refusal occurs before the model receives the prompt.
   | "blocked";
 
@@ -264,7 +274,6 @@ export interface TurnResult {
   /** The session's project work was revoked; queued input must be discarded. */
   projectWorkRevoked?: true;
   inputRequired?: TurnInputRequired;
-  authorizationRequired?: AuthorizationRequiredState;
   /** The tool trust origin when the turn ended. Set only by a turn that ran to its end; absent means unknown, never clean. */
   endTrustOrigin?: import("../../tools/types.js").ToolTrustOrigin;
 }
@@ -326,6 +335,9 @@ export interface ConversationLoopDeps {
   // Session and profile overrides replace API model selection; verify subscription candidates against the live catalog.
   // Runtimes without model selection retain their persisted defaults.
   modelOverride?: string;
+  /** A person's own chat, whose model may follow its task (see orchestrator.ts). Never a routine, a sub-agent or a side chat. */
+  picksModelByTask?: boolean;
+  isSubscriptionConnected?: import("./active-chat-model.js").SubscriptionConnectionReader;
   // Intersect forced scope and plugin activations with this hard allowlist.
   allowedPluginIds?: ReadonlySet<string>;
   // Background writes must ask and cannot rely on automatic or cached allows.

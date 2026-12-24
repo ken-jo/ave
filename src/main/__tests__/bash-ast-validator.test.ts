@@ -95,7 +95,7 @@ describe("BashAstValidator — deny 모드 (기본)", () => {
   it("keeps r{m} distinct from an executed rm command", () => {
     const r = validator.validate("bash", makeInput("r{m} -rf /"));
     assert.equal(r.decision, "allow");
-    assert.equal(validator.validate("bash", makeInput("{rm,printf} -rf /")).patternId, "brace-expansion-exec");
+    assert.equal(validator.validate("bash", makeInput("{rm,printf} -rf /")).patternId, "rm-rf-root");
     if (process.platform !== "win32") {
       assert.equal(execFileSync("/bin/bash", ["-c", "printf '%s' r{m}"], { encoding: "utf8", timeout: 3000 }), "r{m}");
     }

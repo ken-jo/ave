@@ -94,6 +94,7 @@ export async function runNativePosixShell(input: {
   readonly toolUseId?: string;
   readonly readRoots?: readonly string[];
   readonly writeRoots?: readonly string[];
+  readonly newRepositories?: readonly string[];
   readonly environment?: Readonly<Record<string, string>>;
   readonly beforeStart?: (proxyPort: number) => void;
   readonly afterStart?: () => void;
@@ -120,6 +121,7 @@ export async function runNativePosixShell(input: {
     const launch = await prepareMxcPosixShellLaunch({
       cwd: input.cwd, commandLine: input.command, egressToken: invocation.token,
       allowWrite, allowRead: reads.allowRead, denyRead: reads.denyRead, floorPierces: reads.floorPierces,
+      ...(input.newRepositories === undefined ? {} : { newRepositories: input.newRepositories }),
       timeoutMs: TOOL_TIMEOUT_POLICY.shellDefaultMs,
       env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...home.env, ...input.environment },
     }, lifecycle);

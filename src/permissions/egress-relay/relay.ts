@@ -1,6 +1,7 @@
 // One loopback HTTP proxy listener per invocation. The listener is the identity: every decision is attributed to the invocation it was opened for.
 // A destination is decided by name first (allow list, then the ask callback), resolved once, vetted, confirmed, and dialed at exactly what was vetted.
 // Anything that does not parse, exceeds a limit or cannot be decided is refused; nothing is forwarded on a guess.
+import { markProxyCredentialsRejected } from "../upstream-proxy.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import http from "node:http";
@@ -670,7 +671,10 @@ async function openRoute(lane: Lane, host: string, port: number, plainHttp: bool
               return { socket: proxy, rest };
             } catch (error) {
               // An answered CONNECT is final: nothing an upstream refused goes out by a later route.
-              if (error instanceof UpstreamStatus) throw upstreamRefusal(lane, host, port, error);
+              if (error instanceof UpstreamStatus) {
+                if (error.status === 407 && route.authorization !== undefined) markProxyCredentialsRejected(route.host, route.port, route.authorization);
+                throw upstreamRefusal(lane, host, port, error);
+              }
               if (error instanceof StaleRoute) throw error;
               last = error;
             }
@@ -719,7 +723,7 @@ function checkCredential(lane: Lane, header: string | undefined): Credential {
 
 const PROXY_AUTH_REQUIRED = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"egress relay\"\r\nConnection: close\r\n\r\n";
 
-function parseAuthority(target: string): { host: string; port: number } | undefined {
+export function parseAuthority(target: string): { host: string; port: number } | undefined {
   const match = /^(?:\[(?<v6>[^\]]+)\]|(?<name>[^:[\]]+)):(?<port>[1-9]\d{0,4})$/u.exec(target);
   const host = match?.groups?.v6 ?? match?.groups?.name;
   if (host === undefined || Number(match?.groups?.port) > 65535) return undefined;
@@ -810,6 +814,7 @@ async function handleRequest(lane: Lane, req: http.IncomingMessage, res: http.Se
   res.once("close", () => forward.destroy());
   forward.on("response", (upstream) => {
     if (opened.proxy !== undefined && upstream.statusCode === 407) {
+      if (opened.proxy.authorization !== undefined) markProxyCredentialsRejected(opened.proxy.host, opened.proxy.port, opened.proxy.authorization);
       upstream.resume();
       forward.destroy();
       return respond(403, "Forbidden", "blocked-by-allowlist", deny(lane, host, port, "upstream proxy requires authentication").message);

@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
 import { createChildTracker } from "./tmp-dir-teardown.js";
+import { processIsRunning } from "./process-is-running.js";
 
 /** The child must ignore SIGTERM and stay alive to make forced reaping observable. */
 function spawnUnkillableByTerm() {
@@ -23,27 +24,18 @@ function whenArmed(child: ChildProcess): Promise<void> {
   return new Promise((resolve) => child.stdout?.once("data", () => resolve()));
 }
 
-function isAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 describe("createChildTracker", () => {
   it("reaps a child the test never killed", async () => {
     const tracker = createChildTracker();
     const child = tracker.track(spawnUnkillableByTerm());
     const { pid } = child;
     expect(pid).toBeTypeOf("number");
-    expect(isAlive(pid as number)).toBe(true);
+    expect(processIsRunning(pid as number)).toBe(true);
 
     await tracker.reap();
 
     expect(child.killed).toBe(true);
-    expect(isAlive(pid as number)).toBe(false);
+    expect(processIsRunning(pid as number)).toBe(false);
   }, 20_000);
 
   // Windows kill terminates outright, so only POSIX can test signal escalation.
@@ -67,7 +59,7 @@ describe("createChildTracker", () => {
 
     await tracker.reap();
 
-    expect(isAlive(pid as number)).toBe(false);
+    expect(processIsRunning(pid as number)).toBe(false);
     expect(child.signalCode).not.toBeNull();
   }, 20_000);
 
@@ -86,8 +78,8 @@ describe("createChildTracker", () => {
 
     await mine.reap();
 
-    expect(isAlive(ours.pid as number)).toBe(false);
-    expect(isAlive(other.pid as number)).toBe(true);
+    expect(processIsRunning(ours.pid as number)).toBe(false);
+    expect(processIsRunning(other.pid as number)).toBe(true);
     await theirs.reap();
   }, 20_000);
 });

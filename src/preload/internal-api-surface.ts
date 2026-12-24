@@ -1,3 +1,4 @@
+import type { ErrorReportContextResult, ErrorReportScope } from "../shared/error-report.js";
 import { isReleaseScenarioId, isTourScenarioId, type AutoTipClaimResult, type AutoTipReleaseResult, type GuideMilestoneId, type TourApi, type TourStartResult, type TourStateResult } from "../shared/tour-contract.js";
 import type { SkillMemoryApi } from "../shared/skill-memory-types.js";
 import { consumeSkillMemoryOwnerInput } from "./skill-memory-input.js";
@@ -41,13 +42,16 @@ import { serializePermissionJudgeSettingsPatch, type PermissionJudgeSettings } f
 import { mcpApiSurface } from "./mcp-api-surface.js";
 import { buildTelegramConnectionApiSurface } from "./telegram-connection-api-surface.js";
 import { buildCliCommandApiSurface } from "./cli-command-api-surface.js";
+import { buildArtifactShareApiSurface } from "./artifact-share-api-surface.js";
 import { buildTailnetObserverApiSurface } from "./tailnet-observer-api-surface.js";
 import { buildGitMarketplaceApiSurface } from "./git-marketplace-api-surface.js";
 import { buildPluginStudioApiSurface } from "./plugin-studio-api-surface.js";
 import { buildGitRuntimeApiSurface } from "./git-runtime-api-surface.js";
 import { buildInstalledContentApiSurface } from "./installed-content-api-surface.js";
+import { buildOwnComputersApiSurface } from "./own-computers-api-surface.js";
 import { buildTailnetSharingApiSurface } from "./tailnet-sharing-api-surface.js";
 import { buildDocumentEngineApiSurface } from "./document-engine-api-surface.js";
+import { buildLocalModelsApiSurface } from "./local-models-api-surface.js";
 import type {
   PermissionReviewSuggestionPayload,
   UserApprovalHitPayload,
@@ -64,8 +68,6 @@ import { isMemorySaveResultEvent, type MemorySaveResultEvent } from "../shared/m
 import type { PackageUpdateView } from "../shared/git-marketplace.js";
 import type { ModelCatalogIpcResult } from "../shared/model-catalog/types.js";
 import type {
-  OpenHtmlPreviewWindowPayload,
-  OpenHtmlPreviewWindowResult,
 } from "../shared/render-html-preview.js";
 import type { SessionTaskItem } from "../shared/session-tasks.js";
 import type { SessionGoal } from "../shared/session-goal.js";
@@ -198,6 +200,7 @@ export function buildInternalApiSurface() {
     action: invokeRemoteA2AAction,
   },
   tailnetSharing: buildTailnetSharingApiSurface(),
+  ownComputers: buildOwnComputersApiSurface(),
   tailnetObserver: buildTailnetObserverApiSurface(),
   gitRuntime: buildGitRuntimeApiSurface(),
   gitMarketplace: buildGitMarketplaceApiSurface(),
@@ -205,7 +208,9 @@ export function buildInternalApiSurface() {
   installedContent: buildInstalledContentApiSurface(),
   telegramConnection: buildTelegramConnectionApiSurface(),
   cliCommand: buildCliCommandApiSurface(),
+  artifactShare: buildArtifactShareApiSurface(),
   documentEngine: buildDocumentEngineApiSurface(),
+  localModels: buildLocalModelsApiSurface(),
   onSubscriptionRuntimeStatusUpdated: (
     handler: (event: SubscriptionRuntimeStatusUpdatedEvent) => void,
   ) => {
@@ -503,10 +508,6 @@ export function buildInternalApiSurface() {
     ipcRenderer.invoke(CHANNELS.plugins.backgroundEffectsGet, pluginId),
   approvePluginBackgroundEffects: async (input: { pluginId: string; reviewSha256: string }) =>
     ipcRenderer.invoke(CHANNELS.plugins.backgroundEffectsApprove, input),
-  getPluginBackgroundEffectsUpgrade: async () =>
-    ipcRenderer.invoke(CHANNELS.plugins.backgroundEffectsUpgradeGet),
-  finishPluginBackgroundEffectsUpgrade: async () =>
-    ipcRenderer.invoke(CHANNELS.plugins.backgroundEffectsUpgradeDone),
   pluginDirectoryReadGrants: async (input: import("../shared/plugin-directory-read-settings.js").PluginDirectoryReadSettingsRequest):
     Promise<import("../shared/plugin-directory-read-settings.js").PluginDirectoryReadSettingsResult> =>
     ipcRenderer.invoke(CHANNELS.plugins.directoryReadGrants, input),
@@ -633,6 +634,9 @@ export function buildInternalApiSurface() {
 
   // Settings "일반" dashboard; host metadata. SoT for `version` is the Ave project package.json (resolved by the main
   // process via `app.getAppPath()`); stack fields come from `process.versions`. The renderer never hard-codes these values.
+  getErrorReportContext: async (scope: ErrorReportScope, at?: number) =>
+    ipcRenderer.invoke(CHANNELS.app.errorReportContext, { scope, at }) as Promise<ErrorReportContextResult>,
+
   getAppInfo: async () =>
     ipcRenderer.invoke(CHANNELS.app.info) as Promise<{
       version: string;
@@ -701,14 +705,8 @@ export function buildInternalApiSurface() {
     upstreamProxyGet: async () => ipcRenderer.invoke(PERMISSIONS.upstreamProxyGet),
     updateSecuritySettings: async (patch: import("../shared/security-settings.js").SecuritySettingsPatch) =>
       ipcRenderer.invoke(PERMISSIONS.updateSecuritySettings, { patch, intent: ipcUserKeyboardIntent() }),
-    /** MUTATING: change the upstream proxy setting (user-gesture intent attached). */
-    upstreamProxySet: async (patch: {
-      mode?: "off" | "system" | "manual";
-      manualUrl?: string;
-      bypass?: string;
-      resolvesNames?: boolean;
-      clearCredentials?: boolean;
-    }) => ipcRenderer.invoke(PERMISSIONS.upstreamProxySet, { ...patch, intent: ipcUserKeyboardIntent() }),
+    /** MUTATING: change Ave's proxy setting, or test it with `checkOnly` (user-gesture intent attached). */
+    upstreamProxySet: async (patch: import("../shared/upstream-proxy.js").UpstreamProxyPatch) => ipcRenderer.invoke(PERMISSIONS.upstreamProxySet, { ...patch, intent: ipcUserKeyboardIntent() }),
     homeTrustReview: async () => ipcRenderer.invoke(PERMISSIONS.homeTrustReview),
     /** Hint event: the home content review changed in main without a review action. Listeners re-read `homeTrustReview`. */
     onHomeTrustReviewChanged: (cb: () => void) => {
@@ -1075,12 +1073,6 @@ export function buildInternalApiSurface() {
   },
   notifyClick: async (payload: NotificationClickPayload) =>
     ipcRenderer.invoke(CHANNELS.notification.clicked, payload),
-
-  window: {
-    /** Open a render_html result in an isolated BrowserWindow. */
-    openHtmlPreview: async (payload: OpenHtmlPreviewWindowPayload) =>
-      ipcRenderer.invoke(CHANNELS.window.openHtmlPreview, payload) as Promise<OpenHtmlPreviewWindowResult>,
-  },
 
   /** Dev tools bridge; only useful in non-production builds. Renderer floating panel uses this to adjust the token
    * preflight threshold at runtime (so compact scenarios can be reproduced without filling the actual model context window). */

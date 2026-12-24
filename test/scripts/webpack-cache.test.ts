@@ -10,6 +10,7 @@ import type { Configuration, Stats } from "webpack";
 
 const require = createRequire(import.meta.url);
 const webpack = require("webpack") as typeof import("webpack");
+const MinimizerPlugin = require("minimizer-webpack-plugin") as typeof import("minimizer-webpack-plugin");
 function loadConfigs(minifier?: string): Configuration[] {
   const previous = process.env.AVE_BUILD_MINIFIER;
   if (minifier === undefined) delete process.env.AVE_BUILD_MINIFIER;
@@ -209,7 +210,10 @@ describe("build cache", () => {
   it("keeps distribution minification as the default and refuses an unknown selection", () => {
     const defaults = findRenderer(loadConfigs());
     expect(defaults.optimization?.minimize).toBe(true);
-    expect(defaults.optimization?.minimizer).toBeUndefined();
+    // Webpack's own printer became its default in 5.114, and the window it built stayed empty.
+    expect(defaults.optimization?.minimizer).toEqual([
+      expect.objectContaining({ options: expect.objectContaining({ minimizer: { implementation: MinimizerPlugin.terserMinify, options: { compress: { passes: 2 } } } }) }),
+    ]);
     expect(findRenderer(loadConfigs("terser")).optimization).toEqual(defaults.optimization);
     expect(filesystemCache(defaults).version).not.toBe(filesystemCache(renderer).version);
     expect(() => loadConfigs("unknown")).toThrow("AVE_BUILD_MINIFIER must be terser or esbuild");

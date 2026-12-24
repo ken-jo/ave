@@ -16,7 +16,7 @@
   },
   {
     "packageName": "@cosmos.gl/graph",
-    "version": "3.6.1",
+    "version": "3.6.2",
     "source": "LICENCE",
     "noticeFile": "cosmos.gl-graph-LICENCE",
     "sha256": "1ba46fcac7658d70105e8e10f3401515b792385744e12dae089ace3d450c9513"
@@ -128,14 +128,14 @@
   },
   {
     "packageName": "dompurify",
-    "version": "3.4.17",
+    "version": "3.5.2",
     "source": "LICENSE",
     "noticeFile": "dompurify-LICENSE",
     "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
   },
   {
     "packageName": "dompurify",
-    "version": "3.4.17",
+    "version": "3.5.2",
     "source": "LICENSE-MPL",
     "noticeFile": "dompurify-LICENSE-MPL",
     "sha256": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"

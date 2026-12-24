@@ -256,6 +256,7 @@ describe("MarketplaceService", () => {
         stagedFiles: () => [],
         componentApprovals: () => [],
         running: () => true,
+        backgroundWork: async () => null,
         retire: vi.fn(async () => {}),
         uninstall: vi.fn(async () => {}),
       },

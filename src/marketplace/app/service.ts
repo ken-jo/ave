@@ -49,6 +49,8 @@ import type {
 } from "../../shared/git-marketplace.js";
 import type { McpRuntimeSpec } from "../../plugins/types.js";
 import { AGENT_PLUGIN_DECLARATION_PATHS, extensionDeclarationPaths, type PayloadFile } from "../../plugins/contribution-approval-digest.js";
+import { stagedBackgroundReview } from "../../plugins/plugin-background-effects.js";
+import type { PluginBackgroundWorkReview } from "../../shared/plugin-background-work.js";
 import { packageUpdateSkipKey } from "../../shared/skipped-plugin-updates.js";
 import { aggregateCatalog, findRevocation, versionExclusions, type CatalogRow, type VersionChoiceContext } from "../catalog/aggregate.js";
 import { hasVersionTree, PACKAGE_KINDS, type AgentPluginComponents, type CatalogExclusion, type IndexVersion, type PackageKind, type PluginAuthority } from "../catalog/types.js";
@@ -153,7 +155,7 @@ function installIdentity(record: InstalledRecord | null): InstallIdentity {
 /** Plans expire on policy or installed-identity changes; direct servers replace only unbound servers. */
 type HeldPlan = { policyDigest: string; folder: CapturedFolder | null } & (
   /** Execution reuses these reviewed bytes without another download. */
-  | { kind: "plugin"; plan: PluginInstallPlan; switchSource: boolean; installed: InstallIdentity; staged?: StagedPluginArtifact; dependencyReview?: string }
+  | { kind: "plugin"; plan: PluginInstallPlan; switchSource: boolean; installed: InstallIdentity; staged?: StagedPluginArtifact; dependencyReview?: string; backgroundReview?: string }
   | { kind: "content"; plan: ContentPlan; switchSource: boolean; adopt: boolean; installed: InstallIdentity; staged?: StagedContent }
   | { kind: "mcp"; resolved: ResolvedMcpServer; switchSource: boolean; installed: InstallIdentity }
   | { kind: "mcp-unbound"; name: string; runtime: McpRuntimeSpec }
@@ -188,6 +190,8 @@ interface InstallReview {
   assertConsent?: (consent: ConsentFingerprint) => void;
   /** The update scheduler applies this without the user. */
   unattended?: true;
+  /** The background work review the page showed before the person pressed Install or Update. */
+  shownBackgroundWork?: string;
 }
 
 interface InstalledBaseline {
@@ -1538,7 +1542,8 @@ export class MarketplaceService implements RetirementEntryLookup {
   async planInstall(request: InstallPlanRequest): Promise<InstallPlanView> {
     return this.operation(async () => {
       const plan = await this.plan(request, false);
-      return plan.key.kind === "plugin" && plan.action.action === "switch" ? this.reviewReplacement(plan) : plan;
+      if (plan.key.kind !== "plugin") return plan;
+      return plan.action.action === "switch" ? this.reviewReplacement(plan) : this.reviewPluginInstall(plan);
     });
   }
 
@@ -1632,7 +1637,30 @@ export class MarketplaceService implements RetirementEntryLookup {
       rungs,
       mcp,
       notInstalled: captured?.notInstalled ?? [],
+      backgroundWork: null,
     };
+  }
+
+  /** The catalog does not carry everything an extension does by itself, so its page is drawn from the bytes Install will use. */
+  private async reviewPluginInstall(plan: InstallPlanView): Promise<InstallPlanView> {
+    try {
+      const held = this.plans.peek(plan.planId);
+      if (held.kind !== "plugin") throw new Error(`plan ${plan.planId} is not an extension plan`);
+      held.staged = await this.stagePlugin(null, held, held.plan);
+      return { ...plan, rungs: stagedRungViews(plan.rungs, held.staged), backgroundWork: await this.reviewBackgroundWork(held, held.staged) };
+    } catch (error) {
+      this.plans.cancel(plan.planId);
+      throw error;
+    }
+  }
+
+  /** Holds the review hash with the plan: Install allows this work only if the page names the same hash. */
+  private async reviewBackgroundWork(held: HeldPlan & { kind: "plugin" }, staged: StagedPluginArtifact): Promise<PluginBackgroundWorkReview | null> {
+    const review = stagedBackgroundReview(held.plan.name, staged.manifestDocument, held.plan);
+    if (!review) return null;
+    held.backgroundReview = review.reviewSha256;
+    const installed = await this.options.installers.plugin.backgroundWork(held.plan.name, review);
+    return { reviewSha256: review.reviewSha256, work: review.work, installed: installed?.work ?? null, allowed: installed?.allowed === true };
   }
 
   async planUpdate(key: PackageKeyView): Promise<UpdatePlanView> {
@@ -1718,6 +1746,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         codeFreeChange: isCodeFreeChange(consentDelta),
         reviewComponents: reviewComponentsOf(key.kind, consentDelta, staged?.consent ?? null, components),
         rungs,
+        backgroundWork: held.kind === "plugin" && held.staged ? await this.reviewBackgroundWork(held, held.staged) : null,
       };
     } catch (error) {
       this.plans.cancel(plan.planId);
@@ -1753,10 +1782,16 @@ export class MarketplaceService implements RetirementEntryLookup {
     this.options.onInstallProgress?.({ planId, phase, rung, bytes: null, total: null });
   }
 
-  async executeInstall(planId: string, componentConsents: readonly ComponentConsent[] = [], reviewedAuthority = false): Promise<InstallResultView> {
+  async executeInstall(
+    planId: string,
+    componentConsents: readonly ComponentConsent[] = [],
+    reviewedAuthority = false,
+    shownBackgroundWork?: string,
+  ): Promise<InstallResultView> {
     return this.executeInstallWithReview(planId, componentConsents, {
       reviewedAppVersion: reviewedAuthority ? getAveAppVersion() : null,
       ...(reviewedAuthority ? { explicit: true } : {}),
+      ...(shownBackgroundWork === undefined ? {} : { shownBackgroundWork }),
     });
   }
 
@@ -1873,6 +1908,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         ...(review.unattended ? { unattended: true } : {}),
         ...(review.explicit && reviewed && held.dependencyReview ? { reviewedDependencies: held.dependencyReview } : {}),
         ...(extensionConsents.length > 0 ? { componentConsents: extensionConsents } : {}),
+        ...(held.backgroundReview !== undefined && review.shownBackgroundWork === held.backgroundReview ? { backgroundConsent: held.backgroundReview } : {}),
         // Install the reviewed staged bytes without another download.
         stage: reviewed
           ? async () => {

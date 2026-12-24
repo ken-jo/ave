@@ -71,6 +71,9 @@ export type AcpSubscriptionErrorCode =
   | "acp-runtime-not-configured"
   | "acp-runtime-invalid-executable"
   | "acp-runtime-unavailable"
+  | "acp-runtime-version-unsupported"
+  // The program could not run and is a script, whose interpreter the isolated PATH does not hold.
+  | "acp-runtime-native-required"
   | "acp-login-in-progress"
   | "acp-login-failed"
   | "acp-verification-url-unavailable"

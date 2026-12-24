@@ -1,4 +1,6 @@
 /** Release initialization is best-effort and must not prevent boot. */
+import { desktopProxy } from "../desktop-proxy-sessions.js";
+import { signInToProxy } from "./desktop-network-fetch.js";
 import { resolve } from "node:path";
 import { app } from "electron";
 import { createAutoUpdater } from "../../main/auto-updater.js";
@@ -14,6 +16,9 @@ import { createLogger } from "../../lib/logger.js";
 const log = createLogger("ave");
 
 import type { ReleasePrepInput, ReleasePrepOutput } from "./post-boot.js";
+// Where the updater looks first; the sign-in is to the proxy, not to this server.
+const UPDATE_ORIGIN = "https://downloads.agent-connector.ai/";
+
 export function prepareDesktopRelease(input: ReleasePrepInput): ReleasePrepOutput {
   const { mainWindow, settingsService, networkFetch } = input;
   let telemetry: TelemetryService | undefined;
@@ -99,6 +104,10 @@ export function prepareDesktopRelease(input: ReleasePrepInput): ReleasePrepOutpu
       getWindows: getMainWindows,
       getDialogParent: getMainWindow,
       isEnabled: () => settingsService.get("updates")?.autoCheckEnabled ?? true,
+      signInToProxy: async (session) => {
+        const proxy = desktopProxy();
+        if (await proxy.credentials()) await signInToProxy(UPDATE_ORIGIN, proxy, session);
+      },
       getSkippedVersion: () => settingsService.get("updates")?.skippedVersion,
       setSkippedVersion: async (version) => {
         await settingsService.patch({

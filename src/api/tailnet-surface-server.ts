@@ -29,7 +29,7 @@ import type {
   TailnetPairedShareAuthorizer,
 } from "../main/tailnet-paired-share-authorizer.js";
 import { isTailnetWebOrigin } from "../shared/tailnet-web-origin.js";
-import { sanitizeTailnetDeviceLabel, TAILNET_DEVICE_LABEL_MAX_LENGTH } from "../shared/tailnet-sharing.js";
+import { isTailnetShareOver, sanitizeTailnetDeviceLabel, TAILNET_DEVICE_LABEL_MAX_LENGTH } from "../shared/tailnet-sharing.js";
 import type { TailnetShareActorId } from "../main/tailnet-pairing-share-store.js";
 import {
   createTailnetControllerActor,
@@ -66,6 +66,10 @@ import {
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { errorMessage } from "../shared/error-message.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
+import type { OwnComputerReceiver } from "../main/own-computer-receiver.js";
+import type { AnswerPaired } from "../main/own-computer-tailscale-way.js";
+import { REMOTE_ENVIRONMENT_PATH, routeRemoteEnvironment, type RemoteEnvironmentIngress } from "./tailnet-remote-environment.js";
+import { OWN_COMPUTER_JOB_MAX_BODY_BYTES, OWN_COMPUTER_JOB_PATH, OWN_COMPUTER_MAX_BODY_BYTES, OWN_COMPUTER_PATH, routeOwnComputer, routeOwnComputerJob } from "./tailnet-own-computers.js";
 import { requirePositiveInteger } from "../shared/safe-integer.js";
 import type { Locale } from "../i18n/locale.js";
 import { loadLocaleMessages, type Messages } from "../i18n/messages/index.js";
@@ -75,6 +79,10 @@ import { loadTailnetWebMessages, tailnetWebLocale, TAILNET_WORK_REVIEW_SCRIPT, T
 const LOOPBACK_HOST = "127.0.0.1";
 const DEFAULT_SSE_MAX_LIFETIME_MS = 5 * 60_000;
 const DEFAULT_MAX_CONNECTIONS = 16;
+/** An opened work environment asks about 80 things at once when it starts, and holds calls that wait for an answer. */
+const ENVIRONMENT_MAX_CONNECTIONS = 128;
+/** Typing in a terminal sends up to 30 requests a second. */
+const ENVIRONMENT_MAX_REQUESTS_PER_WINDOW = 6_000;
 const MAX_CAPABILITY_HEADER_CHARS = 16 * 1024;
 const MAX_COMMAND_BODY_BYTES = 32 * 1024;
 const MAX_PAIRING_BODY_BYTES = 4 * 1024;
@@ -163,7 +171,12 @@ export interface TailnetSurfaceServerOptions {
   readonly log?: (message: string) => void;
   readonly pairing?: TailnetPairingOptions;
   readonly web?: TailnetWebOptions;
-
+  /** The owner's other computers may pair with this one; needs paired sharing. */
+  readonly ownComputers?: OwnComputerReceiver;
+  /** Jobs of paired computers; needs `ownComputers`. */
+  readonly ownComputerJobs?: AnswerPaired;
+  /** Paired computers may open this one as a work environment; needs `ownComputers`. */
+  readonly remoteEnvironment?: RemoteEnvironmentIngress;
 }
 
 interface TailnetListenerCapabilities {
@@ -390,6 +403,7 @@ export async function startTailnetSurfaceServer(
     `maxWebReadRequestsPerWindow must be a positive safe integer.`,
   );
   const webReadRequestLimiter = createTailnetRequestLimiter(maxWebReadRequestsPerWindow, requestWindowMs);
+  const environmentRequestLimiter = createTailnetRequestLimiter(ENVIRONMENT_MAX_REQUESTS_PER_WINDOW, requestWindowMs);
   const requestLimiter = createTailnetRequestLimiter(maxRequestsPerWindow, requestWindowMs);
   const attachmentStore = options.controller === undefined
     ? undefined
@@ -430,6 +444,7 @@ export async function startTailnetSurfaceServer(
     const webEnabled = pairedSharingEnabled && capabilities.webEnabled && next.webEnabled;
     if (pairedSharingEnabled === capabilities.pairedSharingEnabled && controllerEnabled === capabilities.controllerEnabled && webEnabled === capabilities.webEnabled) return;
     capabilities = { pairedSharingEnabled, controllerEnabled, webEnabled };
+    if (!pairedSharingEnabled) options.remoteEnvironment?.admission.close();
     if (!webEnabled) webRuntime?.sessions.clear();
     if (!controllerEnabled) attachmentStore?.clear();
     controllerBroker?.revalidatePairedTurns();
@@ -451,6 +466,7 @@ export async function startTailnetSurfaceServer(
       attachmentStore,
       requestLimiter,
       webReadRequestLimiter,
+      environmentRequestLimiter,
       webRuntime,
       () => capabilities,
     ).catch((error) => {
@@ -463,7 +479,7 @@ export async function startTailnetSurfaceServer(
       }
     });
   });
-  server.maxConnections = maxConnections + DEFAULT_MAX_CONNECTIONS;
+  server.maxConnections = maxConnections + DEFAULT_MAX_CONNECTIONS + (options.remoteEnvironment === undefined ? 0 : ENVIRONMENT_MAX_CONNECTIONS);
   server.headersTimeout = 10_000;
   server.requestTimeout = 60_000;
   server.keepAliveTimeout = 5_000;
@@ -541,6 +557,7 @@ async function route(
   attachmentStore: TailnetAttachmentStagingStore | undefined,
   requestLimiter: TailnetRequestLimiter,
   webReadRequestLimiter: TailnetRequestLimiter,
+  environmentRequestLimiter: TailnetRequestLimiter,
   web: TailnetWebRuntime | undefined,
   capabilities: () => TailnetListenerCapabilities,
 ): Promise<void> {
@@ -554,6 +571,9 @@ async function route(
   const attachmentRoute = path === "/tailnet/v3/attachments";
   const pairingRoute = path === "/tailnet/v2/pairing/claim";
   const pairingEnabled = pairingRoute && capabilities().pairedSharingEnabled && options.pairing !== undefined && options.pairedSharing !== undefined;
+  const ownComputerJobRoute = options.ownComputerJobs !== undefined && path.startsWith(OWN_COMPUTER_JOB_PATH);
+  const ownComputerRoute = ownComputerJobRoute || path.startsWith(OWN_COMPUTER_PATH);
+  const environmentRoute = options.remoteEnvironment !== undefined && path.startsWith(REMOTE_ENVIRONMENT_PATH);
   const webDocumentRoute = path === "/tailnet/v2/web" || path === "/";
   const webSnapshotRoute = path === "/tailnet/v2/web/snapshot";
   const webEventsRoute = path === "/tailnet/v2/web/events";
@@ -580,6 +600,7 @@ async function route(
     && !(controllerRoute && controllerBroker)
     && !(attachmentRoute && controllerBroker && attachmentStore)
     && !pairingEnabled
+    && !((ownComputerRoute || environmentRoute) && options.ownComputers !== undefined && options.pairedSharing !== undefined && capabilities().pairedSharingEnabled)
     && !(webRoute && web !== undefined)
   ) {
     // Drain unknown writes before replying so they cannot occupy bounded sockets until timeout.
@@ -587,17 +608,17 @@ async function route(
     sendJson(res, 404, { ok: false, error: "not-found" });
     return;
   }
-  if (!webRoute && isTailnetNativeBrowserRequest(req.headers)) {
+  if (!webRoute && !environmentRoute && isTailnetNativeBrowserRequest(req.headers)) {
     req.resume();
     sendJson(res, 403, { ok: false, error: pairingRoute ? "browser-pairing-not-ready" : controllerRoute || attachmentRoute ? "browser-controller-not-ready" : "browser-observer-not-ready" });
     return;
   }
   const role = webWorkDecisionRoute ? TAILNET_WORK_DECISION_CAPABILITY
     : controllerRoute || attachmentRoute || webCommandRoute || webAttachmentRoute ? "controller"
-    : pairingRoute || webPairingClaimRoute ? "pairing" : "observer";
+    : pairingRoute || webPairingClaimRoute || ownComputerRoute || environmentRoute ? "pairing" : "observer";
   const authenticatedLogin = authorizedTailnetLogin(req.headers, options.authorization, role) ?? (webDocumentRoute ? authorizedTailnetLogin(req.headers, options.authorization, "pairing") : undefined);
   if (authenticatedLogin !== undefined && (!controllerRequest || isControllerCurrent())) {
-    const admissionLimiter = webSnapshotRoute || webEventsRoute ? webReadRequestLimiter : requestLimiter;
+    const admissionLimiter = environmentRoute ? environmentRequestLimiter : webSnapshotRoute || webEventsRoute ? webReadRequestLimiter : requestLimiter;
     if (!admissionLimiter.accept(authenticatedLogin, req.socket)) {
       if (method !== "GET") req.resume();
       sendJson(res, 429, { ok: false, error: "tailnet-rate-limited" });
@@ -658,6 +679,40 @@ async function route(
       maxConnections,
       maxStreamLifetimeMs,
     );
+    return;
+  }
+
+  const { ownComputers, pairedSharing, remoteEnvironment } = options;
+  if (environmentRoute && remoteEnvironment && pairedSharing) {
+    const actorId = authenticatedLogin === undefined ? null : pairedSharing.actorIdFor(authenticatedLogin);
+    if (actorId === null) {
+      req.resume();
+      sendJson(res, 401, { ok: false, error: "unauthorized" });
+      return;
+    }
+    await routeRemoteEnvironment(req, res, { url, actorId, ingress: remoteEnvironment, assertIdentity: requestOwnerGuard(options), sendJson });
+    return;
+  }
+  if (ownComputerRoute && ownComputers && pairedSharing) {
+    const login = authenticatedLogin;
+    const cardRead = ownComputerJobRoute && method === "GET";
+    if (method !== "POST" && !cardRead || login === undefined) {
+      req.resume();
+      sendJson(res, login === undefined ? 401 : 405, { ok: false, error: login === undefined ? "unauthorized" : "method-not-allowed" });
+      return;
+    }
+    const body = cardRead ? { ok: true as const, value: undefined }
+      : await readTailnetJsonBody(req, ownComputerJobRoute ? OWN_COMPUTER_JOB_MAX_BODY_BYTES : OWN_COMPUTER_MAX_BODY_BYTES);
+    if (!body.ok) {
+      sendJson(res, body.status, { ok: false, error: "bad-request" });
+      return;
+    }
+    const actorId = pairedSharing.actorIdFor(login);
+    if (actorId === null) throw new TailnetOwnerIdentityError("tailnet-owner-identity-unavailable");
+    const request = { path, body: body.value, actorId, receiver: ownComputers, assertIdentity: requestOwnerGuard(options), sendJson,
+      ...(remoteEnvironment ? { environmentTicket: remoteEnvironment.ticket } : {}) };
+    if (ownComputerJobRoute && options.ownComputerJobs) await routeOwnComputerJob(req, res, { ...request, answer: options.ownComputerJobs });
+    else await routeOwnComputer(req, res, request);
     return;
   }
 
@@ -3192,7 +3247,7 @@ function handleEvents(
   };
 
   const reauthorizeIfPairingShareExpired = (): boolean => {
-    if (pairedShare === undefined || Date.now() < pairedShare.expiresAt) return false;
+    if (pairedShare === undefined || !isTailnetShareOver(pairedShare.expiresAt, Date.now())) return false;
     if (!writeOrClose(formatReauthorizeRequiredEvent(scope.value))) return true;
     endStream();
     return true;

@@ -1,4 +1,8 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { IdleWorkLog } from "../idle-work-log.js";
 import {
   MemoryConsolidationService,
   MemoryMaintenanceCoordinator,
@@ -45,6 +49,7 @@ function makeManager(
       options.projectRoot && projectSnapshot ? projectSnapshot : globalSnapshot),
     getConsolidatedMemoryOverview: vi.fn(() => undefined),
     upsertConsolidatedMemoryIfUnchanged: upsert,
+    idleWork: new IdleWorkLog(mkdtempSync(join(tmpdir(), "ave-idle-work-"))),
   } as unknown as MemoryManager;
   return { manager, upsert };
 }
@@ -122,9 +127,10 @@ describe("MemoryConsolidationService", () => {
     idleEnabled = true;
     await service.refresh({ reason: "idle" });
     await service.refresh({ reason: "idle" });
-    expect(memoryReviewer.review).toHaveBeenCalledTimes(2);
+    // The manual run handled these notes, so idle time does not send them again; a person still can.
+    expect(memoryReviewer.review).toHaveBeenCalledTimes(1);
     await service.refresh({ reason: "manual" });
-    expect(memoryReviewer.review).toHaveBeenCalledTimes(3);
+    expect(memoryReviewer.review).toHaveBeenCalledTimes(2);
   });
 
   it("runs capture, preference refresh, and long-term consolidation serially through one idle coordinator", async () => {
@@ -160,6 +166,7 @@ describe("MemoryConsolidationService", () => {
     expect(order).toEqual(["capture", "preferences", "consolidation"]);
     expect(memoryConsolidationService.refresh).toHaveBeenCalledWith({
       reason: "idle",
+      signal: expect.any(AbortSignal),
       project: { projectRoot: "C:\\workspace\\alpha", projectName: "alpha" },
     });
     expect(dispose).toHaveBeenCalledOnce();
@@ -185,7 +192,7 @@ describe("MemoryConsolidationService", () => {
     expect(memoryCaptureService.runOnIdle).toHaveBeenCalledOnce();
     expect(preferenceRefreshService.runOnIdle).toHaveBeenCalledOnce();
     expect(getCurrentProject).toHaveBeenCalledOnce();
-    expect(refresh).toHaveBeenCalledWith({ reason: "idle" });
+    expect(refresh).toHaveBeenCalledWith({ reason: "idle", signal: expect.any(AbortSignal) });
   });
 
   it("does not begin later maintenance phases after stop during capture", async () => {

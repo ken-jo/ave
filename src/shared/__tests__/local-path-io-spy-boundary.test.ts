@@ -26,6 +26,8 @@ import { windowsSharePath, withLocalityDecision } from "../local-path-io.js";
 
 // The shared setup answers every drive as local; this harness maps one drive to a share.
 vi.unmock("../windows-drive-locality.js");
+// The synchronous Windows starts do not use node:child_process; this puts them back on it, where the harness records them.
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 
 // Every path lookup and every native helper spawn is recorded; a fake link can route a real directory elsewhere. The
 // builtins are patched in place and their ESM bindings resynchronized, so the installed sandbox runtime is observed too.

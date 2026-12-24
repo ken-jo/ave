@@ -8,6 +8,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -141,6 +142,8 @@ export interface ComposerProps {
   onSendOtherMode?: () => void;
 
   disabled?: boolean;
+  /** An approval card stands over the composer: its menus close and a drop is refused, so nothing changes the hidden draft. */
+  covered?: boolean;
   /** Pause editing while the host is changing the conversation that owns this field. */
   textareaDisabled?: boolean;
   readOnly?: boolean;
@@ -232,6 +235,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     onSend,
     onSendOtherMode,
     disabled = false,
+    covered = false,
     textareaDisabled = false,
     readOnly = false,
     isInputLocked,
@@ -407,10 +411,19 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   });
   const {
     open: mentionOpen,
+    limitReached: mentionLimitReached,
     move: mentionMove,
     accept: mentionAccept,
     close: mentionClose,
   } = resourceMention;
+
+  // Both menus are portaled to the body, above the card, and Escape no longer reaches the field. Closed like an Escape, they
+  // stay closed until the user edits the token again.
+  useLayoutEffect(() => {
+    if (!covered) return;
+    inlineClose();
+    mentionClose();
+  }, [covered, inlineClose, mentionClose]);
 
   const insertAtCursor = useCallback(
     (insertion: string) => {
@@ -488,8 +501,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   // other in-app drags keep their own behaviour. The File objects go to the preload, which resolves and registers them with
   // main — no path is read here. The handlers read the latest props through a ref, so the object a surface spreads stays
   // the same one.
-  const dropInputRef = useRef({ disabled, onDropFiles, insertFileMentionAttachment });
-  dropInputRef.current = { disabled, onDropFiles, insertFileMentionAttachment };
+  const dropInputRef = useRef({ disabled, covered, onDropFiles, insertFileMentionAttachment });
+  dropInputRef.current = { disabled, covered, onDropFiles, insertFileMentionAttachment };
   const dropZone = useMemo<ComposerDropZoneHandlers>(() => {
     const typesOf = (event: ReactDragEvent) => Array.from(event.dataTransfer?.types ?? []);
     const claims = (event: ReactDragEvent): boolean => {
@@ -502,13 +515,14 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       onDragEnter(event) {
         if (!claims(event)) return;
         event.preventDefault();
-        setDropActive(true);
+        setDropActive(!dropInputRef.current.covered);
       },
       onDragOver(event) {
         if (!claims(event)) return;
         event.preventDefault();
-        event.dataTransfer.dropEffect = "copy";
-        setDropActive(true);
+        const { covered } = dropInputRef.current;
+        event.dataTransfer.dropEffect = covered ? "none" : "copy";
+        setDropActive(!covered);
       },
       onDragLeave(event) {
         const next = event.relatedTarget as Node | null;
@@ -519,6 +533,10 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         setDropActive(false);
         const input = dropInputRef.current;
         if (input.disabled) return;
+        if (input.covered) {
+          if (claims(event)) event.preventDefault();
+          return;
+        }
         const mentionedPath = typesOf(event).includes(FILE_MENTION_DRAG_MIME) ? event.dataTransfer.getData(FILE_MENTION_DRAG_MIME) : "";
         if (mentionedPath) {
           event.preventDefault();
@@ -764,11 +782,11 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           mentionAccept();
           return;
         }
-        if (e.key === "Escape") {
-          e.preventDefault();
-          mentionClose();
-          return;
-        }
+      }
+      if ((mentionOpen || mentionLimitReached) && e.key === "Escape") {
+        e.preventDefault();
+        mentionClose();
+        return;
       }
 
       // Prompt-history recall. After both menus (they own the arrows while open) and only without modifiers; `stepPromptHistory`
@@ -904,6 +922,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       // Include mention state in keyboard dependencies; catalog arrival alone can open the first menu and stale closures would
       // send a bare @.
       mentionOpen,
+      mentionLimitReached,
       mentionMove,
       mentionAccept,
       mentionClose,
@@ -1047,6 +1066,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
       />
       <ResourceMentionMenu
         open={mentionOpen}
+        limitReached={mentionLimitReached}
         items={resourceMention.items}
         activeIndex={resourceMention.activeIndex}
         anchorRef={taRef}

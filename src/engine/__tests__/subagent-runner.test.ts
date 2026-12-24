@@ -75,7 +75,6 @@ import { endUnattendedStage, registerUnattendedStage, unattendedStageOf, type Un
 import { bindStageWorkspace, unbindStageWorkspace } from "../../permissions/stage-workspace-binding.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
-import { authorizationRequiredStateForOutput } from "../../shared/authorization-required.js";
 import { SkillOverlay } from "../../main/skill-overlay.js";
 import { checkpointFileMutation, restoreCodeCheckpoint, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import type { LoadedSkill } from "../../main/skill-store.js";
@@ -552,7 +551,7 @@ it("refuses an unbound stage workspace before authorizing a project", async () =
   }
 });
 
-describe("SubAgentRunner — authorization terminal propagation", () => {
+describe("SubAgentRunner — calls nobody can approve", () => {
   it.each([
     { name: "web_search", flags: { arbitraryEgress: true }, input: { query: "fixture" } },
     { name: "mcp_resource_read", flags: { requiresMcpScope: true }, input: { serverId: "fixture", uri: "fixture://entry" } },
@@ -642,7 +641,7 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
     }
   });
 
-  it("lifts a live child authorization terminal into the spawn result", async () => {
+  it("lets a child go on after a call nobody can approve", async () => {
     const toolRegistry = new ToolRegistry();
     const execute = vi.fn(async () => ({ output: "unexpected execution", isError: false }));
     toolRegistry.register(createDynamicTool({
@@ -665,7 +664,7 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
     const provider = new ScriptedProvider([[
       { type: "tool_call", id: "child-auth", name: "authorization_probe", input: {} },
       { type: "message_complete", stopReason: "tool_use" },
-    ]]);
+    ], ...endTurnScript("Told the parent what is missing")]);
     const runner = new SubAgentRunner({
       parentDeps: {
         ...buildLoopDeps(toolRegistry),
@@ -686,13 +685,9 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
         originSessionId: "8f0f47bf-c978-4a4b-948d-eb86cd8f9258",
       });
 
-      expect(provider.turnsServed).toBe(1);
+      expect(provider.turnsServed).toBe(2);
       expect(execute).not.toHaveBeenCalled();
-      expect(result.stopReason).toBe("authorization-required");
-      expect(authorizationRequiredStateForOutput(result.authorizationRequired)).toMatchObject({
-        toolName: "authorization_probe",
-        reason: "approval-surface-unavailable",
-      });
+      expect(result).toMatchObject({ ok: true, stopReason: "end_turn", allToolCallsRefused: true, summary: "Told the parent what is missing" });
     } finally {
       hasProviderSpy.mockRestore();
       refreshProviderSpy.mockRestore();
@@ -3712,6 +3707,7 @@ describe("SubAgentRunner activity ordering", () => {
       subAgentMemoryManager: memory,
     });
     const timeline: string[] = [];
+    const answers: string[][] = [];
     const activities: Array<{ toolCallCount: number; turnCount: number }> = [];
     let terminalResult: SubAgentSpawnResult | undefined;
     let terminalTaskState: string | undefined;
@@ -3745,6 +3741,8 @@ describe("SubAgentRunner activity ordering", () => {
         const meta = { groupId: "group", toolUseId: "tool", displayOrder: 0 };
         callbacks?.onLlmStatus?.({ phase: "retry", attempt: 2, maxAttempts: 5 });
         callbacks?.onReasoningDelta?.("thinking");
+        callbacks?.onTextReplaced?.("an");
+        callbacks?.onTextDelta?.("s");
         callbacks?.onToolStart?.("read_item", { path: "item" }, meta);
         callbacks?.onPermissionReview?.({
           status: "reviewing", toolName: "read_item", groupId: "group", toolUseId: "tool", displayOrder: 0,
@@ -3769,6 +3767,7 @@ describe("SubAgentRunner activity ordering", () => {
           const run = runner.listRunStatuses(input.originSessionId).find((item) => item.status === "running")!;
           expect(run.entries).toBe(update.entries);
           activities.push({ toolCallCount: run.toolCallCount, turnCount: run.turnCount });
+          answers.push(run.entries.flatMap((item) => (item.kind === "assistant" && item.phase !== "status" ? [item.text] : [])));
         },
         onError: (message: string) => { timeline.push(`error:${message}`); },
         onTerminal: (result: SubAgentSpawnResult) => {
@@ -3794,6 +3793,8 @@ describe("SubAgentRunner activity ordering", () => {
         { toolCallCount: 1, turnCount: 0 },
         { toolCallCount: 1, turnCount: 1 },
       ]);
+      // The text goes out with the next frame and the completed round replaces it.
+      expect(answers).toEqual([[], [], ["ans"], ["ans"], ["ans"], ["answer"]]);
       expect(timeline).toEqual([
         "linked",
         ...(entry === "spawn" ? ["metadata:TASK_STATE_SUBMITTED", "SubagentStart"] : ["metadata:TASK_STATE_WORKING", "ready"]),

@@ -24,7 +24,7 @@ export interface MaskSensitiveDataOptions {
 
 /** Credential-scrub and cap external errors before logs, status, or model output. */
 export function scrubShortError(text: string): string {
-  return scrubSecretsForLLM(text).slice(0, 120);
+  return scrubSecretsForLLM(maskAddressCredentials(text)).slice(0, 120);
 }
 
 /** Userinfo a diagnostic may keep: an ssh account name. Anything else (`:`, `@`, …) may hide a secret. */
@@ -285,15 +285,18 @@ function redactCredentialAssignments(text: string): string {
   return out + text.slice(copied);
 }
 
+/** The user name and password inside addresses, such as a proxy's. */
+function maskAddressCredentials(text: string): string {
+  // Start schemes only at a left boundary so repeated scheme characters are scanned once.
+  return text.replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*)(:\/\/)([^\s/?#]*)@/gi, (match: string, scheme: string, slashes: string, userinfo: string): string =>
+    userinfoHidesCredential(userinfo, scheme) ? `${scheme}${slashes}[REDACTED:CREDENTIALS]@` : match);
+}
+
 /** Redact diagnostic userinfo and assignments; throw only on internal contract violations. */
 export function scrubDiagnosticSecretsStrict(text: string): string {
   // Process Authorization headers before other credential shapes.
   return scrubCredentialShapes(redactCredentialAssignments(
-    maskAuthorizationValues(text)
-      // Start schemes only at a left boundary so repeated scheme characters are scanned once.
-      .replace(/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*)(:\/\/)([^\s/?#]*)@/gi, (match: string, scheme: string, slashes: string, userinfo: string): string =>
-        userinfoHidesCredential(userinfo, scheme) ? `${scheme}${slashes}[REDACTED:CREDENTIALS]@` : match,
-      )
+    maskAddressCredentials(maskAuthorizationValues(text))
       .replace(/(^|[\s'"(<=,;])([^\s'"()<>/?#=,;]+)@(?=[A-Za-z0-9[])/gm, (match: string, before: string, userinfo: string): string =>
         userinfoHidesCredential(userinfo, undefined) ? `${before}[REDACTED:CREDENTIALS]@` : match,
       ),

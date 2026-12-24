@@ -8,6 +8,7 @@ import { matchesWindowsConfigurationFacts, type WindowsConfigurationHandleEntry 
 
 type Snapshot = { id: number; imageIdentity: string; entries: readonly WindowsConfigurationHandleEntry[] };
 const snapshots = new Map<string, Snapshot>();
+const PROGRESS_INTERVAL_MS = 1_000;
 
 function matchesInstallation(entries: readonly WindowsConfigurationHandleEntry[]): boolean {
   try {
@@ -22,7 +23,7 @@ const port = parentPort;
 if (port === null) throw new Error("Windows installation proof worker requires a parent port");
 adoptHostResources((workerData as { hostResources?: unknown } | null)?.hostResources);
 port.on("message", (message: unknown) => {
-  const request = message as { id?: unknown; executable?: unknown; roots?: unknown; validationOf?: unknown } | null;
+  const request = message as { id?: unknown; executable?: unknown; roots?: unknown; validationOf?: unknown; progress?: unknown } | null;
   if (request === null || typeof request !== "object" || typeof request.id !== "number" || !Number.isSafeInteger(request.id) ||
     typeof request.executable !== "string" || !Array.isArray(request.roots) || !request.roots.every(root => typeof root === "string") ||
     (request.validationOf !== undefined && !Number.isSafeInteger(request.validationOf))) {
@@ -40,11 +41,16 @@ port.on("message", (message: unknown) => {
   } else {
     snapshots.delete(key);
     const entries: WindowsConfigurationHandleEntry[] = [];
+    let reported = started;
     const imageIdentity = proveWindowsInstallationIdentity(request.executable, request.roots, (path, facts) => {
       const { directory, fileSystemName, volumeSerialNumber, fileIndex, changeTime } = facts;
       // NTFS ChangeTime advances when the descriptor or directory entries change.
       // Compare that time and the handle's object identity at every name the walk trusted.
       entries.push({ path, facts: { directory, fileSystemName, volumeSerialNumber, fileIndex, changeTime }, changeTimeRequired: true });
+      const now = performance.now();
+      if (request.progress !== true || now - reported < PROGRESS_INTERVAL_MS) return;
+      reported = now;
+      port.postMessage({ id: request.id, progress: true });
     });
     if (imageIdentity !== null && matchesInstallation(entries)) {
       identity = imageIdentity;

@@ -1,3 +1,4 @@
+import { refusedFromAfar } from "../utils/main-window-role.js";
 import { useEffect, useRef } from "react";
 import { countOnboardingBlockers } from "../../../components/ui/modal-presence.js";
 import { matchesShortcut } from "./use-shortcuts.js";
@@ -17,7 +18,7 @@ export function useGettingStartedShortcut(open: () => void): void {
       if (event.isComposing || !matchesShortcut("app.startTour", event)) return;
       if (countOnboardingBlockers(["settings", "welcome-pending"]) > 0) return;
       event.preventDefault();
-      openRef.current();
+      if (!refusedFromAfar()) openRef.current();
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);

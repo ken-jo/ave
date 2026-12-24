@@ -4,7 +4,7 @@ import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { estimateMessagesTokens } from "../auto-compact.js";
 import { serializeMessageForEstimation } from "../llm/types.js";
 import { TOOL_RESULT_WIRE_MAX_CHARS } from "../../shared/bounded-tool-output.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens, estimateTokens } from "../../shared/token-estimate.js";
 import { MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 import type { ToolOutputArtifactInfo } from "../../shared/tool-output-artifact.js";
 
@@ -294,7 +294,7 @@ describe("prepareMarkedToolResultsForWire truncated output", () => {
     const serialized = JSON.stringify(wireResult);
 
     expect(wireResult.content).toContain("Preview of original output");
-    expect(estimateTokens(serialized)).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
+    expect(budgetTokens(serialized)).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
     expect(trimOversizedToolResult(serialized, MIN_TOOL_RESULT_TOKENS).truncated).toBeUndefined();
   });
 
@@ -324,7 +324,7 @@ describe("prepareMarkedToolResultsForWire truncated output", () => {
     expect(projected?.meta).toBeUndefined();
     expect(msg.meta?.toolDisplay?.uiPayload).toEqual(uiPayload);
     expect(estimateMessagesTokens([msg])).toBe(estimateTokens(serialized));
-    expect(estimateTokens(serialized)).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
-    expect(estimateTokens(JSON.stringify(projected))).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
+    expect(budgetTokens(serialized)).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
+    expect(budgetTokens(JSON.stringify(projected))).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
   });
 });

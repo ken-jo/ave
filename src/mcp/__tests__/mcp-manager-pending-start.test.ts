@@ -83,6 +83,32 @@ beforeEach(async () => {
 afterEach(() => __resetExtensionStartsForTest());
 afterAll(async () => { await rm(testDir, { recursive: true, force: true }); });
 
+it("gives only a start that the user asked for the longer limit", async () => {
+  const config = { id: "files", transport: "stdio", command: "node", args: ["serve"] } as const satisfies McpServerConfig;
+  const requested = () => mockConnect.mock.lastCall?.[1];
+  await saveServers(config);
+  const manager = await makeManager();
+
+  await manager.connectAll();
+  expect(requested()).toEqual({ requested: false });
+  await manager.startServer("files");
+  expect(requested()).toEqual({ requested: true });
+  await manager.addConfig({ ...config, id: "added" }, { requested: true });
+  expect(requested()).toEqual({ requested: true });
+  await manager.addConfig({ ...config, id: "imported" });
+  expect(requested()).toEqual({ requested: false });
+
+  for (const now of ["no-backend", "confined"] as const) {
+    probe.now = "no-backend";
+    mockConnect.mockRejectedValueOnce(new ExtensionStartConsentRequiredError("no-backend"));
+    await expect(manager.connectServer(config, { force: true })).rejects.toBeInstanceOf(ExtensionStartConsentRequiredError);
+    setExtensionStartAsker({ ask: answerEachStart(() => "yes"), notify: vi.fn() });
+    probe.now = now;
+    await settlePendingExtensionStarts({ sessionId: "s1", attended: true });
+    expect(requested()).toEqual({ requested: now === "no-backend" });
+  }
+});
+
 describe("an MCP server start that nothing confines", () => {
   it.each(["darwin", "linux"] as const)("keeps a concurrent connection when a forced stdio start resumes on %s", async (platform) => {
     const host = process.platform;

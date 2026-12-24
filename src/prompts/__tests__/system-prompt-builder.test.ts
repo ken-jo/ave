@@ -8,7 +8,7 @@ import { getLocale, setLocale, t } from "../../i18n/index.js";
 
 import { en } from "../../i18n/messages/en.js";
 import { ko } from "../../i18n/messages/ko.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { createDynamicTool } from "../../tools/base.js";
 
 describe("secret exposure guidance", () => {
@@ -79,7 +79,7 @@ describe("secret exposure guidance", () => {
     const entry = sources.find(({ label }) => label === "Secret Exposure Guidance");
     expect(entry?.estTokens).toBe(estTokens);
     const message = Reflect.get(locale === "en" ? en : ko, key) as string;
-    const estimate = estimateTokens(message);
+    const estimate = budgetTokens(message);
     expect(entry?.estTokens).toBe(estimate);
     expect(estimate).toBeGreaterThanOrEqual(40);
     expect(estimate).toBeLessThanOrEqual(70);

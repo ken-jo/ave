@@ -584,6 +584,16 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
   it.each(GLUED_COMMENT)("sends %s, whose <# follows no separator, to the parse before the card", (command) => {
     expect(containedPreCardParseWanted(command, project)).toBe(true);
   });
+  it.each(commandsForParsing(["Get-ChildItem 2>$null", "Get-ChildItem *>$null", "Get-ChildItem 3>>$null | Out-Null", "git status > $null"]))("finds no path in the redirect of %s", (command) => {
+    expect(parse(command)).toMatchObject({ errors: [], redirections: [{ kind: "dynamic", text: "$null" }] });
+    expect(violation(command)).toBeNull();
+  });
+  it.each(commandsForParsing(["t.cmd one>$null out.txt", "Write-Output x2>$null", "Write-Output `2>$null", "Write-Output a` 2>$null"]))("finds no redirect in %s", (command) => {
+    expect(parse(command)).toMatchObject({ errors: [], redirections: [] });
+  });
+  it.each(commandsForParsing(["Get-ChildItem > $null/x", "Get-ChildItem > $null.x", "Get-ChildItem > \"$null\"", "Get-ChildItem 2>$null > $x"]))("keeps the redirect target of %s unresolved", (command) => {
+    expect(violation(command)).toMatchObject({ kind: "dynamic-path" });
+  });
   it.each(commandsForParsing(FROM_VARIABLE))("finds that the target or command of %s comes from a variable or a subexpression", (command) => {
     expect(findPowerShellAstPathViolationInDecision(parse(command), project, project, [], true, command)).toMatchObject({ kind: "dynamic-path", fromVariable: true });
   });
@@ -659,7 +669,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     let shared: ReturnType<typeof checkCorpusPaths>;
     beforeAll(() => {
       corpus = [...parsedByCommand.values()];
-      expect(corpus).toHaveLength(506);
+      expect(corpus).toHaveLength(518);
       shared = checkCorpusPaths(corpus);
     });
 

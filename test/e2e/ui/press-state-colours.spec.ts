@@ -39,7 +39,7 @@ test.beforeAll(async () => {
         import { loadLocaleMessages } from "./src/i18n/messages/index.ts";
         import { setLocale } from "./src/i18n/runtime.ts";
         // A Windows-style window: the title band draws its own minimize, maximize and close buttons.
-        window.avePlatform = { isDarwin: false, windowControls: "trailing" };
+        window.avePlatform = { platform: "win32", isDarwin: false, windowControls: "trailing" };
         const noop = () => () => {};
         window.aveWindow = { minimize: async () => {}, toggleMaximize: async () => {}, close: async () => {}, onMaximizedChanged: noop, onFullscreenChanged: noop };
         window.showSurface = async () => {

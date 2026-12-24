@@ -47,6 +47,14 @@ export interface MemoryListSummary {
   updatedAt?: string;
 }
 
+/** One change Ave made to memory while the person was away, newest first in its list. `undone`: it was taken back. */
+export type MemoryIdleWorkItem = { id: string; at: string; undone?: true } & (
+  | { kind: "preferences"; added: string[]; removed: string[] }
+  | { kind: "overview"; scope: "global" | "project"; sourceCount: number }
+  | { kind: "retired"; title: string; reason?: string }
+  | { kind: "expiry"; title: string; expiresAt: string }
+);
+
 export type MemorySummariesResult =
   | {
       ok: true;
@@ -67,6 +75,8 @@ export type MemorySummariesResult =
         reason?: string;
         decidedBy?: "memory-manager" | "expired";
       }>;
+      /** What idle maintenance changed in the last 30 days, for this project and globally. */
+      idleWork?: MemoryIdleWorkItem[];
     }
   | { ok: false; error: "project-not-allowed" | "read-failed" | "unauthorized-frame" };
 

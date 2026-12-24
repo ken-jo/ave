@@ -227,7 +227,7 @@ class WindowsBootPathFactsSession {
     const deadline = pinDeadline ?? performance.now() + budget;
     if (pinDeadline !== undefined && performance.now() >= deadline) throw requestFailure({ kind: "timeout" });
     // Reserve half the original request for a verified one-shot read if the home session stalls.
-    const sessionDeadline = this.runtime && isHomeRootRead(args) ? deadline - budget / 2 : deadline;
+    const sessionDeadline = this.runtime && isHomeRead(args) ? deadline - budget / 2 : deadline;
     if (this.cleanupFailed || this.refused || this.workerFailed) {
       if (this.runtime) return oneShot(deadline);
       throw windowsPathKindHelperUnavailable(this.cleanupFailed
@@ -741,8 +741,9 @@ export async function withWindowsBootPathFacts<T>(entry: string, boot: () => Pro
   }
 }
 
-function isHomeRootRead(args: readonly string[]): boolean {
-  return desktopRead !== undefined && args.length === 3 && args[0] === "--dacl" && isWindowsDaclAccessFlag(args[1]);
+/** The home root's permissions, or the identity of a path in the home's configuration. */
+function isHomeRead(args: readonly string[]): boolean {
+  return desktopRead !== undefined && (args[0] === "--pin" || args.length === 3 && args[0] === "--dacl" && isWindowsDaclAccessFlag(args[1]));
 }
 
 export function readWindowsBootPathFacts<T>(executable: string, args: readonly string[], maxBytes: number, decode: (bytes: Uint8Array) => T,
@@ -762,12 +763,12 @@ export function readWindowsBootPathFacts<T>(executable: string, args: readonly s
     throw windowsPathKindHelperUnavailable("Windows path facts helper session is closed");
   }
   if (!session?.active) {
-    // Outside boot and the desktop lease, successive writes check the same home root.
+    // Outside boot and the desktop lease, one configuration read or write checks the home root and its own files many times.
     // Share the process only. A short write or a changed DACL can change the very next admission.
-    if (isHomeRootRead(args)
+    if (isHomeRead(args)
       && !windowsDesktopPathFactsHome() && !runtimePathFactsClosed && process.platform === "win32") {
       const entry = getWindowsPathFactsWorkerEntry();
-      if (entry !== undefined) return ensureRuntimeSession(entry)?.read(executable, args, maxBytes, decode, oneShot, true, identify, onSpawnTiming);
+      if (entry !== undefined) return ensureRuntimeSession(entry)?.read(executable, args, maxBytes, decode, oneShot, true, identify, onSpawnTiming, pinDeadline);
     }
     return undefined;
   }

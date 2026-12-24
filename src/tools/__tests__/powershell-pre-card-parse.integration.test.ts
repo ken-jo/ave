@@ -40,6 +40,7 @@ vi.mock("../../shared/windows-boot-path-facts-job.js", async (importOriginal) =>
     return started;
   } };
 });
+vi.mock("../../shared/sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   const execFileSync = ((file: string, ...rest: unknown[]) => {

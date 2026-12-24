@@ -81,6 +81,8 @@ export function createDocumentObservationEngine({ platform = process.platform }:
         }
         const session = requireSession(context);
         pool ??= new LibreOfficeSessionPool();
+        await pool.replaceStale(session.sessionId, installation);
+        ownedSignal.throwIfAborted();
         await pool.prepare(installation, session.sessionId, format, ownedSignal);
       });
     },
@@ -102,6 +104,7 @@ export function createDocumentObservationEngine({ platform = process.platform }:
       void cleanup.then(() => { if (sessionDrains.get(sessionId) === cleanup) sessionDrains.delete(sessionId); }, () => {});
       return cleanup;
     },
+    hasReusableSession(sessionId) { return pool?.isReusable(sessionId) === true; },
     async dispose() {
       disposed = true;
       shutdown.abort(new Error("Document observation engine is disposed."));
@@ -170,6 +173,8 @@ export function createDocumentObservationEngine({ platform = process.platform }:
     signal.throwIfAborted();
     if (disposed) throw new Error("Document observation engine is disposed.");
     pool ??= new LibreOfficeSessionPool();
+    await pool.replaceStale(session.sessionId, installation);
+    signal.throwIfAborted();
     const converted = await pool.convert(installation, session.sessionId, bytes, format, signal)
       .catch((error: unknown) => throwInstallationFailure(error, signal));
     signal.throwIfAborted();

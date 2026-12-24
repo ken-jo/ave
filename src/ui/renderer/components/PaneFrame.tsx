@@ -37,6 +37,7 @@ import { useWebSurfaceOccluder } from "../preview/use-web-surface-occluder.js";
 import { SURFACE_DRAG_TYPE, decodeSurfaceDrag, encodeSurfaceDrag, type SurfaceDragPayload } from "../preview/surface-moves.js";
 import { PendingAnswerDot } from "./PendingAnswerDot.js";
 import { useEntersLive } from "../../../components/ui/motion/enter-scope.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 import { AXIS_OF,
   closeLeaf,
   countLeaves,
@@ -1265,7 +1266,7 @@ export function buildChatGroupActions({
   onExport: (format: "markdown" | "json") => void | Promise<void>;
   onImport: () => void | Promise<void>;
 }): PaneAction[] {
-  return [
+  const actions: PaneAction[] = [
     {
       // The label states what the click DOES, which flips with state. A fixed
       // "Pin" would be wrong half the time for a screen reader, and that costs
@@ -1296,4 +1297,6 @@ export function buildChatGroupActions({
       onSelect: onImport,
     },
   ];
+  // Pins and files belong to the computer itself.
+  return isRemoteMainWindow() ? [] : actions;
 }

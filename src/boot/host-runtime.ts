@@ -1,4 +1,5 @@
 import type { ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
+import type { ProxySettingSource } from "./desktop-proxy.js";
 import type { ResolveProxyRoutes } from "../main/subscription-proxy.js";
 import type { SurfaceRef } from "../permissions/approval-surface-registry.js";
 import type { MainWindow } from "../main/main-window-host.js";
@@ -56,6 +57,8 @@ interface LiveDesktopEffects {
 export interface DesktopHostCapabilities extends LiveDesktopEffects {
   initializeNotificationPresenter(): Promise<boolean>;
   notificationOptions: Partial<NotificationServiceOptions>;
+  /** Sites in the browser may send system notifications only while this says so. */
+  gateSiteNotifications: (isAllowed: () => boolean) => void;
   prepareRelease(input: ReleasePrepInput): ReleasePrepOutput;
 }
 
@@ -72,6 +75,8 @@ export interface BootHost {
   readonly singleHopNetworkFetch: HostFetchTransport;
   readonly providerFetch: ProviderFetch;
   readonly resolveProviderRoutes: ResolveProxyRoutes;
+  /** Sends this host's traffic along the stored proxy setting, now and after each change. */
+  followProxySetting(source: ProxySettingSource): Promise<void>;
   resolveProxy?: (url: string) => Promise<string>;
   readonly desktop?: DesktopHostCapabilities;
   exit(code: number): never | void;

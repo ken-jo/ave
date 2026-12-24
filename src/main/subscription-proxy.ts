@@ -1,6 +1,7 @@
 // The proxy a subscription runtime (a child process) is started with. Inherited proxy variables stay blocked; the child gets only the route Ave resolved itself.
 import type { AcpSubscriptionProviderId } from "../shared/acp-subscription.js";
 import type { EgressRelayRoute } from "../permissions/egress-relay/relay.js";
+import { proxyDoorEnvironment } from "./proxy-door.js";
 import { errorMessage } from "../shared/error-message.js";
 import { createLogger } from "../lib/logger.js";
 import { proxyOrigin } from "../permissions/upstream-proxy.js";
@@ -43,6 +44,8 @@ export async function subscriptionProxyEnvironment(
   resolve: ResolveProxyRoutes | undefined = resolveRoutes,
 ): Promise<Record<string, string>> {
   if (!resolve) return {};
+  const door = await proxyDoorEnvironment();
+  if (door) return door;
   try {
     return await environmentFor(RUNTIME_HOSTS[runtime], resolve);
   } catch (error) {
@@ -69,7 +72,7 @@ async function environmentFor(hosts: readonly string[], resolve: ResolveProxyRou
       direct.push(host);
       continue;
     }
-    if (route.auth) throw new SubscriptionProxyError("the configured proxy has a password, which Ave does not pass to a subscription runtime");
+    if (route.auth) throw new SubscriptionProxyError("the proxy variable has a password, which Ave does not pass to a subscription runtime");
     const address = proxyOrigin({ scheme: route.kind, host: route.host, port: route.port });
     if (proxy !== undefined && proxy !== address) throw new SubscriptionProxyError("the proxy settings use different proxies for the hosts of one subscription");
     proxy = address;

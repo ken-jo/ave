@@ -7,6 +7,7 @@ import type { AveApi } from "../types.js";
 import { routineThumbnailOwner, useOverlayContext, useRoutineThumbnailOwner } from "../context/OverlayContext.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { BrowserWorkspaceCard } from "./BrowserWorkspaceCard.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 import { OverlayCard } from "./OverlayCard.js";
 
 export interface ChatThumbnailColumnProps {
@@ -59,7 +60,7 @@ export function ChatThumbnailColumn(props: ChatThumbnailColumnProps) {
           } : undefined}
           primaryActionLabel={t("overlayCardRegion.viewResult")} kind="routine" />;
       })}
-      {api.browserWorkspace && api.browserTabs && <SessionBrowserCards {...props} browserWorkspace={api.browserWorkspace} browserTabs={api.browserTabs} />}
+      {!isRemoteMainWindow() && api.browserWorkspace && api.browserTabs && <SessionBrowserCards {...props} browserWorkspace={api.browserWorkspace} browserTabs={api.browserTabs} />}
     </div>
   </section>;
 }

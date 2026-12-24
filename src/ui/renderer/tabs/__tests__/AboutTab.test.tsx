@@ -16,6 +16,7 @@ const GENERAL_APP_INFO = {
   userDataPath: "/Users/test/Library/Application Support/Ave",
   startupSettings: DEFAULT_APP_INFO.startupSettings,
   bootCrashReportEndpoint: DEFAULT_APP_INFO.bootCrashReportEndpoint,
+  bootLocalApi: DEFAULT_APP_INFO.bootLocalApi,
 };
 
 function aboutTabApi(): AveApi {

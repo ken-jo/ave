@@ -11,7 +11,7 @@ const log = createLogger("proxy");
 const UNUSABLE_PROXY = "http://proxy.invalid:1";
 
 // Chromium matches a bare name exactly, NO_PROXY also means its subdomains.
-function bypassRules(list: string): string {
+export function chromiumBypassRules(list: string): string {
   return noProxyEntries(list).flatMap((entry) => {
     if (entry.includes("/")) return [entry];
     if (isIP(entry) === 6) return [`[${entry}]`];
@@ -56,7 +56,7 @@ export function environmentSessionProxy(processEnv: NodeJS.ProcessEnv): Environm
     return [`${scheme}=${proxyOrigin(parsed)}`];
   });
   return {
-    config: { mode: "fixed_servers", proxyRules: rules.join(";"), proxyBypassRules: bypassRules(bypass) },
+    config: { mode: "fixed_servers", proxyRules: rules.join(";"), proxyBypassRules: chromiumBypassRules(bypass) },
     warnings: [...new Set(warnings)],
   };
 }

@@ -244,6 +244,7 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   // Host identity + runtime versions. Read-only, but the response carries
   // `userDataPath` and is returned unprojected.
   ["app", CHANNELS.app.info, []],
+  ["app", CHANNELS.app.errorReportContext, [{ scope: "current" }]],
   // Work board items drive agent runs.
   ["work-board", WORK_BOARD.list, [{}]],
   ["work-board", WORK_BOARD.run, [{}]],
@@ -311,7 +312,6 @@ const HOST_ONLY_CHANNELS: ReadonlyArray<readonly [string, string, unknown[]]> = 
   ["dev", CHANNELS.dev.getPreflightStatus, []],
   // Window controls belong to the registered host BrowserWindow.
   ["window", CHANNELS.window.minimize, []],
-  ["window", CHANNELS.window.openHtmlPreview, [{ html: "<p>x</p>" }]],
   // The update scheduler's status and *Check now* (design §18.9): a check syncs every source.
   ["git-marketplace", CHANNELS.gitMarketplace.updatesStatus, []],
   ["git-marketplace", CHANNELS.gitMarketplace.updatesCheck, []],

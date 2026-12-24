@@ -462,10 +462,11 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     if (!store || !subject) return { ok: false, error: "background-effects-unavailable" };
     return {
       ok: true, pluginId, name: manifest.name,
-      reviewSha256: subject.declared && subject.source !== null ? store.reviewSha256(subject) : null,
+      reviewSha256: subject.declared && subject.source !== null ? subject.reviewSha256 : null,
       declared: subject.declared,
       approved: store.isApproved(subject),
-      effects: subject.effects,
+      work: subject.work,
+      allowedWork: store.allowedWork(subject),
     };
   });
 
@@ -480,8 +481,8 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     const store = deps.pluginBackgroundEffects;
     const subject = await store?.currentSubject(pluginId);
     if (!store || !subject) return { ok: false, error: "background-effects-unavailable" };
-    if (store.reviewSha256(subject) !== reviewSha256) return { ok: false, error: "background-effects-review-stale" };
-    // A second Allow (another window, the Review row) saves nothing new and must not restart the plugin again.
+    if (subject.reviewSha256 !== reviewSha256) return { ok: false, error: "background-effects-review-stale" };
+    // A second Allow (another window) saves nothing new and must not restart the plugin again.
     const wasApproved = store.isApproved(subject);
     try {
       store.approve(subject);
@@ -490,7 +491,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
       return { ok: false, error: "background-effects-update-failed" };
     }
     if (wasApproved || !deps.pluginRuntime.isPluginEnabled(pluginId)) return { ok: true, pluginId, reviewSha256 };
-    // The card only shows once the plugin runs, so its startup work was already denied; restart it to run inside the approved scope.
+    // The plugin already runs, so its startup work was denied; restart it to run inside the approved scope.
     // Not awaited: a restart also waits for the plugin's startup work. Both failures (a local build, a queued all-plugin
     // mutation) repeat on retry, so the approval stays for the next start and a notice says so. A "deferred" restart runs
     // detached in the runtime once its lease is released; its later failure is only logged there.
@@ -506,57 +507,11 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
         log.warn(`restart after background effect approval did not run (${pluginId})`);
         deps.notificationService?.fire({
           kind: "plugin",
-          title: t("pluginBackgroundEffectsNotice.restartFailedTitle", { name }),
-          body: t("pluginBackgroundEffectsNotice.restartFailedBody"),
+          title: t("backgroundWork.restartFailedTitle", { name }),
+          body: t("backgroundWork.restartFailedBody"),
         });
       });
     return { ok: true, pluginId, reviewSha256 };
-  });
-
-  // Boot starts installed plugins with no runtime event, so the first interactive launch lists every unapproved one at once.
-  // The first window that lists the card holds it until that window goes away, so a second window shows no copy.
-  let upgradeHolder: WebContents | undefined;
-  const upgradeOwed = command("plugins.upgradeReviewOwed", () => deps.pluginBackgroundEffects?.upgradeReviewOwed());
-  ipcMain.handle(CHANNELS.plugins.backgroundEffectsUpgradeGet, async (e) => {
-    if (!admitHostRendererSender(e, CHANNELS.plugins.backgroundEffectsUpgradeGet)) return UNAUTHORIZED_FRAME;
-    const owed = await upgradeOwed({});
-    if (owed === undefined) return { ok: false, error: "background-effects-unavailable" };
-    if (!owed) return { ok: true, reviews: [] };
-    if (upgradeHolder && upgradeHolder.id !== e.sender.id && !upgradeHolder.isDestroyed()) {
-      return { ok: false, error: "background-effects-upgrade-elsewhere" };
-    }
-    upgradeHolder = e.sender;
-    return upgradeReviews({});
-  });
-  const upgradeReviews = command(CHANNELS.plugins.backgroundEffectsUpgradeGet, async () => {
-    const store = deps.pluginBackgroundEffects;
-    if (!store) return { ok: false, error: "background-effects-unavailable" };
-    const reviews = [];
-    // A plugin whose subject cannot be read is not known to need no card, so the renderer must not answer this list.
-    let incomplete = false;
-    for (const pluginId of deps.pluginRuntime.listPluginIds()) {
-      const manifest = deps.pluginRuntime.getPluginManifest(pluginId);
-      if (!manifest || !deps.pluginRuntime.isPluginEnabled(pluginId)) continue;
-      const subject = await store.currentSubject(pluginId).catch(() => null);
-      if (!subject) {
-        incomplete = true;
-        continue;
-      }
-      if (!subject.declared || store.isApproved(subject)) continue;
-      reviews.push({
-        pluginId, name: manifest.name,
-        reviewSha256: subject.source === null ? null : store.reviewSha256(subject),
-        effects: subject.effects,
-      });
-    }
-    return { ok: true, reviews, ...(incomplete ? { incomplete: true } : {}) };
-  });
-
-  handleCall(CHANNELS.plugins.backgroundEffectsUpgradeDone, [], () => {
-    const store = deps.pluginBackgroundEffects;
-    if (!store) return { ok: false, error: "background-effects-unavailable" };
-    store.finishUpgradeReview();
-    return { ok: true };
   });
 
   handleCall(CHANNELS.runtime.counts, [], () => {
@@ -987,7 +942,7 @@ export function registerPluginsHandlers(deps: IpcDeps, revokeLocalComponent?: Lo
     if (!isUsableMcpServerId(serverId) && !isBundledMcpConfigId(serverId)) throw new Error("invalid-mcp-key-clear: Invalid server credential request");
     return clearApiKey({ serverId, gesture });
   });
-  handleCall(CHANNELS.mcp.configAdd, ["config"], ({ config }: { config: unknown }) => deps.mcpManager.addConfig(config as McpServerConfig));
+  handleCall(CHANNELS.mcp.configAdd, ["config"], ({ config }: { config: unknown }) => deps.mcpManager.addConfig(config as McpServerConfig, { requested: true }));
   handleCall(CHANNELS.mcp.configSetApiKey, ["serverId", "apiKey"], async ({ serverId, apiKey }: { serverId: string; apiKey: string }) => {
     if (!checkSetApiKeyRateLimit(String(serverId))) {
       throw new Error("Rate limit exceeded: ave:mcp:config:set-api-key (5/min per server)");

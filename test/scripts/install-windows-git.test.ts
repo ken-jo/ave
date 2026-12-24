@@ -64,7 +64,10 @@ describe("install-windows-git.ps1 pins", () => {
   });
 });
 
-describe.runIf(process.platform === "win32")("install-windows-git.ps1 on Windows", () => {
+/** How long one started script may take. A test's own limit has to be longer, or this one never applies. */
+const SCRIPT_LIMIT_MS = 60_000;
+
+describe.runIf(process.platform === "win32")("install-windows-git.ps1 on Windows", { timeout: SCRIPT_LIMIT_MS + 5_000 }, () => {
   let dir: string;
   let native: (typeof ASSETS)[number];
   let helperDigest: string;
@@ -131,7 +134,7 @@ describe.runIf(process.platform === "win32")("install-windows-git.ps1 on Windows
   function run({ scriptPath, install, gitArchSha256 }: ReturnType<typeof stage>, shell = "powershell.exe") {
     return spawnSync(shell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath,
       "-InstallDir", install, "-DownloadDir", install, "-GitArchSha256", gitArchSha256], {
-      env: installerEnv(), encoding: "utf8", timeout: 60_000,
+      env: installerEnv(), encoding: "utf8", timeout: SCRIPT_LIMIT_MS,
     });
   }
 
@@ -164,7 +167,7 @@ ConvertTo-Json -Compress -InputObject @($script:requests)
     const scriptPath = path.join(dir, "redirect-fixture.ps1");
     writeFileSync(scriptPath, fixture);
     const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-File", scriptPath], {
-      env: { ...installerEnv(), FIXTURE_OUTPUT: output }, encoding: "utf8", timeout: 60_000,
+      env: { ...installerEnv(), FIXTURE_OUTPUT: output }, encoding: "utf8", timeout: SCRIPT_LIMIT_MS,
     });
     expect(result.status, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toEqual([

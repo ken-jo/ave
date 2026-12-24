@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import type { PreviewTableDocument } from "../../shared/preview-document.js";
 import type { PreviewPageDocument } from "../../shared/preview-page-document.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { OpenDocumentInputSchema, ReadDocumentInputSchema } from "../document-tool-input.js";
-import { formatDocumentToolOutput } from "../document-tool-output.js";
+import { documentToolFailure, formatDocumentToolOutput } from "../document-tool-output.js";
 
 function table(rows: string[][], firstRow = 0, firstColumn = 0): PreviewTableDocument {
   return { format: "xlsx", needsRecalculation: false, sheetNames: ["Sheet"], totalSheets: 1, sheetsTruncated: false,
@@ -20,10 +20,17 @@ function page(text: string): PreviewPageDocument {
 function bounded(output: string): void {
   expect(output.length).toBeLessThanOrEqual(6000);
   expect(Buffer.byteLength(output)).toBeLessThanOrEqual(16 * 1024);
-  expect(estimateTokens(output)).toBeLessThanOrEqual(1800);
+  expect(budgetTokens(output)).toBeLessThanOrEqual(1800);
   expect(output.split("\n").length).toBeLessThanOrEqual(100);
   expect(() => JSON.parse(output)).not.toThrow();
 }
+
+describe("document tool failures", () => {
+  it.each([["parse-timeout", true], ["busy", true], ["parse-limit", false], ["too-large", false]] as const)(
+    "tells the agent whether trying %s again can help", (code, retryable) => {
+      expect(JSON.parse(documentToolFailure(code).output)).toMatchObject({ ok: false, error: code, retryable });
+    });
+});
 
 describe("document tool schemas", () => {
   it("defaults each selector and rejects aliases, extra keys and invalid windows", () => {

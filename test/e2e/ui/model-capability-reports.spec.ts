@@ -45,6 +45,8 @@ for (const locale of ["en", "ko"] as const) {
       await expect(chooser).toBeVisible();
       await chooser.click();
       const content = settings.locator('[data-testid="llm-tab:model-popup"]');
+      // One case is an embedding model, which the chat chooser lists only on request.
+      await content.getByTestId("model-picker-show-all").click();
       for (const { model, vision, tools, effortUnknown } of CASE_MODELS) {
         const row = content.locator('[data-model-row]').filter({ has: settings.locator(`[data-model-id="${model}"]`) });
         await expect(row).toBeVisible();
@@ -105,6 +107,7 @@ for (const locale of ["en", "ko"] as const) {
 
       for (const { model } of CASE_MODELS) {
         await chooser.click();
+        await content.getByTestId("model-picker-show-all").setChecked(true);
         await content.locator('[data-model-row]').filter({ has: settings.locator(`[data-model-id="${model}"]`) }).click();
         await expect.poll(() => mainWindow.evaluate(async () => (await window.aveApi.getSettings()).llm.vendors.openai?.model)).toBe(model);
         await expect(chooser).toContainText(model);

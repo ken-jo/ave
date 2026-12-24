@@ -5,6 +5,7 @@
  */
 import type { SerializedHistoryMessage } from "./chat-history.js";
 import type { SessionKind } from "./session-lookup.js";
+import type { SubAgentModel } from "./subagent-events.js";
 
 /** A sub-agent row rebuilt from persisted metadata; live spawn events do not survive restart. */
 export interface RestoredSubAgentRow {
@@ -14,12 +15,15 @@ export interface RestoredSubAgentRow {
   modifiedAt: string;
   taskState?: string;
   toolUseId?: string;
+  model?: SubAgentModel;
 }
 
 /** The active loop's history. A refused read gets {@link RefusedChatHistory} instead. */
 export interface LiveChatHistory {
   /** Only the in-flight replay on this surface. The messages already reflect any accepted replacement. */
   replay?: { streamId: number; state: "pending" | "accepted" };
+  /** What a running answer has shown since its last finished step, for a tile that opens the conversation now. */
+  live?: { readonly streamId: number; readonly frames: readonly Record<string, unknown>[] };
   sessionId: string;
   sessionTitle?: string;
   sessionKind: SessionKind;
@@ -72,7 +76,17 @@ export function isChatNewResetUnavailable(error: Extract<ChatNewReply, { ok: fal
   return error === "streaming-active" || error === "queue-not-empty";
 }
 
-/** Keep the primary window resume target when New Chat automatically selects its tile. */
 export interface ChatNewOptions {
-  preserveResumeTarget: boolean;
+  /** Keep the primary window resume target when New Chat automatically selects its tile. */
+  preserveResumeTarget?: boolean;
+  /** The composer's project chooser replaces an empty chat; the model picked there goes along. */
+  keepsPickedModel?: boolean;
+}
+
+/** A tile lost its conversation to another one, or got one that was shown elsewhere. */
+export interface ChatGroupMoved {
+  readonly chatGroupId: string;
+  readonly sessionId: string;
+  /** Set for the tile that lost it: the paired computer that has it now, null for the computer it runs on. */
+  readonly movedTo?: { readonly computer: string | null };
 }

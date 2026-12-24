@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { parseSourceTexts } from "../../../scripts/lib/ts7-ast.mjs";
 import { readTailnetOwnerLogin, tailnetOwnerLoginFromStatus } from "../tailnet-owner-identity.js";
 
@@ -58,7 +58,7 @@ describe("local node owner identity", () => {
         if (ts.isCallExpression(node) && node.arguments.some(argument => ts.isStringLiteral(argument) && /^(?:node:)?child_process$/.test(argument.text))) {
           throw new Error("Process execution must use reviewed static imports");
         }
-        if (ts.isIdentifier(node)) expect(node.text).not.toMatch(/^(?:execFileSync|execSync|spawnSync)$/);
+        if (ts.isIdentifier(node)) expect(node.text).not.toMatch(/^(?:execFileSync|execSync|spawnSync|spawnProcessSync|execProcessSync)$/);
         node.forEachChild(visit);
       };
       visit(syntax);

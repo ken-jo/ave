@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -14,6 +13,7 @@ import { initialAveHomeTrustManifest } from "./ave-home-trust.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply } from "./windows-native-host.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
+import { spawnProcessSync } from "./sync-process.js";
 
 const CONFIGURATION_FILES = ["settings.json", "policy.json", "ave-secrets.json"] as const;
 
@@ -389,8 +389,8 @@ function windowsConfigurationRequest(home: string, commit?: { documents: string[
     const output = withWindowsPathKindHelper(helper => {
       // The verified image stays pinned through exit. A helper ended at the deadline leaves whole documents and no marker, or a
       // committed directory; the next boot finishes either.
-      const result = spawnSync(helper, ["--commit-home-config-v1"], {
-        input, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+      const result = spawnProcessSync(helper, ["--commit-home-config-v1"], {
+        input, ignoreStderr: true,
         timeout: TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs + TOOL_TIMEOUT_POLICY.windowsAclRequestMs,
       });
       if (result.error || result.status !== 0 || result.signal || !result.stdout) {

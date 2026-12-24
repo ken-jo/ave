@@ -15,7 +15,7 @@ below. Windows uses owner/DACL checks. macOS also inspects extended access
 rules. Linux uses owner and POSIX mode bits, including the effective ACL mask;
 it does not separately enumerate extended ACL entries.
 
-The default cask prefixes are `/opt/homebrew` and `/usr/local` on macOS, and
+The Codex CLI follows the same Homebrew rule. The default cask prefixes are `/opt/homebrew` and `/usr/local` on macOS, and
 `/home/linuxbrew/.linuxbrew` on Linux. A `<prefix>/bin/claude` launcher may
 resolve into that same prefix's
 `Caskroom/claude-code/<version>/claude` or
@@ -193,6 +193,8 @@ password, the proxy sees an encrypted tunnel, and inherited certificate
 variables stay blocked. A proxy with a password, a SOCKS proxy, or different
 proxies for one subscription's hosts stops the start with its own error. A
 running process keeps its proxy until it is started again.
+While a proxy is entered in Settings, these runtimes get Ave's own door instead
+(see "Provider network route" in the architecture document), so a password works.
 
 On macOS the CLI keeps its sign-in in the login keychain, and the system finds
 that keychain only below the account's own home. With an isolated `HOME` there is
@@ -259,14 +261,23 @@ The CLI continues an answer that reached the output limit or was refused once. I
 records its own prompt for that as a user record marked `isSynthetic`. Ave ignores
 the text of that record outside an agent and keeps every part of the answer.
 
+Ave asks for partial messages (`--include-partial-messages`, part of the CLI since
+1.0.109) and shows the text of the main answer while it is written. Partial
+records give text only: tools, refusals and errors come from the complete records.
+A complete record adds the text that was not shown yet. When the service fails in
+the middle of an answer, the CLI repeats the request, or continues after the last
+block it had finished. The unfinished block is gone then, so Ave takes its text
+back (`text_replaced`) and goes on with the text that the complete records hold.
+Thinking is not shown.
+
 A stopped conversation writes one fixed reason code to the log, without CLI text.
 Only failures that another attempt can change are retried. A refused record, a
 rejected sign-in or request, a reached usage limit, a declined or too long request
 and an unavailable or changed model end the turn at once with a text that says why.
 
-The shared `JsonLineReader` frames stdout. The transport additionally bounds actual
-stdout/stderr bytes and queued events, validates UTF-8, and checks the native
-result. A successful text round requires a consistent session, a successful
+The shared `JsonLineReader` frames stdout. The transport additionally bounds
+stdout/stderr bytes, validates UTF-8, and checks the native result. Partial records
+count only with their text, because their frames are many times larger. A successful text round requires a consistent session, a successful
 structured result, and successful process/stdio completion. Malformed or truncated
 output, a failed result, unknown execution events, and extra records after the
 result fail explicitly. Raw stderr is drained without retention or UI projection.

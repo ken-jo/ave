@@ -22,10 +22,11 @@ const INVITATION_DURATION_MS: Readonly<Record<TailnetInvitationDurationPreset, n
   "24h": 24 * 60 * 60 * 1_000,
 });
 
-const SHARE_DURATION_MS: Readonly<Record<TailnetShareDurationPreset, number>> = Object.freeze({
+const SHARE_DURATION_MS: Readonly<Record<TailnetShareDurationPreset, number | null>> = Object.freeze({
   "1h": 60 * 60 * 1_000,
   "8h": 8 * 60 * 60 * 1_000,
   "24h": 24 * 60 * 60 * 1_000,
+  "until-off": null,
 });
 
 export interface TailnetSharingOwnerService {

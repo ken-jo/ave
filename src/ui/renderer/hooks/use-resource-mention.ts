@@ -121,6 +121,8 @@ export interface PendingResourceTemplate {
 
 export interface UseResourceMentionResult {
   open: boolean;
+  /** The listing behind the file search for this mention was cut. Can be true with no rows, and then `open` is false. */
+  limitReached: boolean;
   items: ResourceMentionItem[];
   activeIndex: number;
   setActiveIndex: (index: number) => void;
@@ -188,10 +190,12 @@ export function useResourceMention({
   const triggerKey = trigger ? `${trigger.start}:${trigger.end}:${trigger.query}` : null;
   const active = trigger !== null;
   const fileQuery = trigger?.query ?? null;
+  const [searchBox] = useState(() => crypto.randomUUID());
   // Results carry the query they answer: during the debounce and the search the previous query's rows must not be on screen,
   // or Enter would attach a match for text the user already changed.
-  const [fileResults, setFileResults] = useState<{ query: string; rows: ResourceMentionItem[] } | null>(null);
-  const fileRows = fileResults !== null && fileResults.query === fileQuery ? fileResults.rows : NO_ROWS;
+  const [fileResults, setFileResults] = useState<{ query: string; rows: ResourceMentionItem[]; listingCut?: boolean } | null>(null);
+  const currentFiles = fileResults !== null && fileResults.query === fileQuery ? fileResults : null;
+  const fileRows = currentFiles?.rows ?? NO_ROWS;
 
   // Workspace files are searched in MAIN per query (debounced), not filtered here: main owns the roots, the sensitive filter
   // and the read-scope guard, so the renderer only ever sees paths main already vouched for.
@@ -202,14 +206,14 @@ export function useResourceMention({
     }
     let cancelled = false;
     const timer = setTimeout(() => {
-      void searchFiles(fileQuery)
+      void searchFiles(fileQuery, { box: searchBox })
         .then((result) => {
           if (cancelled) return;
           if (!result.ok) {
             setFileResults({ query: fileQuery, rows: NO_ROWS });
             return;
           }
-          setFileResults({ query: fileQuery, rows: result.matches.map((match) => ({
+          setFileResults({ query: fileQuery, listingCut: result.listingCut, rows: result.matches.map((match) => ({
             key: `file::${match.path}`,
             serverId: "",
             target: {
@@ -230,7 +234,7 @@ export function useResourceMention({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [fileQuery, filesEnabled, searchFiles]);
+  }, [fileQuery, filesEnabled, searchFiles, searchBox]);
 
   // Refetched whenever a mention token appears rather than cached for the session: a
   // server connects or drops between two messages, and a catalogue that outlives the
@@ -347,7 +351,9 @@ export function useResourceMention({
     setActiveIndex(0);
   }, [triggerKey]);
 
-  const open = trigger !== null && items.length > 0 && dismissedToken !== triggerKey;
+  const shown = trigger !== null && dismissedToken !== triggerKey;
+  const open = shown && items.length > 0;
+  const limitReached = shown && currentFiles?.listingCut === true;
 
   const move = useCallback((delta: number) => {
     setActiveIndex((i) => (items.length === 0 ? 0 : (i + delta + items.length) % items.length));
@@ -539,6 +545,7 @@ export function useResourceMention({
 
   return {
     open,
+    limitReached,
     items,
     activeIndex,
     setActiveIndex,

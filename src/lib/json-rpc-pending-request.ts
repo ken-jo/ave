@@ -17,6 +17,10 @@ export class JsonRpcPendingRequests {
     return this.nextId;
   }
 
+  get size(): number {
+    return this.requests.size;
+  }
+
   allocateId(): number {
     return this.nextId++;
   }

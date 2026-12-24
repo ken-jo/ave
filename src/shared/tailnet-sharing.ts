@@ -7,7 +7,7 @@ import { isNonNegativeSafeInteger } from "./safe-integer.js";
 export const TAILNET_INVITATION_DURATION_PRESETS = ["10m", "1h", "24h"] as const;
 export type TailnetInvitationDurationPreset = (typeof TAILNET_INVITATION_DURATION_PRESETS)[number];
 
-export const TAILNET_SHARE_DURATION_PRESETS = ["1h", "8h", "24h"] as const;
+export const TAILNET_SHARE_DURATION_PRESETS = ["1h", "8h", "24h", "until-off"] as const;
 export type TailnetShareDurationPreset = (typeof TAILNET_SHARE_DURATION_PRESETS)[number];
 
 const TAILNET_SHARE_PERMISSIONS = ["observe", "control"] as const;
@@ -63,7 +63,8 @@ interface TailnetSharingShareSummary {
   /** Opaque, shortened local fingerprint; never a Tailnet login. */
   readonly actorFingerprint: string;
   readonly permission: TailnetSharePermission;
-  readonly expiresAt: number;
+  /** Null: until the owner ends it. */
+  readonly expiresAt: number | null;
 }
 
 /** Owner projections are not grants; main resolves the active conversation and revocation epochs internally. */
@@ -134,6 +135,10 @@ export interface TailnetSharingOwnerApi {
   revokePairing(id: string): Promise<TailnetSharingMutationResult>;
   /** Hint only: callers must pull a fresh snapshot; it carries no share data. */
   onChanged(handler: () => void): () => void;
+}
+
+export function isTailnetShareOver(expiresAt: number | null, now: number): boolean {
+  return expiresAt !== null && expiresAt <= now;
 }
 
 const ACTOR_FINGERPRINT = /^[a-f0-9]{12}$/;
@@ -236,7 +241,7 @@ function parseShareSummary(value: unknown): TailnetSharingShareSummary | null {
     || typeof value.actorFingerprint !== "string"
     || !ACTOR_FINGERPRINT.test(value.actorFingerprint)
     || !isTailnetSharePermission(value.permission)
-    || !isNonNegativeSafeInteger(value.expiresAt)) {
+    || !(value.expiresAt === null || isNonNegativeSafeInteger(value.expiresAt))) {
     return null;
   }
   return Object.freeze({

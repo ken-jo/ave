@@ -1,6 +1,6 @@
 import { PAGE_PREVIEW_LIMITS, type PreviewPageDocument } from "../shared/preview-page-document.js";
 import { PREVIEW_DOCUMENT_LIMITS, type PreviewTableDocument } from "../shared/preview-document.js";
-import { estimateTokens } from "../shared/token-estimate.js";
+import { budgetTokens } from "../shared/token-estimate.js";
 import { DOCUMENT_TOOL_LIMITS, type ReadDocumentSelection } from "./document-tool-input.js";
 import type { ToolExecutionResult } from "./types.js";
 
@@ -14,12 +14,12 @@ interface DocumentWindow {
 function fits(output: string): boolean {
   return output.length <= DOCUMENT_TOOL_LIMITS.maxOutputChars
     && Buffer.byteLength(output, "utf8") <= DOCUMENT_TOOL_LIMITS.maxOutputBytes
-    && estimateTokens(output) <= DOCUMENT_TOOL_LIMITS.maxEstimatedTokens
+    && budgetTokens(output) <= DOCUMENT_TOOL_LIMITS.maxEstimatedTokens
     && output.split("\n").length <= DOCUMENT_TOOL_LIMITS.maxOutputLines;
 }
 
 export function documentToolFailure(error: string, message = "Document request failed"): ToolExecutionResult {
-  const output = JSON.stringify({ ok: false, error, message, retryable: error === "busy" });
+  const output = JSON.stringify({ ok: false, error, message, retryable: error === "busy" || error === "parse-timeout" });
   return { output: fits(output) ? output : '{"ok":false,"error":"parse-limit","message":"Document result exceeds the context budget","retryable":false}', isError: true };
 }
 

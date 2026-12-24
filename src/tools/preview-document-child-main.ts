@@ -48,8 +48,9 @@ try {
   if (Buffer.byteLength(response) > PREVIEW_DOCUMENT_LIMITS.maxResponseBytes) {
     throw new TableDocumentError("parse-limit", "Document result exceeds its byte budget.");
   }
-  process.stdout.write(response);
+  // The line break marks a complete answer; JSON text never contains one.
+  process.stdout.write(`${response}\n`);
 } catch (error) {
   const code = error instanceof TableDocumentError && isDocumentParseError(error.code) ? error.code : "read-failed";
-  process.stdout.write(JSON.stringify({ ok: false, error: code }));
+  process.stdout.write(`${JSON.stringify({ ok: false, error: code })}\n`);
 }

@@ -312,6 +312,7 @@ export async function bootstrap(
     settingsService,
     memoryManager,
     memoryUsageLog,
+    backgroundUsageLog,
     memoryCaptureService,
     memorySaveNotices,
     toolRegistry,
@@ -586,6 +587,11 @@ export async function bootstrap(
   const isolatedConversationMemoryManagers = createSessionRepository === undefined
     ? createIsolatedConversationMemoryManagers()
     : createIsolatedConversationMemoryManagers(createSessionRepository);
+  ctx.backgroundUsage = {
+    sideChat: isolatedConversationMemoryManagers.sideChatMemoryManager.sessions,
+    subagent: isolatedConversationMemoryManagers.subAgentMemoryManager.sessions,
+    calls: backgroundUsageLog,
+  };
   registerShutdownHook("isolated-session-indexes", () => {
     isolatedConversationMemoryManagers.sideChatMemoryManager.sessions.closeSearchIndex();
     isolatedConversationMemoryManagers.subAgentMemoryManager.sessions.closeSearchIndex();

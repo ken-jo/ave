@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { installMockAveApi, mockJudgeGet } from "../../../../../test/renderer/mock-ave-api.js";
+import { installMockAveApi, MOCK_DEFAULT_SETTINGS, mockJudgeGet } from "../../../../../test/renderer/mock-ave-api.js";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +31,7 @@ import type { AveHomePrivacyFailureCategory } from "../../../../shared/ave-home.
 import { isPolicyUserEditable, type AdminPolicyDiagnostic, type PolicySource } from "../../../../shared/policy-editability.js";
 import { getLocale, setLocale, t } from "../../../../i18n/runtime.js";
 import { TEST_IDS, execModeTestId } from "../../../../shared/test-ids.js";
+import { windowControlsPlacement } from "../../../../shared/shell-geometry.js";
 import { LONG_TOAST_TTL_MS } from "../../constants.js";
 import { requiredFixture } from "../../../../__tests__/support/required-fixture.js";
 import { assertSandboxWindowsExtensionPlan, type SandboxWindowsExtensionPlan, type SandboxWindowsExtensionReason } from "../../../../shared/sandbox-capability-info.js";
@@ -144,7 +145,7 @@ function installApi(
   };
   (globalThis as unknown as { window: typeof window }).window.ave = ave as never;
   const api = installMockAveApi({
-    settings: { features: { osToolSandbox: false } },
+    settings: { features: { osToolSandbox: false }, llm: MOCK_DEFAULT_SETTINGS.llm },
     envForcedSettings,
   });
   Object.assign(ave.permission, { updateSecuritySettings: api.updateSettings });
@@ -894,13 +895,13 @@ describe("PermissionsTab — OS sandbox toggle and capability rendering", () => 
     { platform: "win32", userAgent: "Windows NT 10.0", en: "Bash, PowerShell and the terminal.", ko: "Bash·PowerShell 명령과 터미널" },
     { platform: "darwin", userAgent: "Macintosh", en: "Bash and the terminal.", ko: "Bash 명령과 터미널" },
     { platform: "linux", userAgent: "Linux", en: "Bash and the terminal.", ko: "Bash 명령과 터미널" },
-  ])("shell sandbox hint on $platform", ({ platform, userAgent, en, ko }) => {
+  ] as const)("shell sandbox hint on $platform", ({ platform, userAgent, en, ko }) => {
     it.each([["en", en], ["ko", ko]] as const)("lists the shells in %s", async (locale, hint) => {
       const previousLocale = getLocale();
       const previousPlatform = window.avePlatform;
       const userAgentGetter = vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
       const isDarwin = platform === "darwin";
-      window.avePlatform = { isDarwin, windowControls: isDarwin ? "native" : "trailing" };
+      window.avePlatform = { platform, isDarwin, windowControls: windowControlsPlacement(platform) };
       setLocale(locale);
       try {
         installApi([]);

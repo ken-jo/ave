@@ -3,11 +3,11 @@
  * do it. No Local API, CLI, MCP or tailnet caller may reach these channels: they are not public, not external mutations, not an
  * app command, and no external dispatcher names them.
  */
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { APP_COMMANDS } from "../app-commands.js";
 import { CHANNEL_GESTURE, CHANNELS, EXTERNAL_MUTATION_CHANNELS, isPublicChannel, PUBLIC_CHANNELS } from "../app-contract.js";
+import { productionSources } from "./production-sources.js";
 
 const channels = Object.values(CHANNELS.cliCommand);
 // The modules that write the shim and the user PATH.
@@ -22,17 +22,9 @@ const EXTERNAL_ENTRIES = [
 ];
 
 function externalSources(): string[] {
-  const found = [...sources("src/api"), ...sources("src/cli"), "src/main/local-api-server.ts"];
+  const found = [...productionSources("src/api"), ...productionSources("src/cli"), "src/main/local-api-server.ts"];
   expect(found.length).toBeGreaterThan(5);
   return found;
-}
-
-function sources(dir: string): string[] {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) return entry.name === "__tests__" ? [] : sources(path);
-    return /\.tsx?$/u.test(entry.name) ? [path] : [];
-  });
 }
 
 describe("ave command install channels are app-only", () => {

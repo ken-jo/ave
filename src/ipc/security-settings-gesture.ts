@@ -109,6 +109,13 @@ function createSecuritySettingsGestureTracker() {
         channel: operation.channel, payloadDigest: payloadDigest(operation.payload), kind: receipt.kind });
       return receipt.proof;
     },
+    /** For a window that shows another computer and is no surface of this one: true once for each fresh input. */
+    spend(contents: WebContents): boolean {
+      const receipt = latest?.get(contents);
+      if (!receipt || receipt.spent) return false;
+      receipt.spent = true;
+      return isFresh(receipt.receivedAt);
+    },
     matches(contents: WebContents, proof: SecuritySettingsGestureProof, operation: SecuritySettingsOperation): boolean {
       return registeredSurface(surfaceForContents(contents), true) !== null
         && isFresh(proof.receivedAt) && matchesOperation(contents, proof, operation);

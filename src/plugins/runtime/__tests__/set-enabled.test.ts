@@ -505,6 +505,31 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
     await expect(runtime.call("se_ping")).rejects.toThrow("Plugin method not found: se_ping");
   });
 
+  it("stays off, and is saved as off, when the extension refuses to start", async () => {
+    const pluginDir = join(installedDir, "se-plugin");
+    const refusing = join(testDir, "refuse-start");
+    await writeFile(join(pluginDir, "entry.mjs"), `import { existsSync } from "node:fs";
+export default async function createPlugin() {
+  return { handlers: { se_ping: async () => "pong" },
+    start: async () => { if (existsSync(${JSON.stringify(refusing)})) throw new Error("start refused"); } };
+}`);
+    const { receipt } = await buildInstallReceipt(pluginDir, {
+      pluginId: "se-plugin", version: "1.0.0", installSource: "marketplace", artifactSha256: "a".repeat(64), signerKeyId: "prod-v1",
+      files: ["entry.mjs", "plugin.json"], installedAt: new Date(0).toISOString(),
+    });
+    await writeInstallReceipt(testDir, receipt);
+    const runtime = makeRuntime();
+    await runtime.startAll();
+    await runtime.setPluginEnabled("se-plugin", false);
+    await writeFile(refusing, "");
+
+    await expect(runtime.setPluginEnabled("se-plugin", true)).rejects.toThrow("start refused");
+
+    expect(runtime.listPluginCards()[0]).toMatchObject({ loadStatus: "disabled", active: false });
+    const registry = JSON.parse(await readFile(registryPath, "utf-8")) as { plugins: { enabled: boolean }[] };
+    expect(registry.plugins[0]?.enabled).toBe(false);
+  });
+
   it("throws for an unknown plugin id", async () => {
     const runtime = makeRuntime();
     await runtime.startAll();
@@ -824,6 +849,8 @@ describe("PluginRuntime — active/inactive toggle (#1176)", () => {
         try {
           await inRetirement;
           await vi.advanceTimersByTimeAsync(STOP_RETRY_WINDOW_MS);
+          // The clock is past every stop attempt; what is left is saving the kept switch-on.
+          await earlyEnable;
         } finally {
           if (!enableOutcome) {
             confirmStop();

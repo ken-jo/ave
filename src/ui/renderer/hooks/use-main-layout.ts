@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { AveApi } from "../types.js";
-import { isSecondaryMainWindow } from "../utils/main-window-role.js";
+import { ownsMainLayout } from "../utils/main-window-role.js";
 import { isSavedTerminalOrPage, parseMainLayout, savedPanelTabs, type MainLayoutLimits, type MainLayoutSnapshot, type SavedSurface } from "../../../shared/main-layout.js";
 import { MAIN_CHAT_GROUP_ID, MAX_PANES } from "../../../contract/app-contract.js";
 import { leafIds, type PaneNode } from "../components/pane-tree.js";
@@ -27,7 +27,6 @@ import { buildMainLayoutSnapshot, savedFolderOf, savedSurfaceOf } from "../previ
 import { knownSurfaceUsedAt, restoreSurfaceUsedAt } from "../preview/active-surface.js";
 
 /** The window's own limits the stored shape is checked against (see `shared/main-layout.ts`). */
-const WINDOW_LAYOUT_LIMITS: MainLayoutLimits = { maxPanes: MAX_PANES, primaryPaneId: MAIN_CHAT_GROUP_ID };
 
 /** How long the layout must hold still before it is written. */
 export const MAIN_LAYOUT_SAVE_DELAY_MS = 300;
@@ -97,6 +96,8 @@ export function panelTabsOf(paneIds: readonly string[]): { panels: Record<string
   return { panels, waiting };
 }
 
+const WINDOW_LAYOUT_LIMITS: MainLayoutLimits = { maxPanes: MAX_PANES, primaryPaneId: MAIN_CHAT_GROUP_ID };
+
 /** Validate before restore/save and wait for restoration before writing defaults; invalid snapshots are reported without
  * persistence. */
 export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, mainSurfaces: MainSurfacesForLayout): { hydrated: boolean } {
@@ -104,7 +105,7 @@ export function useMainLayout(api: AveApi, chatGroups: ChatGroupsForLayout, main
   // two windows restoring one layout would both claim its terminal ids, and
   // both saving it would overwrite each other. A secondary window starts in
   // the default layout and keeps its own unsaved.
-  const [ownsLayout] = useState(() => !isSecondaryMainWindow());
+  const [ownsLayout] = useState(() => ownsMainLayout());
   const [settled, setSettled] = useState(false);
   // The restore attempt is over, whether it restored, fell back to the default or kept an unrestorable layout unsaved.
   const [restoreDone, setRestoreDone] = useState(false);

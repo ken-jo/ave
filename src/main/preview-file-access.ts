@@ -5,17 +5,15 @@ import { findSessionMainWindowContents } from "./app-state.js";
 import { assertReadableFilePath } from "../tools/file-read-core.js";
 import { readPermissionSettings } from "../permissions/permission-settings-store.js";
 import { buildRuntimeAllowedDirectories } from "../permissions/allowed-directories.js";
-import { getHostReadDenyFloor, protectedReadDenyMatcher } from "../permissions/os-sandbox.js";
+import { getHostReadDenyFloor, protectedReadDenyCovering } from "../permissions/os-sandbox.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { OBSERVATION_LIMITS } from "../shared/agent-observation.js";
-import { PREVIEW_DOCUMENT_LIMITS } from "../shared/preview-document.js";
 import { previewSupportsExternalOpen } from "../shared/preview-external-open.js";
 
 type WindowRegistry = Pick<IpcDeps, "getMainWindow" | "getAppWindows">;
 interface PreviewFileOwner {
   event: IpcMainInvokeEvent;
   frame: WebFrameMain;
-  deps: WindowRegistry;
   keys: Set<string>;
   stop: () => void;
 }
@@ -28,30 +26,22 @@ function keyOf(event: IpcMainInvokeEvent, path: string): string {
   return JSON.stringify([event.sender.id, event.senderFrame?.processId, event.senderFrame?.routingId, path]);
 }
 
-interface ReadScope { cwd: string; allowed: string[]; floorCovering: (path: string) => string | undefined }
-
-// One snapshot serves every receipt a check visits.
-function currentReadScope(): ReadScope {
+function currentScopeCovers(path: string): boolean {
   const additional = readPermissionSettings().permissions.additionalDirectories;
-  return { cwd: process.cwd(), allowed: buildRuntimeAllowedDirectories(additional),
-    floorCovering: protectedReadDenyMatcher(getHostReadDenyFloor()) };
+  const verdict = assertReadableFilePath(path, process.cwd(), buildRuntimeAllowedDirectories(additional));
+  return verdict.ok && verdict.resolved === path
+    && protectedReadDenyCovering(path, getHostReadDenyFloor()) === undefined;
 }
 
-function currentScopeCovers(path: string, scope: ReadScope): boolean {
-  const verdict = assertReadableFilePath(path, scope.cwd, scope.allowed);
-  return verdict.ok && verdict.resolved === path && scope.floorCovering(path) === undefined;
-}
-
-function principalIsCurrent(event: IpcMainInvokeEvent, deps: WindowRegistry, path: string, sessionId?: string,
-  scope: () => ReadScope = currentReadScope): boolean {
+function principalIsCurrent(event: IpcMainInvokeEvent, deps: WindowRegistry, path: string, sessionId?: string): boolean {
   return validateAppWindowMainFrameSender(event, deps)
     && previewSupportsExternalOpen(path)
     && (sessionId === undefined || findSessionMainWindowContents(sessionId) === event.sender)
-    && withLocalityDecision(() => currentScopeCovers(path, scope()));
+    && withLocalityDecision(() => currentScopeCovers(path));
 }
 
-function isCurrent(receipt: PreviewFileReceipt, deps = receipt.owner.deps, scope?: () => ReadScope): boolean {
-  return principalIsCurrent(receipt.owner.event, deps, receipt.path, receipt.sessionId, scope);
+function isCurrent(receipt: PreviewFileReceipt, deps: WindowRegistry): boolean {
+  return principalIsCurrent(receipt.owner.event, deps, receipt.path, receipt.sessionId);
 }
 
 function revoke(key: string): void {
@@ -67,7 +57,7 @@ function revoke(key: string): void {
   }
 }
 
-function ownerFor(event: IpcMainInvokeEvent, deps: WindowRegistry): PreviewFileOwner {
+function ownerFor(event: IpcMainInvokeEvent): PreviewFileOwner {
   const frame = event.senderFrame!;
   const existing = owners.get(frame);
   if (existing) return existing;
@@ -76,41 +66,7 @@ function ownerFor(event: IpcMainInvokeEvent, deps: WindowRegistry): PreviewFileO
     isMainFrame: boolean): void => { if (isMainFrame) release(); };
   const handleNavigationStart = (_event: unknown, _url: string, _inPlace: boolean,
     isMainFrame: boolean): void => { if (isMainFrame) release(); };
-  let timer: ReturnType<typeof setTimeout>;
-  const recheckReceipts = (): void => {
-    withLocalityDecision(() => {
-      let snapshot: ReadScope | undefined;
-      const scope = (): ReadScope => snapshot ??= currentReadScope();
-      for (const key of [...owner.keys]) {
-        const receipt = receipts.get(key);
-        if (receipt && !isCurrent(receipt, receipt.owner.deps, scope)) revoke(key);
-      }
-    });
-  };
-  const recheck = (): void => {
-    if (process.platform !== "win32") {
-      try {
-        recheckReceipts();
-      } finally {
-        if (owner.keys.size > 0) scheduleRecheck();
-      }
-      return;
-    }
-    try {
-      recheckReceipts();
-    } catch {
-      release();
-      return;
-    }
-    // Leave time for IPC when checking the receipts takes longer than the polling delay.
-    if (owner.keys.size > 0) scheduleRecheck();
-  };
-  const scheduleRecheck = (): void => {
-    timer = setTimeout(recheck, PREVIEW_DOCUMENT_LIMITS.frameCheckIntervalMs);
-    timer.unref();
-  };
-  const owner: PreviewFileOwner = { event, frame, deps, keys: new Set(), stop: () => {
-    clearTimeout(timer);
+  const owner: PreviewFileOwner = { event, frame, keys: new Set(), stop: () => {
     event.sender.removeListener("destroyed", release);
     event.sender.removeListener("render-process-gone", release);
     event.sender.removeListener("did-frame-navigate", handleNavigation);
@@ -121,11 +77,10 @@ function ownerFor(event: IpcMainInvokeEvent, deps: WindowRegistry): PreviewFileO
   event.sender.on("did-frame-navigate", handleNavigation);
   event.sender.on("did-start-navigation", handleNavigationStart);
   owners.set(frame, owner);
-  scheduleRecheck();
   return owner;
 }
 
-/** Successful preview reads grant only this frame's bounded default-app action. */
+/** Successful preview reads grant only this frame's bounded default-app action. The path is judged again at each use, not in between. */
 export function recordPreviewFileAccess(event: IpcMainInvokeEvent, deps: WindowRegistry, path: string, sessionId?: unknown): void {
   const publish = process.platform === "win32"
     ? withLocalityDecision(() => preparePreviewFileAccess(event, deps, path, sessionId))
@@ -144,7 +99,7 @@ export function preparePreviewFileAccess(event: IpcMainInvokeEvent, deps: Window
   const key = keyOf(event, path);
   return () => {
     revoke(key);
-    const owner = ownerFor(event, deps);
+    const owner = ownerFor(event);
     owner.keys.add(key);
     receipts.set(key, { owner, path, ...(session === undefined ? {} : { sessionId: session }) });
     while (receipts.size > OBSERVATION_LIMITS.maxViews) revoke(receipts.keys().next().value!);

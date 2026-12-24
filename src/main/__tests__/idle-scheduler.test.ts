@@ -286,4 +286,20 @@ describe("pending idle samples", () => {
     await pending;
     expect(sched.getState()).toBe("IDLE_SCAN");
   });
+
+  it("pauses for heat and scans again once the machine has cooled down", async () => {
+    const { sched, pm } = makeService();
+    sched.start();
+    try {
+      pm.emit("thermal-state-change", "critical");
+      expect(sched.getState()).toBe("PAUSED");
+      pm.emit("thermal-state-change", "nominal");
+      expect(sched.getState()).toBe("RUNNING");
+      pm.emit("suspend");
+      pm.emit("thermal-state-change", "nominal");
+      expect(sched.getState()).toBe("PAUSED");
+    } finally {
+      sched.stop();
+    }
+  });
 });

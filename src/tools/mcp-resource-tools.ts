@@ -6,7 +6,7 @@ import { scrubShortError } from "../shared/dlp.js";
 import { t } from "../i18n/index.js";
 import { isUsableResourceUri, MCP_RESOURCE_URI_MAX_CHARS } from "../shared/mcp-resource-bounds.js";
 import { MIN_TOOL_RESULT_TOKENS } from "../shared/tool-result-trim.js";
-import { estimateTokens } from "../shared/token-estimate.js";
+import { budgetTokens } from "../shared/token-estimate.js";
 import type { McpResourceSummary } from "../mcp/types.js";
 import { errorMessage } from "../shared/error-message.js";
 
@@ -25,7 +25,7 @@ export function normalizeMcpResourceReadInput(tool: Tool, input: Record<string, 
   };
 }
 
-// Match estimateTokens' four-character estimate.
+// Match budgetTokens' four-character estimate.
 const APPROX_CHARS_PER_TOKEN = 4;
 
 // Cap named server omissions so IDs alone cannot overflow the response budget.
@@ -185,7 +185,7 @@ export function createMcpResourceListTool(getAccess: McpResourceAccessResolver):
       // Enforce character and token limits unconditionally; stop trimming if payload size cannot shrink.
       const overBudget = (): boolean => {
         const text = JSON.stringify(payload());
-        return text.length > budget || estimateTokens(text) > MIN_TOOL_RESULT_TOKENS;
+        return text.length > budget || budgetTokens(text) > MIN_TOOL_RESULT_TOKENS;
       };
       while (kept.length > 0 && overBudget()) {
         const before = serialize(payload());

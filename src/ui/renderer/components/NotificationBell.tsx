@@ -54,6 +54,11 @@ export function NotificationBell({ history: suppliedHistory, workApprovals, onOp
     </PopoverTrigger>
     <PopoverContent align="end" data-testid="notification-center" aria-label={t("notificationCenter.title")}
       className="w-96 max-w-[calc(100vw-1rem)] max-h-(--radix-popover-content-available-height) overflow-y-auto p-0"
+      onOpenAutoFocus={(event) => {
+        // The first control clears the list; a second Enter after opening by keyboard must not reach it.
+        event.preventDefault();
+        (event.currentTarget as HTMLElement).focus();
+      }}
       onCloseAutoFocus={() => {
         const action = pendingAction.current;
         if (!action) return;

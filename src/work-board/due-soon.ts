@@ -1,6 +1,7 @@
 /** Raise each eligible deadline through the host alert service, which owns delivery identity and retries.
  * Resolves true when the kind cooldown deferred an item, so the caller can re-scan before the next tick. */
 import type { AlertInput, AlertResult } from "../plugins/public-contract.js";
+import { SAMPLE_TITLE_PREFIX } from "./sample-data.js";
 import { DUE_SOON_ALERT_KIND, DUE_SOON_TITLE_MAX_LENGTH } from "../alerts/host-kinds.js";
 import { ALERT_KIND_COOLDOWN_MS } from "../alerts/gate.js";
 import type { WorkItemListResult } from "../shared/work-board-types.js";
@@ -22,7 +23,7 @@ export async function scanAndRaiseDueSoon(
   let deferred = false;
 
   for (const item of listed.items) {
-    if (item.status === "completed" || !item.due_at) continue;
+    if (item.status === "completed" || !item.due_at || item.title.startsWith(SAMPLE_TITLE_PREFIX)) continue;
     const due = Date.parse(item.due_at);
     if (Number.isNaN(due) || due < nowMs || due >= nowMs + DUE_SOON_WINDOW_MS) continue;
 

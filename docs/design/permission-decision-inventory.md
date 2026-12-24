@@ -116,7 +116,7 @@ The inventory includes helper classifiers and execution-time refusals because mo
 | G05 | `src/tools/guarded-file-transfer.ts:85`, `:211`, `:249`; `src/tools/archive-entry-reader.ts:124` | Both endpoints and reached archive/tree entries checked; member traversal, overlapping roots, links, invalid destinations refuse. | S1 invalid/archive structure, S2 escape, S4 all touched boundaries; E descriptor/link race checks remain. | B04, G03; no first-target-only allow. |
 | G06 | `src/tools/invocation-execution.ts:858`, `:879`, `:923` | Late breaker turns prior allows into forced once or deny; human allow resumes automation. | S6 ordinary card, keep remainder of turn human-only; S7 response. Abort remains terminal. | C17, I03/I04. |
 | G07 | `src/tools/invocation-execution.ts:730` | Canonical fetch rechecks network rules per reached URL; denies redirects to unapproved destination. | E destination validity/rule recheck; new approval need re-enters S1/S4 network request. | F01, H05/H06. |
-| G08 | `src/tools/invocation-execution.ts:1048`, `:1471` | Runtime authorization-required result becomes terminal no-surface error and audit. | S4 sandbox escalation → S5, headless deny + no retry; R record; E handler cannot replay prior allow. | D08, G04. |
+| G08 | `src/tools/invocation-execution.ts:1048`, `:1471` | An effect refused for want of an approver becomes an error the model sees, and an audit row. | S4 sandbox escalation → S5, headless deny + no retry; R record; E handler cannot replay prior allow. | D08, G04. |
 
 ## MCP, plugin and egress decisions
 

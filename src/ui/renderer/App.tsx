@@ -1,4 +1,5 @@
-import { isSecondaryMainWindow } from "./utils/main-window-role.js";
+import { ProxyWidenedNotice } from "./components/ProxyWidenedNotice.js";
+import { isRemoteMainWindow, isSecondaryMainWindow, viewRefusedFromAfar } from "./utils/main-window-role.js";
 import { isChatNewResetUnavailable, isRefusedChatHistory, type LiveChatHistory } from "../../shared/chat-history-types.js";
 import { pendingComposerOffer, settleComposerOffer, type PendingComposerOffer } from "./components/project-home/composer-offer.js";
 import type { ChatMessageRevealRequest } from "./hooks/use-chat-scroll.js";
@@ -8,19 +9,23 @@ import { discardDeletedSessionDrafts } from "./state/refused-conversation-drafts
 import { registerProjectAdded, registerProjectListRefresh } from "./utils/project-list-signal.js";
 import { useTranslation } from "../../i18n/react.js";
 import { MAIN_CHAT_GROUP_ID, MAX_CHAT_GROUPS } from "../../contract/app-contract.js";
+import { CrashNotice } from "./components/CrashNotice.js";
 import { ErrorBoundary } from "./components/ErrorBoundary.js";
 import { disposeLiveTerminal } from "./preview/live-terminal-registry.js";
 import { TooltipProvider } from "../../components/ui/tooltip.js";
 import { ThemeProvider } from "./theme/index.js";
 import { OverlayContextProvider, type OverlayItem } from "./context/OverlayContext.js";
 import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-presence.js";
+import { OwnComputerRequestNotice } from "./components/OwnComputerRequestNotice.js";
 import { ReleaseNotice } from "./components/ReleaseNotice.js";
 import type { ReleaseScenarioId } from "../../shared/tour-contract.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
+import { ArtifactShareDialog } from "./artifact-share/ArtifactShareDialog.js";
 import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
 import { Sidebar, type SidebarLaunchKind } from "./components/Sidebar.js";
 import { MarketplaceAnnouncementBanner } from "./components/MarketplaceAnnouncementBanner.js";
+import { IdleMemoryNotice } from "./components/IdleMemoryNotice.js";
 import { DeprecatedModelNotice, RetiredProviderNotice } from "./components/RetiredProviderNotice.js";
 import { NoticeLiveRegion, NoticeToast } from "./components/StatusBar.js";
 import { FLOATING_LANE_ITEM_WIDTH } from "./components/FloatingRightLane.js";
@@ -30,7 +35,8 @@ import { DevToolsPanel } from "./components/DevToolsPanel.js";
 import { DevComponentLabels } from "./components/DevComponentLabels.js";
 import { UnifiedSearchPanel } from "./components/UnifiedSearchPanel.js";
 import { McpAppPanelContent } from "./components/McpAppPanelContent.js";
-import { ChatGroupSession, type CreatedChat, type ChatGroupEnvironment } from "./components/ChatGroupSession.js";
+import { setConversationTaken } from "./state/refused-conversation-drafts.js";
+import { ChatGroupSession, type CreatedChat, type ChatGroupEnvironment, type HeldConversation } from "./components/ChatGroupSession.js";
 import { ChatGroupSessionRegistry, useChatGroupSession, useTileSessions, tileHoldingSession, pruneGroupRequests, overlayCardTile, pendingAnswers as selectPendingAnswers, workingSessionIds as selectWorkingSessionIds, type OverlayCardPlacement, type NewChatOpening } from "./components/chat-group-session-registry.js";
 import { leafIds } from "./components/pane-tree.js";
 import type { ChatEntry } from "../../lib/chat-stream-state.js";
@@ -64,7 +70,7 @@ import { AgentBrowserPipLayer } from "./preview/AgentBrowserPipLayer.js";
 import { attachToComposer } from "./preview/composer-targets.js";
 import { FolderView } from "./components/folder-view/FolderView.js";
 import { stageTerminalCommand } from "./preview/live-terminal-registry.js";
-import { handleFolderViewAtRequests, handleSettingsSectionRequests, handleTerminalAtRequests } from "./utils/app-shell-requests.js";
+import { handleFolderViewAtRequests, handleSettingsSectionRequests, handleTerminalAtRequests, installCommandAt } from "./utils/app-shell-requests.js";
 import { requestModelPicker } from "./utils/model-picker-request.js";
 import { useMainLayout } from "./hooks/use-main-layout.js";
 import { useUnownedPanelTabs } from "./preview/unowned-panel-tabs.js";
@@ -79,7 +85,7 @@ import { useSessionList, useTurnAttention, type SessionSummary } from "./hooks/u
 import { isInlineViewKey, isInstanceViewKey, parseInlineViewKey, type InlineViewKey, type InstanceViewKey, type PluginViewKey } from "../../shared/view-key.js";
 import { COLLAPSED_RAIL_RESERVE, CONTENT_TITLE_INSET, NARROW_DEAD_BAND_PX, RAIL_BAND_LEAD, SHELL_GUTTER, sidebarPushThreshold } from "../../shared/shell-geometry.js";
 import { RecentlyDeniedDialog } from "./dialogs/RecentlyDeniedDialog.js";
-import { PluginBackgroundEffectsPrompt } from "./dialogs/PluginBackgroundEffectsPrompt.js";
+import { BackgroundWorkNotices } from "./components/BackgroundWorkNotices.js";
 import { WelcomeDialog } from "./components/WelcomeDialog.js";
 import { OnboardingEducation } from "./components/OnboardingEducation.js";
 import { GettingStartedRailButton } from "./components/sidebar/GettingStartedRailButton.js";
@@ -90,7 +96,7 @@ import type { ApprovalRequest } from "./types.js";
 import type { UserApprovalHitPayload, UserApprovalVerdict } from "../../shared/permissions-events.js";
 import type { ExactDenyDraft } from "./exact-permission-decision.js";
 
-import { getApi, getPluginViewDescription, getPluginViewLabel, isDarwin, toViewKey } from "./api-client.js";
+import { getApi, getPluginViewDescription, getPluginViewLabel, toViewKey } from "./api-client.js";
 import type { PluginEntry } from "./types.js";
 import { pluginIconFor } from "./utils/plugin-icon.js";
 import {
@@ -170,10 +176,10 @@ import { RemoveProjectDialog } from "./components/sidebar/RemoveProjectDialog.js
 import { formatIpcError } from "./format-ipc-error.js";
 import type { ProjectErrorReporter } from "./hooks/use-add-project-folder.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
-import { subscriptionRuntimeInstallCommand } from "../../shared/subscription-runtime.js";
 import { EnterScope } from "../../components/ui/motion/enter-scope.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { MemoryFixTarget } from "./components/MemoryFixCard.js";
+import { hostPlatform, keyboardPlatform } from "./utils/host-platform.js";
 
 /** A canvas not laid out yet measures 0x0 — that is "unmeasured", not "no room". */
 /** The onboarding registry key a pane's Settings view registers under. */
@@ -328,7 +334,8 @@ export function App() {
   const { hydrated: workspaceHydrated } = useMainLayout(api, chatGroups, mainSurfaces);
   // Watch every terminal for attention notifications, including hidden terminals.
   const terminalNotificationTitle = useCallback(() => t("mainPanels.terminalNotificationTitle"), [t]);
-  useTerminalAttentionWatcher(api.terminal, terminalNotificationTitle);
+  const osNotificationsAllowed = useCallback(async () => (await api.getSettings()).alerts?.osNotificationsEnabled !== false, [api]);
+  useTerminalAttentionWatcher(api.terminal, terminalNotificationTitle, osNotificationsAllowed);
 
   /** Window controls address the focused tile, including search, streaming status and tour prefills. */
   // Split along the longer pixel dimension; tree fractions alone cannot identify it.
@@ -406,6 +413,14 @@ export function App() {
   // Dropped once the tiles change without that conversation (settleComposerOffer), so it never reaches a later visit.
   const [pendingComposerText, setPendingComposerText] = useState<PendingComposerOffer | null>(null);
   // New Chat with an opening draft beside a busy tile: started in the adopted tile once it publishes its handle.
+  /** Tiles whose conversation came from another computer or went there; each move mounts the tile anew. */
+  const [movedTiles, setMovedTiles] = useState<ReadonlyMap<string, { count: number; taken?: HeldConversation }>>(() => new Map());
+  useEffect(() => api.onChatGroupMoved?.(({ chatGroupId, sessionId, movedTo }) => {
+    setConversationTaken(sessionId, movedTo !== undefined);
+    setMovedTiles((tiles) => new Map(tiles).set(chatGroupId, {
+      count: (tiles.get(chatGroupId)?.count ?? 0) + 1, ...(movedTo && { taken: { sessionId, computer: movedTo.computer } }),
+    }));
+  }), [api]);
   const [createdChats, setCreatedChats] = useState<ReadonlyMap<string, CreatedChat>>(() => new Map());
   const liveGroupIds = useMemo(
     () => new Set(chatGroups.groups.map((group) => group.id)),
@@ -922,7 +937,7 @@ export function App() {
   const runPanelCommandRef = useRef(runPanelCommand);
   runPanelCommandRef.current = runPanelCommand;
   useEffect(() => {
-    const darwin = isDarwin();
+    const darwin = keyboardPlatform() === "darwin";
     const onKeyDown = (event: KeyboardEvent) => {
       const id = panelCommandFor(event, darwin);
       if (!id) return;
@@ -1069,6 +1084,7 @@ export function App() {
   // The focused pane owns the active location; useActiveView owns restoration and persistence.
   /** Bare terminal/web destinations reuse an unshown surface before creating one; fresh always creates an instance. */
   const showInstanceView = useCallback((paneId: string, view: InstanceViewKey, fresh = false) => {
+    if (viewRefusedFromAfar(view)) return;
     const kind = SURFACE_KIND_OF_VIEW[view];
     const shown = new Set(Object.values(chatGroups.contentById).map((content) => content.surface));
     const unshown = fresh
@@ -1224,7 +1240,7 @@ export function App() {
   // focused pane when the canvas has room, otherwise in that pane, as the folder view's own "open terminal here" does.
   // An install command from settings opens the same way, in the project folder.
   useEffect(() => handleTerminalAtRequests(({ dir, projectRoot: requestedProjectRoot, command, installCommand }) => {
-    const run = installCommand && subscriptionRuntimeInstallCommand(installCommand.runtimeId, installCommand.commandIndex);
+    const run = installCommand && installCommandAt(installCommand);
     const projectRoot = requestedProjectRoot ?? surfaceProjectRoot();
     if (!projectRoot) return;
     const terminal = mainSurfaces.create("terminal", { cwd: dir ?? projectRoot, projectRoot });
@@ -1240,6 +1256,7 @@ export function App() {
   // A view that names a project file (the side panel's tree) asks to see it in a folder view: a new one, opened where the
   // terminal request above opens, that walks to the path as a restored view walks back to where it was.
   useEffect(() => handleFolderViewAtRequests(({ path, projectRoot }) => {
+    if (viewRefusedFromAfar("folder")) return;
     const folder = mainSurfaces.create("folder", { projectRoot });
     mainSurfaces.setFolderLocation(folder.tabId, { path: projectRoot, selection: path });
     const location: ViewLocation = { view: "folder", surface: folder.tabId };
@@ -1496,6 +1513,10 @@ export function App() {
     retiredLlmProvider,
     deprecatedLlmModel,
     dismissDeprecatedLlmModel,
+    idleMemoryNoticeVisible,
+    idleMemoryNoticeUndelivered,
+    dueSoonReminderOn,
+    markIdleMemoryNotice,
     subscriptionRuntimePolicy,
     refresh: refreshLlmSettings,
     settingsLoaded,
@@ -1512,6 +1533,15 @@ export function App() {
     : llmReadyWithoutApiKey;
   // Hide billing/context projections until the authoritative runtime snapshot loads.
   const apiUsageProjectionAvailable = settingsLoaded && !subscriptionRuntimeSelected;
+  const handleIdleMemoryNoticeSeen = useCallback(() => {
+    void markIdleMemoryNotice("seen").catch(() => {
+      statusPushToast({ severity: "error", message: t("useSettingsOrchestration.saveFailed") });
+    });
+  }, [markIdleMemoryNotice, statusPushToast, t]);
+  // Not saved means not told: the idle work keeps waiting and the next session records it.
+  const handleIdleMemoryNoticeDelivered = useCallback(() => { void markIdleMemoryNotice("delivered").catch(() => {}); }, [markIdleMemoryNotice]);
+  const openIdleMemorySettings = useCallback(() => navigateToSettingsPath({ tab: "agent-setup", section: "agent-background" }), [navigateToSettingsPath]);
+  const openMemoryView = useCallback(() => setActiveView("memory"), [setActiveView]);
   const effectiveLlmReady = useMemo(
     () => {
       // Subscription readiness alone authorizes sending; pending or failed selections must not fall back to stale API keys.
@@ -1896,6 +1926,7 @@ export function App() {
   }, []);
   const { markReleaseSeen } = onboarding;
   // Seen is recorded once the notes are on screen, not on the click.
+  const openOwnComputers = useCallback(() => navigateToSettingsPath({ tab: "remote-surfaces", section: "remote-own-computers" }), [navigateToSettingsPath]);
   const openReleaseNotes = useCallback((id: ReleaseScenarioId) => navigateToSettingsPath(
     { tab: "getting-started", section: "getting-started-release-notes" },
     () => markReleaseSeen(id),
@@ -1931,6 +1962,7 @@ export function App() {
       case "work-board": handleViewSelectWithDoctor("work-board"); return;
       case "memory": handleViewSelectWithDoctor("memory"); return;
       case "marketplace": navigateToSettingsPath({ tab: "marketplace", section: "marketplace-inventory" }); return;
+      case "agent-setup": navigateToSettingsPath({ tab: "agent-setup" }); return;
       case "document-engine": navigateToSettingsPath({ tab: "about", section: "chat-documents" }); return;
     }
   }, [goToChat, handleViewSelectWithDoctor, navigateToSettingsPath, openProviderSettings, showInstanceView]);
@@ -1964,7 +1996,7 @@ export function App() {
     }
   }, [chatGroups.groups, dismissNewChatNotice, isNewChatGroupBusy, newChatNotice]);
 
-  const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening): Promise<boolean> => {
+  const handleNewChat = useCallback(async (project?: { projectRoot?: string; projectName?: string }, opening?: NewChatOpening, keepsPickedModel = false): Promise<boolean> => {
     if (!canLaunchNewChat()) return false;
     const groups = chatGroupsRef.current;
     const sourceId = groups.focusedId;
@@ -2078,6 +2110,7 @@ export function App() {
       let unavailable = false;
       const started = await tile.startNewChat(projectPayload, opening, {
         acceptsDraft: id === sourceId,
+        keepsPickedModel: keepsPickedModel && id === sourceId,
         preserveResumeTarget: id !== sourceId && id === MAIN_CHAT_GROUP_ID && !isSecondaryMainWindow(),
         isCurrent: () => isCurrent() && ownsFocus(),
         onUnavailable: () => { unavailable = true; },
@@ -2347,7 +2380,7 @@ export function App() {
         openNewSurface: (view) => showInstanceView(chatGroupsRef.current.focusedId, view, true),
         pluginViews,
         locale,
-      }).concat({
+      }).concat(isRemoteMainWindow() ? [] : [{
         id: "reload-local-content",
         label: t("pluginStudio.reloadLocalContent"),
         run: async () => {
@@ -2361,7 +2394,7 @@ export function App() {
         id: "getting-started",
         label: withShortcutHint(t("gettingStarted.commandOpen"), "app.startTour", shortcutSettings),
         run: openGettingStarted,
-      }, PANEL_COMMANDS.map((command) => ({
+      }], PANEL_COMMANDS.map((command) => ({
         id: command.id,
         label: withShortcutHint(t(command.labelKey), command.id, shortcutSettings),
         run: () => runPanelCommand(command.id),
@@ -2371,6 +2404,10 @@ export function App() {
 
   const onNewChatForProject = useCallback((project: { projectRoot?: string; projectName?: string }) => {
     void handleNewChat(project);
+  }, [handleNewChat]);
+  /** The project chosen in the composer of an empty chat. */
+  const onChooseChatProject = useCallback((project: { projectRoot?: string; projectName?: string }) => {
+    void handleNewChat(project, undefined, true);
   }, [handleNewChat]);
   const handleMarketplaceAnnouncementDismiss = useCallback(
     (id: number) => {
@@ -2438,7 +2475,7 @@ export function App() {
     activeProject: activeProject ?? defaultWorkspaceProject,
     workspaceProjects,
     projectName: projectDisplayName,
-    onNewChatForProject,
+    onNewChatForProject: onChooseChatProject,
     onProjectError: handleProjectError,
     pendingAnswers,
   }), [
@@ -2458,7 +2495,7 @@ export function App() {
     commandActions, slashPickerOpen,
     interceptApprovalSentence,
     activeProject, defaultWorkspaceProject, workspaceProjects, projectDisplayName,
-    onNewChatForProject, handleProjectError,
+    onChooseChatProject, handleProjectError,
     pendingAnswers,
   ]);
 
@@ -2599,13 +2636,13 @@ export function App() {
     };
 
     if (view === "memory") {
-      const MemoryMapView = /Windows/i.test(navigator.userAgent) ? MemoryViewWin32 : MemoryView;
+      const MemoryMapView = hostPlatform() === "win32" ? MemoryViewWin32 : MemoryView;
       return viewPane("memory", (
         <>
         <GuideShownMark milestone="knowledge-view" shown={paneShown} />
         <GuideCue lesson="memory-v1" shown={paneShown && chatGroups.focusedId === paneId} surfaceKey={`memory:${paneId}`} />
         <MemoryMapView
-          onOpenEmbeddingSettings={() => navigateToSettingsPath({ tab: "chat", section: "memory-embeddings" })}
+          onOpenEmbeddingSettings={() => navigateToSettingsPath({ tab: "agent-setup", section: "memory-embeddings" })}
           api={api}
           project={activeProject ?? defaultWorkspaceProject}
           defaultProject={defaultWorkspaceProject}
@@ -2860,6 +2897,7 @@ export function App() {
           onAttachText={(text) => attachToComposer(text, { focusedGroupId: chatGroups.focusedId, ownChatGroup: surfacePaneChatGroup(paneId) })}
           // A link the user modifier-clicks in the terminal opens as a new page beside it when the canvas has room, else in its place.
           onOpenLink={(url) => {
+            if (viewRefusedFromAfar("web")) return;
             const page = mainSurfaces.create("browser", { url, projectRoot: surface.projectRoot });
             const location: ViewLocation = { view: "web", surface: page.tabId };
             const beside = chatGroups.canSplit && chatGroups.splitFits(paneId, "row", measuredCanvasSize(chatGroupCanvasRef.current))
@@ -2916,7 +2954,13 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
+          <OwnComputerRequestNotice api={api} onOpen={openOwnComputers} />
+          <IdleMemoryNotice visible={idleMemoryNoticeVisible && !isRemoteMainWindow()} dueSoonReminderOn={dueSoonReminderOn} onSeen={handleIdleMemoryNoticeSeen}
+            {...(idleMemoryNoticeUndelivered ? { onDelivered: handleIdleMemoryNoticeDelivered } : {})}
+            onOpenSettings={openIdleMemorySettings} onOpenMemory={openMemoryView} />
           <ReleaseNotice scenarioId={onboarding.releaseNotice} onOpen={openReleaseNotes} onDismiss={markReleaseSeen} />
+          <ProxyWidenedNotice />
+          <CrashNotice />
           <GettingStartedContext.Provider value={gettingStarted}>
           <ApprovalHelpContext.Provider value={onboarding.educationReady && onboarding.tourState?.tipsEnabled && !onboarding.guideRequest
             ? onboarding.autoTip : null}>
@@ -2939,7 +2983,7 @@ export function App() {
             {/* `relative` makes THIS full-height shell column the positioning
                 context for the floating-card Sidebar, which starts one band down
                 (`--shell-card-top`) on the tiles' top line. */}
-            <div ref={setShellElement} data-testid="app-shell" data-sidebar-state={sidebarState} data-welcome-startup-settled={onboarding.welcomeStartupSettled} data-welcome-start-count={onboarding.welcomeStartCount} data-welcome-gate-evaluated-seq={onboarding.welcomeGateEvaluatedSeq ?? undefined} className="relative grid h-screen min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[var(--shell-canvas-top)_minmax(0,1fr)] overflow-hidden">
+            <div ref={setShellElement} data-testid={TEST_IDS.appShell} data-sidebar-state={sidebarState} data-welcome-startup-settled={onboarding.welcomeStartupSettled} data-welcome-start-count={onboarding.welcomeStartCount} data-welcome-gate-evaluated-seq={onboarding.welcomeGateEvaluatedSeq ?? undefined} className="relative grid h-screen min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[var(--shell-canvas-top)_minmax(0,1fr)] overflow-hidden">
               {/* Single top band — window controls + the app toolbar cluster live
                   together here. The toolbar content is passed as children so it
                   renders IN the band (no separate toolbar row below it). */}
@@ -2990,6 +3034,7 @@ export function App() {
                   </Button>
                 )}
                 <MainToolbar
+                  api={api}
                   notificationHistory={notificationHistory}
                   onOpenNotification={handleStatusToastClick}
                   viewNav={viewNav}
@@ -3012,12 +3057,12 @@ export function App() {
                     onRetry: () => void retryBootstrap(),
                     onOpenPermissions: (section) => navigateToSettingsPath({ tab: "permissions", ...(section ? { section } : {}) }),
                   }}
-                  workApprovals={{
+                  {...(isRemoteMainWindow() ? {} : { workApprovals: {
                     api,
                     projectRoot: (activeProject ?? defaultWorkspaceProject)?.projectRoot,
                     onOpenItem: (key, projectRoot) => openWorkApprovals({ key, projectRoot }),
                     onOpenAll: () => openWorkApprovals("all"),
-                  }}
+                  } })}
                 />
               </CustomTitleBar>
               {/* The floating-card Sidebar is anchored against the full-height shell
@@ -3326,7 +3371,9 @@ export function App() {
                                       that is. `contents` while the conversation draws, so
                                       the wrapper adds no box of its own. */}
                                   <ChatGroupSession
+                                    key={movedTiles.get(group.id)?.count ?? 0}
                                     chatGroupId={group.id}
+                                    takenConversation={movedTiles.get(group.id)?.taken}
                                     api={api}
                                     registry={chatGroupSessions}
                                     revealMessage={memoryMessageReveal}
@@ -3340,7 +3387,7 @@ export function App() {
                                     // them.
                                     hidden={group.hidden || paneView !== "home"}
                                     paneHidden={group.hidden}
-                                    createdChat={createdChats.get(group.id)}
+                                    createdChat={movedTiles.has(group.id) ? undefined : createdChats.get(group.id)}
                                     newChatDeparturePending={newChatDeparture?.sourceId === group.id}
                                     isNewChatDepartureLocked={isNewChatDepartureLocked}
                                     newChatFocus={newChatFocus?.groupId === group.id ? newChatFocus : undefined}
@@ -3453,7 +3500,8 @@ export function App() {
             {/* App-level dialogs that remain available after removing setup flows. */}
             <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
-            <PluginBackgroundEffectsPrompt onNotice={statusPushToast} onOpenPluginSettings={openPluginSettings} />
+            <ArtifactShareDialog />
+            <BackgroundWorkNotices cards={pluginCards} onOpenPluginSettings={openPluginSettings} />
             <WelcomeDialog
               request={onboarding.welcomeRequest}
               workspaceReady={workspaceHydrated}

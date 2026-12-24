@@ -4,9 +4,6 @@ import {
   sanitizeHtml,
   wrapWithCsp,
   MAX_HTML_BYTES,
-  DEFAULT_HEIGHT,
-  MAX_HEIGHT,
-  MIN_HEIGHT,
 } from "../render-html.js";
 import type { RenderHtmlResult } from "../render-html.js";
 
@@ -145,23 +142,6 @@ describe("createRenderHtmlTool.execute", () => {
     const r = await runRenderHtml({ html: big });
     expect(r.isError).toBe(true);
     expect(JSON.parse(r.output).error).toMatch(/html too large/);
-  });
-
-  it("clamps height to [MIN_HEIGHT, MAX_HEIGHT] and falls back to DEFAULT on non-finite input", async () => {
-    const tiny = parseOk((await runRenderHtml({ html: "<p>x</p>", height: 1 })).output);
-    expect(tiny.height).toBe(MIN_HEIGHT);
-
-    const huge = parseOk((await runRenderHtml({ html: "<p>x</p>", height: 999999 })).output);
-    expect(huge.height).toBe(MAX_HEIGHT);
-
-    const nan = parseOk((await runRenderHtml({ html: "<p>x</p>", height: Number.NaN })).output);
-    expect(nan.height).toBe(DEFAULT_HEIGHT);
-
-    const inf = parseOk((await runRenderHtml({ html: "<p>x</p>", height: Infinity })).output);
-    expect(inf.height).toBe(DEFAULT_HEIGHT);
-
-    const missing = parseOk((await runRenderHtml({ html: "<p>x</p>" })).output);
-    expect(missing.height).toBe(DEFAULT_HEIGHT);
   });
 
   it("truncates title to 60 chars", async () => {

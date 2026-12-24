@@ -70,7 +70,7 @@ export function approvalSurfaceStub(): ApprovalSurfaceContextValue {
   return {
     queue: [],
     decide: vi.fn(async () => undefined),
-    dropSettled: vi.fn(),
+    dropSettled: vi.fn((ids: readonly string[]) => ids),
     claims: new ApprovalSurfaceClaims(),
     openPermanentDeny: vi.fn(),
     lockedRequestId: null,

@@ -5,7 +5,7 @@ import {
   TOOL_RESULT_READ_MAX_CHARS,
   TOOL_RESULT_READ_MIN_CHARS,
 } from "../../shared/bounded-tool-output.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { MIN_TOOL_RESULT_TOKENS, trimOversizedToolResult } from "../../shared/tool-result-trim.js";
 import { MAX_TOOL_USE_ID_UTF8_BYTES } from "../../shared/tool-use-id.js";
 import {
@@ -62,7 +62,7 @@ describe("read_tool_result_chunk", () => {
     const result = await createReadToolResultChunkTool().execute({ toolUseId: "toolu_123", ...(query ? { query } : {}) }, ctx(() => ({ ...truncatedResult("x".repeat(600)), toolName: "x".repeat(20_000) })));
     expect(result.isError).toBe(false);
     expect(JSON.parse(result.output).toolName).toBeNull();
-    expect(estimateTokens(result.output)).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
+    expect(budgetTokens(result.output)).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
   });
 
   it.each(["complete", "partial"] as const)("reads %s capture without legacy truncation metadata", async (status) => {
@@ -322,7 +322,7 @@ describe("read_tool_result_chunk", () => {
     const payload = JSON.parse(result.output) as { payloadLimited: boolean; chunk: string };
     expect(payload.payloadLimited).toBe(true);
     expect(payload.chunk.length).toBeGreaterThan(0);
-    expect(estimateTokens(result.output)).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
+    expect(budgetTokens(result.output)).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
     expect(trimOversizedToolResult(result.output, MIN_TOOL_RESULT_TOKENS).truncated).toBeUndefined();
   });
 

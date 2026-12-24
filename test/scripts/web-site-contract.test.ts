@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { PACKAGE_KINDS } from "../../src/marketplace/catalog/types.js";
 
 /**
  * The website's public contract. The app and the repository link to a few
@@ -170,9 +171,25 @@ describe("download links", () => {
     ]);
   });
 
+  it("states the macOS floor the installer enforces", () => {
+    const floor = (JSON.parse(read(resolve(root, "package.json"))) as { build: { mac: { minimumSystemVersion: string } } })
+      .build.mac.minimumSystemVersion.replace(/\.0$/u, "");
+    for (const [name, source] of [["downloads", downloadsSource], ["docs", docsSource], ["home", read(resolve(web, "lib/home.ts"))]] as const) {
+      expect(source, name).toContain(`macOS ${floor} or later`);
+      expect(source, name).toContain(`macOS ${floor} 이상`);
+    }
+  });
+
   it("names the installed app in the setup commands", () => {
     expect(downloadsSource).toContain(`command: 'sudo xattr -dr com.apple.quarantine "/Applications/Ave.app"'`);
     expect(downloadsSource).toContain('command: "chmod +x Ave-*-linux-x86_64.AppImage"');
+  });
+});
+
+describe("marketplace catalog snapshot", () => {
+  it("shows only package kinds the app accepts", () => {
+    const { counts } = JSON.parse(read(resolve(web, "lib/marketplace.json"))) as { counts: Record<string, number> };
+    expect(Object.keys(counts).filter((kind) => !(PACKAGE_KINDS as readonly string[]).includes(kind))).toEqual([]);
   });
 });
 

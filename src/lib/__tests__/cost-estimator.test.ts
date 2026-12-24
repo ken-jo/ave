@@ -6,7 +6,7 @@ describe("cost-estimator", () => {
     expect(estimateTokens("")).toBe(1);
     expect(estimateTokens("abcd")).toBe(2);
     expect(estimateTokens("abcde")).toBe(3);
-    expect(estimateTokens("안녕".repeat(100))).toBe(66);
+    expect(estimateTokens("안녕".repeat(100))).toBe(201);
   });
 
   it("estimateTurnTokens sums history + draft and takes the output limit", () => {

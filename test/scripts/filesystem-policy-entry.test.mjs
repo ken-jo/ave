@@ -8,7 +8,7 @@ import {
   isArrowFunction, isAwaitExpression, isBinaryExpression, isBlock, isCallExpression, isElementAccessExpression, isFunctionDeclaration,
   isIdentifier, isIfStatement, isImportSpecifier, isPropertyAccessExpression, isStringLiteral, isThrowStatement, isTypeQueryNode,
   isVariableDeclaration, isVariableStatement, SyntaxKind,
-} from "typescript/unstable/ast";
+} from "typescript/ast";
 import { parseSourceTexts } from "../../scripts/lib/ts7-ast.mjs";
 
 const ROOT = fileURLToPath(new URL("../../", import.meta.url));

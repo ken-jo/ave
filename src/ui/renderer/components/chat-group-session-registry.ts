@@ -41,6 +41,7 @@ export type NewChatOpening = {
 
 export interface NewChatOptions {
   preserveResumeTarget?: boolean;
+  keepsPickedModel?: boolean;
   repair?: boolean;
   acceptsDraft?: boolean;
   isCurrent?: () => boolean;

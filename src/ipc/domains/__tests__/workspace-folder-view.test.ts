@@ -267,6 +267,9 @@ describe("workspace.searchFiles in one folder", () => {
     expect(await search("notes", { folder: "src" })).toEqual({ ok: false, error: "invalid-query" });
     expect(await search("notes", { folder: 7 })).toEqual({ ok: false, error: "invalid-query" });
     expect(await search("notes", "src")).toEqual({ ok: false, error: "invalid-query" });
+    expect(await search("notes", {})).toEqual({ ok: false, error: "invalid-query" });
+    expect(await search("notes", { box: 7 })).toEqual({ ok: false, error: "invalid-query" });
+    expect(await search("notes", { box: "a" })).toMatchObject({ ok: true });
   });
 });
 

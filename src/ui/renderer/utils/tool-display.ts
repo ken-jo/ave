@@ -31,6 +31,13 @@ const TOOL_DISPLAY_KEYS: Record<string, string> = {
   apply_patch: "toolDisplay.applyPatch",
   move_file: "toolDisplay.moveFile",
   delete_file: "toolDisplay.deleteFile",
+  read_document: "toolDisplay.readDocument",
+  view_image: "toolDisplay.viewImage",
+  copy_path: "toolDisplay.copyPath",
+  extract_archive: "toolDisplay.extractArchive",
+  bash_output: "toolDisplay.bashOutput",
+  bash_kill: "toolDisplay.bashKill",
+  tool_search: "toolDisplay.toolSearch",
   request_plugin: "toolDisplay.requestPlugin",
   read_tool_result_chunk: "toolDisplay.readToolResultChunk",
 

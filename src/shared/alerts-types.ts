@@ -14,6 +14,8 @@ export function isAlertVisibility(value: unknown): value is AlertVisibility {
 
 /** Reserve @host keys so host and plugin alert kinds cannot collide. */
 export const ALERT_HOST_PLUGIN_ID = "@host";
+/** The built-in due-date reminder among the stored per-kind choices. */
+export const DUE_SOON_KIND_KEY = `${ALERT_HOST_PLUGIN_ID}:due-soon`;
 
 /** Reserve host as a package id so plugins cannot mint host-kind overlay sources. */
 export const ALERT_RESERVED_PACKAGE_ID = "host";

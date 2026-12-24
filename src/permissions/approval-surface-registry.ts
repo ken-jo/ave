@@ -1,4 +1,5 @@
 import type { CoreSurfaceRef } from "../core-protocol/messages.js";
+import type { RemoteControllerAuthority } from "../shared/chat-origin.js";
 
 export type SurfaceRef = CoreSurfaceRef;
 
@@ -8,6 +9,8 @@ export function sameSurface(a: SurfaceRef | null | undefined, b: SurfaceRef | nu
 
 interface Attachment {
   readonly surface: SurfaceRef;
+  /** The remote connection that shows it on another computer of the owner; absent for a window at this one. */
+  readonly connection?: RemoteControllerAuthority;
   state: "destroyed" | "offline" | "running";
   unresponsive: boolean;
 }
@@ -30,6 +33,23 @@ export function registeredSurface(surface: SurfaceRef | null | undefined, checkP
   return current && current.state !== "destroyed" && (!checkProcess || current.state === "running") ? current.surface : null;
 }
 
+/** Whether the person who answers there sits at a paired computer. */
+export function isRemoteSurface(surface: SurfaceRef | null | undefined): boolean {
+  return connectionOf(surface) !== undefined;
+}
+
+/** The remote connection of a window that is shown on a paired computer. */
+export function connectionOf(surface: SurfaceRef | null | undefined): RemoteControllerAuthority | undefined {
+  return attachment(surface)?.connection;
+}
+
+/** The connection that holds what this answer remembers; see `PermissionManager.holdersFor`. */
+const answerConnections = new WeakMap<object, RemoteControllerAuthority>();
+export const connectionOfAnswer = (decision: object): RemoteControllerAuthority | undefined => answerConnections.get(decision);
+export function bindAnswerConnection(decision: object, connection: RemoteControllerAuthority): void {
+  answerConnections.set(decision, connection);
+}
+
 export function isApprovalRendererUnresponsive(surface: SurfaceRef): boolean {
   return attachment(surface)?.unresponsive === true;
 }
@@ -42,7 +62,9 @@ export interface WorkBoardApprovalProject {
 type ApprovalOwner =
   | { readonly surface: SurfaceRef | null }
   | { readonly project: WorkBoardApprovalProject }
-  | { readonly parentSessionId: string };
+  | { readonly parentSessionId: string }
+  /** No window started it: whichever one the person used last is asked. */
+  | { readonly focused: true };
 
 function requireIdentity(identity: string): void {
   if (typeof identity !== "string" || identity.trim().length === 0) {
@@ -99,6 +121,11 @@ export class ApprovalSurfaceRegistry {
     this.sessions.set(sessionId, { project: snapshot });
   }
 
+  registerFocused(sessionId: string): void {
+    requireIdentity(sessionId);
+    this.sessions.set(sessionId, { focused: true });
+  }
+
   /** Keep a live parent link so children follow ownership transfers immediately. */
   inherit(sessionId: string, parentSessionId: string | undefined): void {
     requireIdentity(sessionId);
@@ -128,6 +155,7 @@ export class ApprovalSurfaceRegistry {
     if (previousSessionId === sessionId) return;
     if ("parentSessionId" in owner) this.inherit(sessionId, owner.parentSessionId);
     else if ("project" in owner) this.registerProject(sessionId, owner.project);
+    else if ("focused" in owner) this.registerFocused(sessionId);
     else this.register(sessionId, owner.surface);
     this.sessions.delete(previousSessionId);
   }
@@ -159,18 +187,20 @@ export class ApprovalSurfaceRegistry {
       surface = this.unattributed;
     } else {
       const owner = resolveSessionOwner(this.sessions, sessionId);
-      surface = owner && "surface" in owner ? owner.surface : null;
+      surface = owner && "surface" in owner ? owner.surface : owner && "focused" in owner ? this.unattributed : null;
     }
     return registeredSurface(surface);
   }
 }
 
 export type ApprovalSurfaceUpdate =
-  | { kind: "surface/attached" | "surface/process"; surface: SurfaceRef; state: Attachment["state"] }
+  | { kind: "surface/attached"; surface: SurfaceRef; state: Attachment["state"]; connection?: RemoteControllerAuthority }
+  | { kind: "surface/process"; surface: SurfaceRef; state: Attachment["state"] }
   | { kind: "surface/detached" | "surface/unresponsive" | "surface/responsive"; surface: SurfaceRef }
   | { kind: "surface/focused"; surface: SurfaceRef | null }
   | { kind: "attach"; sessionId: string; surface: SurfaceRef | null }
   | { kind: "attach-project"; sessionId: string; project: WorkBoardApprovalProject }
+  | { kind: "attach-focused"; sessionId: string }
   | { kind: "inherit"; sessionId: string; parentSessionId: string | undefined }
   | { kind: "move"; previousSessionId: string; sessionId: string }
   | { kind: "release"; sessionId: string }
@@ -216,7 +246,7 @@ export function updateApprovalSurface(update: ApprovalSurfaceUpdate): void {
     case "surface/attached": {
       requireSurface(update.surface);
       if (attachments.has(update.surface.surfaceId)) throw new Error("approval-surface: duplicate attachment");
-      attachments.set(update.surface.surfaceId, { surface: update.surface, state: update.state, unresponsive: false });
+      attachments.set(update.surface.surfaceId, { surface: update.surface, ...(update.connection && { connection: update.connection }), state: update.state, unresponsive: false });
       return;
     }
     case "surface/process": {
@@ -239,6 +269,9 @@ export function updateApprovalSurface(update: ApprovalSurfaceUpdate): void {
       return registeredApprovalSurfaces.register(update.sessionId, update.surface);
     case "attach-project":
       registeredApprovalSurfaces.registerProject(update.sessionId, update.project);
+      return;
+    case "attach-focused":
+      registeredApprovalSurfaces.registerFocused(update.sessionId);
       return;
     case "inherit":
       return registeredApprovalSurfaces.inherit(update.sessionId, update.parentSessionId);

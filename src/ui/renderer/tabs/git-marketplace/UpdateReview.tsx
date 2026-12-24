@@ -137,6 +137,8 @@ export function UpdateConsentReview({ plan, approved, onApprovedChange }: {
     );
   }
   if (plan.consentDelta.length === 0) {
+    // The review above this one already lists work that still needs a yes.
+    if (plan.backgroundWork && !plan.backgroundWork.allowed) return null;
     return <p className="text-micro text-muted-foreground" data-testid="git-marketplace:consent-unchanged">{t("gitMarketplace.consent.unchanged")}</p>;
   }
   return (

@@ -33,6 +33,7 @@ export function makeSubagentLoopDeps(
     memoryManager: {
       sessions: {
         saveSession: () => Promise.resolve(),
+        loadSessionMetadata: () => null,
         listSessions: () => [],
       },
     },

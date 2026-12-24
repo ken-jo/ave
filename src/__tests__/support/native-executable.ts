@@ -1,12 +1,10 @@
 import type * as ChildProcessModule from "node:child_process";
 import { windowsPowerShellEnv } from "../../shared/windows-powershell-env.js";
 import { createRequire } from "node:module";
-import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, promises as fs, realpathSync, type Stats, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, win32 } from "node:path";
 import { tmpdir } from "node:os";
 import { vi } from "vitest";
-import type { CodexExecutableArtifact } from "../../main/codex-executable-artifact.js";
 // Keep process execution imports out so process-module mock factories can load this helper.
 import { WindowsAclHost, WindowsAclHostError, _setWindowsAclTransportForTest, type WindowsAclTransport } from "../../main/windows-acl-host.js";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -211,7 +209,7 @@ export function fakeFixtureAcl(actual: typeof ChildProcessModule): typeof ChildP
   return actual;
 }
 
-export async function codexExecutableArtifactFixture(home: string): Promise<CodexExecutableArtifact> {
+export async function codexExecutableFixture(home: string): Promise<{ readonly executable: string }> {
   const resources = await import("../../main/host-resources.js");
   resources.configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
   const { createPrivateDirectory, createPrivateObjects, createPrivateTempDirectory } = await import("../../main/codex-executable-location.js");
@@ -223,5 +221,5 @@ export async function codexExecutableArtifactFixture(home: string): Promise<Code
     created.push(path);
     return path;
   });
-  return { executable, contentHash: createHash("sha256").update(bytes).digest("hex"), companion: null };
+  return { executable };
 }

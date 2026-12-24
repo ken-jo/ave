@@ -65,7 +65,7 @@ import {
 import type { SubscriptionConnectionReader } from "../../engine/turn/active-chat-model.js";
 import { validateExternalUrl } from "../../shared/external-url.js";
 import type { LLMProvider } from "../../engine/llm/types.js";
-import type { SubscriptionChatRuntimeSelection, SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
+import { isSubscriptionRuntimeUsable, type SubscriptionChatRuntimeSelection, type SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
 import type { BootContext } from "../context.js";
 import type { ConversationLoop } from "../../engine/conversation-loop.js";
 import { captureRationalePolicyEpoch, captureRationalePolicySnapshot } from "../../tools/pipeline/rationale-policy-epoch.js";
@@ -120,7 +120,7 @@ export function createSubscriptionChatLoopBindings(): SubscriptionChatLoopBindin
     isSubscriptionConnected: async (provider: SubscriptionRuntimeId) => {
       try {
         const runtime = await getSubscriptionRuntimeService(openAuthorizationUrl, { audit });
-        return (await runtime.getStatus(provider, { allowCached: true })).connection === "connected";
+        return isSubscriptionRuntimeUsable(await runtime.getStatus(provider, { allowCached: true }));
       } catch {
         return false;
       }
@@ -230,6 +230,7 @@ export async function wireConversation(
     agentProfileStore,
     mainWindow,
     subscriptionProviderFactory,
+    isSubscriptionConnected,
   } = ctx;
   // User-typed skill names route to the model for skill_load.
   const isSkillName = (name: string): boolean =>
@@ -254,6 +255,8 @@ export async function wireConversation(
         return (prompt, options) => generateTextForRoute(route.provider, route.llmSettings, prompt, options.systemPrompt,
           options.signal, {
             functionId: MODEL_CALL_FUNCTION_IDS.memoryReview,
+            installedProviderPresets: settingsService.get("marketplace").installedProviderPresets,
+            ...(options.rejectCutOff ? { rejectCutOff: true } : {}),
             ...(options.maxTokens === undefined ? {} : { outputTokenLimit: options.maxTokens }),
           });
       },
@@ -340,6 +343,7 @@ export async function wireConversation(
   const chatLoopDeps = {
     ...commonLoopServices,
     systemPromptBuilder,
+    isSubscriptionConnected,
     supportsA2AParentDelivery: true,
     memoryManager,
     routineEngine,
@@ -434,9 +438,11 @@ export async function wireConversation(
   ctx.findLoopBySessionId = (sessionId) => conversationLoop.getSessionId() === sessionId
     ? conversationLoop
     : chatGroupLifecycle.active().find(({ loop }) => loop?.getSessionId() === sessionId)?.loop;
-  ctx.findChatGroupLoop = (id) => id === MAIN_CHAT_GROUP_ID
-    ? conversationLoop
-    : chatGroupLifecycle.active().find(({ label }) => label === id)?.loop;
+  ctx.findChatGroupLoop = (id) => {
+    const { place } = chatGroupLifecycle.main;
+    if (id === (place === "home" ? MAIN_CHAT_GROUP_ID : place?.label)) return conversationLoop;
+    return chatGroupLifecycle.active().find(({ label }) => label === id)?.loop;
+  };
 
   lateBinding.conversationLoopRef.fn = conversationLoop;
   lateBinding.llmCallerRef.fn = createCallLlm(conversationLoop);
@@ -454,15 +460,17 @@ export async function wireConversation(
   );
   log.info("boot: plugin callLlm ready (rate-limited)");
 
+  // Memories go to a model unattended only after the person used Ave with the notice about it in the inbox.
+  const wasToldAboutIdleMemory = () => settingsService.get("system")?.idleMemoryNoticeSeen !== undefined;
   const preferenceRefreshService = new PreferenceRefreshService({
     memoryManager,
     memoryReviewer,
-    isIdleRefreshEnabled: () => settingsService.get("features")?.idlePreferenceRefresh ?? false,
+    isIdleRefreshEnabled: () => settingsService.get("features")?.idlePreferenceRefresh === true && wasToldAboutIdleMemory(),
   });
   const memoryConsolidationService = new MemoryConsolidationService({
     memoryManager,
     memoryReviewer,
-    isIdleConsolidationEnabled: () => settingsService.get("features")?.idleMemoryConsolidation ?? false,
+    isIdleConsolidationEnabled: () => settingsService.get("features")?.idleMemoryConsolidation === true && wasToldAboutIdleMemory(),
   });
   // Automatic forgetting (owner decision 2026-12-21): on by default, soft (retired area), pinned memories untouched.
   const memoryLifecycleService = new MemoryLifecycleService({
@@ -479,6 +487,9 @@ export async function wireConversation(
     memoryConsolidationService,
     memoryLifecycleService,
     getCurrentProject: () => sessionMemoryProject(conversationLoop),
+    isWorkRunning: () => subAgentRunnerRef.fn?.hasRunningChild() === true
+      || [conversationLoop, ...heldGroupLoops(), sideChatConversationLoop, ...(ctx.paneChatLoops?.all() ?? []), ...routineEngine.liveLoops()]
+        .some((loop) => loop.hasActiveTurn()),
   });
   memoryMaintenanceCoordinator.start();
 

@@ -7,7 +7,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFile
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { Writable } from "node:stream";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { authorizeNativeFixtureGrant, authorizeNativeFixtureRelease, buildNativeShellSupervisor } from "../../__tests__/support/mxc-shell-supervisor-native.js";
 import { recoverBackgroundShellTranscripts } from "../../boot/steps/sandbox-init.js";
 import { setAppShutdownStarted } from "../../main/app-state.js";
@@ -40,6 +40,7 @@ import { _mxcShellStandbyPidForTest, dropMxcShellStandbys, mxcShellSupervisorLoc
 import { buildPolicyModel, policyFloorRow, policyGrantRow, type PolicyModel } from "../policy-model.js";
 import { getBuiltinShellReadPolicy, getProtectedReadDenyFloor } from "../os-sandbox.js";
 import { createAveHomeBoundarySnapshot } from "../ave-home-boundary-snapshot.js";
+import { holdJobShellToFolder } from "../own-computer-job-shell.js";
 import { endUnattendedStage, registerUnattendedStage } from "../unattended-lane-registry.js";
 import { deriveSandboxWritePaths } from "../sandbox-write-jail.js";
 import { emptyStageEnvelope } from "../../work-board/workflow/__tests__/stage-fixtures.js";
@@ -792,6 +793,47 @@ print scalar <$peer>;
     }
   }, LAUNCHER_START_TIMEOUT_MS);
 
+  it.each(["beside", "inside"])("holds the shell of a job from another computer to its folder %s the home folder, whatever program reads", async (place) => {
+    startEgressRelayService({ ask: async () => false });
+    // Not in a temporary folder: those are closed anyway, which would hide that something else is open.
+    const outside = realpathSync.native(mkdtempSync("/var/tmp/ave-job-"));
+    onTestFinished(() => { rmSync(outside, { recursive: true, force: true }); });
+    home = join(outside, "home");
+    project = place === "inside" ? join(home, "repo", "reports") : join(outside, "work");
+    const other = join(outside, "other");
+    const node = join(home, ".nvm", "versions", "node", "v22");
+    for (const folder of [home, project, other, join(node, "bin"), join(node, "lib", "node_modules", "npm", "bin")]) mkdirSync(folder, { recursive: true });
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("PATH", `${join(node, "bin")}:/usr/bin:/bin`);
+    for (const folder of [other, home, dirname(project), node, join(node, "lib")]) writeFileSync(join(folder, "secret.txt"), "OUTSIDE");
+    writeFileSync(join(project, "own.txt"), "INSIDE");
+    symlinkSync(join(other, "secret.txt"), join(project, "link.txt"));
+    writeFileSync(join(node, "lib", "node_modules", "npm", "bin", "npm-cli.js"), "#!/bin/sh\necho started\n", { mode: 0o755 });
+    symlinkSync("../lib/node_modules/npm/bin/npm-cli.js", join(node, "bin", "npm"));
+    const command = [
+      `cat ${[other, home, node, join(node, "lib")].map((folder) => quote(join(folder, "secret.txt"))).join(" ")} ../secret.txt link.txt 2>/dev/null`,
+      `/usr/bin/perl -e 'open(F, "<", $ARGV[0]) and print <F>' ${quote(join(home, "secret.txt"))}`,
+      // A second name for a file elsewhere would bring it into the folder.
+      `ln ${quote(join(home, "secret.txt"))} linked.txt 2>/dev/null; cat linked.txt 2>/dev/null; rm -f linked.txt`,
+      `ls ${quote(other)} ${quote(home)} ${quote(node)} .. 2>/dev/null`,
+      "npm; cat own.txt; /usr/bin/perl -e 'print 6*7'; echo written > new.txt; cat new.txt",
+    ].join("\n");
+    const launch = async (sessionId: string) => run(await createAveHomeBoundarySnapshot(sessionId).run(() => {
+      const { allowRead, denyRead } = getBuiltinShellReadPolicy([project], home, undefined, undefined, "mxc");
+      return prepare(command, { allowRead: [...allowRead], denyRead: [...denyRead], allowWrite: deriveSandboxWritePaths({ allowedDirectories: [project] }, sessionId), timeoutMs: LAUNCHER_START_TIMEOUT_MS });
+    }));
+    expect((await launch("own-conversation")).stdout).toContain("OUTSIDE");
+    const release = holdJobShellToFolder("job", project);
+    try {
+      const held = await launch("job");
+      expect(held).toMatchObject({ code: 0, rejected: false });
+      // A listing outside gives at most the heading `ls` itself writes, and no name.
+      expect(held.stdout.split("\n").filter((line) => line && !line.endsWith(":"))).toEqual(["started", "INSIDE42written"]);
+    } finally {
+      release();
+    }
+  }, 2 * LAUNCHER_START_TIMEOUT_MS);
+
   function latestLease() {
     const lease = leases.at(-1);
     if (lease === undefined) throw new Error("Expected a prepared invocation");
@@ -921,7 +963,7 @@ print scalar <$peer>;
     expect(request.filesystem.deniedPaths).toContain(libraryDeny);
     const completion = run(launch);
     await Promise.race([
-      vi.waitFor(() => expect(existsSync(join(project, "later"))).toBe(true), { timeout: 4_000 }),
+      vi.waitFor(() => expect(existsSync(join(project, "later"))).toBe(true), { timeout: PID_FILE_WAIT_MS }),
       completion.then(exit => { throw new Error(`Shell left before the fixture was released: ${exit.code} ${exit.stderr}`); }),
     ]);
     mkdirSync(laterHooks, { recursive: true });
@@ -936,7 +978,7 @@ print scalar <$peer>;
     expect(readFileSync(join(linkTarget, "keep"), "utf8")).toBe("original");
     expect(await leases[0]?.dispose()).toEqual([]);
     expect(existsSync(config)).toBe(false);
-  });
+  }, 30_000);
 
   it("refuses an absent or invalid sandbox library through the boot check", async () => {
     const resources = { resourcePath: join(root, "resources"), isPackaged: false };

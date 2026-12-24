@@ -24,6 +24,7 @@ import {
 import { makeConversationPermissionDeps } from "../../__tests__/support/conversation-loop-fixtures.js";
 import { userKeyboardTurn } from "../../../__tests__/support/user-keyboard-turn.js";
 
+vi.mock("../../../shared/sync-process.js", async () => (await import("../../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
   return { ...actual, execFile: vi.fn(actual.execFile), execFileSync: vi.fn(actual.execFileSync), spawn: vi.fn(actual.spawn), spawnSync: vi.fn(actual.spawnSync) };
@@ -50,6 +51,7 @@ function attach(attached: Map<string, number>, overrides: Partial<Parameters<typ
     toolResultContent: "tool output",
     stubbedOnWire: false,
     attached,
+    folderOnly: false,
     toolResultTokenCap: MIN_TOOL_RESULT_TOKENS,
     ...overrides,
   });

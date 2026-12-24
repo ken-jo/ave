@@ -26,9 +26,13 @@ const READ_ONLY_FILE_MODE = process.platform === "win32" ? 0o444 : 0o400;
 
 vi.mock("../../main/managed-child-processes.js", async original => {
   const actual = await original<typeof import("../../main/managed-child-processes.js")>();
+  const spawnManaged: typeof actual.spawnManaged = vi.fn();
   return {
     ...actual,
-    spawnManaged: vi.fn(),
+    spawnManaged,
+    // The fakes stand in for the office behind the launch gate; the gate has its own tests.
+    spawnGatedManagedProcess: async (...[command, args, options, { label, onSpawn }]: Parameters<typeof actual.spawnGatedManagedProcess>) =>
+      spawnManaged(command, args, options, { label, killProcessGroup: true }, onSpawn),
     forceKillManagedChildProcess: vi.fn(),
     observeManagedProcessGroup: (child: ChildProcess, scope?: Parameters<typeof actual.observeManagedProcessGroup>[1]) => {
       const group = actual.observeManagedProcessGroup(child, scope);
@@ -376,7 +380,7 @@ describe("private conversion process ownership", () => {
       await vi.advanceTimersByTimeAsync(TOOL_TIMEOUT_POLICY.documentEngineConversionMs - 1);
       expect(jobs().at(-1)?.ended).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
-      await expect(result).resolves.toMatchObject({ code: "parse-limit", message: "Document engine conversion timed out." });
+      await expect(result).resolves.toMatchObject({ code: "parse-timeout", message: "Document engine conversion timed out." });
     } finally {
       verification.resolve();
       vi.useRealTimers();
@@ -534,6 +538,31 @@ describe("private conversion process ownership", () => {
     await expect(pool.convert(installation, "one", Buffer.from("bytes"), "docx", new AbortController().signal))
       .rejects.toMatchObject({ code: "engine-failed" });
     expect(children).toHaveLength(3);
+  });
+
+  it.each(["refused document", "ended resident", "app admitted anew"] as const)("replaces the instance for the next document after: %s", async (cause) => {
+    const signal = new AbortController().signal;
+    const convert = () => pool.convert(installation, "one", Buffer.from("bytes"), "docx", signal);
+    if (cause === "refused document") {
+      const good = conversion;
+      conversion = async (client, resident) => {
+        resident.stderr.write("Error: Please verify input parameters... (SfxBaseModel::impl_store failed)\n");
+        await publish(client, resident);
+      };
+      await expect(convert()).rejects.toMatchObject({ code: "engine-failed" });
+      conversion = good;
+    } else {
+      await convert();
+      expect(pool.isReusable("one")).toBe(true);
+      await pool.replaceStale("one", installation);
+      expect(residents()).toHaveLength(1);
+      if (cause === "ended resident") children[0].end(1);
+      else installation = { ...installation };
+    }
+    if (cause !== "app admitted anew") expect(pool.isReusable("one")).toBe(false);
+    await pool.replaceStale("one", installation);
+    await convert();
+    expect(residents().map(({ ended }) => ended)).toEqual([true, false]);
   });
 
   it("rejects a forwarded conversion whose promised document output is missing", async () => {

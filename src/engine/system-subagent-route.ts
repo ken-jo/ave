@@ -8,7 +8,7 @@ import { llmModelListCacheKey } from "../shared/llm-model-list.js";
 import { sameSystemSubagentModel, sameSystemSubagentRouteIdentity, systemSubagentRouteIdentity, type SystemSubagentRouteIdentity } from "../shared/system-subagent-model.js";
 import { createProvider } from "./llm/provider-factory.js";
 import { selectProviderRuntimeFetch, type ProviderFetch } from "./llm/marketplace-provider-fetch.js";
-import type { LLMProvider } from "./llm/types.js";
+import type { LLMProvider, ProviderConfig } from "./llm/types.js";
 import type { RetiredModelProbe } from "./llm/model-wire-gate.js";
 import { RetiredModelError } from "./llm/retired-model-error.js";
 import { FallbackProvider } from "./llm/vercel/fallback-chain.js";
@@ -26,6 +26,8 @@ export interface SystemSubagentProviderPlan {
   getRetiredModelId?: RetiredModelProbe;
   isConnected(apiKey: string | null): boolean;
   build(apiKey: string | null): LLMProvider | null;
+  /** The same destination for another model type; null when it is not connected or changed. */
+  providerConfig(apiKey: string | null): ProviderConfig | null;
 }
 
 function settingsWithProjectEnvironment(llm: LLMSettings): LLMSettings {
@@ -63,7 +65,7 @@ export function createSystemSubagentProviderPlan(
   const activeChatRuntime = llmSettings.activeChatRuntime;
   if (selectedModel === undefined && activeChatRuntime?.kind === "subscription") {
     if (vendor !== `subscription:${activeChatRuntime.provider}`) return null;
-    return { isConnected: () => true, build: () => subscriptionProviderFactory?.(activeChatRuntime) ?? null };
+    return { isConnected: () => true, build: () => subscriptionProviderFactory?.(activeChatRuntime) ?? null, providerConfig: () => null };
   }
   if (selectedModel === undefined && llmSettings.retiredProvider) return null;
   if (!isLLMVendor(vendor) || (selectedModel !== undefined && !selectedRoute)) return null;
@@ -86,35 +88,40 @@ export function createSystemSubagentProviderPlan(
     if (selectedModel === undefined && typeof blocked === "object" && blocked.vendor === vendor) return blocked.model;
     return retiredSystemSubagentModel(currentLlm, { vendor, model: modelId, route })?.model;
   };
+  const providerConfig = (apiKey: string | null): ProviderConfig | null => {
+    // Recheck identity after asynchronous credential reads before transmitting any input.
+    const currentRoute = systemSubagentCurrentRouteIdentity(settingsService.get("llm"),
+      settingsService.get("marketplace")?.installedProviderPresets ?? [], vendor, presetId);
+    if (!currentRoute || !sameSystemSubagentRouteIdentity(route, currentRoute) || !isConnected(apiKey)) return null;
+    const currentPreset = presetId ? settingsService.get("marketplace").installedProviderPresets
+      .find((entry) => entry.providerId === presetId) : undefined;
+    if (JSON.stringify([currentPreset?.requiresApiKey, currentPreset?.capabilities, currentPreset?.trust]) !== presetPolicy) return null;
+    const runtimeFetch = selectProviderRuntimeFetch({
+      vendor,
+      baseUrl: route.baseUrl || undefined,
+      providerMetadata: preset,
+      providerFetch,
+    });
+    return {
+      vendor, apiKey: apiKey ?? "", model: selectedModel ?? llmRouteModel(block, presetId),
+      getRetiredModelId,
+      fetch: runtimeFetch,
+      ...(route.baseUrl ? { baseUrl: route.baseUrl } : {}),
+      ...(route.wire ? { wire: route.wire } : {}),
+      ...(preset ? { providerMetadata: preset } : {}),
+      ...(route.vertexProject ? { vertexProject: route.vertexProject } : {}),
+      ...(route.vertexLocation ? { vertexLocation: route.vertexLocation } : {}),
+    };
+  };
   return {
     secretKey: route.credentialScope,
     route,
     getRetiredModelId,
     isConnected,
+    providerConfig,
     build: (apiKey) => {
-      // Recheck identity after asynchronous credential reads before transmitting any input.
-      const currentRoute = systemSubagentCurrentRouteIdentity(settingsService.get("llm"),
-        settingsService.get("marketplace")?.installedProviderPresets ?? [], vendor, presetId);
-      if (!currentRoute || !sameSystemSubagentRouteIdentity(route, currentRoute) || !isConnected(apiKey)) return null;
-      const currentPreset = presetId ? settingsService.get("marketplace").installedProviderPresets
-        .find((entry) => entry.providerId === presetId) : undefined;
-      if (JSON.stringify([currentPreset?.requiresApiKey, currentPreset?.capabilities, currentPreset?.trust]) !== presetPolicy) return null;
-      const runtimeFetch = selectProviderRuntimeFetch({
-        vendor,
-        baseUrl: route.baseUrl || undefined,
-        providerMetadata: preset,
-        providerFetch,
-      });
-      return createProvider({
-        vendor, apiKey: apiKey ?? "", model: selectedModel ?? llmRouteModel(block, presetId),
-        getRetiredModelId,
-        fetch: runtimeFetch,
-        ...(route.baseUrl ? { baseUrl: route.baseUrl } : {}),
-        ...(route.wire ? { wire: route.wire } : {}),
-        ...(preset ? { providerMetadata: preset } : {}),
-        ...(route.vertexProject ? { vertexProject: route.vertexProject } : {}),
-        ...(route.vertexLocation ? { vertexLocation: route.vertexLocation } : {}),
-      });
+      const config = providerConfig(apiKey);
+      return config && createProvider(config);
     },
   };
 }

@@ -1,4 +1,5 @@
 /** Native command menus cannot filter typed input; typing / still opens the separate inline filter menu. */
+import { isRemoteMainWindow, refusedFromAfar } from "../utils/main-window-role.js";
 import { useCallback, useEffect, useRef } from "react";
 import { Command as CommandIcon } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
@@ -54,6 +55,8 @@ export function SlashPicker({
   const showMenu = useNativeMenu();
 
   const openMenu = useCallback(async () => {
+    // A menu of the system opens at the computer itself; typing "/" lists the commands here.
+    if (refusedFromAfar()) return onOpenChange(false);
     const anchor = triggerRef.current?.getBoundingClientRect();
     // The trigger is the button being clicked, and ⌘K raises that same button,
     // so there is no path where the rect is missing. If it ever is, the composer
@@ -125,6 +128,7 @@ export function SlashPicker({
   }, [open, openMenu]);
 
   const paletteHint = useShortcutHint("app.commandPalette") ?? "";
+  if (isRemoteMainWindow()) return null;
   return (
     <Tooltip>
       <TooltipTrigger asChild>

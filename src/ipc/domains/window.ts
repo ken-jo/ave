@@ -1,15 +1,6 @@
 import { mainWindowForContents } from "../../main/app-state.js";
-import { showWindowForRuntime } from "../../main/e2e-window-presentation.js";
 import { BrowserWindow, ipcMain, type BaseWindow as ElectronBaseWindow, type IpcMainInvokeEvent } from "electron";
-import { t } from "../../i18n/index.js";
-import { resolveAppIconPath } from "../../main/app-icon.js";
-import {
-  buildRenderHtmlPreviewShell,
-  normalizeOpenHtmlPreviewWindowPayload,
-  RENDER_HTML_PARTITION,
-  type OpenHtmlPreviewWindowResult,
-} from "../../shared/render-html-preview.js";
-import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
+import { validateHostRendererSender, auditUnauthorized } from "../gated.js";
 import { CHANNELS } from "../../contract/app-contract.js";
 import type { IpcDeps } from "../types.js";
 import { isWindowControlOwned } from "../window-control-registry.js";
@@ -39,67 +30,5 @@ export function registerWindowHandlers(deps: IpcDeps): void {
   ipcMain.handle(CHANNELS.window.close, (e) => {
     if (!canUseWindowControl(e)) { auditUnauthorized(CHANNELS.window.close); return; }
     getSenderWindow(e)?.close();
-  });
-
-  ipcMain.handle(CHANNELS.window.openHtmlPreview, async (e, payload): Promise<OpenHtmlPreviewWindowResult> => {
-    if (!admitHostRendererSender(e, CHANNELS.window.openHtmlPreview)) return { ok: false, error: UNAUTHORIZED_FRAME.error };
-
-    const normalized = normalizeOpenHtmlPreviewWindowPayload(payload);
-    if ((normalized as { ok?: false }).ok === false) {
-      return { ok: false, error: (normalized as { error: string }).error };
-    }
-    const previewPayload = normalized as Exclude<typeof normalized, { ok: false; error: string }>;
-
-    const parent = getSenderWindow(e) ?? getMainWindow() ?? undefined;
-    const title = previewPayload.title ?? t("be_windowDomain.htmlPreviewDefaultTitle");
-    const documentHtml = buildRenderHtmlPreviewShell({
-      html: previewPayload.html,
-      title,
-      allowScripts: previewPayload.allowScripts === true,
-      requiresScripts: previewPayload.requiresScripts === true,
-      warnings: previewPayload.warnings,
-      themeTokens: previewPayload.themeTokens,
-    });
-    const dataUrl = `data:text/html;charset=utf-8,${encodeURIComponent(documentHtml)}`;
-    const win = new BrowserWindow({
-      parent,
-      width: previewPayload.width,
-      height: previewPayload.height,
-      title,
-      icon: resolveAppIconPath(),
-      autoHideMenuBar: true,
-      show: false,
-      webPreferences: {
-        nodeIntegration: false,
-        contextIsolation: true,
-        sandbox: true,
-        webSecurity: true,
-        webviewTag: false,
-        // Keep scripts enabled for the host toolbar; the toggle affects only the untrusted document's sandboxed iframe.
-        javascript: true,
-        partition: RENDER_HTML_PARTITION,
-      },
-    });
-
-    if (typeof win.setMenu === "function") win.setMenu(null);
-    win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
-    win.webContents.on("will-attach-webview", (event) => {
-      event.preventDefault();
-    });
-    win.webContents.on("will-navigate", (event, url) => {
-      if (url !== dataUrl) event.preventDefault();
-    });
-
-    try {
-      await win.loadURL(dataUrl);
-      if (!win.isDestroyed()) showWindowForRuntime(win);
-      return { ok: true, windowId: win.id };
-    } catch (err) {
-      if (!win.isDestroyed()) win.close();
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : "html-preview-load-failed",
-      };
-    }
   });
 }

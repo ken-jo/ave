@@ -54,6 +54,9 @@ const assistant = (content: unknown[] = [{ type: "text", text: "hello" }]) => ({
 });
 const result = (extra = {}) => ({ type: "result", subtype: "success", is_error: false,
   result: "hello", session_id: SESSION, ...extra });
+const partial = (event: Record<string, unknown>, extra = {}) => ({ type: "stream_event", session_id: SESSION, parent_tool_use_id: null, event, ...extra });
+const textPart = (text: string) => partial({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text } });
+const messageStart = partial({ type: "message_start", message: { content: [] } });
 const auth = { loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", subscriptionType: "pro" };
 
 class FakeChild extends EventEmitter {
@@ -316,13 +319,16 @@ describe("CLI conversation boundary", () => {
   it("completes a recorded conversation with metadata before init and between answers", async () => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
     for (const record of recorded.answer) child.send(record); child.close();
-    expect(await done).toEqual([{ type: "text_delta", text: "pong" }, { type: "message_complete", stopReason: "end_turn" }]);
+    expect(await done).toEqual([
+      { type: "reasoning_delta", text: "hm" }, { type: "text_delta", text: "pong" }, { type: "message_complete", stopReason: "end_turn" },
+    ]);
   });
 
   it("keeps every part of a recorded answer that the CLI continued at the output limit", async () => {
     const h = await conversation([TOOL]); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
     for (const record of recorded.continued) child.send(record); child.close();
     expect(await done).toEqual([
+      { type: "reasoning_delta", text: "hm" },
       ...["part1 ", "part2 ", "part3"].map((text) => ({ type: "text_delta", text })), { type: "message_complete", stopReason: "end_turn" },
     ]);
   });
@@ -453,13 +459,16 @@ describe("CLI conversation boundary", () => {
     expect(await failure).toBeInstanceOf(Error); expect(child.kill).toHaveBeenCalledTimes(1); expect(readdirSync(h.runtimeTempDir)).toEqual([]);
   });
 
-  it("bounds actual combined output bytes and queued events", async () => {
-    for (const flood of ["bytes", "events"]) {
+  it("bounds actual combined output bytes", async () => {
+    const megabyte = "x".repeat(1024 * 1024);
+    for (const flood of ["stderr", "complete records", "partial text"]) {
       const h = await conversation(); const failure = rejection(collect(h.runtime.streamTurn("hello")));
       const child = await h.started; child.send(init());
-      if (flood === "bytes") child.stderr.write(Buffer.alloc(CLAUDE_CODE_MAX_OUTPUT_BYTES + 1));
-      else for (let index = 0; index < 300; index++) child.send(assistant());
-      expect(await failure).toBeInstanceOf(Error); expect(child.kill).toHaveBeenCalledTimes(1);
+      if (flood === "stderr") child.stderr.write(Buffer.alloc(CLAUDE_CODE_MAX_OUTPUT_BYTES + 1));
+      else for (let index = 0; index < 9; index++) {
+        child.send(flood === "partial text" ? textPart(megabyte) : assistant([{ type: "thinking", thinking: megabyte }]));
+      }
+      expect(await failure).toMatchObject({ code: "claude-code-operation-failed" }); expect(child.kill).toHaveBeenCalledTimes(1);
     }
   });
 
@@ -522,6 +531,181 @@ describe("CLI conversation boundary", () => {
     const h = await conversation(); const done = collect(h.runtime.streamTurn("hello")); const child = await arrivalBeforeCompletion(h.started, done);
     child.send(init()); child.send(result({ result: "actual final text", stop_reason: "max_tokens" })); child.close();
     expect(await done).toEqual([{ type: "text_delta", text: "actual final text" }, { type: "message_complete", stopReason: "max_tokens" }]);
+  });
+});
+
+// The text a reader has on screen after each event.
+function shownText(events: readonly StreamEvent[]): string {
+  return events.reduce((text, event) => event.type === "text_delta" ? text + event.text : event.type === "text_replaced" ? event.text : text, "");
+}
+
+describe("an answer while it is written", () => {
+  // Records the CLI wrote for a local fake service, from the first request on; the session id is replaced.
+  const recorded = JSON.parse(readFileSync(new URL("./fixtures/claude-code-partial-stream-2.1.351.json", import.meta.url), "utf8")) as
+    Record<"answer" | "continued" | "declinedOnce" | "retried" | "repeatedWhole" | "resumed" | "toolCut" | "gaveUp", { type: string }[]>;
+
+  async function turn(tools: readonly ToolSchema[] = []) {
+    const h = await conversation(tools);
+    const controller = new AbortController();
+    const events: StreamEvent[] = [];
+    const done = (async () => { for await (const event of h.runtime.streamTurn("hello", controller.signal)) events.push(event); return events; })();
+    done.catch(() => undefined);
+    const child = await h.started;
+    child.send(init(tools.length ? [HOST_TOOL] : []));
+    // Sends one record and lets the reader take what it brought.
+    const send = async (record: object) => { child.send(record); await new Promise((next) => setImmediate(next)); await new Promise((next) => setImmediate(next)); };
+    return { ...h, child, events, done, controller, send };
+  }
+
+  it("shows each piece as it arrives and nothing twice, whatever else the partial records hold", async () => {
+    const h = await turn();
+    for (const record of recorded.answer) await h.send(record);
+    h.child.close();
+    expect(await h.done).toEqual([
+      { type: "reasoning_delta", text: "hmm" },
+      ...["one ", "two ", "three ", "four ", "five"].map((text) => ({ type: "text_delta", text })), { type: "message_complete", stopReason: "end_turn" },
+    ]);
+  });
+
+  it.each([
+    ["continued", "aaa bbb ccc ddd"], ["declinedOnce", "some textagain whole answer"], ["retried", "again whole answer"],
+    ["repeatedWhole", "non-stream answer"], ["resumed", "done block again whole answer"], ["toolCut", "say again whole answer"],
+  ] as const)("ends a recorded answer with several requests (%s) with the text the CLI kept", async (name, text) => {
+    const h = await turn(name === "toolCut" ? [TOOL] : []);
+    for (const record of recorded[name]) await h.send(record);
+    h.child.close();
+    expect(shownText(await h.done)).toBe(text);
+    // Only an answer that lost a part on the way takes text back.
+    expect(h.events.some((event) => event.type === "text_replaced")).toBe(["retried", "repeatedWhole", "resumed"].includes(name));
+  });
+
+  it("reports the failure after a part was shown and every repetition failed", async () => {
+    const h = await turn(); const failure = rejection(h.done);
+    for (const record of recorded.gaveUp) await h.send(record);
+    h.child.close(1);
+    expect(shownText(h.events)).toContain("first ");
+    expect(await failure).toMatchObject({ code: "claude-code-operation-failed", reason: expect.stringMatching(/^service-/u) });
+  });
+
+  it.each([
+    ["a part of the record", ["he"], [{ type: "text", text: "hello" }], [{ type: "text_delta", text: "he" }, { type: "text_delta", text: "llo" }]],
+    ["several blocks in one record", ["he", "llo"], [{ type: "text", text: "hel" }, { type: "text", text: "lo" }], [{ type: "text_delta", text: "he" }, { type: "text_delta", text: "llo" }]],
+    ["other text than the record", ["draft"], [{ type: "text", text: "hello" }], [{ type: "text_delta", text: "draft" }, { type: "text_replaced", text: "hello" }]],
+    ["text the record does not have", ["draft"], [{ type: "thinking", thinking: "hm" }], [{ type: "text_delta", text: "draft" }, { type: "reasoning_delta", text: "hm" }, { type: "text_replaced", text: "" }, { type: "text_delta", text: "hello" }]],
+  ])("follows the complete record when the partial records held %s", async (_name, parts, content, expected) => {
+    const h = await turn();
+    for (const part of parts) await h.send(textPart(part));
+    await h.send(assistant(content)); await h.send(result()); h.child.close();
+    expect(await h.done).toEqual([...expected, { type: "message_complete", stopReason: "end_turn" }]);
+  });
+
+  it.each([
+    ["streamed whole", ["Let me ", "see."], "Let me see.", ["Let me ", "see."]],
+    ["streamed in part", ["Let me "], "Let me see.", ["Let me ", "see."]],
+    ["only in the complete record", [], "Let me see.", ["Let me see."]],
+    ["other than the complete record", ["Hm."], "Let me see.", ["Hm."]],
+    ["left out by the service", [""], "", []],
+  ])("shows thinking once: %s", async (_name, parts, complete, shown) => {
+    const h = await turn(); await h.send(messageStart);
+    for (const thinking of parts) await h.send(partial({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking } }));
+    await h.send(partial({ type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "opaque" } }));
+    await h.send(assistant([{ type: "thinking", thinking: complete, signature: "opaque" }]));
+    await h.send(assistant([{ type: "redacted_thinking", data: "opaque" }]));
+    await h.send(textPart("hello")); await h.send(assistant()); await h.send(result()); h.child.close();
+    expect(await h.done).toEqual([
+      ...shown.map((text) => ({ type: "reasoning_delta", text })),
+      { type: "text_delta", text: "hello" }, { type: "message_complete", stopReason: "end_turn" },
+    ]);
+  });
+
+  const thinkingPart = (thinking: string) => partial({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking } });
+  const thinkingRecord = (thinking: string) => assistant([{ type: "thinking", thinking, signature: "opaque" }]);
+  it.each([
+    ["a new message", [thinkingPart("Hm"), messageStart, thinkingPart("Let"), thinkingRecord("Let me")], ["Hm", "Let", " me"]],
+    ["a complete record", [thinkingPart("one"), thinkingRecord("one"), thinkingPart("tw"), thinkingRecord("two")], ["one", "tw", "o"]],
+  ])("completes the thinking that follows %s", async (_name, records, shown) => {
+    const h = await turn(); await h.send(messageStart);
+    for (const record of records) await h.send(record);
+    await h.send(assistant()); await h.send(result()); h.child.close();
+    expect((await h.done).filter(({ type }) => type === "reasoning_delta")).toEqual(shown.map((text) => ({ type: "reasoning_delta", text })));
+  });
+
+  it("takes the text of the result when no complete record came", async () => {
+    const h = await turn(); await h.send(textPart("he")); await h.send(result()); h.child.close();
+    expect(await h.done).toEqual([{ type: "text_delta", text: "he" }, { type: "text_delta", text: "llo" }, { type: "message_complete", stopReason: "end_turn" }]);
+  });
+
+  it("shows the refusal and stops when it follows visible text", async () => {
+    const h = await turn(); const failure = rejection(h.done);
+    await h.send(textPart("some text"));
+    await h.send({ ...assistant([]), message: { content: [], stop_reason: "refusal" }, error: "invalid_request" });
+    expect(h.events).toEqual([{ type: "text_delta", text: "some text" }]);
+    expect(await failure).toMatchObject({ code: "claude-code-request-declined", reason: "service-refusal" });
+  });
+
+  it.each([
+    ["before the session starts", [textPart("a")], "before-init-stream_event"],
+    ["from another session", [init(), { ...textPart("a"), session_id: "another-session" }], "session"],
+    ["from an agent", [init(), { ...textPart("a"), parent_tool_use_id: "toolu_1" }], "stream-agent"],
+    ["after the result", [init(), result(), textPart("a")], "after-result-stream_event"],
+    ["without an event", [init(), { ...textPart("a"), event: "text" }], "stream-event"],
+    ["with text that is no text", [init(), partial({ type: "content_block_delta", delta: { type: "text_delta", text: 1 } })], "stream-event"],
+  ])("refuses a partial record %s", async (_name, records, reason) => {
+    const h = await conversation(); const failure = rejection(collect(h.runtime.streamTurn("hello"))); const child = await h.started;
+    for (const record of records) child.send(record); child.close();
+    expect(await failure).toMatchObject({ code: "claude-code-runtime-incompatible", reason });
+  });
+
+  it("gets no tool call from a partial record, and still holds the real one open", async () => {
+    const h = await turn([TOOL]);
+    await h.send(textPart("I look"));
+    await h.send(assistant([{ type: "text", text: "I look" }]));
+    await h.send(partial({ type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "announced", name: HOST_TOOL, input: {} } }));
+    await h.send(partial({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "{\"path\":\"a\"}" } }));
+    expect(h.events).toEqual([{ type: "text_delta", text: "I look" }]);
+    await h.send(assistant([{ type: "tool_use", id: "announced", name: HOST_TOOL, input: { path: "a" } }]));
+    const answered = vi.fn();
+    void h.bridge.invoke("read_project_file", { path: "a" }).then(answered, answered);
+    expect(await h.done).toEqual([{ type: "text_delta", text: "I look" },
+      { type: "tool_call", id: expect.any(String), name: "read_project_file", input: { path: "a" } }, { type: "message_complete", stopReason: "tool_use" }]);
+    expect(h.child.kill).toHaveBeenCalledTimes(1);
+    expect(answered).not.toHaveBeenCalled();
+  });
+
+  it("stops in mid-answer", async () => {
+    const h = await turn(); const failure = rejection(h.done);
+    await h.send(textPart("first "));
+    h.controller.abort(); h.child.send(textPart("late"));
+    expect(await failure).toMatchObject({ name: "AbortError" });
+    expect(h.events).toEqual([{ type: "text_delta", text: "first " }]);
+    expect(h.child.kill).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not fail on the number or size of partial records, also when they arrive at once", async () => {
+    const h = await turn();
+    const words = Array.from({ length: 2_000 }, (_, index) => `word${index} `);
+    const json = partial({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "x".repeat(4_000) } });
+    const lines = [...words.map(textPart), ...Array.from({ length: 2_500 }, () => json), assistant([{ type: "text", text: words.join("") }]), result()];
+    const output = Buffer.from(lines.map((line) => `${JSON.stringify(line)}\n`).join(""));
+    expect(output.length).toBeGreaterThan(CLAUDE_CODE_MAX_OUTPUT_BYTES);
+    h.child.stdout.write(output); h.child.close();
+    const events = await h.done;
+    expect(shownText(events)).toBe(words.join(""));
+    expect(events.at(-1)).toEqual({ type: "message_complete", stopReason: "end_turn" });
+  });
+
+  it("takes an unfinished block back when the request is repeated, before the new text arrives", async () => {
+    const h = await turn();
+    for (const record of [textPart("draft"), messageStart, textPart("hel"), textPart("lo"), assistant(), result()]) h.child.send(record);
+    h.child.close();
+    await h.done;
+    expect(h.events).toEqual([
+      { type: "text_delta", text: "draft" },
+      { type: "text_replaced", text: "" },
+      { type: "text_delta", text: "hel" },
+      { type: "text_delta", text: "lo" },
+      expect.objectContaining({ type: "message_complete" }),
+    ]);
   });
 });
 
@@ -927,7 +1111,7 @@ describe("Claude Code CLI discovery", () => {
   it("reports unsupported startup options on the first real turn without a synthetic model request", async () => {
     const h = await clientHarness((child, args) => {
       if (args[0] === "auth") { child.send(auth); child.close(); }
-      else { child.stderr.write("error: unknown op"); child.stderr.write("tion '--strict-mcp-config'\n"); child.close(1); }
+      else { child.stderr.write("error: unknown op"); child.stderr.write("tion '--include-partial-messages'\n"); child.close(1); }
     });
     await h.client.verify();
     expect(h.calls.every((call) => call.args[0] === "auth")).toBe(true);

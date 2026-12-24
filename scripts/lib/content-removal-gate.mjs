@@ -1,4 +1,4 @@
-import { isCallExpression, isIdentifier, isImportSpecifier, isObjectLiteralExpression, isPropertyAccessExpression, isPropertyAssignment, isStringLiteral, SyntaxKind } from "typescript/unstable/ast";
+import { isCallExpression, isIdentifier, isImportSpecifier, isObjectLiteralExpression, isPropertyAccessExpression, isPropertyAssignment, isStringLiteral, SyntaxKind } from "typescript/ast";
 
 const PRIMITIVE = "src/marketplace/content/removal.ts";
 const GUARDED = new Set([

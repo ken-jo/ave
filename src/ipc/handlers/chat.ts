@@ -406,6 +406,9 @@ export async function handleChatSend(
   ctx: ChatSendContext,
 ): Promise<ChatSendResult> {
   const { conversationLoop, personaPromptStore } = deps;
+  if (deps.remoteUser !== undefined && ctx.remoteControllerAuthority?.actorId !== deps.remoteUser.actorId) {
+    return { ok: false, error: "remote-user-required" };
+  }
   if (!isRemoteControllerAuthorityCurrent(ctx.remoteControllerAuthority)) {
     return { ok: false, error: "remote-controller-revoked" };
   }

@@ -40,7 +40,6 @@ import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { makeMockWebContents } from "../../__tests__/test-helpers.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
-import { authorizationRequiredStateForOutput } from "../../shared/authorization-required.js";
 import { deferred } from "../../__tests__/support/deferred.js";
 
 
@@ -301,7 +300,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
     }
   });
 
-  it("lifts a live authorization terminal from a resumed child", async () => {
+  it("lets a resumed child go on after a call nobody can approve", async () => {
     const toolRegistry = new ToolRegistry();
     toolRegistry.register(noopTool("noop"));
     const writeExecute = vi.fn(async () => ({ output: "unexpected execution", isError: false }));
@@ -341,7 +340,7 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         { type: "message_complete", stopReason: "tool_use" },
       ],
       [
-        { type: "text_delta", text: "unexpected retry" },
+        { type: "text_delta", text: "told the parent what is missing" },
         { type: "message_complete", stopReason: "end_turn" },
       ],
     ]);
@@ -374,13 +373,9 @@ describe("SubAgentRunner.resume — re-hydration (PR-C)", () => {
         "088760a9-85c1-47e9-b201-49b9749a55c3",
       );
 
-      expect(provider.turnsServed).toBe(2);
+      expect(provider.turnsServed).toBe(3);
       expect(writeExecute).not.toHaveBeenCalled();
-      expect(resumed.stopReason).toBe("authorization-required");
-      expect(authorizationRequiredStateForOutput(resumed.authorizationRequired)).toMatchObject({
-        toolName: "resume_authorization_probe",
-        reason: "approval-surface-unavailable",
-      });
+      expect(resumed).toMatchObject({ stopReason: "end_turn", summary: "told the parent what is missing" });
     } finally {
       restore();
     }

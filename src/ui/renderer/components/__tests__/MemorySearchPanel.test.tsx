@@ -221,6 +221,30 @@ describe("MemorySearchPanel", () => {
     await waitFor(() => expect(screen.getByTestId("memory-retired").textContent).not.toContain("사무실 위치"));
   });
 
+  it("lists what was done while the person was away and undoes one change", async () => {
+    const api = memorySearchPanelApi() as unknown as ReturnType<typeof makeMockAveApi>["api"];
+    const at = "2026-12-23T01:00:00.000Z";
+    const profile = { id: "aaaaaaaa-1111-4111-8111-111111111111", at, kind: "preferences" as const, added: ["짧게 답하기"], removed: ["길게 답하기"] };
+    const overview = { id: "bbbbbbbb-1111-4111-8111-111111111111", at, kind: "overview" as const, scope: "global" as const, sourceCount: 16 };
+    let summaries: object = { ...summariesForNotes([]), idleWork: [profile, overview] };
+    Object.assign(api, {
+      memoryGetSummaries: vi.fn(async () => summaries),
+      memoryUndo: vi.fn(async () => {
+        summaries = { ...summariesForNotes([]), idleWork: [{ ...profile, undone: true }, overview] };
+        return { ok: true, undone: "idle-work" };
+      }),
+    });
+    render(<MemorySearchPanel api={api as unknown as AveApi} project={PROJECT} onAskAveToFix={noFix} />);
+    const section = await screen.findByTestId("memory-idle-work");
+    expect(within(section).getByText("자리를 비운 동안 한 일 (2개)")).toBeTruthy();
+    expect(section.textContent).toContain("− 길게 답하기");
+    expect(section.textContent).toContain("전역 메모리 16개의 요약을 새로 만듦");
+    await setupUser().click(within(section).getByRole("button", { name: "되돌리기: 내 프로필을 새로 씀" }));
+    expect(api.memoryUndo).toHaveBeenCalledWith(profile.id);
+    expect((await screen.findByTestId("memory-panel-toast")).textContent).toContain("되돌렸어요");
+    await waitFor(() => expect(screen.getAllByTestId("memory-idle-work-row")[0]?.textContent).toContain("되돌림"));
+  });
+
   it("does not label an unscoped legacy note as global", async () => {
     const api = memorySearchPanelApi();
     const note = { filename: "legacy.md", title: "이전 기억", content: "이전 형식의 본문", updatedAt: OLD };

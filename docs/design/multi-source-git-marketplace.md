@@ -1304,6 +1304,8 @@ keeps its own rules (§11).
        configuration chose it. A literal proxy address is its own one
        answer, judged the same way (IPv4-mapped and NAT64 forms included).
      - Any other PAC kind fails `SOURCE_UNREACHABLE` reason `proxy`.
+     - A proxy entered in Ave is used instead of the PAC answer, with its user
+       name and password; it fails with reason `entered-proxy`.
      - Beyond a proxy that resolves the target itself, the proxy is trusted.
        `trusted-proxy.test.ts` pins that boundary.
    - **git over http(s)**:
@@ -1770,7 +1772,7 @@ Environment (both modes):
 
 Config flags: `-c protocol.file.allow=never -c submodule.recurse=false
 -c core.fsmonitor=false -c core.hooksPath=<empty dir> -c http.followRedirects=false
--c http.proxy=<PAC> -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false
+-c http.proxy= (no proxy; an address goes into GIT_CONFIG_KEY_0/VALUE_0) -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.required=false
 -c gc.auto=0 -c maintenance.auto=false` (automatic gc could prune a commit that
 an install still references once the pin has moved on), plus
 `-c credential.helper=` on a call that answers with a stored token (below).
@@ -2298,8 +2300,8 @@ otherwise requires explicit approval and locks user-policy editing; see
 | `ave:marketplace:sources:reveal` | `id` (a folder source's; never a path) | `null`, after the shell shows the folder |
 | `ave:marketplace:catalog:list` | `{ kind?; sourceId?; query?; installedOnly? }` | `CatalogRow[]` |
 | `ave:marketplace:package:detail` | `PackageKey` | `PackageDetail` (versions, compatibility, provenance, authority, rung preview) |
-| `ave:marketplace:install:plan` | `PackageKey & { version? }` | `InstallPlan` (includes `snapshotCommit`, `versionCommit`) |
-| `ave:marketplace:install:execute` | `{ planId }` | `InstallResult` |
+| `ave:marketplace:install:plan` | `PackageKey & { version? }` | `InstallPlan` (includes `snapshotCommit`, `versionCommit`; for an extension, `backgroundWork` read from the staged package, which the plan keeps for the install) |
+| `ave:marketplace:install:execute` | `(planId, componentConsents?, shownBackgroundWork?)` | `InstallResult`; the shown `backgroundWork.reviewSha256` approves that background work, and without it none is approved |
 | `ave:marketplace:update:plan` | `PackageKey` | `UpdatePlan` (commit range, authority delta, pending rewrite) |
 | `ave:marketplace:uninstall` | `PackageKey` | `UninstallResult` |
 | `ave:marketplace:direct:preview` | `{ input; subdir?; ref? } \| { serverJson: string } \| { mcpConfig: string }` | `DirectPackagePreview` |

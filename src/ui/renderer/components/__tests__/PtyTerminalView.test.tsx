@@ -18,6 +18,7 @@ import { resetMainLayoutRestoreForTest, stageRestoredLayout, terminalCwd } from 
 import { surfaceMountLocation } from "../../preview/surface-mounts.js";
 import { disposeLiveTerminal, requestTerminalFocus, stageTerminalCommand } from "../../preview/live-terminal-registry.js";
 import { useMainSurfaces } from "../../preview/main-surfaces.js";
+import { MAIN_WINDOW_ROLE_QUERY_KEY, REMOTE_MAIN_WINDOW_ROLE } from "../../../../shared/main-window-role.js";
 import { terminalClipboardAction } from "../terminal-keys.js";
 import { ThemeProvider, useTheme } from "../../theme/ThemeProvider.js";
 import { DEFAULT_APPEARANCE } from "../../../../shared/appearance-settings.js";
@@ -2064,5 +2065,24 @@ describe("copy and paste keys off macOS", () => {
         expect.objectContaining({ tabId: "terminal:71", lane: "manual" }), "pasted text",
       ));
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("leaves the paste key to the browser on the screen of an opened computer, which may not read the clipboard", async () => {
+    vi.stubGlobal("navigator", { ...navigator, userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", clipboard: { readText: vi.fn() } });
+    window.history.replaceState(null, "", `?${MAIN_WINDOW_ROLE_QUERY_KEY}=${REMOTE_MAIN_WINDOW_ROLE}`);
+    try {
+      const { api } = makeMockAveApi();
+      const terminal = terminalApi();
+      render(<PtyTerminalView api={{ ...api, terminal } as never} location="pane:a" tabId="terminal:72" tabLabel="Terminal" />);
+      await waitFor(() => expect(terminal.spawn).toHaveBeenCalledTimes(1));
+      const event = new KeyboardEvent("keydown", { key: "v", ctrlKey: true, cancelable: true });
+      // False keeps ^V from the shell; the default, a paste event, still happens.
+      expect(offerKey(fakeTerm(), event)).toBe(false);
+      expect(event.defaultPrevented).toBe(false);
+      expect(navigator.clipboard.readText).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(null, "", "/");
+      vi.unstubAllGlobals();
+    }
   });
 });

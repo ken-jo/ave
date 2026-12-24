@@ -1,6 +1,6 @@
 /** Compare approved command analysis with real interactive shells using recording shims and temporary homes.
  * Every executed command must match the classifier's literal words or expansion head; command-not-found handlers must be refused before typing. */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { open } from "node:fs/promises";
 import { basename, join } from "node:path";
@@ -375,7 +375,10 @@ function makeRig(root: string, shimNames: ReadonlySet<string>): Rig {
     "exit 0",
     "",
   ].join("\n"), { mode: 0o755 });
-  for (const name of shimNames) symlinkSync(shim, join(shims, name));
+  for (const name of shimNames) {
+    // Where names ignore case, the shim of `a` already answers for `A`.
+    if (!existsSync(join(shims, name))) symlinkSync(shim, join(shims, name));
+  }
   return { root, box, shims, calls };
 }
 
@@ -780,7 +783,8 @@ async function openSession(shellPath: string, rig: Rig, promptTokens?: string): 
 const BASH = TERMINAL_TEST_MODERN_BASH;
 const ZSH = TERMINAL_TEST_ZSH;
 const SHELLS = [ZSH, BASH].filter((path): path is string => path !== undefined);
-const SESSIONS_PER_SHELL = 1;
+// Two shorter sessions: one that has run about 1,770 of these commands can stop answering at `time x=1`, whatever ran before.
+const SESSIONS_PER_SHELL = 2;
 
 function hasBackgroundJob(command: string): boolean {
   const analysis = analyzeShell(command, "bash");

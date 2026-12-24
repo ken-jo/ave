@@ -1,3 +1,4 @@
+import { commandRefusedFromAfar } from "../components/slash-picker-data.js";
 import {
   useCallback,
   useRef,
@@ -29,6 +30,7 @@ import {
   findSessionByIdPrefix,
 } from "../../../shared/session-lookup.js";
 import type { TranslateFn } from "../../../i18n/translate.js";
+import { keepForNextComposer } from "../state/refused-conversation-drafts.js";
 import { parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { imageInputRecoveryMessage } from "../../../shared/model-capability-settings.js";
@@ -220,6 +222,10 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       // classification.
 
       if (mode === "default" && !opts?.preserveComposer) {
+        if (commandRefusedFromAfar(trimmed)) {
+          notifyRefused();
+          return;
+        }
         if (await handleCompactCommand(trimmed)) {
           if (debugStreamEnabled) debugLog("handleAsk", "skip:compact-command-handled");
           setQuestion("");
@@ -364,8 +370,8 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       }
       const pluginPromptId = mode === "plugin-prompt" ? opts?.pluginPromptId : undefined;
       // The send resolves when its turn ends; the turn's first frame says the host took it.
-      const sendRequestId = mode === "default" && opts?.onAccepted ? crypto.randomUUID() : undefined;
-      const stopAdmissionWatch = sendRequestId === undefined ? undefined : api.onChatStream((event) => {
+      const sendRequestId = mode === "default" ? crypto.randomUUID() : undefined;
+      const stopAdmissionWatch = sendRequestId === undefined || !opts?.onAccepted ? undefined : api.onChatStream((event) => {
         if (event.type === "user_message" && event.sendRequestId === sendRequestId) notifyAccepted();
       });
       try {
@@ -397,6 +403,8 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
         notifyRefused();
         if (activeRequestRef.current !== request) return;
         const restoreDraft = interactiveComposerSend;
+        if (restoreDraft && err instanceof ChatSendRefusedError && err.code === "session-mismatch"
+          && keepForNextComposer(currentSessionId, q, draftAttachments)) return;
         if (currentSessionIdRef.current !== currentSessionId) {
           if (restoreDraft) {
             const parked = takeComposerDraft(currentSessionId);

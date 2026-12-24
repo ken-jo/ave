@@ -26,13 +26,15 @@ vi.mock("electron", () => ({
     }),
   },
   dialog: {
+    showSaveDialog: vi.fn(async () => ({ canceled: false, filePath: "/tmp/export.json" })),
     showOpenDialog: vi.fn(async () => ({ canceled: dialogState.canceled, filePaths: dialogState.filePaths })),
   },
 }));
 
-// Read stat and contents from the same file handle to avoid a path-swap race.
+// Exporting puts the file where the next import reads it. Read stat and contents from the same file handle to avoid a path-swap race.
 vi.mock("node:fs/promises", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:fs/promises")>(),
+  writeFile: vi.fn(async (_path: string, text: string) => { fsState.text = text; fsState.size = Buffer.byteLength(text); }),
   open: vi.fn(async () => {
     if (fsState.statThrows) throw new Error("ENOENT");
     return {
@@ -120,6 +122,22 @@ beforeEach(() => {
 });
 
 describe("ave:chat:import — success round-trip", () => {
+  it.each([
+    ["signed thinking", { thinkingBlocks: [{ thinking: "I look first.", signature: "sig" }] }],
+    ["reasoning that its vendor wants back", { thoughtVendor: "deepseek" }],
+  ])("imports what Ave exported from a conversation with %s, without that field", async (_case, field) => {
+    const deps = await setup();
+    const row = { role: "assistant", content: "Reading.", thought: "I look first.", toolCalls: [{ id: "call_1", name: "read_file", input: { path: "a" } }] };
+    deps.conversationLoop.getHistory = vi.fn(() => ({ getMessages: () => [
+      { role: "user", content: "Read it" }, { ...row, ...field, meta: { createdAt: 1 } }, { role: "tool_result", toolUseId: "call_1", content: "ok" },
+    ] }));
+    expect(await invokeRegisteredHandler<Promise<unknown>>(handlers, "ave:chat:export", "json")).toMatchObject({ ok: true });
+    expect(fsState.text).toContain(Object.keys(field)[0]);
+    expect(await invoke()).toMatchObject({ ok: true, messageCount: 3 });
+    expect(deps.memoryManager.sessions.saveImportedSession.mock.calls[0]).toContainEqual(
+      [{ role: "user", content: "Read it" }, row, { role: "tool_result", toolUseId: "call_1", content: "ok" }]);
+  });
+
   it("imports a valid export as a BRAND-NEW session (never the original id)", async () => {
     const deps = await setup();
     setFile(validExport);

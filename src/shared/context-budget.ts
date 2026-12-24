@@ -40,6 +40,12 @@ function reservedUsableContext(contextWindow: number): number {
   return Math.max(contextWindow - 40_000, Math.floor(contextWindow * 0.8));
 }
 
+/** The output limit of a compaction summary: an eighth of the window, from 1,200 to 4,000 tokens. The rest is for the request,
+ * which can be 1.6 times its estimate in dense Korean. An unknown window may be a small local model's, so it gets the least. */
+export function getSummaryOutputLimit(contextWindow: number, source: ContextWindowSource | "subscription-fallback"): number {
+  return source === "fallback" ? 1_200 : Math.min(4_000, Math.max(1_200, Math.floor(contextWindow / 8)));
+}
+
 /** A valid prompt cap independently bounds usable capacity even when the context window is larger. */
 function promptCap(inputLimit: number | undefined): number {
   return typeof inputLimit === "number" && Number.isSafeInteger(inputLimit) && inputLimit > 0 ? inputLimit : Number.POSITIVE_INFINITY;
@@ -142,7 +148,8 @@ export function resolveModelRetirement(params: {
     && listingJudgesRetirement(params.vendor, params.baseUrl)
     && listingCanProveRetirement(listing, hit.model.releaseDate)) {
     const wanted = model.toLowerCase();
-    if (!listing.models.some((id) => id.toLowerCase() === wanted)) return "unlisted";
+    const listed = [...listing.models, ...(listing.modelEntries ?? []).map((entry) => entry.id)];
+    if (!listed.some((id) => id.toLowerCase() === wanted)) return "unlisted";
   }
   return hit?.model.status === "deprecated" ? "catalog-deprecated" : undefined;
 }
@@ -436,10 +443,24 @@ export function resolveReasoningSupport(params: {
   return reportedEfforts?.length ? { supported: true, source: "endpoint-report", efforts: reportedEfforts } : undefined;
 }
 
+/** Whether a request may switch reasoning off: the endpoint's list, then the catalog's switch or levels. Undefined when
+ * neither says it, as for a model that is only known to reason. */
+export function resolveReasoningCanBeOff(params: {
+  vendor: string; model: string; reported?: boolean; catalogModel?: string; baseUrl?: string;
+}): boolean | undefined {
+  if (params.reported !== undefined) return params.reported;
+  const stated = catalogModelFor(params.vendor, params.model, params.catalogModel, params.baseUrl)?.model.reasoning;
+  return stated?.toggle === true ? true : stated?.effort?.includes("none");
+}
+
 /** Capability facts resolved for one route; absent fields stay unknown. */
 export interface RouteModelCapabilities extends RouteInputModalities {
   readonly toolCall?: ResolvedToolCallSupport;
   readonly reasoning?: ResolvedReasoningSupport;
+  readonly reasoningCanBeOff?: boolean;
+  /** The endpoint's list states that the model answers in a given JSON schema. The catalog does not decide it: it
+   * describes the model, and an endpoint without the schema form refuses the request. */
+  readonly answersInSchema?: true;
 }
 
 export interface RouteContextWindow extends ResolvedContextWindow, RouteModelCapabilities {
@@ -546,6 +567,13 @@ export function resolveContextWindowForRoute(
     ...(catalogModel !== undefined ? { catalogModel } : {}),
     ...(address.baseUrl !== undefined ? { baseUrl: address.baseUrl } : {}),
   });
+  const reasoningCanBeOff = resolveReasoningCanBeOff({
+    vendor: llm.provider,
+    model,
+    ...(entry?.reasoningCanBeOff !== undefined ? { reported: entry.reasoningCanBeOff } : {}),
+    ...(catalogModel !== undefined ? { catalogModel } : {}),
+    ...(address.baseUrl !== undefined ? { baseUrl: address.baseUrl } : {}),
+  });
   const imageTokenRoute = resolveImageTokenRoute({
     vendor: llm.provider,
     model,
@@ -565,6 +593,8 @@ export function resolveContextWindowForRoute(
     ...(inputModalities !== undefined ? { inputModalities } : {}),
     ...(toolCall !== undefined ? { toolCall } : {}),
     ...(reasoning !== undefined ? { reasoning } : {}),
+    ...(reasoningCanBeOff !== undefined ? { reasoningCanBeOff } : {}),
+    ...(entry?.supportedParameters?.includes("structured_outputs") ? { answersInSchema: true as const } : {}),
     imageTokenRoute,
   };
 }

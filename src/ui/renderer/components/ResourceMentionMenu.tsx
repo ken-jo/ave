@@ -9,6 +9,7 @@ import type { ResourceMentionItem } from "../hooks/use-resource-mention.js";
 
 interface ResourceMentionMenuProps {
   open: boolean;
+  limitReached: boolean;
   items: ResourceMentionItem[];
   activeIndex: number;
   anchorRef: RefObject<HTMLTextAreaElement | null>;
@@ -18,6 +19,7 @@ interface ResourceMentionMenuProps {
 
 export function ResourceMentionMenu({
   open,
+  limitReached,
   items,
   activeIndex,
   anchorRef,
@@ -27,19 +29,19 @@ export function ResourceMentionMenu({
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const anchor = useCaretAnchoredBox({
-    open,
+    open: open || limitReached,
     anchorRef,
     listRef,
     activeIndex,
     itemCount: items.length,
   });
 
-  if (!open || !anchor || items.length === 0) return null;
+  if (!anchor || (!open && !limitReached)) return null;
 
   return createPortal(
     <div
       data-testid="resource-mention-menu"
-      role="listbox"
+      role={open ? "listbox" : undefined}
       className="fixed z-50 max-h-72 overflow-y-auto rounded-lg bg-popover p-1 text-popover-foreground shadow-[var(--elevation-floating)] scrollbar-thin"
       style={{ left: anchor.left, width: anchor.width, bottom: anchor.bottom }}
       ref={listRef}
@@ -100,7 +102,12 @@ export function ResourceMentionMenu({
         the icon does not change what this sentence says. A fixed "Enter attaches the
         resource" is simply false while a template row is selected.
       */}
-      <div
+      {limitReached ? (
+        <div role="status" className="px-2 py-1.5 text-tiny text-muted-foreground" data-testid="resource-mention-limit">
+          {t("fileSearch.limitReached")}
+        </div>
+      ) : null}
+      {open ? <div
         className="px-2 pb-1 pt-1.5 text-tiny text-muted-foreground"
         data-testid="resource-mention-hint"
       >
@@ -109,7 +116,7 @@ export function ResourceMentionMenu({
           : items[activeIndex]?.target.kind === "file"
             ? "composer.fileMentionHint"
             : "composer.resourceMentionHint")}
-      </div>
+      </div> : null}
     </div>,
     document.body,
   );

@@ -3,6 +3,7 @@ import { createDynamicTool, toolSessionId, type Tool } from "./base.js";
 import {
   exactToolScope,
   PARENT_ALL_TOOL_SCOPE,
+  type SubAgentActivityUpdate,
   type SubAgentRunner,
   type SubAgentSpawnResult,
   type SubAgentToolScope,
@@ -27,10 +28,6 @@ import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { resolveSubAgentCeilingMs } from "../shared/tool-timeout-policy.js";
 import { SUBAGENT_MAX_ROUNDS_DEFAULT } from "../shared/subagent-policy.js";
 import { isDeterministicProviderRequestRejection } from "../engine/llm/error-classifier.js";
-import {
-  authorizationRequiredStateForOutput,
-  issueAuthorizationRequiredControl,
-} from "../shared/authorization-required.js";
 
 function spawnFailure(error: string, state: "rejected" | "error" = "rejected") {
   return {
@@ -314,13 +311,14 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
               ...promptPayload,
             });
           },
-          onActivity: (u: { entries: ChatEntry[]; toolCallCount: number }) =>
+          onActivity: (u: SubAgentActivityUpdate) =>
             emit({
               spawnId,
               type: "activity" as const,
               taskState: projectSubAgentRunState("running"),
               entries: u.entries,
               toolCallCount: u.toolCallCount,
+              model: u.model,
               ...promptPayload,
               ...linkedPayload(),
             }),
@@ -339,6 +337,10 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
           toolScope,
           profileModel: profile?.model,
           profileMode: profile?.mode,
+          // The taint of memory writes covers this turn alone; the parent may repeat what it read in an earlier one.
+          delegatedTask: {
+            text: instructions, fromOutside: ctx.metadata?.memoryWriteTainted !== false || ctx.metadata?.earlierOutsideContent !== false,
+          },
         };
         const activePluginIds = ctx.metadata?.activePluginIds;
         const run = async () => stageSpawn
@@ -444,22 +446,6 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
         const result = await run();
         // FAILED and REJECTED remain errors even when runTurn returns a result.
         const { taskState, status } = emitTerminalFrame(result);
-        const authorizationRequired = authorizationRequiredStateForOutput(
-          result.authorizationRequired,
-        );
-        if (authorizationRequired) {
-          return {
-            output: JSON.stringify({
-              error: "sub-agent requires user authorization",
-              taskState,
-              stopReason: "authorization-required",
-            }),
-            isError: true,
-            authorizationRequired: issueAuthorizationRequiredControl(
-              authorizationRequired,
-            ),
-          };
-        }
         if (status === "error") {
           // Preserve the same child for authorized resume failures; only transient causes invite identical retries.
           // Host refusals are permanent, while deterministic remote rejection requires changed request conditions.
