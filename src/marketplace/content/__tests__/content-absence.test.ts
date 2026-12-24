@@ -168,7 +168,10 @@ describe("content inventory loss", () => {
     };
     const withHome = async (body: () => Promise<void>) => {
       if (process.platform === "win32") await fixture.bootStore();
-      else vi.stubEnv("AVE_HOME", fixture.root);
+      else {
+        vi.stubEnv("AVE_HOME", fixture.root);
+        await fs.mkdir(join(fixture.root, "config"), { recursive: true, mode: 0o700 });
+      }
       try {
         await body();
       } finally {
@@ -309,7 +312,8 @@ describe("content inventory loss", () => {
     it.each([
       ["a document that does not parse", "corrupt", "{", "unavailable"],
       ["a document that is no object", "corrupt", "[]", "unavailable"],
-      ["selections that do not read", "recovery", JSON.stringify({ marketplace: { contentSelections: { "provider:fixture-router": 1 } } }), "unavailable"],
+      // Only Windows drops selections that do not read; elsewhere they stay in the settings, so their backup is not damaged.
+      ["selections that do not read", "recovery", JSON.stringify({ marketplace: { contentSelections: { "provider:fixture-router": 1 } } }), process.platform === "win32" ? "unavailable" : "verified"],
       ["whole settings under the old name", "corrupt", "{}", "verified"],
       ["whole settings", "recovery", "{}", "verified"],
     ])("reads a stored marker beside a backup of %s", (_backup, kind, bytes, status) => withHome(async () => {
