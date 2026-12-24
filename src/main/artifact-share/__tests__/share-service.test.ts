@@ -27,7 +27,7 @@ function tunnelInProcess() {
   const start = vi.fn(async (asked: { port: number }): Promise<NgrokTunnel> => {
     port = asked.port;
     const stopped = new Promise<{ reason: "stopped" | "died" }>((resolve) => { settle = resolve; });
-    return { publicBaseUrl: "https://made-up.example", stopped, stop: async () => settle({ reason: "stopped" }) };
+    return { publicBaseUrl: "https://made-up-1.example", stopped, stop: async () => settle({ reason: "stopped" }) };
   });
   const stop = vi.fn(async () => settle({ reason: "stopped" }));
   return { start, stop, die: () => settle({ reason: "died" }), port: () => port };
@@ -41,7 +41,7 @@ function running(service: ArtifactShareService): Extract<ArtifactShareSnapshot, 
 
 function visit(port: number, path: string, typed?: string): Promise<number | "closed"> {
   return new Promise((resolve) => {
-    const sent = httpRequest({ host: "127.0.0.1", port, path, method: typed === undefined ? "GET" : "POST", headers: { host: "made-up.example", origin: "https://made-up.example" } },
+    const sent = httpRequest({ host: "127.0.0.1", port, path, method: typed === undefined ? "GET" : "POST", headers: { host: "made-up-1.example", origin: "https://made-up-1.example" } },
       (response) => { response.resume().on("end", () => resolve(response.statusCode ?? 0)); });
     sent.on("error", () => resolve("closed"));
     sent.end(typed === undefined ? undefined : `n=${typed}`);
@@ -196,7 +196,7 @@ describe("artifact share", () => {
     await service.stop();
     expect(logged.length).toBeGreaterThan(0);
     const written = JSON.stringify(logged);
-    for (const secret of [number, "made-up.example", new URL(url).pathname, '"Page"']) expect(written).not.toContain(secret);
+    for (const secret of [number, "made-up-1.example", new URL(url).pathname, '"Page"']) expect(written).not.toContain(secret);
   });
 
   it("shares through a stand-in ngrok from the click to the stop", async () => {

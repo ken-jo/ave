@@ -7,9 +7,13 @@ import { onTestFinished, vi } from "vitest";
 import { configureHostResources } from "../../main/host-resources.js";
 import { findHostProgram } from "../../shared/host-program-path.js";
 
-export const FAKE_PUBLIC_URL = "https://made-up.example";
+const ADDRESS = "https://made-up.example";
+/** What the first opening of a stand-in gets; the next one gets another. */
+export const FAKE_PUBLIC_URL = "https://made-up-1.example";
 
 interface FakeNgrokOptions {
+  /** The same address at each opening. */
+  readonly isAddressFixed?: boolean;
   /** False: it runs and never says that a tunnel is open. */
   readonly opens?: boolean;
   /** The number of the documented ngrok error it ends with. */
@@ -27,7 +31,7 @@ export async function fakeNgrok({ startTimeoutMs = 15_000, opens = true, ...beha
   onTestFinished(() => rmSync(directory, { recursive: true, force: true, maxRetries: 5 }));
   const reportPath = join(directory, "report.json");
   const optionsPath = join(directory, "options.json");
-  writeFileSync(optionsPath, JSON.stringify({ ...behaviour, opens, reportPath, publicUrl: FAKE_PUBLIC_URL }));
+  writeFileSync(optionsPath, JSON.stringify({ ...behaviour, opens, reportPath, publicUrl: ADDRESS }));
   const script = fileURLToPath(new URL("./fake-ngrok-program.mjs", import.meta.url));
   return {
     program: {
