@@ -6,7 +6,7 @@ import type { UserOwnedSurfaceChoice } from "../../../../shared/permissions-even
 import { canonicalStringify } from "../../../../shared/canonical-json.js";
 import type { ApprovalDecisionExtras } from "../../hooks/use-approval.js";
 import type { ApprovalChoice, ApprovalRequest } from "../../types.js";
-import { isDarwin } from "../../api-client.js";
+import { keyboardPlatform } from "../../utils/host-platform.js";
 
 /** The pipeline's reasons for a user-owned-surface card that are fixed sentences: shown in the user's language by code. Any other reason (a rule's own text, an exfiltration
  * finding) is the host's and is shown as sent. */
@@ -55,7 +55,7 @@ export function UserOwnedSurfaceApprovalCard({ request, conversationLabel, inter
     if (allow) onDecide("allow-once", undefined, { userOwnedSurfaceChoice: selection });
     else onDecide("deny-once");
   };
-  const darwin = isDarwin();
+  const darwin = keyboardPlatform() === "darwin";
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.target !== document.activeElement || event.repeat || event.nativeEvent.isComposing) return;
     const acceptModifier = darwin ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;

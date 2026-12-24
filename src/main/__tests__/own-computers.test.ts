@@ -67,7 +67,7 @@ function tailnet() {
   });
   return {
     clock, call, proxy, originOf, statusFor, nodes, ports,
-    async host(name: string, { route = proxy, environment = true, offered = true }: { route?: SendToOwnComputer; environment?: boolean; offered?: boolean } = {}) {
+    async host(name: string, { route = proxy, environment = true }: { route?: SendToOwnComputer; environment?: boolean } = {}) {
       const root = mkdtempSync(join(tmpdir(), "ave-own-computer-"));
       cleanups.push(() => cleanupTmpDir(root));
       const nodeId = `n${name}CNTRL`;
@@ -83,7 +83,7 @@ function tailnet() {
       const records = await openOwnComputerRecords(namespace);
       const computers = async () => ownComputersFromStatus(statusFor(nodeId));
       const receiver = createOwnComputerReceiver({
-        records, computers, now, offersEnvironment: environment && offered,
+        records, computers, now,
         ownerActorId: () => { const login = runtime.authorizer.currentOwnerLogin(); return login === null ? null : runtime.authorizer.actorIdFor(login); },
       });
       const sender = createOwnComputerSender({ records, computers, secrets, send: route, now, wait: () => new Promise((done) => setTimeout(done, 5)) });
@@ -111,7 +111,10 @@ function tailnet() {
         return target && call(new URL(target.origin).hostname.split(".")[0] ?? "", request.path, request.body, { authorization: `Bearer ${target.key}`, "a2a-version": "1.0" }, request.method).catch(() => null);
       };
       const sent = createOwnComputerJobClient({ send: sentOver });
-      const admission = createRemoteEnvironmentAdmission({ receiver, now });
+      const admission = createRemoteEnvironmentAdmission({
+        receiver, now,
+        ownerNow: async () => { const login = runtime.authorizer.currentOwnerLogin(); return login === null ? null : runtime.authorizer.actorIdFor(login); },
+      });
       records.subscribe(admission.refresh);
       const address: { origin: string | null } = { origin: originOf(name) };
       const answer: RemoteEnvironmentIngress["answer"] = async (_req, res, { path, session }) => {
@@ -927,14 +930,13 @@ describe("opening a paired computer", () => {
   it("asks once on the opened computer when it was paired before a card said what opening means", async () => {
     const net = tailnet();
     const laptop = await net.host("laptop");
-    const office = await net.host("office", { offered: false });
+    const office = await net.host("office");
     const { done, waiting } = await bothScreens(laptop, office);
-    expect(waiting.environment).toBe(false);
     await office.receiver.allow(waiting.id);
     await done;
     const id = laptop.records.current().outgoing[0]?.id ?? "";
     const pairingId = office.records.current().incoming[0]?.id ?? "";
-    expect(office.records.current().incoming[0]).not.toHaveProperty("environment");
+    await office.records.change({ incoming: office.records.current().incoming.map(({ environment: _asked, ...before }) => before) });
     expect(office.receiver.environmentRequest()).toBeNull();
     await expect(office.receiver.allowEnvironment(pairingId)).resolves.toBe(false);
 
@@ -966,6 +968,20 @@ describe("opening a paired computer", () => {
     expect(await call(fromPage)).toBe(403);
     expect(await call({ ...fromPage, "sec-fetch-site": "cross-site", "x-ave-page": pageToken })).toBe(403);
     expect(await call({ ...fromPage, origin: "https://elsewhere.example", "x-ave-page": pageToken })).toBe(403);
+  });
+
+  it("takes the voucher for a press from the other computer's main process alone", async () => {
+    const { office, enter } = await opened();
+    const { cookie } = await enter();
+    const press = (headers: Record<string, string>, path = "pressed", method = "POST") =>
+      browse(office.port, `/environment/${path}`, { cookie, ...headers }, method).then(({ status }) => status);
+    const fromMain = { "sec-fetch-site": "none", "sec-ave-press": "1" };
+    expect(await press(fromMain)).toBe(200);
+    // A page can send neither; without the session, for another path or as a page's own request it opens nothing.
+    expect(await press({ "sec-fetch-site": "none" })).toBe(403);
+    expect(await press({ ...fromMain, ...fromPage })).toBe(403);
+    expect(await press(fromMain, "call")).toBe(403);
+    expect(await press({ ...fromMain, cookie: "" })).toBe(401);
   });
 
   it.each(["here", "there"])("ends with the pairing, cut off %s", async (side) => {

@@ -15,7 +15,7 @@ import {
   isTemplateExpression,
   isVariableDeclaration,
   SyntaxKind,
-} from "typescript/unstable/ast";
+} from "typescript/ast";
 import { parseSourceFiles } from "./lib/ts7-ast.mjs";
 
 const rootArgIndex = process.argv.indexOf("--root");
@@ -40,6 +40,7 @@ const TARGETS = [
   "src/mcp-app-preload.ts",
   // This sandboxed preload also lives outside the scanned preload directory.
   "src/floating-dock-preload.ts",
+  "src/remote-environment-relay-preload.ts",
   "src/boot/bootstrap-status.ts",
   "src/boot/plugins.ts",
   "src/boot/steps/post-boot.ts",

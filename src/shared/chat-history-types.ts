@@ -22,6 +22,8 @@ export interface RestoredSubAgentRow {
 export interface LiveChatHistory {
   /** Only the in-flight replay on this surface. The messages already reflect any accepted replacement. */
   replay?: { streamId: number; state: "pending" | "accepted" };
+  /** What a running answer has shown since its last finished step, for a tile that opens the conversation now. */
+  live?: { readonly streamId: number; readonly frames: readonly Record<string, unknown>[] };
   sessionId: string;
   sessionTitle?: string;
   sessionKind: SessionKind;
@@ -79,4 +81,12 @@ export interface ChatNewOptions {
   preserveResumeTarget?: boolean;
   /** The composer's project chooser replaces an empty chat; the model picked there goes along. */
   keepsPickedModel?: boolean;
+}
+
+/** A tile lost its conversation to another one, or got one that was shown elsewhere. */
+export interface ChatGroupMoved {
+  readonly chatGroupId: string;
+  readonly sessionId: string;
+  /** Set for the tile that lost it: the paired computer that has it now, null for the computer it runs on. */
+  readonly movedTo?: { readonly computer: string | null };
 }

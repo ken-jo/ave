@@ -136,8 +136,8 @@ afterEach(() => {
 });
 
 describe("PluginConfigTab", () => {
-  it.each(["MacIntel", "Linux x86_64"])("skips the Doctor capability query on %s", (platform) => {
-    vi.spyOn(window.navigator, "platform", "get").mockReturnValue(platform);
+  it.each(["Macintosh", "X11; Linux x86_64"])("skips the Doctor capability query on %s", (platform) => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(platform);
     const sandboxCapability = vi.fn(async () => ({}));
     Object.assign(window.ave, { permission: { sandboxCapability } });
 
@@ -147,7 +147,7 @@ describe("PluginConfigTab", () => {
   });
 
   it("shows the Windows home permissions Doctor entry even when no plugins are installed", async () => {
-    vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Win32");
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("Windows NT 10.0");
     stubPluginCards(vi.fn(async () => []));
     const path = "C:\\Users\\example\\.ave";
     const explicitSid = "S-1-5-21-1000";

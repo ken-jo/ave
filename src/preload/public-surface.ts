@@ -19,7 +19,7 @@ import type {
   ContinueAuthority,
   UserKeyboardIntentSnapshot,
 } from "../shared/chat-origin.js";
-import type { ChatNewOptions, ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../shared/chat-history-types.js";
+import type { ChatGroupMoved, ChatNewOptions, ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../shared/chat-history-types.js";
 import type { SubAgentTranscriptRequest, SubAgentTranscriptResult } from "../shared/subagent-transcript.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery, SessionListResult } from "../shared/session-lookup.js";
 import type { ChatStreamEvent } from "../lib/chat-stream-state.js";
@@ -136,6 +136,13 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       : ipcRenderer.invoke(CHANNELS.chat.new, project, chatGroupId, options),
   chatSessions: async (opts?: SessionListQuery) =>
     ipcRenderer.invoke(CHANNELS.chat.sessions, opts) as Promise<SessionListResult>,
+  onChatWaitsAtComputer: (handler: (state: { waiting: boolean }) => void) =>
+    subscribeForChatGroup(CHANNELS.chat.waitsAtComputer, chatGroupId, handler),
+  onChatGroupMoved: (handler: (moved: ChatGroupMoved) => void) => {
+    const listener = (_event: unknown, moved: ChatGroupMoved) => handler(moved);
+    ipcRenderer.on(CHANNELS.chat.groupMoved, listener);
+    return () => ipcRenderer.removeListener(CHANNELS.chat.groupMoved, listener);
+  },
   onChatSessionsChanged: (handler: () => void) => {
     const listener = () => handler();
     ipcRenderer.on(CHANNELS.chat.sessionsChanged, listener);
@@ -209,7 +216,7 @@ function buildSurfaceForChatGroup(chatGroupId: string) {
       { ok: true; sessionId: string; messageCount: number } | { ok: false; error?: string; canceled?: boolean }
     >,
   chatCompact: async (focus?: string) => ipcRenderer.invoke(CHANNELS.chat.compact, chatGroupId, focus),
-  chatSessionResume: async (sessionId: string) => ipcRenderer.invoke(CHANNELS.chat.sessionResume, sessionId, chatGroupId),
+  chatSessionResume: async (sessionId: string, options?: { take: boolean }) => ipcRenderer.invoke(CHANNELS.chat.sessionResume, sessionId, chatGroupId, options),
   chatEnterCheckpointView: async (sessionId: string, compactNum: number) =>
     ipcRenderer.invoke(CHANNELS.chat.enterCheckpointView, { sessionId, compactNum }, chatGroupId) as Promise<
       { messageIndexAtCreation: number } | { error: string }

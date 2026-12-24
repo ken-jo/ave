@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { readShellOptionValue as readOptionValue } from "../shared/shell-option-value.js";
 import { classifySedArgumentSlots } from "../shared/shell-sed-arguments.js";
 import { literalShellBodies, type LiteralBodyBudget } from "../shared/shell-literal-bodies.js";
-import { isAbsolute, join, posix, win32 } from "node:path";
+import { basename as hostBasename, dirname as hostDirname, isAbsolute, join, posix, sep, win32 } from "node:path";
 import { gitRevisionOperandIndices } from "../permissions/rules/git-readonly-argv.js";
 import { hostScriptInvocationReadPaths, isHostScriptReadPath, isWindowsWorkbookScript, WINDOWS_WORKBOOK_LITERAL_REQUIRED } from "../main/host-script-runtime.js";
 import { t } from "../i18n/index.js";
@@ -1838,7 +1838,8 @@ export function inspectImplicitGitWriteTargets(
   environment: Readonly<Record<string, string | undefined>>,
   checkPath: (path: string, label: string, cwd: string | null, effect: PathEffect) => void,
   onCommand?: (verb: string) => void,
-  inspectionOptions: { inspectHostFiles?: boolean; onRepositoryCreation?: (verb: "init" | "clone") => void } = {},
+  inspectionOptions: { inspectHostFiles?: boolean; onRepositoryCreation?: (verb: "init" | "clone") => void; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"];
+    /** The repositories this same command creates, by control directory. */ repositories?: { attempted: boolean; created: Set<string>; clonedInto: Set<string> } } = {},
 ): string | undefined {
   if (argv[0] === undefined || stripCommandPath(argv[0]).toLowerCase().replace(/\.exe$/u, "") !== "git") return undefined;
   const resolveDirectory = (path: string, base: string): string => {
@@ -1857,6 +1858,8 @@ export function inspectImplicitGitWriteTargets(
   let gitDirectory: string | undefined = environment.GIT_DIR;
   let unknownGitDirectory = false;
   let bare = false;
+  // A template puts hooks of its own choice into the new repository.
+  let ownTemplate = environment.GIT_TEMPLATE_DIR !== undefined;
   while (index < argv.length) {
     const arg = argv[index];
     if (["--help", "-h", "--version"].includes(arg ?? "")) return undefined;
@@ -1876,6 +1879,7 @@ export function inspectImplicitGitWriteTargets(
       if (gitDirectory === undefined) unknownGitDirectory = true;
       index++; continue;
     }
+    if (arg === "--config-env" || arg?.startsWith("--config-env=") || arg === "-c" && /^init\.templatedir/iu.test(argv[index + 1] ?? "init.templatedir")) ownTemplate = true;
     if (arg === "-c" || arg === "--work-tree" || arg === "--namespace" || arg === "--config-env") { index += 2; continue; }
     if (arg?.startsWith("-")) { index++; continue; }
     break;
@@ -1888,7 +1892,22 @@ export function inspectImplicitGitWriteTargets(
   const separator = args.indexOf("--");
   const options = separator < 0 ? args : args.slice(0, separator);
   if (options.includes("--help") || options.includes("-h")) return undefined;
-  if (verb === "init" || verb === "clone") inspectionOptions.onRepositoryCreation?.(verb);
+  const { repositories } = inspectionOptions;
+  if (verb === "init" || verb === "clone") {
+    inspectionOptions.onRepositoryCreation?.(verb);
+    if (repositories) repositories.attempted = true;
+  }
+  // In a command that creates a repository: work in that one, or where no folder up to the root holds one (its creation or a cd failed), touches none that was there.
+  const touchesNoEarlierRepository = (control: string): boolean => {
+    const holdsNone = inspectionOptions.holdsNoRepository;
+    if (repositories?.attempted !== true || holdsNone === undefined || directory === null) return false;
+    if (repositories.created.has(control)) return true;
+    if (gitDirectory !== undefined) return false;
+    const { dirname } = inspectionOptions.inspectHostFiles === false ? posix : { dirname: hostDirname };
+    const folders = [directory];
+    for (let above = dirname(directory); above !== folders.at(-1); above = dirname(above)) folders.push(above);
+    return !folders.map((folder) => holdsNone(folder, true)).includes(false);
+  };
   if (verb === "config") {
     const operands: Array<string | undefined> = [];
     for (let cursor = 0; cursor < args.length; cursor++) {
@@ -1921,6 +1940,8 @@ export function inspectImplicitGitWriteTargets(
     }
     if (directory === null || unknownGitDirectory) return query ? undefined : "The implicit repository write target is unresolved.";
     const base = gitDirectory === undefined ? joinPath(directory, ".git") : resolveDirectory(gitDirectory, directory);
+    // Who commits in a repository this command creates; any other setting can name a program or a hooks folder.
+    if (operands.every((operand) => operand !== undefined) && /^user\.(?:name|email)$/iu.test(operands[0] ?? "") && touchesNoEarlierRepository(base)) return undefined;
     checkPath(joinPath(base, "config"), "repository configuration", directory, effect);
     return query ? undefined : "The command mutates protected repository configuration.";
   }
@@ -1932,6 +1953,13 @@ export function inspectImplicitGitWriteTargets(
     const [source, named] = parsed.operands;
     if (source === undefined || directory === null) return "The new repository write target is unresolved.";
     const destination = resolveDirectory(named ?? cloneDirectoryName(source, bare), directory);
+    // Configuration, a template or a server program of the command's own choice keeps the floor, as it does for git init.
+    if (gitDirectory === undefined && !ownTemplate && !["config", "template", "upload-pack"].some((option) => parsed.options.has(option)) && inspectionOptions.holdsNoRepository?.(destination, bare)) {
+      checkPath(destination, "new repository", directory, "write");
+      repositories?.created.add(bare ? destination : joinPath(destination, ".git"));
+      repositories?.clonedInto.add(destination);
+      return undefined;
+    }
     checkPath(bare ? destination : joinPath(destination, ".git"), "new repository control directory", directory, "write");
     return `Clones ${source} into ${destination} (creates its .git)`;
   }
@@ -1977,15 +2005,23 @@ export function inspectImplicitGitWriteTargets(
     const named = parsed.operands.at(-1);
     const destination = named === undefined ? directory : resolveDirectory(named, directory);
     const base = gitDirectory === undefined ? bare ? destination : joinPath(destination, ".git") : resolveDirectory(gitDirectory, directory);
+    if (gitDirectory === undefined && !ownTemplate && !parsed.options.has("template") && inspectionOptions.holdsNoRepository?.(destination, bare)) {
+      checkPath(destination, "new repository", directory, "write");
+      repositories?.created.add(base);
+      return undefined;
+    }
     checkPath(joinPath(base, "hooks"), "implicit repository hooks write", directory, "write");
     return `Creates a git repository (.git) at ${destination}`;
   }
   const base = gitDirectory === undefined ? joinPath(directory, ".git") : resolveDirectory(gitDirectory, directory);
+  // The first commits, branches and remotes of a repository this command creates touch nothing that was there before. A submodule or a
+  // worktree reaches into other repositories and keeps the floor.
+  if (verb !== "submodule" && verb !== "worktree" && touchesNoEarlierRepository(base)) return undefined;
   checkPath(joinPath(base, metadataTarget), "implicit repository control write", directory, "write");
   return "The command mutates protected repository control metadata.";
 }
 
-type PowerShellPathInspector = (command: string, cwd: string, environment: Readonly<Record<string, string | undefined>>, budget: LiteralBodyBudget, options?: { inspectHostFiles?: boolean }) => {
+type PowerShellPathInspector = (command: string, cwd: string, environment: Readonly<Record<string, string | undefined>>, budget: LiteralBodyBudget, options?: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"] }) => {
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
   unknownProtectedWrite?: string;
@@ -1999,6 +2035,12 @@ interface ShellWriteTargetProof {
   commands: number;
   simpleDataCommand: boolean;
   createsRepository?: true;
+  /** Control folders of the repositories the command creates where none was before. */
+  newRepositories?: ReadonlySet<string>;
+  /** Folders without a repository that it clones into. */
+  clonedInto?: ReadonlySet<string>;
+  /** Allow mode: a write through a variable the command itself set. Its path is known and checked. */
+  unboundWrite?: string;
 }
 
 export function isShellExecutionAnalysisLimit(message: string): boolean {
@@ -2056,6 +2098,30 @@ function findShellPathPolicyViolationInDecision(
   argumentView?: { rootAlreadyParsed: true; literalBodiesAlreadyInspected: boolean },
   observeDirectory = observeWindowsShellDirectories,
 ): ShellPathPolicyViolation | null {
+  const repositories = { attempted: false, created: new Set<string>(), clonedInto: new Set<string>() };
+  if (targetProof) {
+    targetProof.newRepositories = repositories.created;
+    targetProof.clonedInto = repositories.clonedInto;
+  }
+  const reportUnboundWrite = (raw: string): void => {
+    const reason = `The write target lacks a deterministic host environment binding: ${raw}`;
+    if (targetProof && facts.holdsNoRepository !== undefined) targetProof.unboundWrite ??= reason;
+    else onUnknownWrite?.(reason);
+  };
+  /** Allow mode: a folder the command removed whole before holds no repository either, whatever it held. */
+  const holdsNoRepositoryNow = (removedFolders: readonly string[]): ShellExecutionFacts["holdsNoRepository"] => {
+    const before = facts.holdsNoRepository;
+    if (before === undefined || removedFolders.length === 0) return before;
+    const removed = removedFolders.flatMap((path) => {
+      if (facts.guestPosixPaths) return [path];
+      // Removing a link leaves the folder it names, so only a path that is its own place counts.
+      try {
+        const own = join(resolveShellFilesystemPath(hostDirname(path), cwd), hostBasename(path));
+        return resolveShellFilesystemPath(path, cwd) === own ? [own] : [];
+      } catch { return []; }
+    });
+    return (folder, bare) => removed.some((path) => folder === path || folder.startsWith(path + (facts.guestPosixPaths ? "/" : sep))) || before(folder, bare);
+  };
   const { enclosingReadRoot } = facts;
   const native = windowsNativeInvocationFor(facts.windowsNativeInvocation, command, cwd, "bash");
   const canonicalize = createShellPathCanonicalizer();
@@ -2206,7 +2272,7 @@ function findShellPathPolicyViolationInDecision(
       resolvedRedirect(target, _path, effect, environment) {
         if (effect !== "write" || target.parts.every((part) => part.kind === "literal")) return;
         if (hostBoundPathWord(target, facts.environment, environment)) targetProof?.boundTargets.add(target);
-        else onUnknownWrite?.(`The write target lacks a deterministic host environment binding: ${target.source.raw}`);
+        else reportUnboundWrite(target.source.raw);
       },
       unresolvedPath(raw, _cwd, effect, error, role) {
         if (error && isShellExecutionAnalysisLimit(error.message)) return;
@@ -2223,7 +2289,7 @@ function findShellPathPolicyViolationInDecision(
       if (evidence && !nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected) for (const body of literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw))) {
         if (body.dialect !== "powershell") continue;
         if (!inspectPowerShellBody) throw new Error("Missing cross-dialect shell path inspector");
-        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true });
+        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository });
         evidence.push(...nested.paths);
         if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
         if (nested.createsRepository && targetProof) targetProof.createsRepository = true;
@@ -2293,7 +2359,7 @@ function findShellPathPolicyViolationInDecision(
       let implicitGitCommand: string | undefined;
       if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {
         const unknownTarget = inspectImplicitGitWriteTargets(argv, projectedCwd, projectedEnvironment, checkPath, (command) => { implicitGitCommand = command; },
-          { inspectHostFiles: facts.guestPosixPaths !== true, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; } });
+          { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: holdsNoRepositoryNow(event.removedFolders ?? []), repositories, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; } });
         if (unknownTarget) onUnknownWrite?.(unknownTarget);
       }
       // Text checks protect startup config paths and refuse selector overrides without rewriting commands.
@@ -2366,7 +2432,7 @@ function findShellPathPolicyViolationInDecision(
           const originalWord = event.original.words.find((word) => word.source === words[index]?.source);
           if (originalWord && originalWord.parts.some((part) => part.kind !== "literal")
             && !hostBoundPathWord(originalWord, facts.environment, projectedEnvironment)) {
-            onUnknownWrite?.(`The write target lacks a deterministic host environment binding: ${originalWord.source.raw}`);
+            reportUnboundWrite(originalWord.source.raw);
           }
         }
       }
@@ -2441,6 +2507,10 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   unproven: ShellPathPolicyViolation | null;
   unknownProtectedWrite?: string;
   resolvedWriteTargetsOnly?: true;
+  /** Control folders of the repositories it creates where the check found none before. */
+  newRepositories?: readonly string[];
+  /** Folders without a repository that it clones into. */
+  clonedInto?: readonly string[];
   /** A stage runs git init or git clone. */
   createsRepository?: true;
 } {
@@ -2450,9 +2520,13 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   let unknownProtectedWrite: string | undefined;
   const targetProof: ShellWriteTargetProof = { dynamicWords: new Set(), boundTargets: new Set(), commands: 0, simpleDataCommand: true };
   const unproven = findShellPathPolicyViolation(command, cwd, cwd, [], false, facts, paths, (reason) => { unknownProtectedWrite ??= reason; }, targetProof, prepared, literalBudget, inspectPowerShellBody, argumentView, observeDirectory);
+  // Naming the folder of a new repository through a variable of the same command is part of creating it; any other such write keeps the floor.
+  if (!targetProof.createsRepository) unknownProtectedWrite ??= targetProof.unboundWrite;
   const resolvedWriteTargetsOnly = unproven === null && !unknownProtectedWrite && targetProof.commands > 0 && targetProof.simpleDataCommand
     && targetProof.dynamicWords.size > 0 && [...targetProof.dynamicWords].every((word) => targetProof.boundTargets.has(word));
   return { paths, unproven, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}), ...(resolvedWriteTargetsOnly ? { resolvedWriteTargetsOnly: true as const } : {}),
+    ...(targetProof.newRepositories?.size ? { newRepositories: [...targetProof.newRepositories] } : {}),
+    ...(targetProof.clonedInto?.size ? { clonedInto: [...targetProof.clonedInto] } : {}),
     ...(targetProof.createsRepository ? { createsRepository: true as const } : {}) };
 }
 

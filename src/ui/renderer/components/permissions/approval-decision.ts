@@ -100,6 +100,22 @@ function exactRuleUnavailableKey(rule: ShellRuleApproval): string {
   }
 }
 
+/** On a paired computer a choice saves the rule it shows; one that needs a rule written first is not offered. */
+export function offeredRulesOnly(model: ApprovalDecisionModel): ApprovalDecisionModel {
+  const options = Object.fromEntries(Object.entries(model.options).map(([choice, option]) => [choice,
+    option.needsEdit ? refused("toolApprovalDialog.persistentUnavailableOneShot", option.labelKey) : { ...option, editing: null },
+  ])) as ApprovalDecisionModel["options"];
+  return { ...model, options };
+}
+
+/** A command that runs without isolation, on a paired computer: an allow is for this once, this conversation or this run, and saves no rule. */
+export function noSavedAllow(model: ApprovalDecisionModel): ApprovalDecisionModel {
+  const options = Object.fromEntries(Object.entries(model.options).map(([choice, option]) => [choice,
+    choice !== "allow-project" && choice !== "allow-everywhere" ? option : refused("toolApprovalDialog.persistentUnavailableOneShot", option.labelKey),
+  ])) as ApprovalDecisionModel["options"];
+  return { ...model, options };
+}
+
 export function shellDecisionModel(rule: ShellRuleApproval, stage?: RunStage): ApprovalDecisionModel {
   // The host holds this card's command, dialect, cwd and route for the conversation; there is no rule to show or edit.
   const conversation = rule.conversationAllowed === true ? offered(null, null, label("allow-session")) : undefined;

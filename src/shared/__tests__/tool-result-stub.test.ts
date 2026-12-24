@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildToolResultTruncatedStub } from "../tool-result-stub.js";
 import { TOOL_RESULT_WIRE_MAX_CHARS } from "../bounded-tool-output.js";
-import { estimateTokens } from "../token-estimate.js";
+import { budgetTokens } from "../token-estimate.js";
 import { MIN_TOOL_RESULT_TOKENS } from "../tool-result-trim.js";
 import type { ToolOutputArtifactInfo } from "../tool-output-artifact.js";
 
@@ -64,7 +64,7 @@ describe("captured tool result stubs", () => {
       outputArtifact: outputArtifact(status),
     });
     expect(result.length).toBeLessThanOrEqual(TOOL_RESULT_WIRE_MAX_CHARS);
-    expect(estimateTokens(JSON.stringify({
+    expect(budgetTokens(JSON.stringify({
       role: "tool_result", toolUseId, toolName: "bash", content: result, isError: false,
     }))).toBeLessThanOrEqual(MIN_TOOL_RESULT_TOKENS);
   });

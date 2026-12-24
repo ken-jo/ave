@@ -317,8 +317,8 @@ describe("installer smoke and packaging discipline", () => {
     expect(smokeScript).toContain("snapshotProductionLogs(env.AVE_HOME)");
     expect(smokeScript).toContain("readProductionLogsSince(env.AVE_HOME, logSnapshot)");
     expect(smokeScript).toContain("launchSucceeded({ ready, timedOut, code, signal })");
-    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo, ownsProcessGroup)');
-    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo, ownsProcessGroup)');
+    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "first launch", macSignatureInfo, ownsProcessGroup, requireInterface)');
+    expect(smokeScript).toContain('runPackagedAppOnce(executable, timeoutMs, env, "upgrade probe", macSignatureInfo, ownsProcessGroup, requireInterface)');
     expect(smokeScript).toContain("assertPackagedFirstLaunchSeed");
     expect(smokeScript).toContain("assertUpgradeProbe");
     expect(smokeScript).toContain("expectedSeededMarkdownFiles");

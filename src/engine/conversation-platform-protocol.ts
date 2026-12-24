@@ -26,7 +26,6 @@ import {
   type TurnFailureSummary,
 } from "./turn-failure-summary.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
-import type { AuthorizationRequiredState } from "../shared/authorization-required.js";
 
 const PLATFORM_CONVERSATION_PROTOCOL_VERSION = 1 as const;
 
@@ -189,8 +188,6 @@ export type PlatformConversationEvent =
     readonly interrupted?: true;
     /** Owner queues discard work from the revoked session scope. */
     readonly projectWorkRevoked?: true;
-    /** Owner-safe terminal state for a host with no approval surface. */
-    readonly authorizationRequired?: AuthorizationRequiredState;
   }
   | {
     readonly kind: "privacy.redacted";

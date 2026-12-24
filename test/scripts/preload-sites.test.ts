@@ -53,8 +53,8 @@ import {
   type Node,
   type ObjectLiteralExpression,
   type SourceFile,
-} from "typescript/unstable/ast";
-import { API, SignatureKind, SymbolFlags, TypeFlags, type Checker, type Project, type Symbol as TsSymbol } from "typescript/unstable/sync";
+} from "typescript/ast";
+import { API, SignatureKind, SymbolFlags, TypeFlags, type Checker, type Project, type Symbol as TsSymbol } from "typescript/sync";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 // Preload and sandbox choices must come from src/shared/preload-bundles.json.
@@ -722,7 +722,8 @@ class FileAudit {
     const owner = node.parent;
     if (!isClassDeclaration(owner) && !isClassExpression(owner)) return;
     for (const base of node.types) {
-      const name = this.isElectron(this.resolved(base.expression), WINDOW_CLASSES);
+      const target = isExpressionWithTypeArguments(base) ? base.expression : base.typeName;
+      const name = this.isElectron(this.resolved(target), WINDOW_CLASSES);
       if (name) this.report(base, `subclasses ${name}; construct it directly so its options can be checked`);
     }
   }
@@ -733,7 +734,7 @@ function auditPreloadSites(root: string, table: Table = TABLE, webviewSites: Rec
   const audit: Audit = { sites: [], problems: [], files: 0 };
   const api = new API({ cwd: toWire(root) });
   try {
-    const snapshot = api.updateSnapshot({ openFiles: files });
+    const snapshot = api.createSnapshot({ openFiles: files });
     const projects = snapshot.getProjects();
     for (const file of files) {
       const rel = toWire(relative(root, file));
@@ -1012,6 +1013,7 @@ describe("preload sites follow the preload table", () => {
       "window src/main/floating-dock-surface.ts floatingDockPreload",
       "window src/main/link-window-service.ts preload",
       "window src/main/main-window-host.ts preload",
+      "window src/main/main-window-host.ts remoteEnvironmentRelay",
     ]);
     const used = new Set(real.sites.map((site) => site.id));
     expect(Object.keys(TABLE).filter((id) => !used.has(id))).toEqual([]);
@@ -1020,6 +1022,8 @@ describe("preload sites follow the preload table", () => {
       "src/main/floating-dock-surface.ts configureMcpAppWebviewAttach",
       "src/main/link-window-service.ts inline: strips the preload, sandbox true",
       "src/main/main-window-host.ts configureMainWindowWebviewAttach",
+      // The window of an opened computer: a rendered page in this Ave's closed session, and no other guest.
+      "src/main/remote-environment-view.ts configureRemoteWindowWebviewAttach",
     ]);
     expect(real.sites.filter((site) => site.kind === "window" && site.id === null).map((site) => site.file).sort()).toEqual([
       "src/main/auth-partition-viewer-service.ts",
@@ -1029,6 +1033,9 @@ describe("preload sites follow the preload table", () => {
       "src/main/auth-window-service.ts",
       "src/main/browser/browser-native-surfaces.ts",
       "src/main/device-code-dialog.ts",
+      // The strip that names another computer, and the screen that it serves.
+      "src/main/remote-environment-view.ts",
+      "src/main/remote-environment-view.ts",
     ]);
   });
 

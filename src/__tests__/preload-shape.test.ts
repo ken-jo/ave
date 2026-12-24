@@ -680,10 +680,12 @@ describe("preload contextBridge world shape lock", () => {
           "onBootstrapStatus": "function",
           "onChatConversationModelChanged": "function",
           "onChatFallback": "function",
+          "onChatGroupMoved": "function",
           "onChatQueueUpdated": "function",
           "onChatSessionsChanged": "function",
           "onChatSessionsDeleted": "function",
           "onChatStream": "function",
+          "onChatWaitsAtComputer": "function",
           "onMarketplaceAnnouncements": "function",
           "onMarketplaceUpdatesAvailable": "function",
           "onMemorySaveResult": "function",
@@ -935,6 +937,7 @@ describe("preload contextBridge world shape lock", () => {
         },
         "avePlatform": {
           "isDarwin": "boolean",
+          "platform": "string",
           "windowControls": "string",
         },
         "aveWindow": {

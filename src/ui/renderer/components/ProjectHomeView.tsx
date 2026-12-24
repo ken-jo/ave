@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Brain, ChevronRight, KanbanSquare, MessageSquareText, Plus } from "lucide-react";
 import { Button } from "../../../components/ui/button.js";
 import { useTranslation } from "../../../i18n/react.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 import { projectRootEquals, type ProjectIdentity } from "../../../shared/project-identity.js";
 
 /** One open main surface as the home lists it. */
@@ -51,6 +52,8 @@ export function ProjectHomeView({
   routines,
 }: ProjectHomeViewProps) {
   const { t } = useTranslation();
+  // The plans of the opened computer stay there.
+  const remote = isRemoteMainWindow();
   const groups = project
     ? [{ project, surfaces: surfaces.filter((surface) => projectRootEquals(surface.projectRoot, project.projectRoot)) }]
     : projects
@@ -80,7 +83,7 @@ export function ProjectHomeView({
                 {t("mainToolbar.newChat")}
               </Button>
             ) : null}
-            {onNewWorkItem ? (
+            {onNewWorkItem && !remote ? (
               <Button type="button" size="sm" onClick={onNewWorkItem} data-testid="project-home-new-work">
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 {t("workBoard.addItemButton")}
@@ -97,7 +100,7 @@ export function ProjectHomeView({
           {recentChats ? <div className={PLANE} data-testid="project-home-recent">{recentChats}</div> : null}
         </div>
       ) : null}
-      {workApprovals || away || nextDay ? (
+      {!remote && (workApprovals || away || nextDay) ? (
         <div className="grid min-w-0 grid-cols-1 gap-4 @2xl/home:grid-cols-2 @4xl/home:grid-cols-3" data-testid="project-home-planes">
           {workApprovals ? (
             <section aria-label={t("projectHome.workApprovalsLabel")} className={PLANE} data-testid="project-home-work-approvals">
@@ -108,7 +111,7 @@ export function ProjectHomeView({
           {nextDay ? <div className={PLANE} data-testid="project-home-next-day">{nextDay}</div> : null}
         </div>
       ) : null}
-      {routines ? <div className={PLANE} data-testid="project-home-routines">{routines}</div> : null}
+      {routines && !remote ? <div className={PLANE} data-testid="project-home-routines">{routines}</div> : null}
       <section aria-labelledby="project-home-open" className={PLANE} data-testid="project-home-surfaces">
         <h3 id="project-home-open" className="mb-2 text-micro font-medium text-muted-foreground">
           {t("projectHome.openSurfaces", { count: openCount })}
@@ -136,7 +139,7 @@ export function ProjectHomeView({
             </ul>
           </div>
         ))}
-        <nav aria-label={t("projectHome.linksLabel")} className="mt-3 flex flex-col gap-1 border-t border-border pt-3">
+        {remote ? null : <nav aria-label={t("projectHome.linksLabel")} className="mt-3 flex flex-col gap-1 border-t border-border pt-3">
           {([
             { view: "work-board", label: t("mainToolbar.workBoard"), Icon: KanbanSquare },
             { view: "memory", label: t("mainToolbar.memory"), Icon: Brain },
@@ -153,7 +156,7 @@ export function ProjectHomeView({
               <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
             </button>
           ))}
-        </nav>
+        </nav>}
       </section>
     </div>
   );

@@ -310,7 +310,7 @@ describe("ToolExecutor plugin operation governance", () => {
       );
 
       expect(result.is_error).toBe(true);
-      expect(result.content).toBe(NO_APPROVER_MESSAGE);
+      expect(result.content).toContain(NO_APPROVER_MESSAGE);
       expect(execute).not.toHaveBeenCalled();
       const [pending] = (await recentlyDenied.list());
       expect(pending?.inputSummary).toBe('{"operation":"status"}');

@@ -16,11 +16,11 @@ import { bindRemoteControllerToSession, isRemoteControllerAuthorityCurrent } fro
 import type {
   PlatformBridgeBinding,
   PlatformBridgeGuard,
-  RemoteControllerAuthority,
   TailnetPairedShareGuard,
   TailnetPairingShareBinding,
 } from "../shared/chat-origin.js";
 import { UUID_PATTERN } from "../shared/uuid.js";
+import { remoteControllerAuthorityFor } from "./remote-controller-authority.js";
 
 function isPlatformBridgeActorOptions(
   value: unknown,
@@ -56,13 +56,16 @@ export interface TailnetPairedControllerActorOptions {
   readonly pairedShare: TailnetPairingShareBinding;
   // Host-private revocation guard; never accepted from a remote request.
   readonly pairedShareGuard: TailnetPairedShareGuard;
+  /** See TailnetControllerAuthority. */
+  readonly remoteConnection?: true;
 }
 
-type TailnetConversationCommandActor = {
+export type TailnetConversationCommandActor = {
   readonly kind: "tailnet-controller";
   readonly actorId: `tailnet:${string}`;
   readonly pairedShare?: TailnetPairingShareBinding;
   readonly pairedShareGuard?: TailnetPairedShareGuard;
+  readonly remoteConnection?: true;
 };
 
 type PlatformBridgeConversationCommandActor = {
@@ -93,14 +96,14 @@ export const LOOPBACK_CONVERSATION_ACTOR: ConversationCommandActor = Object.free
 export function createTailnetControllerActor(
   identityDigest: string,
   paired?: TailnetPairedControllerActorOptions,
-): ConversationCommandActor {
+): TailnetConversationCommandActor {
   if (!/^[a-f0-9]{64}$/.test(identityDigest)) {
     throw new Error("tailnet-controller-identity-invalid");
   }
   if (paired !== undefined && !isPairedControllerActorOptions(paired)) {
     throw new Error("tailnet-paired-share-invalid");
   }
-  const actor: ConversationCommandActor = {
+  const actor: TailnetConversationCommandActor = {
     kind: "tailnet-controller",
     actorId: `tailnet:${identityDigest}`,
     ...(paired === undefined
@@ -108,6 +111,7 @@ export function createTailnetControllerActor(
       : {
           pairedShare: Object.freeze({ ...paired.pairedShare }),
           pairedShareGuard: paired.pairedShareGuard,
+          ...(paired.remoteConnection && { remoteConnection: true as const }),
         }),
   };
   return Object.freeze(actor);
@@ -147,6 +151,10 @@ type ConversationCommand =
       readonly payload: unknown;
       readonly keyboardIntent?: ChatSendContext["keyboardIntent"];
       readonly publicTurn?: HostOwnedPublicTurn;
+      /** The draft and conversation a tile of this app sent it from; an outside transport has neither. */
+      readonly tile?: { readonly sendRequestId?: unknown; readonly expectedSessionId?: unknown };
+      /** Ends the turn, wherever its conversation is shown by then. */
+      readonly until?: AbortSignal;
     }
   | {
       readonly kind: "turn.cancel-own";
@@ -219,14 +227,12 @@ export function createConversationCommandPort(
           return Promise.resolve({ ok: false, error: "remote-controller-revoked" });
         }
         const publicTurn = publicTurnControlFor(actor, command);
-        const abortableContext = publicTurn === undefined
-          ? commandContext
-          : { ...commandContext, abortSignal: commandContext.abortSignal
-              ? AbortSignal.any([commandContext.abortSignal, publicTurn.abortController.signal])
-              : publicTurn.abortController.signal };
+        const stops = [commandContext.abortSignal, publicTurn?.abortController.signal, command.until].filter((signal) => signal !== undefined);
+        const abortableContext = stops.length === 0 ? commandContext : { ...commandContext, abortSignal: AbortSignal.any(stops) };
+        const payload = bindMessageSendPayload(actor, command.payload);
         return handleChatSend(
           deps,
-          bindMessageSendPayload(actor, command.payload),
+          command.tile && payload ? { ...payload, ...command.tile } : payload,
           remoteControllerAuthority === undefined
             ? { ...abortableContext, keyboardIntent: actor.kind === "desktop-owner" ? command.keyboardIntent : undefined }
             : { ...abortableContext, remoteControllerAuthority: bindRemoteControllerToSession(remoteControllerAuthority, deps.conversationLoop.getSessionId()) },
@@ -298,32 +304,6 @@ export function bindMessageSendPayload(
       ? "tailnet-surface"
       : actor.kind === "platform-bridge" ? "platform-bridge" : "surface-user",
   };
-}
-
-function remoteControllerAuthorityFor(
-  actor: ConversationCommandActor,
-): RemoteControllerAuthority | undefined {
-  if (actor.kind === "tailnet-controller") {
-    return Object.freeze({
-      kind: "tailnet-controller",
-      actorId: actor.actorId,
-      ...(actor.pairedShare === undefined
-        ? {}
-        : {
-            pairedShare: actor.pairedShare,
-            pairedShareGuard: actor.pairedShareGuard,
-          }),
-    });
-  }
-  if (actor.kind === "platform-bridge") {
-    return Object.freeze({
-      kind: "platform-bridge",
-      actorId: actor.actorId,
-      bridgeBinding: actor.bridgeBinding,
-      bridgeGuard: actor.bridgeGuard,
-    });
-  }
-  return undefined;
 }
 
 // Cancellation capabilities require a current paired share; unpaired controllers retain send-only authority.

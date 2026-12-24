@@ -12,6 +12,11 @@ export type PermissionPipelineOutcome = "allow" | "sandbox-auto" | "ask" | "ask-
 const PERMISSION_FLOOR_CODES = ["protected-path", "critical-delete", "project-escape", "other-principal", "sandbox-unavailable", "shell-analysis-limit"] as const;
 export type PermissionFloorCode = typeof PERMISSION_FLOOR_CODES[number];
 
+/** The floor of a turn that holds another principal's content; `fromFileReads` when that is only what its own file reads returned. */
+export function otherPrincipalFloor(reason: string, fromFileReads: boolean | undefined): NonNullable<PermissionDecisionRequest["floor"]> {
+  return { code: "other-principal", reason, ...(fromFileReads ? { fromFileReads: true as const } : {}) };
+}
+
 /** A result's reason code when it names a floor; other reason codes (rule asks, file-write …) are not floors. */
 /** The no-sandbox floor's generic English reason; a specific cause carries its own localized sentence instead. */
 export const SANDBOX_UNAVAILABLE_REASON = "The OS sandbox is unavailable, so this shell command would run without isolation; it needs your approval once or for this session.";
@@ -41,7 +46,7 @@ export interface PermissionDecisionRequest {
   paths?: readonly { lexical: string; canonical: string; runtimePath?: string; effect: "read" | "write" }[];
   admissionDenial?: { code: string; reason: string };
   /** A critical-delete floor names the root it deletes in target; its reason may be a sentence. */
-  floor?: { code: PermissionFloorCode; reason: string; target?: string };
+  floor?: { code: PermissionFloorCode; reason: string; target?: string; /** Set on an other-principal floor that only the turn's own file reads raised. */ fromFileReads?: true };
   shellAnalysisLimited?: true;
   // The floor is sandbox-unavailable with no other floor behind it, so its card may offer "This session".
   floorSessionEligible?: true;

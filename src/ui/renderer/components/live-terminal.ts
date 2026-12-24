@@ -10,11 +10,12 @@ import { SearchAddon } from "@xterm/addon-search";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { validateExternalUrl } from "../../../shared/external-url.js";
-import { isDarwin } from "../api-client.js";
 import { matchesShortcut } from "../hooks/use-shortcuts.js";
 import type { TerminalBehaviorSettings } from "../../../shared/appearance-settings.js";
-import { terminalClipboardAction, terminalCommandJump, terminalPlatform } from "./terminal-keys.js";
+import { keyboardPlatform } from "../utils/host-platform.js";
+import { terminalClipboardAction, terminalCommandJump } from "./terminal-keys.js";
 import { terminalColumnsFor } from "./terminal-fit.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 import { onTerminalUserInput } from "./terminal-user-input.js";
 import { keptTerminalOutput } from "./terminal-serialize.js";
 import { TerminalResizeDebouncer } from "./terminal-resize-debouncer.js";
@@ -214,14 +215,16 @@ export class LiveTerminal {
         this.view.openFind();
         return false;
       }
-      const jump = terminalCommandJump(event, terminalPlatform());
+      const jump = terminalCommandJump(event, keyboardPlatform());
       if (jump !== null) {
         event.preventDefault();
         this.jumpToCommand(jump);
         return false;
       }
-      const action = terminalClipboardAction(event, terminalPlatform(), this.term.hasSelection());
+      const action = terminalClipboardAction(event, keyboardPlatform(), this.term.hasSelection());
       if (action === null) return true;
+      // The page of an opened computer may not read this one's clipboard; the browser's own paste, left to happen, brings the text.
+      if (action === "paste" && isRemoteMainWindow()) return false;
       event.preventDefault();
       if (action === "copy") this.copySelection(true);
       else this.pasteClipboard();
@@ -505,7 +508,8 @@ export class LiveTerminal {
       if (this.state.inputNotice !== notice) this.setState({ inputNotice: notice });
     };
     void this.api.input(ref, data).then(
-      (result) => settle(result.ok ? null : result.error === "invalid-params" ? "too-large" : "not-delivered"),
+      // Without a connection the page itself says so.
+      (result) => settle(result.ok || result.error === "not-connected" ? null : result.error === "invalid-params" ? "too-large" : "not-delivered"),
       () => settle("not-delivered"),
     );
   }
@@ -586,7 +590,7 @@ export class LiveTerminal {
 
   /** A link opens only on a modifier-click (Cmd on macOS, Ctrl elsewhere), so selecting or clicking terminal text never navigates, and only to http or https. */
   private activateLink(event: MouseEvent, target: string): void {
-    if (!(isDarwin() ? event.metaKey : event.ctrlKey)) return;
+    if (!(keyboardPlatform() === "darwin" ? event.metaKey : event.ctrlKey)) return;
     const validated = validateExternalUrl(target);
     if (validated.ok) this.view?.openLink?.(validated.url);
   }
@@ -607,7 +611,7 @@ export class LiveTerminal {
     hint.className = "text-muted-foreground";
     const openable = validateExternalUrl(target).ok && this.view?.openLink !== undefined;
     tip.dataset.openable = String(openable);
-    hint.textContent = openable ? this.t("ptyTerminal.linkOpenHint", { modifier: isDarwin() ? "⌘" : "Ctrl" }) : this.t("ptyTerminal.linkBlocked");
+    hint.textContent = openable ? this.t("ptyTerminal.linkOpenHint", { modifier: keyboardPlatform() === "darwin" ? "⌘" : "Ctrl" }) : this.t("ptyTerminal.linkBlocked");
     tip.replaceChildren(url, hint);
     host.appendChild(tip);
     // Below the pointer, or above it when the row is near the bottom edge; always inside the terminal's box.
@@ -761,7 +765,8 @@ export class LiveTerminal {
       // own screen, drawn here and nowhere else.
       if (restored || !result.ok || result.replayed) this.initialCommand = undefined;
       if (result.ok) this.drawHistory(result.scrollback ?? "", () => { this.keepable = true; this.prefillCommand(); });
-      for (const notice of notices) this.term.write(diagnostic(notice));
+      // A shell that went on while its page was away is no new one.
+      if (!result.ok || !result.replayed) for (const notice of notices) this.term.write(diagnostic(notice));
       if (!result.ok) {
         this.dropPending();
         this.term.write(diagnostic(this.t(result.reason === "too-many-terminals" ? "ptyTerminal.capacity" : result.reason === "still-closing" ? "ptyTerminal.stillClosing"

@@ -32,6 +32,7 @@ import { computeInitialMainWindowBounds } from "./main-window-bounds.js";
 import { MAIN_WINDOW_MIN_HEIGHT, MAIN_WINDOW_MIN_WIDTH } from "../shared/shell-geometry.js";
 import { isAppUpdateInstallRequested } from "./app-update-install-intent.js";
 import { isBootstrapSplashUrl, loadBootstrapSplash } from "./bootstrap-splash.js";
+import { logInterfaceDrawn } from "./interface-drawn.js";
 import { requestNativeChromeRefresh } from "./native-window-coordinator.js";
 import { killTerminalsOwnedBy } from "./terminal/pty-manager.js";
 import { preloadPreferences } from "./preload-bundles.js";
@@ -40,6 +41,7 @@ import { updateApprovalSurface } from "../permissions/approval-surface-registry.
 import { MAIN_WINDOW_ROLE_QUERY_KEY } from "../shared/main-window-role.js";
 import {
   getLastRendererReloadAt,
+  getMainAndRemoteWindows,
   getMainWindows,
   getPrimaryMainWindow,
   getServices,
@@ -251,6 +253,8 @@ export function createWindow(
     // Its shells go with it. On macOS the app outlives its last window, and a window opened later restores the layout under the same terminal ids, in new
     // shells (`pty-manager.ts` waits for these to exit first).
     killTerminalsOwnedBy(windowId);
+    // Outside macOS the app ends with its last window; the ones nobody can see here do not hold it open.
+    if (process.platform !== "darwin" && getMainWindows().length === 0) for (const remote of getMainAndRemoteWindows()) remote.destroy();
     requestNativeChromeRefresh();
   });
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
@@ -370,6 +374,7 @@ export async function loadMainInterface(win: MainWindow, reason: string): Promis
     setPendingRendererReload(false);
     showMainWindowAfterLoad(win);
     log.info({ reason }, "main interface loaded");
+    if (!win.isDestroyed()) void logInterfaceDrawn(win.webContents, reason);
     return true;
   } catch (err) {
     log.error({ reason, err }, "failed to load index.html");
@@ -391,5 +396,5 @@ export function toggleMainWindowVisibility(win: MainWindow): "shown" | "hidden" 
 
 // Every open main window — the broadcast target set (see `app-state.ts`).
 export function getAppWindows(): MainWindow[] {
-  return getMainWindows();
+  return getMainAndRemoteWindows();
 }

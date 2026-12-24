@@ -2,15 +2,16 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ArtifactShareSnapshot } from "../../../../shared/artifact-share.js";
 import type { OwnComputersApi, OwnComputersSnapshot } from "../../../../shared/own-computers.js";
 import type { TailnetSharingSnapshot } from "../../../../shared/tailnet-sharing.js";
 import type { AveApi } from "../../types.js";
 import { RemoteSurfacesTab } from "../RemoteSurfacesTab.js";
 
-const EMPTY: OwnComputersSnapshot = { available: [], outgoing: [], incoming: [], work: [], jobs: [], workers: [], projects: [], canOpen: false, asking: null, request: null, environmentRequest: null };
-const REQUEST = { id: "request-1", name: "laptop", digits: "482913", environment: false };
-const STUDIO = { id: "i1", name: "studio", lastUsedAt: Date.now() };
+const EMPTY: OwnComputersSnapshot = { available: [], outgoing: [], incoming: [], work: [], jobs: [], workers: [], projects: [], asking: null, request: null, environmentRequest: null };
+const REQUEST = { id: "request-1", name: "laptop", digits: "482913" };
+const STUDIO = { id: "i1", name: "studio", lastUsedAt: Date.now(), use: null };
 const PROJECTS = [{ id: "p1", name: "shop-api", path: "/work/shop-api" }, { id: "p2", name: "reports", path: "/work/reports" }];
 
 async function open(first: OwnComputersSnapshot | null, { sharing, telegram = false, localApi = false, localApiRuns = localApi, sectionTarget }: {
@@ -28,12 +29,11 @@ async function open(first: OwnComputersSnapshot | null, { sharing, telegram = fa
     giveWork: vi.fn(done), givenJobs: vi.fn(async () => []), stopGivenJob: vi.fn(done), closeGivenJob: vi.fn(done), leaveWork: vi.fn(done),
     onChanged: (handler: () => void) => { changed = handler; return () => { changed = undefined; }; },
   } satisfies OwnComputersApi;
-  const openExternalUrl = vi.fn(async () => ({ ok: true }));
   const revokePairing = vi.fn(done);
   const disconnect = vi.fn(done);
   const never = () => () => undefined;
   const api = {
-    ownComputers: own, openExternalUrl,
+    ownComputers: own,
     tailnetSharing: { snapshot: async () => sharing ? { ok: true, snapshot: sharing } : { ok: false, error: "tailnet-sharing-disabled" }, revokePairing, onChanged: never },
     telegramConnection: { snapshot: async () => ({ ok: true, snapshot: { state: telegram ? "active" : "disconnected", pairing: telegram ? { id: "t1" } : null, botUsername: null } }), disconnect, onChanged: never },
     tailnetObserver: { snapshot: async () => ({ ok: false, error: "tailnet-observer-unavailable" }) },
@@ -42,7 +42,7 @@ async function open(first: OwnComputersSnapshot | null, { sharing, telegram = fa
   } as unknown as AveApi;
   render(<RemoteSurfacesTab api={api} sectionTarget={sectionTarget ?? null} />);
   if (sectionTarget === undefined) await screen.findByTestId("connection-list");
-  return { own, openExternalUrl, revokePairing, disconnect, show: async (next: Partial<OwnComputersSnapshot>) => {
+  return { own, revokePairing, disconnect, show: async (next: Partial<OwnComputersSnapshot>) => {
     current = { ...(current ?? EMPTY), ...next };
     await act(async () => { changed?.(); });
   } };
@@ -72,13 +72,9 @@ describe("pairing", () => {
   });
 
   it("says what a pairing allows, also when it opens this whole computer", async () => {
-    const { show } = await open({ ...EMPTY, request: REQUEST });
+    await open({ ...EMPTY, request: REQUEST });
     const card = () => screen.getByTestId("own-computer-request");
-    expect(card()).toHaveTextContent("공유한 대화를 열 수 있습니다");
-    expect(card()).not.toHaveTextContent("모든 대화를 보고");
-    await show({ request: { ...REQUEST, environment: true } });
     expect(card()).toHaveTextContent("허용하면 laptop에서 이 컴퓨터의 모든 대화를 보고, 승인하고, 터미널을 쓸 수 있습니다.");
-    expect(card()).not.toHaveTextContent("공유한 대화를");
   });
 
   it("asks once more before a paired computer opens this whole one", async () => {
@@ -94,8 +90,8 @@ describe("pairing", () => {
     expect(screen.queryByTestId("own-computer-environment-request")).toBeNull();
   });
 
-  it("opens a computer in Ave where that is possible, and says what to do when it must be allowed there first", async () => {
-    const { own, openExternalUrl } = await open({ ...EMPTY, canOpen: true, outgoing: [{ id: "o1", name: "office", state: "connected", origin: "https://office.example.ts.net" }] });
+  it("opens a computer in Ave, and says what to do when it must be allowed there first", async () => {
+    const { own } = await open({ ...EMPTY, outgoing: [{ id: "o1", name: "office", state: "connected", origin: "https://office.example.ts.net" }] });
     own.open.mockResolvedValueOnce({ ok: false, error: "needs-consent" });
     const press = () => fireEvent.click(screen.getByRole("button", { name: "office 열기" }));
     press();
@@ -103,7 +99,6 @@ describe("pairing", () => {
     press();
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(own.open.mock.calls).toEqual([["o1"], ["o1"]]);
-    expect(openExternalUrl).not.toHaveBeenCalled();
   });
 
   it("asks a computer from the list, shows the digits, and withdraws on cancel", async () => {
@@ -163,8 +158,22 @@ describe("the list", () => {
     expect(tab("원격 연결")).toHaveAttribute("aria-selected", "true");
   });
 
+  it("says what a computer has open here, and what cutting it ends", async () => {
+    const { own, show } = await open({ ...EMPTY, incoming: [{ ...STUDIO, use: { connected: true, conversations: true, terminals: 2 } }] });
+    const row = () => screen.getByTestId("connection-list");
+    expect(row()).toHaveTextContent("지금 사용 중 · 대화 열림 · 터미널 2개 열림");
+    await show({ incoming: [{ ...STUDIO, use: { connected: false, conversations: false, terminals: 1 } }] });
+    expect(row()).toHaveTextContent("터미널 1개 열림");
+    expect(row()).not.toHaveTextContent("사용 중");
+    await show({ incoming: [{ ...STUDIO, use: { connected: false, conversations: true, terminals: 0 } }] });
+    expect(row()).toHaveTextContent("대화 진행 중");
+    fireEvent.click(screen.getByRole("button", { name: "studio 원격 연결 끊기" }));
+    expect(await answerDialog("끊기")).toContain("거기서 시작한 대화 차례가 중단됩니다");
+    await waitFor(() => expect(own.cut).toHaveBeenLastCalledWith("i1"));
+  });
+
   it("opens a computer only while it is on, and says before cutting that the work connection ends too", async () => {
-    const { own, openExternalUrl } = await open({ ...EMPTY,
+    const { own } = await open({ ...EMPTY,
       outgoing: [
         { id: "o1", name: "office", state: "connected", origin: "https://office.example.ts.net" },
         { id: "o2", name: "attic", state: "offline", origin: "https://attic.example.ts.net" },
@@ -176,7 +185,7 @@ describe("the list", () => {
     });
     expect(screen.getByRole("button", { name: "attic 열기" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "office 열기" }));
-    expect(openExternalUrl).toHaveBeenCalledWith("https://office.example.ts.net");
+    expect(own.open).toHaveBeenCalledWith("o1");
     fireEvent.click(screen.getByRole("button", { name: "office 원격 연결 끊기" }));
     expect(own.cut).not.toHaveBeenCalled();
     expect(await answerDialog("끊기")).toContain("A2A 연결과 맡긴 일도 함께 끝납니다");
@@ -248,6 +257,26 @@ describe("the list", () => {
   });
 });
 
+describe("an artifact shared by link", () => {
+  afterEach(() => { Reflect.deleteProperty(window, "aveApi"); });
+
+  it.each<[string, ArtifactShareSnapshot, string]>([
+    ["runs", { state: "running", mode: "public", title: "Report", url: "https://made-up.example", endsAt: null }, "퍼블릭 공유 중 · 끌 때까지"],
+    ["did not end", { state: "stop-failed", mode: "private", title: "Report" }, "ngrok이 아직 끝나지 않았습니다"],
+  ])("is in the list with a way to stop it while it %s", async (_name, first, detail) => {
+    let current = first;
+    let changed = () => {};
+    const stop = vi.fn(async () => { current = { state: "ended", mode: "public", title: "Report", reason: "stopped" }; changed(); });
+    Object.assign(window, { aveApi: { artifactShare: { snapshot: async () => current, stop, onChanged: (handler: () => void) => { changed = handler; return () => {}; } } } });
+    await open(EMPTY);
+    await waitFor(() => expect(screen.getByTestId("connection-list")).toHaveTextContent(`Report링크로 공유${detail}`));
+    expect(screen.queryByRole("button", { name: "원격 연결 추가" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Report 중단" }));
+    expect(stop).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.getByTestId("connection-list")).not.toHaveTextContent("Report"));
+  });
+});
+
 describe("permitting work", () => {
   it("needs a folder, sends who and where, and lands on the list", async () => {
     const { own } = await open({ ...EMPTY, incoming: [STUDIO, { ...STUDIO, id: "i2", name: "laptop" }], projects: PROJECTS, work: [{ computerId: "i1", folders: ["reports"] }] });
@@ -264,8 +293,8 @@ describe("permitting work", () => {
     await waitFor(() => expect(tab("연결 관리")).toHaveAttribute("aria-selected", "true"));
   });
 
-  it.each([["Win32", true], ["MacIntel", false]] as const)("says on %s whether programs in the user folder start", async (platform, isTold) => {
-    vi.spyOn(window.navigator, "platform", "get").mockReturnValue(platform);
+  it.each([["Windows NT 10.0", true], ["Macintosh", false]] as const)("says on %s whether programs in the user folder start", async (platform, isTold) => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(platform);
     await open({ ...EMPTY, incoming: [STUDIO], projects: PROJECTS });
     goTo("A2A 연결");
     fireEvent.click(await screen.findByTestId("grant-work"));

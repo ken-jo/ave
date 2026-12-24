@@ -5,7 +5,8 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
-import { isDirectRuleAsk, isProjectFileEdit, permissionFloorCode } from "../permissions/decision-pipeline.js";
+import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
+import { isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
@@ -94,6 +95,7 @@ import { PermissionManager, requiredTier, type PermissionCheckResult } from "../
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
   isRemoteControllerBoundToSession,
+  isRemoteConnection,
   isRemoteUserOrigin,
   isOwnComputerJob,
   remoteControllerOriginOf,
@@ -167,7 +169,6 @@ import {
 import { createLogger } from "../lib/logger.js";
 import { aveHome, AveHomeConfigurationRefusedWriteError, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
 import { t } from "../i18n/index.js";
-import { issueAuthorizationRequiredControl } from "../shared/authorization-required.js";
 // ── Pipeline units — behavior-preserving extractions.
 // This runner owns preparation/path policy and composes the extracted
 // LOW/MEDIUM-risk helpers. Authorization and execution/finalization are
@@ -193,7 +194,7 @@ import {
 // invocation-authorization.ts. The shared initial state and abort terminal
 // live in invocation-context.ts.
 import { createInvocationContext, returnUserAbort } from "./pipeline/invocation-context.js";
-import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn } from "./pipeline/turn-denials.js";
+import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn, noteUnansweredInTurn } from "./pipeline/turn-denials.js";
 import type { RationaleHostRuntime } from "./pipeline/rationale-orchestrator.js";
 import type { RationaleExecutorControlOutcome } from "./pipeline/rationale-pr1-contract.js";
 import {
@@ -648,10 +649,11 @@ async function runToolInvocationAttempt(
       args: AuditToolCallArgs,
     ): Promise<void> => {
       const registeredTool = services.toolRegistry.findByName(toolUse.name);
+      const fromOtherController = permissionContext?.remoteControllerAuthority !== undefined && !isRemoteConnection(permissionContext.remoteControllerAuthority);
       const invocationRef = registeredTool && permissionContext?.trustOrigin && makeRecentlyDeniedInvocationRef(toolUse.input, {
         cwd: executionCwd, toolUseId: toolUse.id,
         pluginId: registeredTool.pluginId, mcpServerId: registeredTool.mcpServerId,
-        replayOrigin: { trustOrigin: permissionContext.trustOrigin, remoteController: permissionContext.remoteControllerAuthority !== undefined,
+        replayOrigin: { trustOrigin: permissionContext.trustOrigin, remoteController: fromOtherController,
           otherPrincipal: permissionContext.otherPrincipal === true || approvalReasonPrefix !== undefined || permissionContext.floor?.code === "other-principal" || isStagedTurnSource(overlayTriggerOrigin),
           ...(isStagedTurnSource(overlayTriggerOrigin) ? { overlayTriggerOrigin: overlayTriggerOrigin! } : {}),
         },
@@ -667,7 +669,9 @@ async function runToolInvocationAttempt(
           const result = await services.executeReplay({ ...toolUse, id: randomUUID(), input: structuredClone(inputSnapshot) }, {
             sessionId, executionCwd, replayRootBinding, approvalReasonPrefix,
             ...(invocationRef.replayOrigin!.overlayTriggerOrigin === undefined ? {} : { overlayTriggerOrigin: invocationRef.replayOrigin!.overlayTriggerOrigin }),
-            permissionContext: { ...permissionContext!, trustOrigin: invocationRef.replayOrigin!.trustOrigin, otherPrincipal: invocationRef.replayOrigin!.otherPrincipal, headless: false, ownerUnattended: false, approvalSurface: undefined, manualRerun: true },
+            permissionContext: { ...permissionContext!,
+              // The person at this computer runs it again; the owner's connection that sent it may have ended.
+              ...(fromOtherController ? {} : { remoteControllerAuthority: undefined }), trustOrigin: invocationRef.replayOrigin!.trustOrigin, otherPrincipal: invocationRef.replayOrigin!.otherPrincipal, headless: false, ownerUnattended: false, approvalSurface: undefined, manualRerun: true },
           });
           if ("is_error" in result && result.is_error) throw new Error("The manual rerun was denied or failed");
           return result;
@@ -1682,9 +1686,19 @@ async function runToolInvocationAttempt(
       windowsNativeInvocation: undefined,
       disposableSubstrate,
       get disposableShellRoute() { return disposableShellRouteSelected(); },
+      newRepositories: { controls: [] },
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
       ...(permissionStoreError === undefined ? {} : { permissionStoreError }),
     };
+    if (isBrokerGuestRoutePlan(executionRoutePlan) && hostShellToolName === "bash" && hostShellInput !== undefined && services.permissionManager?.getMode?.() === "allow") {
+      const capability = await acquireConfiguredBrokerCapability();
+      if (capability !== null) {
+        const { guestFoldersWithoutRepository } = await import("./guest-new-repository.js");
+        invocationPermissionContext.guestHoldsNoRepository = await guestFoldersWithoutRepository({
+          capability, command: hostShellInput.command, cwd: executionRoutePlan.cwd, executionCwd, toolUseId: toolUse.id, signal: abortSignal,
+        });
+      }
+    }
     if ((checkFileAttendance || checkShellAttendance()) &&
         services.approvalGate?.hasUnresponsiveToolApprovalRecipient?.(approvalSessionId) === true) {
       const reasonCode = "approval-recipient-unresponsive";
@@ -1878,7 +1892,7 @@ async function runToolInvocationAttempt(
             ruleSubject: scopedRuleSubjectFor(tool, finalInput, executionCwd, canonicalTargets),
             fileWritePolicy: { insideProject: false, checkpointAvailable: false, directoryApproved: false },
           }),
-          ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: { code: "other-principal" as const, reason: "This action requires the user's approval." } } : {}),
+          ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: otherPrincipalFloor("This action requires the user's approval.", approvalReasonPrefix ? undefined : invocationPermissionContext.floorFromFileReads) } : {}),
         });
       });
       let directoryPermission: PermissionCheckResult;
@@ -1914,12 +1928,16 @@ async function runToolInvocationAttempt(
       if (directoryPermission.decision === "allow") return { allowed: true, approvedDirectory: outOfAllowedTarget.realPath, scope: "turn", permissionResult: directoryPermission,
         ...(rationaleResumeContext === undefined ? {} : { pendingRationale: true as const }) };
       if (directoryPermission.decision === "deny") {
-        const msg = directoryPermission.reason;
+        const unanswered = isNoApproverDenial(directoryPermission.reasonCode);
+        const msg = unanswered ? unansweredRefusal(directoryPermission.reason, { ...directoryPermission, outsideFolders: true }) : directoryPermission.reason;
+        if (unanswered) {
+          emitToolStart(callbacks, toolUse.name, finalInput, meta);
+          callbacks?.onToolEnd?.(toolUse.name, unansweredNotice(toolUse.name, source, { ...directoryPermission, outsideFolders: true }, undefined), true,
+            { ...meta, hostDenial: "no-approver", hostDenialReason: "no-approver" }, undefined, Date.now() - startTime);
+        }
         await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, directoryPermission, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
-        return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs: Date.now() - startTime,
-          ...(directoryPermission.reasonCode === "no-approver" && !headless && invocationPermissionContext.approvalSurface === "unavailable"
-            ? { authorizationRequired: issueAuthorizationRequiredControl({ kind: "tool", toolName: toolUse.name, source, category: invocationCategory, reason: "approval-surface-unavailable" }) } : {}),
-        }) };
+        return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true,
+          ...(unanswered ? { refusedBeforeRun: true as const, unansweredRefusals: noteUnansweredInTurn(source, toolUse, executionCwd) } : {}), durationMs: Date.now() - startTime }) };
       }
       dirLayerResult = directoryPermission;
       const directoryRequestId = behavior?.requestId ?? randomUUID();
@@ -2980,6 +2998,16 @@ async function runToolInvocationAttempt(
           effect: canonicalFileTool !== undefined ? canonicalFilePathEffect(tool, finalInput, target.filePath, executionCwd) : requiredTier(invocationCategory) };
       });
     });
+    // A guest's file has no host target. With nobody here to ask, an edit is judged by the guest path it spells.
+    const guestFolder = brokeredFileRouteSelected && invocationPermissionContext.headless === true && isProjectFileEdit({ name: tool.name, source })
+      ? brokeredFileCapability : undefined;
+    let guestEditPaths: readonly string[] = [];
+    if (guestFolder !== undefined) {
+      const { resolveBrokeredWorkloadPath } = await import("../workload/runtime.js");
+      try { guestEditPaths = declaredPaths.map((path) => resolveBrokeredWorkloadPath(guestFolder, path)); }
+      catch { return await denyUnresolvedFileTargets("Cannot resolve write target"); }
+      invocationPermissionContext.paths = guestEditPaths.map((path) => ({ lexical: path, canonical: path, runtimePath: path, effect: "write" as const }));
+    }
     if (canonicalFileTool?.name === "delete_file") {
       const criticalTarget = canonicalTargets.map((target) => criticalDeleteTargetFor({ lexical: target.filePath, canonical: target.canonicalPath }, [executionCwd])).find((target) => target !== undefined);
       if (criticalTarget) invocationPermissionContext.floor = { code: "critical-delete", reason: "Deleting this root requires a fresh human approval.", target: criticalTarget };
@@ -3075,7 +3103,11 @@ async function runToolInvocationAttempt(
       // in-project write is not rejected by the matching form's lowercased drive
       // letter. The matching form stays on the membership test above.
       : insideProject ? await isCodeCheckpointAvailable(await Promise.all(canonicalTargets.map((target) => checkpointMutationIdentity(target.filePath)))) : undefined;
-    const fileWritePolicy = isCanonicalFileTool(tool) && invocationCategory === "write" ? { insideProject, checkpointAvailable, directoryApproved: false } : undefined;
+    const fileWritePolicy = isCanonicalFileTool(tool) && invocationCategory === "write" ? {
+      insideProject: insideProject || guestFolder !== undefined && guestEditPaths.length > 0
+        && guestEditPaths.every((path) => path.startsWith(`${guestFolder.workload.cwd.replace(/\/$/u, "")}/`)),
+      checkpointAvailable, directoryApproved: false,
+    } : undefined;
 
     // A saved Edit scope grants only the sealed file targets of this call.
     // It never becomes a session directory grant or widens a plugin's scope.
@@ -3221,8 +3253,9 @@ async function runToolInvocationAttempt(
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
       toolName: tool.name, source, category: invocationCategory, trustOrigin: invocationPermissionContext.trustOrigin,
       approvalReasonPrefix, overlayTriggerOrigin,
-      // A job from the user's own computer reads on in its folder; every other remote controller keeps the floor.
-      remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
+      // The owner over their remote connection reads as at this computer, and a job from their own computer reads on in its folder.
+      remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined
+        && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
       floorCode: invocationPermissionContext.floor?.code,
       targetsClear: () => {
         const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];

@@ -58,6 +58,20 @@ export function takeRefusedDraft(sessionId: string, id: number, canRestoreAppSou
   return draft;
 }
 
+const takenSessions = new Set<string>();
+/** Another computer has this conversation now, or gave it back. A message that was still on its way there is refused after that. */
+export function setConversationTaken(sessionId: string, taken: boolean): void {
+  if (taken) takenSessions.add(sessionId);
+  else takenSessions.delete(sessionId);
+}
+
+/** False while the conversation is still here: its own composer takes the message back. */
+export function keepForNextComposer(sessionId: string, question: string, attachments: Attachment[]): boolean {
+  if (!takenSessions.has(sessionId)) return false;
+  trackQueueDraft(sessionId, { question, attachments, releaseAttachments: () => {} })(false);
+  return true;
+}
+
 export function discardDeletedSessionDrafts(sessionId: string): void {
   // Pending paths stay held until the host has settled the outstanding command.
   pendingBySession.get(sessionId)?.clear();

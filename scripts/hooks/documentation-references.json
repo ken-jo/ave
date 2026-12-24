@@ -98,6 +98,7 @@
       "src/permissions/extension-start-consent.ts",
       "src/permissions/linked-worktree-gitdir.ts",
       "src/permissions/mxc-ranked-holder-filesystem.ts",
+      "src/shared/chat-origin.ts",
       "src/tools/tainted-project-read.ts",
       "test/e2e/ui/work-after-reading.spec.ts"
     ],

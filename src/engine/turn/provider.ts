@@ -11,7 +11,7 @@ import {
   activeLlmRouteModel,
 } from "../../shared/llm-vendor-defaults.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
-import { resolveModelRetirement } from "../../shared/context-budget.js";
+import { resolveContextWindowForRoute, resolveModelRetirement, type LlmRouteProviderPreset } from "../../shared/context-budget.js";
 import { llmModelListCacheKey } from "../../shared/llm-model-list.js";
 import { selectProviderRuntimeFetch } from "../llm/marketplace-provider-fetch.js";
 import { systemSubagentCurrentRouteIdentity } from "../system-subagent-route.js";
@@ -26,33 +26,42 @@ import {
   type SubscriptionChatRuntimeSelection,
 } from "../../shared/subscription-runtime.js";
 import { t } from "../../i18n/index.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
-import { clampBackgroundOutputTokenLimit } from "../llm/output-token-limit.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
+import {
+  BACKGROUND_OUTPUT_ROOM_TOKENS,
+  backgroundOutputTokenLimitWithRoom,
+  cautiousInputTokens,
+  clampBackgroundOutputTokenLimit,
+} from "../llm/output-token-limit.js";
 
 // Export the probe prompt so fixtures recognize the actual request without a drifting copy.
 export const PROVIDER_PING_SYSTEM_PROMPT =
   "You are a connectivity probe. Reply with PONG only.";
 
 export interface GenerateTextOptions {
-  // Validate and clamp internal output limits before transport.
+  /** The length of the answer. More is sent where the route has room, so thinking does not use the answer up. */
   outputTokenLimit?: number;
   modelOverride?: string;
   /** Throw `CutOffAnswerError` for an answer that ended at its output limit, instead of returning the part that arrived. */
   rejectCutOff?: boolean;
+  /** With `rejectCutOff`: text past `outputTokenLimit` counts as cut off too, instead of being kept inside the room. */
+  strictLength?: boolean;
+  /** Tells a marketplace provider's address, and with it the route's limits. */
+  installedProviderPresets?: readonly LlmRouteProviderPreset[];
   /** The call class the one-shot request is recorded under. */
   functionId?: ModelCallFunctionId;
 }
 
 // Native transports may need estimated local output bounds; adding an ellipsis would exceed the cap.
 function truncateTextToOutputTokenLimit(value: string, tokenLimit: number): string {
-  if (estimateTokens(value) <= tokenLimit) return value;
+  if (budgetTokens(value) <= tokenLimit) return value;
   const codePoints = Array.from(value);
   let low = 0;
   let high = codePoints.length;
   while (low < high) {
     const midpoint = Math.ceil((low + high) / 2);
     const candidate = codePoints.slice(0, midpoint).join("");
-    if (estimateTokens(candidate) <= tokenLimit) {
+    if (budgetTokens(candidate) <= tokenLimit) {
       low = midpoint;
     } else {
       high = midpoint - 1;
@@ -298,7 +307,10 @@ export async function generateText(
   abortSignal?: AbortSignal,
   options?: GenerateTextOptions,
 ): Promise<string> {
-    return generateTextForRoute(provider, settingsService.get("llm"), prompt, systemPrompt, abortSignal, options);
+    return generateTextForRoute(provider, settingsService.get("llm"), prompt, systemPrompt, abortSignal, {
+      ...options,
+      installedProviderPresets: settingsService.get("marketplace")?.installedProviderPresets,
+    });
 }
 
 /** A one-shot system instance receives its resolved route independently of chat state. */
@@ -317,15 +329,28 @@ export async function generateTextForRoute(
       throw new Error("LLM provider not configured");
     }
     // This background caller owns its ceiling; applying it in shared transport would also clamp chat.
-    const outputTokenLimit = clampBackgroundOutputTokenLimit(options?.outputTokenLimit);
+    const wantedLimit = clampBackgroundOutputTokenLimit(options?.outputTokenLimit);
+    // A subscription runtime owns its limits.
+    const outputTokenLimit = wantedLimit === undefined || provider.subscriptionRuntime
+      ? wantedLimit
+      : backgroundOutputTokenLimitWithRoom(
+        wantedLimit,
+        { vendor: llm.provider, ...resolveContextWindowForRoute(llm, options?.installedProviderPresets, model) },
+        cautiousInputTokens(systemPrompt + prompt),
+      );
+    // The local bound ends a runtime that ignores the limit. Who needs a whole answer gets one that only runs a bit long.
+    const textLimit = wantedLimit !== undefined && options?.rejectCutOff && !options.strictLength
+      ? wantedLimit + BACKGROUND_OUTPUT_ROOM_TOKENS
+      : wantedLimit;
     return collectOneShotText(provider, {
       systemPrompt,
       messages: [{ role: "user", content: prompt }],
       tools: [],
       model,
-      ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
+      // A fallback model has its own limits, so it is asked for the wanted length alone.
+      ...(outputTokenLimit === undefined ? {} : { outputTokenLimit, requestedOutputTokenLimit: wantedLimit }),
       ...(options?.functionId === undefined ? {} : { functionId: options.functionId }),
-    }, llm, abortSignal, outputTokenLimit, undefined, options?.rejectCutOff);
+    }, llm, abortSignal, textLimit, undefined, options?.rejectCutOff);
 }
 
 /**
@@ -384,7 +409,7 @@ async function collectOneShotText(
           text = truncateTextToOutputTokenLimit(nextText, outputTokenLimit);
           if (
             text.length < nextText.length
-            || estimateTokens(text) >= outputTokenLimit
+            || budgetTokens(text) >= outputTokenLimit
           ) {
             outputLimitReached = true;
             outputLimitController?.abort();

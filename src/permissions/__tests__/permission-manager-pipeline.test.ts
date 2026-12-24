@@ -1,3 +1,4 @@
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { ok } from "node:assert/strict";
 import { mkdirSync, mkdtempSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { ApprovalGate } from "../approval-gate.js";
@@ -75,9 +76,9 @@ describe("permission manager pipeline integration", () => {
           confines: { filesystem: true, process: true, network: true } },
         bashInterpreter: { cmd: "C:/Shell/bin/bash.exe", shellArgs: (script) => ["-c", script], windowsFlavor: "msys" },
       });
-      const check = (invocation = command, headless = false) => manager.checkDetailed("bash", "builtin", "shell", undefined, {
+      const check = (invocation = command, headless = false, controller = {}) => manager.checkDetailed("bash", "builtin", "shell", undefined, {
         projectRulesCwd: cwd, hostShellExecutionPlan: plan,
-        headless,
+        headless, ...controller,
         ruleSubject: { kind: "shell", dialect: "bash", command: invocation, cwd },
         shellExecution: { runsSandboxed: false, environmentSnapshot: environment, allowedDirectories },
       });
@@ -94,6 +95,9 @@ describe("permission manager pipeline integration", () => {
 
       await manager.addRulePersist({ ...rule, gitBashExecutable: proof.executable }, { kind: "project", projectCwd: cwd });
       expect(check()).toMatchObject({ decision: "allow", reasonCode: "git-bash-host-rule" });
+      const from = (phone: boolean) => check(command, false, { sessionId: "afar", remoteControllerAuthority: remoteConnectionFixture({ phone }).in("afar") });
+      expect(from(false)).toMatchObject({ decision: "allow", reasonCode: "git-bash-host-rule" });
+      expect(from(true).decision).not.toBe("allow");
       expect(gitBashExecutableCurrent(proof)).toBe(true);
 
       if (pattern === "GitBashPrefix(sort -r)") {

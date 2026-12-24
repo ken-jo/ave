@@ -121,7 +121,7 @@ describe("model transport structure", () => {
           "new Experimental_DecisionLanguageModel({ model: this.sideModel })"),
       })).toEqual([`${ADAPTER}: Experimental_DecisionLanguageModel must take the model wrapLanguageModel returned`]);
       expect(mutate({
-        [ADAPTER]: (source) => replaceOnce(source, "model: this.resolveModel(modelId, responses, () => {}),\n        middleware", "model: this.sideModel,\n        middleware"),
+        [ADAPTER]: (source) => replaceOnce(source, "model: this.resolveModel(modelId, responses, () => {}, undefined, undefined, facts.answersInSchema),\n        middleware", "model: this.sideModel,\n        middleware"),
       })).toContain(`${ADAPTER}: wrapLanguageModel(…) must take its model from this.resolveModel(…)`);
     });
 

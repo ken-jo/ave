@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { RadioGroup, RadioGroupItem } from "../../../components/ui/radio-group.js";
 import { useTranslation } from "../../../i18n/react.js";
 import type { OwnComputersSnapshot } from "../../../shared/own-computers.js";
+import { hostPlatform } from "../utils/host-platform.js";
 
 export function GrantWorkDialog({ computers, projects, onAllow, onClose }: {
   /** Never empty: without one there is nobody to permit. */
@@ -36,7 +37,7 @@ export function GrantWorkDialog({ computers, projects, onAllow, onClose }: {
           <DialogTitle>{t("connections.grantTitle")}</DialogTitle>
           <DialogDescription>
             {t("connections.grantEffect")}
-            {window.navigator.platform === "Win32" ? ` ${t("connections.grantWindowsPrograms")}` : null}
+            {hostPlatform() === "win32" ? ` ${t("connections.grantWindowsPrograms")}` : null}
           </DialogDescription>
         </DialogHeader>
         <fieldset className="text-body-sm">
