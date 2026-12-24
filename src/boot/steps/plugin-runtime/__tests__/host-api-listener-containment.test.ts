@@ -85,7 +85,7 @@ describe("the folder dialog, on the real host member", () => {
     const addPickedFolders = vi.fn();
     setActivePluginSurfacePermissionScope({ addPickedFolders } as never);
     onTestFinished(() => setActivePluginSurfacePermissionScope(undefined));
-    const { api } = hostApiUnderTest(pluginDataDirIn(temporaryRoot!), async () => ({ canceled: false, folders: ["/picked"] }));
+    const { api } = hostApiUnderTest(pluginDataDirIn(temporaryRoot ?? ""), async () => ({ canceled: false, folders: ["/picked"] }));
     await expect(api.pickFolders()).resolves.toEqual({ canceled: false, folders: ["/picked"] });
     expect(addPickedFolders).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID, ["/picked"]);
   });

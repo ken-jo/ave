@@ -20,7 +20,7 @@ import { ToolRegistry } from "../../../tools/registry.js";
 import { mcpToolToPluginTool } from "../../../mcp/plugin-tool-from-mcp.js";
 import { manifestToolsToMcpTools } from "../../../mcp/plugin-server-projection.js";
 import { TestPluginRuntime } from "../../../plugins/__tests__/test-helpers.js";
-import type { PluginManifest } from "../../../plugins/types.js";
+import type { PluginManifest, PluginToolOperationPolicy } from "../../../plugins/types.js";
 import type { BootContext } from "../../context.js";
 import { cleanupTmpDir } from "../../../__tests__/support/tmp-dir-teardown.js";
 
@@ -43,7 +43,7 @@ beforeEach(() => { directory = realpathSync(mkdtempSync(join(tmpdir(), "ave-app-
 afterEach(async () => { await resources.cleanup(); await cleanupTmpDir(directory); });
 
 async function harness(options: { readOnly?: boolean; irreversible?: boolean; writePolicy?: boolean; approvedWorkers?: boolean; folderField?: boolean; raisingPolicy?: boolean; origin?: "ui" | "mcp-app"; mode?: "strict" | "auto"; reviewLevel?: "low" | "high"; mainWindow?: boolean; catchEffectDenial?: boolean; effect?: "storage.write" | "hostFetch" | "spawnWorker" | "config.set" | "triggerConversation" } = {}) {
-  const operationPolicy = options.raisingPolicy ? {
+  const operationPolicy: PluginToolOperationPolicy | undefined = options.raisingPolicy ? {
     discriminant: "operation" as const,
     operations: { status: { kind: "read" as const, minimumRisk: "write" as const, appVisible: true } },
   } : options.writePolicy ? {
@@ -221,7 +221,8 @@ describe("app tool approvals through production executor wiring", () => {
     });
     it("refuses when the registered tool belongs to another generation", async () => {
       const h = await harness();
-      const tool = h.registry.findByName("panel_status")!;
+      const tool = h.registry.findByName("panel_status");
+      if (!tool) throw new Error("panel tool missing");
       h.registry.unregisterByPlugin("sample-panel");
       h.registry.register({ ...tool, pluginGeneration: { pluginId: "sample-panel", generationId: "older" } });
       await expect(h.call()).rejects.toThrow();
@@ -267,7 +268,7 @@ describe("app tool approvals through production executor wiring", () => {
         h.allow();
         await vi.waitFor(() => expect(h.cards).toHaveLength(2));
       }
-      const card = h.cards.at(-1)!;
+      const card = h.cards[h.cards.length - 1];
       expect(card).toMatchObject({ args: { methodPath: options.effect } });
       h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(h.main));
       expect(await pending).toBeInstanceOf(Error);
@@ -276,9 +277,9 @@ describe("app tool approvals through production executor wiring", () => {
     it("grants a governed write to the page's own call without a card, once, and asks another page", async () => {
       const h = await harness({ writePolicy: true });
       const input = { operation: "save" };
-      const grant = (pagePluginId: string) => h.context.requestPluginOperationGrant!({ pluginId: "sample-panel", toolName: "panel_status", input,
+      const grant = (pagePluginId: string) => h.context.requestPluginOperationGrant?.({ pluginId: "sample-panel", toolName: "panel_status", input,
         appSessionId: "sidebar", origin: "mcp-app", expectedGenerationId: h.generationId, pagePluginId });
-      const { operationGrantToken } = await grant("sample-panel");
+      const operationGrantToken = (await grant("sample-panel"))?.operationGrantToken;
       const call = () => h.runtime.callFromApp("panel_status", input,
         { appSessionId: "sidebar", operationGrantToken, pagePluginId: "sample-panel", expectedGenerationId: h.generationId });
       await expect(call()).resolves.toBe("panel result");
@@ -286,20 +287,20 @@ describe("app tool approvals through production executor wiring", () => {
       await expect(call()).rejects.toThrow();
       expect(h.handler).toHaveBeenCalledOnce();
       expect(h.cards).toHaveLength(0);
-      await denied(h, grant("other-panel"));
+      await denied(h, Promise.resolve(grant("other-panel")));
     });
     it("asks once for a folder the page only names, and not for one the person picked", async () => {
       const named = realpathSync(mkdtempSync(join(tmpdir(), "ave-named-")));
       onTestFinished(() => cleanupTmpDir(named));
       const h = await harness({ folderField: true });
       expect(await denied(h, h.call("sidebar", { folder: named }))).toMatchObject({ kind: "out-of-allowed-dir" });
-      getActivePluginSurfacePermissionScope()!.addPickedFolders("other-panel", [named]);
+      getActivePluginSurfacePermissionScope()?.addPickedFolders("other-panel", [named]);
       const again = h.call("sidebar", { folder: named }).catch((error: Error) => error);
       await vi.waitFor(() => expect(h.cards).toHaveLength(2));
       const card = h.cards[1];
       h.gate.resolveFromDesktopRenderer(card.id, { requestId: card.id, choice: "deny-once", nonce: card.nonce, hmac: card.hmac }, testSurface(h.main));
       expect(await again).toBeInstanceOf(Error);
-      getActivePluginSurfacePermissionScope()!.addPickedFolders("sample-panel", [named]);
+      getActivePluginSurfacePermissionScope()?.addPickedFolders("sample-panel", [named]);
       await expect(h.call("sidebar", { folder: named })).resolves.toBe("panel result");
       expect(h.cards).toHaveLength(2);
     });

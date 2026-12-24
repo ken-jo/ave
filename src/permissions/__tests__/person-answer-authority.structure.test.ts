@@ -460,7 +460,7 @@ describe("authority from a person's answer", () => {
     const card = "requestId: card.id, toolName: card.toolName, toolUseId: undefined";
     const namedTool = "requestId, toolName, toolUseId: undefined";
     const sites = [
-      ["requestAndWait", "boot/steps/plugin-tool-executor.ts#setupPluginToolExecutor", "decision", card, "answer"],
+      ["requestAndWait", "boot/steps/plugin-tool-executor.ts#askPerson", "decision", card, "answer"],
       ["requestAndWait", "engine/turn/query-loop.ts#gateCrossAgentInterceptedMetaTools", "decision", request],
       ["requestAndWait", "hooks/hook-command-policy.ts#createHookCommandAuthorizer", "approval", 'requestId: id, toolName: "bash", toolUseId: undefined', "admitted"],
       ["requestAndWait", "mcp/mcp-elicitation-resolver.ts#createElicitationResolverFactory", "decision", namedTool, "admitted"],
@@ -575,14 +575,19 @@ describe("authority from a person's answer", () => {
     expect(admissions.filter(({ node }) => !covered.has(node)).map(({ where }) => where)).toEqual([]);
 
     const pluginConsumer = "boot/steps/plugin-tool-executor.ts#setupPluginToolExecutor";
-    const plugin = requireNode(admissions.find(({ where }) => where === pluginConsumer), pluginConsumer).node;
+    const pluginAsk = "boot/steps/plugin-tool-executor.ts#askPerson";
+    const plugin = requireNode(admissions.find(({ where }) => where === pluginAsk), pluginAsk).node;
     const issuance = requireNode(calls("issueInspectedPluginOperationGrant").find(({ where }) => where === pluginConsumer), pluginConsumer).node;
     const gate = directStatement(issuance).parent;
     expect(ts.isBlock(gate)).toBe(true);
     if (!ts.isBlock(gate)) return;
     const guard = gate.statements.find((statement) => ts.isIfStatement(statement) &&
-      statement.expression.getText() === 'denialReason !== undefined || answer?.choice !== "allow-once"');
+      statement.expression.getText() === 'denialReason !== undefined || !ownPageCall && answer?.choice !== "allow-once"');
     expect(guard?.getText()).toContain("throw new Error");
     expect(guard !== undefined && plugin.end < guard.pos && guard.end <= issuance.pos).toBe(true);
+    // Only the owner's rule for an extension page's own tool issues the grant without a person's answer.
+    const texts = gate.statements.map((statement) => statement.getText());
+    expect(texts.find((text) => text.startsWith("const ownPageCall ="))).toMatch(/origin === "mcp-app" && [\s\S]*isOwnExtensionPageTool\(governedTool, \{ pluginId: pagePluginId, generationId: activeGeneration\.generationId \}\);$/);
+    expect(texts).toContain("const { answer, denialReason } = ownPageCall ? { answer: undefined, denialReason: undefined } : await askPerson();");
   });
 });
