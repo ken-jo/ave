@@ -25,7 +25,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { SubAgentRunner } from "../subagent-runner.js";
-import { makeBasicConversationLoopDeps, makeTurnJournalStore, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, makeTurnJournalStore, ScriptedTurnProvider, toolCallRound as call } from "./support/conversation-loop-fixtures.js";
 import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 
 // The test folders lie in the temp folder, which is otherwise always allowed and gets no folder card.
@@ -45,7 +45,6 @@ afterEach(async () => {
 });
 
 const END: StreamEvent[] = [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }];
-const call = (name: string, input: Record<string, unknown> = {}): StreamEvent[] => [{ type: "tool_call", id: randomUUID(), name, input }, { type: "message_complete", stopReason: "tool_use" }];
 const write = (path: string) => call("write_file", { path, content: randomUUID() });
 const ONCE = ["allow-once", "deny-once"];
 const CONVERSATION = ["allow-once", "allow-session", "deny-once"];

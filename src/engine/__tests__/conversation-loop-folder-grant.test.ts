@@ -24,7 +24,7 @@ import { SubAgentRunner } from "../subagent-runner.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
 import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
-import { makeBasicConversationLoopDeps, makeTurnJournalStore, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, makeTurnJournalStore, ScriptedTurnProvider, toolCallRound as call } from "./support/conversation-loop-fixtures.js";
 
 // The test folders lie in the temp folder, which is otherwise always allowed and gets no folder card.
 const alwaysAllowed = vi.hoisted(() => ({ folders: [] as string[] }));
@@ -32,7 +32,6 @@ vi.mock("../../permissions/base-allowed-directories.js", () => ({ POSIX_SHARED_T
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 const END: StreamEvent[] = [{ type: "text_delta", text: "done" }, { type: "message_complete", stopReason: "end_turn" }];
-const call = (name: string, input: Record<string, unknown> = {}): StreamEvent[] => [{ type: "tool_call", id: randomUUID(), name, input }, { type: "message_complete", stopReason: "tool_use" }];
 
 describe("a folder allowed for the conversation by a file write's card", () => {
   let root: string, project: string, shared: string;
