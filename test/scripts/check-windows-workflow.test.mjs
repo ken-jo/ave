@@ -34,10 +34,10 @@ const BASE_AGGREGATE_JOBS = [
   "windows-arm64-path-kind", "macos-permission-tests", "linux-confinement-tests", "linux-confinement-x64", "gate-core", "mxc-pins",
   "windows-nsis-smoke",
 ];
-const SHARD_JOB_EVIDENCE = JSON.stringify([{
-  total_count: 1,
-  jobs: [{ name: "Vitest shard 1", status: "completed", conclusion: "success" }],
-}]);
+const shardJobs = names => names.map(name => ({ name, status: "completed", conclusion: "success" }));
+const shardEvidence = jobs => JSON.stringify([{ total_count: jobs.length, jobs }]);
+const SHARD_JOBS = shardJobs(["Vitest shard 1", "Windows tests (1)", "Windows tests (2)", "macOS permission path tests (1)"]);
+const SHARD_JOB_EVIDENCE = shardEvidence(SHARD_JOBS);
 
 function runAggregate(step, env) {
   const command = `gh() { printf "%s" "$SHARD_JOB_EVIDENCE"; }\n${step.run}`;
@@ -56,7 +56,7 @@ function runAggregate(step, env) {
     WINDOWS_DEV_BOOT: defaultPrep,
     WINDOWS_NSIS_SMOKE: "false:skipped",
     LINUX_X64: defaultPlatform,
-    VITEST_SHARDS: "[1]", VITEST_SHARD_COUNT: "1", SHARD_JOB_EVIDENCE, ...env,
+    VITEST_SHARDS: "[1]", VITEST_SHARD_COUNT: "1", WINDOWS_SHARDS: "[1,2]", MACOS_SHARDS: "[1]", SHARD_JOB_EVIDENCE, ...env,
   } });
 }
 
@@ -1251,11 +1251,49 @@ for (const [name, change, expected] of [
 it("rejects dropping a shard or its shard ID", () => {
   const parsed = parse(workflow);
   const job = parsed.jobs["windows-permission-tests"];
-  job.strategy.matrix.shard.pop();
+  const planned = job.strategy.matrix.shard;
+  job.strategy.matrix.shard = [1];
   assert.throws(() => checkWindowsWorkflow(stringify(parsed), parsedLines), /must run every contained shard/);
-  job.strategy.matrix.shard.push(3);
+  job.strategy.matrix.shard = planned;
   delete job.env.AVE_WINDOWS_TEST_SHARD;
   assert.throws(() => checkWindowsWorkflow(stringify(parsed), parsedLines), /must run every contained shard/);
+});
+
+it("rejects a Windows matrix that is not the plan's, or a shard that does not check its size", () => {
+  for (const change of [
+    jobs => { jobs.build.outputs.windows_shards = "[1]"; },
+    jobs => { delete jobs.build.steps.find(step => step.id === "windows-plan").id; },
+    jobs => { delete jobs["windows-permission-tests"].env.AVE_WINDOWS_TEST_SHARDS; },
+  ]) {
+    const parsed = parse(workflow);
+    change(parsed.jobs);
+    assert.throws(() => checkWindowsWorkflow(stringify(parsed), parsedLines), /matrix must be the plan's/);
+  }
+});
+
+it("never reads a missing, skipped or unplanned native shard as passed", { skip: process.platform === "win32" }, () => {
+  const step = parse(workflow).jobs["build-and-test"].steps[0];
+  const green = {
+    DOCS_ONLY: "false", PLATFORM_CHECKS: "true", WINDOWS_TIER_TESTS: "false", WINDOWS_NATIVE_CAPTURE_UI: "false", WINDOWS_ARM64_PATH_KIND: "true", VITEST_TIER_JOB: "false",
+    ...Object.fromEntries(Object.keys(step.env).filter(name => name.endsWith("_RESULT")).map(name => [name, "success"])),
+    VITEST_TIERS_RESULT: "skipped", WINDOWS_TIER_RESULT: "skipped", PACKAGED_SMOKE_LINUX_RESULT: "skipped",
+  };
+  const run = env => runAggregate(step, { ...green, ...env });
+  const passed = run({});
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr);
+  const changed = (name, change) => ({ SHARD_JOB_EVIDENCE: shardEvidence(SHARD_JOBS.flatMap(job => job.name === name ? change(job) : [job])) });
+  for (const env of [
+    changed("Windows tests (2)", () => []),
+    changed("Windows tests (2)", job => [{ ...job, conclusion: "skipped" }]),
+    changed("Windows tests (2)", job => [{ ...job, status: "in_progress", conclusion: null }]),
+    changed("Windows tests (2)", job => [job, { ...job, name: "Windows tests (3)" }]),
+    changed("macOS permission path tests (1)", () => []),
+    { WINDOWS_SHARDS: "[1]" }, { WINDOWS_SHARDS: "[2]" }, { WINDOWS_SHARDS: "[]" }, { WINDOWS_SHARDS: "" }, { MACOS_SHARDS: "[1,2]" },
+  ]) {
+    const refused = run(env);
+    assert.equal(refused.status, 1, JSON.stringify(env));
+    assert.match(refused.stdout, /lack exactly one successful job each/u);
+  }
 });
 
 it("rejects tier shards that skip tier selection, drop a shard or lose the tier", () => {
