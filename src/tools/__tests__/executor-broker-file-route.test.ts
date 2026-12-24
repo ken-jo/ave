@@ -58,6 +58,8 @@ vi.mock("../../workload/runtime.js", async (importOriginal) => {
   return {
     ...actual,
     isWorkloadBrokerActive: () => broker.active,
+    // The permission manager asks this one whether the guest is live; without it guest paths are judged as host paths.
+    getActiveWorkloadBrokerProjection: () => broker.active ? broker.current : undefined,
     acquireBrokeredWorkloadCapability: broker.acquire,
     isIssuedActiveBrokeredWorkloadCapability: (value: unknown) =>
       broker.active && (value === broker.current || value === broker.alternate),
