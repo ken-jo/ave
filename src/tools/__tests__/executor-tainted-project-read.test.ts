@@ -244,7 +244,11 @@ describe("tainted project read", () => {
       expect(destructive).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
       expect(destructive.forceModal).toBeUndefined();
       expect(decide("npm test")).toMatchObject({ decision: "ask", reasonCode: "shell-approval" });
-      expect(decide("cat README.md 2>/dev/null")).toMatchObject({ decision: "allow" });
+      expect(decide("cat README.md")).toMatchObject({ decision: "allow" });
+      // Windows asks for this one without a read as well, so the two decisions are compared.
+      const redirected = "cat README.md 2>/dev/null";
+      const { decision, reasonCode } = decide(redirected, { trustOrigin: "llm-tool-arg", onlyFileReads: undefined, floor: undefined });
+      expect(decide(redirected)).toMatchObject({ decision, reasonCode });
     });
 
     it.each<[string, (outer: string) => string]>([
@@ -278,7 +282,7 @@ describe("tainted project read", () => {
 
     it("counts an extra project folder as the working folder", async () => {
       await mkdir(join(root, "second"));
-      const command = `mkdir -p ${join(root, "second", "build")}`;
+      const command = `mkdir -p ${join(root, "second", "build").replaceAll("\\", "/")}`; // Bash drops a bare backslash
       expect(decide(command)).toMatchObject(FLOOR);
       expect(decide(command, { projectDirectories: [join(root, "second")] })).toMatchObject({ decision: "allow", reasonCode: "sandboxed-shell" });
     });
