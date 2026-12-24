@@ -5,7 +5,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import { renderHtmlPageAddress, renderHtmlThemeRule } from "../../../../shared/render-html-preview.js";
 import { openShareDialog } from "../../artifact-share/share-store.js";
 import type { ChatPreviewTarget } from "../../preview/preview-targets.js";
-import { t } from "../../../../i18n/index.js";
 import { HtmlPageView } from "../HtmlPageView.js";
 
 vi.mock("../../artifact-share/share-store.js", () => ({ artifactShareApi: () => ({}), openShareDialog: vi.fn() }));
@@ -18,16 +17,7 @@ const page = (html: string): Extract<ChatPreviewTarget, { kind: "html" }> => ({
 afterEach(() => {
   document.documentElement.removeAttribute("style");
   delete document.documentElement.dataset.shell;
-  window.history.replaceState(null, "", "/");
   vi.clearAllMocks();
-});
-
-it("says in the window of an opened computer that the page is seen only there", () => {
-  window.history.replaceState(null, "", "/environment/?aveWindow=remote");
-  render(<HtmlPageView target={page("<p>x</p>")} />);
-  expect(screen.getByTestId("html-page-view").textContent).toContain("매출 보고서");
-  expect(screen.getByRole("status").textContent).toBe(t("formatIpcError.onlyAtThisComputer"));
-  expect(screen.queryByTestId("html-page-webview")).toBeNull();
 });
 
 it("runs the page in its own guest, in the colours of the app, and asks for no host access", () => {

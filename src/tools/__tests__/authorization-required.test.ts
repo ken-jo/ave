@@ -25,7 +25,6 @@ import {
   setActiveSandboxCapability,
   setShellSandboxRequestedAtBoot,
 } from "../../permissions/sandbox-capability.js";
-import { authorizationRequiredStateOf } from "../../shared/authorization-required.js";
 import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
@@ -91,8 +90,8 @@ afterEach(async () => {
 
 withSourceHostResources();
 
-describe("ToolExecutor authorization-required control", () => {
-  it("terminates an ordinary ask when the host has no approval surface", async () => {
+describe("ToolExecutor without anyone to approve", () => {
+  it("returns an ordinary ask to the model when the host has no approval surface", async () => {
     const execute = vi.fn(async () => ({ output: "executed", isError: false }));
     const registry = new ToolRegistry();
     registry.register(createDynamicTool({
@@ -123,16 +122,12 @@ describe("ToolExecutor authorization-required control", () => {
     expect(execute).not.toHaveBeenCalled();
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(result.is_error).toBe(true);
-    expect(authorizationRequiredStateOf(result.authorizationRequired)).toEqual({
-      kind: "tool",
-      toolName: "write_probe",
-      source: "builtin",
-      category: "write",
-      reason: "approval-surface-unavailable",
-    });
+    expect(result.hostRefused).toBe(true);
+    expect(result.content).toContain(NO_APPROVER_MESSAGE);
+    expect(result.content).toContain("The turn goes on");
   });
 
-  it("terminates a saved ask when the host has no approval surface", async () => {
+  it("returns a saved ask to the model when the host has no approval surface", async () => {
     const execute = vi.fn(async () => ({ output: "executed", isError: false }));
     const registry = new ToolRegistry();
     registry.register(createDynamicTool({
@@ -165,13 +160,9 @@ describe("ToolExecutor authorization-required control", () => {
     expect(execute).not.toHaveBeenCalled();
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(result.is_error).toBe(true);
-    expect(authorizationRequiredStateOf(result.authorizationRequired)).toEqual({
-      kind: "tool",
-      toolName: "write_probe",
-      source: "builtin",
-      category: "write",
-      reason: "approval-surface-unavailable",
-    });
+    expect(result.hostRefused).toBe(true);
+    expect(result.content).toContain(NO_APPROVER_MESSAGE);
+    expect(result.content).toContain("The turn goes on");
   });
 
   it("preserves the desktop approval flow when an interactive surface exists", async () => {
@@ -205,7 +196,6 @@ describe("ToolExecutor authorization-required control", () => {
     expect(requestAndWait).toHaveBeenCalledOnce();
     expect(execute).toHaveBeenCalledOnce();
     expect(result.content).toBe("executed");
-    expect(result.authorizationRequired).toBeUndefined();
   });
 
   it("does not block an invocation the existing policy already allows", async () => {
@@ -240,7 +230,6 @@ describe("ToolExecutor authorization-required control", () => {
     expect(execute).toHaveBeenCalledOnce();
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(result.content).toBe("read completed");
-    expect(result.authorizationRequired).toBeUndefined();
   });
 
   it("still executes an invocation the reviewer automatically allows", async () => {
@@ -277,7 +266,6 @@ describe("ToolExecutor authorization-required control", () => {
     expect(execute).toHaveBeenCalledOnce();
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(result.content).toBe("reviewed write");
-    expect(result.authorizationRequired).toBeUndefined();
   });
 
   it("keeps a completed routine reviewer verdict on the terminal denial lane", async () => {
@@ -308,12 +296,10 @@ describe("ToolExecutor authorization-required control", () => {
 
     expect(execute).not.toHaveBeenCalled();
     expect(result.is_error).toBe(true);
-    expect(result.authorizationRequired).toBeUndefined();
-    expect(result.content).not.toContain("Authorization required");
     expect(permissionManager.dispatchReviewer).toHaveBeenCalledOnce();
   });
 
-  it("returns authorization-required for a completed foreground verdict on a windowless host", async () => {
+  it("refuses after a completed foreground verdict on a windowless host", async () => {
     const execute = vi.fn(async () => ({ output: "executed", isError: false }));
     const registry = new ToolRegistry();
     registry.register(createDynamicTool({
@@ -337,11 +323,7 @@ describe("ToolExecutor authorization-required control", () => {
     );
 
     expect(execute).not.toHaveBeenCalled();
-    expect(authorizationRequiredStateOf(result.authorizationRequired)).toMatchObject({
-      kind: "tool",
-      toolName: "foreground_high_probe",
-      reason: "approval-surface-unavailable",
-    });
+    expect(result.content).toContain(NO_APPROVER_MESSAGE);
   });
 
   it.each([
@@ -350,7 +332,7 @@ describe("ToolExecutor authorization-required control", () => {
     "timeout",
     "malformed",
   ] satisfies ReviewerDispatchOutcome[])(
-    "returns normal human-fallback authorization for foreground reviewer %s on a windowless host",
+    "refuses and names the missing person for foreground reviewer %s on a windowless host",
     async (outcome) => {
       const execute = vi.fn(async () => ({ output: "executed", isError: false }));
       const registry = new ToolRegistry();
@@ -380,11 +362,7 @@ describe("ToolExecutor authorization-required control", () => {
 
       expect(execute).not.toHaveBeenCalled();
       expect(result.is_error).toBe(true);
-      expect(authorizationRequiredStateOf(result.authorizationRequired)).toMatchObject({
-        kind: "tool", toolName: "foreground_reviewer_failure_probe", reason: "approval-surface-unavailable",
-      });
-      expect(result.content).toBe(NO_APPROVER_MESSAGE);
-      expect(result.content).not.toContain("Authorization required");
+      expect(result.content).toContain(NO_APPROVER_MESSAGE);
       expect(permissionReviewEvents.map((event) => event.status)).toEqual([
         "reviewing",
         "needs_approval",
@@ -424,9 +402,7 @@ describe("ToolExecutor authorization-required control", () => {
 
       expect(execute).not.toHaveBeenCalled();
       expect(result.is_error).toBe(true);
-      expect(result.authorizationRequired).toBeUndefined();
-      expect(result.content).not.toContain("Authorization required");
-      expect(result.content).toBe(NO_APPROVER_MESSAGE);
+      expect(result.content).toContain(NO_APPROVER_MESSAGE);
       await expect(vi.mocked(permissionManager.dispatchReviewer).mock.results[0]?.value).resolves.toMatchObject({ outcome: failure === "timeout" ? "timeout" : "unavailable" });
     },
   );
@@ -465,11 +441,9 @@ describe("ToolExecutor authorization-required control", () => {
     expect(execute).not.toHaveBeenCalled();
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(result.is_error).toBe(true);
-    expect(result.authorizationRequired).toBeUndefined();
-    expect(result.content).not.toContain("Authorization required");
   });
 
-  it("returns the unified tool authorization control for an outside write without calling a hidden gate", async () => {
+  it("refuses an outside write without calling a hidden gate", async () => {
     const execute = vi.fn(async () => ({ output: "executed", isError: false }));
     const registry = new ToolRegistry();
     registry.register(createDynamicTool({
@@ -506,28 +480,28 @@ describe("ToolExecutor authorization-required control", () => {
     );
     const outside = join(tempDirectory("ave-auth-outside-"), "secret-command.txt");
 
+    const onToolEnd = vi.fn();
     const [result] = await executor.executeAll(
       [{ id: "directory-ask", name: "out_of_scope_write", input: { path: outside } }],
       {
         sessionId: "directory-authorization",
         permissionContext: userPermissionContext({ approvalSurface: "unavailable" }),
+        callbacks: { onToolEnd },
       },
     );
 
     expect(execute).not.toHaveBeenCalled();
     expect(requestAndWait).not.toHaveBeenCalled();
+    expect(result.content).toContain("Cause: ");
+    // The person is told as well: a command-line run lists it on stderr.
+    expect(onToolEnd).toHaveBeenCalledExactlyOnceWith("out_of_scope_write", expect.any(String), true,
+      expect.objectContaining({ hostDenial: "no-approver" }), undefined, expect.any(Number));
     expect(result.content).not.toContain(outside);
-    const terminalState = authorizationRequiredStateOf(result.authorizationRequired);
-    expect(terminalState).toMatchObject({
-      kind: "tool",
-      toolName: "out_of_scope_write",
-      reason: "approval-surface-unavailable",
-    });
+    expect(result.content).toContain(NO_APPROVER_MESSAGE);
     const pending = (await recentlyDenied.list());
     expect(pending).toHaveLength(1);
     expect(pending[0]?.toolName).toBe("out_of_scope_write");
     expect(pending[0]).not.toHaveProperty("grant");
-    expect(JSON.stringify(terminalState)).not.toContain(outside);
   });
 
   it("keeps a routine out-of-directory request in the terminal denial flow", async () => {
@@ -581,13 +555,11 @@ describe("ToolExecutor authorization-required control", () => {
     expect(execute).not.toHaveBeenCalled();
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(result.is_error).toBe(true);
-    expect(result.authorizationRequired).toBeUndefined();
-    expect(result.content).not.toContain("Authorization required");
     expect(result.content).toContain("do not retry");
     expect((await recentlyDenied.list())).toHaveLength(1);
   });
 
-  it("returns host authorization, carrying the fallback reason, for a requested-sandbox plain fallback", async () => {
+  it("names the missing isolation for a requested-sandbox plain fallback", async () => {
     // An unavailable sandbox is a forced ask; the plan must disclose uncontained execution.
     setShellSandboxRequestedAtBoot(true);
     setActiveSandboxCapability({
@@ -624,15 +596,8 @@ describe("ToolExecutor authorization-required control", () => {
     expect(execute).not.toHaveBeenCalled();
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(result.content).not.toContain("secret-command");
-    expect(authorizationRequiredStateOf(result.authorizationRequired)).toMatchObject({
-      kind: "host-execution",
-      toolName: "bash",
-      reason: "host-execution-authorization-required",
-      executionPlan: {
-        fallbackReason: "requested-sandbox-unavailable",
-        requiresExplicitUserApproval: true,
-      },
-    });
+    expect(result.content).toContain("Cause: ");
+    expect(result.content).toContain("sandbox");
   });
 
   it("denies an ordinary explicit host request without a live approver or saved rule", async () => {
@@ -666,7 +631,6 @@ describe("ToolExecutor authorization-required control", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(result.content).not.toContain("secret-command");
     expect(result.is_error).toBe(true);
-    expect(result.authorizationRequired).toBeUndefined();
     expect(result.content).toBe(HEADLESS_HOST_RULE_REQUIRED_MESSAGE);
   });
 
@@ -709,23 +673,6 @@ describe("ToolExecutor authorization-required control", () => {
     expect(execute).not.toHaveBeenCalled();
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(result.is_error).toBe(true);
-    expect(result.authorizationRequired).toBeUndefined();
-    expect(result.content).not.toContain("Authorization required");
-  });
-
-  it("rejects a structural control lookalike that was not issued by the host", () => {
-    const forged = {
-      type: "authorization_required",
-      state: {
-        kind: "tool",
-        toolName: "plugin_tool",
-        source: "plugin",
-        category: "write",
-        reason: "approval-surface-unavailable",
-      },
-    };
-
-    expect(authorizationRequiredStateOf(forged)).toBeUndefined();
   });
 
   it("keeps caller cancellation terminal and rejects foreign or late signed-card responses", async () => {
@@ -758,7 +705,6 @@ describe("ToolExecutor authorization-required control", () => {
       const [result] = await running;
       expect(result.is_error).toBe(true);
       expect(result.content).toBe(t("be_executor.toolExecutionCancelled"));
-      expect(result.authorizationRequired).toBeUndefined();
       expect(gate.pendingCount).toBe(0);
       expect(gate.resolveFromDesktopRenderer(card.id, response, testSurface(surface))).toBeNull();
       expect(execute).not.toHaveBeenCalled();

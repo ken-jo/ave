@@ -3,10 +3,10 @@
 import { CHANNELS } from "./contract/app-contract.js";
 import { MAIN_WINDOW_ROLE_QUERY_KEY, REMOTE_MAIN_WINDOW_ROLE, REMOTE_REFUSAL_EVENT } from "./shared/main-window-role.js";
 import { parseTerminalDataEvent } from "./shared/terminal-session.js";
-import { REMOTE_REFUSALS_SAID } from "./shared/remote-environment-access.js";
+import { REMOTE_PRESSED_CALLS, REMOTE_REFUSALS_SAID } from "./shared/remote-environment-access.js";
 import { createRemoteCallLine } from "./shared/remote-call-line.js";
 import {
-  decodeRemote, ONLY_AT_THIS_COMPUTER, REMOTE_PAGE_START_META, REMOTE_PAGE_TOKEN_HEADER, type RemotePageStart, type RemoteStreamLine,
+  decodeRemote, ONLY_AT_THIS_COMPUTER, REMOTE_PAGE_START_META, REMOTE_PAGE_TOKEN_HEADER, REMOTE_PRESS_PATH, type RemotePageStart, type RemoteStreamLine,
 } from "./shared/remote-environment-wire.js";
 
 type Listener = (event: object, ...args: unknown[]) => void;
@@ -17,6 +17,8 @@ const RETRY_MS = 1_000;
 const SILENT_MS = 40_000;
 const CONFIRM_CHARS = 64 * 1024;
 const CONFIRM_MS = 1_000;
+/** A page that is not drawn, in a hidden or covered window, may have no idle time: the shell must not wait long for it. */
+const DRAWING_MS = 100;
 /** Keeps the confirmations of a flood well below the requests that the opened computer takes in a minute. */
 const CONFIRM_PAUSE_MS = 40;
 const REFUSAL_MS = 4_000;
@@ -82,7 +84,7 @@ async function confirmOutput(): Promise<void> {
   while (unconfirmed > 0) {
     if (unconfirmed < CONFIRM_CHARS) await Promise.race([pause(CONFIRM_MS), new Promise<void>((resolve) => { enough = resolve; })]);
     // Drawing comes first, so that a flood does not pile up here instead.
-    await new Promise<void>((resolve) => { requestIdleCallback(() => resolve(), { timeout: CONFIRM_MS }); });
+    await new Promise<void>((resolve) => { requestIdleCallback(() => resolve(), { timeout: DRAWING_MS }); });
     unconfirmed = 0;
     const answer = await post("seen", String(at), line.signal).catch(() => null);
     await pause(answer?.ok ? CONFIRM_PAUSE_MS : RETRY_MS);
@@ -194,11 +196,17 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
   // Its output is kept at the opened computer as long as the shell runs.
   if (channel === CHANNELS.terminal.keep) return Promise.resolve({ ok: true });
   if (channel === CHANNELS.terminal.input && !connected) return Promise.resolve({ ok: false, error: "not-connected" });
+  const pressed = REMOTE_PRESSED_CALLS.has(channel);
+  // Kept for a line that comes back, it would be carried out long after the press.
+  if (pressed && !connected) return Promise.reject(invokeError(channel, "not-connected"));
   calls += 1;
   const id = `${pagePrefix}-${calls}`;
   return new Promise((resolve, reject) => {
     waiting.set(id, { channel, resolve, reject });
-    ask({ id, channel, args });
+    const send = () => ask({ id, channel, args });
+    // Without the press the opened computer refuses the call.
+    if (pressed) void post(`${REMOTE_PRESS_PATH}?call=${id}`, "", line.signal).then(send, send);
+    else send();
   });
 }
 

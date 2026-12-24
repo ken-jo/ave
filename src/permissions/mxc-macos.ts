@@ -52,6 +52,7 @@ export function buildSeatbeltShellRequest(input: {
   readonly routingPins?: readonly string[];
   readonly closedGitContainers?: readonly ClosedGitContainer[];
   readonly enclosingRepository?: EnclosingRepositoryGrant;
+  readonly newRepositories?: readonly string[];
 }) {
   const { lookups, model } = input;
   const proxyPort = Number(/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})$/u.exec(input.proxyUrl)?.[1]);
@@ -73,7 +74,7 @@ export function buildSeatbeltShellRequest(input: {
   let profileOverride: string;
   try {
     profileOverride = buildSeatbeltShellProfile({ model, grants, lookups, unixSocketRoots: [], proxyPort,
-      allowLocalPorts: input.allowLocalPorts, routingPins: input.routingPins, closedGitContainers: input.closedGitContainers, enclosingRepository: input.enclosingRepository });
+      allowLocalPorts: input.allowLocalPorts, routingPins: input.routingPins, closedGitContainers: input.closedGitContainers, enclosingRepository: input.enclosingRepository, newRepositories: input.newRepositories });
   } catch (error) {
     // A write root split around a denied folder costs name rules for each of its children.
     if (!isSeatbeltProfileTooLarge(error) || grants.carvedWrites === undefined) throw error;

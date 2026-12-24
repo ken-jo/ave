@@ -75,7 +75,6 @@ import { endUnattendedStage, registerUnattendedStage, unattendedStageOf, type Un
 import { bindStageWorkspace, unbindStageWorkspace } from "../../permissions/stage-workspace-binding.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { updateApprovalSurface } from "../../permissions/approval-surface-registry.js";
-import { authorizationRequiredStateForOutput } from "../../shared/authorization-required.js";
 import { SkillOverlay } from "../../main/skill-overlay.js";
 import { checkpointFileMutation, restoreCodeCheckpoint, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import type { LoadedSkill } from "../../main/skill-store.js";
@@ -552,7 +551,7 @@ it("refuses an unbound stage workspace before authorizing a project", async () =
   }
 });
 
-describe("SubAgentRunner — authorization terminal propagation", () => {
+describe("SubAgentRunner — calls nobody can approve", () => {
   it.each([
     { name: "web_search", flags: { arbitraryEgress: true }, input: { query: "fixture" } },
     { name: "mcp_resource_read", flags: { requiresMcpScope: true }, input: { serverId: "fixture", uri: "fixture://entry" } },
@@ -642,7 +641,7 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
     }
   });
 
-  it("lifts a live child authorization terminal into the spawn result", async () => {
+  it("lets a child go on after a call nobody can approve", async () => {
     const toolRegistry = new ToolRegistry();
     const execute = vi.fn(async () => ({ output: "unexpected execution", isError: false }));
     toolRegistry.register(createDynamicTool({
@@ -665,7 +664,7 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
     const provider = new ScriptedProvider([[
       { type: "tool_call", id: "child-auth", name: "authorization_probe", input: {} },
       { type: "message_complete", stopReason: "tool_use" },
-    ]]);
+    ], ...endTurnScript("Told the parent what is missing")]);
     const runner = new SubAgentRunner({
       parentDeps: {
         ...buildLoopDeps(toolRegistry),
@@ -686,13 +685,9 @@ describe("SubAgentRunner — authorization terminal propagation", () => {
         originSessionId: "8f0f47bf-c978-4a4b-948d-eb86cd8f9258",
       });
 
-      expect(provider.turnsServed).toBe(1);
+      expect(provider.turnsServed).toBe(2);
       expect(execute).not.toHaveBeenCalled();
-      expect(result.stopReason).toBe("authorization-required");
-      expect(authorizationRequiredStateForOutput(result.authorizationRequired)).toMatchObject({
-        toolName: "authorization_probe",
-        reason: "approval-surface-unavailable",
-      });
+      expect(result).toMatchObject({ ok: true, stopReason: "end_turn", allToolCallsRefused: true, summary: "Told the parent what is missing" });
     } finally {
       hasProviderSpy.mockRestore();
       refreshProviderSpy.mockRestore();

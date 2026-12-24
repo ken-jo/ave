@@ -1,5 +1,10 @@
 /** Short-circuit empty report windows without model calls; persist real output and propagate generation failures. */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { createCallLlm } from "../../boot/conversation.js";
+import type { ConversationLoop } from "../../engine/conversation-loop.js";
+import type { StreamEvent, StreamTurnParams } from "../../engine/llm/types.js";
+import { generateTextForRoute, type GenerateTextOptions } from "../../engine/turn/provider.js";
+import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { createWorkBoardReporter } from "../work-report.js";
 import { MEMORY_FILE } from "../work-memory.js";
 import { okListReader, projectMemoryPath, projectReportPath } from "./board-test-fixtures.js";
@@ -117,6 +122,32 @@ describe("work-report — daily", () => {
     expect(storage.files[MEMORY_FILE]).not.toContain("2026-06-16:");
     expect(projectPath).toBeDefined();
     expect(storage.files[projectPath!]).toContain("2026-06-16:");
+  });
+
+  it.each([
+    ["daily", "cut off", [{ type: "text_delta", text: "# Wins\n- Shipped the" }, { type: "message_complete", stopReason: "max_tokens" }]],
+    ["daily", "cut off", [{ type: "message_complete", stopReason: "max_tokens" }]],
+    ["daily", "empty", [{ type: "message_complete", stopReason: "end_turn" }]],
+    ["weekly", "cut off", [{ type: "text_delta", text: "## Wins\n- Shipped the" }, { type: "message_complete", stopReason: "max_tokens" }]],
+  ] satisfies Array<[string, string, StreamEvent[]]>)("fails a %s report that is %s: no file, no note, no event", async (kind, how, events) => {
+    const storage = memStorage();
+    const emit = vi.fn();
+    const sent: StreamTurnParams[] = [];
+    const provider = { vendor: "claude" as const, async *streamTurn(params: StreamTurnParams) { sent.push(params); yield* events; } };
+    const llm = fakeLlmSettings({ provider: "claude", model: "claude-not-listed-yet" }) as unknown as Parameters<typeof generateTextForRoute>[1];
+    const loop = {
+      generateText: (prompt: string, system?: string, signal?: AbortSignal, options?: GenerateTextOptions) =>
+        generateTextForRoute(provider, llm, prompt, system, signal, options),
+    } as ConversationLoop;
+    const reporter = createWorkBoardReporter({
+      store: okListReader([item({ id: 1 })]), storage, callLlm: createCallLlm(loop), emit, now: () => NOW,
+    });
+
+    await expect(reporter.generate(kind === "weekly" ? "weekly" : "daily")).rejects.toThrow(how);
+    expect(Object.keys(storage.files).filter((path) => path.startsWith("reports/"))).toEqual([]);
+    expect(storage.files[MEMORY_FILE] ?? "").not.toContain("2026-");
+    expect(emit).not.toHaveBeenCalled();
+    expect(sent[0]?.outputTokenLimit).toBe((kind === "weekly" ? 1_000 : 800) + 8_192);
   });
 
   it("propagates an LLM failure (No-Fallback — no stub report)", async () => {

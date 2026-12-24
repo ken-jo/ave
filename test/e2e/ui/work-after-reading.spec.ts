@@ -10,7 +10,7 @@ import { buildE2eBaseSettings, buildLlmSettings, builtMainExists, launchSeededEl
 /**
  * Rule "Work after reading" (docs/architecture/permission-decision-tree.md): in one chat turn a scripted local model reads a file,
  * edits it and runs an isolated command. Reading alone raises no card; after pasted text the same edit still does, and
- * a contact of the isolated command asks in every mode.
+ * a contact of the isolated command asks in every mode but Allow, where reading is no reason to ask (rule "Reading in Allow mode").
  */
 const MODEL = "work-after-reading-model";
 const STEPS = [
@@ -19,6 +19,7 @@ const STEPS = [
   { name: "bash", args: { command: "mkdir -p build" } },
 ];
 const NETWORK_STEPS = [STEPS[0], { name: "bash", args: { command: "git ls-remote http://203.0.113.7/repository.git" } }];
+const REPOSITORY_STEPS = [STEPS[0], { name: "bash", args: { command: "git init -q fresh && cd fresh && echo x > a.txt && git add a.txt" } }];
 const REMEMBER_STEPS = [STEPS[0], { name: "bash", args: { command: "node -p 1" } }, STEPS[1], { name: "bash", args: { command: "node -p 1" } }];
 
 test("a chat turn edits and runs an isolated command after reading without a card, and still asks after pasted text", async () => {
@@ -38,7 +39,7 @@ test("a chat turn edits and runs an isolated command after reading without a car
     };
     const lastUser = messages.findLastIndex(({ role }) => role === "user");
     const asked = JSON.stringify(messages[lastUser]?.content ?? "");
-    const steps = asked.includes("contact the host") ? NETWORK_STEPS : asked.includes("test twice") ? REMEMBER_STEPS : STEPS;
+    const steps = asked.includes("contact the host") ? NETWORK_STEPS : asked.includes("make a repository") ? REPOSITORY_STEPS : asked.includes("test twice") ? REMEMBER_STEPS : STEPS;
     const scripted = tools.length > 0 && (steps !== STEPS || asked.includes("run the steps"));
     const done = messages.slice(lastUser + 1).filter(({ role }) => role === "tool").length;
     const step = scripted ? steps[done] : undefined;
@@ -116,7 +117,7 @@ test("a chat turn edits and runs an isolated command after reading without a car
     expect(cards).toEqual(["bash"]);
     expect(readFileSync(source, "utf8")).toBe("const a = 2;\n");
 
-    // The isolated command starts; the host it contacts is asked about in every mode, also when the command is allowed for this conversation.
+    // The isolated command starts; the host it contacts is asked about in every mode but Allow, also when the command is allowed for this conversation.
     for (const [index, mode] of (["strict", "strict", "auto", "allow"] as const).entries()) {
       cards.length = 0;
       await page.evaluate(async (next) => {
@@ -126,8 +127,16 @@ test("a chat turn edits and runs an isolated command after reading without a car
       await composer.fill("Please contact the host");
       await composer.press("Enter");
       await answerCardsUntil(4 + index, true);
-      expect(cards, mode).toEqual(index === 0 ? ["bash", "host contact"] : ["host contact"]);
+      expect(cards, mode).toEqual(index === 0 ? ["bash", "host contact"] : mode === "allow" ? [] : ["host contact"]);
     }
+
+    // Still in Allow mode: a new repository needs no card, and the isolated command itself can create it.
+    cards.length = 0;
+    await composer.fill("Please make a repository");
+    await composer.press("Enter");
+    await answerCardsUntil(8);
+    expect(cards).toEqual([]);
+    expect(existsSync(join(project, "fresh", ".git", "index"))).toBe(process.platform !== "win32");
   } finally {
     if (ctx) await teardownSeededElectron(ctx);
     await new Promise<void>((resolve) => server.close(() => resolve()));
