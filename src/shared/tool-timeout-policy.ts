@@ -188,6 +188,10 @@ export const TOOL_TIMEOUT_POLICY = {
   decisionModelCheckMs: 60_000,
   /** Judging how hard a task is, before the turn starts; the user never waits longer for it. */
   orchestratorMs: 1_000,
+  /** Checking one tool result, before the model reads it. */
+  safetyFilterMs: 800,
+  /** Finding the passage to show the person; the turn does not wait for it. */
+  safetyFilterPassageMs: 10_000,
   // Permission-rationale model work is separate from normal tool execution and interactive user waits.
   rationaleGenerationMs: 15_000,
   skillMemoryReviewMs: 60_000,

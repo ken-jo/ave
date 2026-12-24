@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
 import { MAX_DECISION_MODELS, normalizeDecisionModels, type DecisionModelEntry, type DecisionModelRef } from "../../../shared/decision-model.js";
 import { SETTINGS } from "../../../shared/ipc-channels.js";
 import { getLlmVendorSettings } from "../../../shared/llm-vendor-defaults.js";
+import type { AppSettings } from "../../../data/settings-store.js";
 import type { IpcDeps } from "../../types.js";
 import { registerDecisionModelHandlers } from "../decision-models.js";
 
@@ -21,6 +22,7 @@ const ref: DecisionModelRef = {
 const draft = { ref, inputLimitBytes: 65_536, runsOnThisComputer: false };
 const send = vi.fn<typeof fetch>();
 let stored: DecisionModelEntry[];
+let using: Pick<AppSettings, "orchestrator" | "safetyFilter">;
 
 const call = (channel: string, body: object = {}, event: unknown = hostFrameEvent(), gesture: object = { intent }) => {
   const handler = handlers.get(channel);
@@ -31,13 +33,14 @@ const call = (channel: string, body: object = {}, event: unknown = hostFrameEven
 beforeEach(() => {
   handlers.clear();
   stored = [];
+  using = { orchestrator: DEFAULT_SETTINGS.orchestrator, safetyFilter: DEFAULT_SETTINGS.safetyFilter };
   send.mockReset();
   send.mockImplementation(async () => Response.json({ answers: { check: { type: "noul", noul: 0.99 } } }));
   const llm = structuredClone(DEFAULT_SETTINGS.llm);
   llm.vendors["openai-compatible"] = { ...getLlmVendorSettings(llm.vendors, "openai-compatible"), baseUrl };
   registerDecisionModelHandlers({
     settingsService: {
-      get: (key: string) => key === "llm" ? llm : key === "decisionModels" ? stored : DEFAULT_SETTINGS.marketplace,
+      get: (key: string) => key === "llm" ? llm : key === "decisionModels" ? stored : key === "orchestrator" || key === "safetyFilter" ? using[key] : DEFAULT_SETTINGS.marketplace,
       getSecret: async () => null,
       set: async (_key: string, value: DecisionModelEntry[]) => { stored = value; },
     },
@@ -138,5 +141,24 @@ describe("stored decision models", () => {
   it("keeps no more than the limit", () => {
     const many = Array.from({ length: MAX_DECISION_MODELS + 2 }, (_, index) => ({ ...draft, runsOnThisComputer: true, ref: { ...ref, model: `judge-${index}` } }));
     expect(normalizeDecisionModels(many)).toHaveLength(MAX_DECISION_MODELS);
+  });
+});
+
+describe("one model for messages and for tool results", () => {
+  it("records each agreement apart and drops only the one that is taken back", async () => {
+    await call(SETTINGS.decisionModelAdd, { ...draft, consent: true });
+    expect(stored).toMatchObject([{ consentedAt: expect.any(String) }]);
+    expect(stored[0]).not.toHaveProperty("resultsConsentedAt");
+    expect(await call(SETTINGS.decisionModelAdd, { ...draft, uses: ["tool-results"] })).toEqual({ ok: false, error: "decision-model-consent-required" });
+    await call(SETTINGS.decisionModelAdd, { ...draft, uses: ["tool-results"], consent: true });
+    expect(stored).toMatchObject([{ consentedAt: expect.any(String), resultsConsentedAt: expect.any(String) }]);
+
+    using = { ...using, safetyFilter: { ...using.safetyFilter, on: true, judge: ref } };
+    await call(SETTINGS.decisionModelRemove, { ref, use: "message" });
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).not.toHaveProperty("consentedAt");
+    using = { ...using, safetyFilter: DEFAULT_SETTINGS.safetyFilter };
+    await call(SETTINGS.decisionModelRemove, { ref, use: "tool-results" });
+    expect(stored).toEqual([]);
   });
 });

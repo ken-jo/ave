@@ -55,6 +55,7 @@ interface ConversationToolEndOwnerDetail {
   readonly executionPlan?: HostShellExecutionPlanAuditProjection;
   readonly uiPayload?: McpUiPayload;
   readonly browserPreview?: BrowserPreviewImage;
+  readonly safetyFilter?: ToolCallMeta["safetyFilter"];
 }
 
 interface ConversationAssistantRound {

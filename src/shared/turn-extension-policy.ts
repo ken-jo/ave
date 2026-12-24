@@ -27,6 +27,8 @@ export interface TurnExtensionPolicy {
    * and the shared browser/terminal choice (which falls back to Ask). Deny and ask rules are kept.
    */
   readonly withholdSessionAuthority?: boolean;
+  /** This turn was started by one that nobody attended, such as a sub-agent of a headless run. Never read by a permission decision. */
+  readonly startedUnattended?: true;
 }
 
 const DEFAULT_TURN_EXTENSION_POLICY: TurnExtensionPolicy = Object.freeze({
@@ -59,8 +61,16 @@ export function resolveTurnExtensionPolicy(
     ...(inherited?.unattendedStage ? { unattendedStage: true as const } : {}),
     // A turn started inside a scheduled wake (the woken turn itself, or a child it runs) keeps the host-set withhold.
     ...(inherited?.withholdSessionAuthority === true ? { withholdSessionAuthority: true } : {}),
+    ...(isUnattended(inherited) ? { startedUnattended: true as const } : {}),
   });
 }
+
+const isUnattended = (policy: TurnExtensionPolicy | undefined): boolean => policy !== undefined
+  && (policy.headless === true || policy.ownerUnattended === true || policy.unattendedStage === true || policy.startedUnattended === true);
+
+/** Whether nobody attends the running turn: it, or the one that started it, is headless, unattended or a schedule in an open conversation. */
+export const isUnattendedTurn = (sessionId: string): boolean =>
+  isUnattended(turnExtensionPolicyContext.getStore()) || sessionAuthorityWithheld(sessionId);
 
 // The sessions a scheduled wake turn is running in right now, counted per wake. A lookup that names one of them withholds its session
 // allows even when it runs outside the turn's async context (a callback, a timer, another module's queue). Host-only: the routine
