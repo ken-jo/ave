@@ -26,7 +26,7 @@ import {
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
-import { isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
+import { isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
 import { continuedTurnTookExternalContent, initialToolTrustOrigin, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
@@ -179,7 +179,7 @@ async function runTurnInSpan(
     }
     const inputOrigin: ChatInputOrigin = options.inputOrigin;
     const isRemoteControllerTurn = options.remoteControllerAuthority !== undefined;
-    if (!isRemoteControllerBoundToSession(options.remoteControllerAuthority, effectiveSessionId) || ((inputOrigin === "tailnet-surface" || inputOrigin === "platform-bridge") && !isRemoteControllerTurn)) {
+    if (!isRemoteControllerBoundToSession(options.remoteControllerAuthority, effectiveSessionId) || (isRemoteUserOrigin(inputOrigin) && !isRemoteControllerTurn)) {
       throw new Error("Remote controller authentication or session binding is unavailable");
     }
     // Spend only host-minted unattended authority once; lookalikes and replay fail closed.
@@ -797,9 +797,11 @@ async function runTurnInSpan(
         },
       ),
     ))));
-    if (self.sessionKind === "subagent") await markCodeCheckpointUnavailable();
+    // A child's edits belong to the turn that started it. A job from another own computer has none: it keeps its own, like a chat turn.
+    const editsForParent = self.sessionKind === "subagent" && options?.remoteControllerAuthority?.kind !== "own-computer";
+    if (editsForParent) await markCodeCheckpointUnavailable();
     const runQuery = () => runWithLocalOwner(() => skillMemory ? skillMemory.run(runQueryWithContext) : runQueryWithContext());
-    const { guidanceStepLimitReached, ...queryResult } = self.deps.disableSessionPersistence || self.sessionKind === "subagent"
+    const { guidanceStepLimitReached, ...queryResult } = self.deps.disableSessionPersistence || editsForParent
       ? await runQuery()
       : await withCodeCheckpoint({ sessionId: effectiveSessionId, messageId: turnUserMessage.meta.messageId }, runQuery);
     result = queryResult;

@@ -52,6 +52,7 @@ import type {
   SubscriptionRuntimeStatusUpdatedEvent,
 } from "../../shared/subscription-runtime.js";
 import type { ChatSendInputOrigin, ChatSendOptions } from "../../shared/chat-origin.js";
+import type { OwnComputersApi } from "../../shared/own-computers.js";
 import type { TailnetSharingOwnerApi } from "../../shared/tailnet-sharing.js";
 import type { TailnetObserverConfigApi } from "../../shared/tailnet-observer-config.js";
 import type { GitMarketplaceApi, PackageUpdateView } from "../../shared/git-marketplace.js";
@@ -437,6 +438,7 @@ export type AvePreloadApi = {
     action: RemoteA2AActionCall;
   };
   tailnetSharing: TailnetSharingOwnerApi;
+  ownComputers: OwnComputersApi;
   tailnetObserver: TailnetObserverConfigApi;
   /** Git marketplace runtime: status, managed install, install progress. */
   gitRuntime: GitRuntimeApi;

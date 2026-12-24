@@ -48,6 +48,7 @@ import { buildGitMarketplaceApiSurface } from "./git-marketplace-api-surface.js"
 import { buildPluginStudioApiSurface } from "./plugin-studio-api-surface.js";
 import { buildGitRuntimeApiSurface } from "./git-runtime-api-surface.js";
 import { buildInstalledContentApiSurface } from "./installed-content-api-surface.js";
+import { buildOwnComputersApiSurface } from "./own-computers-api-surface.js";
 import { buildTailnetSharingApiSurface } from "./tailnet-sharing-api-surface.js";
 import { buildDocumentEngineApiSurface } from "./document-engine-api-surface.js";
 import { buildLocalModelsApiSurface } from "./local-models-api-surface.js";
@@ -199,6 +200,7 @@ export function buildInternalApiSurface() {
     action: invokeRemoteA2AAction,
   },
   tailnetSharing: buildTailnetSharingApiSurface(),
+  ownComputers: buildOwnComputersApiSurface(),
   tailnetObserver: buildTailnetObserverApiSurface(),
   gitRuntime: buildGitRuntimeApiSurface(),
   gitMarketplace: buildGitMarketplaceApiSurface(),

@@ -544,7 +544,7 @@ export interface MemoryProgressParams {
 
 export type StateChangedParams =
   /** Only "read it again": pairing codes, bot names and conversations stay out of notices. */
-  | { readonly change: "telegram" | "tailnetSharing" | "prompts" | "workApprovals" | "workTemplates" }
+  | { readonly change: "telegram" | "tailnetSharing" | "ownComputers" | "prompts" | "workApprovals" | "workTemplates" }
   | { readonly change: "sessionTasks" | "sessionGoal" | "workItem" | "workRunStarted" | "workRunFinished"; readonly payload: JsonObject }
   /** Only for windows whose board shows this project. */
   | { readonly change: "workRunFailed"; readonly payload: { readonly itemId: number; readonly reason: string; readonly at: string }; readonly projectRoot?: string };

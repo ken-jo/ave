@@ -12,6 +12,7 @@ import { answerHeldResult, deleteHeldResults, readHeldResult } from "../../memor
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import { browserToolResultHeader } from "../../shared/browser-tools.js";
+import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import type { DecisionModelEntry } from "../../shared/decision-model.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { DEFAULT_SAFETY_FILTER_SETTINGS, normalizeSafetyFilterSettings, safetyFilterJudge, type SafetyFilterMark, type SafetyFilterSettings } from "../../shared/safety-filter.js";
@@ -365,6 +366,19 @@ describe("a run nobody attends in a loop a person also uses", () => {
     await runIn(undefined, chat);
     expect(asked.length).toBeGreaterThan(0);
     expect(chat.marks[1]).toMatchObject({ state: "held" });
+  });
+
+  it("sends a service nothing from work that another computer of the person's handed over", async () => {
+    const job = (chat: ReturnType<typeof conversation>): Partial<RunTurnOptions> => ({ inputOrigin: "own-computer", remoteControllerAuthority: bindRemoteControllerToSession({
+      kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true,
+    }, chat.sessionId()) });
+    const chat = conversation(HIT, [round(call("web_fetch")), say("done")], { entry: service() });
+    await chat.run("compare hotels", job(chat));
+    expect(asked).toHaveLength(0);
+    expect(chat.marks).toMatchObject([{ miss: "scheduled" }]);
+    const local = conversation(HIT, [round(call("web_fetch")), say("done")]);
+    await local.run("compare hotels", job(local));
+    expect(local.marks).toMatchObject([{ state: "held" }]);
   });
 
   it.each([

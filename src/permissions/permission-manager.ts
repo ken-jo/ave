@@ -20,7 +20,7 @@ import type { UserOwnedSurface, UserOwnedSurfaceChoice } from "../shared/permiss
 import { UserOwnedSurfaceReviewError, type UserOwnedSurfaceReviewInput } from "./reviewer/user-owned-surface-reviewer.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
-import { isRemoteControllerBoundToSession, isUntaintedToolTrustOrigin } from "../shared/chat-origin.js";
+import { isOwnComputerJob, isRemoteControllerBoundToSession, isRemoteUserOrigin, isUntaintedToolTrustOrigin } from "../shared/chat-origin.js";
 import type { AnsweredProvenance, DecisionProvenance } from "./approval-gate.js";
 import { HOST_PROVENANCE, RULE_PROVENANCE } from "./decision-provenance.js";
 import { isCurrentShellRule, withCurrentShellRuleVersion, type ShellRuleVersion } from "../shared/shell-rule-version.js";
@@ -126,7 +126,7 @@ import { validateSandboxPath } from "../sandbox/path-validator.js";
 import { boundStageWorkspace, isOwnStageWorkspacePath, isStageWorkspacesPath } from "./stage-workspace-binding.js";
 import { resolveShellFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { resolveToolPathForPermission } from "../shared/tool-path-resolution.js";
-import { isPathAllowedForEffect, sanitizeAllowedDirectories, type PathEffect } from "./allowed-directories.js";
+import { isPathAllowed, isPathAllowedForEffect, sanitizeAllowedDirectories, type PathEffect } from "./allowed-directories.js";
 import { errorMessage } from "../shared/error-message.js";
 import type { ExecutionMode } from "../shared/permission-mode.js";
 import type { ApprovalSurface } from "../shared/authorization-required.js";
@@ -271,6 +271,8 @@ export interface PermissionCheckContext {
   exfiltration?: PermissionDecisionRequest["exfiltration"];
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   paths?: PermissionDecisionRequest["paths"];
+  /** The call reaches outside the directories of its conversation. */
+  outsideDirectory?: true;
   shellReadOnlyProven?: boolean;
   containedPowerShellRead?: Readonly<{ command: string; cwd: string; analysis: string }>;
   shellAnalysisLimited?: true;
@@ -667,6 +669,9 @@ function pathGrantRemovalMatcher(root: string, preserveRoots: readonly string[] 
   return isUnderRoot;
 }
 
+/** 기본. Not 허용 or 자동, whatever this computer is set to. */
+const OWN_COMPUTER_JOB_MODE: ExecutionMode = "strict";
+
 /**
  * An unattended stage's envelope, not the user's mode, decides everything except native shell and project-edit work. The
  * reviewer still runs there whatever the mode is (the stage asks it in place of a person).
@@ -872,6 +877,8 @@ export class PermissionManager {
     effect: PathEffect;
     // The user setting that re-fences reads.
     blockReadsOutsideWorkingDirectories: boolean;
+    // A job from another of the owner's computers: its folder alone, without the saved conversations other reads reach.
+    folderOnly?: boolean;
   }): {
     sensitiveHit: { filePath: string; pattern: string } | null;
     outOfAllowed: { filePath: string; canonicalPath: string } | null;
@@ -893,7 +900,7 @@ export class PermissionManager {
       let outOfAllowed: { filePath: string; canonicalPath: string } | null = null;
       let readOutsideScope: { filePath: string; canonicalPath: string } | null = null;
       for (const target of args.canonicalTargets) {
-        if (!isPathAllowedForEffect(target.canonicalPath, scope, args.effect)) {
+        if (args.folderOnly ? !isPathAllowed(target.canonicalPath, scope) : !isPathAllowedForEffect(target.canonicalPath, scope, args.effect)) {
           outOfAllowed = { filePath: target.filePath, canonicalPath: target.canonicalPath };
           break;
         }
@@ -992,6 +999,11 @@ export class PermissionManager {
 
   getMode(): ExecutionMode {
     return this.mode;
+  }
+
+  /** The mode one call is judged by. A job from another of the owner's computers has its own (owner decision 2026-12-23). */
+  private modeFor(context: Pick<PermissionCheckContext, "remoteControllerAuthority">): ExecutionMode {
+    return isOwnComputerJob(context.remoteControllerAuthority) ? OWN_COMPUTER_JOB_MODE : this.mode;
   }
 
   beginReviewerReconfiguration(): object {
@@ -2046,18 +2058,17 @@ export class PermissionManager {
       && (approvalUnavailable || unattended || turnPolicy?.unattendedStage === true)) {
       return this.pipelineResult({
         tool: { name: toolName, source, kind: category },
-        mode: this.mode,
+        mode: this.modeFor(context),
         headless: true,
         sessionId: context.sessionId,
         admissionDenial: { code: "no-approver", reason: NO_APPROVER_MESSAGE },
       }, context);
     }
-    const remoteGitBash = gitBashHost && (context.remoteControllerAuthority !== undefined ||
-      context.trustOrigin === "tailnet-surface" || context.trustOrigin === "platform-bridge");
+    const remoteGitBash = gitBashHost && (context.remoteControllerAuthority !== undefined || isRemoteUserOrigin(context.trustOrigin));
     if (gitBashHost && (unattended || turnPolicy?.unattendedStage === true || (approvalUnavailable && remoteGitBash))) {
       return this.pipelineResult({
         tool: { name: toolName, source, kind: category },
-        mode: this.mode,
+        mode: this.modeFor(context),
         headless: true,
         sessionId: context.sessionId,
         admissionDenial: { code: "no-approver", reason: NO_APPROVER_MESSAGE },
@@ -2128,8 +2139,14 @@ export class PermissionManager {
     const policyError = this.rulesLoadError?.message ?? (projectRuleState?.ok === false ? projectRuleState.error.message : undefined) ?? context.permissionStoreError;
     if (policyError) admissionDenial ??= { code: "policy-unreadable", reason: policyError };
     // Direct checkDetailed callers bypass runTurn normalization; a transport-origin label is never authentication.
-    if (!isRemoteControllerBoundToSession(context.remoteControllerAuthority, context.sessionId) || ((context.trustOrigin === "tailnet-surface" || context.trustOrigin === "platform-bridge") && context.remoteControllerAuthority === undefined)) {
+    if (!isRemoteControllerBoundToSession(context.remoteControllerAuthority, context.sessionId) || (isRemoteUserOrigin(context.trustOrigin) && context.remoteControllerAuthority === undefined)) {
       admissionDenial ??= { code: "remote-controller-unbound", reason: "Remote controller authentication or session binding is unavailable." };
+    }
+    // "고른 폴더 밖 … 에는 닿지 않는다" (owner decision 2026-12-24), also when a person is here to ask. What a program reads by
+    // itself only a container can hold to the folder.
+    if (isOwnComputerJob(context.remoteControllerAuthority) && (context.outsideDirectory
+      || requestedRuleSubject !== undefined && !context.shellExecution?.runsSandboxed)) {
+      admissionDenial ??= { code: "own-computer-folder", reason: "A job from another computer reaches only its permitted folder." };
     }
     if (isStagedTurnSource(overlayTriggerOrigin ?? null)) {
       floor ??= { code: "other-principal", reason: "This principal requires local approval for the action." };
@@ -2526,7 +2543,7 @@ export class PermissionManager {
         ? (shellExecution.environmentSnapshot !== undefined || shellExecution.runsSandboxed)
           && isLiteralPwdOrEcho(command, shellExecution.environmentSnapshot ?? {})
         : pinnedPowerShellRead);
-    const headlessPinnedRead = this.mode === "strict" && headlessShellExecution && toolName === "powershell" &&
+    const headlessPinnedRead = this.modeFor(context) === "strict" && headlessShellExecution && toolName === "powershell" &&
       requestedRuleSubject?.hostTerminal === undefined && requestedRuleSubject?.dialect === "powershell" &&
       requestedRuleSubject.cwd !== undefined && conversationCwd !== undefined && containedShellRoot !== undefined &&
       !headlessTargetBlocked && isConfinedHostShellExecution(hostPlan, context.disposableSubstrate) && pinnedPowerShellRead &&
@@ -2543,7 +2560,7 @@ export class PermissionManager {
       ruleAnalysisAsk,
       sessionId: context.sessionId,
       tool: { name: toolName, source, kind: source === "mcp" && !mediatedConnection ? "mcp" : context.fileWritePolicy ? "file-write" : effectKind, readOnlyHint: context.mcpReadOnlyHint },
-      mode: this.mode,
+      mode: this.modeFor(context),
       rationaleAvailable: !unattended && context.rationaleAvailable === true,
       ...(unattended ? {
         unattended, unattendedEffect: context.unattendedInvokedEffect,
@@ -3034,7 +3051,7 @@ export class PermissionManager {
       lane, invocation,
       recentUserMessages: input.conversationContext?.recentUserMessage ? [input.conversationContext.recentUserMessage] : [],
       projectRoot: projectRulesLocation(dirname(this.permissionsFilePath), input.executionCwd).projectRoot,
-      ruleVerdict, policy: { mode: reviewedRequest?.unattended ? "unattended-stage" : this.mode },
+      ruleVerdict, policy: { mode: reviewedRequest?.unattended ? "unattended-stage" : reviewedRequest?.mode ?? this.mode },
     };
     let outcome = await resolveJudge(gate, request, {
       ...deps,
