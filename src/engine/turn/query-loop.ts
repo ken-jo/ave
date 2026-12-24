@@ -73,6 +73,9 @@ import { apiRoundLlmSettings } from "./round-llm-settings.js";
 import { planReasoning } from "../llm/reasoning-plan.js";
 import { activeModelCatalog } from "../../shared/model-catalog/active.js";
 import type { ContextWindowSource } from "../../shared/context-budget.js";
+import type { ImageTokenRoute } from "../../shared/multimodal-token-estimate.js";
+import { backgroundOutputTokenLimitWithRoom, type OutputRoomRoute } from "../llm/output-token-limit.js";
+import { estimateRequestInputProjection } from "../request-input-projection.js";
 import type { RunModelSettings } from "../../shared/run-model-settings.js";
 import {
   resolveModelPricing,
@@ -747,6 +750,16 @@ export async function queryLoop(
           messages: request.messages,
           onResponse: () => commitRequestHandbacks(request),
           ...(apiRound?.modelCapabilities !== undefined ? { modelCapabilities: apiRound.modelCapabilities } : {}),
+          ...(modelSettingsBase === undefined ? {} : {
+            route: {
+              vendor: llmSettings.provider,
+              contextWindow: modelSettingsBase.contextWindow.tokens,
+              source: modelSettingsBase.contextWindow.source,
+              ...(runtimeContextBudget.baseUrl !== undefined ? { baseUrl: runtimeContextBudget.baseUrl } : {}),
+              output: modelSettingsBase.output,
+              imageTokenRoute: runtimeContextBudget.imageTokenRoute,
+            },
+          }),
           ...(abortSignal ? { abortSignal } : {}),
         });
         turnUsage = mergeFinalizeUsage(turnUsage, finalized);
@@ -2528,6 +2541,8 @@ export interface RoundCapFinalizeParams {
   systemPrompt: string;
   messages: GenericMessage[];
   modelCapabilities?: import("../llm/types.js").StreamTurnParams["modelCapabilities"];
+  /** The serving API route's limits; a subscription runtime owns its own. */
+  route?: OutputRoomRoute & { readonly imageTokenRoute: ImageTokenRoute };
   abortSignal?: AbortSignal;
   onResponse?: () => void;
 }
@@ -2549,9 +2564,18 @@ export async function finalizeAfterRoundCap(
     { role: "user", content: t("be_conversationLoop.roundCapFinalizePrompt") },
   ];
 
+  const outputTokenLimit = params.route === undefined
+    ? FINALIZE_OUTPUT_TOKEN_LIMIT
+    : backgroundOutputTokenLimitWithRoom(FINALIZE_OUTPUT_TOKEN_LIMIT, params.route, estimateRequestInputProjection({
+      systemPrompt: params.systemPrompt,
+      messages,
+      toolSchemas: [],
+      imageTokenRoute: params.route.imageTokenRoute,
+    }, params.provider).totalTokens);
   let text = "";
   let usage: TokenUsage | undefined;
   let completed = false;
+  let cutOff = false;
   try {
     for await (const event of params.provider.streamTurn({
       model: params.model,
@@ -2559,7 +2583,8 @@ export async function finalizeAfterRoundCap(
       messages,
       ...(params.modelCapabilities !== undefined ? { modelCapabilities: params.modelCapabilities } : {}),
       // No tools: finalization reports work without extending it.
-      outputTokenLimit: FINALIZE_OUTPUT_TOKEN_LIMIT,
+      outputTokenLimit,
+      requestedOutputTokenLimit: FINALIZE_OUTPUT_TOKEN_LIMIT,
       functionId: MODEL_CALL_FUNCTION_IDS.finalize,
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     })) {
@@ -2567,6 +2592,7 @@ export async function finalizeAfterRoundCap(
       else if (event.type === "text_replaced") text = event.text;
       else if (event.type === "message_complete") {
         completed = true;
+        cutOff = event.stopReason === "max_tokens";
         usage = event.usage;
       }
       else if (event.type === "error") {
@@ -2586,7 +2612,8 @@ export async function finalizeAfterRoundCap(
   if (completed) params.onResponse?.();
   const trimmed = text.trim();
   if (trimmed.length === 0) return null;
-  return usage ? { text: trimmed, usage } : { text: trimmed };
+  const answer = cutOff ? `${trimmed}\n\n${t("be_conversationLoop.roundCapTextCutOff")}` : trimmed;
+  return usage ? { text: answer, usage } : { text: answer };
 }
 
 /** Prefer the final handoff, then real partial text, then a notice only when no answer exists. */
