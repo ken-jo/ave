@@ -9,7 +9,7 @@ import {
 } from "../main/skill-store.js";
 import type { ToolCatalogEntry, ToolRegistry, ToolSchemaEntry } from "../tools/registry.js";
 import { stripAgentsMarkers } from "../shared/managed-agents-markers.js";
-import { budgetTokens, estimateTokens } from "../shared/token-estimate.js";
+import { budgetTokens } from "../shared/token-estimate.js";
 import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
 import { stagedOriginForSource } from "../shared/staged-origins.js";
@@ -565,7 +565,7 @@ export class SystemPromptBuilder {
           id: source.id,
           label: source.name,
           chars,
-          estTokens: estimateTokens(content),
+          estTokens: budgetTokens(content),
         });
       }
       sources.sort((a, b) => b.chars - a.chars);
