@@ -442,10 +442,8 @@ no shell. A job never reads more than an ordinary conversation's shell in the sa
 folder: on Windows that one cannot start programs installed inside the home
 folder, so neither can a job. Elsewhere the `PATH` folders inside the home folder
 stay readable, with the `lib/node_modules` beside one; a program there that links
-to any other place in the home folder does not start. Known limit on Windows: PowerShell
-refuses a path held in a variable, as in `$p='notes.txt'; Get-Content $p`, also inside
-the folder; the same path written out works. The container closes the content of files: a program that lists open
-files or running processes still names some elsewhere. What Ave itself reads for
+to any other place in the home folder does not start. The container closes the
+content of files: a program that lists open files or running processes still names some elsewhere. What Ave itself reads for
 the job keeps to the folder too: the project instructions and their `@` imports
 come from the folder alone, also when a repository lies around it. Tools that read by rules of their own are not offered: extensions, MCP
 servers, skills, stored memory, conversations, the browser, terminals, settings,
