@@ -220,13 +220,13 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     expect(await helper(edit(notes))).toEqual([]);
     expect(await message(edit(notes))).toEqual([]);
     answer = "allow-once";
-    // Outside the project both get the same card for once.
-    for (const folders of [[], [shared]]) {
+    // Outside the project both get the same card: a folder's can be answered for the conversation, a file's in an always-allowed folder once.
+    for (const [folders, choices] of [[[], ["allow-once", "allow-session", "deny-once"]], [[shared], ["allow-once", "deny-once"]]]) {
       alwaysAllowed.folders = folders;
       expect(await message(edit(file))).toEqual(["write_file"]);
-      const own = offered();
+      expect(offered()).toEqual([choices]);
       expect(await helper(edit(file))).toEqual(["write_file"]);
-      expect(offered()).toEqual(own);
+      expect(offered()).toEqual([choices]);
     }
     // Web content in the helper, or in the turn that started it, and a turn another agent started keep the card for once.
     const once = [["allow-once", "deny-once"]];
