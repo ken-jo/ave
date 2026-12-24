@@ -348,7 +348,24 @@ describe("content inventory loss", () => {
         expect((await reopenRecovery(options(), packages())).content.list().map((entry) => entry.name)).toEqual(["other-router"]);
       }));
 
-      // One guarded write replaces packages and revisions together, so only an edit by hand empties one of them.
+      it("shows a provider as removed after an older settings file was put back, and installs it again", () => withHome(async () => {
+        await writeSettings({});
+        const older = readFileSync(settingsFilePath(fixture.root), "utf8");
+        await (await reopenRecovery(options(), packages())).content.install(other(), {});
+        await oldSnapshot();
+        await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), older);
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        expect(next.content.list()).toEqual([]);
+        expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired).toBeUndefined();
+        await next.content.install(other(), {});
+        const last = await reopenRecovery(options(), packages());
+        expect(last.view.marketplaceRecoveryPackages).toBeUndefined();
+        expect(last.content.list().map((entry) => entry.name)).toEqual(["other-router"]);
+      }));
+
+      // One guarded write replaces packages and revisions together, so only an edit by hand empties one of them; the settings are
+      // another file, and an older one can be put back by hand.
       it.each([
         ["frees", "only an old snapshot is left", false],
         ["holds", "a payload is left that no revision explains", true],
