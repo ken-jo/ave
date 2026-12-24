@@ -341,6 +341,8 @@ function compactionReviewer(self: ConversationLoop, previous?: PreviousCompactio
               modelOverride,
               outputTokenLimit: generation.maxTokens,
               rejectCutOff: generation.rejectCutOff,
+              strictLength: true,
+              installedProviderPresets: self.deps.settingsService.get("marketplace").installedProviderPresets,
             });
           }
           return cachedPrefix === undefined

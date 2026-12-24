@@ -96,7 +96,9 @@ describe("suggested reply output", () => {
     const generateStructured = vi.fn<(request: StructuredOutputRequest) => Promise<unknown>>(async () => ({ suggestions: [] }));
     const provider = { vendor: "claude" as const, streamTurn: noStream, generateStructured };
     await generateSuggestedReplies({ provider, model: "model" }, [], "question", "answer", new AbortController().signal, () => true);
-    expect(generateStructured.mock.calls[0]?.[0]).toMatchObject({ reasoningEffort: "low", functionId: "ave.suggested-replies" });
+    expect(generateStructured.mock.calls[0]?.[0]).toMatchObject({
+      reasoningEffort: "low", functionId: "ave.suggested-replies", outputTokenLimit: 1_024 + 8_192,
+    });
   });
 });
 
