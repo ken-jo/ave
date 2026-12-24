@@ -728,7 +728,9 @@ export class SystemPromptBuilder {
       id: 4.5,
       name: "Tool Use Strategy",
       refresh: "static",
-      build: () => t("be_systemPromptBuilder.toolUseStrategy"),
+      build: () => t("be_systemPromptBuilder.toolUseStrategy", {
+        choices: t(execTurnRequested(process.argv) ? "be_systemPromptBuilder.choicesUnanswered" : "be_systemPromptBuilder.choicesAsked"),
+      }),
     });
 
     // Require execution evidence for completion claims; source ids are unique sort and reporting keys.

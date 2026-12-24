@@ -3,6 +3,7 @@ import { t } from "../i18n/index.js";
 import { resolveAuthorizedWorkspaceProject } from "../main/project-root-authorization.js";
 import type { WorkflowTemplateStore } from "../main/workflow-template-store.js";
 import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { WORKFLOW_TEMPLATE_PROPOSE_TOOL } from "../shared/workflow-template-types.js";
 import { isStageId, isWorkspaceGlob, WorkflowTemplateError } from "../work-board/template-graph.js";
 import { createDynamicTool, toolErrorResult, toolSessionId, type Tool } from "./base.js";
@@ -80,6 +81,11 @@ export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore):
     source: "builtin",
     category: "read",
     requiresAttendedStage: true,
+    // The same turns whose call is refused below; a sub-agent has a turn of its own.
+    offeredInSession: () => {
+      const turn = turnExtensionPolicyContext.getStore();
+      return turn?.headless !== true && turn?.ownerUnattended !== true;
+    },
     isReadOnly: () => true,
     jsonSchema: z.toJSONSchema(draftSchema),
     execute: async (raw, ctx) => {
