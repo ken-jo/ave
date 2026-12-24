@@ -53,8 +53,8 @@ import {
   type Node,
   type ObjectLiteralExpression,
   type SourceFile,
-} from "typescript/unstable/ast";
-import { API, SignatureKind, SymbolFlags, TypeFlags, type Checker, type Project, type Symbol as TsSymbol } from "typescript/unstable/sync";
+} from "typescript/ast";
+import { API, SignatureKind, SymbolFlags, TypeFlags, type Checker, type Project, type Symbol as TsSymbol } from "typescript/sync";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 // Preload and sandbox choices must come from src/shared/preload-bundles.json.
@@ -722,7 +722,8 @@ class FileAudit {
     const owner = node.parent;
     if (!isClassDeclaration(owner) && !isClassExpression(owner)) return;
     for (const base of node.types) {
-      const name = this.isElectron(this.resolved(base.expression), WINDOW_CLASSES);
+      const target = isExpressionWithTypeArguments(base) ? base.expression : base.typeName;
+      const name = this.isElectron(this.resolved(target), WINDOW_CLASSES);
       if (name) this.report(base, `subclasses ${name}; construct it directly so its options can be checked`);
     }
   }
@@ -733,7 +734,7 @@ function auditPreloadSites(root: string, table: Table = TABLE, webviewSites: Rec
   const audit: Audit = { sites: [], problems: [], files: 0 };
   const api = new API({ cwd: toWire(root) });
   try {
-    const snapshot = api.updateSnapshot({ openFiles: files });
+    const snapshot = api.createSnapshot({ openFiles: files });
     const projects = snapshot.getProjects();
     for (const file of files) {
       const rel = toWire(relative(root, file));
