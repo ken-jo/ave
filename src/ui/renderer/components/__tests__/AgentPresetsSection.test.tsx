@@ -298,6 +298,20 @@ describe("a file from elsewhere", () => {
     });
   });
 
+  it("does not call a model missing that belongs to an installed gateway nobody listed yet", async () => {
+    const easy = { provider: "openai-compatible", preset: "gateway", model: "m1" };
+    const { held, api } = openSection({ setup: { orchestrator: { easy } } });
+    held.settings.marketplace = { ...held.settings.marketplace, installedProviderPresets: [{
+      providerId: "gateway", label: "Gateway", baseUrl: "https://gateway.example.test/v1", defaultModel: "", modelOptions: [], requiresApiKey: true,
+    }] } as AppSettings["marketplace"];
+    const listLlmModels = vi.fn(async () => ({ ok: false, error: "network" }));
+    Object.assign(api, { listLlmModels });
+    await press("agent-setup-import");
+    await review();
+    expect(row("orchestrator.easy")).toHaveAttribute("data-state", "unlisted");
+    expect(JSON.stringify(listLlmModels.mock.calls)).not.toContain("gateway");
+  });
+
   it("gives the caret back to the button it came from", async () => {
     openSection({ setup: { orchestrator: { raise: false } } });
     await press("agent-setup-import");

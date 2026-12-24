@@ -174,7 +174,7 @@ export function useModelCatalog(settings: AppSettings, { otherKinds = false }: {
   /** The lists nobody saved yet, with how to ask for each. */
   const unsaved = useMemo(() => rows.flatMap((row) => {
     if (llm.modelListCache?.[row.modelListKey]?.models.length) return [];
-    // Main lists a gateway only while chat is on it.
+    // A gateway that chat is not on is not listed; see `isUnlistedGateway`.
     if (row.presetId && row.presetId !== presetId) return [];
     const request = apiRowModelListRequest(catalog, row);
     return request ? [{ key: row.modelListKey, request, providerId: apiProviderId(row.presetId ? marketplaceProviderPresetSecretId(row.presetId) : row.apiVendorId) }] : [];
@@ -188,6 +188,14 @@ export function useModelCatalog(settings: AppSettings, { otherKinds = false }: {
     }
   }, [api, unsaved]);
 
+  /** Main lists a gateway only while chat is on it, so what another one offers is unknown until it was listed once. */
+  const isUnlistedGateway = useCallback((providerId: string) => {
+    const gateway = marketplaceProviderPresetIdFromSecretId(providerId.slice(API_PROVIDER_PREFIX.length));
+    const preset = gateway === undefined || gateway === presetId ? undefined : presets.get(gateway);
+    return preset !== undefined
+      && !llm.modelListCache?.[llmModelListCacheKey("openai-compatible", apiModelListBaseUrl(llm.vendors, "openai-compatible", preset), gateway)]?.models.length;
+  }, [llm.modelListCache, llm.vendors, presetId, presets]);
+
   /** Whether a model that is not in `options` can be called missing yet. */
   const listOf = useCallback((providerId: string): "waiting" | "failed" | "known" => {
     if (isSubscriptionRuntimeId(providerId)) {
@@ -197,11 +205,12 @@ export function useModelCatalog(settings: AppSettings, { otherKinds = false }: {
       return status.connection === "connected" && subscriptionRuntimeDescriptor(providerId).supportsModelSelection && !status.models?.length ? "waiting" : "known";
     }
     if (credentialedIds === null) return "waiting";
+    if (isUnlistedGateway(providerId)) return "failed";
     const list = unsaved.find((entry) => entry.providerId === providerId);
     if (!list) return "known";
     const { status = "loading" } = askedLists[list.key] ?? {};
     return status === "loading" ? "waiting" : status === "error" ? "failed" : "known";
-  }, [askedLists, credentialedIds, subscription.providers, unsaved]);
+  }, [askedLists, credentialedIds, isUnlistedGateway, subscription.providers, unsaved]);
 
   const runtime = llm.activeChatRuntime?.kind === "subscription" ? llm.activeChatRuntime : null;
   const remembered = useMemo(() => rememberedSubscriptionModels(pinned, runtime), [pinned, runtime]);
