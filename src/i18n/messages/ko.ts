@@ -1643,6 +1643,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "bottomActionRow.thinking": "생각 모드",
   "bottomActionRow.reasoning": "추론",
   "bottomActionRow.reasoningNone": "없음",
+  "bottomActionRow.reasoningScope": "이 공급자의 모든 대화에 적용",
   "bottomActionRow.thinkingDepthLabel": "깊이",
   "bottomActionRow.shortcuts": "단축키",
   "bottomActionRow.shortcutsAndCommands": "단축키 및 실행 명령",
@@ -4323,6 +4324,7 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // modelPicker
   "modelPick.automatic": "자동",
+  "modelPick.changeInSettings": "설정에서 바꾸기",
   "modelPick.chosen": "직접 고름 · {model}",
   "modelPick.connect": "연결하기",
   "modelPick.duration": "걸린 시간",
@@ -4338,7 +4340,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "modelPick.judge": "판단한 모델",
   "modelPick.keep": "{model} 유지",
   "modelPick.newChats": "새 대화는 설정의 채팅 모델로 시작합니다",
+  "modelPick.newChatsToo": "새 대화도 이 모델로 시작합니다",
   "modelPick.onThisComputer": "{model} · 이 컴퓨터",
+  "modelPick.planSignedOut": "설정의 모델은 로그인이 끊겨 있습니다",
   "modelPick.raised.answerWasWrong": "앞 답이 틀렸다는 말로 판단 · 이 답변부터 {model}",
   "modelPick.raised.attachment": "쉬운 작업 모델은 이미지를 받지 못함 · 이 답변부터 {model}",
   "modelPick.raised.easyBusy": "쉬운 작업 모델이 여러 번 시도해도 답하지 않음 · 이 답변부터 {model}",

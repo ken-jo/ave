@@ -199,14 +199,14 @@ describe("the page Agent setup", () => {
 });
 
 describe("Auto in the composer's list", () => {
-  const view: ConversationModelView = { sessionId: "s1", own: null, pick: null, automatic: false, movesUp: false, auto: "setup", picksHere: false, hard: "heavy", easy: null };
+  const view: ConversationModelView = { sessionId: "s1", own: null, pick: null, automatic: false, movesUp: false, auto: "setup", hard: "heavy", easy: null };
   const openCard = (api: unknown, over: Partial<ConversationModelView> = {}) => {
     window.aveApi = api as never;
     const choose = vi.fn(async () => null);
     const onPicked = vi.fn();
     render(
       <ConversationModelContext.Provider value={{ view: { ...view, ...over }, value: null, choose }}>
-        <ModelPickerCard settings={settings} pendingValue={null} refusal={null} onRefusal={vi.fn()} onPicked={onPicked} onOpenProvider={vi.fn()}
+        <ModelPickerCard settings={settings} pendingValue={null} refusal={null} onRefusal={vi.fn()} onPicked={onPicked} onOpenProvider={vi.fn()} onOpenSettings={vi.fn()}
           onPick={(_picked, save) => { void save(); }} />
       </ConversationModelContext.Provider>,
     );
@@ -228,18 +228,42 @@ describe("Auto in the composer's list", () => {
     expect(onPicked).toHaveBeenCalledOnce();
   });
 
+  it("chooses in this chat once set up, in place of a model picked there before", async () => {
+    const { api } = host();
+    const judged = { ...view, auto: "setup" as const, pick: { pinned: true as const } };
+    const choose = vi.fn(async () => null);
+    window.aveApi = api as never;
+    const card = (now: ConversationModelView) => (
+      <ConversationModelContext.Provider value={{ view: now, value: null, choose }}>
+        <ModelPickerCard settings={settings} pendingValue={null} refusal={null} onRefusal={vi.fn()} onPicked={vi.fn()} onOpenProvider={vi.fn()} onOpenSettings={vi.fn()}
+          onPick={(_picked, save) => { void save(); }} />
+      </ConversationModelContext.Provider>
+    );
+    const { rerender } = render(card(judged));
+    fireEvent.click(screen.getByRole("option", { name: new RegExp(`^${t("modelPick.auto")}`) }));
+    fireEvent.click(await screen.findByTestId("agent-setup-judge"));
+    await pickModel("near-judge");
+    fireEvent.click(await screen.findByRole("radio", { name: t("agentSetup.runsHere") }));
+    fireEvent.click(screen.getByTestId("agent-setup-confirm"));
+    const done = await screen.findByRole("button", { name: t("agentSetup.done") });
+    rerender(card({ ...judged, auto: "ready" }));
+    fireEvent.click(done);
+    expect(choose).toHaveBeenCalledExactlyOnceWith({ kind: "auto" });
+    await act(async () => undefined);
+  });
+
   it("says where new chats get their model, unless it is chosen for them", () => {
     const { api } = host();
-    openCard(api, { picksHere: true });
+    openCard(api);
     expect(screen.getByTestId("model-picker-scope")).toHaveTextContent(t("modelPick.newChats"));
     cleanup();
-    openCard(api, { auto: "ready", picksHere: true });
+    openCard(api, { auto: "ready" });
     expect(screen.queryByTestId("model-picker-scope")).toBeNull();
   });
 
   it("gives the choice back, and is marked while the orchestrator chooses", async () => {
     const { api } = host();
-    const { choose, row } = openCard(api, { auto: "ready", easy: "light", picksHere: true });
+    const { choose, row } = openCard(api, { auto: "ready", easy: "light" });
     expect(row).toHaveTextContent(t("modelPick.autoDetail", { easy: "light", hard: "heavy" }));
     fireEvent.click(row);
     expect(choose).toHaveBeenCalledExactlyOnceWith({ kind: "auto" });
@@ -248,7 +272,7 @@ describe("Auto in the composer's list", () => {
 
   it("says that a conversation which started without it cannot use it", async () => {
     const { api } = host();
-    const { choose, row } = openCard(api, { auto: "new-conversations", picksHere: true });
+    const { choose, row } = openCard(api, { auto: "new-conversations" });
     expect(row).toHaveAttribute("aria-disabled", "true");
     expect(row).toHaveTextContent(t("modelPick.autoNewConversations"));
     fireEvent.click(row);
