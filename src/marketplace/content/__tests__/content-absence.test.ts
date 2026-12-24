@@ -681,12 +681,15 @@ describe("content inventory loss", () => {
       vendor: { kind: "provider", name: VENDOR, marketplace: { installedProviderIds: [VENDOR] } },
     } as const;
     const writeSettings = (document: Record<string, unknown>) => writeAuthorityFileAtomicAtPath(settingsPath(), JSON.stringify(document));
-    /** What a held start of 0.17.1 leaves, and a settings save after it: the save takes the selection out of the file. */
-    const hold = async (key: string, saved: boolean) => {
+    const oldSnapshot = async () => {
       const source = join(fixture.root, "marketplaces", "fixture-source");
       await fs.mkdir(join(source, "snapshots"), { recursive: true });
       await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
       for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
+    };
+    /** What a held start of 0.17.1 leaves, and a settings save after it: the save takes the selection out of the file. */
+    const hold = async (key: string, saved: boolean) => {
+      await oldSnapshot();
       expect(updateRecoveryIdentities(ledger(), { add: [key] })?.has(key)).toBe(true);
       if (saved) {
         const { marketplace: _dropped, ...rest } = stored();
@@ -752,7 +755,7 @@ describe("content inventory loss", () => {
       expect(await settings.getSecret(VENDOR_KEY)).toBe("fixture-vendor-key");
     }));
 
-    it.each([false, true])("never frees a lost installed package (saved while held: %s)", (saved) => withHome(async () => {
+    it.each([false, true])("never drops the name of a lost installed package (saved while held: %s)", (saved) => withHome(async () => {
       const lost = stagedProvider();
       const key = `provider:${PROVIDER_PRESET.providerId}`;
       await writeSettings({});
@@ -768,6 +771,31 @@ describe("content inventory loss", () => {
         await expect(content.install(lost, {})).rejects.toThrow("requires an admitted repair");
         await settings.patch({ chat: { autoCompact: count === 0 } });
         expect(updateRecoveryIdentities(ledger())).toEqual(new Set([key]));
+      }
+    }));
+
+    // A package that left no name is not reported there, as beside no old snapshot.
+    it("names only the provider once a lost provider and skill were held and saved", () => withHome(async () => {
+      const key = `provider:${PROVIDER_PRESET.providerId}`;
+      const files = [{ path: "SKILL.md", data: Buffer.from("---\nname: fixture-skill\ndescription: Fixture\n---\nText.\n"), executable: false }];
+      const base = stagedProvider();
+      const skill = { ...base, plan: { ...base.plan, kind: "skill", name: "fixture-skill", packagePath: "skills/fixture-skill" }, files, contentSha256: treeDigest(files),
+        content: parseContent("skill", files, { name: "fixture-skill", version: "1.0.0", payload: null, sourceOrigin: "custom" }) } as ReturnType<typeof stagedProvider>;
+      await writeSettings({});
+      const { content } = await start();
+      await content.install(stagedProvider(), {});
+      await content.install(skill, {});
+      await fs.rm(packages(), { recursive: true });
+      await fs.mkdir(packages());
+      await oldSnapshot();
+      const first = await start();
+      expect(first.content.hasRecoveryHold()).toBe(true);
+      await first.settings.patch({ chat: { autoCompact: false } });
+      for (let count = 0; count < 2; count++) {
+        const { content, view } = await start();
+        expect(view.marketplaceRecoveryPackages).toEqual([key]);
+        expect(content.hasRecoveryHold()).toBe(false);
+        if (count === 0) await content.install(other(), {});
       }
     }));
   });

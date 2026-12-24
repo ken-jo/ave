@@ -61,7 +61,7 @@ export interface InstalledContentView {
   /** Package keys whose content is withheld. */
   marketplaceRecoveryPackages?: string[];
   marketplaceRepairPackages?: string[];
-  /** The whole inventory is held, and neither a reinstall nor a removal of a named package can settle it. */
+  /** The whole inventory is held and no named package can settle it; after damaged settings that left no name, a plain install does. */
   marketplaceInventoryHeld?: true;
 }
 
