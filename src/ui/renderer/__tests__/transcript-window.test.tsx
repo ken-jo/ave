@@ -1197,6 +1197,41 @@ describe("transcript window", () => {
       expect(copy()).toBe(same ? `${shown}\n10` : undefined);
     });
 
+    it.each(["drag", "drag whose start left the page", "click with Shift"])("copies the text after the last turn with a selection into it: %s", kind => {
+      const { host, around, row, text, select, selection, copy } = selectable(300);
+      const card = document.createElement("p");
+      card.textContent = "card";
+      host.append(card);
+      const target = text(300).parentElement as HTMLElement;
+      const end = [card.firstChild as Node, 4] as const;
+      const range = document.createRange();
+      range.setStart(...end);
+      Object.defineProperty(document, "caretRangeFromPoint", { value: () => range, configurable: true });
+      onTestFinished(() => { Reflect.deleteProperty(document, "caretRangeFromPoint"); });
+      fireEvent.pointerDown(target);
+      if (kind === "click with Shift") {
+        select(text(300), 0, text(300), 0);
+        fireEvent.pointerUp(target);
+        around(599);
+        expect(row(300)).toBeNull();
+        fireEvent.pointerDown(card, { shiftKey: true });
+      } else {
+        select(text(300), 0, text(302), 1);
+        fireEvent.pointerMove(document, { buttons: 1, clientY: 100 });
+        if (kind !== "drag") {
+          around(599);
+          expect(row(300)).toBeNull();
+        }
+      }
+      // The browser moves the end that it has.
+      if (kind !== "drag whose start left the page") select(selection.anchorNode as Node, selection.anchorOffset, ...end);
+      fireEvent.pointerUp(card, { shiftKey: kind === "click with Shift" });
+      act(() => { document.dispatchEvent(new Event("selectionchange")); });
+      around(100);
+      expect(row(300)).not.toBeNull();
+      expect(copy()).toBe([...Array.from({ length: 300 }, (_, i) => String(300 + i)), "card"].join("\n\n"));
+    });
+
     it("refuses a copy whose end in the conversation has no place in a turn", () => {
       const { host, before, select, send } = selectable(300);
       const box = host.querySelector("[data-window-rows]") as HTMLElement;

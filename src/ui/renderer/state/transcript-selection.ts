@@ -304,12 +304,15 @@ export function bindTranscriptSelection(
     }
     win.CSS.highlights.set("transcript-selection", highlight);
   };
+  /** Text after the last turn, such as a notice, is always in the page and counts as outside of the conversation. */
+  const inTurns = (node: Node | null) => !!node && root.contains(node)
+    && !((root.querySelector("[data-window-end]")?.compareDocumentPosition(node) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING);
   const point = (runs: Run[], node: Node | null, offset: number, start = true) => {
     const run = runs.find(candidate => candidate.node === node);
     if (run) return { turn: run.turn, offset: run.offset + offset };
     // Native selection may end between elements, or in one without text of its own. The offset then
     // counts children, not characters. Resolve toward the selected text.
-    if (!node || !root.contains(node) || node === root || node === root.querySelector('[role="log"]')) return;
+    if (!node || !inTurns(node) || node === root || node === root.querySelector('[role="log"]')) return;
     const boundary = doc.createRange();
     boundary.setStart(node, offset);
     boundary.collapse(true);
@@ -318,7 +321,7 @@ export function bindTranscriptSelection(
     return edge && { turn: edge.turn, offset: edge.offset + (start ? 0 : edge.node.length) };
   };
   const turnOf = (node: Node | null) => {
-    if (!node || !root.contains(node)) return -1;
+    if (!node || !inTurns(node)) return -1;
     return Number([...root.querySelectorAll<HTMLElement>("[data-window-turn]")]
       .findLast(marker => marker.compareDocumentPosition(node) & Node.DOCUMENT_POSITION_FOLLOWING)?.dataset.windowTurn ?? -1);
   };
@@ -357,12 +360,14 @@ export function bindTranscriptSelection(
   const capture = () => {
     const selection = doc.getSelection();
     if (root.clientHeight && selection?.isCollapsed) keep();
-    else if (root.clientHeight && selection && root.contains(selection.anchorNode) !== root.contains(selection.focusNode)) {
+    else if (root.clientHeight && selection && inTurns(selection.anchorNode) !== inTurns(selection.focusNode)) {
       // One end is a place in a turn, which has to stay. The turns next to it let a key move that end.
       const turn = Math.max(turnOf(selection.anchorNode), turnOf(selection.focusNode));
       if (turn >= 0) keep(Math.max(0, turn - 1), turn + 1);
+      // The browser has this selection. An end saved on the way there is not one of it.
+      if (!pointer && !state.retained) state.anchor = state.focus = undefined;
     }
-    if (copying || state.retained || !root.clientHeight || !selection || !root.contains(selection.anchorNode)) return;
+    if (copying || state.retained || !root.clientHeight || !selection || !inTurns(selection.anchorNode)) return;
     if (selection.isCollapsed) {
       if (!pointer && state.anchor && mounted(state.anchor.turn)) clear();
       return;
@@ -479,7 +484,7 @@ export function bindTranscriptSelection(
     const held = selection && point(runs, selection.anchorNode, selection.anchorOffset);
     // The browser extends its selection from the caret, and loses the caret with its row.
     if (held?.turn === turn && held.offset === end.offset) return;
-    if (shown.length) {
+    if (shown.length || !inTurns(event.target as Node)) {
       select(end, end);
       return;
     }
@@ -524,6 +529,16 @@ export function bindTranscriptSelection(
     pointer = undefined;
     pressed = false;
     mount(...kept);
+    const { anchor } = state;
+    const over = state.retained && state.dragging ? doc.caretRangeFromPoint?.(event.clientX, event.clientY) : undefined;
+    if (anchor && over && root.contains(over.startContainer) && !inTurns(over.startContainer)) {
+      // A drag whose start left the page ends after the last turn: the browser takes it from its start again.
+      const start = { ...anchor, text: rows.get(anchor.turn)?.text ?? "" };
+      clear();
+      if (select(start, start)) selection?.extend(over.startContainer, over.startOffset);
+      else selection?.removeAllRanges();
+    }
+    if (selection && inTurns(selection.anchorNode) !== inTurns(selection.focusNode)) capture();
     state.dragging = false;
     state.projected();
     state.trim();
@@ -535,7 +550,7 @@ export function bindTranscriptSelection(
     if (event.shiftKey && /^(Arrow|Home|End)/.test(event.key) && gapsOf(root).length) {
       // The key moves the end of the selection from its place outside the transcript to the turn next to it.
       const selection = doc.getSelection();
-      if (selection && !root.contains(selection.focusNode)) {
+      if (selection && !inTurns(selection.focusNode)) {
         const last = turns().length - 1;
         if (selection.getRangeAt(0).endContainer === selection.focusNode) keep(last - 1, last);
         else keep(0, 1);
@@ -579,7 +594,7 @@ export function bindTranscriptSelection(
     const covers = !retained && gapsOf(root).length > 0;
     if (!covers && doc.querySelector('[aria-modal="true"],dialog[open]')) return;
     const selection = doc.getSelection();
-    if (!retained && (!selection || selection.isCollapsed || !selection.containsNode(root, true))) return;
+    if (!retained && (!selection || selection.isCollapsed || !selection.getRangeAt(0).intersectsNode(root))) return;
     if (covers && selection && event.clipboardData) {
       event.preventDefault();
       const content = copyAround(selection);
