@@ -162,10 +162,9 @@ describe("one computer over both ways", () => {
     expect(office.tunnel.state().incoming).toEqual([]);
   });
 
-  describe("asks less often over ngrok", () => {
+  describe("asks again over ngrok", () => {
     const SECOND = 1_000;
     const MINUTE = 60 * SECOND;
-    const OUTCOMES = [["nobody answers", null, MINUTE], ["the other refuses", 401, 15 * MINUTE]] as const;
     /** From here on the other computer gives only `status`, or no answer at all. */
     const answerOnly = (status: number | null) => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
@@ -174,51 +173,91 @@ describe("one computer over both ways", () => {
       overTunnel.mockImplementation(async () => status === null ? null : { status, body: Buffer.alloc(0) });
       return () => { overTunnel.mockImplementation(answer); };
     };
-    const expectNextAskAfter = async (wait: number) => {
-      for (let round = 0; round < 2; round++) {
+    /** At which seconds from now it is asked. `each` runs every second, as a page would. */
+    const askedWithin = async (time: number, each: () => unknown = () => undefined) => {
+      const from = Date.now();
+      const asked: number[] = [];
+      for (let passed = 0; passed < time; passed += SECOND) {
         overTunnel.mockClear();
-        await vi.advanceTimersByTimeAsync(wait - SECOND);
-        expect(overTunnel).not.toHaveBeenCalled();
+        await each();
         await vi.advanceTimersByTimeAsync(SECOND);
-        expect(overTunnel).toHaveBeenCalled();
+        if (overTunnel.mock.calls.length > 0) asked.push((Date.now() - from) / SECOND);
       }
+      return asked;
     };
+    const gaps = (times: readonly number[]) => times.slice(1).map((time, at) => time - (times[at] ?? 0));
 
-    it.each(OUTCOMES)("for a job while %s", async (_when, status, wait) => {
+    it("soon for a job that waits, then every 15 seconds, and once a minute after some minutes", async () => {
       const { overNgrok, give } = await connected();
-      answerOnly(status);
+      answerOnly(null);
       await expect(give(overNgrok)).resolves.toMatchObject({ job: null, reached: false });
-      await expectNextAskAfter(wait);
+      expect((await askedWithin(MINUTE)).slice(0, 5)).toEqual([5, 15, 30, 45, 60]);
+      await askedWithin(5 * MINUTE);
+      expect(new Set(gaps(await askedWithin(5 * MINUTE)))).toEqual(new Set([60]));
     });
 
-    it.each(OUTCOMES)("for the folders while %s", async (_when, status, wait) => {
+    it("after a quarter of an hour for a job that was refused", async () => {
+      const { overNgrok, give } = await connected();
+      answerOnly(401);
+      await expect(give(overNgrok)).resolves.toMatchObject({ job: null, reached: false });
+      await expect(askedWithin(30 * MINUTE)).resolves.toEqual([900, 1_800]);
+    });
+
+    it("while somebody looks at the connections, and no longer", async () => {
       const { laptop } = await connected();
-      answerOnly(status);
-      const look = async (time: number) => {
-        for (let passed = 0; passed < time; passed += 5 * SECOND) {
-          await vi.advanceTimersByTimeAsync(5 * SECOND);
-          await laptop.snapshot();
-        }
-      };
-      overTunnel.mockClear();
-      await look(MINUTE + 15 * SECOND);
-      expect(overTunnel).toHaveBeenCalled();
-      overTunnel.mockClear();
-      await look(wait - 20 * SECOND);
-      expect(overTunnel).not.toHaveBeenCalled();
-      await look(40 * SECOND);
-      expect(overTunnel).toHaveBeenCalled();
+      await vi.waitFor(async () => { await laptop.snapshot(); expect(laptop.tunnel?.state().outgoing[0]?.state).toBe("connected"); });
+      answerOnly(null);
+      // As the page does.
+      let looks = 0;
+      const look = async () => { if (looks++ % 15 === 0) await laptop.snapshot(); };
+      const asked = await askedWithin(2 * MINUTE, look);
+      expect(Math.max(...gaps(asked))).toBeLessThanOrEqual(15);
+      await askedWithin(MINUTE);
+      await expect(askedWithin(10 * MINUTE)).resolves.toEqual([]);
+    });
+
+    it("not at all when nothing waits and nobody looks", async () => {
+      await connected();
+      answerOnly(null);
+      await askedWithin(MINUTE);
+      await expect(askedWithin(10 * MINUTE)).resolves.toEqual([]);
     });
 
     it("for a permission given up while nobody answers", async () => {
       const { laptop, overNgrok } = await connected();
       const answerAgain = answerOnly(null);
       await expect(laptop.given.leave(overNgrok)).resolves.toBe(true);
-      await expectNextAskAfter(MINUTE);
+      expect((await askedWithin(MINUTE)).slice(0, 3)).toEqual([5, 15, 30]);
       vi.useRealTimers();
       answerAgain();
       await laptop.given.check(true);
       expect((await laptop.snapshot()).outgoing.map(({ id }) => id)).toEqual([laptop.desk]);
+    });
+
+    it("and sends every waiting job once, as soon as that computer answers anything", async () => {
+      const { office, laptop, overNgrok, give } = await connected();
+      const answerAgain = answerOnly(401);
+      await give(overNgrok);
+      await give(overNgrok);
+      answerAgain();
+      vi.useRealTimers();
+      // A new job is the answer here; the two that wait would have been asked for a quarter of an hour later.
+      await give(overNgrok);
+      await vi.waitFor(() => { expect(laptop.given.jobs("c1").every(({ job, reached }) => job !== null && reached)).toBe(true); });
+      expect(office.taken).toHaveLength(3);
+      expect(new Set(office.taken.map(({ messageId }) => messageId)).size).toBe(3);
+    });
+
+    it.each([null, 401])("at once when the person asks for it (after %s)", async (status) => {
+      const { office, laptop, overNgrok, give } = await connected();
+      const answerAgain = answerOnly(status);
+      await give(overNgrok);
+      answerAgain();
+      vi.useRealTimers();
+      await expect(laptop.given.askNow(overNgrok)).resolves.toBe(true);
+      expect(laptop.given.jobs("c1")).toMatchObject([{ job: { phase: "running" }, reached: true }]);
+      expect(office.taken).toHaveLength(1);
+      await expect(laptop.given.askNow("unknown")).resolves.toBe(false);
     });
 
     it.each(["opens the way here", "pairs again"])("but at once when the person %s", async (act) => {

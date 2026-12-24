@@ -31,7 +31,12 @@ import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runti
 const log = createLogger("own-computers");
 const CHECK_AGAIN_MS = 15_000;
 /** Every question over the tunnel is a request through a person's account at the tunnel service. */
-const TUNNEL_ASK_AGAIN_MS = { reached: 10_000, unreached: 60_000, refused: 15 * 60_000 } as const;
+const TUNNEL_ASK_AGAIN_MS = { running: 10_000, reached: 15_000, unreached: 15_000, refused: 15 * 60_000 } as const;
+/** It may just open again, so the first tries come sooner. */
+const TUNNEL_FIRST_TRIES_MS = [5_000, 10_000];
+/** After about five minutes without a change. */
+const TUNNEL_MANY_TIMES = 20;
+const TUNNEL_ASK_SELDOM_MS = 60_000;
 
 export interface OwnComputers {
   /** Pairing over Tailscale; absent while sharing over it is off. */
@@ -208,9 +213,12 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
       leave: async (id) => await client.leave(id) || overTunnel(id)?.state === "refused",
     },
     computers: () => [...records.current().outgoing, ...tunnel?.state().outgoing ?? []],
-    askAgainMs(id, last) {
+    askAgainMs(id, last, times) {
       const computer = overTunnel(id);
-      return computer && TUNNEL_ASK_AGAIN_MS[computer.state === "refused" ? "refused" : last];
+      if (!computer) return undefined;
+      if (computer.state === "refused" || last === "refused") return TUNNEL_ASK_AGAIN_MS.refused;
+      if (last !== "running" && times > TUNNEL_MANY_TIMES) return TUNNEL_ASK_SELDOM_MS;
+      return (last === "unreached" ? TUNNEL_FIRST_TRIES_MS[times - 1] : undefined) ?? TUNNEL_ASK_AGAIN_MS[last];
     },
     left: (id) => { if (overTunnel(id)) tunnel?.cut(id); },
     keepConversation, changed,
