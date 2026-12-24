@@ -12,6 +12,7 @@
 import { createLogger } from "../lib/logger.js";
 import type { SecretStore } from "../lib/protected-secret-store.js";
 import { isRecord } from "../shared/is-record.js";
+import type { NgrokOpenFailure } from "../shared/own-computers.js";
 import { registerShutdownHook } from "./app-quit.js";
 import { postToTunnel } from "./own-computer-client.js";
 import { startTunnelIngress } from "./own-computer-tunnel-ingress.js";
@@ -24,6 +25,7 @@ import type { AnswerPeer, ComputerWay, PairedPeer } from "./own-computer-way.js"
 const log = createLogger("own-computer-tunnel");
 
 const OPEN_HOURS: readonly unknown[] = [1, 8, 24];
+const FAILURE_CODES = ["not-installed", "not-signed-in", "limit-reached", "in-use", "start-failed"] as const satisfies readonly NgrokOpenFailure["code"][];
 const UNTIL_STOPPED = "until-stopped";
 /** By the clock on the wall: a timer of hours stands still while the computer sleeps. */
 const END_CHECK_MS = 10_000;
@@ -35,6 +37,8 @@ const END_CHECK_MS = 10_000;
  */
 export interface OwnComputerTunnelHost {
   readonly computerName: string;
+  /** Whether the program that `start` needs is on this computer. */
+  isInstalled(): boolean;
   start(options: { readonly port: number }): Promise<{
     readonly publicBaseUrl: string;
     /** Settles when the tunnel is gone, whoever ended it. */
@@ -42,11 +46,6 @@ export interface OwnComputerTunnelHost {
   }>;
   /** Ends only what `start` started. Rejects while that still runs, and can be called again. */
   stop(): Promise<unknown>;
-}
-
-interface OpenFailure {
-  readonly code: string;
-  readonly usedBy?: string;
 }
 
 interface OpenWay {
@@ -60,6 +59,8 @@ interface OpenWay {
 interface TunnelState {
   /** `close-failed`: every request is refused, but the tunnel still runs; `close` tries again. */
   readonly state: "closed" | "opening" | "open" | "closing" | "close-failed";
+  /** Why the last opening failed; null after one that worked or that a close gave up. */
+  readonly failure: NgrokOpenFailure | null;
   /** Null while it is not open, and when it stays open until it is stopped. */
   readonly until: number | null;
   /** `key host`, to be entered on the other computer once. */
@@ -79,7 +80,7 @@ export interface OwnComputerTunnel {
   /** What a computer may use now, for work that outlives its request; null once that ended, and while the way is not open. */
   peer(id: string): PairedPeer | null;
   /** For 1, 8 or 24 hours, or `until-stopped`; it always ends with the app. Null once open. */
-  open(time: unknown): Promise<OpenFailure | null>;
+  open(time: unknown): Promise<NgrokOpenFailure | { readonly code: "not-allowed" } | null>;
   /** Settles when an opening in progress and the closing are over; `state` tells whether it worked. */
   close(): Promise<void>;
   /** False unless the way is open and every folder can be released. Replaces the key before it. */
@@ -90,8 +91,6 @@ export interface OwnComputerTunnel {
   /** The person saw that this computer paired. */
   noticed(id: string): boolean;
   cut(id: string): boolean;
-  /** Ask the computers this one hands work to whether they still take it. */
-  check(): Promise<void>;
 }
 
 export function createOwnComputerTunnel({ host, secrets, folders, changed, post = postToTunnel, now = Date.now }: {
@@ -114,6 +113,8 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, post 
   let opening: Promise<unknown> | null = null;
   let closing: Promise<void> | null = null;
   let isCloseFailed = false;
+  let isGivenUp = false;
+  let failure: NgrokOpenFailure | null = null;
   const openWay = () => opening || closing || isCloseFailed ? null : way;
 
   const end = async () => {
@@ -179,6 +180,7 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, post 
       const projects = folders();
       return {
         state: closing ? "closing" : opening ? "opening" : isCloseFailed ? "close-failed" : opened ? "open" : "closed",
+        failure,
         until: opened?.until ?? null,
         key: opened && key ? { line: connectionLine(opened.origin, key.text), until: key.expiresAt } : null,
         folders: projects,
@@ -191,6 +193,8 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, post 
     peer: (id) => openWay() && receiver.peer(id),
     async open(time) {
       if (way || opening || closing || (time !== UNTIL_STOPPED && !OPEN_HOURS.includes(time))) return { code: "not-allowed" };
+      isGivenUp = false;
+      failure = null;
       const attempt = start(time === UNTIL_STOPPED ? null : now() + Number(time) * 60 * 60_000);
       opening = attempt.catch(() => undefined);
       changed();
@@ -203,18 +207,22 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, post 
         await closing;
         const { code, usedBy } = isRecord(err) ? err : {};
         log.warn({ code }, "the way for own computers did not open");
-        return { code: typeof code === "string" ? code : "start-failed", ...(typeof usedBy === "string" ? { usedBy } : {}) };
+        const found: NgrokOpenFailure = { code: FAILURE_CODES.find((known) => known === code) ?? "start-failed", ...(typeof usedBy === "string" ? { usedBy } : {}) };
+        if (!isGivenUp) failure = found;
+        return found;
       } finally {
         opening = null;
         changed();
       }
     },
-    close,
+    close() {
+      isGivenUp = true;
+      return close();
+    },
     newKey: (folderIds) => openWay() !== null && receiver.newKey(folderIds) !== null,
     dropKey: receiver.dropKey,
     connect: sender.pair,
     noticed: receiver.noticed,
     cut: (id) => receiver.cut(id, "here") || sender.cut(id),
-    check: sender.check,
   };
 }

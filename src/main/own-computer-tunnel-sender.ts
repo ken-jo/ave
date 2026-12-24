@@ -23,8 +23,6 @@ interface KeptSession {
 export interface TunnelSender {
   pair(line: string): Promise<"paired" | "bad-key" | "not-saved" | Unanswered>;
   send(id: string, request: PeerRequest): Promise<PeerAnswer | null>;
-  /** Ask each paired computer whether it still takes this one. */
-  check(): Promise<void>;
   state(id: string): PeerState;
   cut(id: string): boolean;
 }
@@ -138,9 +136,6 @@ export function createTunnelSender({ store, post, computerName, changed, now = D
       return "paired";
     },
     send,
-    async check() {
-      await Promise.all(store.current().outgoing.map(({ id }) => send(id, { method: "POST", path: "/peers/self" })));
-    },
     state: (id) => states.get(id) ?? "offline",
     cut(id) {
       const peer = outgoing(id);

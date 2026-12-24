@@ -30,7 +30,7 @@ afterEach(async () => {
 setupCommittedAveHome("own-computer-jobs-");
 
 const hostOf = (computerName: string): OwnComputerTunnelHost => ({
-  computerName,
+  computerName, isInstalled: () => true,
   async start({ port }) {
     const hostname = `${computerName}.example.test`;
     routes.set(hostname, port);

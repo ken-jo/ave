@@ -5,7 +5,7 @@ import type { SecretStore } from "../lib/protected-secret-store.js";
 import { A2ATaskState, isA2ATerminalTaskState } from "../shared/a2a.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { RemoteEnvironmentIngress } from "../api/tailnet-remote-environment.js";
-import type { OwnComputerOpened, OwnComputersSnapshot } from "../shared/own-computers.js";
+import type { NgrokConnectResult, OwnComputerOpened, OwnComputersSnapshot } from "../shared/own-computers.js";
 import { onWorkspaceRootRemoved } from "../permissions/permission-settings-store.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { createOwnComputerJobAgent } from "./own-computer-job-agent.js";
@@ -28,6 +28,8 @@ import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runti
 
 const log = createLogger("own-computers");
 const CHECK_AGAIN_MS = 15_000;
+/** Every question over the tunnel is a request through a person's account at the tunnel service. */
+const TUNNEL_ASK_AGAIN_MS = 10_000;
 
 interface RemoteEnvironmentViews {
   open(pairingId: string): Promise<OwnComputerOpened>;
@@ -57,7 +59,9 @@ export interface OwnComputers {
   stopJob(id: string): Promise<boolean>;
   /** Put back the files such a job changed. */
   undoJob: OwnComputerJobs["undo"];
-  /** Either direction: ids are unique across both lists. */
+  /** Pair over the tunnel with the computer whose line this is. */
+  connect(line: string): Promise<NgrokConnectResult>;
+  /** Either way and either direction: ids are unique across all lists. */
   cut(id: string): Promise<boolean>;
   /** Ave is quitting: no further job starts, and none is asked about. */
   close(): void;
@@ -124,9 +128,11 @@ function createTailscaleSide({ authorizer, records, secrets, permitted, answerEn
         outgoing: outgoing.map(({ id, nodeId, name }) => {
           const now = list?.others.find((computer) => computer.nodeId === nodeId);
           const state = sender.state(id);
-          return { id, name: now?.name ?? name, state: now?.online || state === "ended" ? state : "offline" as const, origin: now?.online ? now.origin : null };
+          return { id, way: "tailscale" as const, name: now?.name ?? name, state: now?.online || state === "ended" ? state : "offline" as const, origin: now?.online ? now.origin : null };
         }),
-        incoming: incoming.map(({ id, name, lastUsedAt }) => ({ id, name, lastUsedAt })),
+        incoming: incoming.map(({ id, name, lastUsedAt }) => ({
+          id, way: "tailscale" as const, name, lastUsedAt, isNew: false, folders: permitted(id)?.folders.map((folder) => folder.name) ?? [],
+        })),
         canOpen: views !== undefined,
         environmentRequest: receiver.environmentRequest(),
         asking: asking && { name: asking.name, digits: asking.digits, failure: asking.failure },
@@ -178,10 +184,24 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
   tunnel?.way.receive(createOwnComputerJobAgent(jobs, tunnel.way.address, async (id) => tunnel.cut(id)));
   work.subscribe(changed);
   tailscale?.way.receive(createOwnComputerJobAgent(jobs, tailscale.way.address, work.end));
+  const overTunnel = (id: string) => tunnel?.state().outgoing.find((computer) => computer.id === id);
+  // The id names the way. No answer there is never followed by a try over the other one.
+  const client = createOwnComputerJobClient({
+    send: async (id, request) => await (tunnel && overTunnel(id) ? tunnel : tailscale)?.way.send(id, request) ?? null,
+  });
   const given = await openGivenWork({
-    client: createOwnComputerJobClient(tailscale?.way ?? { send: async () => null }), computers: () => records.current().outgoing, keepConversation, changed,
+    client: {
+      ...client,
+      // Once the other side has let go of this computer it only refuses, so a lost answer would be asked for without end.
+      leave: async (id) => await client.leave(id) || overTunnel(id)?.state === "refused",
+    },
+    computers: () => [...records.current().outgoing, ...tunnel?.state().outgoing ?? []],
+    askAgainMs: (id) => overTunnel(id) && TUNNEL_ASK_AGAIN_MS,
+    left: (id) => { if (overTunnel(id)) tunnel?.cut(id); },
+    keepConversation, changed,
   });
   records.subscribe(given.refresh);
+  tunnelSource?.subscribe(given.refresh);
   given.refresh();
   if (tailscale) {
     // While sharing is off nothing is connected, and that takes no permission away: it counts again once sharing is on.
@@ -202,27 +222,50 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
     remoteEnvironment: tailscale?.remoteEnvironment,
     async snapshot() {
       const paired = await tailscale?.read() ?? NO_TAILSCALE;
-      if (tailscale && Date.now() - checkedAt >= CHECK_AGAIN_MS) {
+      const overNgrok = tunnel?.state();
+      if ((tailscale || overNgrok?.outgoing.length) && Date.now() - checkedAt >= CHECK_AGAIN_MS) {
         checkedAt = Date.now();
-        void tailscale.sender.check().then(given.check).catch((err: unknown) => log.warn({ err }, "own computers could not be asked"));
+        const warn = (err: unknown) => log.warn({ err }, "own computers could not be asked");
+        void Promise.resolve(tailscale?.sender.check()).catch(warn).then(given.check).catch(warn);
       }
+      const outgoing = [...paired.outgoing, ...overNgrok?.outgoing.map(({ id, name, state }) => ({
+        id, name, way: "ngrok" as const, state: state === "refused" ? "ended" as const : state, origin: null,
+      })) ?? []];
+      const fromNgrok = overNgrok?.incoming.map((computer) => ({ ...computer, way: "ngrok" as const })) ?? [];
       return {
         ...paired,
-        work: tailscale ? work.current().map(({ computerId }) => ({ computerId, folders: work.peer(computerId)?.folders.map(({ name }) => name) ?? [] })) : [],
+        outgoing,
+        incoming: [...paired.incoming, ...fromNgrok],
+        tailscale: tailscale !== undefined,
+        ngrok: tunnelHost && overNgrok ? {
+          state: overNgrok.state, installed: tunnelHost.isInstalled(), failure: overNgrok.failure, until: overNgrok.until, key: overNgrok.key,
+          folders: overNgrok.folders.map(({ id, name }) => ({ id, name })),
+        } : null,
+        work: [
+          ...tailscale ? work.current().map(({ computerId, way }) => ({ computerId, way, folders: work.peer(computerId)?.folders.map(({ name }) => name) ?? [] })) : [],
+          ...fromNgrok.map(({ id, way, folders }) => ({ computerId: id, way, folders })),
+        ],
         jobs: jobs.all().filter(({ state, undoable }) => !isA2ATerminalTaskState(state) || undoable).map(({ id, computerId, computer, folder, title, state, undoable }) => ({
           id, computerId, computer, folder, title, undoable: undoable ?? 0,
           state: isA2ATerminalTaskState(state) ? "over" : state === A2ATaskState.WORKING ? "running" : "waiting",
         })),
         workers: given.workers().flatMap(({ computerId, name, folders }) => {
-          const computer = paired.outgoing.find(({ id }) => id === computerId);
-          return computer ? [{ computerId, name, folders, state: computer.state }] : [];
+          const computer = outgoing.find(({ id }) => id === computerId);
+          return computer ? [{ computerId, way: computer.way, name, folders, state: computer.state }] : [];
         }),
         projects: work.projects(),
       };
     },
     ask: (nodeId) => { void tailscale?.sender.start(nodeId); },
     cancel: () => tailscale?.sender.cancel(),
-    cut: async (id) => tailscale !== undefined && (await tailscale.receiver.cut(id, "here") || await tailscale.sender.cut(id)),
+    async connect(line) {
+      const result = await tunnel?.connect(line) ?? "own-computers-rejected";
+      if (result !== "paired") return { ok: false, error: result };
+      // So that its folders are not first known at the next look.
+      void given.check().catch((err: unknown) => log.warn({ err }, "own computers could not be asked"));
+      return { ok: true };
+    },
+    cut: async (id) => tunnel?.cut(id) || tailscale !== undefined && (await tailscale.receiver.cut(id, "here") || await tailscale.sender.cut(id)),
     close() {
       jobs.close();
       given.dispose();

@@ -73,7 +73,7 @@ function instance(name: string, start?: OwnComputerTunnelHost["start"]) {
   const tunnel = createOwnComputerTunnel({
     secrets: async () => secrets, folders: projects, changed, now: () => Date.now() + clock.offset,
     host: {
-      computerName: name,
+      computerName: name, isInstalled: () => true,
       start: start ?? (async ({ port }) => {
         routes.set(hostname, port);
         return { publicBaseUrl: `https://${hostname}`, stopped: new Promise<void>((resolve) => { ends.push(resolve); }) };
@@ -278,7 +278,7 @@ describe("the projects a tunnel can release", () => {
         decryptStringAsync: async (value) => ({ shouldReEncrypt: false, result: value.toString() }),
       },
       jobRunner: () => undefined, keepConversation: async () => undefined,
-      tunnelHost: { computerName: "office", start: () => Promise.reject(new Error("not started")), stop: async () => undefined },
+      tunnelHost: { isInstalled: () => true, computerName: "office", start: () => Promise.reject(new Error("not started")), stop: async () => undefined },
     });
     const names = () => tunnel?.state().folders.map(({ name }) => name);
     expect(names()).toEqual(["shop-api"]);

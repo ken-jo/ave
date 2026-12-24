@@ -8,9 +8,9 @@ import type { TailnetSharingSnapshot } from "../../../../shared/tailnet-sharing.
 import type { AveApi } from "../../types.js";
 import { RemoteSurfacesTab } from "../RemoteSurfacesTab.js";
 
-const EMPTY: OwnComputersSnapshot = { available: [], outgoing: [], incoming: [], work: [], jobs: [], workers: [], projects: [], canOpen: false, asking: null, request: null, environmentRequest: null };
+const EMPTY: OwnComputersSnapshot = { tailscale: true, ngrok: null, available: [], outgoing: [], incoming: [], work: [], jobs: [], workers: [], projects: [], canOpen: false, asking: null, request: null, environmentRequest: null };
 const REQUEST = { id: "request-1", name: "laptop", digits: "482913", environment: false };
-const STUDIO = { id: "i1", name: "studio", lastUsedAt: Date.now() };
+const STUDIO = { id: "i1", way: "tailscale" as const, folders: [], isNew: false, name: "studio", lastUsedAt: Date.now() };
 const PROJECTS = [{ id: "p1", name: "shop-api", path: "/work/shop-api" }, { id: "p2", name: "reports", path: "/work/reports" }];
 
 async function open(first: OwnComputersSnapshot | null, { sharing, telegram = false, localApi = false, sectionTarget }: {
@@ -94,7 +94,7 @@ describe("pairing", () => {
   });
 
   it("opens a computer in Ave where that is possible, and says what to do when it must be allowed there first", async () => {
-    const { own, openExternalUrl } = await open({ ...EMPTY, canOpen: true, outgoing: [{ id: "o1", name: "office", state: "connected", origin: "https://office.example.ts.net" }] });
+    const { own, openExternalUrl } = await open({ ...EMPTY, canOpen: true, outgoing: [{ id: "o1", way: "tailscale", name: "office", state: "connected", origin: "https://office.example.ts.net" }] });
     own.open.mockResolvedValueOnce({ ok: false, error: "needs-consent" });
     const press = () => fireEvent.click(screen.getByRole("button", { name: "office 열기" }));
     press();
@@ -130,7 +130,7 @@ describe("pairing", () => {
     fireEvent.click(screen.getByTestId("own-computers-add"));
     fireEvent.click(await screen.findByRole("button", { name: /office/ }));
     await show({ asking: { name: "office", digits: "007042", failure: null } });
-    await show({ asking: null, outgoing: [{ id: "o1", name: "office", state: "connected", origin: null }] });
+    await show({ asking: null, outgoing: [{ id: "o1", way: "tailscale", name: "office", state: "connected", origin: null }] });
     await waitFor(() => expect(screen.queryByTestId("own-computers-dialog")).toBeNull());
     expect(tab("연결 관리")).toHaveAttribute("aria-selected", "true");
   });
@@ -165,13 +165,13 @@ describe("the list", () => {
   it("opens a computer only while it is on, and says before cutting that the work connection ends too", async () => {
     const { own, openExternalUrl } = await open({ ...EMPTY,
       outgoing: [
-        { id: "o1", name: "office", state: "connected", origin: "https://office.example.ts.net" },
-        { id: "o2", name: "attic", state: "offline", origin: "https://attic.example.ts.net" },
-        { id: "o3", name: "cellar", state: "ended", origin: null },
+        { id: "o1", way: "tailscale", name: "office", state: "connected", origin: "https://office.example.ts.net" },
+        { id: "o2", way: "tailscale", name: "attic", state: "offline", origin: "https://attic.example.ts.net" },
+        { id: "o3", way: "tailscale", name: "cellar", state: "ended", origin: null },
       ],
-      workers: [{ computerId: "o1", name: "office", folders: [{ id: "f1", name: "shop-api" }], state: "connected" }, { computerId: "o2", name: "attic", folders: [{ id: "f2", name: "notes" }], state: "offline" }],
+      workers: [{ computerId: "o1", way: "tailscale", name: "office", folders: [{ id: "f1", name: "shop-api" }], state: "connected" }, { computerId: "o2", way: "tailscale", name: "attic", folders: [{ id: "f2", name: "notes" }], state: "offline" }],
       incoming: [STUDIO],
-      work: [{ computerId: "i1", folders: ["reports"] }],
+      work: [{ computerId: "i1", way: "tailscale", folders: ["reports"] }],
     });
     expect(screen.getByRole("button", { name: "attic 열기" })).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "office 열기" }));
@@ -220,7 +220,7 @@ describe("the list", () => {
 
   it("stops work done here, and undoes what a finished job changed", async () => {
     const job = { computerId: "i1", computer: "studio", folder: "reports", undoable: 0 };
-    const { own } = await open({ ...EMPTY, incoming: [STUDIO], work: [{ computerId: "i1", folders: ["reports"] }], jobs: [
+    const { own } = await open({ ...EMPTY, incoming: [STUDIO], work: [{ computerId: "i1", way: "tailscale", folders: ["reports"] }], jobs: [
       { ...job, id: "j1", title: "Sum up June", state: "running" },
       { ...job, id: "j2", title: "Fix the total", state: "over", undoable: 2 },
     ] });
@@ -239,7 +239,7 @@ describe("the list", () => {
 
 describe("permitting work", () => {
   it("needs a folder, sends who and where, and lands on the list", async () => {
-    const { own } = await open({ ...EMPTY, incoming: [STUDIO, { ...STUDIO, id: "i2", name: "laptop" }], projects: PROJECTS, work: [{ computerId: "i1", folders: ["reports"] }] });
+    const { own } = await open({ ...EMPTY, incoming: [STUDIO, { ...STUDIO, id: "i2", name: "laptop" }], projects: PROJECTS, work: [{ computerId: "i1", way: "tailscale", folders: ["reports"] }] });
     goTo("A2A 연결");
     fireEvent.click(await screen.findByTestId("grant-work"));
     const dialog = within(await screen.findByTestId("grant-work-dialog"));

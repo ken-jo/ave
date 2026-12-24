@@ -10,7 +10,7 @@ import { GivenJobCard, WorkerChoice } from "../GivenWork.js";
 
 const JOB: SentJob = { id: "there", phase: "running", note: "read_file", refused: [], result: null };
 const GIVEN: GivenJob = { id: "here", conversationId: "c1", computerId: "o1", computerName: "office", folder: { id: "f1", name: "shop-api" }, text: "Run the tests", createdAt: 0, job: JOB, reached: true };
-const OFFICE: OwnComputersSnapshot["workers"][number] = { computerId: "o1", name: "office", state: "connected", folders: [{ id: "f1", name: "shop-api" }, { id: "f2", name: "reports" }] };
+const OFFICE: OwnComputersSnapshot["workers"][number] = { computerId: "o1", way: "tailscale", name: "office", state: "connected", folders: [{ id: "f1", name: "shop-api" }, { id: "f2", name: "reports" }] };
 
 describe("a job card", () => {
   function show(given: GivenJob, onUseResult = vi.fn(() => true)) {
