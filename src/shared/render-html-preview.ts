@@ -26,9 +26,13 @@ export const RENDER_HTML_THEME_TOKEN_NAMES = [
 ] as const;
 
 type RenderHtmlThemeTokenName = (typeof RENDER_HTML_THEME_TOKEN_NAMES)[number];
-export type RenderHtmlThemeTokens = Partial<Record<RenderHtmlThemeTokenName, string>>;
+export type RenderHtmlThemeTokens = Partial<Record<RenderHtmlThemeTokenName, string>> & {
+  /** The look the values belong to; a page's own controls and scroll bars follow it. */
+  colorScheme?: "light" | "dark";
+};
 
 const DEFAULT_RENDER_HTML_THEME_TOKENS: Required<RenderHtmlThemeTokens> = {
+  colorScheme: "light",
   background: "0 0% 100%",
   foreground: "222.2 84% 4.9%",
   card: "0 0% 100%",
@@ -72,17 +76,26 @@ export function normalizeThemeTokens(candidate: unknown): RenderHtmlThemeTokens 
     if (!isSafeCssTokenValue(trimmed)) continue;
     out[name] = trimmed;
   }
+  if (input.colorScheme === "light" || input.colorScheme === "dark") out.colorScheme = input.colorScheme;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function buildRenderHtmlThemeStyle(themeTokens?: RenderHtmlThemeTokens): string {
+function themeDeclarations(themeTokens?: RenderHtmlThemeTokens): string {
   const merged = { ...DEFAULT_RENDER_HTML_THEME_TOKENS, ...(themeTokens ?? {}) };
-  const declarations = RENDER_HTML_THEME_TOKEN_NAMES
-    .map((name) => `--${name}:${merged[name]};`)
-    .join("");
+  const values = RENDER_HTML_THEME_TOKEN_NAMES.map((name) => `--${name}:${merged[name]};`).join("");
+  return `${values}color-scheme:${merged.colorScheme};`;
+}
+
+/** The theme for a page already open. Inserted, it comes before the page's sheets: it wins over the zero-weight rule the
+ * page started with, and any rule of the page's own wins over it. */
+export function renderHtmlThemeRule(themeTokens: RenderHtmlThemeTokens): string {
+  return `html{${themeDeclarations(themeTokens)}}`;
+}
+
+function buildRenderHtmlThemeStyle(themeTokens?: RenderHtmlThemeTokens): string {
   return (
     `<style id="ave-render-html-theme">` +
-    `:root{${declarations}color-scheme:light dark;}` +
+    `:where(html){${themeDeclarations(themeTokens)}}` +
     // Both on the body, so text and background always come together; a body background fills the whole view.
     `html,body{min-height:100%;}body{background:hsl(var(--background));color:hsl(var(--foreground));}` +
     `body{margin:0;font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}` +
