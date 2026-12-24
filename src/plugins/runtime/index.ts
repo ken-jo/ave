@@ -175,6 +175,8 @@ export interface PluginToolInvocationContext {
     sessionId: string;
     operationGrantToken?: string;
   };
+  /** A page of the owner plugin's admitted generation makes this call itself; bound by the host. */
+  ownPage?: true;
   /** Exact foreign MCP owner captured from the card and rechecked at dispatch. */
   expectedMcpServerId?: string;
 }
@@ -7742,6 +7744,8 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
       appSessionId?: string;
       operationGrantToken?: string;
       expectedGenerationId?: string;
+      /** The plugin whose page calls, from the host's binding of that page. */
+      pagePluginId?: string;
     },
   ): Promise<unknown> {
     const entry = this.methodMap.get(method);
@@ -7773,6 +7777,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
         ownerPluginId: entry.pluginId,
         ownerGenerationId: generationId,
         userAction: false,
+        ...(options?.pagePluginId === entry.pluginId && options.expectedGenerationId === generationId ? { ownPage: true as const } : {}),
         ...(options?.appSessionId
           ? {
               appInvocation: {

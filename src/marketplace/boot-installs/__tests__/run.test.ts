@@ -9,6 +9,7 @@ import type { InstalledPackage } from "../../resolve/identity.js";
 import { EMPTY_MARKETPLACE_POLICY, type MarketplacePolicy, type PackageKey } from "../../sources/policy.js";
 import type { SourceOrigin } from "../../sources/registry.js";
 import { ExtensionStartConsentRequiredError } from "../../../permissions/extension-start-consent.js";
+import { windowsPathKindHelperUnavailable } from "../../../shared/windows-path-kind-errors.js";
 import { AppliedDefaults } from "../applied.js";
 import { DEFAULT_INSTALLS } from "../default-installs.js";
 import {
@@ -139,6 +140,21 @@ describe("runBootInstalls (design §10.2)", () => {
     expect(thrown.failed).toEqual([{ key: key("meeting"), message: refused.message, consentRequired: "no-backend" }]);
     const wrapped = await boot({ failing: new Set(["meeting"]), rows: [row("ave", "meeting")], failure: () => new Error("load failed", { cause: new ExtensionStartConsentRequiredError("home-privacy-unverified") }) });
     expect(wrapped.failed[0]).toMatchObject({ consentRequired: "home-privacy-unverified" });
+  });
+
+  it("marks a failure whose drive check gave no answer in time, and no other failure of that check or refusal", async () => {
+    const fail = async (failure: Error) =>
+      (await boot({ failing: new Set(["meeting"]), rows: [row("ave", "meeting")], failure: () => failure })).failed;
+    const refusal = (cause?: Error) => Object.assign(new Error("refused", { cause }), { code: "ENETWORKSHAREPATH" });
+    const late = windowsPathKindHelperUnavailable("the classifier gave no answer (ETIMEDOUT)", "ETIMEDOUT");
+    expect(await fail(new Error("load failed", { cause: refusal(late) })))
+      .toEqual([{ key: key("meeting"), message: "load failed", checkTimeout: late.message }]);
+    for (const other of [
+      refusal(),
+      refusal(windowsPathKindHelperUnavailable("the classifier could not start (ENOENT)", "ENOENT")),
+      Object.assign(new Error("connect timed out"), { code: "ETIMEDOUT" }),
+      new Error(late.message),
+    ]) expect(await fail(other)).toEqual([{ key: key("meeting"), message: other.message }]);
   });
 
   it("does not take a refusal's text as a consent refusal: only the error itself or its cause chain is one", async () => {
