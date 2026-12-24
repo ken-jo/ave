@@ -581,10 +581,11 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
   /** What an earlier start recorded about running says nothing about this one; sources are not needed to read it. */
   const settleRecorded = async (): Promise<void> => {
     const recorded = Object.entries(history.packages).filter(([, record]) => record.state === "applied-not-running");
-    const settled: [string, PackageUpdateRecord | null][] = [];
+    const settled: { id: string; record: PackageUpdateRecord; next: PackageUpdateRecord | null }[] = [];
     for (const [id, record] of recorded) {
       try {
-        settled.push([id, await settleApplied(id, record)]);
+        const next = await settleApplied(id, record);
+        if (next !== record) settled.push({ id, record, next });
       } catch (error) {
         if (error instanceof SchedulerStopped) throw error;
         log.warn(`marketplace could not read whether ${id} runs: ${errorMessage(error)}`);
@@ -592,8 +593,10 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     }
     if (settled.length === 0) return;
     await commit(() => {
-      for (const [id, record] of settled) {
-        if (record) history.packages[id] = record;
+      for (const { id, record, next } of settled) {
+        // Written anew while the others were read.
+        if (history.packages[id] !== record) continue;
+        if (next) history.packages[id] = next;
         else delete history.packages[id];
       }
     });

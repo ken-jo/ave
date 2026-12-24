@@ -145,7 +145,7 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
   });
 
   /** Starts the scheduler on the real service; `end` finishes a start still in progress. */
-  async function startWith(recorded: PackageUpdateRecord["state"] | UpdateHistory, initial: Start, online = true) {
+  async function startWith(recorded: PackageUpdateRecord["state"] | UpdateHistory, initial: Start, online = true, whileReading?: (id: string, end: (next: Start) => void, state: () => string | undefined) => Promise<void>) {
     let start = initial;
     let finish = () => {};
     const ended = new Promise<void>((resolve) => { finish = resolve; });
@@ -158,6 +158,15 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
     let saved = history;
     const lists: string[][] = [];
     const announced: string[] = [];
+    const state = () => saved.packages[ID]?.state;
+    const end = (next: Start) => { start = next; finish(); };
+    if (whileReading) {
+      const read = harness.service.appliedState.bind(harness.service);
+      vi.spyOn(harness.service, "appliedState").mockImplementation(async (key, to) => {
+        await whileReading(key.name, end, state);
+        return key.name === "alpha" ? read(key, to) : { state: "applied" };
+      });
+    }
     // This rig has no git source to sync.
     vi.spyOn(harness.service, "discover").mockResolvedValue(online ? { result: "ok", reached: ["team"] } : { result: "offline", reached: [] });
     const background = startMarketplaceBackground({
@@ -176,7 +185,7 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
     });
     onTestFinished(() => background.stop());
     await background.started;
-    return { lists, announced, saved: () => saved, state: () => saved.packages[ID]?.state, stop: () => background.stop(), end: (next: Start) => { start = next; finish(); } };
+    return { lists, announced, saved: () => saved, state, stop: () => background.stop(), end };
   }
 
   it("is not listed while the extension still starts, nor once it runs", async () => {
@@ -249,6 +258,18 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
     expect(start.lists.flat()).toEqual([]);
     start.stop();
     expect((await startWith(start.saved(), "stopped", false)).lists).toEqual([["alpha: applied-not-running"]]);
+  });
+
+  it("clears when its extension comes up while the next stored entry is still read", async () => {
+    const recorded = recordedAs("applied-not-running");
+    recorded.packages["team:plugin:beta"] = { ...recordedAs("applied-not-running").packages[ID], to: "1.0.0", state: "applied-not-running", attempts: 0, displayName: "beta" };
+    const start = await startWith(recorded, "starting", false, async (name, end, state) => {
+      if (name !== "beta") return;
+      end("running");
+      await vi.waitFor(() => expect(state()).toBe("applied"));
+    });
+    expect(start.lists.flat()).toEqual([]);
+    expect(Object.values(start.saved().packages).map((record) => record.state)).toEqual(["applied", "applied"]);
   });
 
   it("leaves a stored list at a start without a connection", async () => {
