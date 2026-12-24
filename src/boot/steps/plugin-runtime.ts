@@ -39,7 +39,7 @@ import type { PluginBundleLifecycleHandler } from "../../plugins/plugin-bundle-l
 import { createLogger } from "../../lib/logger.js";
 
 import { AuthRedirectCatchers } from "../../main/auth-redirect-catcher.js";
-import { createHostApiFactory, type CreateHostApiFactoryDeps } from "./plugin-runtime/host-api-factory.js";
+import { createHostApiFactory } from "./plugin-runtime/host-api-factory.js";
 import { createLifecycleCallbacks } from "./plugin-runtime/lifecycle.js";
 import { createRegistryEntryCache } from "./plugin-runtime/registry-cache.js";
 import { grantEvidenceReader } from "./plugin-runtime/grant-evidence.js";
@@ -132,8 +132,6 @@ export interface InitPluginRuntimeInput {
   onPluginUiRevisionChange?: (pluginId: string) => void;
   /** Tests supply their own; production reads the protected approvals file. */
   backgroundEffectApprovals?: PluginBackgroundEffectApprovals;
-  /** Says that declared background work was refused because nobody allowed it. */
-  onBackgroundEffectRefused?: CreateHostApiFactoryDeps["onBackgroundEffectRefused"];
 }
 
 export interface InitPluginRuntimeOutput {
@@ -272,7 +270,6 @@ export async function initPluginRuntime(
     getAlertsService,
     stageInSuggestionsSession: () => stageInSuggestionsSession(input.memoryManager),
     backgroundEffectApprovals,
-    ...(input.onBackgroundEffectRefused ? { onBackgroundEffectRefused: input.onBackgroundEffectRefused } : {}),
   });
   const { preparePluginStart, onDisable, onActiveStateChange, onEnable, onRuntimeUpdated } =
     createLifecycleCallbacks({

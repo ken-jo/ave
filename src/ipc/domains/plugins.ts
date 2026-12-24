@@ -162,7 +162,7 @@ function asPlainRecord(value: unknown): Record<string, unknown> {
 function sanitizeNotificationContextRef(value: unknown): NotificationContextRef | undefined {
   const input = asPlainRecord(value);
   const contextRef: NotificationContextRef = {};
-  for (const key of ["sessionId", "routineId", "questionId", "approvalId", "pluginId"] as const) {
+  for (const key of ["sessionId", "routineId", "questionId", "approvalId"] as const) {
     const candidate = input[key];
     if (typeof candidate === "string" && candidate.length > 0) {
       contextRef[key] = candidate.slice(0, 256);

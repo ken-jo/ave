@@ -78,7 +78,6 @@ import {
   createApprovalGate,
 } from "./boot/conversation.js";
 import { McpAppModelContextStore } from "./mcp/mcp-app-model-context.js";
-import { backgroundRefusalNotice } from "./boot/steps/background-refusal-notice.js";
 import { initPluginRuntime } from "./boot/steps/plugin-runtime.js";
 import { feedRevocationsFromSnapshots } from "./boot/steps/revocation-bootstrap.js";
 import { createServiceClient } from "./boot/steps/service-endpoint.js";
@@ -687,7 +686,6 @@ export async function bootstrap(
     // Lazily reads ctx: setupMarketplace() installs the closure AFTER this
     // call, but startPluginsOnce only fires at startPlugins() further below.
     refreshSandboxUnionDomains: () => ctx.refreshSandboxNetworkConfig(),
-    onBackgroundEffectRefused: backgroundRefusalNotice(() => ctx.notificationService),
   });
   recordBootPhase("plugin-runtime");
   ctx.pluginRuntime = pluginRuntime;

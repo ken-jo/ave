@@ -30,7 +30,6 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
     "pluginStudio.linkFolder",
     "common.cancel",
   ]], // native project trust and folder-link confirmations
-  ["boot/steps/background-refusal-notice.ts", ["backgroundWork."]], // stopped-work notification
   ["ipc/domains/plugins.ts", [
     "mainDialog.",
     "backgroundWork.restartFailedTitle",

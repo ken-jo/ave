@@ -10,8 +10,6 @@ export interface NotificationContextRef {
   routineId?: string;
   questionId?: string;
   approvalId?: string;
-  /** The extension whose settings the notice opens. */
-  pluginId?: string;
 }
 
 /** Session identity and arrival time remain unchanged when history is restored. */

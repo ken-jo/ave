@@ -1686,20 +1686,10 @@ export function App() {
     setApprovalFocusId(null);
   }, [approvalFocusId, activeView, tileSessions, approvalQueue]);
 
-  // Settings remains inline at every width; reselecting it changes the tab without remounting.
-  const onOpenSettings = useCallback((tab = "llm") => {
-    setSettingsTab(normalizeSettingsTab(tab));
-    setActiveView("settings");
-  }, []);
-  const [pluginSettingsRequest, setPluginSettingsRequest] = useState<{ pluginId: string } | null>(null);
-  const openPluginSettings = useCallback((pluginId: string) => {
-    setPluginSettingsRequest({ pluginId });
-    onOpenSettings("plugin-config");
-  }, [onOpenSettings]);
   const notificationNavigationRef = useRef({ approvalQueue, approvalClaims, tileSessions, handleLoadSessionAndRefresh,
-    handleViewSelect, setActiveView, focusChatGroup, setPaneContent: chatGroups.setPaneContent, openPluginSettings });
+    handleViewSelect, setActiveView, focusChatGroup, setPaneContent: chatGroups.setPaneContent });
   notificationNavigationRef.current = { approvalQueue, approvalClaims, tileSessions, handleLoadSessionAndRefresh,
-    handleViewSelect, setActiveView, focusChatGroup, setPaneContent: chatGroups.setPaneContent, openPluginSettings };
+    handleViewSelect, setActiveView, focusChatGroup, setPaneContent: chatGroups.setPaneContent };
   useEffect(() => {
     if (typeof api.onNotificationClicked !== "function") return undefined;
     return api.onNotificationClicked((payload) => {
@@ -1732,10 +1722,6 @@ export function App() {
         }
         return;
       }
-      if (contextRef?.pluginId) {
-        notificationNavigationRef.current.openPluginSettings(contextRef.pluginId);
-        return;
-      }
       if (contextRef?.sessionId) {
         setActiveView("home");
         void handleLoadSessionAndRefresh(contextRef.sessionId);
@@ -1753,6 +1739,16 @@ export function App() {
     });
   }, [api]);
 
+  // Settings remains inline at every width; reselecting it changes the tab without remounting.
+  const onOpenSettings = useCallback((tab = "llm") => {
+    setSettingsTab(normalizeSettingsTab(tab));
+    setActiveView("settings");
+  }, []);
+  const [pluginSettingsRequest, setPluginSettingsRequest] = useState<{ pluginId: string } | null>(null);
+  const openPluginSettings = useCallback((pluginId: string) => {
+    setPluginSettingsRequest({ pluginId });
+    onOpenSettings("plugin-config");
+  }, [onOpenSettings]);
   // One-shot like section targets, so a later visit to settings does not select the plugin again.
   const clearPluginSettingsRequest = useCallback(() => setPluginSettingsRequest(null), []);
   // Updates install only through marketplace review.

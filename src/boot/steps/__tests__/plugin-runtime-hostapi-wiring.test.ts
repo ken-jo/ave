@@ -243,7 +243,6 @@ async function initAndGetFactory(
     onCredentialIssuanceStage?: (stage: CredentialIssuanceStage) => Promise<void> | void;
     getAuthPartition?: (partition: string) => unknown;
     backgroundEffectApprovals?: PluginBackgroundEffectApprovals;
-    onBackgroundEffectRefused?: Parameters<typeof initPluginRuntime>[0]["onBackgroundEffectRefused"];
   } = {},
 ): Promise<CreateHostApi> {
   runtimeTestState.capturedRuntimeOptions = null;
@@ -273,7 +272,6 @@ async function initAndGetFactory(
     routinesStore: { list: () => [] } as never,
     getAlertsService: () => undefined,
     ...(options.backgroundEffectApprovals ? { backgroundEffectApprovals: options.backgroundEffectApprovals } : {}),
-    ...(options.onBackgroundEffectRefused ? { onBackgroundEffectRefused: options.onBackgroundEffectRefused } : {}),
   });
   const createHostApi = (
     runtimeTestState.capturedRuntimeOptions as {
@@ -1477,9 +1475,8 @@ describe("HostApi incarnation authority", () => {
     permissionManager.setMode("allow");
     const requestAndWait = answeringRequestAndWait(() => ({ choice: "allow-once" }));
     const approvals = new PluginBackgroundEffectApprovals();
-    const refused = vi.fn();
     const createHostApi = await initAndGetFactory(settings, transport, { requestAndWait }, {
-      permissionManager, backgroundEffectApprovals: approvals, onBackgroundEffectRefused: refused,
+      permissionManager, backgroundEffectApprovals: approvals,
     });
     const manifestOf = (version: string, allowedDomains = ["api.openai.com"]) => ({
       id: "plugin-a", name: "Sample", version, entry: "dist/plugin.js",
@@ -1538,15 +1535,10 @@ describe("HostApi incarnation authority", () => {
     expect(logs.events).toContainEqual(expect.objectContaining({
       event: "plugin_host_fetch_denied", pluginId: "plugin-a", reasonCode: "not-allowlisted",
     }));
-    // A target the manifest never declared is not something a person could allow, so nobody is told.
-    expect(refused).not.toHaveBeenCalled();
     await expect(fetchWithLease(child)).rejects.toThrow();
     expect(transport).not.toHaveBeenCalled();
-    expect(refused).toHaveBeenCalledWith({ pluginName: "Sample", methodPath: "hostFetch", subject: expect.objectContaining({ pluginId: "plugin-a" }) });
-    refused.mockClear();
     approvals.approve(backgroundEffectSubject(first, source));
     await expect(fetchWithLease(child)).resolves.toBe("ok");
-    expect(refused).not.toHaveBeenCalled();
     const networkInit = (transport as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as RequestInit & { auth?: unknown };
     expect(networkInit.auth).toBeUndefined();
     expect(new Headers(networkInit.headers).get("authorization")).toBe("Bearer synthetic-secret");

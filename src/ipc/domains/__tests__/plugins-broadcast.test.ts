@@ -1,5 +1,4 @@
 import { collectPermissionEvents } from "../../../__tests__/support/permission-events.js";
-import { requiredFixture } from "../../../__tests__/support/required-fixture.js";
 import { mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -362,14 +361,6 @@ describe("plugins IPC lifecycle broadcast", () => {
       { slug: "samplehub", success: true },
     );
     expect(destroyedWindow.webContents.send).not.toHaveBeenCalled();
-  });
-
-  it("forwards the extension a notice names, so its click opens that extension's settings", async () => {
-    const { appWindows } = await setup();
-    await Promise.resolve(requiredFixture(handlers.get("ave:notification:clicked"))(
-      { senderFrame: { url: "file:///tmp/ave/index.html" } }, { kind: "system", contextRef: { pluginId: "sample" } },
-    ));
-    expect(appWindows[0]?.webContents.send).toHaveBeenCalledWith("ave:notification:clicked", { kind: "system", contextRef: { pluginId: "sample" } });
   });
 
   it("forwards in-app notification detail clicks back to the renderer", async () => {
