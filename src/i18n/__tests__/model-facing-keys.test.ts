@@ -32,8 +32,8 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
   ]], // native project trust and folder-link confirmations
   ["ipc/domains/plugins.ts", [
     "mainDialog.",
-    "pluginBackgroundEffectsNotice.restartFailedTitle",
-    "pluginBackgroundEffectsNotice.restartFailedBody",
+    "backgroundWork.restartFailedTitle",
+    "backgroundWork.restartFailedBody",
   ]], // local plugin install dialogs; could-not-restart notification
   ["ipc/domains/ui.ts", ["chatPreviewRail.", "chatView.", "mainToolbar.", "sidebar.", "toolActivity.", "turnActionBar."]], // native context menus
   ["ipc/domains/workspace.ts", ["chatPreviewRail."]], // folder picker
@@ -41,6 +41,7 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
   ["lib/llm-status-message.ts", ["useChatState."]], // status line
   ["main.ts", ["be_main.ipcLoadError"]], // desktop startup dialog
   ["main/auto-updater.ts", ["common.", "mainDialog."]], // update dialogs
+  ["main/artifact-share/visitor-page.ts", ["artifactShareVisitor."]], // the page a visitor of a shared artifact sees
   ["main/browser/browser-download-staging.ts", ["browserDownload.unsupportedVolume", "browserDownload.volumeUnknown"]], // download refusals, logged for people
   ["main/browser/browser-page-context-menu.ts", ["browserContextMenu."]], // native page context menu
   ["main/browser/browser-workspace-desktop.ts", ["browserWorkspace.permissionPrompt."]], // native site-permission dialog
@@ -59,6 +60,7 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
   ["main/provider-settings-startup-error.ts", ["providerSettingsError."]], // startup settings error dialog
   ["main/auth-window-content.ts", ["oauthWindow."]], // login window address and TLS chrome
   ["main/auth-window-service.ts", ["oauthWindow."]], // login window title and system-browser notice
+  ["main/own-computer-jobs.ts", ["ownComputerJob."]], // why a job ended, shown to the person who handed it over
   ["main/startup-launch.ts", ["startupTab."]], // login-item dialogs
   ["shared/format-time.ts", ["sidebar."]], // relative times in the sidebar
   ["shared/plugin-provenance.ts", ["alerts."]], // plugin identity on cards and notifications

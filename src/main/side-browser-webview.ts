@@ -48,8 +48,16 @@ function isHttpUrl(value: string): boolean {
   return validateExternalUrl(value).ok;
 }
 
+let siteNotificationsAllowed = (): boolean => true;
+
+/** Sites notify under Ave's name, so its master switch for system notifications covers them. */
+export function gateSiteNotifications(isAllowed: () => boolean): void {
+  siteNotificationsAllowed = isAllowed;
+}
+
 function permissionDetails(contents: WebContents | null, permission: string, details: unknown, requestingOrigin?: string): BrowserPermissionDetails | null {
   if (!contents || contents.isDestroyed() || !isSideBrowserContents(contents) || browserWorkspaceGuestWindowId(contents) === null) return null;
+  if (permission === "notifications" && !siteNotificationsAllowed()) return null;
   // Sanitized writes have no device/read capability and remain safe for frames.
   if (permission === "clipboard-sanitized-write") return details && typeof details === "object" ? details as BrowserPermissionDetails : {};
   if (details === null || typeof details !== "object") return null;

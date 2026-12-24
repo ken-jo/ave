@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import {
   isWindowsPathKindHelperTimeout, isWindowsPathKindHelperUnavailable,
   windowsPathKindHelperUnavailable, withWindowsPathKindHelper,
@@ -9,6 +8,7 @@ import {
 } from "./windows-boot-path-facts.js";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
 import { decodeWindowsNativeReply, runWindowsNative } from "./windows-native-host.js";
+import { spawnProcessSync } from "./sync-process.js";
 
 // The helper's one answer about a drive: the OS has no mapping for it (native/windows-path-kind/README.md).
 const EXIT_NO_MAPPING = 1;
@@ -25,9 +25,7 @@ function queryWithHelper(drive: string, resourcePath?: string): string | null {
   let identityFailure: unknown;
   let fault: WindowsBootPathFactsFailure["kind"] | undefined;
   // Image verification finishes before the one-shot spawn timeout starts.
-  const spawnOneShot = (helper: string) => spawnSync(helper, [drive], {
-    windowsHide: true, shell: false, timeout: budget, encoding: "buffer",
-  });
+  const spawnOneShot = (helper: string) => spawnProcessSync(helper, [drive], { timeout: budget });
 
   try {
     let oneShot: ReturnType<typeof spawnOneShot> | undefined;

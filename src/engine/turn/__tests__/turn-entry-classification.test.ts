@@ -332,6 +332,10 @@ const CLASSIFIED: Record<string, Classified> = {
     sites: { runTurn: 1 },
     classification: "headless scheduled routines: plugin-emitted, including wakes of linked or first-run reserved chats that have no open tile. These wakes withhold session authority",
   },
+  "shared/agent-setup-file.ts": {
+    sites: { computedCall: 1 },
+    classification: "computed: the agent setup file's per-field reader table, called for each named field; no turn entry",
+  },
   "shared/appearance-settings.ts": {
     sites: { computedCall: 1 },
     classification: "computed: the terminal behavior settings' per-field validator table, called for each saved field; no turn entry",

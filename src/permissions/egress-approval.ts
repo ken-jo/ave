@@ -138,7 +138,7 @@ export function createApprovalGateEgressRequester(
       ...(remoteControllerAuthority === undefined ? {} : {
         remoteControllerAuthority,
         remoteControllerOrigin: remoteControllerOriginOf(remoteControllerAuthority),
-        trustOrigin: remoteControllerAuthority.kind === "tailnet-controller" ? "tailnet-surface" : "platform-bridge",
+        trustOrigin: remoteControllerAuthority.kind === "tailnet-controller" ? "tailnet-surface" : remoteControllerAuthority.kind,
       }),
       egressHost: {
         host,

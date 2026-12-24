@@ -7,7 +7,7 @@ const KNOWN_CAPABILITY_IDS = [
   // host:overlay stages conversation triggers through the overlay context.
   "host:overlay",
   "secrets:raw-api-key",
-  // background:* let work outside a tool call use the model or start helper processes once the enable card approves it.
+  // background:* let work outside a tool call use the model or start helper processes once the user allows it.
   "background:call-llm",
   "background:spawn-worker",
 ] as const;

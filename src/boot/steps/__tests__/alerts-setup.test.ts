@@ -386,7 +386,7 @@ describe("setupAlerts", () => {
     await ctx.alertsService.flush();
   });
 
-  it("delivers the host deadline through the pipeline with no plugin after the user enables it", async () => {
+  it("delivers the host deadline through the pipeline with no plugin, and not while the user has it off", async () => {
     const { ctx, send, touchSessionTranscript } = context();
     disposers.push(await setupAlerts(ctx));
     const now = Date.now();
@@ -397,6 +397,7 @@ describe("setupAlerts", () => {
     };
     const store = { list: async () => ({ status: "ok" as const, items: [item] }) };
     const raise = (input: Parameters<typeof ctx.alertsService.raise>[1]) => ctx.alertsService.raise("@host", input);
+    await ctx.alertsService.setKind("@host:due-soon", { enabled: false });
     await scanAndRaiseDueSoon(store, now, raise);
     expect(ctx.alertsService.listOpen()).toEqual([]);
     await ctx.alertsService.setKind("@host:due-soon", { enabled: true });

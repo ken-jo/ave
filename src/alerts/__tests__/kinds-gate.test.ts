@@ -1,3 +1,5 @@
+import { hostAlertKinds } from "../host-kinds.js";
+import { ALERT_HOST_PLUGIN_ID, DUE_SOON_KIND_KEY } from "../../shared/alerts-types.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,6 +25,11 @@ function kind(overrides: Partial<AlertKindDeclaration> = {}): AlertKindDeclarati
 const empty: AlertSettings = { osNotificationsEnabled: true, kinds: {} };
 
 describe("resolveRegistration", () => {
+  it("registers the built-in due-date reminder on, with its system notification", async () => {
+    const next = resolveRegistration(empty, ALERT_HOST_PLUGIN_ID, await hostAlertKinds(), "install");
+    expect(next?.kinds[DUE_SOON_KIND_KEY]).toMatchObject({ enabled: true, osNotification: true, seenByUser: false });
+  });
+
   it("writes a fresh install's kinds at their declared defaults, unseen", () => {
     expect(resolveRegistration(empty, "fixturemail", [kind()], "install")?.kinds["fixturemail:reply"]).toEqual({
       enabled: true,

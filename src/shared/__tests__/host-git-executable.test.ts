@@ -9,6 +9,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { requireFixtureGit } from "../../__tests__/support/fixture-git-executable.js";
 import { setProcessPlatform } from "../../__tests__/support/process-platform.js";
 
+vi.mock("../sync-process.js", async () => (await import("../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) => ({
   ...await importOriginal<typeof import("node:child_process")>(),
   execFile: vi.fn(),

@@ -1,6 +1,6 @@
 {
   "name": "ave",
-  "version": "0.17.0",
+  "version": "0.17.1",
   "private": true,
   "license": "SEE LICENSE IN LICENSE",
   "aveRelease": {
@@ -137,6 +137,8 @@
     "@ai-sdk/openai": "4.0.123",
     "@ai-sdk/openai-compatible": "~3.0.111",
     "@ai-sdk/otel": "^1.0.209",
+    "@ai-sdk/provider-utils": "~5.0.98",
+    "@ai-sdk/typesafe-ai": "3.0.58",
     "@ave/shell-parser-runtime": "file:resources/shell-parser",
     "@cosmos.gl/graph": "3.6.2",
     "@huggingface/tokenizers": "0.2.0",

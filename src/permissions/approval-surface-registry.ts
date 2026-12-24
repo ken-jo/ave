@@ -42,7 +42,9 @@ export interface WorkBoardApprovalProject {
 type ApprovalOwner =
   | { readonly surface: SurfaceRef | null }
   | { readonly project: WorkBoardApprovalProject }
-  | { readonly parentSessionId: string };
+  | { readonly parentSessionId: string }
+  /** No window started it: whichever one the person used last is asked. */
+  | { readonly focused: true };
 
 function requireIdentity(identity: string): void {
   if (typeof identity !== "string" || identity.trim().length === 0) {
@@ -99,6 +101,11 @@ export class ApprovalSurfaceRegistry {
     this.sessions.set(sessionId, { project: snapshot });
   }
 
+  registerFocused(sessionId: string): void {
+    requireIdentity(sessionId);
+    this.sessions.set(sessionId, { focused: true });
+  }
+
   /** Keep a live parent link so children follow ownership transfers immediately. */
   inherit(sessionId: string, parentSessionId: string | undefined): void {
     requireIdentity(sessionId);
@@ -128,6 +135,7 @@ export class ApprovalSurfaceRegistry {
     if (previousSessionId === sessionId) return;
     if ("parentSessionId" in owner) this.inherit(sessionId, owner.parentSessionId);
     else if ("project" in owner) this.registerProject(sessionId, owner.project);
+    else if ("focused" in owner) this.registerFocused(sessionId);
     else this.register(sessionId, owner.surface);
     this.sessions.delete(previousSessionId);
   }
@@ -159,7 +167,7 @@ export class ApprovalSurfaceRegistry {
       surface = this.unattributed;
     } else {
       const owner = resolveSessionOwner(this.sessions, sessionId);
-      surface = owner && "surface" in owner ? owner.surface : null;
+      surface = owner && "surface" in owner ? owner.surface : owner && "focused" in owner ? this.unattributed : null;
     }
     return registeredSurface(surface);
   }
@@ -171,6 +179,7 @@ export type ApprovalSurfaceUpdate =
   | { kind: "surface/focused"; surface: SurfaceRef | null }
   | { kind: "attach"; sessionId: string; surface: SurfaceRef | null }
   | { kind: "attach-project"; sessionId: string; project: WorkBoardApprovalProject }
+  | { kind: "attach-focused"; sessionId: string }
   | { kind: "inherit"; sessionId: string; parentSessionId: string | undefined }
   | { kind: "move"; previousSessionId: string; sessionId: string }
   | { kind: "release"; sessionId: string }
@@ -239,6 +248,9 @@ export function updateApprovalSurface(update: ApprovalSurfaceUpdate): void {
       return registeredApprovalSurfaces.register(update.sessionId, update.surface);
     case "attach-project":
       registeredApprovalSurfaces.registerProject(update.sessionId, update.project);
+      return;
+    case "attach-focused":
+      registeredApprovalSurfaces.registerFocused(update.sessionId);
       return;
     case "inherit":
       return registeredApprovalSurfaces.inherit(update.sessionId, update.parentSessionId);

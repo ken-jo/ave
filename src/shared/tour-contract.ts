@@ -46,6 +46,7 @@ const GUIDE_MILESTONE_IDS = [
   "first-reply",
   "first-tool-tab",
   "first-knowledge-view",
+  "model-by-task",
 ] as const;
 export type GuideMilestoneId = (typeof GUIDE_MILESTONE_IDS)[number];
 

@@ -5,7 +5,7 @@ import { Agent, Dispatcher, ProxyAgent, fetch as undiciFetch } from "undici";
 import type { ProviderEndpoint, ProviderFetch } from "../engine/llm/marketplace-provider-fetch.js";
 import { canonicalRelayHost } from "../permissions/egress-relay/destination.js";
 import type { EgressRelayRoute } from "../permissions/egress-relay/relay.js";
-import { createUpstreamProxyRouter, proxyOrigin, withoutAllProxy, type UpstreamProxyRouter } from "../permissions/upstream-proxy.js";
+import { basicAuthorization, createUpstreamProxyRouter, markProxyCredentialsRejected, proxyOrigin, readProxyCredentials, withoutAllProxy, type UpstreamProxyRouter, type UpstreamProxySettingsSource } from "../permissions/upstream-proxy.js";
 import { DEFAULT_UPSTREAM_PROXY } from "../shared/upstream-proxy.js";
 import { sendWithDispatcherHandoff } from "./dispatcher-handoff.js";
 import type { HostFetchTransport } from "./host-fetch-guard.js";
@@ -16,6 +16,7 @@ const UNREACHABLE_CODES: ReadonlySet<string> = new Set([
 ]);
 
 export interface ProviderTransportOptions {
+  proxySetting?: () => UpstreamProxySettingsSource | undefined;
   // The OS and PAC answer for a URL; absent on a host without one, where only the proxy variables apply.
   resolveProxy?: (url: string) => Promise<string>;
   // Certificates the OS trusts, added only for an endpoint the person or an installed preset configured.
@@ -27,6 +28,8 @@ export interface ProviderTransport {
   providerFetch: ProviderFetch;
   // The routes a request to `url` would take now; rejects when the configured proxy cannot be used.
   resolveProviderRoutes(url: string): Promise<readonly EgressRelayRoute[]>;
+  // The proxy setting changed: the next connection reads it again.
+  invalidateRoutes(): void;
   close(): Promise<void>;
 }
 
@@ -38,13 +41,21 @@ function errorCode(error: unknown): string | undefined {
   return typeof code === "string" ? code : undefined;
 }
 
+/** `carried`: the refused request had the user name and password. */
+export function proxyPasswordError(endpoint: string, carried: boolean): Error {
+  return Object.assign(new Error(carried
+    ? `the configured proxy ${endpoint} did not accept the user name or password`
+    : `the configured proxy ${endpoint} asks for a password that Ave does not have`), { code: "AVE_PROXY_AUTH" });
+}
+
 // Names the proxy, never its credentials. Errors that are not the proxy's (a certificate, an abort) are returned unchanged.
 function proxyFailure(error: Error, route: Exclude<EgressRelayRoute, { kind: "direct" }>): Error {
   const endpoint = proxyOrigin({ scheme: route.kind, host: route.host, port: route.port });
   const status = /^Proxy response \((\d{3})\)/u.exec(error.message)?.[1];
   // A tunnel reports the status, a plain request the reason.
   if (status === "407" || error.message === "Proxy Authentication Required (407)") {
-    return Object.assign(new Error(`the configured proxy ${endpoint} asks for a password that Ave does not have`), { code: "AVE_PROXY_AUTH" });
+    if (route.auth) markProxyCredentialsRejected(route.host, route.port, basicAuthorization(route.auth));
+    return proxyPasswordError(endpoint, route.auth !== undefined);
   }
   if (status !== undefined) return Object.assign(new Error(`the configured proxy ${endpoint} refused the connection (${status})`), { code: "AVE_PROXY_REFUSED" });
   const code = errorCode(error);
@@ -134,7 +145,7 @@ class ProviderDispatcher extends Dispatcher {
       ? new Agent({ allowH2: false, connect: trust })
       : new ProxyAgent({
         uri: proxyOrigin({ scheme: route.kind, host: route.host, port: route.port }),
-        ...(route.auth ? { token: `Basic ${Buffer.from(`${route.auth.username}:${route.auth.password}`).toString("base64")}` } : {}),
+        ...(route.auth ? { token: basicAuthorization(route.auth) } : {}),
         allowH2: false,
         requestTls: trust,
         proxyTls: trust,
@@ -151,8 +162,12 @@ class ProviderDispatcher extends Dispatcher {
 
 export function createProviderTransport(options: ProviderTransportOptions = {}): ProviderTransport {
   const upstream = createUpstreamProxyRouter({
-    settings: () => DEFAULT_UPSTREAM_PROXY,
-    manualCredentials: async () => null,
+    // Before the settings are read, the computer's proxy applies.
+    settings: () => options.proxySetting?.()?.get("upstreamProxy") ?? DEFAULT_UPSTREAM_PROXY,
+    manualCredentials: async () => {
+      const setting = options.proxySetting?.();
+      return setting ? readProxyCredentials(setting) : null;
+    },
     env: () => withoutAllProxy((options.env ?? (() => process.env))()),
     ...(options.resolveProxy ? { resolveProxy: options.resolveProxy } : {}),
   });
@@ -176,6 +191,7 @@ export function createProviderTransport(options: ProviderTransportOptions = {}):
   return {
     providerFetch: (endpoint) => (endpoint === "configured" ? configured : vendor).send,
     resolveProviderRoutes: (url) => routesFor(upstream, url),
+    invalidateRoutes: () => upstream.invalidate(),
     close: async () => { await Promise.all([vendor.dispatcher.close(), configured.dispatcher.close()]); },
   };
 }

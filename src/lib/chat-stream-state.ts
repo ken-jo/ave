@@ -1,3 +1,4 @@
+import type { TurnFailureCategory } from "../shared/turn-failure-categories.js";
 import type {
   ApprovalPurposeSuggestion,
   RiskLevel,
@@ -9,6 +10,7 @@ import { isLLMVendor, type LLMVendor } from "../shared/llm-vendor-defaults.js";
 import type { HostShellExecutionPlanAuditProjection } from "../permissions/host-shell-execution-plan.js";
 import type { McpUiPayload } from "../mcp/types.js";
 import type { BrowserPreviewImage } from "../shared/browser-workspace.js";
+import type { SafetyFilterMark } from "../shared/safety-filter.js";
 import {
   normalizeSubscriptionUsageTelemetry,
   type SubscriptionUsageTelemetry,
@@ -51,6 +53,8 @@ export type ChatStreamEvent = {
   name?: string;
   error?: string;
   systemNotice?: "context-error" | "stream-error";
+  /** Closed category of a failed turn; never error text. */
+  failureCategory?: TurnFailureCategory;
   result?: string;
   isError?: boolean;
   cancelled?: boolean;
@@ -111,6 +115,7 @@ export type ChatStreamEvent = {
   reason?: string;
   uiPayload?: McpUiPayload;
   browserPreview?: BrowserPreviewImage;
+  safetyFilter?: SafetyFilterMark;
   /** Emit tool duration on every terminal path, including denial and rate limiting. */
   durationMs?: number;
   /** Emit one aggregate footer after done; cumulative tool time may be zero on aborted turns. */
@@ -151,6 +156,7 @@ export type ToolEntryItem = {
   uiPayload?: McpUiPayload;
   /** Page thumbnail from a browser tool; validated again before rendering. */
   browserPreview?: BrowserPreviewImage;
+  safetyFilter?: SafetyFilterMark;
   /** Duration is absent while running and populated on completion. */
   durationMs?: number;
   /** Use start time for live elapsed display, then replace it with final duration. */
@@ -241,6 +247,9 @@ export type ChatEntry =
       systemNotice?: "context-error" | "stream-error" | "operation-error";
       /** Renderer-local target for a refused operation; never persisted as model output. */
       noticePaneTabId?: string;
+      /** Live failures only; a restored notice has none. */
+      failureCategory?: TurnFailureCategory;
+      failedAt?: number;
       terminalError?: true;
       interrupted?: boolean;
       interruptedBy?: "host-exit";
@@ -769,6 +778,7 @@ export function setAssistantError(
   systemNotice?: AssistantEntry["systemNotice"],
   noticePaneTabId?: string,
   partialText = "",
+  failureCategory?: TurnFailureCategory,
 ): ChatEntry[] {
   // Stamp live host-error notices immediately so styling matches replay.
   const settled = finalizeStreamingReasoning(entries, fallbackThought);
@@ -790,6 +800,7 @@ export function setAssistantError(
     terminalError: true,
     ...(systemNotice !== undefined ? { systemNotice } : {}),
     ...(noticePaneTabId !== undefined ? { noticePaneTabId } : {}),
+    ...(failureCategory !== undefined ? { failureCategory, failedAt: Date.now() } : {}),
   };
 
   if (assistantIdx >= 0) {
@@ -949,6 +960,7 @@ export function applyToolEnd(
     cancelled?: boolean;
     uiPayload?: ToolEntryItem["uiPayload"];
     browserPreview?: ToolEntryItem["browserPreview"];
+    safetyFilter?: ToolEntryItem["safetyFilter"];
     durationMs?: number;
     source?: ToolSource;
     category?: ToolCategory;
@@ -988,6 +1000,7 @@ export function applyToolEnd(
         : {}),
       ...(payload.uiPayload && { uiPayload: payload.uiPayload }),
       ...(payload.browserPreview && { browserPreview: payload.browserPreview }),
+      ...(payload.safetyFilter && { safetyFilter: payload.safetyFilter }),
       ...(typeof payload.durationMs === "number" && { durationMs: payload.durationMs }),
     };
   });
@@ -1306,7 +1319,7 @@ export function applyAssistantStatus(entries: ChatEntry[], message: string, roun
 }
 
 type AssistantRoundSettlement =
-  | { type: "error"; message: string; systemNotice?: AssistantEntry["systemNotice"]; noticePaneTabId?: string }
+  | { type: "error"; message: string; systemNotice?: AssistantEntry["systemNotice"]; noticePaneTabId?: string; failureCategory?: TurnFailureCategory }
   | { type: "done"; route?: "command"; interrupted?: boolean };
 
 function visibleRoundText(rawText: string): string {
@@ -1333,7 +1346,7 @@ export function settleAssistantRound(
 ): ChatEntry[] {
   const text = visibleRoundText(rawText);
   if (outcome.type === "error") {
-    return setAssistantError(entries, outcome.message, thought, outcome.systemNotice, outcome.noticePaneTabId, text);
+    return setAssistantError(entries, outcome.message, thought, outcome.systemNotice, outcome.noticePaneTabId, text, outcome.failureCategory);
   }
   const next = dropPendingLlmStatusAssistant(entries);
   if (!rawText && !thought && !outcome.interrupted) return next;
@@ -1443,7 +1456,7 @@ export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent):
     }
     case "tool_end": {
       if (!ev.name || !ev.groupId || ev.toolUseId === undefined) return entries;
-      const { groupId, toolUseId, result, isError, cancelled, uiPayload, browserPreview, durationMs, source, toolCategory, pluginId, mcpServerId, executionPlan } = ev;
+      const { groupId, toolUseId, result, isError, cancelled, uiPayload, browserPreview, safetyFilter, durationMs, source, toolCategory, pluginId, mcpServerId, executionPlan } = ev;
       return applyToolEnd(entries, {
         groupId,
         toolUseId,
@@ -1452,6 +1465,7 @@ export function applyTranscriptFrame(entries: ChatEntry[], ev: ChatStreamEvent):
         ...(cancelled ? { cancelled: true } : {}),
         uiPayload,
         ...(browserPreview ? { browserPreview } : {}),
+        ...(safetyFilter ? { safetyFilter } : {}),
         durationMs,
         ...(source ? { source } : {}),
         ...(toolCategory ? { category: toolCategory } : {}),

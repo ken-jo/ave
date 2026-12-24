@@ -72,6 +72,8 @@ interface WindowsExtensionJobStart {
   readonly beforeCreate?: () => Promise<void>;
   readonly assertCreate: () => void;
   readonly attempt: WindowsExtensionAttempt;
+  /** Defaults to the host route. */
+  readonly route?: "legacy";
 }
 
 const LABEL = "windows:extension-job";
@@ -151,7 +153,7 @@ export async function startWindowsExtensionJob(input: WindowsExtensionJobStart):
     }, () => {
       const create = () => { instructed = true; owner.write("AVJC"); };
       input.attempt.commitCreate({
-        route: "host", create, authorize: input.assertCreate,
+        route: input.route ?? "host", create, authorize: input.assertCreate,
         bindExit: () => exitEvidence.then(outcome => outcome.kind === "verified" ? "verified" : "unconfirmed"),
       });
     });

@@ -21,6 +21,7 @@ function channel() {
 const replyShown = channel();
 const toolTabShown = channel();
 const knowledgeViewShown = channel();
+const modelByTaskOn = channel();
 
 /** A conversation in this window showed a succeeded answer. */
 export const announceReplyShown = replyShown.announce;
@@ -37,3 +38,7 @@ export const onToolTabShown = toolTabShown.listen;
 /** A pane drew the work board or the memory view. */
 export const announceKnowledgeViewShown = knowledgeViewShown.announce;
 export const onKnowledgeViewShown = knowledgeViewShown.listen;
+
+/** The user turned the choice of a model by task on. */
+export const announceModelByTaskOn = modelByTaskOn.announce;
+export const onModelByTaskOn = modelByTaskOn.listen;

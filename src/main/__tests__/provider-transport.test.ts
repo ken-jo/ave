@@ -1,7 +1,9 @@
+import { PROXY_USER, passwordProxy, proxySettingFake, recordingTarget } from "../../__tests__/support/password-proxy.js";
+import { clearRejectedProxyCredentials } from "../../permissions/upstream-proxy.js";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { classifyProviderError } from "../../engine/llm/error-classifier.js";
+import { isPermanentProxyFailure, classifyProviderError } from "../../engine/llm/error-classifier.js";
 import { createProvider } from "../../engine/llm/provider-factory.js";
 import { noRetirementEvidence } from "../../engine/llm/model-wire-gate.js";
 import { t } from "../../i18n/index.js";
@@ -131,9 +133,9 @@ describe("provider transport", () => {
     const message = await failureOf(transport({ env }).providerFetch("vendor")("https://model.test/"));
 
     expect(proxy.credentials).toEqual([`Basic ${Buffer.from("someone:s3cret").toString("base64")}`]);
-    expect(message).toContain("asks for a password");
+    expect(message).toContain("did not accept the user name or password");
     expect(message).not.toMatch(/someone|s3cret/u);
-    expect(classifyProviderError(message).userMessage).toBe(t("be_errorClassifier.proxyPassword"));
+    expect(classifyProviderError(message).userMessage).toBe(t("be_errorClassifier.proxyPasswordRejected"));
   });
 
   it("asks a proxy that needs a password once per model call", async () => {
@@ -221,5 +223,63 @@ describe("provider transport", () => {
     expect(configuredEndpointCa).not.toHaveBeenCalled();
     await providerFetch("configured")(`http://127.0.0.1:${port}/`);
     expect(configuredEndpointCa).toHaveBeenCalled();
+  });
+});
+
+describe("the proxy setting in the provider transport", () => {
+  afterEach(() => { clearRejectedProxyCredentials(); });
+
+  async function fixture(password?: string) {
+    const target = await recordingTarget();
+    const proxy = await passwordProxy(target.port);
+    cleanups.push(target.close, proxy.close);
+    const setting = proxySettingFake(proxy.port, password);
+    const created = transport({ proxySetting: () => setting, resolveProxy: async () => "DIRECT" });
+    setting.onChanged("upstreamProxy", created.invalidateRoutes);
+    return { target, proxy, setting, send: () => created.providerFetch("vendor")("http://model.test/v1") };
+  }
+
+  it("signs in to the entered proxy, whatever the computer is set to", async () => {
+    const { target, proxy, send } = await fixture();
+    expect(await (await send()).text()).toBe("target");
+    expect(proxy.asked).toEqual([{ url: "http://model.test/v1", carried: "right" }]);
+    expect(target).toMatchObject({ direct: [], proxied: ["GET /v1"] });
+  });
+
+  it("sends a refused password once, says what is wrong, and goes on after a correction", async () => {
+    const { target, proxy, setting, send } = await fixture("wrong-one");
+    for (const _attempt of [1, 2, 3]) {
+      const message = await failureOf(send());
+      expect(message).toContain("did not accept the user name or password");
+      expect(message).not.toMatch(/someone|wrong-one/u);
+      expect(isPermanentProxyFailure(message)).toBe(true);
+      expect(classifyProviderError(message).userMessage).toBe(t("be_errorClassifier.proxyPasswordRejected"));
+    }
+    expect(proxy.asked).toEqual([{ url: "http://model.test/v1", carried: "wrong" }]);
+    setting.state.password = PROXY_USER.password;
+    setting.changed();
+    expect((await send()).status).toBe(200);
+    expect(target.direct).toEqual([]);
+  });
+
+  it("does not hold back a password when a request without one was refused", async () => {
+    const { proxy, setting, send } = await fixture();
+    setting.state.password = null;
+    expect(await failureOf(send())).toContain("asks for a password that Ave does not have");
+    setting.state.password = PROXY_USER.password;
+    setting.changed();
+    expect((await send()).status).toBe(200);
+    expect(proxy.asked.map(({ carried }) => carried)).toEqual(["none", "right"]);
+  });
+
+  it("follows a change without a restart, and leaves the exceptions out", async () => {
+    const { target, proxy, setting, send } = await fixture();
+    await send();
+    setting.state.setting.bypass = "model.test";
+    setting.changed();
+    // `model.test` does not exist: only a direct attempt fails this way.
+    expect(await failureOf(send())).not.toContain("proxy");
+    expect(proxy.asked).toHaveLength(1);
+    expect(target.direct).toEqual([]);
   });
 });

@@ -1,20 +1,5 @@
 import React from "react";
 import type { RenderHtmlPayload } from "../types.js";
-import {
-  RENDER_HTML_DEFAULT_HEIGHT,
-  RENDER_HTML_MAX_HEIGHT,
-  RENDER_HTML_MIN_HEIGHT,
-} from "../constants.js";
-
-function clampPreviewHeight(value: unknown): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return RENDER_HTML_DEFAULT_HEIGHT;
-  }
-  return Math.min(
-    RENDER_HTML_MAX_HEIGHT,
-    Math.max(RENDER_HTML_MIN_HEIGHT, Math.floor(value)),
-  );
-}
 
 export function parseRenderHtmlResult(raw: string | undefined): RenderHtmlPayload | null {
   if (!raw) return null;
@@ -26,8 +11,7 @@ export function parseRenderHtmlResult(raw: string | undefined): RenderHtmlPayloa
       (parsed as { kind?: unknown }).kind === "ave.render_html" &&
       typeof (parsed as { html?: unknown }).html === "string"
     ) {
-      const p = parsed as RenderHtmlPayload;
-      return { ...p, height: clampPreviewHeight(p.height) };
+      return parsed as RenderHtmlPayload;
     }
   } catch {
     return null;

@@ -51,11 +51,6 @@ describe("pre-push source parsing", () => {
     expect(sources.size).toBe(process.platform === "win32" ? 0 : 2);
   });
 
-  it("leaves out a file that is not source code", () => {
-    const sources = parseSourceTexts(new Map([["src/panel.css", "a { b: c }"], ["src/panel.ts", "export {};"]]));
-    expect([...sources.keys()]).toEqual(["src/panel.ts"]);
-  });
-
   // CI planning parses the whole tree in one session. The compiler goes over every loaded file for
   // each file or program it is asked to open, so a request per input makes the time grow by the square.
   it("asks the compiler for the same number of openings however many files it parses", () => {

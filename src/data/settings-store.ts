@@ -45,12 +45,16 @@ import {
   sanitizePluginConfigStorageId,
   type PluginConfigRecord,
 } from "../shared/plugin-config.js";
-import type { AlertSettings, RetiredPluginConfigRecord } from "../shared/alerts-types.js";
+import { DUE_SOON_KIND_KEY, type AlertSettings, type RetiredPluginConfigRecord } from "../shared/alerts-types.js";
+import { normalizeDecisionModels, type DecisionModelEntry } from "../shared/decision-model.js";
+import { normalizeOrchestratorSettings, type OrchestratorSettings } from "../shared/orchestrator.js";
+import { normalizeSafetyFilterSettings, type SafetyFilterSettings } from "../shared/safety-filter.js";
 import type { UpstreamProxySettings } from "../shared/upstream-proxy.js";
 import {
   activeLlmRouteModel,
   getLlmVendorSettings,
   isRetiredLLMVendor,
+  isRetiredLlmModelMarker,
   LLM_VENDORS,
   RETIRED_LLM_VENDOR_IDS,
   type LLMVendor,
@@ -164,6 +168,9 @@ const SYSTEM_APP_MODE_REMOVED_MIGRATION = "system-app-mode-removed";
 const BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION = "built-in-default-models-cleared";
 /** Fallback routes saved before the per-route "Use mid-conversation" mark served mid-conversation; this marks them so that continues. */
 const FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION = "fallback-chain-mid-conversation-marked";
+
+const IDLE_MEMORY_ON_BY_DEFAULT_MIGRATION = "idle-memory-on-by-default";
+const DUE_SOON_ON_BY_DEFAULT_MIGRATION = "due-soon-on-by-default";
 const MARKETPLACE_DEFAULT_MODEL_CLEARED_MIGRATION_PREFIX = "marketplace-default-model-cleared:";
 /** Non-empty model defaults persisted by v0.14.0; independent of the live catalog. */
 const REMOVED_BUILT_IN_DEFAULT_MODELS: Readonly<Partial<Record<LLMVendor, string>>> = Object.freeze({
@@ -239,7 +246,37 @@ const KNOWN_MIGRATIONS: readonly string[] = [
   SYSTEM_APP_MODE_REMOVED_MIGRATION,
   BUILT_IN_DEFAULT_MODELS_CLEARED_MIGRATION,
   FALLBACK_CHAIN_MID_CONVERSATION_MARKED_MIGRATION,
+  IDLE_MEMORY_ON_BY_DEFAULT_MIGRATION,
+  DUE_SOON_ON_BY_DEFAULT_MIGRATION,
 ];
+
+/**
+ * Every save writes all flags, so a file from a version whose default was off holds `false` for both whether or not anyone looked.
+ * Both off is therefore read as that old default. One on is a person's choice in that section, and both values stay.
+ */
+function withIdleMemoryOnByDefault(features: FeatureFlags): { features: FeatureFlags; chosen: boolean } {
+  if (features.idlePreferenceRefresh === true || features.idleMemoryConsolidation === true) {
+    return {
+      features: {
+        ...features,
+        idlePreferenceRefresh: features.idlePreferenceRefresh === true,
+        idleMemoryConsolidation: features.idleMemoryConsolidation === true,
+      },
+      chosen: true,
+    };
+  }
+  return { features: { ...features, idlePreferenceRefresh: true, idleMemoryConsolidation: true }, chosen: false };
+}
+
+/**
+ * Turn the built-in due-date reminder on where its old default is still stored untouched. Once its row was on screen
+ * (`seenByUser`), off may be a choice and stays, as does an entry that a repair or a wider visibility switched off.
+ */
+function withDueSoonOnByDefault(alerts: AlertSettings): AlertSettings {
+  const choice = alerts.kinds[DUE_SOON_KIND_KEY];
+  if (!choice || choice.enabled || choice.seenByUser || choice.repaired || choice.escalated) return alerts;
+  return { ...alerts, kinds: { ...alerts.kinds, [DUE_SOON_KIND_KEY]: { ...choice, enabled: true, osNotification: true } } };
+}
 
 /** Preserve an explicit worker-confinement boolean; when absent, derive it only from stored osToolSandbox === true.
  * Apply on every load so downgraded writers cannot leave a stale migration marker hiding the missing field. */
@@ -496,10 +533,10 @@ export interface A2ARemoteSettings {
 /** Experimental feature flags; UI-toggleable, persisted to settings.json. Defaults are defined per flag in
  * settings-defaults.ts. Safe to add fields without migration; missing keys are treated as false at load time. */
 export interface FeatureFlags {
-  /** When true, idle IDLE_SCAN may send local preference/memory sources to the configured LLM to refresh user-preferences.md. Default false: manual only. */
+  /** When true, idle IDLE_SCAN may send local preference/memory sources to the configured LLM to refresh user-preferences.md. Default true; when false, only the manual refresh runs. */
   idlePreferenceRefresh?: boolean;
   /** When true, idle IDLE_SCAN may send eligible active global and current explicit-project raw memories to the
-   * configured LLM to update a derived long-term overview. Default false: manual consolidation remains available. */
+   * configured LLM to update a derived long-term overview. Default true; when false, only the manual consolidation runs. */
   idleMemoryConsolidation?: boolean;
   /** When true, memory recall adds cosine similarity from the local embedding model (the memory map's model, run in its
    * inference child) to BM25. Default false: recall is lexical and the model is never loaded for it. */
@@ -576,6 +613,12 @@ export interface AppSettings {
   /** Where the sandbox egress proxy sends allowed connections next. Main-owned: written only through the permissions `upstreamProxySet`
    * channel (host renderer only) via `set`, never through `patch()`, and left out of the renderer snapshot. See `src/shared/upstream-proxy.ts`. */
   upstreamProxy: UpstreamProxySettings;
+  /** Decision models the user added. Written only through the decision-model channels via `set`, never through `patch()`. */
+  decisionModels: DecisionModelEntry[];
+  /** Whether and how a new conversation gets its model by task. Written only through its own channel. */
+  orchestrator: OrchestratorSettings;
+  /** Which model reads outside tool results first, and what it holds back. */
+  safetyFilter: SafetyFilterSettings;
   /** §E2; diagnostics bundle + log retention. */
   diagnostics: DiagnosticsSettings;
   /** Visual theme and UI preferences. */
@@ -643,6 +686,9 @@ export interface SystemSettings {
   /** When launching at startup, start hidden (tray only) instead of showing the main window. The host applies this preference to
    * macOS login launches; Windows uses a --hidden launch argument. Default `false`. Only meaningful when `launchAtStartup` is `true`. */
   launchMinimized?: boolean;
+  /** The notice that Ave tidies memory while the person is away: absent until they used Ave with it in the inbox (nothing is sent
+   * before that), `false` from then on, `true` once they opened or cleared it. */
+  idleMemoryNoticeSeen?: boolean;
   /** Opt-in loopback HTTP+SSE server for the CLI / automation surface (#1409 external API, #1436 lifecycle wiring). Default OFF; the app never opens a listener socket unless the user turns this on here OR the environment sets `AVE_LOCAL_API=1`.
    * When enabled, the server binds 127.0.0.1 on an ephemeral port and requires a per-boot bearer secret (persisted for the CLI under `~/.ave/local-api/`). Independent of every other flag: it only controls whether the aux transport is started. */
   localApiServer?: boolean;
@@ -1311,7 +1357,7 @@ export class SettingsService {
     partial: Partial<Omit<
       AppSettings,
       | "llm" | "chat" | "marketplace" | "shortcuts" | "telemetry" | "appliedMigrations"
-      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding"
+      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding" | "decisionModels" | "orchestrator" | "safetyFilter"
     >> & {
       // Each document setting is saved on its own.
       documents?: Partial<DocumentSettings>;
@@ -1593,6 +1639,7 @@ export class SettingsService {
       // Launch-at-startup + launch-minimized booleans (same validate-at- boundary pattern as localApiServer: invalid → keep prior value).
       const rawLaunchAtStartup = partial.system.launchAtStartup;
       acceptField(next, "launchAtStartup", rawLaunchAtStartup, isBooleanValue, "system", PATCHED_FIELD);
+      acceptField(next, "idleMemoryNoticeSeen", partial.system.idleMemoryNoticeSeen, isBooleanValue, "system", PATCHED_FIELD);
       const rawLaunchMinimized = partial.system.launchMinimized;
       acceptField(next, "launchMinimized", rawLaunchMinimized, isBooleanValue, "system", PATCHED_FIELD);
       acceptNormalizedField(
@@ -2016,14 +2063,15 @@ export class SettingsService {
     this.secretStateChanged(key);
   }
 
-  /** Decrypt and return a stored secret value. */
-  async getSecret(key: string): Promise<string | null> {
-    if (this.isRetiredLlmCredential(key) || !this.secretReadable(key)) return null;
+  /** Decrypt and return a stored secret value. `forConversationRoute`: the read is for a conversation on a model of its own. */
+  async getSecret(key: string, options?: { forConversationRoute?: boolean }): Promise<string | null> {
+    const fenced = () => this.isRetiredLlmCredential(key, options?.forConversationRoute);
+    if (fenced() || !this.secretReadable(key)) return null;
     try {
       const credentialKey = this.providerContentCredentialKey(key);
       const value = await this.secretStore.get(credentialKey);
       // Readability may change while decryption is pending; re-check so a withheld key is never handed out.
-      return this.isRetiredLlmCredential(key) || !this.secretReadable(key) || credentialKey !== this.providerContentCredentialKey(key) ? null : value;
+      return fenced() || !this.secretReadable(key) || credentialKey !== this.providerContentCredentialKey(key) ? null : value;
     } catch (err) {
       log.warn("secret read failed: %s", (err as Error).message);
       throw err;
@@ -2074,9 +2122,12 @@ export class SettingsService {
     this.secretStateChanged(key);
   }
 
-  private isRetiredLlmCredential(key: string): boolean {
+  private isRetiredLlmCredential(key: string, forConversationRoute = false): boolean {
+    const { retiredProvider } = this.settings.llm;
+    // An unlisted model stops only what runs on it; a conversation on its own route has its own retirement check.
+    if (forConversationRoute && isRetiredLlmModelMarker(retiredProvider)) return false;
     // Cover every host consumer before a credential is retrieved. An accepted provider choice releases this fence.
-    return Boolean(this.settings.llm.retiredProvider)
+    return Boolean(retiredProvider)
       && (key.startsWith("llm.apiKey.") || key.startsWith("llm.marketplaceProvider."));
   }
 
@@ -2393,6 +2444,21 @@ export class SettingsService {
         migrationWriteBack = true;
       }
 
+      let alerts = normalizeAlertSettings(parsed.alerts, appVersion);
+      if (!appliedMigrations.includes(DUE_SOON_ON_BY_DEFAULT_MIGRATION)) {
+        alerts = withDueSoonOnByDefault(alerts);
+        appliedMigrations.push(DUE_SOON_ON_BY_DEFAULT_MIGRATION);
+        migrationWriteBack = true;
+      }
+      let idleMemoryChosen = false;
+      if (!appliedMigrations.includes(IDLE_MEMORY_ON_BY_DEFAULT_MIGRATION)) {
+        const idle = withIdleMemoryOnByDefault(normalizedFeatures);
+        normalizedFeatures = idle.features;
+        idleMemoryChosen = idle.chosen;
+        appliedMigrations.push(IDLE_MEMORY_ON_BY_DEFAULT_MIGRATION);
+        migrationWriteBack = true;
+      }
+
       const migrationsBeforeMarketDefaults = appliedMigrations.length;
       llm = withoutMarketplaceDefaultModels(
         llm,
@@ -2427,18 +2493,21 @@ export class SettingsService {
         updates: { ...DEFAULT_SETTINGS.updates, ...parsed.updates },
         telemetry: normalizeTelemetry(parsed.telemetry),
         upstreamProxy: normalizeUpstreamProxy(parsed.upstreamProxy),
+        decisionModels: normalizeDecisionModels(parsed.decisionModels),
+        orchestrator: normalizeOrchestratorSettings(parsed.orchestrator),
+        safetyFilter: normalizeSafetyFilterSettings(parsed.safetyFilter),
         diagnostics: normalizeDiagnostics(parsed.diagnostics),
         appearance,
         webView: normalizeWebView(parsed.webView),
         documents: normalizeDocuments(parsed.documents),
         workBoard: normalizeWorkBoard(parsed.workBoard),
-        system: normalizeSystem(parsed.system),
+        system: { ...normalizeSystem(parsed.system), ...(idleMemoryChosen ? { idleMemoryNoticeSeen: true } : {}) },
         shortcuts: normalizeShortcuts(parsed.shortcuts, DEFAULT_SETTINGS.shortcuts, shortcutPlatformOf(process.platform), (dropped) => {
           log.warn(`shortcuts.bindings: dropped ${dropped.length} stored rebind(s) this build refuses: ${JSON.stringify(dropped)}`);
         }),
         plugins: {},
         pluginConfigs: { ...DEFAULT_SETTINGS.pluginConfigs, ...pluginConfigs },
-        alerts: normalizeAlertSettings(parsed.alerts, appVersion),
+        alerts,
         retiredPluginConfigs: normalizeRetiredPluginConfigs(parsed.retiredPluginConfigs),
         features: { ...DEFAULT_SETTINGS.features, ...normalizedFeatures },
         appliedMigrations,
@@ -2450,7 +2519,9 @@ export class SettingsService {
       }
       const loaded = {
         settings: result,
-        writeBack: (marketplaceSelection === "verified" || this.settingsRecovery !== undefined)
+        // Any save of a document under recovery stores the recovery marker, and a stored marker outlives the reason for it. A migration alone
+        // must not do that, nor save in the middle of a repair: it applies in memory until a start without recovery or the person's own save.
+        writeBack: (this.settingsRecovery ? hasRecoveryMarker : marketplaceSelection === "verified")
           && (needsAppearanceWriteBack || migrationWriteBack),
         mainLayout: mainLayoutAsStored(holdsSettings, parsed.system, result.system.mainLayout),
         marketplaceSelection,

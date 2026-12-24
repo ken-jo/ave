@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSessionGoalRevival } from "../session-goal-revival.js";
 import { SESSION_GOAL_CEILING } from "../../shared/session-goal.js";
+import { NotificationService } from "../notification-service.js";
 import { makeSessionGoalStore } from "../../__tests__/test-helpers.js";
 
 const SESSION = "session-a";
@@ -162,5 +163,26 @@ describe("session goal revival", () => {
     expect(h.goals.get(SESSION)?.round).toBe(1);
     await h.settle();
     expect(h.goals.get(SESSION)?.round).toBe(2);
+  });
+
+  it("notifies once, not once per round, when every round of an unattended goal fails at once", async () => {
+    const clock = vi.spyOn(performance, "now").mockReturnValue(100_000);
+    onTestFinished(() => clock.mockRestore());
+    const show = vi.fn();
+    const service = new NotificationService({
+      getMainWindow: () => null,
+      notificationFactory: () => ({ show, on: vi.fn() }) as never,
+      isReady: () => true,
+      isTestEnv: () => false,
+    });
+    const h = harness();
+    await h.goals.set(SESSION, "ship it");
+    h.runTurn.mockImplementation(async () => {
+      service.fire({ kind: "turn-failed", title: "Failed", body: "Open", contextRef: { sessionId: SESSION } });
+      throw new Error("key expired");
+    });
+    for (let round = 0; round <= SESSION_GOAL_CEILING; round += 1) await h.settle();
+    expect(h.runTurn).toHaveBeenCalledTimes(SESSION_GOAL_CEILING);
+    expect(show).toHaveBeenCalledTimes(1);
   });
 });

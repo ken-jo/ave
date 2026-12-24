@@ -72,7 +72,7 @@ it.each([
   ["stream", (): ReadableStream<Uint8Array> => new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new Uint8Array([65])); controller.close(); } })],
   ["empty stream", (): ReadableStream<Uint8Array> => new ReadableStream<Uint8Array>({ start(controller) { controller.close(); } })],
 ] as const)("calls the handoff before the first %s send operation", async (_name, makeBody) => {
-  const transport = createDesktopNetworkFetch().singleHopNetworkFetch;
+  const transport = createDesktopNetworkFetch({ attach: () => undefined, credentials: async () => undefined, version: 0, rejectRemembered: async () => undefined }).singleHopNetworkFetch;
   if (!("sendWithHandoff" in transport)) throw new Error("transport handoff missing");
   let checks = 0;
   await transport.sendWithHandoff("https://api.example.test/v1", { method: "POST", body: makeBody() } as RequestInit, () => {
@@ -130,7 +130,7 @@ it("checks the lease after the first stream pull and before the desktop request 
   if (!first.ok) throw new Error(first.message);
   await expect(runHostFetchHops({
     pluginId: "fixture", first, init: { body, duplex: "half" } as RequestInit,
-    transport: createDesktopNetworkFetch().singleHopNetworkFetch,
+    transport: createDesktopNetworkFetch({ attach: () => undefined, credentials: async () => undefined, version: 0, rejectRemembered: async () => undefined }).singleHopNetworkFetch,
     allowedDomains: ["api.example.test"], allowPrivateNetworks: false,
     credentialUse: registry.beginUse(lease.leaseId, "fixture", incarnation),
   })).rejects.toMatchObject({ code: "lease-unavailable" });

@@ -1,4 +1,4 @@
-import type { LLMProvider, StreamTurnParams, StreamEvent, ToolCallBlock, ToolSchema, GenericMessage, TokenUsage, ThinkingBlock } from "../llm/types.js";
+import type { LLMProvider, StreamTurnParams, StreamEvent, ToolCallBlock, ToolSchema, GenericMessage, TokenUsage, ThinkingBlock, LLMVendor } from "../llm/types.js";
 import { isContextLengthError } from "../auto-compact.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 import { classifyProviderError, type ClassifiedError } from "../llm/error-classifier.js";
@@ -23,6 +23,7 @@ import { RetiredModelError } from "../llm/retired-model-error.js";
 // Subscription results that another attempt cannot change, with the text that says what to do.
 const SUBSCRIPTION_STOP_TEXT = {
   "subscription-runtime-incompatible": "be_streamCollector.subscriptionOutputRefused",
+  "subscription-runtime-version-unsupported": "subscriptionProvidersSection.errorRuntimeVersionUnsupported",
   "subscription-sign-in-rejected": "be_streamCollector.subscriptionSignInRejected",
   "subscription-usage-limit": "be_streamCollector.subscriptionUsageLimit",
   "subscription-model-changed": "be_streamCollector.subscriptionModelChanged",
@@ -59,6 +60,8 @@ export interface StreamCollectParams {
 
   onReasoningDelta?: (text: string) => void;
   onTextDelta?: (text: string) => void;
+  /** The provider took back streamed text; `text` is all the round has now. */
+  onTextReplaced?: (text: string) => void;
   /** Called with the exact request handed to the provider, just before it is sent. */
   onRequestStarted?: (request: StreamTurnParams) => void;
   onRequestControls?: StreamTurnParams["onRequestControls"];
@@ -71,6 +74,7 @@ export type StreamCollectResult =
       text: string;
       thought: string;
       thinkingBlocks: ThinkingBlock[];
+      thoughtVendor?: LLMVendor;
       toolCalls: ToolCallBlock[];
       stopReason: "end_turn" | "tool_use" | "max_tokens";
       usage?: TokenUsage;
@@ -135,6 +139,7 @@ export async function collectRoundStream(
   let text = "";
   let thought = "";
   let thinkingBlocks: ThinkingBlock[] = [];
+  let thoughtVendor: LLMVendor | undefined;
   const toolCalls: ToolCallBlock[] = [];
   const toolCallIds = new Set<string>();
   let stopReason: "end_turn" | "tool_use" | "max_tokens" = "end_turn";
@@ -186,6 +191,10 @@ export async function collectRoundStream(
           text += event.text;
           onTextDelta?.(event.text);
           break;
+        case "text_replaced":
+          text = event.text;
+          params.onTextReplaced?.(event.text);
+          break;
         case "tool_call":
           if (!isValidToolUseId(event.id)) {
             return {
@@ -229,6 +238,7 @@ export async function collectRoundStream(
           if (event.thinkingBlocks && event.thinkingBlocks.length > 0) {
             thinkingBlocks = event.thinkingBlocks;
           }
+          thoughtVendor = event.thoughtVendor;
           if (event.usage) usage = event.usage;
           if (event.subscriptionUsage) {
             subscriptionUsage = normalizeSubscriptionUsageTelemetry(event.subscriptionUsage);
@@ -257,6 +267,8 @@ export async function collectRoundStream(
           const subscriptionStopText = provider.subscriptionRuntime !== undefined && event.providerError?.providerCode !== undefined
             && Object.hasOwn(SUBSCRIPTION_STOP_TEXT, event.providerError.providerCode)
             ? SUBSCRIPTION_STOP_TEXT[event.providerError.providerCode as keyof typeof SUBSCRIPTION_STOP_TEXT] : undefined;
+          const subscriptionRateLimited = provider.subscriptionRuntime !== undefined && event.providerError?.classification === "rate-limit";
+          const retryAfterSeconds = event.providerError?.rateLimit?.retryAfterSeconds;
           const classification = providerDeclined
             ? "refusal"
             : imageInputRefused || subscriptionModelRefused
@@ -277,6 +289,10 @@ export async function collectRoundStream(
                       ? t("be_streamCollector.runtimeReleaseMetadataUnavailable")
                       : subscriptionStopText
                         ? t(subscriptionStopText)
+                      : subscriptionRateLimited
+                        ? retryAfterSeconds
+                          ? t("be_streamCollector.subscriptionRateLimitWait", { minutes: Math.ceil(retryAfterSeconds / 60) })
+                          : t("be_errorClassifier.rateLimitExceeded")
                       : provider.subscriptionRuntime
                         ? classified.userMessage
                         : withProviderReason(classified, event.providerError?.providerReason);
@@ -351,6 +367,7 @@ export async function collectRoundStream(
     text,
     thought,
     thinkingBlocks,
+    ...(thoughtVendor ? { thoughtVendor } : {}),
     toolCalls,
     stopReason,
     usage,

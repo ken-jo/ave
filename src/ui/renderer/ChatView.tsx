@@ -7,7 +7,7 @@ import { resolveConversationTitle } from "../../shared/conversation-title.js";
 import type { RewindMode } from "../../shared/code-rewind.js";
 import type { SessionKind } from "../../shared/session-lookup.js";
 import { RewindDialog } from "./dialogs/RewindDialog.js";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "../../i18n/react.js";
 import { ChevronDown } from "lucide-react";
 import { Button } from "../../components/ui/button.js";
@@ -21,6 +21,8 @@ import type { SideChatOpenRequest } from "./components/SideChatView.js";
 import { getApi } from "./api-client.js";
 import { useChatContext } from "./context/ChatContext.js";
 import { useInputStatusRow } from "./hooks/use-input-status-row.js";
+import { ConversationModelContext } from "./hooks/use-conversation-model.js";
+import { ModelPickLines } from "./components/ModelPickLine.js";
 import { captureComposerKeyboardIntent, composerDropZoneProps, type ComposerHandle } from "./components/Composer.js";
 import { useSuggestedReplies } from "./hooks/use-suggested-replies.js";
 import { hasActiveSuggestedReplies } from "./utils/composer-placeholder.js";
@@ -41,6 +43,7 @@ import { collectChatPreviewModel, type ChatPreviewTarget } from "./preview/previ
 import { useWorkspaceChanges } from "./hooks/use-workspace-changes.js";
 import type { FileWorkspaceReveal } from "./preview/workspace-changes.js";
 import { useAgentDocumentPanel } from "./preview/use-agent-document-panel.js";
+import { PageOpenerContext } from "./preview/open-page.js";
 import { browserTabOwners, tabVisibleTo, useWorkspaceTabs } from "./preview/workspace-tabs.js";
 import { isMovableTabKind, registerSideTabsSink, useSurfaceMoves, type MovableTabKind } from "./preview/surface-moves.js";
 import { emitMainLayoutChange, terminalCwd } from "./preview/main-layout-restore.js";
@@ -77,6 +80,8 @@ import { ContentSearchContext } from "./components/ProgressiveContent.js";
 import { TranscriptRenderer } from "./components/TranscriptRenderer.js";
 import { ChatTranscript } from "./components/ChatTranscript.js";
 import { ChatComposerDock } from "./components/ChatComposerDock.js";
+import { GivenJobCard, WorkerChoice } from "./components/GivenWork.js";
+import { useGivenWork } from "./hooks/use-given-work.js";
 import { ComposerContextNotice } from "./components/ComposerContextNotice.js";
 import type { ProjectErrorReporter } from "./hooks/use-add-project-folder.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
@@ -222,6 +227,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     costEstimate, costBadgeClass, activeVendor,
     llmVendor, llmModel, llmRouteModalities,
   } = useChatContext();
+  const conversationModel = useContext(ConversationModelContext);
 
   const browserControl = useBrowserControlState();
   const visibleBrowserOwners = useMemo(() => browserTabOwners(currentSessionId, browserControl.tabs.map((tab) => tab.owner)), [currentSessionId, browserControl.tabs]);
@@ -428,7 +434,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   // Keep side-chat and agent-browser tabs mounted while hidden to preserve pending gates and working pages.
   const sideChatKeepsPanel = workspaceTabs.tabs.some((tab) =>
     (tab.kind === "side-chat" && !tab.content) || tab.agentRequestId !== undefined);
-  useAgentDocumentPanel({
+  const pageOpener = useAgentDocumentPanel({
     api: window.ave?.preview, sessionId: currentSessionId ?? undefined, workspaceTabs,
     panelVisible: dockedPanelShouldOpen && dockedPanelPresent && dockedPanelExpanded, panelHidden: columns.panelHiddenForWidth && !revealedPanelOverlay,
     element: () => chatViewRootRef.current, targets: previewModel.targets,
@@ -495,8 +501,16 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   }, [userTextByMessageId, composerTextFlag, isInputLocked, setQuestion, memoryNoticeController, onOpenMemory, composerRef]);
   const renderAfterUserMessage = useCallback((messageId: string) => {
     const anchored = memoryNoticeList.filter((notice) => notice.anchorMessageId === messageId);
-    return anchored.length > 0 ? renderMemoryNotices(anchored, messageId) : null;
-  }, [memoryNoticeList, renderMemoryNotices]);
+    const { first, raised } = conversationModel?.view.pick ?? {};
+    const picked = first?.messageId === messageId || raised?.messageId === messageId;
+    if (anchored.length === 0 && !picked) return null;
+    return (
+      <>
+        {picked ? <ModelPickLines model={conversationModel} messageId={messageId} onOpenProviders={() => onOpenSettings("llm")} /> : null}
+        {anchored.length > 0 ? renderMemoryNotices(anchored, messageId) : null}
+      </>
+    );
+  }, [conversationModel, memoryNoticeList, onOpenSettings, renderMemoryNotices]);
   const trailingMemoryNotices = memoryNoticeList.filter(
     (notice) => notice.anchorMessageId === undefined || !userTextByMessageId.has(notice.anchorMessageId),
   );
@@ -717,6 +731,24 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const chatSubmitBlocked = pendingApprovals.length > 0;
   const canSubmitApprovalSentence = approvalSentenceInterceptSubmit !== undefined
     && appSource === undefined && isApprovalSentenceInput(question);
+  // Another computer can do the next message. It gets the text and nothing else, so a draft with more in it is held back.
+  const { choice: workChoice, jobs: givenJobs, give: giveWork, refusal: workRefusal } = useGivenWork(api, currentSessionId);
+  const onlyText = attachments.length === 0 && appSource === undefined;
+  const canGiveWork = workChoice.gone === null && workChoice.worker?.state === "connected" && onlyText;
+  const givingHeldBack = workChoice.worker !== null && !canGiveWork;
+  const interceptSubmit = useCallback((text: string): boolean => {
+    if (approvalSentenceInterceptSubmit?.(text)) return true;
+    if (!canGiveWork || !text.trim()) return false;
+    void giveWork(text).then((refused) => {
+      if (refused) setQuestion((current) => current ? `${refused.text}\n\n${current}` : refused.text);
+    });
+    return true;
+  }, [approvalSentenceInterceptSubmit, canGiveWork, giveWork, setQuestion]);
+  const shownJobs = useRef(givenJobs.length);
+  useEffect(() => {
+    if (givenJobs.length > shownJobs.current) scrollChatToBottom("smooth");
+    shownJobs.current = givenJobs.length;
+  }, [givenJobs.length, scrollChatToBottom]);
   const {
     store: messageQueueStore,
     hasUnsentQueueInput,
@@ -751,14 +783,15 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     setAttachments,
     restoreAppDraft,
     onAsk,
-    guide: messageQueueGuide,
+    // The turn that runs here gets nothing that was written for another computer.
+    guide: workChoice.worker ? undefined : messageQueueGuide,
     onAbort,
     isSubmitLocked,
     isDepartureLocked: chatSubmitBlocked ? undefined : isDepartureLocked,
     onQueueInterrupt,
-    interceptSubmit: sessionChangePending ? undefined : approvalSentenceInterceptSubmit,
-    draftInterceptedOnSubmit: canSubmitApprovalSentence,
-    chatSubmitBlocked: sessionChangePending || chatSubmitBlocked,
+    interceptSubmit: sessionChangePending ? undefined : interceptSubmit,
+    draftInterceptedOnSubmit: canSubmitApprovalSentence || canGiveWork,
+    chatSubmitBlocked: sessionChangePending || chatSubmitBlocked || givingHeldBack,
   });
   useLayoutEffect(() => {
     if (!unsentQueueInputReader) return;
@@ -850,6 +883,14 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     onPastedTextClipped: emitPastedTextClipped,
   });
 
+  // What comes back is looked at here, so the next message goes to this computer again.
+  const { choose: chooseWorker } = workChoice;
+  const putJobResult = (text: string): boolean => {
+    const attached = attachPastedText(text);
+    if (attached) chooseWorker(null);
+    return attached;
+  };
+
   // Register the composer once per group through refs.
   const attachPastedTextRef = useRef(attachPastedText);
   attachPastedTextRef.current = attachPastedText;
@@ -889,7 +930,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
     );
   }, [contextBudget, costBadgeClass, costEstimate, effectiveBudget, tpmLimit, usageAvailable, usedTokens]);
 
-  const inputStatusRow = useInputStatusRow(api, currentSessionId);
+  const inputStatusRow = useInputStatusRow(api, currentSessionId, conversationModel?.view);
   const onOpenModelSettings = useCallback(() => onOpenSettings("llm"), [onOpenSettings]);
   const onOpenInputPermissions = useCallback(() => onOpenSettings("permissions"), [onOpenSettings]);
 
@@ -953,6 +994,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   );
 
   return (
+    <PageOpenerContext.Provider value={pageOpener}>
     <div
       ref={handleChatViewRootRef}
       className="relative flex min-h-0 min-w-0 w-full flex-1 flex-row overflow-hidden"
@@ -1001,11 +1043,12 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
             {transcriptEntries}
           </ContentSearchContext.Provider> : transcriptEntries}
           {trailingMemoryNotices.length > 0 ? renderMemoryNotices(trailingMemoryNotices) : null}
+          {givenJobs.map((job) => <GivenJobCard key={job.id} given={job} api={api.ownComputers} onUseResult={putJobResult} />)}
         </>}
         chatEndRef={chatEndRef}
         streaming={streaming}
         emptyState={
-          emptyConversation && hasApiKey === true ? (
+          emptyConversation && hasApiKey === true && givenJobs.length === 0 ? (
             <SuggestedTasksPanel onChoose={handleChooseSuggestedTask} />
           ) : null
         }
@@ -1054,6 +1097,8 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
             </div>
           )}
         </>}
+        workerChoice={<WorkerChoice choice={workChoice} onlyText={onlyText} refusal={workRefusal} />}
+        givesWork={workChoice.worker !== null}
         emptyConversation={emptyConversation}
         onOpenSettings={onOpenSettings}
         workflowApi={workflowApi}
@@ -1090,7 +1135,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         trackStaging={trackStaging}
         acceptsPendingDraft={acceptsPendingDraft}
         newChatNotice={newChatNotice}
-        composerSubmitBlocked={(chatSubmitBlocked || queueHeld) && !canSubmitApprovalSentence}
+        composerSubmitBlocked={((chatSubmitBlocked || queueHeld) && !canSubmitApprovalSentence && !canGiveWork) || givingHeldBack}
         suggestedReplies={suggestedReplies}
         commandActions={commandActions}
         plugins={plugins}
@@ -1240,5 +1285,6 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         return panelHost ? createPortal(wrapper, panelHost) : wrapper;
       })() : null}
     </div>
+    </PageOpenerContext.Provider>
   );
 }

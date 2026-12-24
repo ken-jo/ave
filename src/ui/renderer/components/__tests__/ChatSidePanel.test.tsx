@@ -25,6 +25,7 @@ import { PaneFrame } from "../PaneFrame.js";
 import { emptyToolActivity } from "../../../../../test/renderer/helpers.js";
 import type { ToolActivityState } from "../ToolActivity.js";
 import { useWorkspaceTabs } from "../../preview/workspace-tabs.js";
+import type { ChatEntry } from "../../../../lib/chat-stream-state.js";
 import type { SubAgentSpawn } from "../../subagents/types.js";
 import type {
   NativeContextMenuAction,
@@ -570,7 +571,7 @@ describe("ChatSidePanel", () => {
         subtitle: "render_html",
         sourceLabel: "builtin",
         createdOrder: 1,
-        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", height: 200 },
+        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard" },
       },
       {
         id: "url-1",
@@ -774,7 +775,7 @@ describe("ChatSidePanel", () => {
         subtitle: "render_html",
         sourceLabel: "builtin",
         createdOrder: 1,
-        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", height: 200 },
+        payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard" },
       },
       {
         id: "url-1",
@@ -800,6 +801,22 @@ describe("ChatSidePanel", () => {
     // A browser content tab, its page a web surface.
     expect(screen.queryByTestId("chat-side-panel-launcher")).toBeNull();
     expect(document.querySelector('[data-testid="chat-side-panel-browser-webview"]')?.getAttribute("src")).toBe("https://example.com/docs");
+  });
+
+  it("shows a page the conversation made in a tab of its own, without an address row, and keeps it while another tab is up", async () => {
+    const page: ChatPreviewTarget = {
+      id: "html:one", kind: "html", title: "Artifact dashboard", sourceLabel: "builtin", createdOrder: 1,
+      payload: { kind: "ave.render_html", html: "<main>Preview OK</main>", title: "Artifact dashboard", warnings: [] },
+    };
+    renderPanel(<HarnessPanel api={api()} sessionId="session-1" targets={[page]} files={[]} initialSelectedId={null} />);
+    await act(async () => { fireEvent.click(screen.getByTestId("chat-side-panel-browser-row")); });
+    const guest = screen.getByTestId("html-page-webview");
+    expect(guest).toBeVisible();
+    expect(screen.queryByTestId("chat-side-panel-browser-address")).toBeNull();
+    // A browser tab is for sites: it starts empty, and the page behind it goes on.
+    addTabViaMenu("browser");
+    expect(screen.getByTestId("chat-side-panel-browser-blank")).toBeVisible();
+    expect(screen.getAllByTestId("html-page-webview")).toEqual([guest]);
   });
 
   it("marks the page whose own tool call waits for its site approval, until the user answers it", () => {
@@ -2588,6 +2605,71 @@ describe("ChatSidePanel", () => {
       expect(detail.textContent).toContain("hydrated original transcript");
       expect(detail.textContent).toContain("live resume tail");
     });
+  });
+
+  it("subagent tab: shows a finished round once when the stored transcript already holds it", async () => {
+    const apiMock = api();
+    apiMock.chatGetSubAgentTranscript = vi.fn<NonNullable<AveApi["chatGetSubAgentTranscript"]>>(async () => ({
+      ok: true,
+      childSessionId: "child-1",
+      messages: [
+        { index: 0, role: "assistant", content: "An earlier run." },
+        { index: 1, role: "assistant", content: "I look first.", thought: "a short plan", messageId: "round-1",
+          toolCalls: [{ id: "tool-1", name: "read_item", input: { path: "item" } }] },
+        { index: 2, role: "tool_result", toolUseId: "tool-1", toolName: "read_item", content: "value" },
+        { index: 3, role: "assistant", content: "The stored answer.", messageId: "round-2" },
+      ],
+    }));
+    const live: ChatEntry[] = [
+      { kind: "reasoning", text: "a short plan", streaming: false, createdAt: 5, lastDeltaAt: 6, durationMs: 1 },
+      { kind: "assistant", text: "I look first.", streaming: false, phase: "work", createdAt: 7, messageId: "round-1" },
+      { kind: "tool_group", groupId: "group", groupIds: ["group"], status: "done", tools: [
+        { toolUseId: "tool-1", name: "read_item", displayOrder: 0, status: "done", input: { path: "item" }, result: "value", durationMs: 1 },
+      ] },
+      { kind: "assistant", text: "The stored answer.", streaming: false, phase: "final", createdAt: 8, messageId: "round-2" },
+      { kind: "assistant", text: "still writing", streaming: true },
+    ];
+    renderPanel(<HarnessPanel api={apiMock} sessionId="parent-session-1" targets={[]} files={[]} initialSelectedId={null} subAgentSpawns={[{
+      spawnId: "live", toolUseId: "spawn-tool", title: "Research", status: "running", childSessionId: "child-1", entries: live, toolCallCount: 1,
+    }]} />);
+    fireEvent.click(screen.getByTestId(chatSidePanelLauncherTestId("subagent")));
+    const detail = await screen.findByTestId("chat-side-panel-subagent-detail");
+    await waitFor(() => expect(detail).toHaveTextContent("An earlier run."));
+    const text = detail.textContent ?? "";
+    expect(["I look first.", "The stored answer.", "still writing"].map((part) => text.split(part).length - 1)).toEqual([1, 1, 1]);
+  });
+
+  it("subagent tab: keeps equal answers of two rounds apart and shows the live state of a tool the stored transcript has open", async () => {
+    const apiMock = api();
+    apiMock.chatGetSubAgentTranscript = vi.fn<NonNullable<AveApi["chatGetSubAgentTranscript"]>>(async () => ({
+      ok: true,
+      childSessionId: "child-1",
+      messages: [
+        { index: 0, role: "assistant", content: "Checked.", messageId: "earlier" },
+        { index: 1, role: "assistant", content: "Reading.", messageId: "round-1", toolCalls: [{ id: "tool-1", name: "read_item", input: { path: "item" } }] },
+      ],
+    }));
+    const live = (last: ChatEntry): ChatEntry[] => [
+      { kind: "assistant", text: "Reading.", streaming: false, phase: "work", messageId: "round-1" },
+      { kind: "tool_group", groupId: "group", groupIds: ["group"], status: "error", tools: [
+        { toolUseId: "tool-1", name: "read_item", displayOrder: 0, status: "error", input: { path: "item" }, result: "the live result", durationMs: 1 },
+      ] },
+      last,
+    ];
+    for (const last of [
+      { kind: "assistant", text: "Checked.", streaming: true },
+      { kind: "assistant", text: "Checked.", streaming: false, phase: "final", messageId: "round-2" },
+    ] satisfies ChatEntry[]) {
+      const view = renderPanel(<HarnessPanel api={apiMock} sessionId="parent-session-1" targets={[]} files={[]} initialSelectedId={null} subAgentSpawns={[{
+        spawnId: "live", toolUseId: "spawn-tool", title: "Research", status: "running", childSessionId: "child-1", entries: live(last), toolCallCount: 1,
+      }]} />);
+      fireEvent.click(screen.getByTestId(chatSidePanelLauncherTestId("subagent")));
+      const detail = await screen.findByTestId("chat-side-panel-subagent-detail");
+      await waitFor(() => expect(detail).toHaveTextContent("Reading."));
+      await waitFor(() => expect((detail.textContent ?? "").split("Checked.")).toHaveLength(3));
+      expect(within(detail).getAllByTestId("tool-status").map((status) => status.textContent)).toEqual([t("toolGroupCard.failed")]);
+      view.unmount();
+    }
   });
 
   it.each(["success", "not-found", "reject"] as const)("subagent tab: keeps the selected child's transcript when an earlier %s response arrives late", async (responseMode) => {

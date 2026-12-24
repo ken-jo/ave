@@ -1,8 +1,11 @@
+import type { ConversationModelReadResult, ConversationModelRequest, ConversationModelSetResult } from "../../shared/conversation-model.js";
+import { conversationModelView, isSubAgentChoice, routeOfChoice } from "../handlers/conversation-model.js";
 import { captureKeyboardSurface, surfaceForContents } from "../../main/approval-surfaces.js";
 import { getAgentsRefreshStatus } from "../../main/seed-ave-home-docs.js";
 import { SHA256_HEX } from "../../lib/hex-digest-equal.js";
 import { ChatGroupAddressError, type ChatGroupRecord } from "../../boot/chat-group-lifecycle.js";
 import { registerConversationDeleteCore } from "../../main/conversation-delete-core.js";
+import { llmSettingsForRoute } from "../../engine/conversation-route.js";
 import { BrokerOwnedSessionCleanupError } from "../../engine/conversation-loop.js";
 import { redactTerminalText } from "../../observation/terminal-adapter.js";
 import { shellTaskOutputTarget } from "../../shared/shell-tasks.js";
@@ -13,7 +16,7 @@ import { showNativeMessage, pickNativeFiles, pickNativeSavePath } from "../../ma
 import { isAttendedSkillMemoryOwner, registerSkillMemoryHandlers } from "./skill-memory.js";
 import { securitySettingsGestures } from "../security-settings-gesture.js";
 import { runWithSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
-import { createCoreChannels } from "../core-command.js";
+import { createCoreChannels, createCoreCommands } from "../core-command.js";
 import { registerMemoryMapHandlers } from './memory-map.js';
 import { registerWindowsMemoryMapHandlers } from './memory-map-win32.js';
 import type { MemoryRetrievalEmbedder } from './memory-retrieval-embeddings.js';
@@ -22,6 +25,7 @@ import { RetiredMemoryConflictError } from "../../memory/memory-manager.js";
 import { decideTurnChange, getTurnChangeReview, restoreCodeCheckpoint } from "../../memory/code-checkpoints.js";
 import { parseTurnReviewDecision, type TurnReviewError, type TurnReviewResult } from "../../shared/turn-change-review.js";
 import { controlShellTask, endShellSession, listAllShellTasks, listShellTasks, ShellSessionCleanupError, stopAllShellTasks } from "../../tools/shell-tools.js";
+import { wakeLocalJudge } from "../../engine/orchestrator.js";
 import { isRewindMode, type RewindMode } from "../../shared/code-rewind.js";
 import { formatQueueDisplay, formatQueueInject, queueAppSource } from "../../shared/conversation-input-grouping.js";
 import { ConversationInputBinding, createConversationInputSteerer, observeQueueReadiness } from "../handlers/conversation-input.js";
@@ -49,8 +53,9 @@ import { parseStagedEnvelope } from "../../shared/staged-origins.js";
 import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admitHostRendererSender } from "../gated.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import type { ChatSessionBulkDeleteResult, ChatSessionDeleteResult, SessionListQuery } from "../../shared/session-lookup.js";
-import type { ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
+import type { ChatNewOptions, ChatNewReply, LiveChatHistoryReply, SavedChatHistory } from "../../shared/chat-history-types.js";
 import { MAX_SESSION_FILE_BYTES } from "../../memory/session-repository.js";
+import { undoIdleWork } from "../../memory/idle-work-log.js";
 import { sessionMemoryProject } from "../../memory/memory-consolidation-service.js";
 import { desktopCalls, wireObject } from "../../boot/desktop-loopback.js";
 import { sendWithAttachments, takeAttachments } from "../turn-attachments.js";
@@ -277,7 +282,8 @@ function isValidImportedMessage(raw: unknown): raw is GenericMessage {
       return hasValidUserContentPartComposition(content);
     }
     case "assistant": {
-      if (!hasOnlyKeys(m, ["role", "content", "thought", "toolCalls", "meta"])) return false;
+      // Like meta, what an export holds for the provider that wrote the row is accepted and discarded: a file cannot vouch for it.
+      if (!hasOnlyKeys(m, ["role", "content", "thought", "thoughtVendor", "thinkingBlocks", "toolCalls", "meta"])) return false;
       if (typeof m.content !== "string") return false;
       if (m.thought !== undefined && typeof m.thought !== "string") return false;
       if (m.toolCalls !== undefined) {
@@ -1203,6 +1209,10 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     );
     const offHold = deps.approvalGate?.onConversationInputHoldChanged?.(binding.reconcile);
     const offActivation = loop.onTurnActivated?.(binding.reconcile);
+    const offModel = loop.onModelPickChanged?.(() => {
+      sendToWebContents(contents, CHANNELS.chat.conversationModelChanged, { chatGroupId: group.rendererGroupId }, log);
+    });
+    if (offModel) binding.observe(offModel);
     if (offHold) binding.observe(offHold);
     if (offActivation) binding.observe(offActivation);
     readiness.probe();
@@ -1616,13 +1626,15 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
 
   const startThread = loopbackRequest("main", "thread/start", async ({ loop, options }) => {
     const group = groupAt(loop);
-    const { projectRoot, projectName, preserveResumeTarget } = options as unknown as ReturnType<typeof resolveChatNewProjectPayload> & { preserveResumeTarget: boolean };
+    const { projectRoot, projectName, preserveResumeTarget, keepsPickedModel } = options as unknown as ReturnType<typeof resolveChatNewProjectPayload> & Required<ChatNewOptions>;
     const conversationLoop = group.loop;
     const mutation = group.turns.trackSessionMutation(async () => {
       const resolved = resolveAuthorizedWorkspaceProject(projectRoot, projectName);
       if (!resolved.authorized || !resolved.project) return PROJECT_NOT_ALLOWED;
       if (group.inputQueue?.current().snapshot().rows.length) return { ok: false as const, error: "queue-not-empty" as const };
       const { project } = resolved;
+      const picked = keepsPickedModel && conversationLoop.modelPick?.pinned && conversationLoop.getHistory().length === 0
+        ? { route: conversationLoop.nextConversationRoute } : undefined;
       // Keep queue admission closed while the outgoing session is settling.
       group.resetting = true;
       try {
@@ -1636,6 +1648,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
             ...(project.projectName ? { projectName: project.projectName } : {}),
           });
         }
+        if (picked) await conversationLoop.setConversationRoute(picked.route);
         if (isPrimaryGroup(group) && !preserveResumeTarget) await memoryManager.sessions.markMainActiveFresh();
         return { ok: true as const };
       } finally {
@@ -1650,18 +1663,13 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
       auditUnauthorized(CHANNELS.chat.new);
       throw new Error("unauthorized-frame");
     }
-    let preserveResumeTarget = false;
-    if (options !== undefined) {
-      if (!options || typeof options !== "object" || !("preserveResumeTarget" in options)
-        || typeof options.preserveResumeTarget !== "boolean") {
-        return { ok: false as const, error: "invalid-chat-new-options" };
-      }
-      preserveResumeTarget = options.preserveResumeTarget;
-    }
+    if (options !== undefined && (!options || typeof options !== "object")) return { ok: false as const, error: "invalid-chat-new-options" };
+    const { preserveResumeTarget = false, keepsPickedModel = false } = (options ?? {}) as Record<keyof ChatNewOptions, unknown>;
+    if (typeof preserveResumeTarget !== "boolean" || typeof keepsPickedModel !== "boolean") return { ok: false as const, error: "invalid-chat-new-options" };
     const parsed = resolveChatNewProjectPayload(rawProject, defaultWorkspaceProject().projectRoot);
     try {
       return await allocatingGroup(e, chatGroupId, CHANNELS.chat.new, async (group) => (await startThread({
-        deadlineMs: TURN_DEADLINE_MS, loop: group.address, options: wireObject({ ...parsed, preserveResumeTarget }),
+        deadlineMs: TURN_DEADLINE_MS, loop: group.address, options: wireObject({ ...parsed, preserveResumeTarget, keepsPickedModel }),
       })).reply as unknown as ChatNewReply);
     } catch (error) {
       if (error instanceof ChatGroupAddressError) return { ok: false as const, error: error.code };
@@ -1966,6 +1974,43 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
     return rewind(group, { messageId, mode });
   });
 
+  const readModel = groupCommand(CHANNELS.chat.conversationModel, (group): ConversationModelReadResult => {
+    const view = conversationModelView(settingsService, group.loop);
+    // An empty chat is on screen, so its first message is next.
+    if (view.automatic && !view.pick) void wakeLocalJudge(deps);
+    return { ok: true, view };
+  });
+  ipcMain.handle(CHANNELS.chat.conversationModel, async (e, chatGroupId?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.chat.conversationModel)) return UNAUTHORIZED_FRAME;
+    return readModel(groupOf(e, chatGroupId, CHANNELS.chat.conversationModel), {});
+  });
+  // The person's own choice for one conversation: it wins over the orchestrator and over an earlier one, from the next turn on.
+  const setModel = createCoreCommands().gestureCommand(CHANNELS.chat.conversationModelSet, async (
+    { loop, sessionId, choice }: { loop: CoreTurnLoop; sessionId: unknown; choice: unknown },
+  ): Promise<ConversationModelSetResult> => {
+    const conversationLoop = groupAt(loop).loop;
+    if (sessionId !== conversationLoop.getSessionId()) return { ok: false, error: "session-mismatch" };
+    if ((choice as Partial<ConversationModelRequest["choice"]> | null)?.kind === "auto") {
+      if (conversationModelView(settingsService, conversationLoop).auto !== "ready") return { ok: false, error: "invalid-args" };
+      await conversationLoop.resumeModelPick();
+      return { ok: true };
+    }
+    if (isSubAgentChoice(choice)) {
+      await conversationLoop.pickSubAgentModels(choice.byTask);
+      return { ok: true };
+    }
+    const chosen = routeOfChoice(settingsService, choice);
+    if (!chosen) return { ok: false, error: "invalid-args" };
+    await conversationLoop.setConversationRoute(chosen.route);
+    return { ok: true };
+  });
+  ipcMain.handle(CHANNELS.chat.conversationModelSet, async (e, payload: unknown, chatGroupId?: unknown) => {
+    if (!admitHostRendererSender(e, CHANNELS.chat.conversationModelSet)) return UNAUTHORIZED_FRAME;
+    const { sessionId, choice, intent } = (payload ?? {}) as Partial<ConversationModelRequest> & { intent?: unknown };
+    const { address } = groupOf(e, chatGroupId, CHANNELS.chat.conversationModelSet);
+    return setModel(e.sender, intent, { loop: address, sessionId, choice });
+  });
+
   const forkAt = groupCommand("chat.fork", (group, { messageId }: { messageId: unknown }) => {
     const conversationLoop = group.loop;
     const mutation = group.turns.trackSessionMutation(async () => {
@@ -2001,6 +2046,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
         ...(currentMeta?.projectRoot ? { projectRoot: currentMeta.projectRoot } : {}),
         ...(currentMeta?.projectName ? { projectName: currentMeta.projectName } : {}),
         ...(currentMeta?.summaryPreamble ? { summaryPreamble: currentMeta.summaryPreamble } : {}),
+        ...(currentMeta?.chatRoute ? { chatRoute: currentMeta.chatRoute } : {}),
+        ...(currentMeta?.modelPick ? { modelPick: currentMeta.modelPick } : {}),
       });
       const loaded = await conversationLoop.loadSession(newId);
       if (loaded) registerGroupApprovalOwner(group);
@@ -2037,7 +2084,7 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
 
   const retryTurn = (group: ChatGroupContext, options: Extract<CoreTurnRequest, { kind: "retry" }>, intent: VerifiedUserKeyboardIntent) => {
     const turn = group.turns.tryStreamTurn(async (transport) => {
-      const prevLlm = settingsService.get("llm");
+      const prevLlm = llmSettingsForRoute(settingsService, group.loop.conversationRoute);
       const provider = prevLlm.provider;
       const prevBlock = getLlmVendorSettings(prevLlm.vendors, provider);
       const retryThinking = {
@@ -2467,7 +2514,8 @@ export function registerChatHandlers(deps: IpcDeps, paneAdmission?: PaneAdmissio
   handleCall(CHANNELS.memory.undo, ["token"], async ({ token }: { token?: unknown }) => {
     if (typeof token !== "string" || !UNDO_TOKEN_PATTERN.test(token)) return { ok: false, error: "invalid-input" };
     try {
-      return await memorySaveNotices.undo(token);
+      const answer = await memorySaveNotices.undo(token);
+      return !answer.ok && answer.error === "not-found" ? await undoIdleWork(memoryManager, token) : answer;
     } catch {
       return { ok: false, error: "write-failed" };
     }

@@ -1,9 +1,9 @@
 // Run after building the native helpers. Measure synchronous host work only.
-import childProcess from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { windowsPeImageDigest } from "../lib/windows-path-kind-image-digest.mjs";
+import * as syncProcess from "../../src/shared/sync-process.js";
 
 if (process.platform !== "win32") throw new Error("This benchmark requires Windows");
 const resources = resolve("resources");
@@ -14,7 +14,7 @@ let spawns = 0;
 // Only one-shot --dacl children are observable here. Worker requests do not spawn a child.
 let oneShotDaclHelperInvocations = 0;
 let systemQueries = 0;
-function counted<T extends typeof childProcess.spawnSync | typeof childProcess.execFileSync>(call: T): T {
+function counted<T extends typeof syncProcess.spawnProcessSync | typeof syncProcess.execProcessSync>(call: T): T {
   return new Proxy(call, {
     apply(target, receiver, args) {
       if (typeof args[0] === "string" && args[0].endsWith("\\ave-path-kind.exe")) {
@@ -27,10 +27,10 @@ function counted<T extends typeof childProcess.spawnSync | typeof childProcess.e
   });
 }
 const instrumented = {
-  ...childProcess, spawnSync: counted(childProcess.spawnSync), execFileSync: counted(childProcess.execFileSync),
+  spawnProcessSync: counted(syncProcess.spawnProcessSync), execProcessSync: counted(syncProcess.execProcessSync),
 };
 const { mock } = require("bun:test") as { mock: { module(name: string, factory: () => typeof instrumented): void } };
-mock.module("node:child_process", () => instrumented);
+mock.module("../../src/shared/sync-process.js", () => instrumented);
 
 function sample(run: () => void) {
   spawns = oneShotDaclHelperInvocations = systemQueries = 0;
