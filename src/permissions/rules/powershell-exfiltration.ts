@@ -1776,7 +1776,10 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   let createsRepository = fallback?.createsRepository === true;
   // Earlier stages may change environment or location; only an isolated stage can use the launch snapshot.
   const stages: PermissionStage[] = evidencePipelines ? permissionStages(evidencePipelines, program) : program.stages.map(stage => ({ stage, conditional: false }));
-  const stageEnvironment = stages.length === 1 ? environment : {};
+  // A variable an earlier stage, or the command around this one, assigned has a value nobody knows here.
+  const assigned = stages.flatMap(({ stage: { command } }) => /^\$(?:env:|\{env:)(\w+)/iu.exec((assignmentStage.get(command) ?? command).tokens[0]?.raw ?? "")?.[1] ?? []);
+  const unknown = [...Object.keys(environment).filter((name) => environment[name] === undefined), ...assigned];
+  const stageEnvironment: Readonly<Record<string, string | undefined>> = stages.length === 1 ? environment : Object.fromEntries(unknown.map((name) => [name, undefined]));
   // Names this command defines as an alias or function can run a cmdlet, so their arguments may be provider paths.
   const inlineCommandNames = inlineDefinedCommandNames(stages.map(({ stage }) => stage));
   let currentDirectory: string | null = initialDirectory;
@@ -1900,7 +1903,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
       credentialStore ??= "Host credential store access";
     }
     const implicitWrite = inspectImplicitGitWriteTargets(stage.argv, currentDirectory, stageEnvironment, (path, _label, directory, effect) => add({ value: path, dynamic: false }, effect, false, false, directory), undefined,
-      { inspectHostFiles, holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit, onRepositoryCreation: () => { createsRepository = true; } });
+      { inspectHostFiles, holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit, written: stage.raw, onRepositoryCreation: () => { createsRepository = true; } });
     unknownProtectedWrite ??= implicitWrite;
     if (stage.proof.kind === "static-complete" && stage.proof.dataOnly) continue;
     // The archive programs are native binaries whose output options the native archive grammar owns.

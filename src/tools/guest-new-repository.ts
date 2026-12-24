@@ -17,7 +17,7 @@ export async function guestRepositoryFacts(input: {
   if (/\bgit\b/u.test(input.command) && /\b(?:init|clone|checkout)\b/u.test(input.command)) {
     inspectPosixShellPermissionPaths(input.command, input.cwd, { dialect: "bash", environment: {}, guestPosixPaths: true, guestCwd: input.cwd,
       holdsNoRepository: (folder, bare) => { asked.set(key(folder, bare), { folder, bare }); return false; },
-      everydayGit: { settings: true, absent: (path) => { checkedOut.add(path); return false; } } });
+      everydayGit: { allowed: true, environment: {}, settings: true, absent: (path) => { checkedOut.add(path); return false; } } });
   }
   let calls = 0;
   const listings = new Map<string, Promise<Set<string> | undefined>>();

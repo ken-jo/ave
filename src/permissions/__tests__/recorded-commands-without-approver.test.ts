@@ -184,7 +184,9 @@ describe("a new repository on this computer", () => {
 describe("everyday git work in a repository that exists", () => {
   const PROTECTED = { decision: "ask", reasonCode: "protected-path" };
   const EVERYDAY = [
-    "git add .", "git add -A && git commit -qm x", "git commit -am x --author 'A <a@b>'", "git commit -m \"$(date)\"", "git rm old.txt", "git rm -r --cached dist",
+    "git add .", "git add -A && git commit -qm x", "git commit -am x --author 'A <a@b>'", "git commit -m \"$(date)\"",
+    "git add src/*.ts", "git add *.txt", "git add -- src/*", "git commit -m x src/*.ts", "git push origin $(git branch --show-current)", "git push origin \"$(git rev-parse --abbrev-ref HEAD)\"",
+    "git commit -m 'Set EDITOR=vim'", "cat > app.env <<'EOF'\nENV HOME=/app\nEOF\ngit add app.env && git commit -m x",
     "git checkout -qb dev", "git checkout main", "git checkout HEAD~1", "git switch -c dev", "git switch main", "git branch dev", "git merge --no-ff dev", "git merge --continue",
     "git fetch origin", "git pull --ff-only", "git push origin main dev", "git push", "git -c user.name=t -c user.email=t@t commit -m x", "git --no-pager -C . add a",
     "GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t git commit -m x", "export GIT_COMMITTER_NAME=t; git commit -m x", "git add . && git commit -m x && git status --short",
@@ -197,11 +199,11 @@ describe("everyday git work in a repository that exists", () => {
     "git init app && cd app && git push -f https://example.com/x main", "git fetch origin +a:b", "git fetch --prune", "git fetch --upload-pack ./x origin", "git pull --rebase", "git pull -f",
     "git commit --amend -m x", "git commit --am -m x", "git commit -S -m x", "git commit -e", "git rebase main", "git reset --hard", "git reset HEAD~1", "git restore a.txt", "git stash", "git stash drop", "git stash clear", "git tag v1",
     "git checkout -- a.txt", "git checkout .", "git checkout notes.txt", "git checkout main notes.txt", "git checkout -f main", "git checkout -B main", "git switch -C main", "git switch --discard-changes main",
-    "git branch -D dev", "git branch -d dev", "git branch -M main", "git branch -f main HEAD~1", "git merge --abort", "git merge -s mine dev", "git rm -f old.txt", "git rm .husky/pre-commit", "git gc", "git update-ref -d refs/heads/x",
+    "git branch -D dev", "git branch -d dev", "git branch -M main", "git branch -f main HEAD~1", "git merge --abort", "git merge -s mine dev", "git gc", "git update-ref -d refs/heads/x",
     "git config core.hooksPath x", "git config alias.x '!y'", "git config user.signingkey x", "git remote add o u", "git submodule add x y", "git worktree add ../w",
     "git -c core.hooksPath=x commit -m x", "git -c core.editor=x commit", "git -c commit.gpgsign=true commit -m x", "git -c credential.helper=x push", "git -c safe.directory=* add .", "git --exec-path=x commit -m x",
     "git --git-dir=.git commit -m x", "git --work-tree=.. add .", "GIT_EDITOR=./x git commit", "GIT_SSH_COMMAND=./x git push", "export GIT_ASKPASS=./x; git push", "EDITOR=./x git commit", "GIT_DIR=x git add .",
-    "env GIT_EXTERNAL_DIFF=./x git merge dev", "GIT_CONFIG_COUNT=1 git commit -m x", "HOME=/x git commit -m x", "git add . && echo x > .git/hooks/pre-commit", "git add $FILES",
+    "env GIT_EXTERNAL_DIFF=./x git merge dev", "GIT_CONFIG_COUNT=1 git commit -m x", "HOME=/x git commit -m x", "git add . && echo x > .git/hooks/pre-commit", "git add $FILES", "git add $(cat list)", "git push origin $(cat branch)", "git push $(git branch --show-current):main --force", "EDITOR=./x bash -c 'git commit'", "export HOME=/x; git push",
   ];
   const inRepository = (mode: "allow" | "auto" | "strict", context: object, dialect: "bash" | "powershell" = "bash") => {
     const cwd = realpathSync.native(resources.makeTmpDir("ave-everyday-git-"));
@@ -222,9 +224,24 @@ describe("everyday git work in a repository that exists", () => {
     for (const who of [{}, ALONE, READ, { ...ALONE, ...READ }]) expect(allowed(inRepository("allow", { ...route, ...who }), commands)).toEqual(commands);
   });
 
-  it("isolated, asks nobody but for the settings the isolation holds", () => {
+  it("isolated, asks nobody, and refuses in every mode, with the cause and the way, what would change the settings the isolation holds", () => {
     expect(allowed(inRepository("allow", ISOLATED), EVERYDAY)).toEqual(EVERYDAY);
-    for (const command of SETTINGS) expect([command, inRepository("allow", ISOLATED)(command)]).toMatchObject([command, PROTECTED]);
+    const refused = { decision: "deny", reasonCode: "contained-host-required", reason: expect.stringContaining('executionMode: "host"') };
+    for (const mode of ["allow", "auto", "strict"] as const) for (const who of [{}, ALONE]) {
+      const decide = inRepository(mode, { ...ISOLATED, ...who });
+      for (const command of [...SETTINGS, "git -C sub config user.name t"]) expect([mode, command, decide(command)]).toMatchObject([mode, command, refused]);
+      for (const command of ["git config user.name", "git push -u -n origin main"]) expect([mode, command, decide(command).reasonCode]).not.toEqual([mode, command, "contained-host-required"]);
+      expect(inRepository(mode, { ...ISOLATED, ...who }, "powershell")("git config user.name t")).toMatchObject(refused);
+    }
+    // A repository outside the write folders is not the isolation's to hold.
+    expect(inRepository("strict", ISOLATED)("git -C /srv/other config user.name t").reasonCode).not.toBe("contained-host-required");
+  });
+
+  it("leaves git rm to the ordinary rules in every mode", () => {
+    for (const command of ["git rm old.txt", "git rm -rf --cached node_modules"]) for (const mode of ["allow", "auto", "strict"] as const) {
+      expect([command, inRepository(mode, HOST)(command).reasonCode]).not.toEqual([command, "protected-path"]);
+    }
+    expect(inRepository("allow", HOST)("git rm -rf --cached node_modules").decision).toBe("allow");
   });
 
   it.each([["here", HOST], ["in a guest", GUEST], ["isolated", ISOLATED]] as const)("keeps the question %s for what deletes, overwrites, throws away or names a program", (_name, route) => {
@@ -250,8 +267,8 @@ describe("everyday git work in a repository that exists", () => {
 
   it("does the same in PowerShell", () => {
     const decide = inRepository("allow", HOST, "powershell");
-    for (const command of ["git add .", "git commit -m x", "git checkout main", "git push origin main"]) expect([command, decide(command).decision]).toEqual([command, "allow"]);
-    for (const command of ["git commit --amend -m x", "git push --force", "git checkout notes.txt", "$env:GIT_EDITOR = './x'; git commit"]) expect([command, decide(command)]).toMatchObject([command, PROTECTED]);
+    for (const command of ["git add .", "git add src/*.ts", "git add *.txt", "git commit -m x", "git commit -m 'Set EDITOR=vim'", "git checkout main", "git push origin main", "git push origin $(git branch --show-current)"]) expect([command, decide(command).decision]).toEqual([command, "allow"]);
+    for (const command of ["git commit --amend -m x", "git push --force", "git checkout notes.txt", "$env:GIT_EDITOR = './x'; git commit", "$env:EDITOR='./x'; git commit", `\${env:HOME} = '/x'; git push`, "if ($true) { $env:GIT_SSH_COMMAND = './x'; git push }", "$env:GIT_EDITOR = './x'; bash -c 'git add . && git commit'"]) expect([command, decide(command)]).toMatchObject([command, PROTECTED]);
   });
 });
 
