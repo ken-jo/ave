@@ -199,8 +199,6 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
         inBackground(update(job.id, { state: A2ATaskState.FAILED, note: t("ownComputerJob.folderGone"), text: "" }));
         continue;
       }
-      // Waited since before Ave started.
-      if (!cameUnder.has(job.id)) cameUnder.set(job.id, from);
       void run(job, from, folder.path, (...args) => active.runOwnComputerJob(...args)).catch((err: unknown) => {
         log.error({ err, job: job.id }, "own computer job failed");
         if (find(job.id)?.state === A2ATaskState.WORKING) inBackground(update(job.id, { state: A2ATaskState.FAILED, note: t("ownComputerJob.failed") }));
@@ -225,8 +223,14 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
 
   const refresh = () => {
     for (const job of jobs) {
-      if (isOver(job) || folderOf(job)) continue;
-      // Ave quits, or the job waited since before Ave started: nobody took the permission away.
+      if (isOver(job)) continue;
+      if (folderOf(job)) {
+        const from = peer(job.computerId);
+        // Waited since before Ave started.
+        if (from && !cameUnder.has(job.id)) cameUnder.set(job.id, from);
+        continue;
+      }
+      // Ave quits, or the way it came over did not outlive the restart: nobody took the permission away.
       const reason = closed || !cameUnder.has(job.id) ? "quit" : "cut";
       void stop(job.id, reason).catch((err: unknown) => log.error({ err }, "own computer jobs were not saved"));
     }

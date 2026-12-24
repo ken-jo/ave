@@ -150,7 +150,7 @@ describe("own computers while sharing over Tailscale is off", () => {
     const folder = join(aveHome(), "tailnet-sharing");
     mkdirSync(folder, { recursive: true });
     const [mac, desk] = [crypto.randomUUID(), crypto.randomUUID()];
-    const given = { id: "g1", conversationId: "c1", computerId: desk, computerName: "desk", folder: { id: "f1", name: "reports" }, text: TASK, createdAt: 1, job: null, reached: true };
+    const given = { id: "g1", conversationId: "c1", computerId: desk, computerName: "desk", folder: { id: "f1", name: "reports" }, text: TASK, createdAt: 1, job: null, reached: false };
     const agreed = {
       "own-computers.json": { version: 1, incoming: [{ id: mac, nodeId: "n1", name: "mac", actorId: `tailnet:${"a".repeat(64)}`, keyDigest: "b".repeat(64), pairedAt: 1, lastUsedAt: Date.now() }], outgoing: [{ id: desk, nodeId: "n2", name: "desk", pairedAt: 1 }] },
       "work-permissions.json": { version: 1, permissions: [{ computerId: mac, way: "tailscale", folders: [join(aveHome(), "reports")], allowedAt: 1 }] },
