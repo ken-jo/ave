@@ -202,7 +202,7 @@ export async function expandFileMentionContext(
       },
     });
     assertCurrent();
-    if (!result || result.is_error || result.authorizationRequired) throw new Error("file-reference-read-denied");
+    if (!result || result.is_error) throw new Error("file-reference-read-denied");
     const verifiedKey = await fileReadKey(absolute);
     assertCurrent();
     if (verifiedKey !== key || !lookupFileRead(sessionId, key)?.sha256) {

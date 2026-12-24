@@ -2,7 +2,8 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ArtifactShareSnapshot } from "../../../../shared/artifact-share.js";
 import type { OwnComputersApi, OwnComputersSnapshot } from "../../../../shared/own-computers.js";
 import type { TailnetSharingSnapshot } from "../../../../shared/tailnet-sharing.js";
 import type { AveApi } from "../../types.js";
@@ -256,6 +257,26 @@ describe("the list", () => {
   });
 });
 
+describe("an artifact shared by link", () => {
+  afterEach(() => { Reflect.deleteProperty(window, "aveApi"); });
+
+  it.each<[string, ArtifactShareSnapshot, string]>([
+    ["runs", { state: "running", mode: "public", title: "Report", url: "https://made-up.example", endsAt: null }, "퍼블릭 공유 중 · 끌 때까지"],
+    ["did not end", { state: "stop-failed", mode: "private", title: "Report" }, "ngrok이 아직 끝나지 않았습니다"],
+  ])("is in the list with a way to stop it while it %s", async (_name, first, detail) => {
+    let current = first;
+    let changed = () => {};
+    const stop = vi.fn(async () => { current = { state: "ended", mode: "public", title: "Report", reason: "stopped" }; changed(); });
+    Object.assign(window, { aveApi: { artifactShare: { snapshot: async () => current, stop, onChanged: (handler: () => void) => { changed = handler; return () => {}; } } } });
+    await open(EMPTY);
+    await waitFor(() => expect(screen.getByTestId("connection-list")).toHaveTextContent(`Report링크로 공유${detail}`));
+    expect(screen.queryByRole("button", { name: "원격 연결 추가" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Report 중단" }));
+    expect(stop).toHaveBeenCalledOnce();
+    await waitFor(() => expect(screen.getByTestId("connection-list")).not.toHaveTextContent("Report"));
+  });
+});
+
 describe("permitting work", () => {
   it("needs a folder, sends who and where, and lands on the list", async () => {
     const { own } = await open({ ...EMPTY, incoming: [STUDIO, { ...STUDIO, id: "i2", name: "laptop" }], projects: PROJECTS, work: [{ computerId: "i1", folders: ["reports"] }] });
@@ -272,8 +293,8 @@ describe("permitting work", () => {
     await waitFor(() => expect(tab("연결 관리")).toHaveAttribute("aria-selected", "true"));
   });
 
-  it.each([["Win32", true], ["MacIntel", false]] as const)("says on %s whether programs in the user folder start", async (platform, isTold) => {
-    vi.spyOn(window.navigator, "platform", "get").mockReturnValue(platform);
+  it.each([["Windows NT 10.0", true], ["Macintosh", false]] as const)("says on %s whether programs in the user folder start", async (platform, isTold) => {
+    vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue(platform);
     await open({ ...EMPTY, incoming: [STUDIO], projects: PROJECTS });
     goTo("A2A 연결");
     fireEvent.click(await screen.findByTestId("grant-work"));

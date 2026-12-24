@@ -8,6 +8,7 @@ import {
   configureAuthWebviewAttach,
   configureMainWindowWebviewAttach,
   configureMcpAppWebviewAttach,
+  configureRemoteWindowWebviewAttach,
 } from "../webview-attach.js";
 import { MCP_APP_PARTITION_PREFIX, mcpAppPartitionName } from "../../shared/mcp-app-partition.js";
 import { PRELOAD_BUNDLES } from "../../shared/preload-bundles.js";
@@ -195,5 +196,36 @@ describe("main window webview attach", () => {
     ["a page in a lookalike partition", `persist:${RENDER_HTML_PARTITION}`, renderHtmlPageAddress("<p>x</p>"), {}],
   ])("refuses %s as a rendered page", (_what, partition, src, more) => {
     expect(attach(partition, src, more).event.preventDefault).toHaveBeenCalledTimes(1);
+  });
+
+  describe("in the window of an opened computer", () => {
+    const attachThere = (partition: string, src: string, more: Record<string, string> = {}) => {
+      const guest = { event: { preventDefault: vi.fn() }, webPreferences: weakRequest(), params: { partition, src, ...more } };
+      configureRemoteWindowWebviewAttach(guest);
+      return { shown: guest.event.preventDefault.mock.calls.length === 0, webPreferences: guest.webPreferences };
+    };
+
+    it("shows a rendered page as closed off as at the desk, whatever version wrote it", () => {
+      const page = attachThere(RENDER_HTML_PARTITION, renderHtmlPageAddress("<p>x</p>"));
+      expect(page.shown).toBe(true);
+      expect(page.webPreferences).toEqual(attach(RENDER_HTML_PARTITION, renderHtmlPageAddress("<p>x</p>")).webPreferences);
+      expect(attachThere(RENDER_HTML_PARTITION, "data:text/html;charset=utf-8,<!doctype html><p>x</p>").shown).toBe(true);
+    });
+
+    it.each([
+      ["a site", RENDER_HTML_PARTITION, "https://example.com/", {}],
+      ["a page that wants pop-ups", RENDER_HTML_PARTITION, renderHtmlPageAddress("<p>x</p>"), { allowpopups: "true" }],
+      ["a page in the partition of sites", AVE_SIDE_BROWSER_PARTITION, renderHtmlPageAddress("<p>x</p>"), {}],
+      ["a site in the partition of sites", AVE_SIDE_BROWSER_PARTITION, "https://example.com/", {}],
+      ["an MCP app", mcpAppPartitionName("weather"), "ave-mcp-app://weather/proxy.html", {}],
+      ["a page in no partition", "", renderHtmlPageAddress("<p>x</p>"), {}],
+    ])("refuses %s", (_what, partition, src, more) => {
+      expect(attachThere(partition, src, more).shown).toBe(false);
+    });
+
+    it("opens no page while the partition is not closed off", async () => {
+      await installPartition(() => Promise.reject(new Error("refused")));
+      expect(attachThere(RENDER_HTML_PARTITION, renderHtmlPageAddress("<p>x</p>")).shown).toBe(false);
+    });
   });
 });

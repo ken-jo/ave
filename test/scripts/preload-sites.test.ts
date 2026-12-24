@@ -1022,6 +1022,8 @@ describe("preload sites follow the preload table", () => {
       "src/main/floating-dock-surface.ts configureMcpAppWebviewAttach",
       "src/main/link-window-service.ts inline: strips the preload, sandbox true",
       "src/main/main-window-host.ts configureMainWindowWebviewAttach",
+      // The window of an opened computer: a rendered page in this Ave's closed session, and no other guest.
+      "src/main/remote-environment-view.ts configureRemoteWindowWebviewAttach",
     ]);
     expect(real.sites.filter((site) => site.kind === "window" && site.id === null).map((site) => site.file).sort()).toEqual([
       "src/main/auth-partition-viewer-service.ts",

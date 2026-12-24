@@ -21,7 +21,7 @@ import { ScrollArea } from "../../../components/ui/scroll-area.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../../../components/ui/tooltip.js";
 import { useTranslation } from "../../../i18n/react.js";
-import { getPluginViewLabel, isDarwin, toViewKey } from "../api-client.js";
+import { getPluginViewLabel, toViewKey } from "../api-client.js";
 import { toPluginDoctorViewKey, toPluginSettingsViewKey } from "../utils/plugin-doctor-view.js";
 import { pluginIconFor } from "../utils/plugin-icon.js";
 import { BUILTIN_LABEL_KEYS, BUILTIN_VIEW_ICONS } from "../utils/view-location.js";
@@ -56,6 +56,7 @@ import {
 import type { SidebarQueueCount } from "../hooks/use-sidebar-queue-counts.js";
 import { useShortcutHint } from "../hooks/use-shortcuts.js";
 import { isRemoteMainWindow } from "../utils/main-window-role.js";
+import { keyboardPlatform } from "../utils/host-platform.js";
 
 // A nav row draws the same glyph the pane header draws for the view it opens — one map, so a row and the header it
 // produces cannot disagree.
@@ -1070,8 +1071,8 @@ export function Sidebar({
     : runtimeUnavailable
       ? t("formatIpcError.subscriptionChatUnavailable")
       : settingsNeedsApiKey ? t("mainToolbar.apiKeyRequired") : undefined;
-  // Shortcut labels follow the OS modifier; without a preload bridge they read as Ctrl.
-  const darwin = isDarwin();
+  // Shortcut labels follow the modifier of the keyboard.
+  const darwin = keyboardPlatform() === "darwin";
   const homeChord = darwin ? "⌘0" : "Ctrl+0";
 
   // The scroller the conversation list reveals itself against, handed down rather than looked up: the list is inside this

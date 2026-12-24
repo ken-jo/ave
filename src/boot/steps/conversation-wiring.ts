@@ -255,6 +255,7 @@ export async function wireConversation(
         return (prompt, options) => generateTextForRoute(route.provider, route.llmSettings, prompt, options.systemPrompt,
           options.signal, {
             functionId: MODEL_CALL_FUNCTION_IDS.memoryReview,
+            installedProviderPresets: settingsService.get("marketplace").installedProviderPresets,
             ...(options.rejectCutOff ? { rejectCutOff: true } : {}),
             ...(options.maxTokens === undefined ? {} : { outputTokenLimit: options.maxTokens }),
           });

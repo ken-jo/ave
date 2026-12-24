@@ -188,7 +188,7 @@ it("lists, offers and launches a project template whose stored root the board sp
 });
 
 it("keeps templates for a distinct POSIX project out of the selected project's library", async () => {
-  const platform = vi.spyOn(window.navigator, "platform", "get").mockReturnValue("Linux x86_64");
+  const platform = vi.spyOn(window.navigator, "userAgent", "get").mockReturnValue("X11; Linux x86_64");
   try {
     const other = { ...template, scope: { kind: "project" as const, projectRoot: "/workspace\\Report" } };
     const { api } = mount([], [other]);

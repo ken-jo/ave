@@ -558,7 +558,7 @@ describe("security review: the floor does not depend on which command reads", ()
       .toMatchObject({ outcome: "unproven", exfiltration: null });
   });
 
-  it("does not expand filesystem globs or brace expressions during static analysis", () => {
+  it("does not expand filesystem globs during static analysis, and reads a literal brace list as its words", () => {
     // Forward slashes: the globs must stay unquoted, and an unquoted Win32 backslash is a bash escape that would name a different path.
     const home = mkdtempSync(join(tmpdir(), "ave-glob-")).replaceAll("\\", "/");
     try {
@@ -575,8 +575,9 @@ describe("security review: the floor does not depend on which command reads", ()
       expect(shellSensitivePathSignal(`ls ${home}/plain/*`, CWD)).toBeNull();
       writeFileSync(join(home, "plain", "id_rsa"), "");
       expect(shellSensitivePathSignal(`cat ${home}/plain/*`, CWD)).toBeNull();
-      expect(shellSensitivePathSignal("cat /x/.{ssh,aws}/config", CWD)).toBeNull();
-      expect(inspectShellCommand("cat /x/.{ssh,aws}/config", CWD).outcome).toBe("unproven");
+      expect(shellSensitivePathSignal("cat /x/.{ssh,aws}/config", CWD)).toMatch(/\.ssh/);
+      expect(shellSensitivePathSignal("cat /x/.{$NAME,aws}/config", CWD)).toBeNull();
+      expect(inspectShellCommand("cat /x/.{$NAME,aws}/config", CWD).outcome).toBe("unproven");
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

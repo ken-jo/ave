@@ -1,12 +1,8 @@
-export function fileManagerRevealKey(
-  userAgent = globalThis.navigator?.userAgent ?? "",
-  { includePlatformAliases = false } = {},
-) {
-  if (/Macintosh|Mac OS X/iu.test(userAgent) || (includePlatformAliases && /darwin/iu.test(userAgent))) {
-    return "folderView.revealFinder";
-  }
-  if (/Windows/iu.test(userAgent) || (includePlatformAliases && /win32/iu.test(userAgent))) {
-    return "folderView.revealExplorer";
-  }
-  return "folderView.revealFileManager";
+import { hostPlatform } from "./host-platform.js";
+
+/** The name of the file manager on the computer that holds the file. */
+export function fileManagerRevealKey() {
+  const platform = hostPlatform();
+  if (platform === "darwin") return "folderView.revealFinder";
+  return platform === "win32" ? "folderView.revealExplorer" : "folderView.revealFileManager";
 }

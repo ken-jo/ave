@@ -204,7 +204,7 @@ function lowerCommandNode(node: ShellSyntaxNode, source: ShellSource): ShellStat
   const location = span(node, source);
   switch (node.Type) {
     case "CallExpr":
-      return { kind: "command", source: location, words: children(node, "Args").map((word) => lowerWord(word, source)),
+      return { kind: "command", source: location, words: children(node, "Args").flatMap((word) => braceExpandedWords(word, source) ?? [lowerWord(word, source)]),
         assignments: children(node, "Assigns").map((assignment) => lowerAssignment(assignment, source)),
         assignmentScope: children(node, "Args").length ? "command" : "current", redirects: [] };
     case "Block": return sequence(children(node, "Stmts"), source, location);
@@ -237,7 +237,7 @@ function lowerCommandNode(node: ShellSyntaxNode, source: ShellSource): ShellStat
       const loop = child(node, "Loop");
       if (node.Select || loop.Type !== "WordIter") return unsupported(node, source);
       return { kind: "for", source: location, name: value(child(loop, "Name"), "Value"),
-        values: loop.InPos ? children(loop, "Items").map((word) => lowerWord(word, source)) : null,
+        values: loop.InPos ? children(loop, "Items").flatMap((word) => braceExpandedWords(word, source) ?? [lowerWord(word, source)]) : null,
         body: sequence(children(node, "Do"), source, location) };
     }
     case "IfClause": return lowerConditional(node, source);
@@ -318,6 +318,22 @@ function lowerRedirect(node: ShellSyntaxNode, source: ShellSource): ShellRedirec
   if ([">&", "<&"].includes(operator) && target === undefined) throw new ShellAnalysisError("Unresolved descriptor redirect");
   return { source: location, effect: operator.startsWith("<") && operator !== "<>" ? "read" : "write",
     descriptor, ...(fileDescriptor === undefined ? {} : { fileDescriptor }), ...(descriptor ? { descriptorTarget: target } : { target: word }) };
+}
+const MAX_BRACE_WORDS = 64;
+/** The words a brace list of plain literal text stands for, in the shell's order; anything else stays one unknown word. */
+function braceExpandedWords(node: ShellSyntaxNode, source: ShellSource): ShellWord[] | undefined {
+  const location = span(node, source);
+  if (source.dialect !== "bash" || !source.braceWords.has(`${location.start}:${location.end}`) || !/^[\w./:@%+=,{}-]+$/u.test(location.raw)) return undefined;
+  let values = [""];
+  for (const piece of location.raw.split(/(\{[^{}]*\})/u)) {
+    // One item is no list: the shell reads `{a..c}` as a sequence and `{a}` as it stands.
+    const items = piece.startsWith("{") && piece.endsWith("}") ? piece.slice(1, -1).split(",") : [piece];
+    if (/[{}]/u.test(items.join("")) || piece.startsWith("{") && items.length < 2) return undefined;
+    values = values.flatMap((value) => items.map((item) => value + item));
+    if (values.length > MAX_BRACE_WORDS) return undefined;
+  }
+  // The shell drops a word that ends up empty.
+  return values.includes("") ? undefined : values.map((value) => literalWord(value, { ...location, raw: value }));
 }
 type WordContext = "unquoted" | "double" | "assignment" | "heredoc" | "literal";
 function lowerWord(node: ShellSyntaxNode, source: ShellSource, context: WordContext = "unquoted"): ShellWord {

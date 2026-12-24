@@ -6,7 +6,7 @@ import { useSandboxCapability } from "../hooks/use-sandbox-capability.js";
 import { HomePrivacyFixCommand, homePrivacyReasonText } from "../components/permissions/HomePrivacyRepair.js";
 import { SandboxStatusBadge } from "../components/SandboxStatusBadge.js";
 import { SandboxRestartDialog } from "../components/SandboxRestartDialog.js";
-import { terminalPlatform } from "../components/terminal-keys.js";
+import { hostPlatform } from "../utils/host-platform.js";
 import { Badge } from "../../../components/ui/badge.js";
 import { Button } from "../../../components/ui/button.js";
 import { Switch } from "../../../components/ui/switch.js";
@@ -1157,7 +1157,7 @@ export function PermissionsTab({
             <div className="min-w-0 space-y-0.5">
               <p className="text-body-sm">{t("permissionsTab.osSandboxShellLabel")}</p>
               <p className="text-dense text-muted-foreground">
-                {t(terminalPlatform() === "win32" ? "permissionsTab.osSandboxShellHintWindows" : "permissionsTab.osSandboxShellHint")}
+                {t(hostPlatform() === "win32" ? "permissionsTab.osSandboxShellHintWindows" : "permissionsTab.osSandboxShellHint")}
               </p>
               {shellStatusError ? (
                 <p role="alert" data-testid="os-sandbox-shell-status-error" className="text-dense text-destructive">
@@ -1173,7 +1173,7 @@ export function PermissionsTab({
             testId="os-sandbox-forced"
             className="mt-2"
           />
-          {(terminalPlatform() === "win32" || terminalPlatform() === "darwin") && (
+          {(hostPlatform() === "win32" || hostPlatform() === "darwin") && (
             <div className="mt-3 flex items-start gap-3" data-setting-row="features.includeEnclosingRepository">
               <input
                 type="checkbox"
