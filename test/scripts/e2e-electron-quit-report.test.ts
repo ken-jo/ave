@@ -12,6 +12,9 @@ const parent = (stays: boolean) => `
   child.once("spawn", () => process.stdout.write(child.pid + "\\n", () => { ${stays ? "" : "process.exit(7);"} }));
   ${stays ? "setInterval(() => {}, 1000);" : ""}`;
 
+/** Starting processes and listing them can be slow on a busy runner. */
+const LINE_LIMIT_MS = 15_000;
+
 const leftovers = new Set<number>();
 afterEach(() => {
   vi.restoreAllMocks();
@@ -30,11 +33,11 @@ function start(stays: boolean, reportAfterMs: number) {
     const found = lines.find((entry) => entry.includes(part));
     if (!found) throw new Error(`no line with ${part}: ${lines.join("")}`);
     return found;
-  }, { timeout: 15_000, interval: 20 });
+  }, { timeout: LINE_LIMIT_MS, interval: 20 });
   return { app, holder, line, lines };
 }
 
-describe("the report of a test application's quit", () => {
+describe("the report of a test application's quit", { timeout: 3 * LINE_LIMIT_MS + 5_000 }, () => {
   it("tells a process that ended from the child that holds its pipes, by name only", async () => {
     const { holder, line, lines } = start(false, 1_500);
     expect(await line("process ended")).toMatch(/^\[electron:quit\] process ended: code 7 \(\d+ ms\)\n$/u);
