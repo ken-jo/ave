@@ -890,24 +890,26 @@ describe("ave:chat:* with chat groups", () => {
     expect(memoryManager.sessions.markMainActiveFresh).not.toHaveBeenCalled();
   });
 
-  it("takes the model picked in an empty chat along when its project is chosen, and into no other new chat", async () => {
+  it("takes the model picked in an empty chat along only for the composer's project chooser", async () => {
     const { invoke, main } = await registerWithGroups();
     const route = { kind: "subscription", provider: "codex", model: "plan-large" };
     const setConversationRoute = vi.fn(async () => undefined);
-    const start = async (over: object) => {
+    const start = async (options: object | undefined, over: object = {}) => {
       setConversationRoute.mockClear();
       Object.assign(main, {
-        modelPick: { pinned: true }, nextConversationRoute: route, setConversationRoute, getSessionProjectRoot: () => "/projects/other",
-        getHistory: () => ({ length: 0, getMessages: () => [] }),
+        modelPick: { pinned: true }, nextConversationRoute: route, setConversationRoute, getHistory: () => ({ length: 0, getMessages: () => [] }),
       }, over);
-      await expect(invoke(CHANNELS.chat.new, undefined, MAIN_CHAT_GROUP_ID)).resolves.toEqual({ ok: true });
+      await expect(invoke(CHANNELS.chat.new, undefined, MAIN_CHAT_GROUP_ID, options)).resolves.toEqual({ ok: true });
       return setConversationRoute.mock.calls;
     };
-    expect(await start({})).toEqual([[route]]);
-    expect(await start({ modelPick: undefined })).toEqual([]);
-    expect(await start({ getHistory: () => ({ length: 2, getMessages: () => [] }) })).toEqual([]);
-    const { projectRoot } = main.newConversation.mock.lastCall![1] as { projectRoot: string };
-    expect(await start({ getSessionProjectRoot: () => projectRoot })).toEqual([]);
+    const chooser = { keepsPickedModel: true };
+    expect(await start(chooser)).toEqual([[route]]);
+    expect(await start(undefined)).toEqual([]);
+    expect(await start({ preserveResumeTarget: true })).toEqual([]);
+    expect(await start(chooser, { modelPick: undefined })).toEqual([]);
+    expect(await start(chooser, { getHistory: () => ({ length: 2, getMessages: () => [] }) })).toEqual([]);
+    await expect(invoke(CHANNELS.chat.new, undefined, MAIN_CHAT_GROUP_ID, { keepsPickedModel: "yes" }))
+      .resolves.toEqual({ ok: false, error: "invalid-chat-new-options" });
   });
 
   it("releasing the primary keeps its loop and hands it a blank conversation", async () => {

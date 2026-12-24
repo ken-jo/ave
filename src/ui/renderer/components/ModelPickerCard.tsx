@@ -27,8 +27,11 @@ export function ModelPickerCard({ settings, pendingValue, refusal, onPick, onRef
   const view = conversation?.view;
   const value = view?.automatic ? AUTO_VALUE : conversation?.value ?? settingsValue;
   const { t } = useTranslation();
-  // Settings name no model that can run, so the first one picked becomes that too. A plan that is signed out stays the person's choice.
-  const needsDefault = settings.activeChatModel?.kind === "none" && settings.llm.activeChatRuntime?.kind !== "subscription";
+  const noDefault = settings.activeChatModel?.kind === "none";
+  // A plan that is signed out stays the person's choice.
+  const planSignedOut = noDefault && settings.llm.activeChatRuntime?.kind === "subscription";
+  // Settings name no model that can run, so the first one picked becomes that too.
+  const needsDefault = noDefault && !planSignedOut;
   const pickHere = async (picked: string): Promise<string | null> => {
     const choice = choiceOfRow(picked);
     if (!conversation || !choice) return t("modelPicker.saveFailed");
@@ -67,11 +70,11 @@ export function ModelPickerCard({ settings, pendingValue, refusal, onPick, onRef
         }}
         onOpenProvider={onOpenProvider}
       />
-      {view?.auto === "setup" ? (
+      {view && (view.auto === "setup" || noDefault) ? (
         <p className="flex shrink-0 flex-wrap items-center gap-x-2 border-t border-border/(--opacity-medium) px-3 py-2 text-caption text-muted-foreground" data-testid="model-picker-scope">
           {needsDefault ? t("modelPick.newChatsToo") : (
             <>
-              {t("modelPick.newChats")}
+              {t(planSignedOut ? "modelPick.planSignedOut" : "modelPick.newChats")}
               <button type="button" onClick={onOpenSettings} data-testid="model-picker-scope-settings"
                 className="rounded text-primary hover:underline focus:outline-none focus-visible:ring-1 focus-visible:ring-ring">
                 {t("modelPick.changeInSettings")}

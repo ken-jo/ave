@@ -97,6 +97,24 @@ const stubFolderDialog = (app: ElectronApplication, folder: string) => app.evalu
   Object.assign(dialog, { showOpenDialog: async () => ({ canceled: false, filePaths: [path] }) });
 }, folder);
 
+/** The picker's corner in every frame from the click until it is gone. */
+const cornersWhileClosing = async (page: Page, click: () => Promise<void>): Promise<number[]> => {
+  await page.evaluate(() => {
+    const seen: number[] = [];
+    Object.assign(window, { pickerLeft: seen });
+    const look = () => {
+      const card = document.querySelector('[data-testid="model-quick-picker"]')?.parentElement;
+      if (!card) return;
+      seen.push(Math.round(card.getBoundingClientRect().left));
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await click();
+  await expect(page.getByTestId("model-quick-picker")).toHaveCount(0);
+  return page.evaluate(() => (window as unknown as { pickerLeft: number[] }).pickerLeft);
+};
+
 const LOOKS = [{ mode: "light", language: "ko", width: 1280 }, { mode: "dark", language: "en", width: 620 }] as const;
 
 test.describe("with a model in Settings", () => {
@@ -142,8 +160,10 @@ test.describe("with a model in Settings", () => {
       expect(await inSettings(page)).toEqual(settings);
 
       await trigger.click();
-      await page.getByTestId("model-picker-scope-settings").click();
+      const corners = await cornersWhileClosing(page, () => page.getByTestId("model-picker-scope-settings").click());
+      expect(new Set(corners).size, corners.join()).toBe(1);
       await expect(page.locator('[data-settings-section="llm-model-chooser"]')).toBeVisible();
+      await expect(page.getByTestId("model-quick-picker")).toHaveCount(0);
       await shot("3-settings");
 
       await app.close();

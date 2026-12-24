@@ -1035,7 +1035,10 @@ describe("model card (status-row model cell)", () => {
   it("writes nothing for a plan that is signed out, or before the conversation is known", async () => {
     getSettings.mockResolvedValue(withoutDefault(onSubscription("plan-large")));
     const view = renderBar();
-    fireEvent.click(await findOption(await openPicker(view), "api:openai-compatible::qwen3.8-27b-nvfp4"));
+    const card = await openPicker(view);
+    expect(view.getByTestId("model-picker-scope")).toHaveTextContent(t("modelPick.planSignedOut"));
+    expect(view.getByTestId("model-picker-scope-settings")).toBeVisible();
+    fireEvent.click(await findOption(card, "api:openai-compatible::qwen3.8-27b-nvfp4"));
     expect(choose).toHaveBeenCalledOnce();
     await waitFor(() => expect(view.queryByTestId("model-quick-picker")).toBeNull());
     expect(subscriptionUseApiForChat).not.toHaveBeenCalled();
@@ -1048,6 +1051,13 @@ describe("model card (status-row model cell)", () => {
     expect(updateSettings).not.toHaveBeenCalled();
   });
 
+  it("says that the first pick is for new chats too while models are chosen by task", async () => {
+    getSettings.mockResolvedValue(withoutDefault(settingsWithPins()));
+    const view = renderBar({}, undefined, { ...CONVERSATION, view: { ...CONVERSATION.view, automatic: true, auto: "ready" } });
+    await openPicker(view);
+    expect(view.getByTestId("model-picker-scope")).toHaveTextContent(t("modelPick.newChatsToo"));
+  });
+
   it("says where new chats get their model and leads there", async () => {
     const asked: SettingsSectionRequest[] = [];
     const stop = handleSettingsSectionRequests((request) => { asked.push(request); });
@@ -1055,9 +1065,8 @@ describe("model card (status-row model cell)", () => {
     await openPicker(view);
     expect(view.getByTestId("model-picker-scope")).toHaveTextContent(t("modelPick.newChats"));
     fireEvent.click(view.getByTestId("model-picker-scope-settings"));
+    await waitFor(() => expect(asked).toEqual([{ tab: "llm", section: MODEL_CHOOSER_SECTION }]));
     stop();
-    expect(asked).toEqual([{ tab: "llm", section: MODEL_CHOOSER_SECTION }]);
-    await waitFor(() => expect(view.queryByTestId("model-quick-picker")).toBeNull());
   });
 
   it("opens on the favorites, in their order, with the model in use marked", async () => {
@@ -1420,7 +1429,7 @@ describe("model card (status-row model cell)", () => {
       await openPicker(view);
       fireEvent.click(await view.findByTestId("model-picker-tab:codex"));
       fireEvent.click(await view.findByTestId("model-picker-connect"));
-      expect(requests).toEqual([{ tab: "llm", section: MODEL_PROVIDERS_SECTION }]);
+      await waitFor(() => expect(requests).toEqual([{ tab: "llm", section: MODEL_PROVIDERS_SECTION }]));
       expect(view.queryByTestId("model-quick-picker")).toBeNull();
     } finally {
       unregister();
@@ -1448,20 +1457,27 @@ describe("model card (status-row model cell)", () => {
     fireEvent.click(getByTestId("iab-status-model"));
     const card = await findByTestId("model-quick-picker");
     expect(card.querySelector("[data-testid='model-quick-picker-reasoning'] [data-testid='reasoning-range']")).toBeTruthy();
+    expect(card).toHaveTextContent(t("bottomActionRow.reasoningScope"));
     fireEvent.click(card.querySelector("[data-testid='model-quick-picker-more']")!);
-    expect(onOpenModelSettings).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(onOpenModelSettings).toHaveBeenCalledTimes(1));
   });
 
   it("opens the Model settings chooser from 모델 더보기 when the shell can route it", async () => {
     const requests: SettingsSectionRequest[] = [];
-    const unregister = handleSettingsSectionRequests((request) => { requests.push(request); });
+    // Settings take the chat's place, so the card has to be gone by then.
+    let cardsLeft = -1;
+    const unregister = handleSettingsSectionRequests((request) => {
+      cardsLeft = document.querySelectorAll("[data-testid='model-quick-picker']").length;
+      requests.push(request);
+    });
     try {
       const onOpenModelSettings = vi.fn();
       const { getByTestId, findByTestId } = renderBar({ onOpenModelSettings });
       fireEvent.click(getByTestId("iab-status-model"));
       await findByTestId("model-quick-picker");
       fireEvent.click(getByTestId("model-quick-picker-more"));
-      expect(requests).toEqual([{ tab: "llm", section: MODEL_CHOOSER_SECTION }]);
+      await waitFor(() => expect(requests).toEqual([{ tab: "llm", section: MODEL_CHOOSER_SECTION }]));
+      expect(cardsLeft).toBe(0);
       expect(onOpenModelSettings).not.toHaveBeenCalled();
     } finally {
       unregister();
