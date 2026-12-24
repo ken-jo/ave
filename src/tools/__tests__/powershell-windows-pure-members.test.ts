@@ -588,6 +588,9 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     expect(parse(command)).toMatchObject({ errors: [], redirections: [{ kind: "dynamic", text: "$null" }] });
     expect(violation(command)).toBeNull();
   });
+  it.each(commandsForParsing(["t.cmd one>$null out.txt", "Write-Output x2>$null", "Write-Output `2>$null", "Write-Output a` 2>$null"]))("finds no redirect in %s", (command) => {
+    expect(parse(command)).toMatchObject({ errors: [], redirections: [] });
+  });
   it.each(commandsForParsing(["Get-ChildItem > $null/x", "Get-ChildItem > $null.x", "Get-ChildItem > \"$null\"", "Get-ChildItem 2>$null > $x"]))("keeps the redirect target of %s unresolved", (command) => {
     expect(violation(command)).toMatchObject({ kind: "dynamic-path" });
   });
@@ -666,7 +669,7 @@ describe.runIf(process.platform === "win32")("Windows PowerShell pure members an
     let shared: ReturnType<typeof checkCorpusPaths>;
     beforeAll(() => {
       corpus = [...parsedByCommand.values()];
-      expect(corpus).toHaveLength(514);
+      expect(corpus).toHaveLength(518);
       shared = checkCorpusPaths(corpus);
     });
 

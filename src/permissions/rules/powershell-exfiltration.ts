@@ -156,8 +156,8 @@ const NULL_VARIABLE_SET = /\$\{?(?:\w+:)?null\}?\s*(?:(?:[-+*/%]|\?\?)?=(?!=)|\+
  * PowerShell compiles `$null` as a constant and sends a redirect with an empty target to its null pipe, so `> $null` names no file.
  * A command that tries to set `$null` keeps the reading of any other variable.
  */
-export function isPowerShellNullRedirectTarget(target: string, source: string): boolean {
-  return target.toLowerCase() === "$null" && !NULL_VARIABLE_SET.test(source);
+export function mayDiscardToPowerShellNull(source: string): boolean {
+  return !NULL_VARIABLE_SET.test(source);
 }
 const MAX_DEPTH = 32;
 
@@ -426,14 +426,18 @@ class Lexer {
     return { ...word(this.source.slice(start, this.index), text, true, nested), reason };
   }
 
-  /** Reads past a redirect to the bare `$null` that follows a command, with the stream number glued to it. */
+  /**
+   * Reads past a redirect to the bare `$null` that follows a command, with the stream number glued to it. Only one that stands
+   * after unescaped white space is read so: inside a word `>` is an ordinary character, and `one>$null` is an argument.
+   */
   private skipNullRedirect(tokens: PsToken[]): boolean {
-    const redirect = />>?[ \t]*\$null(?=$|[\s;|)}]|&&)/iy;
+    const before = /(?<!`)[ \t\r\n]([1-6*]?)$/.exec(this.source.slice(Math.max(0, this.index - 3), this.index));
+    if (!before) return false;
+    const redirect = />>?[ \t]*\$null(?=$|[ \t\r\n;|)}]|&&)/iy;
     redirect.lastIndex = this.index;
     if (!redirect.test(this.source)) return false;
-    this.nullRedirects ??= isPowerShellNullRedirectTarget("$null", this.source);
-    const glued = /\s/.test(this.source[this.index - 2] ?? "") ? tokens.at(-1)?.raw : undefined;
-    const stream = glued !== undefined && /^[1-6*]$/.test(glued) && this.source[this.index - 1] === glued;
+    this.nullRedirects ??= mayDiscardToPowerShellNull(this.source);
+    const stream = before[1] !== "";
     if (!this.nullRedirects || tokens.length < (stream ? 2 : 1)) return false;
     if (stream) tokens.pop();
     this.nullRedirectSpans.push({ start: stream ? this.index - 1 : this.index, end: redirect.lastIndex });

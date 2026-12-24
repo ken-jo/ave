@@ -392,7 +392,7 @@ it.each(["tar -xpf a.tar", "tar -xf a.tar -C out", "tar -tvf a.tar", "tar -cPf o
 it.each([
   ["Get-Content notes.txt 2>$null", "Get-Content notes.txt"],
   ["Get-Content notes.txt > $null", "Get-Content notes.txt"],
-  ["Get-Content notes.txt>$NULL", "Get-Content notes.txt"],
+  ["Get-Content notes.txt >$NULL", "Get-Content notes.txt"],
   ["Get-Content notes.txt 3>$null 2>>$null", "Get-Content notes.txt"],
   ["Get-Content notes.txt *> $null | Select-Object -First 1", "Get-Content notes.txt | Select-Object -First 1"],
   ["(Get-Content notes.txt 2>$null)", "(Get-Content notes.txt)"],
@@ -411,6 +411,16 @@ it.each(["$null/x", "$null.x", "$null[0]", "$null,x", "$nullx", "$" + "{null}", 
   "keeps the unresolved write target of > %s", (target) => {
     expect(inspectPowerShellPermissionPaths(`Write-Output x > ${target}`, project).unknownProtectedWrite).toBeDefined();
   });
+
+it.each(["Get-Content notes.txt>$NULL", "Write-Output x2>$null", "Write-Output 7>$null", "t.cmd one>$null .git/config", "t.cmd one>$null out.txt",
+  "Write-Output a$(1)>$null", "Write-Output a$" + "{x}>$null", "Write-Output `2>$null", "Write-Output a` 2>$null",
+  "Write-Output a` >$null"])("keeps the unresolved write of %s, whose > stands inside a word", (command) => {
+  expect(inspectPowerShellPermissionPaths(command, project)).toMatchObject({ unproven: true, unknownProtectedWrite: expect.any(String) });
+});
+
+it("keeps a word glued to a quote and a redirect at the analysis limit", () => {
+  expect(inspectPowerShellPermissionPaths("Write-Output a\"b\">$null", project)).toMatchObject({ unproven: true, evidenceLimitExceeded: true });
+});
 
 it.each(["$null = 'a.txt'", "$null += 'a.txt'", "$global:null = 'a.txt'", "Set-Variable null a.txt", "Set-Content variable:null a.txt"])(
   "keeps the unresolved write target of > $null after %s", (attempt) => {
