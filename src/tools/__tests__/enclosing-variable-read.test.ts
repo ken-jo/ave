@@ -147,7 +147,7 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     await cleanupTmpDir(base);
   });
 
-  async function run(command: string) {
+  async function run(command: string, additionalDirectories: string[] = []) {
     const cards = approval.cards().length;
     const requests: Parameters<typeof mxc.openMxcRequestTransport>[0][] = [];
     const transport = vi.spyOn(mxc, "openMxcRequestTransport").mockImplementation(async (request) => {
@@ -165,7 +165,7 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
       const [result] = await new ToolExecutor(registry, undefined, permissions, undefined, approval.gate).executeAll(
         [{ id: "read", name: "powershell", input: { command } }],
         { sessionId: "enclosing-variable-read", executionCwd: project,
-          permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories: [] } } as never);
+          permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories } } as never);
       return { content: String(result?.content), isError: result?.is_error === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length,
         cards: approval.cards().length - cards };
     } finally { transport.mockRestore(); }
@@ -184,6 +184,38 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     }
     expect(literal.filesystem?.readonlyPaths).toContain(root);
     expect(granted(variable)).toEqual([project, join(root, "docs", "a.md")]);
+  });
+
+  it.each([
+    ["the repository", false, () => root],
+    ["a folder above it", false, () => dirname(root)],
+    ["a folder of it beside the project", false, () => join(root, "docs")],
+    ["a linked worktree", true, () => root],
+  ])("starts with an added folder that overlaps the surrounding repository, and opens what that folder opens alone: %s", async (_label, linked, added) => {
+    root = join(base, "work", "repo");
+    mkdirSync(root, { recursive: true });
+    git("init", "-q", "--", root);
+    if (linked) {
+      git("-C", root, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+        "commit", "-q", "--allow-empty", "-m", "seed");
+      const worktree = join(base, "work", "linked");
+      git("-C", root, "worktree", "add", "-q", "-b", "linked", worktree);
+      root = worktree;
+    }
+    project = join(root, "app");
+    for (const directory of [project, join(root, "docs")]) mkdirSync(directory);
+    writeFileSync(join(project, "notes.txt"), "fixture");
+    enabled = false;
+    const alone = await run("Get-Content notes.txt", [added()]);
+    enabled = true;
+    const both = await run("Get-Content notes.txt", [added()]);
+    for (const result of [alone, both]) expect(result).toMatchObject({ isError: false, launches: 1, content: "payload output" });
+    // Each command gets a fresh HOME of its own, whose name differs.
+    const opened = ({ filesystem }: typeof both) => JSON.parse(JSON.stringify(filesystem).replace(/ave-sandbox-home-[0-9a-f]+/gu, "ave-sandbox-home"));
+    expect(opened(both)).toEqual(opened(alone));
+    const { readwritePaths = [], readonlyPaths = [], deniedPaths = [] } = both.filesystem ?? {};
+    const metadata = join(root, ".git");
+    if ([...readwritePaths, ...readonlyPaths].some(path => metadata.startsWith(`${path}\\`))) expect(deniedPaths).toContain(metadata);
   });
 
   it("reads a linked worktree without its store", async () => {
