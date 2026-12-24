@@ -103,6 +103,7 @@ import { createPowerShellParserResponse, writePowerShellParserText, type PowerSh
 import { containedCommandLengthRefusal } from "./contained-command-length.js";
 import { hasVerifiedHostRead, holdVerifiedShellInputs, verifiedShellEnvironment, verifiedShellExecution, verifiedShellLaunchRefusal, verifiedShellRequiresResultCheck, verifiedShellResultRefusal, type VerifiedShellCommand, type VerifiedShellIdentity } from "../permissions/verified-shell-command.js";
 import { resolveTrustedPowerShellExecutable } from "../shared/powershell-executable.js";
+import { adoptOfferedWindowsInstallation } from "../shared/verified-executable.js";
 import { isPowerShellStartupPinned, POWERSHELL_STARTUP_UNPROVEN_REASON } from "../shared/powershell-startup-policy.js";
 import {
   validateShellWorkingDirectory,
@@ -4671,6 +4672,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
         }
         protectedReadPayload = protectedRead;
       }
+      if (preCardAst === undefined && mxcCwdIdentity != null) await adoptOfferedWindowsInstallation(ctx.abortSignal);
       const parsed = preCardAst ?? (mxcCwdIdentity != null
         ? await parsePowerShellAstInMxc(input.command, resolvedCwd, mxcCwdIdentity, ctx, input.timeoutSeconds, hostShellPlan, markMxcTiming)
         : await parsePowerShellAst(input.command, startupPinned || hostSpawnAuthorization !== undefined));
@@ -4679,7 +4681,7 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     } catch (error) {
       if (error instanceof UnattendedShellIsolationError || error instanceof ConversationShellRouteChangedError) throw error;
       return notStarted({ output: `PowerShell parser failed: ${(error as Error).message}`, isError: true,
-        metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }, parsesInMxc ? "container-refused" : "denied");
+        metadata: { sandboxed: false, sandboxAttempted: true, isolation: "unavailable" } }, ctx.abortSignal?.aborted ? "cancelled-before-start" : parsesInMxc ? "container-refused" : "denied");
     }
     const structuralViolation = validatePowerShellAstStructure(commandAst);
     if (structuralViolation !== null) {
@@ -5751,6 +5753,8 @@ export async function parsePowerShellAstBeforeCard(
   const capability = detectMxcShellCapability();
   if (capability === undefined) return undefined;
   const contained = isWindowsContainerShell(plan);
+  // This parse runs in a container on either plan. The installation check comes before its budget.
+  await adoptOfferedWindowsInstallation(signal);
   // Non-candidates keep the three-second budget and may settle earlier than an abort-and-wait parse.
   const budgetMs = contained
     ? preCardParseBudgetForTestMs ?? (isContainedVariableReadCandidate(command)
