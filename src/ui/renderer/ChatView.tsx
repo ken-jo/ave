@@ -43,6 +43,7 @@ import { collectChatPreviewModel, type ChatPreviewTarget } from "./preview/previ
 import { useWorkspaceChanges } from "./hooks/use-workspace-changes.js";
 import type { FileWorkspaceReveal } from "./preview/workspace-changes.js";
 import { useAgentDocumentPanel } from "./preview/use-agent-document-panel.js";
+import { PageOpenerContext } from "./preview/open-page.js";
 import { browserTabOwners, tabVisibleTo, useWorkspaceTabs } from "./preview/workspace-tabs.js";
 import { isMovableTabKind, registerSideTabsSink, useSurfaceMoves, type MovableTabKind } from "./preview/surface-moves.js";
 import { emitMainLayoutChange, terminalCwd } from "./preview/main-layout-restore.js";
@@ -381,8 +382,10 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   const tileElement = panelSlot?.tile ?? null;
   const { width: containerWidth, isNarrow } = useContainerNarrow(inFrame ? tileElement : chatViewRootElement);
   const columns = chatColumnsLayout(containerWidth, thumbnailOpen, sidePanelOpen, sidePanelWidth, isNarrow);
-  // An explicitly revealed file remains reachable when the chat cannot spare a docked column.
-  const revealedPanelOverlay = sidePanelOpen && columns.panelHiddenForWidth && fileReveal?.sessionId === currentSessionId;
+  // An explicitly revealed file or page remains reachable when the chat cannot spare a docked column.
+  const [pageRevealedIn, setPageRevealedIn] = useState<string | null>(null);
+  const revealedPanelOverlay = sidePanelOpen && columns.panelHiddenForWidth
+    && currentSessionId !== null && (fileReveal?.sessionId === currentSessionId || pageRevealedIn === currentSessionId);
   useEffect(() => {
     onColumnsVisibilityChange?.({ thumbnailHiddenForWidth: columns.thumbnailHiddenForWidth, panelHiddenForWidth: columns.panelHiddenForWidth && !revealedPanelOverlay });
   }, [onColumnsVisibilityChange, columns.thumbnailHiddenForWidth, columns.panelHiddenForWidth, revealedPanelOverlay]);
@@ -431,14 +434,14 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   // Keep side-chat and agent-browser tabs mounted while hidden to preserve pending gates and working pages.
   const sideChatKeepsPanel = workspaceTabs.tabs.some((tab) =>
     (tab.kind === "side-chat" && !tab.content) || tab.agentRequestId !== undefined);
-  useAgentDocumentPanel({
+  const pageOpener = useAgentDocumentPanel({
     api: window.ave?.preview, sessionId: currentSessionId ?? undefined, workspaceTabs,
     panelVisible: dockedPanelShouldOpen && dockedPanelPresent && dockedPanelExpanded, panelHidden: columns.panelHiddenForWidth && !revealedPanelOverlay,
     element: () => chatViewRootRef.current, targets: previewModel.targets,
     addTarget: (sessionId, target) => setOpenedDocuments((previous) => ({ sessionId, targets: [
       ...(previous?.sessionId === sessionId ? previous.targets.filter((existing) => existing.id !== target.id) : []), target,
     ] })),
-    openPanel: () => onSidePanelOpenChange(true),
+    openPanel: () => onSidePanelOpenChange(true), revealPanel: setPageRevealedIn,
   });
 
   const handleSidePanelWidthChange = useCallback(
@@ -964,6 +967,7 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
   );
 
   return (
+    <PageOpenerContext value={pageOpener}>
     <div
       ref={handleChatViewRootRef}
       className="relative flex min-h-0 min-w-0 w-full flex-1 flex-row overflow-hidden"
@@ -1251,5 +1255,6 @@ export function ChatView({ transcriptView, api, onOpenRoutine, sessionChangePend
         return panelHost ? createPortal(wrapper, panelHost) : wrapper;
       })() : null}
     </div>
+    </PageOpenerContext>
   );
 }

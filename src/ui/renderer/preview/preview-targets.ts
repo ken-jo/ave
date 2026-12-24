@@ -105,6 +105,10 @@ interface PastePreviewTarget extends ChatPreviewTargetBase {
   chars: number;
 }
 
+export function htmlTargetId(toolUseId: string): string {
+  return `html:${toolUseId}`;
+}
+
 interface HtmlPreviewTarget extends ChatPreviewTargetBase {
   kind: "html";
   payload: RenderHtmlPayload;
@@ -538,7 +542,7 @@ export function collectChatPreviewModel({
           : null;
       if (htmlPayload) {
         addUnique(targets, {
-          id: `html:${tool.toolUseId}`,
+          id: htmlTargetId(tool.toolUseId),
           kind: "html",
           title: htmlPayload.title ?? displayName,
           subtitle: sourceLabel,

@@ -3635,17 +3635,8 @@ export const en = {
   "homePrivacy.configurationRecovery": "Ave's configuration folder is incomplete, so its configuration is not read or changed. Move it aside and restart Ave to start fresh (Settings > Permissions shows the folder).",
 
   // htmlPreview
-  "htmlPreview.apiNotReady": "Window open API is not ready.",
-  "htmlPreview.defaultTitle": "HTML Render",
   "htmlPreview.previewTitle": "HTML Preview",
-  "htmlPreview.separateWindow": "Separate window",
-  "htmlPreview.jsWindowSetting": "JS settings in window",
-  "htmlPreview.noJs": "No JS",
-  "htmlPreview.windowOpened": "Window opened.",
-  "htmlPreview.scriptSettingHint": "Script execution settings can be changed at the top of the opened window.",
-  "htmlPreview.htmlResultHint": "HTML result is displayed in a window.",
-  "htmlPreview.reopenButton": "Reopen",
-  "htmlPreview.openButton": "Open Window",
+  "htmlPreview.openButton": "Open in panel",
   "htmlPreview.sanitizedPrefix": "Sanitized: ",
 
   // inputActionBar

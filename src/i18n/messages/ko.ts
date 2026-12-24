@@ -3637,17 +3637,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "homePrivacy.configurationRecovery": "Ave 설정 폴더가 완전하지 않아 설정을 읽거나 바꾸지 않습니다. 폴더를 다른 곳으로 옮기고 Ave를 다시 시작하면 새로 시작합니다(설정 > 권한에 폴더가 표시됩니다).",
 
   // htmlPreview
-  "htmlPreview.apiNotReady": "창 열기 API가 준비되지 않았습니다.",
-  "htmlPreview.defaultTitle": "HTML 렌더",
   "htmlPreview.previewTitle": "HTML 미리보기",
-  "htmlPreview.separateWindow": "별도 창",
-  "htmlPreview.jsWindowSetting": "JS 창에서 설정",
-  "htmlPreview.noJs": "JS 없음",
-  "htmlPreview.windowOpened": "창을 열었습니다.",
-  "htmlPreview.scriptSettingHint": "스크립트 실행 설정은 열린 창 상단에서 바꿀 수 있습니다.",
-  "htmlPreview.htmlResultHint": "HTML 결과를 창에서 표시합니다.",
-  "htmlPreview.reopenButton": "다시 열기",
-  "htmlPreview.openButton": "창 열기",
+  "htmlPreview.openButton": "패널에서 열기",
   "htmlPreview.sanitizedPrefix": "정제됨: ",
 
   // inputActionBar
