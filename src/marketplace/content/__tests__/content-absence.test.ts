@@ -369,7 +369,7 @@ describe("content inventory loss", () => {
       // another file, and an older one can be put back by hand.
       it.each([
         ["frees", "only an old snapshot is left", false],
-        ["holds", "a payload is left that no revision explains", true],
+        ["names the package of", "a payload is left that no revision explains", true],
       ] as const)("%s a ledger that lost its packages and kept its revisions when %s", (_result, _left, payload) => withHome(async () => {
         await writeSettings({});
         const { content } = await reopenRecovery(options(), packages());
@@ -383,8 +383,79 @@ describe("content inventory loss", () => {
         await oldSnapshot();
         if (!payload) await fs.rm(join(packages(), "skill"), { recursive: true });
         const names = (await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages;
-        if (payload) expect(names).toContain("skill:fixture-skill");
-        else expect(names).toBeUndefined();
+        expect(names).toEqual(payload ? ["skill:fixture-skill"] : undefined);
+      }));
+
+      /** Two installed packages whose ledger entries are gone, as the removal of the last package leaves them when Ave stops in between. */
+      const leaveFiles = async () => {
+        await writeSettings({});
+        const { content } = await reopenRecovery(options(), packages());
+        await content.install(instruction("skill", "1.0.0"), {});
+        await content.install(instruction("agent", "1.0.0"), {});
+        await writeAuthorityFileAtomicAtPath(join(packages(), "ledger.json"), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+        return join(packages(), "skill", "fixture-skill", ".installs");
+      };
+      const both = ["skill:fixture-skill", "agent:fixture-agent"];
+
+      it("names files the ledger does not explain, runs nothing of them and holds nothing else, also after another install", () => withHome(async () => {
+        await leaveFiles();
+        const starts = async (kinds: string[]) => {
+          for (let count = 0; count < 3; count++) {
+            const { settings, content, view } = await reopenRecovery(options(), packages());
+            expect(view.marketplaceRecoveryPackages).toEqual(both);
+            expect(view.marketplaceRepairPackages).toEqual(both);
+            expect(view.marketplaceInventoryHeld).toBeUndefined();
+            expect(content.hasRecoveryHold()).toBe(false);
+            expect(content.list().map((entry) => entry.kind)).toEqual(kinds);
+            const { loaded, broken } = await content.load();
+            expect([...loaded, ...broken].map(({ entry }) => entry.kind)).toEqual(kinds);
+            await saveTimes(settings, 2);
+          }
+        };
+        await starts([]);
+        await (await reopenRecovery(options(), packages())).content.install(stagedProvider(), {});
+        await starts(["provider"]);
+      }));
+
+      it.each([["identical", "1.0.0", 1], ["different", "2.0.0", 2]] as const)("installs over %s leftover files and keeps naming the other package", (_files, version, left) => withHome(async () => {
+        const installs = await leaveFiles();
+        const { content } = await reopenRecovery(options(), packages());
+        await content.install(instruction("skill", version), { repair: true });
+        expect(await fs.readdir(installs)).toHaveLength(left);
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toEqual(["agent:fixture-agent"]);
+        expect(next.content.list().map((entry) => [entry.name, entry.version])).toEqual([["fixture-skill", version]]);
+      }));
+
+      it("removes leftover files on the removal alone, and only those of that package", () => withHome(async () => {
+        await leaveFiles();
+        const { content } = await reopenRecovery(options(), packages());
+        expect(await content.uninstall("skill", "fixture-skill", EMPTY_MARKETPLACE_POLICY)).toMatchObject({ kind: "skill", name: "fixture-skill" });
+        expect(existsSync(join(packages(), "skill", "fixture-skill"))).toBe(false);
+        expect(existsSync(join(packages(), "agent", "fixture-agent"))).toBe(true);
+        expect(content.lifecycle().map((state) => state.state === "withheld-ambiguous" && state.target.name)).toEqual(["fixture-agent"]);
+        await content.uninstall("agent", "fixture-agent", EMPTY_MARKETPLACE_POLICY);
+        const { view } = await reopenRecovery(options(), packages());
+        expect(view.marketplaceRecoveryPackages).toBeUndefined();
+      }));
+
+      it("does not name a package it has just removed while its files wait for their last user", () => withHome(async () => {
+        await writeSettings({});
+        const { content } = await reopenRecovery(options(), packages());
+        await content.install(other(), {});
+        await content.install(instruction("skill", "1.0.0"), {});
+        await content.uninstall("skill", "fixture-skill", EMPTY_MARKETPLACE_POLICY);
+        expect(content.lifecycle().some((state) => state.state === "withheld-ambiguous")).toBe(false);
+      }));
+
+      it.each(["a file beside the versions", "an Agent Plugin"])("still holds an empty ledger beside %s", (left) => withHome(async () => {
+        await leaveFiles();
+        if (left === "an Agent Plugin") await fs.mkdir(join(packages(), "agent-plugin", "notes", "1.0.0"), { recursive: true });
+        else await writeAuthorityFileAtomicAtPath(join(packages(), "skill", "fixture-skill", "notes.json"), "{}");
+        const { content, view } = await reopenRecovery(options(), packages());
+        expect(view.marketplaceInventoryHeld).toBe(true);
+        expect(view.marketplaceRepairPackages).toBeUndefined();
+        await expect(content.install(other(), {})).rejects.toThrow();
       }));
 
       it.each(["gone", "damaged"])("holds an installed provider when the settings file is %s", (state) => withHome(async () => {
