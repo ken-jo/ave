@@ -15,7 +15,6 @@ import { createProviderTransport } from "../../main/provider-transport.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
 import { MemoryManager } from "../../memory/memory-manager.js";
-import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import type { ChatRouteRef } from "../../shared/chat-route.js";
 import type { DecisionModelEntry } from "../../shared/decision-model.js";
 import { getLlmVendorSettings, type LLMVendor } from "../../shared/llm-vendor-defaults.js";
