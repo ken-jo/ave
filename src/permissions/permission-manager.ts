@@ -2126,9 +2126,7 @@ export class PermissionManager {
     const commandFolders = sessionAuthorityWithheld(context.sessionId) ? [] : (context.conversationAnswers?.folders() ?? []).filter(({ work }) => work === "command").map(({ directory }) => directory);
     const members = category === "shell" ? [workFolder, ...sanitizeAllowedDirectories([...(context.projectDirectories ?? []), ...commandFolders])].map((root) => createProjectMembership(root)) : [];
     const inWorkFolders = (path: string): boolean => members.some((contains) => contains(path));
-    // A helper's edits have no restore point, so they ask as they did before the read: with the card that can be answered for the conversation.
-    const worksForConversation = (context.conversationAnswers?.sessionIds().length ?? 0) > 1;
-    const covered = category === "write" ? request.fileWrite?.directoryApproved === true || request.fileWrite?.insideProject === true && (request.fileWrite.checkpointAvailable || worksForConversation)
+    const covered = category === "write" ? request.fileWrite?.directoryApproved === true || request.fileWrite?.insideProject === true && request.fileWrite.checkpointAvailable
       : request.shell?.sandboxed === true && !request.shell.escalated && !request.shell.unresolvedPath &&
         inWorkFolders((context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder) &&
         (request.paths ?? []).every((path) => [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every(inWorkFolders));

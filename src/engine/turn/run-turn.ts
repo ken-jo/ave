@@ -770,6 +770,8 @@ async function runTurnInSpan(
       delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent" && !isOwnComputerJob(options.remoteControllerAuthority),
       helper: self.deps.helpedConversation !== undefined && options.unattendedAuthority === undefined,
     };
+    // A helper begins as the turn that started or continued it stood, so its calls ask where that turn's own would.
+    const helpedFileContent = sentBy.helper && isUntaintedToolTrustOrigin(toolTrustOrigin) ? self.deps.helpedConversation?.fileContent : undefined;
     const runQueryWithContext = () => runWithTurnDenials(() => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
       queryLoop(
         self,
@@ -790,7 +792,7 @@ async function runTurnInSpan(
           unattendedAuthority: options?.unattendedAuthority,
           inputOrigin,
           a2aCausalContext: options?.a2aCausalContext,
-          toolTrustOrigin,
+          toolTrustOrigin: helpedFileContent ? "file-content" : toolTrustOrigin,
           ...(requestAnchor ? { requestAnchor } : {}),
           permissionUserIntent,
           rolePrompt: options?.rolePrompt,
@@ -804,7 +806,7 @@ async function runTurnInSpan(
           }),
           conversationAnswersHold: (current) => conversationAnswersHold({ ...current, ...sentBy }),
           floorComesFromFileReads: (current) => floorComesFromFileReads({
-            ...current, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint, resumesOtherInput,
+            ...current, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint, resumesOtherInput: resumesOtherInput || helpedFileContent === "other",
           }),
           ...(stuckWatch ? { stuckWatch } : {}),
           ...(mayMoveUp(self) ? { leaveEasy: (reason: LeaveReason) => leaveEasy(self, turnUserMessage.meta.messageId, reason, turnSignal) } : {}),
@@ -813,9 +815,9 @@ async function runTurnInSpan(
         },
       ),
     ))));
-    // A child's edits belong to the turn that started it. A job from another own computer has none: it keeps its own, like a chat turn.
+    // A child's edits belong to the turn that started it, which records those of a helper of its conversation. A job from another own computer has none: it keeps its own, like a chat turn.
     const editsForParent = self.sessionKind === "subagent" && options?.remoteControllerAuthority?.kind !== "own-computer";
-    if (editsForParent) await markCodeCheckpointUnavailable();
+    if (editsForParent && self.deps.helpedConversation === undefined) await markCodeCheckpointUnavailable();
     const runQuery = () => runWithLocalOwner(() => skillMemory ? skillMemory.run(runQueryWithContext) : runQueryWithContext());
     const { guidanceStepLimitReached, ...queryResult } = self.deps.disableSessionPersistence || editsForParent
       ? await runQuery()
