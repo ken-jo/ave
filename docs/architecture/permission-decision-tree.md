@@ -281,14 +281,14 @@ Notes that are part of the contract:
   The rule lifts the other-principal floor when the content of the turn's own built-in file reads is its only other
   principal, for a built-in write inside the working folder or project roots that a checkpoint can restore and for a
   shell command the active sandbox contains whose working directory and every path it names lie in those folders. The call then takes the decision it had before the read, in every mode and
-  with every rule. The floor stays, once only, for:
+  with every rule. In the modes other than Allow the floor stays, once only, for (Allow mode: next item):
   - a turn that also holds web, browser, extension, other-agent, app, skill or saved-memory content, or resumes a turn that did
     or that ran a command; a command that contacted a host or ran without isolation counts as such content for the rest of the turn;
   - a turn that starts with pasted text, an attachment or another staged source, or has an approval-reason prefix;
   - a turn the user did not type or queue: a routine, a template stage, a sub-agent, a remote controller other than a job from the user's own computer, a headless run;
   - a target with a secret name, any other 질문† target, an exfiltration signal, a request to leave the sandbox;
   - any read or write outside those folders, and a command with a path outside them or one its text does not show (a variable, a substitution, a glob);
-  - every host a covered command contacts, in every mode and also for a host allowed earlier: the start is lifted, the contact is not.
+  - every host a covered command contacts, also for a host allowed earlier: the start is lifted, the contact is not.
 
   The conversation allow holds after a read too (owner decision 2026-12-24): "격리된 명령이면 파일을 읽은 뒤에도 '이 대화에서 허용'을 인정한다. 웹이나 다른 에이전트의 내용이 섞인 차례, 네트워크 접속, 격리되지 않은 명령은 지금처럼 묻는다."
   A job from the user's own computer follows "Tainted project read" and "Work after reading", also with nobody there. It cannot use the conversation allow, and outside its permitted folder it reaches nothing.
