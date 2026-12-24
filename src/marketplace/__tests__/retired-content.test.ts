@@ -282,7 +282,7 @@ describe("retired update and boot records", () => {
     write(path, { ...retained, packages: { "ave:theme:harbor-theme": historyRecord, ...retained.packages } });
     const store = updateHistoryStore(path);
     expect(await store.load()).toEqual({ history: retained, reset: false });
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual(retained);
+    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ ...retained, aveVersion: expect.any(String) });
     await store.load();
     expect(log.info).toHaveBeenCalledExactlyOnceWith({ entriesRemoved: 1 }, "Retired update records migrated");
   });

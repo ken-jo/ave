@@ -17,8 +17,8 @@ import fsp from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { pid, platform } from "node:process";
 import { observeDirectoryMutation } from "./directory-mutation-observer.js";
+import { RENAME_FILE_LOCK_CODES } from "./file-lock-codes.js";
 import {
-  RENAME_FILE_LOCK_CODES,
   SYNC_UI_BLOCKING_ATTEMPTS,
   retryOnFileLock,
   transientFsLockDelayMs,
