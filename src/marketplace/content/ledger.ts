@@ -662,6 +662,21 @@ function hasSettingsRecoveryPayload(path: string): boolean | undefined {
   return recoveryDirectories(join(path, ".installs"))?.some((install) => INSTALL_ID.test(install.name));
 }
 
+/** The settings packages a readable ledger names. Its rows cannot tell a refused install or update from an accepted one, so a name never selects. */
+export function ledgerSettingsNames(path: string): { listed: string[]; removed: ReadonlySet<string> } {
+  const newest = new Map<string, LedgerEntry>();
+  try {
+    const input = readAveHomeInputSync(path, { requireRegularFile: true });
+    if (input.status === "trusted") {
+      for (const entry of parse(input.bytes.toString("utf8"), path).settingsRevisions ?? []) newest.set(ledgerKey(entry.kind, entry.name), entry);
+    }
+  } catch (error) {
+    log.warn({ err: error }, "Ledger names unavailable");
+  }
+  const removed = new Set([...newest].filter(([, entry]) => entry.settingsBinding?.removed).map(([key]) => key));
+  return { listed: [...newest.keys()].filter((key) => isSettingsContentKey(key) && !removed.has(key)), removed };
+}
+
 export function collectRecoveryIdentities(
   ledgerPath: string,
   previous: ReadonlyMap<string, string | null>,
@@ -689,12 +704,13 @@ export function collectRecoveryIdentities(
   } catch {
     return collected;
   }
+  const { removed } = ledgerSettingsNames(ledgerPath);
   for (const kind of CONTENT_KINDS) {
     if (!isSettingsOwnedContent(kind)) continue;
     const kindDir = join(root, kind);
     for (const { name } of recoveryDirectories(kindDir) ?? []) {
       const key = ledgerKey(kind, name);
-      if (!isSettingsContentKey(key) || repair.has(key)) continue;
+      if (!isSettingsContentKey(key) || repair.has(key) || removed.has(key)) continue;
       if (hasSettingsRecoveryPayload(join(kindDir, name))) add(key);
     }
   }
@@ -1199,7 +1215,8 @@ export class ContentLedger {
       kind, name, version: journal?.previous?.version ?? row?.version,
       canRepair: !this.pendingReview && (owned ? settings?.repairProof?.(key) !== undefined : kind === "agent-plugin" && !!journal),
     };
-    const unavailable = this.pendingReview || this.lostInventory || (owned && (settings?.status === "unavailable" && !held
+    const removed = owned && this.settingsRevisions.findLast((entry) => ledgerKey(entry.kind, entry.name) === key)?.settingsBinding?.removed;
+    const unavailable = this.pendingReview || this.lostInventory || (owned && !removed && (settings?.status === "unavailable" && !held
       || settings?.status === "missing" && retained.some((entry) => entry.origin.installId === undefined
         || entry.origin.installId !== prepared?.origin.installId && !this.#stagedFromAbsence.has(entry.origin.installId))))
       || (selector !== undefined && !selected && !held);

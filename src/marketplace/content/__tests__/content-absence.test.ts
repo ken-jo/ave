@@ -397,6 +397,92 @@ describe("content inventory loss", () => {
           expect((await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
         }
       }));
+
+      const refuse = { validateCandidate: async () => { throw new Error("refused"); } };
+      const damageSettings = () => writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), "{");
+      const recordPublication = async (selectionPublication: string | undefined) => {
+        const path = join(packages(), "ledger.json");
+        const { selectionPublication: _written, ...ledger } = JSON.parse(readFileSync(path, "utf8"));
+        await writeAuthorityFileAtomicAtPath(path, JSON.stringify({ ...ledger, version: selectionPublication ? 3 : 1, selectionPublication }));
+      };
+      const saveTimes = async (settings: SettingsService, count: number) => {
+        for (let index = 0; index < count; index++) await settings.patch({ chat: { autoCompact: index % 2 === 0 } });
+      };
+
+      it.each([["Windows", "rename"], ["macOS and Linux", undefined]].flatMap(([platform, publication]) =>
+        [[3, 0], [1, 2]].flatMap((saves) => ["reinstall", "remove"].map((way) => [platform, publication, saves, way] as const))))(
+        "keeps naming a provider whose selection only the damaged settings held (%s, %s, saves %j), until %s", (_platform, publication, saves, way) => withHome(async () => {
+          await writeSettings({});
+          await (await reopenRecovery(options(), packages())).content.install(other(), {});
+          await recordPublication(publication as string | undefined);
+          await damageSettings();
+          for (const count of saves as number[]) await saveTimes((await reopenRecovery(options(), packages())).settings, count);
+          const { content, view } = await reopenRecovery(options(), packages());
+          expect(view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
+          expect(view.marketplaceRepairPackages).toEqual(["provider:other-router"]);
+          expect(content.list()).toEqual([]);
+          await content.install(stagedProvider(), {});
+          if (way === "remove") await content.uninstall("provider", "other-router", EMPTY_MARKETPLACE_POLICY);
+          else await content.install(other(), { repair: true });
+          await reopenRecovery(options(), packages());
+          const last = await reopenRecovery(options(), packages());
+          expect(last.view.marketplaceRecoveryPackages).toBeUndefined();
+          expect(last.content.list().map((entry) => entry.name).sort()).toEqual(way === "remove" ? ["fixture-router"] : ["fixture-router", "other-router"]);
+        }));
+
+      it("names a provider under the bare marker an earlier start left beside the damaged settings", () => withHome(async () => {
+        await writeSettings({});
+        await (await reopenRecovery(options(), packages())).content.install(other(), {});
+        await recordPublication("rename");
+        await writeAuthorityFileAtomicAtPath(`${settingsFilePath(fixture.root)}.corrupt-8a1f0c1e-5b1c-4a0e-9d55-3b1f7f0b7a11.bak`, "{");
+        await writeSettings({ marketplaceContentRecoveryRequired: true });
+        const { settings } = await reopenRecovery(options(), packages());
+        await saveTimes(settings, 3);
+        const { content, view } = await reopenRecovery(options(), packages());
+        expect(view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
+        expect(content.hasRecoveryHold()).toBe(false);
+      }));
+
+      it.each(["gone", "damaged"])("does not bring back a removed provider when the settings file is %s", (state) => withHome(async () => {
+        await writeSettings({});
+        await (await reopenRecovery(options(), packages())).content.install(other(), {});
+        await (await reopenRecovery(options(), packages())).content.uninstall("provider", "other-router", EMPTY_MARKETPLACE_POLICY);
+        if (state === "gone") await fs.rm(settingsFilePath(fixture.root));
+        else await damageSettings();
+        for (let count = 0; count < 3; count++) {
+          const { settings, view } = await reopenRecovery(options(), packages());
+          expect(view.marketplaceRecoveryPackages ?? []).toEqual([]);
+          await saveTimes(settings, 2);
+        }
+        const { content, view } = await reopenRecovery(options(), packages());
+        expect(view.marketplaceRecoveryPackages).toBeUndefined();
+        await content.install(other(), {});
+      }));
+
+      // The ledger row of a refused update is the row of an accepted one, so the version is not claimed either.
+      it("names a provider once, without a version, when its last update was refused", () => withHome(async () => {
+        await writeSettings({});
+        const { content } = await reopenRecovery(options(), packages());
+        await content.install(other(), {});
+        await expect(content.install(stagedProvider({ ...PROVIDER_PRESET, providerId: "other-router", label: "Two" }, "2.0.0", "b"), refuse)).rejects.toThrow("refused");
+        await damageSettings();
+        await saveTimes((await reopenRecovery(options(), packages())).settings, 3);
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
+        expect(next.content.list()).toEqual([]);
+      }));
+
+      it("cannot name a provider that only the damaged settings knew", () => withHome(async () => {
+        await writeSettings({});
+        await reopenRecovery(options(), packages());
+        await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root),
+          JSON.stringify({ marketplace: { installedProviderPresets: [PROVIDER_PRESET] } }).slice(0, -1));
+        for (let count = 0; count < 2; count++) {
+          const { settings, view } = await reopenRecovery(options(), packages());
+          expect(view.marketplaceRecoveryPackages ?? []).toEqual([]);
+          await saveTimes(settings, 2);
+        }
+      }));
     });
 
     // An install makes the ledger non-empty, so a marker that outlives the start that settled it would hold the home again.
