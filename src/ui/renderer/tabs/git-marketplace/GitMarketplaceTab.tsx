@@ -11,7 +11,6 @@ import { Switch } from "../../../../components/ui/switch.js";
 import { useTranslation } from "../../../../i18n/react.js";
 import { cn } from "../../../../lib/utils.js";
 import { errorMessage } from "../../../../shared/error-message.js";
-import { isLLMVendor } from "../../../../shared/llm-vendor-defaults.js";
 import {
   bootInstallNoticeIsEmpty,
   type AutoUpdatedView,
@@ -31,7 +30,7 @@ import { SettingsPageHeader, SettingsSection } from "../../components/PageShell.
 import { isIpcErrorResult, type AveApi } from "../../types.js";
 import { AddSourceDialog } from "./AddSourceDialog.js";
 import { DirectInstallView } from "./DirectInstallView.js";
-import { KIND_ORDER, exclusionLabel, kindLabel, originLabel, OTHER_SUBJECT, relativeTime, shortSha, stateLabel, studioErrorText, updateStateLabel } from "./labels.js";
+import { KIND_ORDER, exclusionLabel, kindLabel, needsKeyAgain, originLabel, OTHER_SUBJECT, relativeTime, shortSha, stateLabel, studioErrorText, updateStateLabel } from "./labels.js";
 import { MarketplaceProblem } from "./MarketplaceProblem.js";
 import { PackageSheet } from "./PackageSheet.js";
 import { LocalContentView } from "./LocalContentView.js";
@@ -57,6 +56,8 @@ export interface GitMarketplaceTabProps {
   initialKind?: PackageKind | null;
   onOpenMcpSettings: () => void;
   onOpenPluginSettings?: (pluginId: string) => void;
+  /** Where the key of a model provider is entered. */
+  onOpenModelSettings?: () => void;
 }
 
 function stateTone(entry: CatalogEntryView): string {
@@ -82,6 +83,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
   const { t } = useTranslation();
   const initials = entry.displayName.replace(/[^A-Za-z0-9가-힣]/gu, "").slice(0, 2) || entry.key.kind.slice(0, 2);
   const bound = entry.key.sourceId !== null;
+  const unavailable = entry.state.state === "unavailable";
   const { reinstallSourceId } = entry;
   const repair = useInstalledContent().marketplaceRepairPackages?.includes(`${entry.key.kind}:${entry.key.name}`);
   const reinstall = repair && reinstallSourceId !== undefined && (
@@ -106,8 +108,10 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
       {entry.incompatibility && (
         <p className="text-micro text-warning" data-testid="git-marketplace:card:incompatibility">{exclusionLabel(t, entry.incompatibility)}</p>
       )}
-      {repair && entry.key.kind === "provider" && !isLLMVendor(entry.key.name) && (
-        <p className="text-micro text-muted-foreground" data-testid="git-marketplace:card:key-again">{t("gitMarketplace.state.keyAgain")}</p>
+      {unavailable && (
+        <p className="text-micro text-muted-foreground" data-testid="git-marketplace:card:unavailable">
+          {t(repair && needsKeyAgain(entry.key) ? "gitMarketplace.state.keyAgain" : "gitMarketplace.state.withheld")}
+        </p>
       )}
       <div className="mt-auto flex flex-wrap items-center gap-1.5">
         {entry.sourceOrigin && (
@@ -121,6 +125,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
           <Badge variant="outline" className="h-5 px-1.5 text-tiny">{t("gitMarketplace.state.sourceUnverified")}</Badge>
         )}
         <Badge variant="secondary" className="h-5 px-1.5 text-tiny">{kindLabel(t, entry.key.kind)}</Badge>
+        {!bound && unavailable && <span className={cn("rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))}>{stateLabel(t, entry.state)}</span>}
         {entry.key.kind === "agent-plugin" && ["installed", "unbound", "update", "installed-elsewhere", "source-removed"].includes(entry.state.state)
           && <DropdownMenu><DropdownMenuTrigger asChild><Button size="sm" variant="outline" className="h-6 px-2 text-dense"
             data-testid={`plugin-studio:export-installed:${entry.key.name}`}>{t("pluginStudio.exportInstalled")}</Button></DropdownMenuTrigger>
@@ -138,9 +143,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
           <button type="button" onClick={onOpen} className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))} data-testid="git-marketplace:card:state">
             {stateLabel(t, entry.state)}
           </button>
-        ) : entry.state.state === "unavailable" && !repair ? (
-          <span className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))}>{stateLabel(t, entry.state)}</span>
-        ) : (
+        ) : (!unavailable || repair) && (
           <span className="ml-auto flex items-center gap-1.5">
             {reinstall}
             <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={onUninstallUnbound}>
@@ -153,7 +156,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
   );
 }
 
-export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, onOpenPluginSettings }: GitMarketplaceTabProps) {
+export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, onOpenPluginSettings, onOpenModelSettings }: GitMarketplaceTabProps) {
   const { t, locale } = useTranslation();
   useAppSettingsControls(["marketplace-maintenance"]);
   const market = api.gitMarketplace;
@@ -804,6 +807,7 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
           api={market}
           alertsApi={api}
           onOpenPluginSettings={onOpenPluginSettings}
+          onOpenModelSettings={onOpenModelSettings}
           target={sheet}
           source={sources.find((source) => source.id === sheet.key.sourceId) ?? null}
           onClose={() => setSheet(null)}

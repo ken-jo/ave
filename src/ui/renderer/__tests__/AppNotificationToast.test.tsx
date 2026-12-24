@@ -5,6 +5,7 @@ import { renderApp } from "../../../../test/renderer/render-app.js";
 import { approvalRequest, clickSidebarNavRow, splitIntoTwoTiles } from "../../../../test/renderer/helpers.js";
 import { MOCK_DEFAULT_SESSION_ID } from "../../../../test/renderer/mock-ave-api.js";
 import { A2ATaskState } from "../../../shared/a2a.js";
+import { applyInstalledContent, resetInstalledContentForTests } from "../installed-content.js";
 
 describe("App notification history", () => {
   const originalGlobalResizeObserver = globalThis.ResizeObserver;
@@ -61,6 +62,21 @@ describe("App notification history", () => {
     await waitFor(() => expect(screen.queryByTestId("notification-center")).toBeNull());
     await user.click(screen.getByTestId("notification-bell"));
     expect(screen.getByTestId("notification-history-row")).toHaveTextContent("작업이 완료되었습니다");
+  });
+
+  it("takes the notice of unavailable marketplace items back once none is left", async () => {
+    const user = userEvent.setup();
+    const content = { fonts: [], routineTemplates: [], broken: [] };
+    try {
+      await renderApp();
+      act(() => applyInstalledContent({ ...content, marketplaceRecoveryPackages: ["skill:review"], marketplaceRepairPackages: ["skill:review"] }));
+      await user.click(screen.getByTestId("notification-bell"));
+      expect(await screen.findByTestId("notification-history-row")).toHaveTextContent("일부 마켓플레이스 항목을 사용할 수 없습니다");
+      act(() => applyInstalledContent(content));
+      await waitFor(() => expect(screen.queryByTestId("notification-history-row")).toBeNull());
+    } finally {
+      act(() => resetInstalledContentForTests());
+    }
   });
 
   it("handles clicked session notifications by loading the referenced chat", async () => {

@@ -28,7 +28,7 @@ import { BackgroundWorkList } from "../../components/BackgroundWorkList.js";
 import type { PluginBackgroundWork } from "../../../../shared/plugin-background-work.js";
 import { ComponentStartNotice } from "./ComponentStartNotice.js";
 import { MarketplaceProblem } from "./MarketplaceProblem.js";
-import { actionLabel, allowableWarning, exclusionLabel, kindLabel, originLabel, OTHER_SUBJECT, relativeTime, shortSha, sourceSubject, stateLabel } from "./labels.js";
+import { actionLabel, allowableWarning, exclusionLabel, kindLabel, needsKeyAgain, originLabel, OTHER_SUBJECT, relativeTime, shortSha, sourceSubject, stateLabel } from "./labels.js";
 import { McpRuntimeSummary } from "./McpRuntimeSummary.js";
 import { componentInventory } from "../../../../marketplace/app/component-delta.js";
 import type { AgentPluginComponents } from "../../../../marketplace/catalog/types.js";
@@ -42,13 +42,14 @@ type Stage =
   | { stage: "detail" }
   | { stage: "review"; plan: InstallPlanView | UpdatePlanView }
   | { stage: "installing"; plan: InstallPlanView | UpdatePlanView; progress: InstallProgressView | null }
-  | { stage: "done"; result: InstallResultView }
+  | { stage: "done"; result: InstallResultView; keyAgain: boolean }
   | { stage: "failed"; failure: GitMarketplaceFailure; plan: InstallPlanView | UpdatePlanView | null };
 
 export interface PackageSheetProps {
   api: GitMarketplaceApi;
   alertsApi?: AveApi;
   onOpenPluginSettings?: (pluginId: string) => void;
+  onOpenModelSettings?: () => void;
   target: { key: PackageKeyView; mode: "detail" | "update" } | null;
   /** The target's source as Sources lists it, so a failure names only what its row offers; null when it is not listed. */
   source: SourceView | null;
@@ -167,7 +168,7 @@ function ComponentsList({ components }: { components: AgentPluginComponents }) {
   ))}</ul>;
 }
 
-export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, source, onClose, onChanged, onAutoUpdateSwitch }: PackageSheetProps) {
+export function PackageSheet({ api, alertsApi, onOpenPluginSettings, onOpenModelSettings, target, source, onClose, onChanged, onAutoUpdateSwitch }: PackageSheetProps) {
   const { t, locale } = useTranslation();
   const [detail, setDetail] = useState<PackageDetailView | null>(null);
   const [loadFailure, setLoadFailure] = useState<GitMarketplaceFailure | null>(null);
@@ -324,7 +325,8 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
       ? api.executeInstall(reviewed.planId, selected, shown)
       : selected.length > 0 ? api.executeInstall(reviewed.planId, selected) : api.executeInstall(reviewed.planId));
     if (result.ok) {
-      setStage({ stage: "done", result: result.value });
+      const { action, key } = reviewed;
+      setStage({ stage: "done", result: result.value, keyAgain: action.action === "replace" && action.direction === "repair" && needsKeyAgain(key) });
       onChanged();
       if (target) void load(target.key);
     } else {
@@ -358,7 +360,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
     if (!target) return;
     setBusy(true);
     try {
-      const result = await api.uninstall({ ...target.key, ...(target.key.kind === "mcp" || target.key.kind === "agent-plugin" ? { removeData } : {}) });
+      const result = await api.uninstall({ ...target.key, ...(repair ? { sourceId: null } : {}), ...(target.key.kind === "mcp" || target.key.kind === "agent-plugin" ? { removeData } : {}) });
       if (result.ok) {
         onChanged();
         onClose();
@@ -721,6 +723,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
             <div className="space-y-1 text-body-sm" data-testid="git-marketplace:done">
               <p>{t("gitMarketplace.install.done", { name: stage.result.key.name, version: stage.result.version ?? "" })}</p>
               {stage.result.key.kind === "plugin" && alertsApi && onOpenPluginSettings && <InstalledPluginAlerts api={alertsApi} pluginId={stage.result.key.name} onOpen={(id) => { onClose(); onOpenPluginSettings(id); }} />}
+              {stage.keyAgain && <p data-testid="git-marketplace:done:key-again">{t("gitMarketplace.install.keyAgain")}</p>}
               {stage.result.connectionWarning && (
                 <p className="text-micro text-warning" data-testid="git-marketplace:done:connection">
                   {t("gitMarketplace.install.notConnected", { message: scrubDiagnosticSecrets(stage.result.connectionWarning) })}
@@ -764,7 +767,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
         </div>
 
         <DialogFooter className="flex-wrap gap-2">
-          {stage.stage === "detail" && target && !required && ((state && installedHere) || repair && target.key.sourceId === null || installedWithoutDetail !== null && state?.state !== "unavailable") && (
+          {stage.stage === "detail" && target && !required && ((state && installedHere) || repair || installedWithoutDetail !== null && state?.state !== "unavailable") && (
             <div className="mr-auto flex items-center gap-2">
               {!repair && (target.key.kind === "mcp" || target.key.kind === "agent-plugin") && (
                 <label className="flex items-center gap-1.5 text-micro">
@@ -802,6 +805,9 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
             <Button size="sm" variant="outline" onClick={() => setStage({ stage: "detail" })}>
               {t("gitMarketplace.back")}
             </Button>
+          )}
+          {stage.stage === "done" && stage.keyAgain && onOpenModelSettings && (
+            <Button size="sm" onClick={() => { onClose(); onOpenModelSettings(); }}>{t("gitMarketplace.install.openModelSettings")}</Button>
           )}
           {stage.stage === "failed" && stage.failure.code === "PLAN_EXPIRED" && lastPlan && (
             <Button size="sm" disabled={busy} onClick={replan} data-testid="git-marketplace:review-again">
