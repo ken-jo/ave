@@ -2556,6 +2556,7 @@ abstract class PluginRuntimeState {
     if (this.isShuttingDown() || (running ? running !== late.running : !off)) return false;
     for (const id of [pluginId, ...(this.knownInstallAliases.get(pluginId) ?? [])]) this.quarantinedPluginLifecycles.delete(id);
     this.failedPluginIds.delete(pluginId);
+    if (!off && wasEndedAtStopLimit(instance)) this.stopLimitEnds.set(pluginId, running);
     log.info(`${pluginId} recovered: its previous process ended after the stop limit`);
     this.onRuntimeUpdated?.(pluginId);
     return !off;
@@ -2566,9 +2567,7 @@ abstract class PluginRuntimeState {
   private async restartAfterLateStop(pluginId: string, instance: RuntimePlugin): Promise<void> {
     // A switch-off in progress finishes first; whether the extension is off is not settled before. No lock is given while Ave updates itself.
     if (!await withPluginInstallLock(pluginId, async () => true).catch(() => false)) return;
-    const ended = wasEndedAtStopLimit(instance);
-    if (ended) this.stopLimitEnds.set(pluginId, this.plugins.get(pluginId));
-    if (!this.recoverFromLateStop(pluginId, instance) || ended) return;
+    if (!this.recoverFromLateStop(pluginId, instance) || wasEndedAtStopLimit(instance)) return;
     const closed = this.plugins.get(pluginId);
     let failure = "restart after a late stop failed";
     try {
@@ -3558,6 +3557,7 @@ abstract class PluginRuntimePublicationState extends PluginRuntimeState {
         }
         this.methodMap = nextMethods;
         this.plugins = new Map(this.plugins).set(pluginId, plugin);
+        this.stopLimitEnds.delete(pluginId);
         this.disposers = new Map(this.disposers).set(pluginId, disposers);
         this.committedUnmappedGenerations.delete(pluginId);
         this.rememberPluginManifest(pluginId, runtime.manifest, runtime.approvedPluginAccess);
