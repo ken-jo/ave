@@ -21,6 +21,8 @@ export const MODEL_CALL_FUNCTION_IDS = {
   decision: "ave.decision",
   /** The question that picks a conversation's model by task. */
   orchestrator: "ave.orchestrator",
+  /** The questions the safety filter asks about a tool result. */
+  safetyFilter: "ave.safety-filter",
   /** The approval-sentence selector. */
   selector: "ave.selector",
   /** Memory capture, consolidation, preference refresh and skill-memory review. */
