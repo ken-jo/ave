@@ -57,7 +57,7 @@ export function backgroundOutputTokenLimitWithRoom(
   return Math.max(limit, Math.min(limit + room, output.effective, contextWindow - Math.ceil(inputTokens * DENSE_INPUT_FACTOR)));
 }
 
-/** UTF-8 bytes, because the shared estimate counts Korean and Chinese text too low to protect a small window. */
+/** UTF-8 bytes, so that Korean and Chinese text counts more a character than English; DENSE_INPUT_FACTOR goes on top. */
 export function cautiousInputTokens(text: string): number {
   return Math.ceil(Buffer.byteLength(text, "utf8") / 4);
 }

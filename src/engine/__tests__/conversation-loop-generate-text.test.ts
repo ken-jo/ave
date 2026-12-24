@@ -9,7 +9,7 @@ import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { BACKGROUND_OUTPUT_ROOM_TOKENS, MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT } from "../llm/output-token-limit.js";
 import { generateTextForRoute, generateTextOnCachedPrefix } from "../turn/provider.js";
 import { getPreflightThreshold, getSummaryOutputLimit } from "../../shared/context-budget.js";
-import { estimateTokens } from "../../shared/token-estimate.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
 class FakeProvider implements LLMProvider {
@@ -186,7 +186,7 @@ describe("ConversationLoop.generateText", () => {
     expect(provider.lastParams?.outputTokenLimit).toBe(12 + BACKGROUND_OUTPUT_ROOM_TOKENS);
     expect(provider.streamClosed).toBe(true);
     expect(provider.observedOutputLimitAbort).toBe(true);
-    expect(estimateTokens(result)).toBeLessThanOrEqual(12);
+    expect(budgetTokens(result)).toBeLessThanOrEqual(12);
   });
 
   it.each([

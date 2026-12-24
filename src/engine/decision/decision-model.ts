@@ -2,11 +2,12 @@
 // The SDK's decision API is experimental: this is the only file that calls it, and decision-model.test.ts pins what is relied on.
 import { AISDKError, APICallError, experimental_decide, Experimental_DecisionRefusalError } from "ai";
 import { mayReceiveContent, type DecisionContent, type DecisionFailure, type DecisionModelEntry } from "../../shared/decision-model.js";
+import { resolveContextWindowForRoute } from "../../shared/context-budget.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import { createDecisionModel } from "../llm/provider-factory.js";
 import { RetiredModelError } from "../llm/retired-model-error.js";
-import { createSystemSubagentProviderPlan, type SystemSubagentRouteDeps } from "../system-subagent-route.js";
+import { createSystemSubagentProviderPlan, systemSubagentLlmSettings, type SystemSubagentRouteDeps } from "../system-subagent-route.js";
 import { MODEL_CALL_FUNCTION_IDS, type ModelCallFunctionId } from "../telemetry/model-call-ids.js";
 import { recordModelCallUsage } from "../telemetry/model-call-usage.js";
 
@@ -77,7 +78,11 @@ export async function decide<const Questions extends Record<string, DecisionQues
     const plan = createSystemSubagentProviderPlan(deps, ref.vendor, ref.model, ref.route);
     const apiKey = plan?.secretKey ? await deps.settingsService.getSecret(plan.secretKey) : null;
     const config = plan?.providerConfig(apiKey);
-    const model = config && await createDecisionModel(config, ref.model, ref.wire, (usage) => { spent = usage; });
+    if (!config) return undefined;
+    const facts = resolveContextWindowForRoute(
+      systemSubagentLlmSettings(deps.settingsService, ref), deps.settingsService.get("marketplace").installedProviderPresets,
+    );
+    const model = await createDecisionModel(config, ref.model, ref.wire, (usage) => { spent = usage; }, facts);
     if (!model) return undefined;
     return experimental_decide({
       model,

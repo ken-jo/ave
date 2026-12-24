@@ -10,7 +10,7 @@ import {
   TOOL_RESULT_READ_MAX_CHARS,
   TOOL_RESULT_READ_MIN_CHARS,
 } from "../shared/bounded-tool-output.js";
-import { estimateTokens } from "../shared/token-estimate.js";
+import { budgetTokens } from "../shared/token-estimate.js";
 import { countLines, MIN_TOOL_RESULT_TOKENS } from "../shared/tool-result-trim.js";
 import { isValidToolUseId, MAX_TOOL_USE_ID_UTF8_BYTES } from "../shared/tool-use-id.js";
 import type { ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
@@ -60,7 +60,7 @@ function unavailable(message: string, details?: Record<string, unknown>): { outp
 
 function boundedResponse(payload: Record<string, unknown>) {
   const output = JSON.stringify(payload);
-  return estimateTokens(output) <= MIN_TOOL_RESULT_TOKENS
+  return budgetTokens(output) <= MIN_TOOL_RESULT_TOKENS
     ? { output, isError: false }
     : unavailable("tool result response metadata exceeds the bounded payload budget");
 }
@@ -241,7 +241,7 @@ export function createReadToolResultChunkTool(): Tool {
         payloadLimited,
         chunk: window.text,
       });
-      while (estimateTokens(JSON.stringify(buildPayload())) > MIN_TOOL_RESULT_TOKENS && window.text.length > 1) {
+      while (budgetTokens(JSON.stringify(buildPayload())) > MIN_TOOL_RESULT_TOKENS && window.text.length > 1) {
         payloadLimited = true;
         window = readBoundedTextWindow(
           result.content,

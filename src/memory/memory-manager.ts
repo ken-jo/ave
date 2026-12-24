@@ -30,7 +30,7 @@ import { agentsMdEditorDocument, readAgentsMdSnapshot, restoreAgentsMdLineEnding
 import { inspectAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { projectRootEquals, projectRootKey } from "../shared/project-identity.js";
 import { discoverProjectAgentsMd, type ProjectAgentsMd } from "./project-agents-md.js";
-import { estimateTokens } from "../shared/token-estimate.js";
+import { budgetTokens } from "../shared/token-estimate.js";
 import { isRecord } from "../shared/is-record.js";
 import { escapeRegExp } from "../shared/escape-reg-exp.js";
 import { isSafeStructuralId } from "../shared/dlp-safe-id.js";
@@ -536,8 +536,8 @@ function memoryTextTerms(query: string): string[] {
 
 function truncateTextToTokenBudget(value: string, tokenBudget: number): string {
   if (tokenBudget <= 0 || value.trim() === "") return "";
-  if (estimateTokens(value) <= tokenBudget) return value;
-  const targetChars = Math.max(48, Math.floor(value.length * tokenBudget / estimateTokens(value)) - 1);
+  if (budgetTokens(value) <= tokenBudget) return value;
+  const targetChars = Math.max(48, Math.floor(value.length * tokenBudget / budgetTokens(value)) - 1);
   return `${value.slice(0, targetChars).trimEnd()}…`;
 }
 
@@ -898,21 +898,21 @@ export class MemoryManager implements PromptMemorySource {
       if (selected.length >= maxEntries) break;
       const separator = sections.length > 0 ? "\n\n---\n\n" : "";
       const existing = sections.join("\n\n---\n\n");
-      const remaining = tokenBudget - estimateTokens(existing) - estimateTokens(separator);
+      const remaining = tokenBudget - budgetTokens(existing) - budgetTokens(separator);
       if (remaining < 16) break;
       const heading = `### ${entry.title}\n`;
       const fullSection = `${heading}${this.memoryBodyForPrompt(entry)}`;
       const sectionBudget = Math.min(MAX_MEMORY_SELECTION_ENTRY_TOKENS, remaining);
-      const section = estimateTokens(fullSection) <= sectionBudget
+      const section = budgetTokens(fullSection) <= sectionBudget
         ? fullSection
-        : `${heading}${truncateTextToTokenBudget(this.memoryBodyForPrompt(entry), sectionBudget - estimateTokens(heading))}`;
-      if (section.trim() === "" || estimateTokens(section) > remaining) continue;
+        : `${heading}${truncateTextToTokenBudget(this.memoryBodyForPrompt(entry), sectionBudget - budgetTokens(heading))}`;
+      if (section.trim() === "" || budgetTokens(section) > remaining) continue;
       selected.push(entry);
       sections.push(section);
     }
 
     const context = sections.join("\n\n---\n\n");
-    return { entries: selected, context, usedTokens: context ? estimateTokens(context) : 0 };
+    return { entries: selected, context, usedTokens: context ? budgetTokens(context) : 0 };
   }
 
   async prepareMemoryQuery(query: string, options: Pick<MemorySelectionOptions, "previousTurns"> = {}, signal?: AbortSignal): Promise<void> {

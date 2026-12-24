@@ -311,6 +311,14 @@ describe("the safety filter on the page", () => {
     await waitFor(() => { expect(filter()).toMatchObject({ on: true, judge: { model: "far-judge" } }); });
     expect(calls.decisionModelAdd).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ consent: true, uses: ["tool-results"] }));
     expect(await screen.findByText(t("safetyFilter.judgeSends", { destination: "OpenAI (api.example.test)" }))).toBeVisible();
+    // Slow for a message, in time for a result.
+    calls.decisionModelCheck.mockResolvedValueOnce({ ok: true, latencyMs: 1_500, tooSlow: true });
+    fireEvent.click(screen.getByTestId("safety-filter-check"));
+    expect(await screen.findByText(t("agentSetup.answered", { seconds: "1.5" }))).toBeVisible();
+    calls.decisionModelCheck.mockResolvedValueOnce({ ok: true, latencyMs: 2_400, tooSlow: true });
+    fireEvent.click(screen.getByTestId("safety-filter-check"));
+    expect(await screen.findByText(t("safetyFilter.tooSlow", { seconds: "2.4", limit: 2 }))).toBeVisible();
+    expect(screen.getByText(t("safetyFilter.uncheckedDetail", { limit: 2 }))).toBeVisible();
     // It judges tool results only: the choice by task has no judge from it.
     expect(screen.getByTestId("agent-setup-judge")).toHaveTextContent(t("agentSetup.choose"));
     fireEvent.click(screen.getByTestId("safety-filter-on"));
