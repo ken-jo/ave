@@ -20,6 +20,7 @@ import { launchBaseEnv, windowsProfileEnv } from "./windows-e2e-profile.js";
 import { ownSeededWindowsHome } from "./seeded-home-owner.js";
 export { withNativeFocusDiagnostics } from "./native-focus.js";
 import { resolveE2eExecutable } from "./background-electron.js";
+import { reportElectronQuit } from "./electron-quit-report.js";
 import { sendRendererEvent, withPageWindow } from "./renderer-events.js";
 import { excludeExitingTestIds } from "./live-locator.js";
 
@@ -427,6 +428,7 @@ export async function quitElectron(app: ElectronApplication): Promise<void> {
   if (!child) throw new Error("The native process was not registered at launch");
   const closed = closedElectronProcesses.has(child) ? Promise.resolve() : once(child, "close").then(() => {});
   const isRunning = child.exitCode === null && child.signalCode === null;
+  if (!closedElectronProcesses.has(child)) reportElectronQuit(child);
   // Explicitly terminated fixtures still drain inherited pipes without reopening disposed automation.
   if (!isRunning) {
     await closed;

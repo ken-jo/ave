@@ -1516,6 +1516,24 @@ describe("vendor /models paged listings", () => {
     ]);
   });
 
+  it("carries whether a row states that reasoning can be switched off", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => json({ data: [
+      { id: "lab/always", reasoning: { mandatory: true, supported_efforts: ["high", "low"] } },
+      { id: "lab/optional", reasoning: { mandatory: false } },
+      { id: "lab/levels", reasoning: { supported_efforts: ["high", "none"] } },
+      { id: "lab/other-levels", reasoning: { supported_efforts: ["high", "low"] } },
+      { id: "lab/silent" },
+    ] }));
+    const result = await listLlmModelsFromSettings(
+      makeSettingsService({ provider: "openrouter", baseUrl: "https://openrouter.ai/api/v1", secret: "fixture-key" }) as never,
+      { vendor: "openrouter" },
+      guardedFetchOptions(fetchImpl),
+    );
+    expect(result.ok && Object.fromEntries((result.modelEntries ?? []).map((entry) => [entry.id, entry.reasoningCanBeOff]))).toEqual({
+      "lab/always": false, "lab/optional": true, "lab/levels": true, "lab/other-levels": false, "lab/silent": undefined,
+    });
+  });
+
   it("uses x-goog-api-key, keeps only generateContent models, and strips models/", async () => {
     const fetchImpl = vi.fn<typeof fetch>(async (input) => {
       const url = new URL(String(input));
