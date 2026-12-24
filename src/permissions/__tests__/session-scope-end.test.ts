@@ -1,3 +1,5 @@
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
+import type { ToolTrustOrigin } from "../../tools/types.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -117,6 +119,27 @@ describe("ending a conversation's session scope", () => {
     expect(decision("child-2")).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
     endSessionScopedPermissions("root", manager);
     expect(decision("child-1")).toMatchObject({ decision: "ask", reasonCode: "sandbox-unavailable" });
+  });
+
+  it("keeps a floor grant given over a remote connection with that connection", () => {
+    const manager = new PermissionManager(join(dir, "permissions.json"));
+    manager.setMode("allow");
+    const plan = buildHostShellExecutionPlan({ platform: "linux", requestedSandbox: true, executionMode: "host",
+      activeCapability: { kind: "none", confidence: "verified", platform: "linux", reason: "unavailable" }, unavailableSandboxRequiresAsk: true });
+    const [laptop, later, phone] = [remoteConnectionFixture(), remoteConnectionFixture({ share: "later" }), remoteConnectionFixture({ phone: true })];
+    const decision = (connection?: ReturnType<typeof remoteConnectionFixture>, trustOrigin: ToolTrustOrigin = "llm-tool-arg", sessionId = "root") =>
+      manager.checkDetailed("bash", "builtin", "shell", null, { ...plain("printf ready", sessionId), hostShellExecutionPlan: plan, trustOrigin,
+        ...(connection && { remoteControllerAuthority: connection.in(sessionId) }) }).reasonCode;
+    manager.addFloorSessionGrant("root", { code: "sandbox-unavailable" }, laptop.authority);
+    expect(decision(laptop)).toBe("floor-session-allow");
+    expect([decision(), decision(later), decision(phone), decision(laptop, "llm-tool-arg", "other"), decision(laptop, "file-content"), decision(laptop, "agent-message")])
+      .toEqual(Array(6).fill("sandbox-unavailable"));
+    const bound = laptop.in("root");
+    laptop.pairing.current = false;
+    expect(manager.checkDetailed("bash", "builtin", "shell", null, { ...plain("printf ready", "root"), hostShellExecutionPlan: plan, remoteControllerAuthority: bound }).decision).toBe("deny");
+    laptop.pairing.current = true;
+    endSessionScopedPermissions("root", manager);
+    expect(decision(laptop)).toBe("sandbox-unavailable");
   });
 
   it("ends the whole tree when its root conversation is deleted", async () => {

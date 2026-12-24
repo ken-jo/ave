@@ -98,8 +98,8 @@ export interface OwnComputerAuthority {
 export type RemoteControllerAuthority = TailnetControllerAuthority | PlatformBridgeAuthority | OwnComputerAuthority;
 
 /** The person there answers cards as at this computer (docs/architecture/permission-decision-tree.md, owner decision 2026-12-24). */
-export function isRemoteConnection(authority: RemoteControllerAuthority | undefined): boolean {
-  return authority?.kind === "tailnet-controller" && authority.remoteConnection === true;
+export function isRemoteConnection(authority: RemoteControllerAuthority | undefined): authority is TailnetControllerAuthority & { readonly pairedShare: TailnetPairingShareBinding } {
+  return authority?.kind === "tailnet-controller" && authority.remoteConnection === true && authority.pairedShare !== undefined;
 }
 
 /** Input origins of a remote user; none of them counts without its bound authority. */
@@ -271,7 +271,7 @@ export function isUserKeyboardOrigin(origin: ChatInputOrigin): boolean {
 
 /** A tool invocation's trust origin carries no content provenance: the arguments are the model's own (`llm-tool-arg`) or the user's
  * keyboard. Any staged, agent, file or surface origin is a taint. */
-export function isUntaintedToolTrustOrigin(origin: ChatInputOrigin): origin is "llm-tool-arg" | "user-keyboard" {
+export function isUntaintedToolTrustOrigin(origin: string): origin is "llm-tool-arg" | "user-keyboard" {
   return origin === "llm-tool-arg" || origin === "user-keyboard";
 }
 

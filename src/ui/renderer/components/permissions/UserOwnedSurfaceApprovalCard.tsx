@@ -103,7 +103,7 @@ export function UserOwnedSurfaceApprovalCard({ request, conversationLabel, inter
       <form className="flex shrink-0 flex-col gap-2" data-testid="user-owned-surface-choice-form" onSubmit={(event) => { event.preventDefault(); answer(true); }}>
         <fieldset disabled={disabled} className="flex flex-col gap-1.5">
           <legend className="mb-1 text-micro font-medium">{t("toolApprovalDialog.surfaceTitle")}</legend>
-          {request.onceOnly ? null : <>
+          {request.lastingAllow ? null : <>
             <label className="flex items-start gap-2 text-body-sm">
               <input type="radio" name={`surface-${request.id}`} value="allow" checked={selection === "allow"} onChange={() => setSelection("allow")} data-testid="user-owned-surface-allow" />
               <span>{t("toolApprovalDialog.surfaceAllow")}<span className="sr-only">{t("toolApprovalDialog.surfaceAllowDescription")}</span></span>

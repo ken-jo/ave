@@ -1,4 +1,6 @@
 import { updateApprovalSurface } from "../../../permissions/approval-surface-registry.js";
+import { remoteConnectionFixture } from "../../../__tests__/support/remote-connection.js";
+import type { RemoteControllerAuthority } from "../../../shared/chat-origin.js";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { choiceOutcomeText, describeChoiceOutcome } from "../../../ui/renderer/components/permissions/approval-choice-outcome.js";
 import { conversationAskDecisionModel, exactDecisionModel, networkAnswer, networkDecisionModel, shellDecisionModel } from "../../../ui/renderer/components/permissions/approval-decision.js";
@@ -266,10 +268,10 @@ describe("live native approval ownership", () => {
         }),
       },
     }));
-    const runTerminal = (turnId: string, command: string) =>
+    const runTerminal = (turnId: string, command: string, remoteControllerAuthority?: RemoteControllerAuthority) =>
       f.executeAll([{ id: turnId, name: "terminal_run", input: { command, waitSeconds: 0 } }], {
         sessionId: SESSION_ID, executionCwd: cwd,
-        permissionContext: userPermissionContext({ trustOrigin: "llm-tool-arg", additionalDirectories: [cwd] }),
+        permissionContext: userPermissionContext({ trustOrigin: "llm-tool-arg", additionalDirectories: [cwd], ...(remoteControllerAuthority && { remoteControllerAuthority }) }),
       });
     const recordTerminalWaiver = (card: ApprovalRequest) => Promise.resolve(invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
       requestId: card.id, args: JSON.stringify(card.args), decision: "allow", scope: "session",
@@ -1372,7 +1374,7 @@ describe("live native approval ownership", () => {
     await f.waitForCard();
     const card = shownAs(f, request.id, { executionPlan: { sandboxed: true } as ApprovalRequest["executionPlan"] });
     expect(card).toMatchObject({ offeredRulesOnly: true });
-    expect(card.onceOnly).toBeUndefined();
+    expect(card.lastingAllow).toBeUndefined();
     const save = (rule: object) => invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
       requestId: request.id, args: JSON.stringify(request.args), scope: "persistent", verdictAtApproval: "low",
       rule: { action: "allow", scope: "always", ...rule }, intent: { inputOrigin: "user-keyboard", userActivation: true },
@@ -1394,7 +1396,7 @@ describe("live native approval ownership", () => {
     const { request } = f.queueCard({ toolName: "bash", toolCategory: "shell", args: { command: "git status" } });
     await f.waitForCard();
     const card = shownAs(f, request.id, { shellRule: { ...(await f.waitForCard()).shellRule, ...rule } as ApprovalRequest["shellRule"] });
-    expect(card.onceOnly).toBe(true);
+    expect(card.lastingAllow).toBe("none");
     for (const scope of ["session", "run", "project", "always", undefined]) {
       await expect(invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
         requestId: request.id, args: JSON.stringify(request.args), scope: scope === "session" || scope === "run" ? scope : "persistent",
@@ -1410,12 +1412,12 @@ describe("live native approval ownership", () => {
     expect(f.gate.pendingCount).toBe(0);
   });
 
-  it("does not let a paired computer turn isolation off for a conversation", async () => {
+  it("does not let a paired computer turn isolation off for a turn started at this one", async () => {
     const f = await terminalFloorSubject();
     showOnPairedComputer(f.windowA);
     const run = runWithHostTerminalTurn({ sessionId: SESSION_ID, turnId: "from-afar" }, () => f.runTerminal("from-afar", "printf ready"));
     const card = await f.waitForCard();
-    expect(card).toMatchObject({ onceOnly: true, shellRule: { floorSessionOnly: true } });
+    expect(card).toMatchObject({ lastingAllow: "none", shellRule: { floorSessionOnly: true } });
     await expect(invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
       requestId: card.id, args: JSON.stringify(card.args), scope: "session", verdictAtApproval: card.reviewerVerdict?.level ?? "high",
       rule: { action: "allow", scope: "session" }, intent: { inputOrigin: "user-keyboard", userActivation: true },
@@ -1424,6 +1426,38 @@ describe("live native approval ownership", () => {
     await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), allowOnceCardAnswer(card));
     await run;
     expect(f.write).toHaveBeenCalled();
+  });
+
+  it("lets the person allow it for a conversation that they opened over the remote connection, as long as that lasts", async () => {
+    const f = await terminalFloorSubject();
+    showOnPairedComputer(f.windowA);
+    const laptop = remoteConnectionFixture();
+    const from = (turnId: string, connection = laptop) => runWithHostTerminalTurn({ sessionId: SESSION_ID, turnId },
+      () => f.runTerminal(turnId, "printf ready", connection.in(SESSION_ID)));
+    const first = from("first");
+    const card = await f.waitForCard();
+    expect(card).toMatchObject({ lastingAllow: "conversation", shellRule: { floorSessionOnly: true } });
+    const record = (scope: string, rule: object) => invoke(PERMISSIONS.userApprovalRecord, frameEvent(f.windowA), {
+      requestId: card.id, args: JSON.stringify(card.args), scope, verdictAtApproval: card.reviewerVerdict?.level ?? "high",
+      rule, intent: { inputOrigin: "user-keyboard", userActivation: true },
+    });
+    for (const [scope, rule] of [["persistent", { action: "allow", scope: "project" }], ["persistent", { action: "allow", scope: "always" }],
+      ["run", { action: "allow", scope: "run" }], ["session", { action: "allow", scope: "always" }], ["session", { action: "allow", scope: "session", pattern: "Bash(printf *)" }]] as const) {
+      await expect(record(scope, rule), JSON.stringify(rule)).resolves.toMatchObject({ ok: false, error: "only-at-this-computer" });
+    }
+    await expect(f.recordTerminalWaiver(card)).resolves.toMatchObject({ ok: true });
+    await invoke(PERMISSIONS.approvalRespond, frameEvent(f.windowA), allowOnceCardAnswer(card));
+    await first;
+    await from("second");
+    expect(f.write).toHaveBeenCalledTimes(2);
+    expect(f.gate.pendingCount).toBe(0);
+    // The connection ended and another one opened the conversation again.
+    laptop.pairing.current = false;
+    const later = from("third", remoteConnectionFixture({ share: "later" }));
+    await vi.waitFor(() => expect(f.gate.pendingCount).toBe(1));
+    expect(f.write).toHaveBeenCalledTimes(2);
+    f.gate.disposeAll();
+    await later;
   });
 
   it("lets only the current owner persist the host-derived exact shell rule", async () => {

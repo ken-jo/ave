@@ -1,4 +1,5 @@
 // The answers an approval card may turn into a saved rule: a refused save must leave every rule scope as it was.
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -96,10 +97,13 @@ describe("allowing one shell command for the conversation", () => {
     shellConversationGrant: { subject: "command-subject", policyEpoch: manager.getPolicyEpoch() }, ...rest,
   }) as unknown as Snapshot;
 
-  it("records the grant for the card's own command and conversation", async () => {
+  it.each([
+    ["this computer", {}, undefined],
+    ["a remote connection", { remoteConnection: remoteConnectionFixture().authority }, expect.objectContaining({ remoteConnection: true })],
+  ])("records the grant for the card's own command and conversation, held by %s", async (_holder, rest, controller) => {
     const add = vi.spyOn(manager, "addShellConversationGrant");
-    expect(await saveApprovalCardRule(card(), choice, SESSION, manager)).toMatchObject({ ok: true, scope: "session" });
-    expect(add).toHaveBeenCalledExactlyOnceWith("chat", "command-subject");
+    expect(await saveApprovalCardRule(card(rest), choice, SESSION, manager)).toMatchObject({ ok: true, scope: "session" });
+    expect(add).toHaveBeenCalledExactlyOnceWith("chat", "command-subject", controller);
   });
 
   it.each([
@@ -168,7 +172,7 @@ describe("saving a rule from a shell card", () => {
     const floorSessionGrant = { code: "sandbox-unavailable", policyEpoch: manager.getPolicyEpoch(), plan };
     const save = () => saveApprovalCardRule(card({}, { floorSessionGrant }), { action: "allow", scope: "session" }, SESSION, manager);
     expect(await save()).toMatchObject({ ok: true, pattern: "sandbox-unavailable" });
-    expect(add).toHaveBeenCalledExactlyOnceWith("chat", floorSessionGrant);
+    expect(add).toHaveBeenCalledExactlyOnceWith("chat", floorSessionGrant, undefined);
 
     await manager.addAlwaysDeniedPersist("bash");
     expect(await save()).toMatchObject({ ok: false, error: "rule-save-failed" });

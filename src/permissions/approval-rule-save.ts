@@ -170,7 +170,7 @@ export function planApprovalCardRule(
         await refreshApprovalPersistence(authority);
         assertApprovalPersistenceCurrent(authority);
         assertFloorGrantCurrent();
-        if (!checkOnly) permissionManager.addFloorSessionGrant(sessionId, floorGrant);
+        if (!checkOnly) permissionManager.addFloorSessionGrant(sessionId, floorGrant, snapshot.remoteConnection);
       } catch (error) {
         if (error instanceof ProjectRuleScopeChangedError) return fail("project-scope-changed");
         return fail("rule-save-failed", errorMessage(error));
@@ -195,7 +195,7 @@ export function planApprovalCardRule(
         await refreshApprovalPersistence(authority);
         assertConversationGrantCurrent();
         assertApprovalPersistenceCurrent(authority);
-        if (!checkOnly) permissionManager.addShellConversationGrant(sessionId, conversationGrant.subject);
+        if (!checkOnly) permissionManager.addShellConversationGrant(sessionId, conversationGrant.subject, snapshot.remoteConnection);
       } catch (error) {
         if (error instanceof ProjectRuleScopeChangedError) return fail("project-scope-changed");
         return fail("rule-save-failed", errorMessage(error));

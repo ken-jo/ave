@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   offeredRulesOnly,
-  onceOnly,
+  withoutIsolationFromAfar,
   allowMenuChoices,
   allowRefusalKey,
   defaultAllowChoice,
@@ -54,7 +54,16 @@ describe("approval decision models", () => {
     shell({ conversationAllowed: true }), shell({ floorSessionOnly: true }),
     shell({ exactRule: "GitBash(git status)", gitBashPrefixRule: "GitBashPrefix(git status)", conversationAllowed: true }),
   ])("without isolation a paired computer is offered no lasting allow", (rule) => {
-    expect(offeredChoices(onceOnly(shellDecisionModel(rule))).filter((choice) => choice !== "deny-always")).toEqual([]);
+    expect(offeredChoices(withoutIsolationFromAfar(shellDecisionModel(rule), "none")).filter((choice) => choice !== "deny-always")).toEqual([]);
+  });
+
+  it.each([
+    ["a waiver", shell({ floorSessionOnly: true })],
+    ["a Git Bash command", shell({ exactRule: "GitBash(git status)", gitBashPrefixRule: "GitBashPrefix(git status)", conversationAllowed: true })],
+  ])("a conversation opened from there is offered %s for the conversation and no rule", (_name, rule) => {
+    const model = withoutIsolationFromAfar(shellDecisionModel(rule), "conversation");
+    expect(offeredChoices(model).filter((choice) => choice !== "deny-always")).toEqual(["allow-session"]);
+    expect(defaultAllowChoice(model)).toBe("allow-session");
   });
 
   it("offers only the two project saves on a Git Bash rule card", () => {

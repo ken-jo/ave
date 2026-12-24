@@ -108,10 +108,10 @@ export function offeredRulesOnly(model: ApprovalDecisionModel): ApprovalDecision
   return { ...model, options };
 }
 
-/** A command that runs without isolation, on a paired computer: refusals may last, an allow is for this once. */
-export function onceOnly(model: ApprovalDecisionModel): ApprovalDecisionModel {
+/** A command that runs without isolation, on a paired computer: refusals may last, an allow is for this once or, where offered, this conversation. */
+export function withoutIsolationFromAfar(model: ApprovalDecisionModel, lasting: "none" | "conversation"): ApprovalDecisionModel {
   const options = Object.fromEntries(Object.entries(model.options).map(([choice, option]) => [choice,
-    choice === "deny-always" ? option : refused("toolApprovalDialog.persistentUnavailableOneShot", option.labelKey),
+    choice === "deny-always" || (lasting === "conversation" && choice === "allow-session") ? option : refused("toolApprovalDialog.persistentUnavailableOneShot", option.labelKey),
   ])) as ApprovalDecisionModel["options"];
   return { ...model, options };
 }

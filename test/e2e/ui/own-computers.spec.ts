@@ -348,18 +348,24 @@ test("one computer works in the other: conversation, card, terminal, a broken li
       expect(await readFile(outside, "utf8")).toBe("written there\n");
       await expect(there.getByText(/승인에 답하지 않아/u)).toHaveCount(0);
       if (process.platform === "win32") {
-        // Git Bash runs without isolation, which is allowed there for one command only.
+        // Git Bash runs without isolation, which is allowed there once or for the conversation, and by no saved rule.
         await say("Run Git Bash");
         await expect(there.getByRole("button", { name: "한 번만 허용" })).toBeEnabled();
-        await expect(there.getByRole("button", { name: /항상 허용/u })).toBeDisabled();
+        const forConversation = there.getByRole("button", { name: "이번 대화 동안 허용" });
+        await expect(forConversation).toBeEnabled();
         const more = there.getByRole("button", { name: "허용 선택지 더 보기" });
         await more.click();
-        await expect(there.getByRole("menuitem").first()).toBeVisible();
-        for (const choice of await there.getByRole("menuitem").all()) await expect(choice).toHaveAttribute("aria-disabled", "true");
+        await expect(there.getByTestId("approval-choice-allow-session")).not.toHaveAttribute("aria-disabled", "true");
+        for (const choice of await there.getByRole("menuitem").all()) {
+          if (await choice.getAttribute("data-testid") !== "approval-choice-allow-session") await expect(choice).toHaveAttribute("aria-disabled", "true");
+        }
         await more.click();
         await expect(there.getByRole("menuitem")).toHaveCount(0);
-        await there.getByRole("button", { name: "한 번만 허용" }).click();
-        await expect(there.getByText("Git Bash has answered.")).toBeVisible();
+        await forConversation.click();
+        await expect(there.getByText("Git Bash has answered.")).toHaveCount(1);
+        // The same command again: no card.
+        await say("Run Git Bash");
+        await expect(there.getByText("Git Bash has answered.")).toHaveCount(2);
       }
       // What stays at the office says so.
       await there.getByTestId("iab-attach-button").click();

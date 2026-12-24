@@ -1102,9 +1102,10 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const authorityUnavailable = { ok: false, error: "no-such-request", message: "Approval authority is unavailable" } as const;
     if (!capturedAuthority) return authorityUnavailable;
     const rulePayload = body.rule === undefined ? undefined : payloadRecord(body.rule);
-    // The card there offers neither; see `cardFor` in the approval gate.
-    if (isRemoteSurface(surface) && (rulePayload?.pattern !== undefined
-      || (decision === "allow" && approvalGate.allowsOnceOnly(requestId, surface)))) {
+    // The card there offers none of these; see `cardFor` in the approval gate.
+    const lastingAllow = isRemoteSurface(surface) && decision === "allow" ? approvalGate.lastingAllow(requestId, surface) : undefined;
+    if (isRemoteSurface(surface) && (rulePayload?.pattern !== undefined || lastingAllow === "none"
+      || (lastingAllow === "conversation" && (scope !== "session" || rulePayload?.scope !== "session")))) {
       return { ok: false, error: "only-at-this-computer", message: "This choice is made at the computer itself" };
     }
     const isShellRuleSave = rulePayload !== undefined && snapshot.shellRule !== undefined;

@@ -47,6 +47,7 @@ import {
   makeTestPolicy,
 
 } from "./test-helpers.js";
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { sentApprovalCards } from "../../__tests__/test-helpers.js";
 import { setLocale, t } from "../../i18n/runtime.js";
 import { loadLocaleMessages } from "../../i18n/messages/index.js";
@@ -2157,14 +2158,11 @@ describe("a conversation shown on a paired computer", () => {
     expect(answerer(await waiting, "from-afar")).toBe("paired-computer");
   });
 
-  const controller = { kind: "tailnet-controller" as const, actorId: "tailnet:digest" as const,
-    pairedShare: { pairingId: "pair", pairingEpoch: 1, shareId: "share", shareEpoch: 1, scope: "scope" },
-    pairedShareGuard: { isCurrent: () => true, refreshCurrent: async () => true } };
   /** A host command on Windows: in Git Bash beside working isolation, or in either shell without any. */
   function hostCommand(toolName: "bash" | "powershell", authority: RemoteControllerAuthority | undefined): RequestInput {
     const gitBash = toolName === "bash";
     const plan = buildHostShellExecutionPlan({
-      platform: "win32", requestedSandbox: true, ...(gitBash && { shellSubstrate: "mxc" as const }),
+      platform: "win32", requestedSandbox: true, ...(gitBash && { shellSubstrate: "mxc" as const, homePrivacyVerified: true }),
       activeCapability: gitBash
         ? { kind: "os-sandbox", confidence: "verified", platform: "win32", reason: "fixture", confines: { filesystem: true, process: true, network: true } }
         : { kind: "none", confidence: "verified", platform: "win32", reason: "fixture", confines: { filesystem: false, process: false, network: false } },
@@ -2187,17 +2185,33 @@ describe("a conversation shown on a paired computer", () => {
 
   it.each(["bash", "powershell"] as const)("asks there for a %s command that runs without isolation, once only", async (toolName) => {
     const { desk, laptop, gate, answer, away } = setup();
-    const waiting = gate.requestAndWait(hostCommand(toolName, { ...controller, remoteConnection: true }));
+    const waiting = gate.requestAndWait(hostCommand(toolName, remoteConnectionFixture().authority));
     const [card] = sentApprovalCards<ApprovalRequest>(laptop);
-    expect(card).toMatchObject({ id: "host-command", onceOnly: true });
+    expect(card).toMatchObject({ id: "host-command", lastingAllow: "none" });
     expect(sentApprovalCards(desk)).toEqual([]);
-    expect(gate.allowsOnceOnly("host-command", away)).toBe(true);
+    expect(gate.lastingAllow("host-command", away)).toBe("none");
     await answer(away, card);
     await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
   });
 
+  it.each([
+    ["the person's own turn", {}, "conversation"],
+    ["a turn that read a page", { trustOrigin: "file-content" }, "none"],
+    ["a turn that carries another agent's words", { trustOrigin: "agent-message" }, "none"],
+    ["a turn started at the office", { remoteControllerAuthority: undefined, trustOrigin: "llm-tool-arg" }, "none"],
+  ] as const)("offers the conversation allow of a Git Bash command there for %s", async (_turn, change, lastingAllow) => {
+    const { laptop, gate, answer, away } = setup();
+    const waiting = gate.requestAndWait({ ...hostCommand("bash", remoteConnectionFixture().authority), trustOrigin: "llm-tool-arg",
+      shellConversationSubject: "subject", shellConversationPolicyEpoch: "epoch", gitBashRuleEnvironment: {}, ...change });
+    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
+    expect(card).toMatchObject({ lastingAllow, shellRule: { conversationAllowed: true } });
+    expect(gate.lastingAllow("host-command", away)).toBe(lastingAllow);
+    await answer(away, card);
+    await waiting;
+  });
+
   it.each<[string, RemoteControllerAuthority | undefined]>([
-    ["a phone", controller],
+    ["a phone", remoteConnectionFixture({ phone: true }).authority],
     ["a chat bridge", makePlatformBridgeAuthority()],
     ["a job of another computer", { kind: "own-computer", actorId: "own-computer:laptop", computer: "laptop", isCurrent: () => true }],
     ["a remote origin without its authority", undefined],

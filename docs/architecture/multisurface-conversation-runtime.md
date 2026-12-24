@@ -423,8 +423,11 @@ come down one stream. Both pass a hidden window of the opened computer
   on the opening computer only, and an answer is recorded as `paired-computer`. What
   an answer remembers means the same as at the desk, with two exceptions (`cardFor` in
   the gate): a card saves only the rule it offers, and a command that its plan does not
-  prove isolated is allowed once, whatever kind of card it has: no rule, no
-  conversation, no standing leave to type into a terminal. A request that belongs to no
+  prove isolated is allowed once or, where the card at the desk offers it, for this
+  conversation: no rule and no standing leave to type into a terminal. The connection
+  holds that conversation allow (`shellGrantHolder` in the permission manager), so it
+  ends with the connection, and only a turn that the person started over it can give
+  or use it. A request that belongs to no
   conversation, such as a change of the permission mode, asks at the opened computer,
   and so does the start of an extension without isolation. The tile that waits for
   such a card says so, also for input that an MCP server asks for during its turn
