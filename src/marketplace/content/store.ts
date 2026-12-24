@@ -494,7 +494,8 @@ export class ContentStore {
         await this.ledger.collectLeftover(entry);
         return { action, entry };
       } catch (error) {
-        const discarded = admission && await this.discardRefused(entry);
+        // A refused repair keeps its intent, so that the next attempt can finish it.
+        const discarded = admission && !admission.repairBasis && await this.discardRefused(entry);
         const retained = discarded && !this.ledger.selectionDurable
           || this.ledger.list(entry.kind, undefined, "retained").some((row) => row.origin.installId === installId);
         if (!retained) {
@@ -642,7 +643,7 @@ export class ContentStore {
           await select?.();
         }
       } catch (error) {
-        if (removal) await this.discardRefused(removal);
+        if (removal && !admission?.repairBasis) await this.discardRefused(removal);
         throw error;
       }
       if (!entry || admission || !this.ledger.selectionDurable) return target;

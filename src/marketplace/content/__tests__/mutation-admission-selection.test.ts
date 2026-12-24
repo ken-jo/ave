@@ -161,11 +161,14 @@ describe("installed content mutation admission", () => {
     expect(reopened.get("features")?.onboardingCompleted).toBe(true);
     expect(reopened.get("marketplace").autoUpdate).toBe(false);
     expect(reopened.get("marketplace").installedProviderPresets).toEqual([]);
-    expect(reopened.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable" });
+    // The settings are readable again and select nothing; the provider is withheld by its name.
+    expect(reopened.getSavedMarketplaceContentSelection()).toMatchObject({ status: "verified", selections: {} });
     expect(await reopened.hasStoredSecret(credential)).toBe(false);
     expect(await reopened.getSecret(credential)).toBeNull();
     const withheld = await makeRuntime(reopened);
     expect(withheld.store.list()).toEqual([]);
+    expect((await withheld.store.load()).loaded).toEqual([]);
+    expect(withheld.store.lifecycle()).toMatchObject([{ state: "withheld-ambiguous", target: { name: entry.name } }]);
     await expect(withheld.store.install(stagedProvider())).rejects.toThrow("recovery");
     await expect(reopened.installMarketplaceProviderPreset(PROVIDER_PRESET)).rejects.toThrow("recovery");
     expect(readFileSync(ledgerPath)).toEqual(ledger);
