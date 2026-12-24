@@ -7,7 +7,9 @@ import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { errorMessage } from "../shared/error-message.js";
 import { CAPABILITY_BACKGROUND_CALL_LLM, CAPABILITY_BACKGROUND_SPAWN_WORKER } from "./capabilities.js";
 import { getDeclaredAlertKinds, getDeclaredSuggestionSources } from "./runtime/manifest-validation.js";
-import type { PluginManifest, PluginRegistryTrust } from "./types.js";
+import type { PluginBackgroundWork } from "../shared/plugin-background-work.js";
+import { flattenAgentPluginsManifest } from "./public-contract.js";
+import type { PluginManifest, PluginRegistryEntryOrigin, PluginRegistryTrust } from "./types.js";
 
 const log = createLogger("plugin-background-effects");
 
@@ -37,7 +39,21 @@ export function declaredBackgroundEffects(manifest: PluginManifest): PluginBackg
   };
 }
 
-/** A plugin that declares nothing beyond its own storage gets no card; it still writes that storage. */
+/** The same declaration for a person to read: hosts as the scope hashes them, plus the labels and reason that carry no authority. */
+export function declaredBackgroundWork(manifest: PluginManifest): PluginBackgroundWork {
+  const effects = declaredBackgroundEffects(manifest);
+  const reason = manifest.networkAccess?.reasoning?.trim();
+  return {
+    networkHosts: [...effects.networkDestinations],
+    networkReason: effects.networkDestinations.length > 0 && reason ? reason : null,
+    alerts: getDeclaredAlertKinds(manifest, manifest.id).map(({ id, label }) => ({ id, label })),
+    suggestions: [...effects.suggestionSources],
+    llm: effects.llm,
+    workers: effects.workers,
+  };
+}
+
+/** A plugin that declares nothing beyond its own storage has nothing to allow; it still writes that storage. */
 function hasBackgroundEffects(effects: PluginBackgroundEffects): boolean {
   return effects.networkDestinations.length > 0 || effects.alertKinds.length > 0 || effects.suggestionSources.length > 0
     || effects.llm || effects.workers;
@@ -57,10 +73,16 @@ export function backgroundEffectScopeSha256(effects: PluginBackgroundEffects): s
   return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
+type PackageSource = Pick<PluginRegistryEntryOrigin, "sourceOrigin" | "sourceId" | "packagePath">;
+
+function packageSource(origin: PackageSource): string {
+  return JSON.stringify(["source", origin.sourceOrigin, origin.sourceId, origin.packagePath]);
+}
+
 /** The install source the host pinned in the registry; commit and version are left out so an update keeps it. */
 function backgroundEffectSource(entry: PluginRegistryTrust | undefined): string | null {
   const origin = entry?.origin;
-  if (origin) return JSON.stringify(["source", origin.sourceOrigin, origin.sourceId, origin.packagePath]);
+  if (origin) return packageSource(origin);
   // A dev install pins no folder, only the manifest it installed, so each reinstalled manifest asks again.
   if (entry?.installSource === "local-dev" && entry.manifestSha256) return JSON.stringify(["local-dev", entry.manifestSha256]);
   return null;
@@ -71,14 +93,15 @@ export function registryInstallStamp(entry: PluginRegistryTrust | undefined): st
   return entry?.origin?.installedAt ?? entry?.installedAt ?? null;
 }
 
-/** The (plugin, install source, scope hash) an approval binds to; the IPC review and the gate derive it here alike. */
+/** The (plugin, install source, scope hash) an approval binds to; the install review, the settings review and the gate derive it here alike. */
 export interface PluginBackgroundEffectSubject {
   readonly pluginId: string;
   readonly source: string | null;
   readonly scopeSha256: string;
   readonly effects: PluginBackgroundEffects;
+  readonly work: PluginBackgroundWork;
   readonly declared: boolean;
-  /** Names the source and scope a card showed, so an approval binds only if both are still current. */
+  /** Names the source and scope a person was shown, so an approval binds only if both are still current. */
   readonly reviewSha256: string;
   /** The registry stamp of this install; a reinstall writes a new one, and so does an update. */
   readonly installedAt: string | null;
@@ -99,10 +122,26 @@ export function backgroundEffectSubject(
     source,
     scopeSha256,
     effects,
+    work: declaredBackgroundWork(manifest),
     declared: hasBackgroundEffects(effects),
-    reviewSha256: createHash("sha256").update(JSON.stringify([manifest.id, source, scopeSha256])).digest("hex"),
+    reviewSha256: sourceReviewSha256(manifest.id, source, scopeSha256),
     installedAt: registryInstallStamp(entry),
     committed,
+  };
+}
+
+function sourceReviewSha256(pluginId: string, source: string | null, scopeSha256: string): string {
+  return createHash("sha256").update(JSON.stringify([pluginId, source, scopeSha256])).digest("hex");
+}
+
+/** The review a staged package will have once it is installed from `origin`; null when it declares nothing to allow. */
+export function stagedBackgroundReview(pluginId: string, document: unknown, origin: PackageSource): { reviewSha256: string; work: PluginBackgroundWork } | null {
+  const manifest = { ...flattenAgentPluginsManifest(document), id: pluginId } as PluginManifest;
+  const effects = declaredBackgroundEffects(manifest);
+  if (!hasBackgroundEffects(effects)) return null;
+  return {
+    reviewSha256: sourceReviewSha256(pluginId, packageSource(origin), backgroundEffectScopeSha256(effects)),
+    work: declaredBackgroundWork(manifest),
   };
 }
 
@@ -180,6 +219,8 @@ export class PluginBackgroundEffectApprovals {
   private approvals = new Map<string, ApprovalRecord>();
   private readonly subjects = new Map<string, Array<() => Promise<PluginBackgroundEffectSubject>>>();
   private readonly uninstalls = new Map<string, number>();
+  /** Installs in progress whose page showed a review and whose person pressed Install: plugin id -> that review. */
+  private readonly installConsents = new Map<string, string>();
   private unsaved = false;
   private upgradeReviewed = false;
   /** Plugins whose record this process gave or matched to a live install, so an update may move it to the new stamp. */
@@ -237,8 +278,32 @@ export class PluginBackgroundEffectApprovals {
   isApproved(subject: PluginBackgroundEffectSubject): boolean {
     const record = this.approvals.get(subject.pluginId);
     return subject.declared && subject.source !== null
-      && record?.source === subject.source && record.scopeSha256 === subject.scopeSha256
-      && (sameInstall(record, subject) || this.current.has(subject.pluginId));
+      && (this.installConsents.get(subject.pluginId) === subject.reviewSha256
+        || record?.source === subject.source && record.scopeSha256 === subject.scopeSha256
+          && (sameInstall(record, subject) || this.current.has(subject.pluginId)));
+  }
+
+  /**
+   * Runs an install the person started from a page that showed `reviewSha256`. The candidate starts before its install commits,
+   * so the consent answers for it during the install and is recorded only for the committed install that declares exactly that
+   * source and scope. Any other scope, or an install that fails, records nothing.
+   */
+  async withInstallConsent<T>(pluginId: string, reviewSha256: string, install: () => Promise<T>): Promise<T> {
+    if (this.installConsents.has(pluginId)) throw new Error(`plugin '${pluginId}' already has an install with a consent in progress`);
+    this.installConsents.set(pluginId, reviewSha256);
+    try {
+      const result = await install();
+      try {
+        const subject = await this.currentSubject(pluginId);
+        if (subject?.committed && subject.reviewSha256 === reviewSha256) this.approve(subject);
+        else log.warn({ pluginId }, "the installed background scope is not the one shown before the install; it stays unapproved");
+      } catch (error) {
+        log.warn({ pluginId, err: errorMessage(error) }, "the install consent was not recorded; the background scope stays unapproved");
+      }
+      return result;
+    } finally {
+      this.installConsents.delete(pluginId);
+    }
   }
 
   approve(subject: PluginBackgroundEffectSubject): void {

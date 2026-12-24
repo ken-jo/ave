@@ -9,6 +9,7 @@ import {
   backgroundEffectSubject,
   declaredBackgroundEffects,
   PluginBackgroundEffectApprovals,
+  stagedBackgroundReview,
   withinBackgroundScope,
 } from "../plugin-background-effects.js";
 import type { PluginManifest, PluginRegistryEntryOrigin, PluginRegistryTrust } from "../types.js";
@@ -195,6 +196,66 @@ describe("standalone targets inside the declared scope", () => {
 
   it("admits nothing for an empty scope", () => {
     expect(withinBackgroundScope(declaredBackgroundEffects(manifest()), "storage.write", "a.txt")).toBe(false);
+  });
+});
+
+describe("the background consent an install gives", () => {
+  const document = (extension: Record<string, unknown> = {}) => ({
+    name: "sample", version: "1.0.0", description: "sample",
+    extensions: { "ai.agent-connector.ave": { entry: "plugin.mjs", networkAccess: { allowedDomains: ["api.example.test"], reasoning: " Fetches digests. " }, alerts: ALERTS, ...extension } },
+  });
+
+  it("reviews a staged package under the hash its install will have, alert kinds and suggestions included", () => {
+    const review = stagedBackgroundReview("sample", document(), origin());
+    const { reviewSha256, work } = backgroundEffectSubject(declaring({ networkAccess: { allowedDomains: ["api.example.test"], reasoning: "Fetches digests." } } as Partial<PluginManifest>), marketplaceEntry());
+    expect(review).toEqual({ reviewSha256, work });
+    expect(review?.work).toEqual({
+      networkHosts: ["api.example.test"], networkReason: "Fetches digests.", alerts: [{ id: "digest", label: { en: "Morning digest" } }],
+      suggestions: ["overlay:sample-routine"], llm: false, workers: false,
+    });
+    expect(stagedBackgroundReview("sample", document(), origin({ packagePath: "plugins/other" }))?.reviewSha256).not.toBe(reviewSha256);
+    expect(stagedBackgroundReview("sample", document({ alerts: undefined }), origin())?.reviewSha256).not.toBe(reviewSha256);
+    expect(stagedBackgroundReview("sample", document({ alerts: undefined, networkAccess: undefined }), origin())).toBeNull();
+  });
+
+  it("answers for the starting candidate and is kept on disk once the same scope is committed", async () => {
+    const path = approvalsFile();
+    const approvals = new PluginBackgroundEffectApprovals(path);
+    const committed = backgroundEffectSubject(declaring(), marketplaceEntry(), true);
+    await approvals.withInstallConsent("sample", committed.reviewSha256, async () => {
+      expect(approvals.isApproved(backgroundEffectSubject(declaring(), marketplaceEntry()))).toBe(true);
+      expect(approvals.isApproved(backgroundEffectSubject(declaring({ capabilities: ["background:call-llm"] }), marketplaceEntry()))).toBe(false);
+      expect(approvals.isApproved(backgroundEffectSubject(declaring(), marketplaceEntry({ sourceId: "other-source" })))).toBe(false);
+      expect(new PluginBackgroundEffectApprovals(path).isApproved(committed)).toBe(false);
+      approvals.bindSubject("sample", async () => committed);
+    });
+    expect(new PluginBackgroundEffectApprovals(path).isApproved(committed)).toBe(true);
+  });
+
+  it("records nothing for another scope, an uncommitted install or a failed one, and keeps the earlier approval", async () => {
+    const approvals = new PluginBackgroundEffectApprovals();
+    const before = backgroundEffectSubject(declaring(), marketplaceEntry(), true);
+    approvals.approve(before);
+    const wider = backgroundEffectSubject(declaring({ capabilities: ["background:call-llm"] }), marketplaceEntry(), true);
+    approvals.bindSubject("sample", async () => wider);
+    await expect(approvals.withInstallConsent("sample", before.reviewSha256, async () => "installed")).resolves.toBe("installed");
+    expect(approvals.isApproved(wider)).toBe(false);
+    approvals.bindSubject("sample", async () => ({ ...wider, committed: false }));
+    await approvals.withInstallConsent("sample", wider.reviewSha256, async () => undefined);
+    expect(approvals.isApproved(wider)).toBe(false);
+    approvals.bindSubject("sample", async () => wider);
+    await expect(approvals.withInstallConsent("sample", wider.reviewSha256, async () => { throw new Error("download failed"); })).rejects.toThrow("download failed");
+    expect(approvals.isApproved(wider)).toBe(false);
+    expect(approvals.isApproved(before)).toBe(true);
+  });
+
+  it("leaves the install done and the scope unapproved when the approval cannot be saved", async () => {
+    const approvals = new PluginBackgroundEffectApprovals(approvalsFile());
+    const subject = backgroundEffectSubject(declaring(), marketplaceEntry(), true);
+    approvals.bindSubject("sample", async () => subject);
+    atomicWrites.fail = true;
+    await expect(approvals.withInstallConsent("sample", subject.reviewSha256, async () => "installed")).resolves.toBe("installed");
+    expect(approvals.isApproved(subject)).toBe(false);
   });
 });
 

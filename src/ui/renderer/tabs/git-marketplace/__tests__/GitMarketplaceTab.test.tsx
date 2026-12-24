@@ -473,6 +473,51 @@ describe("GitMarketplaceTab package sheet", () => {
     expect(review).toHaveTextContent("변경됨 · 스킬 · draft");
   });
 
+  const shownWork = {
+    networkHosts: ["api.example.com"], networkReason: "Sends recordings to be written down.",
+    alerts: [{ id: "summary-ready", label: { en: "Summary ready", ko: "요약 완료" } }],
+    suggestions: [], llm: true, workers: false,
+  };
+
+  it("lists what the extension does by itself above the button, says installing allows it, and installs with that review's hash", async () => {
+    const calendar = entry("team", "plugin", "calendar");
+    const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
+    const reviewSha256 = "c".repeat(64);
+    fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(calendar, { backgroundWork: { reviewSha256, work: shownWork, installed: null, allowed: false } }) });
+    fake.market.executeInstall.mockReturnValue(new Promise(() => {}));
+    const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:plugin:calendar");
+    fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
+    const work = await within(sheet).findByTestId("git-marketplace:background-work");
+    expect(work).toHaveTextContent("다음 주소로 데이터를 보냅니다api.example.com익스텐션이 밝힌 이유: Sends recordings to be written down.");
+    expect(work).toHaveTextContent("AI 모델을 사용합니다 (사용량이 나갈 수 있음)");
+    expect(work).toHaveTextContent("다음 알림을 표시합니다요약 완료");
+    expect(work).not.toHaveTextContent("보조 프로그램");
+    expect(within(work).queryByTestId("background-work:new")).toBeNull();
+    expect(within(work).getByTestId("git-marketplace:background-work:consent")).toHaveTextContent("설치하면 위 작업이 허용됩니다.");
+    const confirm = within(sheet).getByTestId("git-marketplace:confirm");
+    expect(work.compareDocumentPosition(confirm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(confirm);
+    expect(fake.market.executeInstall).toHaveBeenCalledExactlyOnceWith("plan-1", [], reviewSha256);
+  });
+
+  it("never shows one package's review in a sheet opened for another while it was being read", async () => {
+    const calendar = entry("team", "plugin", "calendar");
+    const notes = entry("team", "plugin", "notes");
+    const fake = fakeMarketplace({ sources: [team], entries: [calendar, notes] });
+    const slow = deferred<unknown>();
+    fake.market.planInstall.mockReturnValue(slow.promise);
+    const sheet = await renderPackageSheet(fake, "git-marketplace:card:team:plugin:calendar");
+    fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
+    expect(await within(sheet).findByTestId("git-marketplace:planning")).toHaveTextContent("패키지를 읽는 중…");
+    fireEvent.click(within(sheet).getByTestId("git-marketplace:sheet:close"));
+    await waitFor(() => expect(screen.queryByTestId("git-marketplace:sheet")).toBeNull());
+    fireEvent.click(within(screen.getByTestId("git-marketplace:card:team:plugin:notes")).getByTestId("git-marketplace:card:state"));
+    const other = await screen.findByTestId("git-marketplace:sheet");
+    await act(async () => slow.resolve({ ok: true, value: installPlan(calendar) }));
+    expect(within(other).queryByTestId("git-marketplace:review")).toBeNull();
+    expect(await within(other).findByTestId("git-marketplace:plan")).toBeEnabled();
+  });
+
   it("reviews the plan and installs exactly the plan it showed", async () => {
     const calendar = entry("team", "plugin", "calendar");
     const fake = fakeMarketplace({ sources: [team], entries: [calendar] });

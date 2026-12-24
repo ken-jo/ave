@@ -140,6 +140,7 @@ export function installPlan(item: CatalogEntryView, overrides: Partial<InstallPl
     rungs: [],
     notInstalled: [],
     mcp: null,
+    backgroundWork: null,
     ...overrides,
   };
 }

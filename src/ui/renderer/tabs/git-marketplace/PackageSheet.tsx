@@ -24,6 +24,7 @@ import type {
   SourceWarning,
   UpdatePlanView,
 } from "../../../../shared/git-marketplace.js";
+import { BackgroundWorkList } from "../../components/BackgroundWorkList.js";
 import { ComponentStartNotice } from "./ComponentStartNotice.js";
 import { MarketplaceProblem } from "./MarketplaceProblem.js";
 import { actionLabel, allowableWarning, exclusionLabel, kindLabel, originLabel, OTHER_SUBJECT, relativeTime, shortSha, sourceSubject, stateLabel } from "./labels.js";
@@ -161,6 +162,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
   const failureSubject = source ? sourceSubject(source) : OTHER_SUBJECT;
   const [stage, setStage] = useState<Stage>({ stage: "detail" });
   const [busy, setBusy] = useState(false);
+  const [planning, setPlanning] = useState(false);
   const [trustRewrite, setTrustRewrite] = useState(false);
   const [switchConsent, setSwitchConsent] = useState(false);
   const [removeData, setRemoveData] = useState(false);
@@ -184,6 +186,8 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
    */
   const detailGeneration = useRef(0);
   const lookupGeneration = useRef(0);
+  /** A plan is read from the package itself, which takes a while: one asked for an earlier opening never becomes this one's review. */
+  const planGeneration = useRef(0);
   /** The key whose detail the current load was refused: the Installed lookup follows the catalog for it. */
   const refusedKey = useRef<PackageKeyView | null>(null);
 
@@ -235,8 +239,10 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
   const [lastPlan, setLastPlan] = useState<{ key: PackageKeyView; options: PlanOptions } | null>(null);
 
   const plan = useCallback(async (key: PackageKeyView, options: PlanOptions = {}) => {
+    const mine = ++planGeneration.current;
     setLastPlan({ key, options });
     setBusy(true);
+    setPlanning(true);
     setApprovedMcpServers({});
     setApprovedHooks({});
     setApprovedFields({});
@@ -244,10 +250,14 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
       const result = options.update
         ? await api.planUpdate(key)
         : await api.planInstall({ ...key, ...(options.version ? { version: options.version } : {}), ...(options.switchSource ? { switchSource: true } : {}) });
+      if (mine !== planGeneration.current) return;
       if (result.ok) setStage({ stage: "review", plan: result.value });
       else setStage({ stage: "failed", failure: result, plan: null });
     } finally {
-      setBusy(false);
+      if (mine === planGeneration.current) {
+        setBusy(false);
+        setPlanning(false);
+      }
     }
   }, [api]);
 
@@ -255,6 +265,9 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
     // A new opening, or none: nothing asked for an earlier one may change the sheet.
     detailGeneration.current += 1;
     lookupGeneration.current += 1;
+    planGeneration.current += 1;
+    setBusy(false);
+    setPlanning(false);
     refusedKey.current = null;
     setInstalledRow(null);
     setLoadFailure(null);
@@ -292,9 +305,11 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
       .map(([name, server]) => ({ name, digest: server.digest }));
     if (!isUpdatePlan(reviewed)) selected.push(...(reviewed.components?.hooks ?? []).flatMap((hook, index) =>
       approvedHooks[index] ? [{ kind: "hook" as const, index, digest: hook.digest }] : []));
-    const result = selected.length > 0
-      ? await api.executeInstall(reviewed.planId, selected)
-      : await api.executeInstall(reviewed.planId);
+    // Pressing the button allows exactly the background work this review shows; main compares it with what was installed.
+    const shown = reviewed.backgroundWork?.reviewSha256;
+    const result = await (shown !== undefined
+      ? api.executeInstall(reviewed.planId, selected, shown)
+      : selected.length > 0 ? api.executeInstall(reviewed.planId, selected) : api.executeInstall(reviewed.planId));
     if (result.ok) {
       setStage({ stage: "done", result: result.value });
       onChanged();
@@ -391,6 +406,7 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
         </DialogHeader>
 
         <div className="max-h-[60vh] space-y-3 overflow-y-auto pr-1">
+          {planning && <p role="status" className="text-micro text-muted-foreground" data-testid="git-marketplace:planning">{t("gitMarketplace.review.reading")}</p>}
           {loadFailure && <MarketplaceProblem failure={loadFailure} subject={failureSubject} />}
           {stage.stage === "detail" && installedDiagnostics.length > 0 && (
             <Section title={t("gitMarketplace.mcpDiagnostic.title")}>
@@ -528,6 +544,19 @@ export function PackageSheet({ api, alertsApi, onOpenPluginSettings, target, sou
                   : t("gitMarketplace.review.boundTo", { commit: shortSha(reviewPlan.versionCommit) })} ·{" "}
                 {t("gitMarketplace.review.expiresIn", { time: `${Math.floor(expiresIn / 60)}:${String(expiresIn % 60).padStart(2, "0")}` })}
               </p>
+              {/* First in the review, so it is on screen before the button that allows it. */}
+              {reviewPlan.backgroundWork && (
+                <Section title={t("backgroundWork.title")}>
+                  <div className="space-y-2" data-testid="git-marketplace:background-work">
+                    <BackgroundWorkList work={reviewPlan.backgroundWork.work} installed={reviewPlan.backgroundWork.installed} />
+                    <p className="text-micro font-medium" data-testid="git-marketplace:background-work:consent">
+                      {t(reviewPlan.backgroundWork.allowed
+                        ? "backgroundWork.alreadyAllowed"
+                        : isUpdatePlan(reviewPlan) && reviewPlan.action.action !== "switch" ? "backgroundWork.updateAllows" : "backgroundWork.installAllows")}
+                    </p>
+                  </div>
+                </Section>
+              )}
               {isUpdatePlan(reviewPlan) && (
                 <>
                   {reviewPlan.historyRewritten && (

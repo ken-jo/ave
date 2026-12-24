@@ -3233,8 +3233,10 @@ Key boundaries:
 - extension work outside a tool call (timers, events, startup) carries no
   invocation token. It may write its own storage with no card, and the gate
   denies any storage path outside that folder. Every other gated effect needs a
-  **declared background effect** the user approved on the enable card (owner
-  decision 2026-11-23). The manifest fields define them: `hostFetch`
+  **declared background effect** the user approved (owner decision 2026-11-23).
+  Installing the extension is that approval when its page showed what it does by
+  itself (owner decision 2026-12-24); otherwise the user approves it later. The
+  manifest fields define them: `hostFetch`
   to `networkAccess.allowedDomains`; `raiseAlert` for the declared `alerts.kinds`;
   `triggerConversation` for the declared `alerts.suggestions` sources; `callLlm`
   when `capabilities` lists `background:call-llm`; and `spawnWorker` when it lists
@@ -3249,7 +3251,16 @@ Key boundaries:
   and keeps across an in-place reinstall). A version-only update keeps it and
   moves it to the update's new stamp once the registry commits that stamp and the
   update's generation publishes, so an update that rolls back keeps the old one; a
-  scope or source change asks again. The pin is the declared-scope hash (owner
+  scope or source change is unapproved again. The install and update review
+  reads the declared set from the staged package, since the catalog carries no
+  alert kinds or suggestion sources. Main holds the hash of the source and set
+  with the plan and sends it with the list. The page returns the hash it showed
+  when the user presses Install or Update. Main then records an approval only if
+  that hash, the plan's and the one derived from the committed install are the
+  same. The consent also answers for the candidate while its install runs, so
+  startup work before the commit is inside it, and a failed install records
+  nothing. An install that returns no shown hash (a default or required install,
+  an automatic update, a repair) approves nothing. The pin is the declared-scope hash (owner
   2026-12-21). Uninstall drops it and disable keeps it; boot
   also drops any approval whose extension the registry no longer names or names
   for another install (none while any entry fails to load). An approval for an

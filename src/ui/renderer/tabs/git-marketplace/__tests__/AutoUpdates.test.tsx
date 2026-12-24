@@ -687,6 +687,37 @@ describe("the update review's consent rows (§18.7.3)", () => {
     expect(fake.market.executeInstall).toHaveBeenCalledWith("plan-1", [hookConsent]);
   });
 
+  const work = { networkHosts: ["api.example.com"], networkReason: null, alerts: [], suggestions: [], llm: false, workers: false };
+
+  it("marks the background work an update adds and says updating allows it", async () => {
+    const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
+    const reviewSha256 = "c".repeat(64);
+    fake.market.planUpdate.mockResolvedValue({ ok: true, value: plan({
+      backgroundWork: { reviewSha256, work: { ...work, networkHosts: ["api.example.com", "upload.example.com"], llm: true }, installed: work, allowed: false },
+    }) });
+    fake.market.executeInstall.mockImplementation(() => new Promise(() => {}));
+    renderTab(fake);
+    const sheet = await openReview(fake);
+    const list = within(sheet).getByTestId("git-marketplace:background-work");
+    expect(within(list).getAllByTestId("background-work:new").map((badge) => badge.closest("li")?.textContent)).toEqual([
+      "upload.example.com새로 추가됨", "AI 모델을 사용합니다 (사용량이 나갈 수 있음)새로 추가됨",
+    ]);
+    expect(list).toHaveTextContent("업데이트하면 위 작업이 허용됩니다.");
+    expect(within(sheet).queryByTestId("git-marketplace:consent-unchanged")).toBeNull();
+    fireEvent.click(within(sheet).getByTestId("git-marketplace:confirm"));
+    expect(fake.market.executeInstall).toHaveBeenCalledExactlyOnceWith("plan-1", [], reviewSha256);
+  });
+
+  it("says an update that keeps the scope keeps what is allowed", async () => {
+    const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
+    fake.market.planUpdate.mockResolvedValue({ ok: true, value: plan({ backgroundWork: { reviewSha256: "c".repeat(64), work, installed: work, allowed: true } }) });
+    renderTab(fake);
+    const sheet = await openReview(fake);
+    expect(within(sheet).getByTestId("git-marketplace:background-work:consent")).toHaveTextContent("위 작업은 이미 허용되어 있습니다.");
+    expect(within(sheet).queryByTestId("background-work:new")).toBeNull();
+    expect(within(sheet).getByTestId("git-marketplace:consent-unchanged")).toBeInTheDocument();
+  });
+
   it("a code-free change is one row of non-code files and one Approve update that approves every changed component", async () => {
     const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
     fake.market.planUpdate.mockResolvedValue({ ok: true, value: plan({
