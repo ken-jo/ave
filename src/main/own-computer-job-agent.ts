@@ -47,8 +47,15 @@ function newJob(params: Record<string, unknown>): { readonly messageId: string; 
 
 type Failure = A2AErrorDefinition | A2AHostErrorDefinition | (typeof StandardJsonRpcErrorDefinition)[keyof typeof StandardJsonRpcErrorDefinition];
 
-export function createOwnComputerJobAgent(jobs: OwnComputerJobs, address: () => string | null): AnswerPeer {
+export function createOwnComputerJobAgent(jobs: OwnComputerJobs, address: () => string | null, endPermission: (computerId: string) => Promise<unknown>): AnswerPeer {
   const answer: AnswerPeer = async (peer, { method, path, body }) => {
+    // Before there is an agent to talk to: which there are, and that the sender wants none of them any more.
+    if (path === "/a2a/") {
+      if (method === "GET") return { status: 200, body: { ok: true, folders: peer.folders.map(({ id, name }) => ({ id, name })) } };
+      if (!isRecord(body) || body.leave !== true) return { status: 400, body: { ok: false, error: "bad-request" } };
+      await endPermission(peer.id);
+      return { status: 200, body: { ok: true } };
+    }
     const [, folderId, card] = PATH.exec(path) ?? [];
     const folder = peer.folders.find(({ id }) => id === folderId);
     if (!folder) return { status: 404, body: { ok: false, error: "folder-not-released" } };

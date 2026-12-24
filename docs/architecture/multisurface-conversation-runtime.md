@@ -129,10 +129,11 @@ control rather than widening the P1 controller into a general remote API.
 
 ### P2 local owner pairing and scoped sharing
 
-When `AVE_TAILNET_PAIRED_SHARING=1`, the Desktop Settings **Tailnet access**
+When `AVE_TAILNET_PAIRED_SHARING=1`, the Desktop Settings **Open this computer on a phone**
 page is the local-owner control plane. The owner can issue a one-time invitation,
 activate a claimed pairing, create an observe/control share for only the current
-main conversation, and revoke either share or pairing. A claimed invitation is
+main conversation, and revoke either share or pairing. The owner chooses how long
+a share lasts, also until they turn it off; nothing ends it after a fixed time. A claimed invitation is
 pending only: it grants no observer or controller access until the owner
 activates it and creates a scoped share. Claiming, activation and share creation require the peer actor to match the current locally verified owner; identity lookup failure refuses the operation.
 
@@ -351,8 +352,8 @@ loopback. The sharing headers are trusted on that local hop. See the
 ### Pairing two of the owner's computers
 
 Reachable only once the owner set up the Tailscale connection; without it there
-is no listener. A pairing only proves which computer asks: it permits no work,
-names no folder and grants no conversation.
+is no listener. A pairing proves which computer asks. It lets that computer
+be opened from there (below), and permits no handed-over work and no folder for it.
 
 ```text
 POST /tailnet/v4/peers/request     { publicKey, nodeId }  no key; one at a time, five in five minutes
@@ -360,6 +361,7 @@ POST /tailnet/v4/peers/confirm     { id, nonce }
 POST /tailnet/v4/peers/status      { id }
 POST /tailnet/v4/peers/withdraw    { id }
 POST /tailnet/v4/peers/self        Authorization: Bearer <key>
+POST /tailnet/v4/peers/open        Authorization: Bearer <key>
 POST /tailnet/v4/peers/leave       Authorization: Bearer <key>
 ```
 
@@ -377,6 +379,24 @@ The receiving side keeps a digest and the account in
 secret store. Each request is checked after its body arrived, so an ended key is
 refused on an open connection too. A pairing ends when either side cuts it off,
 after 30 days without use, or when the computer changes its Tailscale account.
+
+### Opening another of the owner's computers
+
+A paired computer may open this one as a work environment once the person allowed
+it here on a card that says so; the pairing record keeps that, and `open` asks
+here when it is missing (`needs-consent`). It then answers with a
+ticket: random, kept as a digest, valid once and for 60 seconds. The browser view
+goes to `/environment/enter?ticket=…`, gets a session cookie (`__Host-`, HttpOnly,
+SameSite=Strict) and is sent on to `/environment/`. The pairing key never enters a
+page.
+
+Every request below `/environment/` needs the owner account, the session, and the
+page's own origin; a POST also needs the page token, and is checked again once its
+body arrived. A GET changes nothing. A newer session
+of the same computer replaces the older one. The environment itself outlives a
+lost connection. It ends with the pairing and when sharing is switched off, which
+also ends its session and running answers. Without something to answer the
+requests, or an address of this computer, `open` says `unavailable`.
 
 ### Jobs from another of the owner's computers
 
@@ -436,10 +456,27 @@ computer. Once the job has read a file, the tree's other-principal floor asks
 about every later write as it does in a chat turn, so without a person there it
 is refused.
 
+### Work handed over from a conversation
+
+The sending computer asks each paired one at `/a2a/` which folders it may work in
+(`GET`), and gives the permission up there (`POST {"leave": true}`); one that is
+off is told at the next contact. While a computer takes work, the message box
+offers it beside this one. Only the text the owner wrote goes there, never a file,
+the conversation or memory, and nothing is stored in the conversation.
+`tailnet-sharing/given-work.json` keeps each job before it is sent, with the id
+that makes a repeated request harmless, so it is found again after a restart. The
+conversation shows it as a card with its step, its result and a way to stop it.
+The result is text of the other computer: it reaches a model here only when the
+person puts it into the message box, where it is marked as pasted text.
+
+Settings › Connections has one list for everything this computer is connected to,
+in both directions, with the work it does for others, and three tabs that only
+add and set up: remote, A2A and other connections.
+
 ## Telegram private-DM adapter
 
 Telegram is independently default OFF. The owner connects it from the desktop
-(`Settings → Connections → Remote surfaces`): the bot token is stored in the
+(`Settings → Connections → Other`): the bot token is stored in the
 encrypted secret store, updates arrive over an outbound long poll
 (`getUpdates`) owned by this process, and pairing is a one-time code the owner
 DMs to their own bot. The adapter opens no listener and no public endpoint,

@@ -730,7 +730,7 @@ export function SettingsContent({
           {/* The only tab that needs the raw target: its sections live inside
               collapsed rows, so it has to open the right one before arrival
               goes looking for the anchor. */}
-          <TabsContent data-settings-panel="remote-surfaces" forceMount={filterActive ? true : undefined} value="remote-surfaces" className={tabContentCls}><RemoteSurfacesTab api={api} sectionTarget={activeSectionTarget} /></TabsContent>
+          <TabsContent data-settings-panel="remote-surfaces" forceMount={filterActive ? true : undefined} value="remote-surfaces" className={tabContentCls}><RemoteSurfacesTab api={api} sectionTarget={activeSectionTarget} showAll={filterActive} /></TabsContent>
           <TabsContent data-settings-panel="proxy" forceMount={filterActive ? true : undefined} value="proxy" className={tabContentCls}><ProxyTab /></TabsContent>
           <TabsContent data-settings-panel="roles" forceMount={filterActive ? true : undefined} value="roles" className={tabContentCls}><RolesTab api={api} /></TabsContent>
           <TabsContent data-settings-panel="usage" forceMount={filterActive ? true : undefined} value="usage" className={tabContentCls}>

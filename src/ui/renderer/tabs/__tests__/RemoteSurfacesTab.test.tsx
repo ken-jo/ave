@@ -89,6 +89,7 @@ function makeApi(options: {
     ? { ok: false as const, error: "telegram-connection-unavailable" as const }
     : { ok: true as const }));
   const api = {
+    getAppInfo: vi.fn(async () => ({ bootLocalApi: false })), envForcedSettings: vi.fn(async () => []), onSettingsUpdated: vi.fn(() => () => undefined),
     getSettings: vi.fn(async () => ({
       marketplace: {
         installedMessagingConnections: options.installed === undefined
@@ -154,7 +155,7 @@ function makeApi(options: {
 describe("RemoteSurfacesTab", () => {
   it("puts every connection vendor on the page as exactly one row", async () => {
     const { api } = makeApi();
-    const { container } = render(<RemoteSurfacesTab api={api} />);
+    const { container } = render(<RemoteSurfacesTab api={api} showAll />);
 
     await screen.findByTestId("connection:telegram");
     const rows = [...container.querySelectorAll("[data-connection-row]")]
@@ -170,7 +171,7 @@ describe("RemoteSurfacesTab", () => {
     // What a desktop that never installed one actually stores. Telegram is built into this build, so its row cannot depend on
     // that list.
     const { api } = makeApi({ installed: null });
-    const { container } = render(<RemoteSurfacesTab api={api} />);
+    const { container } = render(<RemoteSurfacesTab api={api} showAll />);
 
     await screen.findByTestId("connection:telegram");
     expect([...container.querySelectorAll("[data-connection-row]")]
@@ -183,7 +184,7 @@ describe("RemoteSurfacesTab", () => {
 
   it("keeps every row's detail folded away until it is opened", async () => {
     const { api } = makeApi();
-    render(<RemoteSurfacesTab api={api} />);
+    render(<RemoteSurfacesTab api={api} showAll />);
 
     await screen.findByTestId("connection:telegram");
     expect(screen.queryByTestId("connection:tailnet:detail")).toBeNull();
@@ -193,7 +194,7 @@ describe("RemoteSurfacesTab", () => {
 
   it("opens a row onto the controls that vendor already had", async () => {
     const { api } = makeApi();
-    render(<RemoteSurfacesTab api={api} />);
+    render(<RemoteSurfacesTab api={api} showAll />);
 
     fireEvent.click(await screen.findByTestId("connection:local-api:toggle"));
     expect(await screen.findByTestId("local-api-surfaces-local-api")).toBeTruthy();
@@ -212,7 +213,7 @@ describe("RemoteSurfacesTab", () => {
 
   it("folds a row away when the action it was opened for succeeds", async () => {
     const { api } = makeApi({ telegramState: "paused-by-owner" });
-    render(<RemoteSurfacesTab api={api} />);
+    render(<RemoteSurfacesTab api={api} showAll />);
 
     fireEvent.click(await screen.findByTestId("connection:telegram:toggle"));
     fireEvent.click(await screen.findByTestId("telegram-connection-resume"));
@@ -224,7 +225,7 @@ describe("RemoteSurfacesTab", () => {
 
   it("keeps the row open, with its error, when that action fails", async () => {
     const { api } = makeApi({ telegramState: "paused-by-owner", resumeFails: true });
-    render(<RemoteSurfacesTab api={api} />);
+    render(<RemoteSurfacesTab api={api} showAll />);
 
     fireEvent.click(await screen.findByTestId("connection:telegram:toggle"));
     fireEvent.click(await screen.findByTestId("telegram-connection-resume"));
@@ -253,7 +254,7 @@ describe("RemoteSurfacesTab", () => {
 
   it("keeps the messaging group anchor reachable with every row folded", async () => {
     const { api } = makeApi();
-    const { container } = render(<RemoteSurfacesTab api={api} />);
+    const { container } = render(<RemoteSurfacesTab api={api} showAll />);
 
     await screen.findByTestId("connection:telegram");
     expect(container.querySelector("[data-settings-section='remote-messaging-connections']"))
@@ -263,7 +264,7 @@ describe("RemoteSurfacesTab", () => {
 
   it("reads a listener that was never set up as setup-needed", async () => {
     const { api } = makeApi();
-    render(<RemoteSurfacesTab api={api} />);
+    render(<RemoteSurfacesTab api={api} showAll />);
 
     await waitFor(() => {
       expect(screen.getByTestId("connection:tailnet:state").textContent).toBe("설정 필요");
@@ -285,7 +286,7 @@ describe("RemoteSurfacesTab", () => {
       else if (snapshot === "unavailable") {
         read.mockResolvedValue({ ok: false, error: "tailnet-observer-unavailable" } as never);
       } else read.mockResolvedValue({ ok: true, snapshot: { ...observerSnapshot(), ...snapshot } } as never);
-      const view = render(<RemoteSurfacesTab api={api} />);
+      const view = render(<RemoteSurfacesTab api={api} showAll />);
       let text = "";
       await waitFor(() => {
         text = screen.getByTestId("connection:tailnet:state").textContent ?? "";
@@ -328,7 +329,7 @@ describe("RemoteSurfacesTab", () => {
   it("does not claim a local-API count it could not read", async () => {
     const { api } = makeApi();
     vi.mocked(api.getSettings).mockRejectedValue(new Error("ipc closed"));
-    render(<RemoteSurfacesTab api={api} />);
+    render(<RemoteSurfacesTab api={api} showAll />);
 
     await waitFor(() => {
       expect(screen.getByTestId("connection:local-api:state").textContent).toBe("확인 필요");
@@ -340,7 +341,7 @@ describe("RemoteSurfacesTab", () => {
 
   it("counts the local-API opt-ins on its own line rather than hiding them", async () => {
     const { api } = makeApi();
-    render(<RemoteSurfacesTab api={api} />);
+    render(<RemoteSurfacesTab api={api} showAll />);
 
     await waitFor(() => {
       // Off, not "setup needed": switches all down is a resting state.

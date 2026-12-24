@@ -2061,8 +2061,9 @@ as external as the tool that produced it; a result whose producer the session
 history does not name counts as external. `memory_write` and `memory_delete` refuse with that reason
 and tell the model the user can ask in a fresh turn, and automatic capture is
 skipped. `/remember` runs as a command turn that calls no tools, so it never
-carries this taint. The taint narrows memory only: the turn's permission trust
-origin and skill-memory evidence do not change. The taint is per turn, as the
+carries this taint. The taint does not change the turn's permission
+trust origin or skill-memory evidence. The permission rule "Work after reading" reads it:
+a turn that carries it keeps asking before work that follows a file read. The taint is per turn, as the
 owner decision states, so external content an earlier turn left in the
 conversation does not block a later turn; a turn that resumes an interrupted
 turn continues it and inherits the taint when the interrupted part called such

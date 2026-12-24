@@ -36,7 +36,6 @@ const TAB_SOURCES: Record<SettingsTab, readonly string[]> = {
   proxy: ["tabs/ProxyTab.tsx"],
   "remote-surfaces": [
     "tabs/RemoteSurfacesTab.tsx",
-    "tabs/OwnComputersSection.tsx",
     "tabs/TailnetAccessContent.tsx",
     "tabs/TailnetSetupCard.tsx",
     "tabs/TailnetObserverSection.tsx",

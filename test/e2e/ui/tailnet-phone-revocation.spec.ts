@@ -140,6 +140,7 @@ test("revoking a paired phone closes its stream and denies subsequent requests",
   try {
     await setWindowSize(app, 1200, 860, page);
     const settings = await openInlineSettings(app, page, "remote-surfaces");
+    await settings.getByTestId("connections-tab-remote").click();
     await settings.getByTestId("connection:tailnet:toggle").click();
     const access = settings.getByTestId("tailnet-access-content");
 
