@@ -760,7 +760,7 @@ function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean, 
     const state = parseSourceState(input.bytes.toString("utf8"), process.platform);
     if (snapshots.some((file) => !file.isFile() || !file.name.endsWith(".json") || !isSourcePin(file.name.slice(0, -5)))) return true;
     // Pruning keeps the previous pin beside the pin; only an unrecorded snapshot can be history an install retained. A missing or
-    // empty ledger answers that: extensions and MCP servers leave such snapshots too, and nothing else on disk points to a loss.
+    // empty ledger answers that: extensions and MCP servers leave such snapshots too. A recorded recovery identity withholds its own item.
     // The syncer names the revision it is publishing before writing its snapshot (SourceSyncer.prepareSnapshotPublication).
     const expected = [state.pinnedCommit, state.previousPin, state.publishing].map((pin) => `${pin}.json`);
     if (!inventoryEstablished && (state.pendingRewrite || !ledgerEmpty && snapshots.some((file) => !expected.includes(file.name))
@@ -848,8 +848,7 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
       .some((key) => !accountedKeys.has(key))
       || !established && (Object.keys(selectors).length > 0 || settings?.status === "unavailable"
         || settings?.status === "verified" && (settings.declaredKeys ?? []).some((key) => !accountedKeys.has(key)));
-    const ledgerEmpty = (missing || synthesized) && !ledger?.pendingInstall && !ledger?.retiredPayloads.length
-      && !unresolvedSelectors && ![...recovery, ...repairKeys].some((key) => !accountedKeys.has(key));
+    const ledgerEmpty = (missing || synthesized) && !ledger?.pendingInstall && !ledger?.retiredPayloads.length && !unresolvedSelectors;
     const source = unaccountedSourceEvidence(join(dirname(root), "marketplaces"), established, ledgerEmpty);
     const sealing = request.purpose === "seal";
     // Only refreshMissingInventory can tell a lost Agent Plugin's sign-in from that of an ordinary MCP server.

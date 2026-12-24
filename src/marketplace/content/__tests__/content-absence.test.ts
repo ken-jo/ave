@@ -656,6 +656,97 @@ describe("content inventory loss", () => {
     }));
   });
 
+  // 0.17.1 recorded the name of a selection that only the settings held, at a start held for an old snapshot.
+  describe("a name recorded beside an old snapshot", () => {
+    const packages = () => join(fixture.root, "packages");
+    const ledger = () => join(packages(), "ledger.json");
+    const settingsPath = () => settingsFilePath(fixture.root);
+    const options = () => ({ userDataPath: fixture.root, encryption: ENCRYPTION, secretPolicy: "development" as const });
+    const stored = () => JSON.parse(readFileSync(settingsPath(), "utf8"));
+    const start = () => reopenRecovery(options(), packages());
+    const other = () => stagedProvider({ ...PROVIDER_PRESET, providerId: "other-router" });
+    const VENDOR = "groq";
+    const VENDOR_KEY = `llm.apiKey.${VENDOR}`;
+    const chat = stagedMessaging().content as { connection: { connectionId: string } };
+    const ITEMS = {
+      preset: { kind: "provider", name: PROVIDER_PRESET.providerId, marketplace: { installedProviderPresets: [PROVIDER_PRESET] } },
+      connection: { kind: "messaging-connection", name: chat.connection.connectionId, marketplace: { installedMessagingConnections: [chat.connection] } },
+      vendor: { kind: "provider", name: VENDOR, marketplace: { installedProviderIds: [VENDOR] } },
+    } as const;
+    const withHome = async (body: () => Promise<void>) => {
+      if (process.platform === "win32") await fixture.bootStore();
+      else vi.stubEnv("AVE_HOME", fixture.root);
+      try { await body(); } finally { if (process.platform !== "win32") vi.unstubAllEnvs(); }
+    };
+    const writeSettings = (document: Record<string, unknown>) => writeAuthorityFileAtomicAtPath(settingsPath(), JSON.stringify(document));
+    /** What a held start of 0.17.1 leaves, and a settings save after it: the save takes the selection out of the file. */
+    const hold = async (key: string, saved: boolean) => {
+      const source = join(fixture.root, "marketplaces", "fixture-source");
+      await fs.mkdir(join(source, "snapshots"), { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
+      for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
+      expect(updateRecoveryIdentities(ledger(), { add: [key] })?.has(key)).toBe(true);
+      if (saved) {
+        const { marketplace: _dropped, ...rest } = stored();
+        await writeSettings({ ...rest, marketplaceContentRecoveryRequired: { [key]: null } });
+      }
+    };
+
+    it.each((["preset", "connection", "vendor"] as const).flatMap((item) => ["no ledger", "an empty ledger"]
+      .flatMap((state) => [false, true].map((saved) => [item, state, saved] as const))))("withholds only the %s with %s (saved while held: %s)", (item, state, saved) => withHome(async () => {
+      const { kind, name, marketplace } = ITEMS[item];
+      const key = `${kind}:${name}`;
+      await writeSettings({ marketplace });
+      if (state === "an empty ledger") {
+        await start();
+        expect(JSON.parse(readFileSync(ledger(), "utf8")).packages).toEqual([]);
+      }
+      await hold(key, saved);
+      const { content, view } = await start();
+      expect(view.marketplaceRecoveryPackages).toEqual([key]);
+      expect(view.marketplaceRepairPackages).toEqual([key]);
+      await content.install(other(), {});
+      const next = await start();
+      expect(next.view.marketplaceRecoveryPackages).toEqual([key]);
+      expect(next.content.list().map((entry) => entry.name)).toEqual(["other-router"]);
+      expect(updateRecoveryIdentities(ledger())).toEqual(new Set([key]));
+    }));
+
+    it.each([false, true])("lets the person uninstall a built-in vendor and keep using it (saved while held: %s)", (saved) => withHome(async () => {
+      await writeSettings({ marketplace: ITEMS.vendor.marketplace, llm: { provider: VENDOR } });
+      await new SettingsService(options()).setSecret(VENDOR_KEY, "fixture-vendor-key");
+      await hold(`provider:${VENDOR}`, saved);
+      const { content } = await start();
+      await content.install(other(), {});
+      await content.uninstall("provider", VENDOR, EMPTY_MARKETPLACE_POLICY);
+      const { settings, view } = await start();
+      expect(view.marketplaceRecoveryPackages).toBeUndefined();
+      expect(updateRecoveryIdentities(ledger())).toEqual(new Set());
+      expect(stored().marketplaceContentRecoveryRequired).toBeUndefined();
+      expect(settings.get("llm").provider).toBe(VENDOR);
+      expect(await settings.getSecret(VENDOR_KEY)).toBe("fixture-vendor-key");
+    }));
+
+    it.each([false, true])("never frees a lost installed package (saved while held: %s)", (saved) => withHome(async () => {
+      const lost = stagedProvider();
+      const key = `provider:${PROVIDER_PRESET.providerId}`;
+      await writeSettings({});
+      await (await start()).content.install(lost, {});
+      expect(stored().marketplace.contentSelections).toHaveProperty([key]);
+      await fs.rm(packages(), { recursive: true });
+      await fs.mkdir(packages());
+      await hold(key, saved);
+      for (let count = 0; count < 2; count++) {
+        const { content, settings, view } = await start();
+        expect(view.marketplaceRecoveryPackages).toEqual([key]);
+        expect(content.list()).toEqual([]);
+        await expect(content.install(lost, {})).rejects.toThrow("requires an admitted repair");
+        await settings.patch({ chat: { autoCompact: count === 0 } });
+        expect(updateRecoveryIdentities(ledger())).toEqual(new Set([key]));
+      }
+    }));
+  });
+
   it("preserves source history beside an unselected settings revision", async () => {
     if (process.platform === "win32") await fixture.bootStore();
     else vi.stubEnv("AVE_HOME", fixture.root);
