@@ -1,3 +1,4 @@
+import { hostFolderHoldsNoRepository } from "./new-repository.js";
 import type { WindowsNativeInvocation } from "./windows-native-invocation.js";
 import { isStageReportFailureTool } from "../shared/workflow-template-types.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -286,6 +287,8 @@ export interface PermissionCheckContext {
   disposableSubstrate?: DisposableSubstrate;
   // Effective guest cwd sealed by the executor; usable only with a live confirmed broker route.
   guestCwd?: string;
+  /** What the guest itself showed about the folders in which the command creates a repository. */
+  guestHoldsNoRepository?: (folder: string, bare: boolean) => boolean;
   // Host-only bound native execution; JSON and terminal callers cannot issue it.
   verifiedShellCommand?: import("./verified-shell-command.js").VerifiedShellCommand;
   // Host-issued per-invocation substrate, sealed before permission evaluation.
@@ -2338,13 +2341,16 @@ export class PermissionManager {
     analysisLimited ||= shellInspectionExhausted;
     if (shellSignals?.exfiltration) exfiltration ??= { reason: shellSignals.exfiltration };
     const shellShape = parsed && !analysisLimited && !ruleProofLimited ? analyzeShellForRules(parsed, ruleSubject?.cwd) : undefined;
+    // Allow mode creates a repository where none is yet without asking (owner decision 2026-12-24). The isolated Windows shell cannot create one.
+    const holdsNoRepository = this.modeFor(context) !== "allow" ? undefined : context.guestCwd !== undefined ? context.guestHoldsNoRepository
+      : process.platform === "win32" && shellExecution.runsSandboxed ? undefined : hostFolderHoldsNoRepository;
     // A confirmed broker guest route resolves drive-less operands as guest (Linux) paths. Host routes, and any substrate the live broker does not confirm, keep host semantics and the unchanged floor.
     const shellPaths = !shellInspectionExhausted && command !== undefined && analysisCwd !== undefined && ruleSubject?.dialect === "bash"
-      ? inspectShellPermissionPaths(command, analysisCwd, { dialect: ruleSubject.dialect, environment: shellExecution.environmentSnapshot ?? {},
+      ? inspectShellPermissionPaths(command, analysisCwd, { dialect: ruleSubject.dialect, environment: shellExecution.environmentSnapshot ?? {}, holdsNoRepository,
           ...(brokerGuestRoute ? { guestPosixPaths: true as const, guestCwd: analysisCwd } : { windowsNativeInvocation: context.windowsNativeInvocation }) }, parsed, cwdBatch?.observeDirectory) : undefined;
     const powerShellPaths = (!shellInspectionExhausted || pathsReadable) && command !== undefined && ruleSubject?.dialect === "powershell" && analysisCwd !== undefined
       ? inspectPowerShellPermissionPaths(containedReadAnalysis ?? parsedPowerShell ?? command, analysisCwd, shellExecution.environmentSnapshot ?? {}, undefined,
-        { inspectHostFiles: !brokerGuestRoute, windowsNativeInvocation: brokerGuestRoute ? undefined : context.windowsNativeInvocation }) : undefined;
+        { inspectHostFiles: !brokerGuestRoute, holdsNoRepository, windowsNativeInvocation: brokerGuestRoute ? undefined : context.windowsNativeInvocation }) : undefined;
     const shellAnalysisLimited = context.shellAnalysisLimited === true || floor?.code === "shell-analysis-limit" || shellInspectionExhausted ||
       shellPaths?.unproven?.kind === "analysis-limit" || powerShellPaths?.evidenceLimitExceeded === true;
     const credentialStore = powerShellPaths?.credentialStore;

@@ -144,6 +144,7 @@ export interface ToolPermissionContext {
   containedPowerShellRead?: PermissionCheckContext["containedPowerShellRead"];
   /** Effective cwd from the issued guest route; never supplied by tools or wire data. */
   guestCwd?: string;
+  guestHoldsNoRepository?: (folder: string, bare: boolean) => boolean;
   /** Host-derived app identity and optional opaque one-shot grant. Never copied into tool metadata. */
   pluginOperation?: PluginOperationInvocationContext;
   /** Host-owned stale-card binding checked against the final resolved registry Tool. */

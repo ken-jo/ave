@@ -1838,7 +1838,7 @@ export function inspectImplicitGitWriteTargets(
   environment: Readonly<Record<string, string | undefined>>,
   checkPath: (path: string, label: string, cwd: string | null, effect: PathEffect) => void,
   onCommand?: (verb: string) => void,
-  inspectionOptions: { inspectHostFiles?: boolean; onRepositoryCreation?: (verb: "init" | "clone") => void } = {},
+  inspectionOptions: { inspectHostFiles?: boolean; onRepositoryCreation?: (verb: "init" | "clone") => void; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"] } = {},
 ): string | undefined {
   if (argv[0] === undefined || stripCommandPath(argv[0]).toLowerCase().replace(/\.exe$/u, "") !== "git") return undefined;
   const resolveDirectory = (path: string, base: string): string => {
@@ -1857,6 +1857,8 @@ export function inspectImplicitGitWriteTargets(
   let gitDirectory: string | undefined = environment.GIT_DIR;
   let unknownGitDirectory = false;
   let bare = false;
+  // A template puts hooks of its own choice into the new repository.
+  let ownTemplate = environment.GIT_TEMPLATE_DIR !== undefined;
   while (index < argv.length) {
     const arg = argv[index];
     if (["--help", "-h", "--version"].includes(arg ?? "")) return undefined;
@@ -1876,6 +1878,7 @@ export function inspectImplicitGitWriteTargets(
       if (gitDirectory === undefined) unknownGitDirectory = true;
       index++; continue;
     }
+    if (arg === "--config-env" || arg?.startsWith("--config-env=") || arg === "-c" && /^init\.templatedir/iu.test(argv[index + 1] ?? "init.templatedir")) ownTemplate = true;
     if (arg === "-c" || arg === "--work-tree" || arg === "--namespace" || arg === "--config-env") { index += 2; continue; }
     if (arg?.startsWith("-")) { index++; continue; }
     break;
@@ -1977,6 +1980,10 @@ export function inspectImplicitGitWriteTargets(
     const named = parsed.operands.at(-1);
     const destination = named === undefined ? directory : resolveDirectory(named, directory);
     const base = gitDirectory === undefined ? bare ? destination : joinPath(destination, ".git") : resolveDirectory(gitDirectory, directory);
+    if (gitDirectory === undefined && !ownTemplate && !parsed.options.has("template") && inspectionOptions.holdsNoRepository?.(destination, bare)) {
+      checkPath(destination, "new repository", directory, "write");
+      return undefined;
+    }
     checkPath(joinPath(base, "hooks"), "implicit repository hooks write", directory, "write");
     return `Creates a git repository (.git) at ${destination}`;
   }
@@ -1985,7 +1992,7 @@ export function inspectImplicitGitWriteTargets(
   return "The command mutates protected repository control metadata.";
 }
 
-type PowerShellPathInspector = (command: string, cwd: string, environment: Readonly<Record<string, string | undefined>>, budget: LiteralBodyBudget, options?: { inspectHostFiles?: boolean }) => {
+type PowerShellPathInspector = (command: string, cwd: string, environment: Readonly<Record<string, string | undefined>>, budget: LiteralBodyBudget, options?: { inspectHostFiles?: boolean; holdsNoRepository?: ShellExecutionFacts["holdsNoRepository"] }) => {
   paths: readonly PermissionPathEvidence[];
   unproven: boolean;
   unknownProtectedWrite?: string;
@@ -2223,7 +2230,7 @@ function findShellPathPolicyViolationInDecision(
       if (evidence && !nativeRoles?.directoryListing && !argumentView?.literalBodiesAlreadyInspected) for (const body of literalShellBodies(event.argv, event.dialect, effective.words.map(word => word.source.raw))) {
         if (body.dialect !== "powershell") continue;
         if (!inspectPowerShellBody) throw new Error("Missing cross-dialect shell path inspector");
-        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true });
+        const nested = inspectPowerShellBody(body.text, event.cwd ?? (facts.guestPosixPaths ? "" : cwd), event.environment, { tokens: literalBudget.tokens, depth: literalBudget.depth + 1 }, { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository });
         evidence.push(...nested.paths);
         if (nested.unknownProtectedWrite) onUnknownWrite?.(nested.unknownProtectedWrite);
         if (nested.createsRepository && targetProof) targetProof.createsRepository = true;
@@ -2293,7 +2300,7 @@ function findShellPathPolicyViolationInDecision(
       let implicitGitCommand: string | undefined;
       if (evidence && verb.toLowerCase().replace(/\.exe$/u, "") === "git") {
         const unknownTarget = inspectImplicitGitWriteTargets(argv, projectedCwd, projectedEnvironment, checkPath, (command) => { implicitGitCommand = command; },
-          { inspectHostFiles: facts.guestPosixPaths !== true, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; } });
+          { inspectHostFiles: facts.guestPosixPaths !== true, holdsNoRepository: facts.holdsNoRepository, onRepositoryCreation: () => { if (targetProof) targetProof.createsRepository = true; } });
         if (unknownTarget) onUnknownWrite?.(unknownTarget);
       }
       // Text checks protect startup config paths and refuse selector overrides without rewriting commands.

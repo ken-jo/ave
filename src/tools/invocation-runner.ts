@@ -1685,6 +1685,15 @@ async function runToolInvocationAttempt(
       guestCwd: isBrokerGuestRoutePlan(executionRoutePlan) ? executionRoutePlan.cwd : undefined,
       ...(permissionStoreError === undefined ? {} : { permissionStoreError }),
     };
+    if (isBrokerGuestRoutePlan(executionRoutePlan) && hostShellToolName === "bash" && hostShellInput !== undefined && services.permissionManager?.getMode?.() === "allow") {
+      const capability = await acquireConfiguredBrokerCapability();
+      if (capability !== null) {
+        const { guestFoldersWithoutRepository } = await import("./guest-new-repository.js");
+        invocationPermissionContext.guestHoldsNoRepository = await guestFoldersWithoutRepository({
+          capability, command: hostShellInput.command, cwd: executionRoutePlan.cwd, executionCwd, toolUseId: toolUse.id, signal: abortSignal,
+        });
+      }
+    }
     if ((checkFileAttendance || checkShellAttendance()) &&
         services.approvalGate?.hasUnresponsiveToolApprovalRecipient?.(approvalSessionId) === true) {
       const reasonCode = "approval-recipient-unresponsive";

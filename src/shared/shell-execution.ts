@@ -96,6 +96,8 @@ export interface ShellExecutionFacts {
   guestPosixPaths?: true;
   /** Effective POSIX working directory sealed by the confirmed guest execution route. */
   guestCwd?: string;
+  /** Allow mode only: whether this folder holds no repository yet, so `git init` there needs nobody's answer. */
+  holdsNoRepository?: (folder: string, bare: boolean) => boolean;
   /** Set only for an unsandboxed host route: an observed cd may still fail at execution. */
   hostCdFaults?: true;
   /** With hostCdFaults, only where no ask precedes the command: a fault path that leaves its starting directory continues and checks its writes. */

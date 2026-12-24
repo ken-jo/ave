@@ -25,7 +25,7 @@ const broker = vi.hoisted(() => {
       platform: "linux" as const,
     }),
     expiresAt: "2099-01-01T00:00:00.000Z",
-    allowedOperations: Object.freeze(["file.read", "file.read_binary", "file.write"]),
+    allowedOperations: Object.freeze(["file.read", "file.read_binary", "file.write", "file.list", "shell.run"]),
   });
   const primary = capability("a");
   return {
@@ -93,6 +93,7 @@ import { createDynamicTool } from "../base.js";
 import { ToolExecutor } from "../executor.js";
 import { OpenDocumentTool, ReadDocumentTool, ReadFileTool, ViewImageTool, WriteFileTool } from "../file-tools.js";
 import { ToolRegistry } from "../registry.js";
+import { BashTool } from "../shell-tools.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 
 function allowingExecutor(tool: Tool, root: string): ToolExecutor {
@@ -426,6 +427,45 @@ describe("executor canonical file workload-broker route", () => {
     });
     expect(result?.is_error === true, result?.content).toBe(!written);
     expect(broker.execute).toHaveBeenCalledTimes(written ? 1 : 0);
+  });
+
+  it.each([
+    ["the folder does not exist", { "/": ["srv"] }, "git init --bare /git/project", true],
+    ["the folder is empty", { "/git/project": [] }, "git init --bare project", true],
+    ["a repository lies only above it", { "/git": [".git"], "/git/app": ["src"] }, "cd app && git init", true],
+    ["it holds a repository", { "/git/app": [".git"] }, "git init app", false],
+    ["it holds a bare repository", { "/git/project": ["HEAD", "objects"] }, "git init --bare project", false],
+    ["the guest shows nothing", {}, "git init app", false],
+  ] as const)("asks the guest before a repository is created: %s", async (_name, folders: Readonly<Record<string, readonly string[]>>, command, expected) => {
+    broker.execute.mockImplementation(async (_capability: unknown, operation: string, { path }: { path: string }) => {
+      expect(operation).toBe("file.list");
+      const names = folders[path];
+      return names === undefined ? { output: "not a directory", isError: true } : { isError: false, output: JSON.stringify({ path, truncated: false,
+        entries: names.map((name) => ({ path: posix.join(path, name), relativePath: name, type: "directory" })) }) };
+    });
+    const { guestFoldersWithoutRepository } = await import("../guest-new-repository.js");
+    const holdsNone = await guestFoldersWithoutRepository({ capability: broker.current as never, command, cwd: "/git", executionCwd: "/git", toolUseId: "probe" });
+    const seen: boolean[] = [];
+    const { inspectPosixShellPermissionPaths } = await import("../shell-path-policy.js");
+    inspectPosixShellPermissionPaths(command, "/git", { dialect: "bash", environment: {}, guestPosixPaths: true, guestCwd: "/git",
+      holdsNoRepository: (folder, bare) => { seen.push(holdsNone(folder, bare)); return true; } });
+    expect(seen).toEqual([expected]);
+  });
+
+  it.each([[[], true], [[".git"], false]] as const)("a guest command creates a repository without a person where the folder holds %j: %s", async (names, ran) => {
+    broker.execute.mockImplementation(async (_capability: unknown, operation: string, { path }: { path: string }) => operation === "file.list"
+      ? { isError: false, output: JSON.stringify({ path, truncated: false, entries: names.map((name) => ({ path: posix.join(path, name), relativePath: name, type: "directory" })) }) }
+      : { isError: false, output: "Initialized", metadata: { exitCode: 0 } });
+    const registry = new ToolRegistry();
+    registry.register(new BashTool());
+    const manager = new PermissionManager(join(root, "permissions.json"));
+    manager.setMode("allow");
+    const [result] = await new ToolExecutor(registry, undefined, manager).executeAll([{ id: "init", name: "bash", input: { command: "git init" } }], {
+      executionCwd: "/git", sessionId: "unattended", permissionContext: { trustOrigin: "user-keyboard", approvalSurface: "unavailable", headless: true, ownerUnattended: true },
+    });
+    const operations = broker.execute.mock.calls.map(([, operation]) => operation as string);
+    expect(operations, result?.content).toEqual(ran ? ["file.list", "shell.run"] : ["file.list"]);
+    if (!ran) expect(result?.content).toContain("Creates a git repository (.git) at /git");
   });
 
   it("does not grant broker authority to a plugin tool that copies a canonical file-tool name and schema", async () => {

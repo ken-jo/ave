@@ -1,5 +1,5 @@
 // Commands an agent sent in runs nobody attended (heredoc bodies shortened), each refused then although the mode was Allow.
-import { realpathSync } from "node:fs";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PermissionManager } from "../permission-manager.js";
@@ -34,6 +34,60 @@ function check(command: string, context: Parameters<PermissionManager["checkDeta
   manager.setMode(mode);
   return manager.checkDetailed("bash", "builtin", "shell", null, { ruleSubject: { kind: "shell", dialect: "bash", command, cwd }, sessionId: "recorded", ...context });
 }
+
+const BARE_REPOSITORY = "set -e\nmkdir -p /git\ngit init --bare /git/project\nchown -R git:git /git\ncat > /git/project/hooks/post-receive <<'EOF'\n#!/bin/bash\nread -r oldrev newrev refname\nEOF\nchmod +x /git/project/hooks/post-receive\necho \"hook ok\"";
+const BRACED_FOLDERS = "ls -la /var/lib/mailman3/; mkdir -p /var/lib/mailman3/{queue,locks,cache,data,lists,archives,templates,ext,messages}; chown -R list:list /var/lib/mailman3; service mailman3 start; service mailman3 status";
+
+describe("recorded commands that were refused without a read", () => {
+  const guest = ROUTES["a container guest"];
+  it.each([[NOBODY], [{ ...NOBODY, ...READ }], [{}]])("a bare repository and braced folders run in Allow mode", (who) => {
+    expect(check(BARE_REPOSITORY, { ...guest, ...who, guestHoldsNoRepository: () => true }).decision).toBe("allow");
+    expect(check(BRACED_FOLDERS, { ...guest, ...who }).decision).toBe("allow");
+  });
+
+  it("a guest folder that holds a repository, or was not shown to hold none, keeps the floor", () => {
+    for (const guestHoldsNoRepository of [undefined, () => false]) {
+      expect(check(BARE_REPOSITORY, { ...guest, guestHoldsNoRepository })).toMatchObject({ decision: "ask", reasonCode: "protected-path" });
+    }
+  });
+});
+
+describe("a new repository on this computer", () => {
+  const inFolder = (command: string, prepare: (cwd: string) => void, mode: "allow" | "auto" | "strict" = "allow", dialect: "bash" | "powershell" = "bash") => {
+    const cwd = realpathSync.native(resources.makeTmpDir("ave-new-repository-"));
+    prepare(cwd);
+    const manager = new PermissionManager(join(cwd, "permissions.json"));
+    manager.setMode(mode);
+    return manager.checkDetailed(dialect, "builtin", "shell", null, { ruleSubject: { kind: "shell", dialect, command, cwd }, sessionId: "new-repository", shellExecution: { runsSandboxed: false } });
+  };
+  const nothing = () => {};
+  const protectedPath = { decision: "ask", reasonCode: "protected-path" };
+
+  it.each(["git init", "git init -b main .", "git -c init.defaultBranch=main init", "mkdir app && cd app && git init", "git init --bare store"])("%s asks nobody in Allow mode, and does in the others", (command) => {
+    expect(inFolder(command, nothing).decision).toBe("allow");
+    expect(inFolder(command, nothing, "auto")).toMatchObject(protectedPath);
+    expect(inFolder(command, nothing, "strict")).toMatchObject(protectedPath);
+  });
+
+  it("does the same in PowerShell", () => {
+    expect(inFolder("git init", nothing, "allow", "powershell").decision).toBe("allow");
+    expect(inFolder("git init", (cwd) => mkdirSync(join(cwd, ".git")), "allow", "powershell")).toMatchObject(protectedPath);
+  });
+
+  it("counts only a repository of the folder itself", () => {
+    expect(inFolder("git init", (cwd) => mkdirSync(join(cwd, ".git")))).toMatchObject(protectedPath);
+    expect(inFolder("git init", (cwd) => writeFileSync(join(cwd, ".git"), "gitdir: elsewhere"))).toMatchObject(protectedPath);
+    expect(inFolder("git init --bare", (cwd) => writeFileSync(join(cwd, "HEAD"), "ref: refs/heads/main"))).toMatchObject(protectedPath);
+    expect(inFolder("git init nested", (cwd) => mkdirSync(join(cwd, ".git"))).decision).toBe("allow");
+  });
+
+  it.each([
+    "git init --template=hooks-of-mine", "GIT_TEMPLATE_DIR=mine git init", "git -c init.templateDir=mine init", "git init --separate-git-dir=/tmp/store",
+    "git init && echo x > .git/hooks/pre-commit", "git init && git config core.hooksPath mine", "git init .git/modules/x", "git init $WHERE",
+  ])("%s keeps the floor", (command) => {
+    expect(inFolder(command, nothing)).toMatchObject(protectedPath);
+  });
+});
 
 describe.each(Object.entries(ROUTES))("recorded commands on %s", (_route, route) => {
   it.each(AFTER_A_READ)("%s runs in Allow mode, before and after a file was read, with and without a person", (_name, command) => {
