@@ -87,7 +87,7 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     let runner: SubAgentRunner | undefined;
     toolRegistry.register(createAgentSpawnTool({ getRunner: () => runner, emit: () => undefined }));
     /** One message whose turn starts a helper that makes these calls; returns the tools a card was shown for. */
-    const helper = async (calls: StreamEvent[][], options?: RunTurnOptions, meanwhile?: () => void): Promise<string[]> => {
+    const helper = async (calls: StreamEvent[][], options?: RunTurnOptions, meanwhile?: () => void, before: StreamEvent[][] = []): Promise<string[]> => {
       const provider = new ScriptedTurnProvider([...calls, END]);
       patchLoopProvider({ vendor: "openai", async *streamTurn() { meanwhile?.(); yield* provider.streamTurn(); } });
       runner = new SubAgentRunner({
@@ -97,7 +97,7 @@ describe("a folder allowed for the conversation by a file write's card", () => {
         subAgentMemoryManager: { ...makePromptMemorySource({}), load: () => undefined, sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined,
           saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] } } as never,
       });
-      const cards = await message([call("agent_spawn", { title: "Helper", instructions: "Save it" })], options);
+      const cards = await message([...before, call("agent_spawn", { title: "Helper", instructions: "Save it" })], options);
       return cards.filter((tool) => tool !== "agent_spawn");
     };
     return { loop, message, helper, permissionManager };
@@ -208,6 +208,41 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     expect(await helper([call("read_file", { path: file }), write(file)])).toEqual(["write_file"]);
   });
 
+  it("offers the conversation on a helper's card after its own reads, and asks as the conversation does where nobody answered", async () => {
+    const { message, helper } = open();
+    const [file, notes, other] = [join(shared, "a.txt"), join(project, "notes.txt"), join(project, "other.txt")];
+    for (const path of [file, notes, other]) await writeFile(path, "one");
+    const edit = (path: string) => [call("read_file", { path }), write(path)];
+    const offered = () => requestAndWait.mock.calls.filter(([{ toolName }]) => toolName === "write_file").map(([request]) => request.allowedChoices);
+    // A helper's edits have no restore point, so the first one in the project shows the ordinary card.
+    expect(await helper(edit(notes))).toEqual(["write_file"]);
+    expect(offered()).toEqual([undefined]);
+    expect(await helper(edit(notes))).toEqual([]);
+    expect(await message(edit(notes))).toEqual([]);
+    answer = "allow-once";
+    // Outside the project both get the same card for once.
+    for (const folders of [[], [shared]]) {
+      alwaysAllowed.folders = folders;
+      expect(await message(edit(file))).toEqual(["write_file"]);
+      const own = offered();
+      expect(await helper(edit(file))).toEqual(["write_file"]);
+      expect(offered()).toEqual(own);
+    }
+    // Web content in the helper, or in the turn that started it, and a turn another agent started keep the card for once.
+    const once = [["allow-once", "deny-once"]];
+    for (const work of [[call("web_fetch"), ...edit(other)], [...edit(other).slice(0, 1), call("web_fetch"), write(other)]]) {
+      for (const send of [message, helper]) {
+        await send(work);
+        expect(offered()).toEqual(once);
+      }
+    }
+    await helper(edit(other), undefined, undefined, [call("web_fetch")]);
+    expect(offered()).toEqual(once);
+    await helper(edit(other), { inputOrigin: "agent-message" });
+    expect(offered()).toEqual(once);
+    expect(await helper([call("read_file", { path: notes }), call("delete_file", { path: notes })])).toEqual(["delete_file"]);
+  });
+
   it("keeps the answer with the helper once its conversation is no longer open", async () => {
     const { loop, message, helper } = open();
     let round = 0;
@@ -221,8 +256,13 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     const command = [call("bash", { command: "node --version" })];
     expect(await helper(command, { inputOrigin: "agent-message" })).toEqual(["bash"]);
     expect(await helper(command)).toEqual(["bash"]);
-    expect(await message(command)).toEqual([]);
-    expect(await helper(command)).toEqual([]);
+    const afterReading = [call("read_file", { path: join(project, "notes.txt") }), ...command];
+    await writeFile(join(project, "notes.txt"), "notes");
+    for (const work of [command, afterReading]) {
+      expect(await message(work)).toEqual([]);
+      expect(await helper(work)).toEqual([]);
+    }
+    expect(await helper(afterReading, { inputOrigin: "agent-message" })).toEqual(["bash"]);
     permissionManager.endSession(loop.sessionId);
     expect(await helper(command)).toEqual(["bash"]);
     permissionManager.endSession(loop.sessionId);

@@ -24,7 +24,7 @@ import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendo
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
-import { isOwnComputerJob, type ChatInputOrigin } from "../../shared/chat-origin.js";
+import { isUntaintedToolTrustOrigin, isOwnComputerJob, type ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RequestAnchor } from "../../tools/pipeline/rationale-control.js";
@@ -2002,7 +2002,8 @@ export async function queryLoop(
       };
       let pendingToolResult = Promise.resolve();
       const conversationAnswers = bounds.conversationAnswersHold?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin })
-        ? self.conversationAnswers() : undefined;
+        ? self.conversationAnswers(bounds.onlyFileReadsAddedContent?.({ trustOrigin: isUntaintedToolTrustOrigin(toolTrustOrigin) ? "file-content" : toolTrustOrigin,
+          approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent }) === true) : undefined;
       const executeOptions = {
           ...(advertisedToolNames ? { advertisedToolNames } : {}),
           onToolResult: async (result) => {

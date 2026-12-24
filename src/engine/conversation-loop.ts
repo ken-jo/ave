@@ -992,11 +992,12 @@ export class ConversationLoop {
   }
 
   /** The answers given in the conversation open now, with those of the conversation this helper works for. */
-  conversationAnswers(): ConversationAnswers {
+  conversationAnswers(onlyFileReads: boolean): ConversationAnswers {
     const { sessionId } = this;
     const { helpedConversation } = this.deps;
     const whileOpen = <T>(read: () => readonly T[]): readonly T[] => this.sessionId === sessionId ? read() : [];
     return {
+      onlyFileReads,
       sessionIds: () => whileOpen(() => [sessionId, ...(helpedConversation?.sessionIds() ?? [])]),
       folders: () => whileOpen(() => [...this.getSessionFolderGrants(), ...(helpedConversation?.folders() ?? [])]),
       directories: () => whileOpen(() => [...this.sessionAdditionalDirectories, ...(helpedConversation?.directories() ?? [])]),

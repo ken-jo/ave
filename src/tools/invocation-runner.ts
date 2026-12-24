@@ -2125,6 +2125,8 @@ async function runToolInvocationAttempt(
             admitApprovalAnswer(answer, { requestId: directoryRequestId, toolName: toolUse.name, toolUseId: toolUse.id });
             services.invocationTerminal.selectRationaleDenial(answer, dirLayerResult.reason);
           } }),
+          ...(invocationPermissionContext.conversationAnswers && grantedWork !== undefined
+            ? { answerSessionId: () => invocationPermissionContext.conversationAnswers?.sessionIds().at(-1) } : {}),
           ...((dirLayerResult.forceModal === true)
             ? {
                 allowedChoices: ["allow-once", "deny-once"] as const,
@@ -3193,8 +3195,8 @@ async function runToolInvocationAttempt(
             return scopeTargets.every((target) => isPathAllowed(target.canonicalPath, { directories }));
           });
           if (grantedWork === "edit" && approvalMemory?.kind === "key") {
-            // An answer is kept under the origin the turn had before it took in other content.
-            const kept = answers.sessionIds().flatMap((answeredIn) => (["llm-tool-arg", "user-keyboard"] as const).map((origin) => ({ answeredIn, origin })));
+            // An answer is kept under the origin the turn had when it was given; after a file read only a card that may be answered so is.
+            const kept = answers.sessionIds().flatMap((answeredIn) => (["llm-tool-arg", "user-keyboard", "file-content"] as const).map((origin) => ({ answeredIn, origin })));
             for (const { answeredIn, origin } of kept) {
               const answer = await lookupUserDecision(tool.name, canonicalStringify(finalInput), source, origin,
                 approvalCacheKeyIdentity(approvalCacheKey, approvalMemory), executionCwd, answeredIn).catch(() => null);

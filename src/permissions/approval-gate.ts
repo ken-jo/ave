@@ -1895,7 +1895,8 @@ export class ApprovalGate implements ApprovalPort {
         ...(target === undefined ? {} : { target }), ...(canonicalTarget === undefined ? {} : { canonicalTarget }) };
     }
     const ruleAsk = pendingRuleAsk(req, this);
-    const forceExplicit = ruleAsk !== undefined || requestedForceExplicit || childProvenance !== undefined || requestedOutput !== undefined;
+    // A helper of a conversation answers to it, so its card offers what the conversation's own does; any other child asks for once.
+    const forceExplicit = ruleAsk !== undefined || requestedForceExplicit || childProvenance !== undefined && answerSessionId === undefined || requestedOutput !== undefined;
     if ((requestedUserOwnedSurface !== undefined && (!isUserOwnedSurface(requestedUserOwnedSurface) || !req.sessionId)) ||
       (requestedSurfaceReviewFallback !== undefined && (requestedSurfaceReviewFallback !== true || requestedUserOwnedSurface === undefined))) {
       return rejectBeforeAnswer("Invalid user-owned surface approval");

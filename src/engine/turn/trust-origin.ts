@@ -94,9 +94,10 @@ export function onlyFileReadsAddedContent(turn: PersonsTurn & {
   /** Web or extension content, saved memory, a command that contacted a host or ran without isolation, or such content in a turn this one resumes. */
   tookOtherContent: boolean;
 }): boolean {
-  return isPersonsTurn(turn) && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
+  const helps = isHelpersTurn(turn);
+  return (helps || isPersonsTurn(turn)) && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
     && turn.trustOrigin === "file-content"
-    && [...turn.taintReasons].every((reason) => reason === "external-tool-result" || turn.inputOrigin === "queue-auto" && reason === "non-keyboard-origin") && !turn.tookOtherContent;
+    && [...turn.taintReasons].every((reason) => reason === "external-tool-result" || (helps || turn.inputOrigin === "queue-auto") && reason === "non-keyboard-origin") && !turn.tookOtherContent;
 }
 
 /**
@@ -105,12 +106,8 @@ export function onlyFileReadsAddedContent(turn: PersonsTurn & {
  */
 export function conversationAnswersHold(turn: PersonsTurn & {
   trustOrigin: ToolTrustOrigin;
-  /** A sub-agent that such a turn started works for the same conversation. */
-  helper: boolean;
 }): boolean {
-  const helps = turn.helper && turn.inputOrigin === "llm-tool-arg" && turn.remoteControllerAuthority === undefined
-    && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin);
-  return (helps || isPersonsTurn(turn)) && !isOwnComputerJob(turn.remoteControllerAuthority) && turn.trustOrigin !== "agent-message";
+  return (isHelpersTurn(turn) || isPersonsTurn(turn)) && !isOwnComputerJob(turn.remoteControllerAuthority) && turn.trustOrigin !== "agent-message";
 }
 
 interface PersonsTurn {
@@ -118,9 +115,16 @@ interface PersonsTurn {
   keyboardVerified: boolean;
   /** A run under owner-away or routine authority, or the turn of a sub-agent that is not itself such a job. */
   delegated: boolean;
+  /** A sub-agent that such a turn started works for the same conversation. */
+  helper: boolean;
   remoteControllerAuthority: RemoteControllerAuthority | undefined;
   approvalReasonPrefix: string | undefined;
   stagedOrigin: string | null;
+}
+
+function isHelpersTurn(turn: PersonsTurn): boolean {
+  return turn.helper && turn.inputOrigin === "llm-tool-arg" && turn.remoteControllerAuthority === undefined
+    && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin);
 }
 
 function isPersonsTurn(turn: PersonsTurn): boolean {
@@ -246,6 +250,7 @@ export class RunTrustCell {
       ...options,
       permissionContext: {
         ...base,
+        ...(base.conversationAnswers && { conversationAnswers: { ...base.conversationAnswers, onlyFileReads: false } }),
         trustOrigin,
         // The caller already decided the initial principal. Derive new evidence only after an inner advance.
         otherPrincipal: base.otherPrincipal === true || options.approvalReasonPrefix !== undefined ||

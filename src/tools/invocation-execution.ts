@@ -1513,6 +1513,7 @@ export async function executeAuthorizedToolInvocation(
     if (context.refreshApprovedInvocation && !await context.refreshApprovedInvocation()) throw new Error("Approval authority expired");
     // Rule "Work after reading" lets the command start; a host it then contacts is decided with the floor of the turn.
     const liftedFloor = invocationPermissionContext.onlyFileReads
+      || permissionResult?.pipelineRequest?.shellConversationGranted && invocationPermissionContext.trustOrigin === "file-content"
       ? otherPrincipalFloor("This principal requires local approval for the action.", invocationPermissionContext.floorFromFileReads) : undefined;
     // Only a contained start keeps outside content away until a network contact reports it.
     if (commandRoute !== undefined && commandRoute.kind !== "contained") invocationPermissionContext.onOtherCommandContent?.();

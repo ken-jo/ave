@@ -2097,11 +2097,13 @@ export class PermissionManager {
     }
     const allowedForConversation = category === "write" && context.fileWritePolicy?.directoryApproved === true
       && context.conversationAnswers !== undefined && context.trustOrigin !== "agent-message";
-    const mayLift = (allowedForConversation || context.onlyFileReads && (category === "write" || category === "shell")) && context.floor?.code === "other-principal" && source === "builtin";
+    const mayBeAllowedCommand = category === "shell" && context.conversationAnswers !== undefined && context.trustOrigin === "file-content";
+    const afterReading = allowedForConversation || context.onlyFileReads === true && (category === "write" || category === "shell");
+    const mayLift = (mayBeAllowedCommand || afterReading) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
         const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, reportUnattendedDenials: false });
-        if (this.isWorkAfterReading(before.pipelineRequest, category, context)) return before;
+        if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)) return before;
       }
       return this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, context);
     });
@@ -2119,7 +2121,9 @@ export class PermissionManager {
     const commandFolders = sessionAuthorityWithheld(context.sessionId) ? [] : (context.conversationAnswers?.folders() ?? []).filter(({ work }) => work === "command").map(({ directory }) => directory);
     const members = category === "shell" ? [workFolder, ...sanitizeAllowedDirectories([...(context.projectDirectories ?? []), ...commandFolders])].map((root) => createProjectMembership(root)) : [];
     const inWorkFolders = (path: string): boolean => members.some((contains) => contains(path));
-    const covered = category === "write" ? request.fileWrite?.directoryApproved === true || request.fileWrite?.insideProject === true && request.fileWrite.checkpointAvailable
+    // A helper's edits have no restore point, so they ask as they did before the read: with the card that can be answered for the conversation.
+    const worksForConversation = (context.conversationAnswers?.sessionIds().length ?? 0) > 1;
+    const covered = category === "write" ? request.fileWrite?.directoryApproved === true || request.fileWrite?.insideProject === true && (request.fileWrite.checkpointAvailable || worksForConversation)
       : request.shell?.sandboxed === true && !request.shell.escalated && !request.shell.unresolvedPath &&
         inWorkFolders((context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder) &&
         (request.paths ?? []).every((path) => [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every(inWorkFolders));
@@ -2611,14 +2615,11 @@ export class PermissionManager {
     // conversation, and a literal pwd or echo in an approved project root runs without a card. Over the remote connection the person
     // gets both as at this computer (owner decision 2026-12-24).
     const conversationCwd = cwdIdentity?.realpath ?? requestedRuleSubject?.cwd;
-    const conversationEligible = category === "shell" && source === "builtin" && (toolName === "bash" || toolName === "powershell") &&
+    const conversationCommand = category === "shell" && source === "builtin" && (toolName === "bash" || toolName === "powershell") &&
       requestedRuleSubject !== undefined && requestedRuleSubject.dialect === toolName && requestedRuleSubject.hostTerminal === undefined &&
       conversationCwd !== undefined && command !== undefined && context.sessionId !== undefined && context.sessionId.length > 0 &&
       !headless && !unattended && !context.ownerUnattended && (context.remoteControllerAuthority === undefined || isRemoteConnection(context.remoteControllerAuthority)) &&
       context.hostTerminalTurn === undefined && context.userOwnedBrowser === undefined && !context.agentBrowser &&
-      // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
-      (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)
-        || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined) &&
       !sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId)) &&
       admissionDenial === undefined && rules.deny === undefined && rules.ask === undefined && ruleAnalysisAsk === undefined &&
       !exfiltration && !secretRead && !shellAnalysisLimited && !ruleProofLimited && !context.manualRerun && !competingFloor &&
@@ -2629,13 +2630,20 @@ export class PermissionManager {
       (toolName === "powershell" ? parsedPowerShell !== undefined && !parsedPowerShell.analysisLimited
         : shellShape?.ok === true && shellShape.hidden.length === 0 &&
           shellShape.commands.every(leaf => typeof leaf.argv[0] === "string" && !RUNS_OTHER_CODE.has(leaf.argv[0])));
-    const shellConversationSubject = conversationEligible && (context.disposableSubstrate === undefined || brokerGuestRoute)
+    // Owner decision 2026-12-24: files the turn read itself do not take the choice from an isolated command.
+    const conversationEligible = conversationCommand && (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)
+      || context.onlyFileReads === true && shellExecution.runsSandboxed && !context.shellEscalated && floor === undefined);
+    // The command the person already allowed for the conversation passes after any file, page or extension; a new one is not offered the choice there.
+    const conversationSubject = (conversationEligible || conversationCommand && context.conversationAnswers !== undefined && context.trustOrigin === "file-content") && (context.disposableSubstrate === undefined || brokerGuestRoute)
       ? sha256Hex(exactCanonicalStringify({
       kind: "shell-conversation", toolName, dialect: requestedRuleSubject.dialect, command, cwd: conversationCwd,
       route: { plan: context.hostShellExecutionPlan?.identity ?? null, sandboxed: shellExecution.runsSandboxed,
         broker: brokerGuestRoute ? { workloadId: context.disposableSubstrate?.id, cwd: context.guestCwd } : null,
         disposable: context.disposableShellRoute === true },
     })) : undefined;
+    const shellConversationGranted = conversationSubject !== undefined && context.sessionId !== undefined && [context.sessionId, ...(context.conversationAnswers?.sessionIds() ?? [])]
+      .some((id) => this.holdsShellConversationGrant(id, conversationSubject, context.remoteControllerAuthority));
+    const shellConversationSubject = conversationEligible || shellConversationGranted ? conversationSubject : undefined;
     const inApprovedProject = conversationEligible && insideApprovedRoot(conversationCwd, context.approvedRoots ?? []);
     const stageWorktreeRead = hostReadProven && hostPlan && ruleSubject?.cwd !== undefined && command !== undefined
       && hasVerifiedHostRead(context.verifiedShellCommand, { command, dialect: ruleSubject.dialect, cwd: ruleSubject.cwd }, hostPlan, true);
@@ -2660,7 +2668,7 @@ export class PermissionManager {
       (command !== undefined && !analysisLimited && !ruleProofLimited && isReadOnlyCommand(command, parsed, ruleSubject?.kind === "shell" ? ruleSubject.dialect : "bash")));
     const request: PermissionDecisionRequest = {
       ...(shellConversationSubject === undefined ? {} : { shellConversationSubject,
-        ...(context.sessionId !== undefined && [context.sessionId, ...(context.conversationAnswers?.sessionIds() ?? [])].some((id) => this.holdsShellConversationGrant(id, shellConversationSubject, context.remoteControllerAuthority)) ? { shellConversationGranted: true as const } : {}) }),
+        ...(shellConversationGranted ? { shellConversationGranted: true as const } : {}) }),
       ...(inProjectReadOnly ? { inProjectReadOnly: true as const } : {}),
       ...(askRuleSubject === undefined ? {} : { askRuleSubject,
         ...(context.sessionId !== undefined && this.holdersFor(context.sessionId, context.remoteControllerAuthority).some((holder) => this.sessionRules.get(holder)?.askSubjects.has(askRuleSubject)) ? { askRuleGranted: true as const } : {}) }),

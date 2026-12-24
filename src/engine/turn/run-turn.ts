@@ -768,6 +768,7 @@ async function runTurnInSpan(
     const sentBy = {
       inputOrigin, keyboardVerified: userKeyboardVerified, remoteControllerAuthority: options.remoteControllerAuthority,
       delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent" && !isOwnComputerJob(options.remoteControllerAuthority),
+      helper: self.deps.helpedConversation !== undefined && options.unattendedAuthority === undefined,
     };
     const runQueryWithContext = () => runWithTurnDenials(() => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
       queryLoop(
@@ -799,11 +800,9 @@ async function runTurnInSpan(
           turnMessageId: turnUserMessage.meta.messageId,
           isMemoryWriteTainted: () => memoryCaptureTaint.size > 0,
           onlyFileReadsAddedContent: (current) => onlyFileReadsAddedContent({
-            ...current, ...sentBy, tookOtherContent: current.tookOtherContent || resumedOtherContent, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint,
+            ...current, ...sentBy, helper: sentBy.helper && self.deps.helpedConversation?.onlyFileReads === true, tookOtherContent: current.tookOtherContent || resumedOtherContent, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint,
           }),
-          conversationAnswersHold: (current) => conversationAnswersHold({
-            ...current, ...sentBy, helper: self.deps.helpedConversation !== undefined && options.unattendedAuthority === undefined,
-          }),
+          conversationAnswersHold: (current) => conversationAnswersHold({ ...current, ...sentBy }),
           floorComesFromFileReads: (current) => floorComesFromFileReads({
             ...current, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint, resumesOtherInput,
           }),

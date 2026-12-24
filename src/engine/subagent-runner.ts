@@ -1004,7 +1004,7 @@ export function makeSubAgentApprovalAdapter<T extends ApprovalPort & PendingAnsw
       ...safeReq,
       // Child provenance makes the gate require explicit consent. A regular host-shell ask
       // must carry the matching one-shot choices while retaining its exact native binding.
-      ...(provenance !== null && safeReq.hostShellExecutionPermitBinding !== undefined &&
+      ...(provenance !== null && safeReq.answerSessionId === undefined && safeReq.hostShellExecutionPermitBinding !== undefined &&
         !safeReq.forceExplicit && safeReq.allowedChoices === undefined
         ? { forceExplicit: true, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false }
         : {}),
