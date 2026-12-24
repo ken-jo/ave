@@ -717,7 +717,7 @@ if (!gotSingleInstanceLock) {
   app.whenReady().then(() => {
     markPreBoot("when-ready-resolved");
     applyRuntimeAppIcon();
-    installHtmlPreviewPartitionBlock();
+    void installHtmlPreviewPartitionBlock();
     void main().catch(async (error) => {
       retireWindowsDesktopPathFacts();
       // Without its native calls Ave can verify neither home nor configuration, so neither is at fault.

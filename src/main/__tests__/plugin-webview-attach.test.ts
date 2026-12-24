@@ -1,5 +1,5 @@
 // Request deliberately weak webview preferences to prove that main enforces hardening instead of echoing renderer attributes.
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 // The side browser's guard reads `session` only when its policy is installed, which these tests never do.
 vi.mock("electron", () => ({ session: {} }));
@@ -11,6 +11,7 @@ import {
 } from "../webview-attach.js";
 import { MCP_APP_PARTITION_PREFIX, mcpAppPartitionName } from "../../shared/mcp-app-partition.js";
 import { PRELOAD_BUNDLES } from "../../shared/preload-bundles.js";
+import { installHtmlPreviewPartitionBlock } from "../html-preview-partition.js";
 import { RENDER_HTML_PARTITION, renderHtmlPageAddress } from "../../shared/render-html-preview.js";
 import { AVE_SIDE_BROWSER_PARTITION } from "../../shared/side-browser.js";
 
@@ -151,6 +152,26 @@ describe("main window webview attach", () => {
     const guest = attach(mcpAppPartitionName("weather"), "https://example.com/");
     expect(guest.result).toEqual({ owner: "mcp-app", result: "blocked" });
     expect(guest.event.preventDefault).toHaveBeenCalledTimes(1);
+  });
+
+  const installPartition = (setProxy: () => Promise<void>) => installHtmlPreviewPartitionBlock({
+    fromPartition: () => ({
+      webRequest: { onBeforeRequest: vi.fn() }, setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(),
+      setDevicePermissionHandler: vi.fn(), on: vi.fn(), setProxy,
+    }) as unknown as Electron.Session,
+  });
+  beforeEach(() => installPartition(async () => undefined));
+
+  it("opens no rendered page while its partition is not closed off, or when that failed", async () => {
+    const result = () => attach(RENDER_HTML_PARTITION, renderHtmlPageAddress("<p>x</p>")).result;
+    let hold = (): void => undefined;
+    const installed = installPartition(() => new Promise((resolve) => { hold = resolve; }));
+    expect(result()).toEqual({ owner: "render-html", result: "blocked" });
+    hold();
+    await installed;
+    expect(result()).toEqual({ owner: "render-html", result: "enforced" });
+    await installPartition(() => Promise.reject(new Error("refused")));
+    expect(result()).toEqual({ owner: "render-html", result: "blocked" });
   });
 
   it("shows a rendered page without host access, dialogs or a claim on the keyboard", () => {

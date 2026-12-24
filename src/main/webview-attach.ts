@@ -2,6 +2,7 @@
 import { MCP_APP_PARTITION_PREFIX, MCP_APP_SCHEME } from "../shared/mcp-app-partition.js";
 import { PRELOAD_BUNDLES } from "../shared/preload-bundles.js";
 import { RENDER_HTML_ADDRESS_START, RENDER_HTML_PARTITION } from "../shared/render-html-preview.js";
+import { renderHtmlPartitionClosedOff } from "./html-preview-partition.js";
 import { configureSideBrowserWebviewAttach } from "./side-browser-webview.js";
 import { hardenRemoteWebPreferences } from "./remote-browser-preferences.js";
 
@@ -73,7 +74,7 @@ function configureRenderHtmlWebviewAttach(input: {
   params: Record<string, string>;
 }): "ignored" | "enforced" | "blocked" {
   if (input.params.partition !== RENDER_HTML_PARTITION) return "ignored";
-  if (!input.params.src?.startsWith(RENDER_HTML_ADDRESS_START) || input.params.allowpopups) {
+  if (!renderHtmlPartitionClosedOff() || !input.params.src?.startsWith(RENDER_HTML_ADDRESS_START) || input.params.allowpopups) {
     input.event.preventDefault();
     return "blocked";
   }

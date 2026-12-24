@@ -22,6 +22,7 @@ const mockSession = {
   setPermissionCheckHandler: vi.fn(),
   setDevicePermissionHandler: vi.fn(),
   on: vi.fn(),
+  setProxy: vi.fn(async () => undefined),
 };
 const mockMcpSession = {
   webRequest: {
@@ -76,7 +77,7 @@ const invokeMcpHandler = (url: string) => invokeRegisteredHandler(mockOnBeforeRe
 describe("installHtmlPreviewPartitionBlock", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    installHtmlPreviewPartitionBlock(mockSessionApi);
+    void installHtmlPreviewPartitionBlock(mockSessionApi);
   });
 
   it("installs ONLY the strict inline-only gate on ave-render-html (no boot-time mcp-app install)", () => {
@@ -120,7 +121,7 @@ describe("installHtmlPreviewPartitionBlock", () => {
   });
 
   it("keeps a rendered page on its own document and leaves other guests to their owners", () => {
-    const guest = (session: unknown) => ({ session, on: vi.fn(), setWindowOpenHandler: vi.fn() });
+    const guest = (session: unknown) => ({ session, on: vi.fn(), setWindowOpenHandler: vi.fn(), setWebRTCIPHandlingPolicy: vi.fn() });
     const lock = (contents: ReturnType<typeof guest>) => lockRenderHtmlGuest(contents as unknown as Electron.WebContents, mockSessionApi);
     const page = guest(mockSession);
     expect(lock(page)).toBe(true);
@@ -136,6 +137,11 @@ describe("installHtmlPreviewPartitionBlock", () => {
     const other = guest(mockMcpSession);
     expect(lock(other)).toBe(false);
     expect(other.on).not.toHaveBeenCalled();
+
+    // Neither is enough without the other.
+    expect(mockSession.setProxy).toHaveBeenCalledExactlyOnceWith({ proxyRules: "http://127.0.0.1:9", proxyBypassRules: "<-loopback>" });
+    expect(page.setWebRTCIPHandlingPolicy).toHaveBeenCalledExactlyOnceWith("disable_non_proxied_udp");
+    expect(other.setWebRTCIPHandlingPolicy).not.toHaveBeenCalled();
   });
 });
 
