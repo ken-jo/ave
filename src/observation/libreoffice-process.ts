@@ -11,7 +11,7 @@ import type { DocumentEngineVerificationTiming, VerifiedDocumentEngineInstallati
 import { createPrivateTempDirectory, assertCodexLocations } from "../main/codex-executable-location.js";
 import {
   abandonManagedLaunch, createManagedResources, forceKillManagedChildProcess, ManagedExitUnconfirmedError, observeManagedProcessGroup,
-  recordManagedPaths, releaseManagedResources, spawnManaged, confirmOrphanedManagedProcessesExited, type ConfirmedExit, type ManagedResources,
+  recordManagedPaths, releaseManagedResources, spawnGatedManagedProcess, confirmOrphanedManagedProcessesExited, type ConfirmedExit, type ManagedResources,
 } from "../main/managed-child-processes.js";
 import { buildSandboxedChildEnv } from "../tools/safe-env.js";
 import { PREVIEW_DOCUMENT_LIMITS } from "../shared/preview-document.js";
@@ -200,8 +200,8 @@ async function processesUsingRuntime(directory: string, uid: number): Promise<nu
 }
 
 /**
- * Boot hygiene: an Ave crash or kill leaves its confined resident running and its private input copies and profile
- * behind. For a runtime directory whose recorded Ave owner process no longer exists, leave its directory and pipe alone
+ * Boot hygiene: an Ave crash or kill leaves its private input copies and profile behind; the launch gate ends its
+ * programs. For a runtime directory whose recorded Ave owner process no longer exists, leave its directory and pipe alone
  * while any process is still using the unique profile. A directory is touched only when it is a
  * real 0700 directory of this user under the runtime prefix with a valid owner record; live owners, this process,
  * links and unmarked directories are left alone.
@@ -749,9 +749,10 @@ export class LibreOfficeSessionPool {
         job.resumeConversionDeadline();
       }
       timing.launchedAt = performance.now();
-      spawnManaged(command, [...args], {
+      // The gate's watcher ends the office when Ave is killed.
+      await spawnGatedManagedProcess(command, args, {
         env: runtime.env, cwd: runtime.output, stdio: ["ignore", "pipe", "pipe"], detached: true, shell: false,
-      }, { label: "document-engine", killProcessGroup: true }, child => {
+      }, { label: "document-engine", assertStillValid: () => { aborted(signal); session.installation.assertCurrent(); }, onSpawn: child => {
         const { process, collect } = track(observeManagedProcessGroup(child, resources), (reason) => { void forceKillManagedChildProcess(child, reason); });
         child.stdout?.on("data", collect);
         child.stderr?.on("data", collect);
@@ -760,7 +761,7 @@ export class LibreOfficeSessionPool {
           if (child.pid === undefined) process.ended = true;
         });
         child.once("close", (code, childSignal) => ended(process, code, childSignal));
-      });
+      } });
     } catch (error) {
       if (running) await this.finishProcess(runtime, running, "document engine launch failed");
       else await abandonManagedLaunch(resources);
