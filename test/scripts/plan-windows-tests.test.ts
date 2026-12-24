@@ -5,6 +5,8 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { platformChecksRequired, type CiSuitePlan } from "../../scripts/run-ci-suite.mjs";
+import { githubExpression } from "../../src/__tests__/test-helpers.js";
+import { requiredValue } from "../../src/__tests__/support/required-value.js";
 import { modifiedEntry } from "../../src/__tests__/support/git-diff-entry.js";
 import { planWindowsTests, WINDOWS_TEST_TIMES, windowsTestDurations } from "../../scripts/plan-windows-tests.js";
 import { collectedVitestFiles } from "../../scripts/lib/vitest-collection.mjs";
@@ -12,7 +14,7 @@ import { NATIVE_TIER_TESTS } from "../../scripts/lib/vitest-tiers.mjs";
 import { assertWindowsPlan, WINDOWS_BATCH_FILE_BUDGET, WINDOWS_TEST_SHARDS, WINDOWS_TIER_TEST_SHARDS, windowsPlanTiers, windowsShardFiles, windowsTestCommands } from "../../scripts/run-windows-test-list.mjs";
 import { COMMAND_LINE_BUDGET_CHARS, commandLineLength } from "../../scripts/hooks/spawn-command.mjs";
 import { intersectTestOnlyFiles, testOnlyLinuxTests, TEST_ONLY_REASON } from "../../scripts/lib/ci-test-only-selection.mjs";
-import { windowsDefaultSelection } from "../../scripts/lib/windows-test-requirements.mjs";
+import { windowsDefaultSelection, windowsShardSuites } from "../../scripts/lib/windows-test-requirements.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const collected = collectedVitestFiles(root);
@@ -142,6 +144,49 @@ describe("Windows shard planning", () => {
     const scheduled = plan.shards.flatMap(shard => shard.batches.flatMap(batch => intersectTestOnlyFiles(batch, changed)));
     expect(scheduled.sort()).toEqual(expected);
     expect(tests).toEqual(expected);
+  });
+
+  describe("of a test-only pull request", () => {
+    const duration = windowsTestDurations(times);
+    const longest = (shards: readonly { elapsedMs: number }[]) => Math.max(...shards.map(({ elapsedMs }) => elapsedMs));
+    const byDuration = [...defaultSuites].sort((a, b) => duration(b) - duration(a));
+    const testOnly = (changed: readonly string[]) => planWindowsTests(collected, duration, [], changed, true);
+
+    it("runs its changed suites and no other in one shard", () => {
+      const changed = [requiredValue(defaultSuites.find(file => duration(file) < 10_000))];
+      const impact = { mode: "affected", reason: TEST_ONLY_REASON, tests: changed, testOnlyFiles: changed } as CiSuitePlan;
+      const suites = windowsShardSuites(root, defaultSuites, "pull_request", impact);
+      expect(suites).toEqual(changed);
+      expect(testOnly(suites).shards.map(({ id, files }) => [id, files])).toEqual([[1, changed]]);
+    });
+
+    it("starts no shard for a few seconds, and ends no later than the full matrix would", () => {
+      for (const count of [2, 12, 60, 400]) {
+        for (const changed of [byDuration.slice(0, count), byDuration.slice(-count)]) {
+          const { shards } = testOnly(changed);
+          expect(shards.flatMap(({ files }) => files).sort()).toEqual([...changed].sort());
+const slowest = 3_000 + Math.max(...changed.map(file => duration(file)));
+          const full = count < WINDOWS_TEST_SHARDS.length ? slowest : longest(planWindowsTests(collected, duration, [], changed).shards);
+          expect(longest(shards)).toBeLessThanOrEqual(Math.max(180_000, full));
+        }
+      }
+      expect(testOnly(byDuration.slice(-60)).shards).toHaveLength(1);
+      expect(testOnly(byDuration.slice(0, 2)).shards).toHaveLength(1);
+    });
+
+    it("keeps one shard, which runs nothing, when no changed suite runs on Windows", () => {
+      const plan = testOnly([]);
+      expect(plan.shards.map(({ id, files, batches }) => [id, files, batches])).toEqual([[1, [], []]]);
+      expect(() => assertWindowsPlan(plan, collected, [], [], false)).toThrow("Windows plan must have non-empty shards");
+    });
+
+    it("is the only one with fewer shards, and may not leave out a changed suite", () => {
+      const changed = byDuration.slice(0, 3);
+      const plan = testOnly(changed);
+      expect(() => assertWindowsPlan(plan, collected, [], changed, false)).toThrow("Windows plan must have non-empty shards");
+      expect(() => assertWindowsPlan(plan, collected, [], byDuration.slice(0, 4), true)).toThrow("omits 1 collected suite(s)");
+      expect(() => assertWindowsPlan({ ...plan, shards: [] }, collected, [], changed, true)).toThrow("Windows plan must have non-empty shards");
+    });
   });
 
   it("keeps recorded suites over 200 seconds on distinct shards", () => {
@@ -331,8 +376,8 @@ it.each([
   expect(selected).toBe(runs);
   if (!selected) return;
 
-  const shards: number[] = job.strategy.matrix.shard;
-  expect(shards).toEqual([...WINDOWS_TEST_SHARDS]);
+  expect(job.strategy.matrix.shard).toBe(githubExpression("fromJSON(needs.build.outputs.windows_shards)"));
+  const shards = [...WINDOWS_TEST_SHARDS];
   expect(shards).toHaveLength(28);
   expect(job.env.AVE_VITEST_MAX_WORKERS).toBe("2");
   const tierShards: number[] = workflow.jobs["windows-tier-tests"].strategy.matrix.shard;

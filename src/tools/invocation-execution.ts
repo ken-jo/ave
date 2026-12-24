@@ -61,7 +61,7 @@ import { t } from "../i18n/index.js";
 import { fileTargetSealFailureKey, type TargetSeal } from "../permissions/target-seal.js";
 import { createLogger } from "../lib/logger.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
-import type { Tool } from "./base.js";
+import { unknownFieldNote, withInputNote, type Tool } from "./base.js";
 import type { RuntimePlugin } from "../plugins/types.js";
 import type { HookRunner } from "../hooks/hook-runner.js";
 import { HookInputMutationRequest } from "../hooks/hook-influence.js";
@@ -2083,6 +2083,9 @@ export async function executeAuthorizedToolInvocation(
   }
 
   const contentBeforeFeedback = content;
+  // Extension and MCP servers judge their own input, and the browser tools refuse a field they do not have.
+  const fieldNote = tool.source === "builtin" && !isCanonicalBrowserTool(tool) ? unknownFieldNote(tool, toolUse.input) : undefined;
+  if (fieldNote !== undefined) content = withInputNote(tool, content, fieldNote);
   if (postFeedback) content = `${content}\n\n[Hook Feedback]\n${postFeedback}`;
   if (scriptPost.results.length > 0 && scriptPost.decision === "deny") {
     content = `${content}\n\n[Script Hook Feedback]\n${scriptPost.reason}`;

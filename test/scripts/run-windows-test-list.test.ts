@@ -15,6 +15,7 @@ describe("Windows test shard runner", () => {
     const step = job.steps.find((entry: { name?: string }) => entry.name === "Run Windows regressions");
     expect(step.run).toBe("node .github/scripts/run-in-job.mjs bun run scripts/run-windows-test-list.mjs");
     expect(job.env.AVE_WINDOWS_TEST_SHARD).toBe(githubExpression("matrix.shard"));
+    expect(job.env.AVE_WINDOWS_TEST_SHARDS).toBe(githubExpression("strategy.job-total"));
     expect(job.env.AVE_WINDOWS_TEST_TIERS).toBe(githubExpression("needs.build.outputs.windows_tiers"));
     expect(step.env.AVE_WINDOWS_TEST_PLAN).toBe(`${githubExpression("runner.temp")}/windows-ci/windows-plan.json`);
   });
@@ -48,12 +49,17 @@ describe("Windows test shard runner entry point", () => {
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(message);
   });
-  it("refuses an unknown shard ID and a plan that omits a collected suite", () => {
+  it("refuses an unknown shard ID, a matrix of another size and a plan that omits a collected suite", () => {
     withPlan(() => {}, path => {
       const unknown = String(WINDOWS_TEST_SHARDS.length + 1);
       const result = run({ AVE_WINDOWS_TEST_PLAN: path, AVE_WINDOWS_TEST_SHARD: unknown, AVE_WINDOWS_TEST_TIERS: "" });
       expect(result.status).not.toBe(0);
       expect(result.stderr).toContain(`Invalid Windows test shard: ${unknown}`);
+    });
+    withPlan(() => {}, path => {
+      const result = run({ AVE_WINDOWS_TEST_PLAN: path, AVE_WINDOWS_TEST_SHARD: "1", AVE_WINDOWS_TEST_SHARDS: "27", AVE_WINDOWS_TEST_TIERS: "" });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain("The Windows matrix has 27 shard(s), its plan 28");
     });
     withPlan(plan => { plan.shards[0]?.files.shift(); }, path => {
       const result = run({ AVE_WINDOWS_TEST_PLAN: path, AVE_WINDOWS_TEST_SHARD: "1", AVE_WINDOWS_TEST_TIERS: "" });

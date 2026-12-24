@@ -53,6 +53,7 @@ import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, typ
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
 import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "./stream-collector.js";
 import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
+import { withoutRepeatedTail } from "./repeated-tail.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
@@ -1497,20 +1498,25 @@ export async function queryLoop(
       // This round may have reported a tighter subscription window.
       rememberCompactionTurn(subscriptionRuntime ? contextBudgetForCurrentRuntime(self) : runtimeContextBudget);
       // Keep raw continuation carry to preserve inter-chunk whitespace and exact prefill.
-      const mergedText = continuationCarryText + streamText;
-      const mergedThought = continuationCarryThought + thoughtContent;
+      const receivedText = continuationCarryText + streamText;
+      const receivedThought = continuationCarryThought + thoughtContent;
+      const cutOff = stopReason === "max_tokens" && pendingToolCalls.length === 0;
 
       // Length truncation without tools may continue; defer commit and callbacks until one merged answer ends.
       const madeProgress = streamText.length > 0 || thoughtContent.length > 0;
       const willContinue =
-        stopReason === "max_tokens" &&
-        pendingToolCalls.length === 0 &&
+        cutOff &&
         supportsLengthContinuation &&
         continuationsRun < MAX_LENGTH_CONTINUATIONS &&
         assistantRoundsRun + 1 < effectiveMaxRounds &&
         madeProgress;
+      // A model that repeats itself until the limit goes on repeating when it is handed that as the beginning of its answer.
+      // Without a further try everything received is kept.
+      const mergedText = willContinue ? withoutRepeatedTail(receivedText) : receivedText;
+      const mergedThought = willContinue ? withoutRepeatedTail(receivedThought) : receivedThought;
+      const repeatedItself = mergedText !== receivedText || mergedThought !== receivedThought;
 
-      if (stopReason === "max_tokens" && pendingToolCalls.length === 0) {
+      if (cutOff) {
         decide({
           kind: "length.continuation",
           branch: willContinue ? "continue" : "stop",
@@ -1529,23 +1535,29 @@ export async function queryLoop(
             continuationsRun,
             cap: MAX_LENGTH_CONTINUATIONS,
             carryTextChars: mergedText.length,
+            ...(repeatedItself ? { repeatedChars: receivedText.length + receivedThought.length - mergedText.length - mergedThought.length } : {}),
           },
         });
       }
 
       if (willContinue) {
-        continuationCarryText = mergedText;
-        continuationCarryThought = mergedThought;
+        // Without any answer text before the repeats the round is asked again from its start.
+        const askAgain = repeatedItself && mergedText.trim().length === 0;
+        continuationCarryText = askAgain ? "" : mergedText;
+        continuationCarryThought = askAgain ? "" : mergedThought;
+        // The screen drops the repeats too, so a stop before the next text leaves both with the same answer.
+        if (continuationCarryText !== receivedText) callbacks?.onTextReplaced?.(continuationCarryText);
         // Continue answer text verbatim; reasoning-only truncation reopens its unfinished think block.
-        continuationPrefillText =
-          mergedText.length > 0 ? mergedText : `<think>\n${mergedThought}`;
+        continuationPrefillText = askAgain ? undefined
+          : mergedText.length > 0 ? mergedText : `<think>\n${mergedThought}`;
         continuationsRun += 1;
         assistantRoundsRun += 1;
         self.tracer.step("LENGTH_CONTINUATION", {
           round: roundIndex,
           continuationsRun,
           carryTextLen: continuationCarryText.length,
-          reopenedThink: mergedText.length === 0,
+          reopenedThink: !askAgain && mergedText.length === 0,
+          askAgain,
         });
         // Continuations share roundIndex and an open UI card; firing completion here would drop later deltas.
         continue;
