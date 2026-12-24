@@ -273,9 +273,9 @@ export class PluginBackgroundEffectApprovals {
   }
 
   /**
-   * Runs an install the person started from a page that showed `reviewSha256`. The candidate starts before its install commits,
-   * so the consent answers for it during the install and is recorded only for the committed install that declares exactly that
-   * source and scope. Any other scope, or an install that fails, records nothing.
+   * Runs an install the person started from a page that showed `reviewSha256`. The new generation publishes, and does its
+   * startup work, before the install returns, so the consent answers for it until then. It is recorded only for the committed
+   * install that declares exactly that source and scope. Any other scope, or an install that fails, records nothing.
    */
   async withInstallConsent<T>(pluginId: string, reviewSha256: string, install: () => Promise<T>): Promise<T> {
     if (this.installConsents.has(pluginId)) throw new Error(`plugin '${pluginId}' already has an install with a consent in progress`);

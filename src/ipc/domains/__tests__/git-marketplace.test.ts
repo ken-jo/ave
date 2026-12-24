@@ -816,7 +816,7 @@ describe("git marketplace IPC boundary", () => {
     const store = new PluginBackgroundEffectApprovals();
     let whileStarting: boolean | undefined;
     const installGitPlugin = vi.fn(async () => {
-      // The candidate runs its startup work before the install commits.
+      // The new generation publishes and does its startup work before the install returns.
       whileStarting = store.isApproved(subjectOf(installed, false));
       store.bindSubject("calendar", async () => subjectOf(installed, true));
       return { pluginId: "calendar", action: "install" as const, staged: false };

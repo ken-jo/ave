@@ -25,7 +25,7 @@ import type { AveApi } from '../../../src/ui/renderer/types.js';
 
 const SOURCE_ID = 'harbor-tools';
 const MIN_APP_VERSION = '0.12.0';
-/** Each extension raises its one declared alert on its own timer, outside any tool call, until the app accepts it. */
+/** Each extension raises its one declared alert once, as startup work outside any tool call. */
 const PRESSED = { name: 'harbor-digest', title: 'Harbor Digest', subject: 'Morning harbor digest' };
 const UNPRESSED = { name: 'harbor-tide', title: 'Harbor Tide', subject: 'Evening tide digest' };
 
@@ -54,13 +54,10 @@ function packageFiles({ name, title, subject }: typeof PRESSED) {
       },
     }))),
     file('dist/index.js', `export default function createPlugin({ hostApi }) {
-  let timer;
-  const raise = () => hostApi.raiseAlert({ kind: "digest", key: "today", slots: { subject: ${JSON.stringify(subject)} } })
-    .then(() => clearInterval(timer), () => {});
   return {
     handlers: { ${name.replace('-', '_')}_ping: async () => "pong" },
-    start() { timer = setInterval(raise, 1000); },
-    stop() { clearInterval(timer); },
+    async onPublished() { await hostApi.raiseAlert({ kind: "digest", key: "today", slots: { subject: ${JSON.stringify(subject)} } }).catch(() => {}); },
+    stop() {},
   };
 }
 `),
@@ -165,7 +162,7 @@ for (const [locale, width, height] of [['ko', 1280, 860], ['en', 620, 860]] as c
         // 2. The same package kind installed with no page shown, as the boot installs do.
         const plan = await call<InstallPlanView>(mainWindow, 'planInstall', { sourceId: SOURCE_ID, kind: 'plugin', name: UNPRESSED.name });
         await call(mainWindow, 'executeInstall', plan.planId);
-        // The host drops notices under the test runtime, so unit tests hold the refusal notice; here its timer has fired and nothing shows.
+        // The host drops notices under the test runtime, so unit tests hold the refusal notice; here its one attempt has passed and nothing shows.
         await mainWindow.waitForTimeout(3_000);
         expect(await allowed(mainWindow, UNPRESSED.name)).toBe(false);
         expect(await alertsFrom(mainWindow, UNPRESSED.name)).toEqual([]);

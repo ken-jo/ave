@@ -3257,9 +3257,10 @@ Key boundaries:
   with the plan and sends it with the list. The page returns the hash it showed
   when the user presses Install or Update. Main then records an approval only if
   that hash, the plan's and the one derived from the committed install are the
-  same. The consent also answers for the candidate while its install runs, so
-  startup work before the commit is inside it, and a failed install records
-  nothing. An install that returns no shown hash (a default or required install,
+  same. The consent also answers for the extension while its install runs, so the
+  startup work it does in `onPublished` is inside it, and a failed install records
+  nothing. A generation still preparing cannot perform any of these effects,
+  approved or not. An install that returns no shown hash (a default or required install,
   an automatic update, a repair) approves nothing. The pin is the declared-scope hash (owner
   2026-12-21). Uninstall drops it and disable keeps it; boot
   also drops any approval whose extension the registry no longer names or names
