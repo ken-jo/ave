@@ -160,7 +160,8 @@ export function createTunnelReceiver({ store, origin, folders, computerName, ans
         return null;
       }
       const at = now();
-      // Its long-term key, proven in the exchange, says which computer it is; its name says nothing.
+      // Its long-term key says which computer it is, never its name. Here the key is only stated, inside the encryption; the first
+      // session proves it.
       const before = current((entry) => entry.publicKey === publicKey);
       if (key.folders === null && !before) {
         changed();

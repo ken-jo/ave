@@ -21,8 +21,10 @@ export function useKeyLeft(until: number | null): string | null {
   return seconds > 0 ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}` : null;
 }
 
-export function WorkKeyDialog({ keyLine, onNewKey, onDrop, onClose }: {
+export function WorkKeyDialog({ keyLine, hasConnected, onNewKey, onDrop, onClose }: {
   keyLine: NonNullable<OwnComputersSnapshot["ngrok"]>["key"];
+  /** A computer is connected over ngrok already, and could use this key too. */
+  hasConnected: boolean;
   onNewKey: () => void;
   onDrop: () => void;
   onClose: () => void;
@@ -41,7 +43,7 @@ export function WorkKeyDialog({ keyLine, onNewKey, onDrop, onClose }: {
         {live ? (
           <>
             <code className="block select-all break-all rounded-lg bg-muted px-3 py-3 font-mono text-body-sm" data-testid="work-key-line">{live.line}</code>
-            <p className="text-body-sm">{t(live.isRenewal ? "connections.renewKeyNote" : "connections.keyWarning")}</p>
+            <p className="text-body-sm">{t(live.isRenewal ? "connections.renewKeyNote" : "connections.keyWarning")}{hasConnected && !live.isRenewal ? ` ${t("connections.keyReplacesFolders")}` : null}</p>
             <p className="text-micro text-muted-foreground">{t("connections.waitingLeft", { left: left ?? "" })}</p>
           </>
         ) : null}

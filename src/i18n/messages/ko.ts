@@ -2342,6 +2342,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "connections.keyTitle": "일을 보낼 컴퓨터에 이 키를 붙여 넣으세요",
   "connections.keyWhere": "그 컴퓨터의 설정 › 연결 › A2A 연결 › 연결 키 입력에 한 줄을 통째로 붙여 넣습니다. 한 번만 쓸 수 있습니다.",
   "connections.keyWarning": "이 키를 가진 사람은 고른 폴더에 일을 맡길 수 있으니 다른 사람에게 보내지 마세요.",
+  "connections.keyReplacesFolders": "이미 연결한 컴퓨터에 쓰면 허용한 폴더가 지금 고른 폴더로 바뀝니다.",
   "connections.keyName": "연결 키",
   "connections.waitingLeft": "기다리는 중 · {left} 남음",
   "connections.dropKey": "키 없애기",

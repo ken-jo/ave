@@ -13,12 +13,14 @@ import { NgrokOpening, useOpenProblem, type Ngrok, type OpenTime } from "./Ngrok
 /** The choice of a computer that is not connected yet and gets a key. */
 const BY_KEY = "by-key";
 
-export function GrantWorkDialog({ own, computers, projects, ngrok, purpose, folders: firstFolders, refresh, onAllow, onKey, onClose }: {
+export function GrantWorkDialog({ own, computers, projects, ngrok, hasConnected, purpose, folders: firstFolders, refresh, onAllow, onKey, onClose }: {
   own: OwnComputersApi;
   computers: readonly { readonly id: string; readonly name: string }[];
   projects: OwnComputersSnapshot["projects"];
   /** Null offers no key. */
   ngrok: Ngrok | null;
+  /** A computer is connected over ngrok already, and could use the key too. */
+  hasConnected: boolean;
   /** `new-key`: after one that is over. `reopen`: only opens this computer again, for those that have used a key. */
   purpose: "grant" | "new-key" | "reopen";
   /** Chosen from the start. */
@@ -156,6 +158,7 @@ export function GrantWorkDialog({ own, computers, projects, ngrok, purpose, fold
                   </label>
                 ))}
               </div>
+              {isByKey && hasConnected ? <p className="mt-2 text-micro text-muted-foreground">{t("connections.keyReplacesFolders")}</p> : null}
             </fieldset>
           </>
         )}

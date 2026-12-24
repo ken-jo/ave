@@ -228,6 +228,20 @@ test("a key made on one computer connects the other, and both pages show and end
     await job.getByRole("button", { name: "닫기", exact: true }).click({ timeout: 30_000 });
     await expect(job).toHaveCount(0);
 
+    // An ordinary key would replace the folders of the connected computer, and both dialogs say so.
+    const replaces = "이미 연결한 컴퓨터에 쓰면 허용한 폴더가 지금 고른 폴더로 바뀝니다.";
+    await pages.office.getByRole("tab", { name: "A2A 연결" }).click();
+    await pages.office.getByTestId("grant-work").click();
+    await expect(grant).toContainText(replaces);
+    await grant.getByRole("checkbox", { name: "reports" }).click();
+    await shoot("office", "22-grant-connected");
+    await grant.getByRole("button", { name: "키 만들기", exact: true }).click();
+    await expect(key).toContainText(replaces, { timeout: 30_000 });
+    await shoot("office", "23-key-connected");
+    await key.getByRole("button", { name: "키 없애기" }).click();
+    await expect(key).toHaveCount(0);
+    await pages.office.getByRole("tab", { name: "연결 관리" }).click();
+
     // Cut from the other side while a message is on its way there: the page and the job say that it is refused.
     await who.selectOption({ label: "office · ngrok" });
     await composer.fill("Sum up June");

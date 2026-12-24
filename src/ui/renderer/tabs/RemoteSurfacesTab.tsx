@@ -14,7 +14,7 @@ import { Row, Rows } from "./connection-rows.js";
 import { GrantWorkDialog } from "./GrantWorkDialog.js";
 import { AddComputerDialog, EnvironmentRequestCard, PairedByKeyCard, PairingRequestCard } from "./OwnComputerPairing.js";
 import { TailnetAccessContent } from "./TailnetAccessContent.js";
-import { countConnections, isOverTailscale, useConnections } from "./use-connections.js";
+import { countConnections, isOverNgrok, isOverTailscale, useConnections } from "./use-connections.js";
 import { ConnectByKeyDialog, useKeyLeft, WorkKeyDialog } from "./WorkKeyDialogs.js";
 import type { AveApi } from "../types.js";
 import type { TailnetObserverSnapshot } from "../../../shared/tailnet-observer-config.js";
@@ -204,6 +204,7 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
   const keyLeft = useKeyLeft(key?.until ?? null);
   // The key on show was used: who came with it is above the tabs, and in the list.
   const moved = ngrok?.moved ?? [];
+  const hasConnected = computers?.incoming.some(isOverNgrok) ?? false;
   const [isRenewing, setIsRenewing] = useState(false);
   const renewKey = async () => {
     setIsRenewing(true);
@@ -387,6 +388,7 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
       {workDialog === "key" ? (
         <WorkKeyDialog
           keyLine={key}
+          hasConnected={hasConnected}
           onNewKey={() => { if (isRenewing) void renewKey(); else setWorkDialog("new-key"); }}
           onDrop={() => {
             setWorkDialog(null);
@@ -399,6 +401,7 @@ export function RemoteSurfacesTab({ api, sectionTarget = null, showAll = false }
         <GrantWorkDialog
           own={api.ownComputers}
           ngrok={ngrok}
+          hasConnected={hasConnected}
           purpose={workDialog}
           folders={keyFolders}
           refresh={refresh}

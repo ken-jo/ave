@@ -575,6 +575,18 @@ describe("the way over ngrok", () => {
     expect(screen.queryByTestId("own-computer-moved")).toBeNull();
   });
 
+  it.each([true, false])("says that an ordinary key replaces the folders of a connected computer, if there is one (%s)", async (isConnected) => {
+    const note = "이미 연결한 컴퓨터에 쓰면 허용한 폴더가 지금 고른 폴더로 바뀝니다.";
+    const said = (id: string) => screen.getByTestId(id).textContent?.includes(note);
+    await open({ ...EMPTY, ngrok: { ...OPEN, key: { line: LINE, until: Date.now() + 600_000, isRenewal: false } }, incoming: isConnected ? [STUDIO_NGROK] : [] });
+    goTo("A2A 연결");
+    fireEvent.click(screen.getByTestId("grant-work"));
+    expect(said("grant-work-dialog")).toBe(isConnected);
+    fireEvent.click(screen.getByRole("button", { name: "취소" }));
+    fireEvent.click(screen.getByTestId("show-work-key"));
+    expect(said("work-key-dialog")).toBe(isConnected);
+  });
+
   it("offers a new renewing key when one is over, not a choice of folders", async () => {
     const { own, show } = await open({ ...EMPTY, ngrok: { ...OPEN, moved: ["studio"] }, incoming: [STUDIO_NGROK] });
     await act(async () => { fireEvent.click(screen.getByTestId("renew-work-key")); });

@@ -2340,6 +2340,7 @@ export const en = {
   "connections.keyTitle": "Paste this key on the computer that sends the work",
   "connections.keyWhere": "Paste the whole line there under Settings › Connections › A2A › Enter a key. It works once.",
   "connections.keyWarning": "Whoever has this key can hand over work in the chosen folders, so do not send it to anyone else.",
+  "connections.keyReplacesFolders": "Used by a computer that is connected already, it replaces the permitted folders with the ones chosen now.",
   "connections.keyName": "Connection key",
   "connections.waitingLeft": "Waiting · {left} left",
   "connections.dropKey": "Discard key",
