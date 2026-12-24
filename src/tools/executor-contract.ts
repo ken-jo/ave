@@ -68,6 +68,8 @@ export interface ToolResult {
   hostRefused?: true;
   /** The host refused the call before the tool ran, so nothing of a page, a server or another program is in the result. */
   refusedBeforeRun?: true;
+  /** How often this exact call was refused in this turn because nobody could approve it. */
+  unansweredRefusals?: number;
   uiPayload?: McpUiPayload;
   /** Host-internal raw tool result for non-LLM plugin invocation surfaces. */
   rawResult?: unknown;

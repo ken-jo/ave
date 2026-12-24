@@ -1,6 +1,7 @@
+import { t } from "../../i18n/index.js";
 // Rule "Work after reading" (docs/architecture/permission-decision-tree.md, owner decision 2026-12-24): reading a file does not by itself
 // make the turn's next in-folder write ask. The turn's real path decides which other content is in it.
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -244,5 +245,29 @@ describe("work after reading a file", () => {
     const refusal = loop.getHistory().getMessages().find((row) => row.role === "tool_result" && String(row.content).includes("Nobody can approve"));
     expect(String(refusal?.content)).toMatch(/do not retry\. Cause: this turn holds content the user did not write/);
     expect(requestAndWait).not.toHaveBeenCalled();
+  });
+
+  it("answers a repeated refused call without a new check and ends the turn at the third", async () => {
+    const same = () => call("write_probe", { note: "same" });
+    const run = async (rounds: StreamEvent[][]) => {
+      const loop = makeLoop([call("web_fetch"), READ, ...rounds, END], { approvalSurface: "unavailable" });
+      loop.deps.permissionManager?.setMode("allow");
+      const check = vi.spyOn(PermissionManager.prototype, "checkDetailed");
+      check.mockClear();
+      const result = await turn(loop, "update the notes", { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() });
+      onTestFinished(() => check.mockRestore());
+      const refused = loop.getHistory().getMessages().filter((row) => row.role === "tool_result").map((row) => String(row.content)).filter((text) => text.includes("Nobody can approve") || text === t("be_executor.unansweredEarlierInTurn", { name: "write_probe" }));
+      return { result, refused, checks: check.mock.calls.filter(([name]) => name === "write_probe").length, last: loop.getHistory().getMessages().at(-1) };
+    };
+    const ended = await run([same(), same(), same(), same(), same()]);
+    expect(ended.checks).toBe(1);
+    expect(ended.refused).toHaveLength(3);
+    expect(ended.refused[1]).toBe(t("be_executor.unansweredEarlierInTurn", { name: "write_probe" }));
+    expect(ended.result).toMatchObject({ stopReason: "end_turn", text: t("be_conversationLoop.endedAfterRepeatedRefusals", { name: "write_probe", count: 3 }) });
+    expect(ended.last).toMatchObject({ role: "assistant", content: ended.result.text });
+    // Another call in between, or other arguments, is not the same call.
+    const goesOn = await run([same(), call("write_probe", { note: "other" }), same()]);
+    expect(goesOn.result).toMatchObject({ stopReason: "end_turn", text: "done" });
+    expect(goesOn.checks).toBe(2);
   });
 });

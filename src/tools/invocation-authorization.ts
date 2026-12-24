@@ -52,7 +52,7 @@ import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js
 import { fileTargetSealFailureKey } from "../permissions/target-seal.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
 import { abortSupersedesApprovalDecision, answeredPermission, approvalFailureOutcome, hostShutdownDenial, isSettledRefusal, refusal } from "./pipeline/approval-outcome.js";
-import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn } from "./pipeline/turn-denials.js";
+import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn, noteUnansweredInTurn } from "./pipeline/turn-denials.js";
 import { toolInvocationShutdownStarted } from "./invocation-ledger.js";
 import { createLogger } from "../lib/logger.js";
 import {
@@ -280,6 +280,7 @@ export async function authorizeToolInvocation(
       is_error: true,
       hostRefused: true,
       refusedBeforeRun: true,
+      ...(endMeta.hostDenial === undefined ? {} : { unansweredRefusals: noteUnansweredInTurn(source, toolUse, executionCwd) }),
       durationMs,
     });
   }
