@@ -1,6 +1,7 @@
 import type { ContextWindowSource } from "../../shared/context-budget.js";
 import { LLM_VENDOR_DEFAULTS, type LLMVendor } from "../../shared/llm-vendor-defaults.js";
 import { isLoopbackUrlHostname } from "../../shared/loopback-url.js";
+import { estimateTokens } from "../../shared/token-estimate.js";
 
 /** Bound background and plugin output only; foreground chat keeps the user-selected ceiling. */
 export const MAX_BACKGROUND_OUTPUT_TOKEN_LIMIT = 16_384;
@@ -57,9 +58,9 @@ export function backgroundOutputTokenLimitWithRoom(
   return Math.max(limit, Math.min(limit + room, output.effective, contextWindow - Math.ceil(inputTokens * DENSE_INPUT_FACTOR)));
 }
 
-/** UTF-8 bytes, so that Korean and Chinese text counts more a character than English; DENSE_INPUT_FACTOR goes on top. */
+/** The larger of the shared estimate and a quarter of the UTF-8 bytes, which counts other scripts higher than the estimate does. */
 export function cautiousInputTokens(text: string): number {
-  return Math.ceil(Buffer.byteLength(text, "utf8") / 4);
+  return Math.max(Math.ceil(Buffer.byteLength(text, "utf8") / 4), estimateTokens(text));
 }
 
 /** Cloud endpoints are always HTTPS; plain HTTP is this computer or the person's own network. */
