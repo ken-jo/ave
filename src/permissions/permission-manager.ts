@@ -280,6 +280,8 @@ export interface PermissionCheckContext {
   paths?: PermissionDecisionRequest["paths"];
   /** The call reaches outside the directories of its conversation. */
   outsideDirectory?: true;
+  /** Set by the check, never by a caller: see the request field of the same name. */
+  conversationOffered?: true;
   shellReadOnlyProven?: boolean;
   containedPowerShellRead?: Readonly<{ command: string; cwd: string; analysis: string }>;
   shellAnalysisLimited?: true;
@@ -2106,6 +2108,9 @@ export class PermissionManager {
       if (mayLift) {
         const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, reportUnattendedDenials: false });
         if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)) return before;
+        // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
+        if (category === "write" && context.fileWritePolicy?.insideProject === false && context.onlyFileReads && context.conversationAnswers !== undefined
+          && this.asksOnlyAfterReading(before.pipelineRequest, context)) context = { ...context, conversationOffered: true };
       }
       return this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, context);
     });
@@ -2115,10 +2120,8 @@ export class PermissionManager {
    * turn read a file; a folder or file allowed for the conversation is not outside for the work it was
    * allowed for, also after other content. Any other call, and any with a floor of its own, a secret or an exfiltration signal, keeps the floor. */
   private isWorkAfterReading(request: PermissionCheckResult["pipelineRequest"], category: ToolCategory, context: PermissionCheckContext): boolean {
-    if (!request || request.floor || request.admissionDenial || request.exfiltration || request.secretRead || request.manualRerun ||
-        request.headless && !isOwnComputerJob(context.remoteControllerAuthority) || request.unattended || request.routineTurn || request.ownerAway || request.userOwnedSurface) return false;
     const workFolder = context.invocationCwd ?? context.projectRulesCwd;
-    if (workFolder === undefined) return false;
+    if (!this.asksOnlyAfterReading(request, context) || workFolder === undefined) return false;
     // A command can name any path, so every one it names must be known and lie in the working folders; a write has this fact already.
     const commandFolders = sessionAuthorityWithheld(context.sessionId) ? [] : (context.conversationAnswers?.folders() ?? []).filter(({ work }) => work === "command").map(({ directory }) => directory);
     const members = category === "shell" ? [workFolder, ...sanitizeAllowedDirectories([...(context.projectDirectories ?? []), ...commandFolders])].map((root) => createProjectMembership(root)) : [];
@@ -2129,8 +2132,15 @@ export class PermissionManager {
       : request.shell?.sandboxed === true && !request.shell.escalated && !request.shell.unresolvedPath &&
         inWorkFolders((context.ruleSubject?.kind === "shell" ? context.ruleSubject.cwd : undefined) ?? workFolder) &&
         (request.paths ?? []).every((path) => [path.lexical, path.canonical, path.runtimePath ?? path.canonical].every(inWorkFolders));
-    const evidenceFor = createPermissionPathEvidence(workFolder);
-    return covered && (request.paths ?? []).every((path) => evidenceFor(path).secret === null);
+    return covered;
+  }
+
+  /** Nothing but the read stands against the call: no floor of its own, no other principal's run, no secret. */
+  private asksOnlyAfterReading(request: PermissionCheckResult["pipelineRequest"], context: PermissionCheckContext): request is PermissionDecisionRequest {
+    if (!request || request.floor || request.admissionDenial || request.exfiltration || request.secretRead || request.manualRerun ||
+        request.headless && !isOwnComputerJob(context.remoteControllerAuthority) || request.unattended || request.routineTurn || request.ownerAway || request.userOwnedSurface) return false;
+    const evidenceFor = createPermissionPathEvidence(context.invocationCwd ?? context.projectRulesCwd ?? process.cwd());
+    return (request.paths ?? []).every((path) => evidenceFor(path).secret === null);
   }
 
   private evaluatePermissionInDecision(
@@ -2700,6 +2710,7 @@ export class PermissionManager {
       ...(floor?.code === "critical-delete" && floor.target !== undefined ? { pathFacts: { ...pathFacts, deletedRoot: floor.target } }
         : pathFacts.protectedEntry !== undefined || pathFacts.secretPattern !== undefined ? { pathFacts } : {}),
       ...(floorSessionEligible ? { floorSessionEligible: true as const } : {}),
+      ...(context.conversationOffered && floor?.code === "other-principal" ? { conversationOffered: true as const } : {}),
       ...(shadowedFloor === undefined ? {} : { competingFloor: shadowedFloor }),
       ...(context.fileWritePolicy || headlessProjectEdit ? { fileWrite: {
         insideProject: context.fileWritePolicy?.insideProject === true, checkpointAvailable: context.fileWritePolicy?.checkpointAvailable === true,

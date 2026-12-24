@@ -37,7 +37,7 @@ import { isCanonicalBashTool, isCanonicalPowerShellTool } from "./shell-tools.js
 import { preparedShellFacts, type PreparedShellInvocation } from "./prepared-shell-invocation.js";
 import { isCanonicalTerminalRunTool, terminalCommandScopeOf, type HostTerminalCommandScope } from "./terminal-run.js";
 import { scopedRuleSubjectFor } from "./pipeline/scoped-rule-subject.js";
-import { approvalCacheKeyIdentity, canonicalStringify, getUserApprovalGeneration, lookupUserDecision } from "../permissions/user-approval-store.js";
+import { approvalCacheKeyIdentity, canonicalStringify, captureApprovalWorkingDirectory, getUserApprovalGeneration, lookupUserDecision, recordApproval } from "../permissions/user-approval-store.js";
 import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { createPluginReadjudicationBasis } from "../permissions/plugin-readjudication-evidence.js";
@@ -959,6 +959,8 @@ export async function authorizeToolInvocation(
         const forcedCardVerdict = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal === true && !isDirectRuleAsk(permissionResult.reasonCode) && !permissionResult.pipelineRequest?.userOwnedSurface
           ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionFloorCode(permissionResult.reasonCode)) : undefined;
         const { conversationAnswers: answers, approvalMemory } = invocationPermissionContext;
+        const editsFiles = isProjectFileEdit(tool) && approvalMemory?.kind === "key" && !approvalMemory.key.startsWith("apply_patch-delete:");
+        const fileAnswerOffered = editsFiles && permissionResult.pipelineRequest?.conversationOffered === true && !isDirectRuleAsk(permissionResult.reasonCode);
         const approvalRequestId = context.cardRequestId ?? randomUUID();
         const approvalCard = services.permissionManager ? openPendingAnswerCard(services.permissionManager, permissionResult,
           () => checkCurrentPermission?.() ?? { decision: "deny", reason: "Permission manager is unavailable" }, "stale-refused",
@@ -992,7 +994,7 @@ export async function authorizeToolInvocation(
           ...(permissionResult.forceModal === true
             ? {
                 // Forced floors consume consent for this invocation only; the sandbox-unavailable floor may also allow later shells and hooks for the session.
-                allowedChoices: ["allow-once", "deny-once"] as const,
+                allowedChoices: fileAnswerOffered ? ["allow-once", "allow-session", "deny-once"] as const : ["allow-once", "deny-once"] as const,
                 durableApprovalRecordAllowed: false as const,
                 forceExplicit: true as const,
                 ...(approvalPolicyEpoch !== undefined && offersFloorSessionAllow(permissionResult) &&
@@ -1004,8 +1006,7 @@ export async function authorizeToolInvocation(
               permissionResult.pipelineRequest.shellConversationGranted !== true && !context.hostTerminalReapproval
             ? { shellConversationSubject: permissionResult.pipelineRequest.shellConversationSubject, shellConversationPolicyEpoch: approvalPolicyEpoch } : {}),
           // A helper's card stands in its conversation: the answers that are looked up for the whole conversation are kept there.
-          ...(answers !== undefined && (permissionResult.pipelineRequest?.shellConversationSubject !== undefined
-              || isProjectFileEdit(tool) && approvalMemory?.kind === "key" && !approvalMemory.key.startsWith("apply_patch-delete:"))
+          ...(answers !== undefined && (permissionResult.pipelineRequest?.shellConversationSubject !== undefined || editsFiles)
             ? { answerSessionId: () => answers.sessionIds().at(-1) } : {}),
           ...(hostShellExecutionPermitBinding === undefined || !hostShellRequiresExplicitApproval ? {} : { hostShellExecutionPermitBinding }),
           ...(isGitBashHostPlan(hostShellExecutionPermitBinding?.plan) && exactRulePassesUnsandboxedShellAsk(hostShellExecutionPermitBinding?.plan) &&
@@ -1232,6 +1233,13 @@ export async function authorizeToolInvocation(
             refusedBeforeRun: true,
             durationMs,
           });
+        }
+        // The window records nothing for a forced card, so its answer for the conversation is kept here, as it would be before the read.
+        if (fileAnswerOffered && cardAnswer !== undefined && decision.choice === "allow-session") {
+          const identity = approvalCacheKeyIdentity(approvalCacheKey, approvalMemory);
+          await recordApproval(toolUse.name, canonicalStringify(finalInput), source, { scope: "session", sessionId: answers?.sessionIds().at(-1) ?? sessionId,
+            verdictAtApproval: forcedCardVerdict?.level ?? "high", nlJustification: null, trustOrigin: invocationPermissionContext.trustOrigin,
+            approvalCacheKey: identity, workingDirectoryIdentity: captureApprovalWorkingDirectory(executionCwd, identity?.memoryKey).identity });
         }
         if (hostShellExecutionPermitBinding !== undefined && hostShellRequiresExplicitApproval) hostShellAnswer = cardAnswer;
         const surfaceResolution = services.permissionManager ? await resolveUserOwnedSurfaceApproval({

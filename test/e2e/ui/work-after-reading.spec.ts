@@ -1,7 +1,8 @@
 import { test, expect } from "@playwright/test";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
 import { TEST_IDS } from "../../../src/shared/test-ids.js";
@@ -30,6 +31,11 @@ const REPEAT_STEPS = [STEPS[0], NEW];
 test("a chat turn edits and runs an isolated command after reading without a card, and still asks after pasted text", async () => {
   test.setTimeout(300_000);
   expect(builtMainExists()).toBe(true);
+  // Surely outside the project and the temp folders, which are allowed anyway.
+  const beyond = mkdtempSync(join(homedir(), ".E2E-After-Reading-"));
+  const temporary = mkdtempSync(join(tmpdir(), "e2e-after-reading-"));
+  const temporarySteps = [STEPS[0], ...["a", "b"].map((content) => ({ name: "write_file", args: { path: join(temporary, "b.txt"), content } }))];
+  const outsideSteps = [STEPS[0], { name: "write_file", args: { path: join(beyond, "a.txt"), content: "a" } }, { name: "write_file", args: { path: join(beyond, "b.txt"), content: "b" } }];
   const server = createServer(async (request, response) => {
     if (request.method === "GET" && request.url === "/v1/models") {
       response.writeHead(200, { "content-type": "application/json" });
@@ -45,7 +51,7 @@ test("a chat turn edits and runs an isolated command after reading without a car
     const lastUser = messages.findLastIndex(({ role }) => role === "user");
     const asked = JSON.stringify(messages[lastUser]?.content ?? "");
     const steps = asked.includes("contact the host") ? NETWORK_STEPS : asked.includes("make a repository") ? REPOSITORY_STEPS : asked.includes("test twice") ? REMEMBER_STEPS : asked.includes("start a helper") ? HELPER_STEPS
-      : asked.includes("the helper's part") ? PART_STEPS : asked.includes("repeat the command") ? REPEAT_STEPS : STEPS;
+      : asked.includes("the helper's part") ? PART_STEPS : asked.includes("repeat the command") ? REPEAT_STEPS : asked.includes("save it outside") ? outsideSteps : asked.includes("save it temporarily") ? temporarySteps : STEPS;
     const scripted = tools.length > 0 && (steps !== STEPS || asked.includes("run the steps"));
     const done = messages.slice(lastUser + 1).filter(({ role }) => role === "tool").length;
     const step = scripted ? steps[done] : undefined;
@@ -86,6 +92,8 @@ test("a chat turn edits and runs an isolated command after reading without a car
     const composer = page.locator('[data-composer-surface="main"] [data-testid="composer-textarea"]');
     const dock = page.getByTestId(TEST_IDS.approvalDock);
     const finished = page.getByTestId("chat-main-column").getByText("All steps finished.", { exact: true });
+    // The model's answer to a helper's report, which the end of the helper brings into the conversation.
+    const reviewed = page.getByTestId("chat-main-column").getByText("No tool call.", { exact: true });
     const cards: string[] = [];
     const answerCardsUntil = async (count: number, startCommand = false) => {
       await expect(async () => {
@@ -142,6 +150,7 @@ test("a chat turn edits and runs an isolated command after reading without a car
     writeFileSync(source, "const a = 1;\n");
     rmSync(join(project, "build"), { recursive: true });
     await page.evaluate(() => window.ave.permission.setMode("strict"));
+    const answers = await finished.count();
     await composer.fill("Please start a helper");
     await composer.press("Enter");
     await expect(async () => {
@@ -156,6 +165,10 @@ test("a chat turn edits and runs an isolated command after reading without a car
     }).toPass({ timeout: 60_000 });
     expect(cards).toEqual(["agent_spawn", "bash", "edit_file"]);
     expect(readFileSync(source, "utf8")).toBe("const a = 2;\n");
+    // Both have ended: the turn that started the helper gave its answer, and the helper's report was answered.
+    await expect(finished).toHaveCount(answers + 1, { timeout: 60_000 });
+    await expect(reviewed).toHaveCount(1, { timeout: 60_000 });
+    await expect(page.getByTestId("composer-cancel-button")).toHaveCount(0);
 
     // What was answered on the helper's card is the conversation's answer.
     cards.length = 0;
@@ -164,6 +177,19 @@ test("a chat turn edits and runs an isolated command after reading without a car
     await composer.press("Enter");
     await answerCardsUntil(before + 1);
     expect(cards).toEqual([]);
+
+    // Outside the project the first write after the read asks, and "Allow for this conversation" holds for the folder;
+    // in the temp folder, which is always allowed, it holds for the file.
+    for (const [folder, request, expected] of [[beyond, "outside", ["write_file"]], [beyond, "outside", []], [temporary, "temporarily", ["write_file"]], [temporary, "temporarily", []]] as const) {
+      cards.length = 0;
+      const until = await finished.count() + 1;
+      await composer.fill(`Please save it ${request}`);
+      await composer.press("Enter");
+      await answerCardsUntil(until, true);
+      expect(cards).toEqual(expected);
+      expect(readFileSync(join(folder, "b.txt"), "utf8")).toBe("b");
+      for (const name of ["a.txt", "b.txt"]) rmSync(join(folder, name), { force: true });
+    }
 
     // In Allow mode a new repository needs no card, and the isolated command itself can create it.
     cards.length = 0;
@@ -176,6 +202,7 @@ test("a chat turn edits and runs an isolated command after reading without a car
     expect(existsSync(join(project, "fresh", ".git", "index"))).toBe(process.platform !== "win32");
   } finally {
     if (ctx) await teardownSeededElectron(ctx);
+    for (const folder of [beyond, temporary]) rmSync(folder, { recursive: true, force: true });
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });

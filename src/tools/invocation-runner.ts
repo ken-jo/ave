@@ -2129,7 +2129,8 @@ async function runToolInvocationAttempt(
             ? { answerSessionId: () => invocationPermissionContext.conversationAnswers?.sessionIds().at(-1) } : {}),
           ...((dirLayerResult.forceModal === true)
             ? {
-                allowedChoices: ["allow-once", "deny-once"] as const,
+                allowedChoices: grantedWork === "edit" && dirLayerResult.pipelineRequest?.conversationOffered
+                  ? ["allow-once", "allow-session", "deny-once"] as const : ["allow-once", "deny-once"] as const,
                 durableApprovalRecordAllowed: false as const,
                 forceExplicit: true as const,
               }
@@ -3246,9 +3247,12 @@ async function runToolInvocationAttempt(
           directoryAuthorization = { permission: resolution.permissionResult, humanApproved: resolution.humanApproved,
             ...(resolution.pendingRationale ? { pendingRationale: true, requestHumanApproval: resolution.requestHumanApproval } : {}) };
         }
-         if (isWindows) {
+        // A card that is forced keeps nothing but the answer for the conversation, where it offered one.
+        const keepsGrant = !resolution.pendingRationale && invocationPermissionContext.manualRerun !== true
+          && (resolution.permissionResult?.forceModal !== true || resolution.scope === "session");
+        if (isWindows) {
            const prepare = () => prepareApprovedDirectories([resolution.approvedDirectory, ...[...canonicalTargets, ...scopeTargets].map(target => target.runtimePath)]);
-           if (!resolution.pendingRationale && resolution.permissionResult?.forceModal !== true && invocationPermissionContext.manualRerun !== true) {
+           if (keepsGrant) {
              const denied = await propagateGrantScope(resolution.approvedDirectory, resolution.scope,
                resolution.permissionResult?.provenance ?? RULE_PROVENANCE, resolution.directorySeal, abortSignal, prepare);
              if (denied) return denied;
@@ -3257,7 +3261,7 @@ async function runToolInvocationAttempt(
              catch { return await denyFileTargets(changedTargetReason); }
            }
          } else {
-          if (!resolution.pendingRationale && resolution.permissionResult?.forceModal !== true && invocationPermissionContext.manualRerun !== true) {
+          if (keepsGrant) {
             const denied = await propagateGrantScope(resolution.approvedDirectory, resolution.scope, resolution.permissionResult?.provenance ?? RULE_PROVENANCE, resolution.directorySeal);
             if (denied) return denied;
             if (!grantStillSealed(resolution.directorySeal)) return await denyFileTargets(changedTargetReason);
