@@ -36,6 +36,7 @@ export function GrantWorkDialog({ own, computers, projects, ngrok, purpose, fold
   const [time, setTime] = useState<OpenTime>(8);
   const [message, setMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [isAsked, setIsAsked] = useState(false);
   const [checking, setChecking] = useState(false);
   const isGone = useRef(false);
   useEffect(() => {
@@ -45,13 +46,15 @@ export function GrantWorkDialog({ own, computers, projects, ngrok, purpose, fold
   const problem = useOpenProblem(ngrok);
   const isByKey = who === BY_KEY && ngrok !== null;
   const isOpen = ngrok?.state === "open";
-  const isOpening = isByKey && !isOpen && (busy || ngrok.state === "opening");
-  const chosen = folders.filter((id) => projects.some((project) => project.id === id));
+  const isOpening = isByKey && !isOpen && (isAsked || ngrok.state === "opening");
+  const offered: readonly { readonly id: string; readonly name: string; readonly path?: string }[] = isByKey ? ngrok.folders : projects;
+  const chosen = folders.filter((id) => offered.some((folder) => folder.id === id));
 
   /** Whether everything asked for is done; what stands in the way of opening is said by the snapshot. */
   const makeKey = async (): Promise<boolean> => {
     if (!isOpen) {
-      const opened = await own.openNgrok(time);
+      setIsAsked(true);
+      const opened = await own.openNgrok(time).finally(() => setIsAsked(false));
       if (isGone.current || (!opened.ok && opened.error === "own-computers-rejected")) return true;
       if (!opened.ok) return false;
       if (reopen) {
@@ -138,7 +141,7 @@ export function GrantWorkDialog({ own, computers, projects, ngrok, purpose, fold
             <fieldset className="text-body-sm">
               <legend className="mb-2 font-medium">{t("connections.grantFolders")}</legend>
               <div className="grid gap-2">
-                {projects.length === 0 ? <p className="text-muted-foreground">{t("connections.noFolders")}</p> : projects.map(({ id, name, path }) => (
+                {offered.length === 0 ? <p className="text-muted-foreground">{t("connections.noFolders")}</p> : offered.map(({ id, name, path }) => (
                   <label key={id} className="flex items-center gap-2" title={path} htmlFor={`grant-folder-${id}`}>
                     <Checkbox
                       id={`grant-folder-${id}`}
@@ -161,7 +164,7 @@ export function GrantWorkDialog({ own, computers, projects, ngrok, purpose, fold
         ) : <p className="text-micro text-muted-foreground">{t("connections.grantHow")}</p>}
         {message ? <p role="alert" className="text-body-sm text-destructive">{message}</p> : null}
         <DialogFooter className="sm:justify-start">
-          {reopen || projects.length > 0 ? action : null}
+          {reopen || offered.length > 0 ? action : null}
           <Button type="button" variant="outline" onClick={close}>{t("ownComputers.cancel")}</Button>
         </DialogFooter>
       </DialogContent>

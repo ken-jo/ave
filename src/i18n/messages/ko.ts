@@ -2347,6 +2347,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "connections.connectBadKey": "연결 키 모양이 아닙니다. 키와 주소가 있는 한 줄을 통째로 붙여 넣으세요.",
   "connections.connectRefused": "연결하지 못했습니다. 키가 틀렸거나, 이미 썼거나, 시간이 지났습니다. 일을 받을 컴퓨터에서 새 키를 만드세요.",
   "connections.connectOffline": "일을 받을 컴퓨터에 닿지 않습니다. 그 컴퓨터가 켜져 있고 아직 열려 있는지, 두 컴퓨터가 인터넷에 연결되어 있는지 확인하세요.",
+  "connections.connectFailed": "이 컴퓨터에서 연결을 시작하지 못했습니다. Ave를 다시 시작한 뒤 시도하세요.",
   "connections.connectNotSaved": "이 컴퓨터에 연결을 저장하지 못했습니다. 일을 받을 컴퓨터에서 새 키를 만들어 다시 시도하세요.",
   "connections.pairedTitle": "{name}에서 연결 키로 이 컴퓨터에 연결했습니다",
   "connections.pairedFolders": "맡길 수 있는 폴더: {folders}.",

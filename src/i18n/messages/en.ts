@@ -2345,6 +2345,7 @@ export const en = {
   "connections.connectBadKey": "This is not a connection key. Paste the whole line with the key and the address.",
   "connections.connectRefused": "Not connected. The key is wrong, already used or too old. Make a new key on the computer that takes the work.",
   "connections.connectOffline": "The computer that takes the work cannot be reached. Check that it is on and still open, and that both computers are online.",
+  "connections.connectFailed": "This computer could not start the connection. Restart Ave and try again.",
   "connections.connectNotSaved": "The connection could not be saved on this computer. Make a new key on the computer that takes the work and try again.",
   "connections.pairedTitle": "{name} connected to this computer with a key",
   "connections.pairedFolders": "Folders it may work in: {folders}.",

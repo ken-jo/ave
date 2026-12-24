@@ -66,7 +66,7 @@ const CONNECT_FAILURE_KEYS: Record<ConnectFailure, string> = {
   refused: "connections.connectRefused",
   offline: "connections.connectOffline",
   "not-saved": "connections.connectNotSaved",
-  "own-computers-rejected": "ownComputers.changeFailed",
+  "own-computers-rejected": "connections.connectFailed",
 };
 
 export function ConnectByKeyDialog({ connect, onConnected, onClose }: {

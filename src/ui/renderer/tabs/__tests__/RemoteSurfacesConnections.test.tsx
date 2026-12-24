@@ -463,6 +463,17 @@ describe("the way over ngrok", () => {
     Reflect.deleteProperty(window, "aveApi");
   });
 
+  it("does not call closing again an opening", async () => {
+    const { own, dialog } = await grantDialog({ ngrok: { ...NGROK, state: "close-failed" } });
+    const closing = pending<{ ok: true }>();
+    own.closeNgrok.mockReturnValueOnce(closing.promise);
+    fireEvent.click(dialog.getByRole("button", { name: "다시 닫기" }));
+    expect(dialog.queryByText(/여는 중/)).toBeNull();
+    fireEvent.click(dialog.getByRole("button", { name: "취소" }));
+    expect(own.closeNgrok).toHaveBeenCalledOnce();
+    await closing.settle({ ok: true });
+  });
+
   it("takes the key away when its time is over, though nothing announces it, and makes the next for the same folders", async () => {
     const until = Date.now() + 600_000;
     const { own, show } = await grantDialog({ ngrok: { ...OPEN, key: { line: LINE, until } } });
@@ -500,7 +511,7 @@ describe("the way over ngrok", () => {
     ["refused", "키가 틀렸거나, 이미 썼거나, 시간이 지났습니다"],
     ["offline", "일을 받을 컴퓨터에 닿지 않습니다"],
     ["not-saved", "이 컴퓨터에 연결을 저장하지 못했습니다"],
-    ["own-computers-rejected", "처리하지 못했습니다. 다시 시도하세요."],
+    ["own-computers-rejected", "이 컴퓨터에서 연결을 시작하지 못했습니다"],
     ["user-keyboard-required", "처리하지 못했습니다. 다시 시도하세요."],
   ])("says what to do after %s, and keeps the line", async (error, text) => {
     const { own } = await open({ ...EMPTY, ngrok: NGROK });
@@ -562,11 +573,16 @@ describe("the way over ngrok", () => {
     await show({ jobs: [] });
     close();
     expect(own.closeNgrok).toHaveBeenCalledTimes(2);
+    own.closeNgrok.mockResolvedValueOnce(REJECTED);
+    close();
     await show({ ngrok: { ...NGROK, state: "close-failed" } });
+    expect(screen.queryByRole("alert")).toBeNull();
     expect(list()).toHaveTextContent("ngrok이 아직 끝나지 않았습니다");
     expect(screen.getByRole("button", { name: "이 컴퓨터 닫기" })).toHaveTextContent("다시 닫기");
+    own.closeNgrok.mockResolvedValueOnce({ ok: false, error: "user-keyboard-required" });
     close();
-    expect(own.closeNgrok).toHaveBeenCalledTimes(3);
+    expect(own.closeNgrok).toHaveBeenCalledTimes(4);
+    expect(await screen.findByRole("alert")).toHaveTextContent("처리하지 못했습니다");
   });
 
   it("opens again for those that are connected, without folders or a key", async () => {

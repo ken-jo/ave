@@ -80,7 +80,11 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
     }));
   const closeThis = () => {
     const count = openJobs((computerId) => overNgrok.some(({ id }) => id === computerId));
-    const run = () => change(() => own.closeNgrok());
+    // The row says it when ngrok did not end; only another refusal needs the page's own words.
+    const run = () => change(async () => {
+      const result = await own.closeNgrok();
+      return { ok: result.ok || result.error === "own-computers-rejected" };
+    });
     if (count === 0) void run();
     else setQuestion({ title: t("connections.closeQuestion"), text: t("connections.closeStops", { count }), action: t("connections.close"), run });
   };

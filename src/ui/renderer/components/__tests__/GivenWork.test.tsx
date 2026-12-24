@@ -56,6 +56,13 @@ describe("a job card", () => {
 });
 
 describe("choosing who does the work", () => {
+  it("tells one computer over both ways apart, and does not say of a closed one that it is off", () => {
+    const over = (computerId: string, way: "tailscale" | "ngrok", state: "connected" | "offline") => ({ ...OFFICE, computerId, way, state });
+    const workers = [OFFICE, over("g1", "ngrok", "connected"), over("o2", "tailscale", "offline"), over("g2", "ngrok", "offline")];
+    render(<WorkerChoice choice={{ workers, worker: null, folder: null, gone: null, choose: vi.fn() }} onlyText refusal={null} />);
+    expect(screen.getAllByRole("option").map((option) => option.textContent).slice(1)).toEqual(["office", "office · ngrok", "office · 꺼져 있음", "office · ngrok · 닿지 않음"]);
+  });
+
   async function hook(answer: GiveWorkResult, workers = [OFFICE]) {
     const giveWork = vi.fn(async () => answer);
     let current: readonly OwnComputersSnapshot["workers"][number][] = workers;
