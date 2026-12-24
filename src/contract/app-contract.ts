@@ -308,6 +308,13 @@ export const CHANNELS = {
     allow: "ave:own-computers:allow",
     decline: "ave:own-computers:decline",
     cut: "ave:own-computers:cut",
+    // The way over ngrok: open for a chosen time, paired with a one-time key.
+    openNgrok: "ave:own-computers:open-ngrok",
+    closeNgrok: "ave:own-computers:close-ngrok",
+    newNgrokKey: "ave:own-computers:new-ngrok-key",
+    dropNgrokKey: "ave:own-computers:drop-ngrok-key",
+    connectNgrok: "ave:own-computers:connect-ngrok",
+    noticedNgrok: "ave:own-computers:noticed-ngrok",
     // Shows a paired computer as a work environment, in a window of its own.
     open: "ave:own-computers:open",
     allowEnvironment: "ave:own-computers:allow-environment",
@@ -324,6 +331,7 @@ export const CHANNELS = {
     stopGivenJob: "ave:own-computers:stop-given-job",
     closeGivenJob: "ave:own-computers:close-given-job",
     leaveWork: "ave:own-computers:leave-work",
+    askNow: "ave:own-computers:ask-now",
     // Main → renderer only. Carries no data.
     changed: "ave:own-computers:changed",
   },
@@ -1062,6 +1070,12 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.ownComputers.allow]: "required",
   [CHANNELS.ownComputers.decline]: "required",
   [CHANNELS.ownComputers.cut]: "required",
+  [CHANNELS.ownComputers.openNgrok]: "required",
+  [CHANNELS.ownComputers.closeNgrok]: "required",
+  [CHANNELS.ownComputers.newNgrokKey]: "required",
+  [CHANNELS.ownComputers.dropNgrokKey]: "required",
+  [CHANNELS.ownComputers.connectNgrok]: "required",
+  [CHANNELS.ownComputers.noticedNgrok]: "required",
   [CHANNELS.ownComputers.allowWork]: "required",
   [CHANNELS.ownComputers.endWork]: "required",
   // Only text the person sends counts as theirs on the other computer.
@@ -1071,6 +1085,7 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.ownComputers.stopGivenJob]: "required",
   [CHANNELS.ownComputers.closeGivenJob]: "required",
   [CHANNELS.ownComputers.leaveWork]: "required",
+  [CHANNELS.ownComputers.askNow]: "required",
   // Enabling the observer, moving its port, or widening its scope is an owner
   // decision made at this keyboard, exactly like a share.
   [CHANNELS.tailnetObserver.apply]: "required",

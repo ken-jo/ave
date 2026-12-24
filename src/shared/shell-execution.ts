@@ -87,6 +87,18 @@ export function resolveGuestShellPath(path: string, cwd: string | null): string 
   if (cwd === null || !posix.isAbsolute(cwd)) throw new ShellExecutionError("working directory is unresolved", path);
   return posix.resolve(cwd, path);
 }
+export interface EverydayGitFacts {
+  /** Allow mode: this work needs nobody's answer. */
+  allowed: boolean;
+  /** The environment the whole command starts with. */
+  environment: Readonly<Record<string, string | undefined>>;
+  /** Whether the command can write the repository's settings (its author's name, the branch it follows); an isolated one cannot. */
+  settings: boolean;
+  /** The command would write the settings of the repository with this control folder, and cannot. */
+  onHeldSettings?: (control: string) => void;
+  /** Whether nothing lies at this path. `git checkout x` throws changes away when `x` is a file. */
+  absent: (path: string) => boolean;
+}
 export interface ShellExecutionFacts {
   dialect: "bash";
   environment: Readonly<Record<string, string | undefined>>;
@@ -100,6 +112,8 @@ export interface ShellExecutionFacts {
   guestCwd?: string;
   /** Allow mode only: whether this folder holds no repository yet, so `git init` or `git clone` there needs nobody's answer. */
   holdsNoRepository?: (folder: string, bare: boolean) => boolean;
+  /** What the check knows about everyday git commands in an existing repository. */
+  everydayGit?: EverydayGitFacts;
   /** Set only for an unsandboxed host route: an observed cd may still fail at execution. */
   hostCdFaults?: true;
   /** With hostCdFaults, only where no ask precedes the command: a fault path that leaves its starting directory continues and checks its writes. */

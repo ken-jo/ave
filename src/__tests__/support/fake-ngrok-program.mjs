@@ -1,10 +1,13 @@
 // A stand-in for the `ngrok` program: the same command line and log stream, and no network. Its first argument is a
 // JSON file that says how it behaves; the rest is what the app passes to ngrok.
-import { writeFileSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const [optionsPath, ...args] = process.argv.slice(2);
-const { reportPath, publicUrl, opens, failure, exitAfterMs } = JSON.parse(readFileSync(optionsPath, "utf8"));
-writeFileSync(reportPath, JSON.stringify({ pid: process.pid, args, environmentNames: Object.keys(process.env) }));
+const { reportPath, isAddressFixed, publicUrl: address, opens, failure, exitAfterMs } = JSON.parse(readFileSync(optionsPath, "utf8"));
+// Another address at each opening, as an account without a fixed one gets it.
+const openings = existsSync(reportPath) ? JSON.parse(readFileSync(reportPath, "utf8")).openings + 1 : 1;
+const publicUrl = isAddressFixed ? address : address.replace(/^(https:\/\/[^.]+)/, `$1-${openings}`);
+writeFileSync(reportPath, JSON.stringify({ pid: process.pid, args, openings, publicUrl, environmentNames: Object.keys(process.env) }));
 
 const log = (record) => process.stdout.write(`${JSON.stringify({ lvl: "info", t: new Date().toISOString(), ...record })}\n`);
 const fail = (code) => {

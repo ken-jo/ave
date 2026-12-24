@@ -1693,10 +1693,12 @@ async function runToolInvocationAttempt(
     if (isBrokerGuestRoutePlan(executionRoutePlan) && hostShellToolName === "bash" && hostShellInput !== undefined && services.permissionManager?.getMode?.() === "allow") {
       const capability = await acquireConfiguredBrokerCapability();
       if (capability !== null) {
-        const { guestFoldersWithoutRepository } = await import("./guest-new-repository.js");
-        invocationPermissionContext.guestHoldsNoRepository = await guestFoldersWithoutRepository({
+        const { guestRepositoryFacts } = await import("./guest-new-repository.js");
+        const guest = await guestRepositoryFacts({
           capability, command: hostShellInput.command, cwd: executionRoutePlan.cwd, executionCwd, toolUseId: toolUse.id, signal: abortSignal,
         });
+        invocationPermissionContext.guestHoldsNoRepository = guest.holdsNoRepository;
+        invocationPermissionContext.guestPathIsAbsent = guest.isAbsent;
       }
     }
     if ((checkFileAttendance || checkShellAttendance()) &&
