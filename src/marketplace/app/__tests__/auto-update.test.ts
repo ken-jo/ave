@@ -231,6 +231,21 @@ describe("an update installed at an earlier start (§18.7.5)", () => {
     expect(start.state()).toBe("applied");
   });
 
+  // The person's own retry installs without touching the record of the refused automatic try.
+  it.each([
+    ["is not listed without a connection", false, false, [], "failed"],
+    ["is not listed, and the next check drops the entry", true, false, [], undefined],
+    ["does not hold back a later version", true, true, ["applied"], "applied"],
+  ] as const)("whose automatic try had failed for good %s", async (_name, online, later, announced, state) => {
+    const failed = recordedAs("failed");
+    failed.packages[ID] = { to: "1.0.0", from: "0.9.0", displayName: "alpha", state: "failed", attempts: 3, lastError: { code: "unavailable", at: new Date().toISOString() } };
+    if (later) await edit({ "plugins/alpha/dist/index.js": "export default { version: 2 };\n" });
+    const start = await startWith(failed, "running", online);
+    await vi.waitFor(() => expect(start.announced).toEqual(announced));
+    expect(start.state()).toBe(state);
+    expect(start.lists.flat()).toEqual([]);
+  });
+
   it.each([
     ["is listed while it waits for a restart", "stopped", [["alpha: applied-not-running"]]],
     ["is not listed for an extension the person switched off, which no restart starts", "off", []],
