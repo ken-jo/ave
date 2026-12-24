@@ -27,11 +27,13 @@ export interface TunnelSender {
   cut(id: string): boolean;
 }
 
-export function createTunnelSender({ store, post, computerName, changed, now = Date.now }: {
+export function createTunnelSender({ store, post, computerName, changed, paired, now = Date.now }: {
   readonly store: TunnelPeerStore;
   readonly post: PostToTunnel;
   readonly computerName: string;
   readonly changed: () => void;
+  /** Called before anything is sent over the new pairing. */
+  readonly paired?: (id: string) => void;
   readonly now?: () => number;
 }): TunnelSender {
   const sessions = new Map<string, KeptSession>();
@@ -129,6 +131,7 @@ export function createTunnelSender({ store, post, computerName, changed, now = D
         return "not-saved";
       }
       sessions.delete(peer.id);
+      paired?.(peer.id);
       log.info({ computer: peer.name }, "paired with own computer through the tunnel");
       changed();
       // The first session proves both long-term keys.

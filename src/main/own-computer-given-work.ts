@@ -36,8 +36,11 @@ const isGivenJobOver = ({ failure, job }: GivenJob): boolean => failure !== unde
 
 export interface GivenWork {
   workers(): readonly Worker[];
-  /** Ask every paired computer which folders it lets this one work in. */
-  check(): Promise<void>;
+  /** Ask the paired computers which folders they let this one work in, each when its wait is over. After an act of the person (`now`)
+   * and after a pairing all that is open there is asked at once. */
+  check(now?: boolean): Promise<void>;
+  /** This computer paired: a permission given up before and not yet heard there must not end the new one. */
+  paired(computerId: string): void;
   give(input: { readonly conversationId: string; readonly computerId: string; readonly folderId: string; readonly text: string }): Promise<GiveWorkResult>;
   jobs(conversationId: string): readonly GivenJob[];
   stop(id: string): Promise<boolean>;
@@ -54,8 +57,8 @@ export async function openGivenWork({ client, computers, askAgainMs, left, keepC
   readonly client: OwnComputerJobClient;
   /** The computers this one is paired with. */
   readonly computers: () => readonly { readonly id: string; readonly name: string }[];
-  /** Where a question costs something, it is asked less often. */
-  readonly askAgainMs?: (computerId: string) => number | undefined;
+  /** Where a question costs something, it is asked less often: how long to wait after the last result. */
+  readonly askAgainMs?: (computerId: string, last: "reached" | "unreached" | "refused") => number | undefined;
   /** The other computer has heard that this one gives the permission up. */
   readonly left?: (computerId: string) => void;
   /** A conversation that has no message yet is saved, so that the job is found again. */
@@ -106,51 +109,87 @@ export async function openGivenWork({ client, computers, askAgainMs, left, keepC
     return answer;
   };
 
+  const isLeaving = (computerId: string) => workers.some((worker) => worker.computerId === computerId && worker.leaving);
   /** Until the other computer has heard it, what runs there goes on. */
   const tellLeft = async (computerId: string) => {
-    if (!await client.leave(computerId)) return;
+    // Paired anew in the meantime: the answer is about the pairing before.
+    if (!await client.leave(computerId) || !isLeaving(computerId)) return;
     setWorker(computerId, null);
     left?.(computerId);
   };
 
   /** One for each computer, so that none waits for another. */
-  const timers = new Map<string, NodeJS.Timeout>();
+  const timers = new Map<string, { readonly timer: NodeJS.Timeout; readonly due: number }>();
+  const asking = new Map<string, Promise<unknown>>();
   let disposed = false;
+  const askOpen = async (computerId: string) => {
+    while (asking.has(computerId)) await asking.get(computerId);
+    clearTimeout(timers.get(computerId)?.timer);
+    timers.delete(computerId);
+    const answers = Promise.all([
+      ...jobs.filter((job) => job.computerId === computerId && !isGivenJobOver(job)).map(ask),
+      ...(isLeaving(computerId) ? [tellLeft(computerId)] : []),
+    ]).catch((err: unknown) => log.warn({ err }, "given work could not be asked for"));
+    asking.set(computerId, answers);
+    await answers;
+    asking.delete(computerId);
+    follow();
+  };
   const follow = () => {
     if (disposed) return;
     const allOpen = jobs.filter((job) => !isGivenJobOver(job));
-    const isLeaving = (computerId: string) => workers.some((worker) => worker.computerId === computerId && worker.leaving);
     for (const computerId of new Set([...allOpen, ...workers.filter(({ leaving }) => leaving)].map((entry) => entry.computerId))) {
-      if (timers.has(computerId)) continue;
-      const open = allOpen.filter((job) => job.computerId === computerId);
-      const timer = setTimeout(async () => {
-        await Promise.all([
-          ...open.map(({ id }) => find(id)).filter((job) => job !== undefined).map(ask),
-          ...(isLeaving(computerId) ? [tellLeft(computerId)] : []),
-        ]).catch((err: unknown) => log.warn({ err }, "given work could not be asked for"));
-        timers.delete(computerId);
-        follow();
-      }, open.some(({ reached }) => reached) ? askAgainMs?.(computerId) ?? ASK_AGAIN_MS : UNREACHED_ASK_AGAIN_MS);
+      if (asking.has(computerId)) continue;
+      const isReached = allOpen.some((job) => job.computerId === computerId && job.reached);
+      const wait = askAgainMs?.(computerId, isReached ? "reached" : "unreached") ?? (isReached ? ASK_AGAIN_MS : UNREACHED_ASK_AGAIN_MS);
+      const due = Date.now() + wait;
+      const planned = timers.get(computerId);
+      // The last result can shorten a wait that has begun.
+      if (planned && planned.due <= due) continue;
+      clearTimeout(planned?.timer);
+      const timer = setTimeout(() => { void askOpen(computerId); }, wait);
       timer.unref();
-      timers.set(computerId, timer);
+      timers.set(computerId, { timer, due });
     }
   };
+  /** When each computer was last asked for its folders, and whether it refused. */
+  const folderAsks = new Map<string, { readonly at: number; readonly refused: boolean }>();
+  const isFoldersDue = (computerId: string) => {
+    const last = folderAsks.get(computerId);
+    const wait = last && askAgainMs?.(computerId, last.refused ? "refused" : "unreached");
+    return !last || wait === undefined || Date.now() - last.at >= wait;
+  };
+  /** Paired since the last check. */
+  const renewed = new Set<string>();
   follow();
 
   return {
     workers: () => workers.filter(({ leaving }) => !leaving),
 
-    async check() {
+    async check(now = false) {
       await Promise.all(computers().map(async ({ id: computerId, name }) => {
-        if (workers.find((entry) => entry.computerId === computerId)?.leaving) {
-          await tellLeft(computerId);
+        const isAtOnce = renewed.delete(computerId) || now;
+        const isCostly = askAgainMs?.(computerId, "unreached") !== undefined;
+        if (isLeaving(computerId)) {
+          if (isAtOnce || !isCostly) await askOpen(computerId);
           return;
         }
+        if (!isAtOnce && !isFoldersDue(computerId)) return;
+        const at = Date.now();
+        folderAsks.set(computerId, { at, refused: false });
+        if (isAtOnce && isCostly) await askOpen(computerId);
         const answer = await client.folders(computerId);
+        folderAsks.set(computerId, { at, refused: answer === "not-permitted" });
+        follow();
         // No answer says nothing about the permission.
         if (answer === null || !computers().some(({ id }) => id === computerId) || workers.find((entry) => entry.computerId === computerId)?.leaving) return;
         setWorker(computerId, answer === "not-permitted" ? null : { computerId, name, folders: answer });
       }));
+    },
+
+    paired(computerId) {
+      if (isLeaving(computerId)) setWorker(computerId, null);
+      renewed.add(computerId);
     },
 
     async give({ conversationId, computerId, folderId, text }) {
@@ -205,8 +244,7 @@ export async function openGivenWork({ client, computers, askAgainMs, left, keepC
       jobs = jobs.map((job) => job.computerId === computerId && !isGivenJobOver(job) ? { ...job, failure: "not-permitted" } : job);
       await save();
       log.info({ computer: worker.name }, "work connection ended from here");
-      await tellLeft(computerId);
-      follow();
+      await askOpen(computerId);
       return true;
     },
 
@@ -220,7 +258,7 @@ export async function openGivenWork({ client, computers, askAgainMs, left, keepC
 
     dispose() {
       disposed = true;
-      for (const timer of timers.values()) clearTimeout(timer);
+      for (const { timer } of timers.values()) clearTimeout(timer);
     },
   };
 }

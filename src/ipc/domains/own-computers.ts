@@ -49,7 +49,7 @@ export function registerOwnComputersHandlers(deps: IpcDeps): void {
   change(decline, ({ receiver }, { id }) => isId(id) && (receiver?.decline(id) ?? false));
   change(cut, (computers, { id }) => isId(id) && computers.cut(id));
 
-  change(openNgrok, async ({ tunnel }, { time }) => tunnel !== null && await tunnel.open(time) === null);
+  change(openNgrok, (computers, { time }) => computers.openNgrok(time));
   change(closeNgrok, async ({ tunnel }) => {
     await tunnel?.close();
     return tunnel?.state().state === "closed";
