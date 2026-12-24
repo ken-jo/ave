@@ -219,6 +219,10 @@ describe("the model of a sub-agent", () => {
     expect(screen.getByRole("status").textContent).toBe(t("modelPick.subAgent.model", { model: HARD }));
     expect(screen.queryByTestId("model-pick-change")).toBeNull();
     unmount();
+    const picked = render(<OpenSubAgent api={api} model={{ name: EASY, pick: { pinned: true } }} />);
+    await act(async () => {});
+    expect(screen.getByRole("status").textContent).toBe(t("modelPick.subAgent.picked", { model: EASY }));
+    picked.unmount();
     render(<OpenSubAgent api={host(viewOf({ subAgentsByTask: true })).api} model={easyModel} parent="other" />);
     await act(async () => {});
     expect(screen.queryByTestId("model-pick-change")).toBeNull();

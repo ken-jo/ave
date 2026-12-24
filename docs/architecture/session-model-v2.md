@@ -78,7 +78,7 @@ session holds. The key, address and limits stay the provider's own; if the addre
 is no longer the one the route was chosen for, no request is sent. A route that
 the person chose and that cannot be used ends the turn with a message naming its
 model, never with the Settings model or a fallback entry in its place. Permission review and
-work outside the conversation keep reading Settings, and so does a sub-agent unless its task was judged.
+work outside the conversation keep reading Settings, and so does a sub-agent for which nothing below decides.
 
 With the orchestrator on (`src/engine/orchestrator.ts`), the first message a person
 sends is judged beside the turn steps that need no model, and the turn waits for the
@@ -92,10 +92,11 @@ changes of route inside a turn. `modelPick` records each, and the line under the
 message is its only notice.
 
 A sub-agent, and a work board stage that somebody attends, is judged once, at its
-start, by the task its parent wrote and nothing else. It is not judged when the
-profile names a model, when the person picked the parent conversation's model or
-keeps its sub-agents on the model in Settings (`subAgentsOnHard`), when nobody is
-there, or when the task came from another computer or agent service. If the parent's
+start, by the task its parent wrote and nothing else. Its profile's own model comes
+first, then the model the person picked for the parent conversation (`pinned`), which
+it takes over as its own; what a judge chose for the parent does not carry over. It is
+not judged either when the person keeps the conversation's sub-agents on the model in
+Settings (`subAgentsOnHard`), when nobody is there, or when the task came from another computer or agent service. If the parent's
 turn had read outside content, a judge at a service gets the task only with the
 agreement for tool results; else the sub-agent takes the model in Settings and says
 why. A continued sub-agent keeps its model. Its tools, rules and limits do not depend

@@ -8558,6 +8558,7 @@ export const en = {
   "modelPick.subAgent.byTask": "Choose by task for the next sub-agents",
   "modelPick.subAgent.keepHard": "Use {model} for the next sub-agents",
   "modelPick.subAgent.model": "Model · {model}",
+  "modelPick.subAgent.picked": "Picked for this conversation · {model}",
   "localModels.title": "Downloaded models",
   "localModels.description": "Models Ave downloaded through the Ollama on this computer. Manage the others in Ollama itself.",
   "localModels.none": "None yet.",

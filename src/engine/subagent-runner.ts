@@ -15,6 +15,7 @@ import { endShellSession } from "../tools/shell-tools.js";
 import { endSessionScopedPermissions } from "../permissions/session-scope-end.js";
 import { canonicalizePathForMatch } from "../permissions/sensitive-paths.js";
 import { updateApprovalSurface } from "../permissions/approval-surface-registry.js";
+import type { ChatRouteRef } from "../shared/chat-route.js";
 import { chatRouteModelName, conversationModelOverride } from "./conversation-route.js";
 import type {
   DelegatedTask,
@@ -1675,12 +1676,14 @@ export class SubAgentRunner {
     };
   }
 
-  /** The person's or the profile's own choice comes before the choice by task. */
-  private picksModelFor({ delegatedTask, profileModel, originSessionId }: SubAgentSpawnInput): boolean {
-    const { settingsService, memoryManager } = this.deps.parentDeps;
-    if (!delegatedTask || profileModel || settingsService.get("orchestrator")?.mode !== "by-task") return false;
-    const parent = originSessionId === undefined ? undefined : memoryManager.sessions.loadSessionMetadata(originSessionId);
-    return !parent?.modelPick?.pinned && !parent?.subAgentsOnHard;
+  /** What decides the model of a sub-agent after its profile: what the person picked for the parent conversation, then the task. A
+   * model that a judge chose for the parent is no pick. Without either it runs on the model in Settings. */
+  private modelSourceOf({ delegatedTask, profileModel, originSessionId }: SubAgentSpawnInput):
+    { picked: ChatRouteRef | undefined } | { delegatedTask: DelegatedTask } | undefined {
+    if (!delegatedTask || profileModel) return undefined;
+    const parent = originSessionId === undefined ? undefined : this.deps.parentDeps.memoryManager.sessions.loadSessionMetadata(originSessionId);
+    if (parent?.modelPick?.pinned) return { picked: parent.chatRoute };
+    return parent?.subAgentsOnHard ? undefined : { delegatedTask };
   }
 
   /** Authorize downward directives from host-written spawn ownership, never transcript claims; nested parents are refused.
@@ -3122,7 +3125,10 @@ export class SubAgentRunner {
         updateApprovalSurface({ kind: "inherit", sessionId: childSessionId, parentSessionId: input.originSessionId });
         child.sessionKind = "subagent";
         child.rebindTracer();
-        return { ok: true as const, modeResult, cappedRounds, grantedScope, child };
+        const modelSource = this.modelSourceOf(input);
+        // Its provider is awaited below, and a turn that cannot use it names the model.
+        if (modelSource && "picked" in modelSource) void child.restoreConversationRoute(modelSource.picked, { pinned: true }).catch(() => undefined);
+        return { ok: true as const, modelSource, modeResult, cappedRounds, grantedScope, child };
       } catch (error) {
         return { ok: false as const, error };
       }
@@ -3143,7 +3149,7 @@ export class SubAgentRunner {
       return result;
     }
 
-    const { modeResult, cappedRounds, grantedScope, child } = setupResult;
+    const { modelSource, modeResult, cappedRounds, grantedScope, child } = setupResult;
     // Persist resume metadata alongside the child JSONL before provider validation and the first turn, into the SAME isolated subagent namespace (child loop's MemoryManager). run-turn's saveSession writes the JSONL; this writes the .meta.json sibling. `sessionKind: "subagent"` lets listing/rotation distinguish sub-agent sessions from
     // main/routine. `grantedScope` is the grant as RESOLVED, encoded by the one codec that writes this field, and is the exact set a resume must re-scope to; permission is frozen at spawn, not re-granted on resume. `resumeCount`/`cumulativeRounds` init to 0 for the resume-loop guards. No resume logic here; this is metadata foundation.
     const spawnMetadata: Parameters<MemoryManager["sessions"]["saveSessionMetadata"]>[1] = {
@@ -3352,7 +3358,7 @@ export class SubAgentRunner {
     }
 
     if (child.providerPending) await child.whenProviderReady();
-    if (!child.hasProvider()) {
+    if (!child.hasProvider() && !child.conversationRoute) {
       const message = "sub-agent: LLM provider not configured";
       callbacks?.onError?.(maskSubAgentText(message));
       return await persistFinalResult(this.buildFailureResult(childSessionId, message));
@@ -3441,7 +3447,7 @@ export class SubAgentRunner {
           claimRound,
           sessionIdOverride: childSessionId,
           spawnDepth: stageParent ? 2 : 1,
-          ...(this.picksModelFor(input) ? { delegatedTask: input.delegatedTask } : {}),
+          ...(modelSource && "delegatedTask" in modelSource ? modelSource : {}),
           ...(stageScope ? { stageSubAgents: true as const } : {}),
           ...(executionPolicy
             ? { approvalReasonPrefix: executionPolicy.approvalReasonPrefix }
@@ -4134,7 +4140,7 @@ export class SubAgentRunner {
     child.sessionKind = "subagent";
     child.rebindTracer();
     if (child.providerPending) await child.whenProviderReady();
-    if (!child.hasProvider()) {
+    if (!child.hasProvider() && !meta.chatRoute) {
       return await finishAuthorizedFailure(
         "sub-agent resume: LLM provider not configured",
       );

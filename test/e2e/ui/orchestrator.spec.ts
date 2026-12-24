@@ -277,6 +277,20 @@ for (const { mode, language, width } of [
     expect(judged.slice(asked).filter((state) => TASKS.some((task) => state.includes(task)))).toEqual([]);
     await expect(rows).toHaveCount(6);
     await shot("sub-2-next-on-hard");
+
+    // A model picked for the conversation covers its sub-agents.
+    await expect(page.locator(`${MAIN}[data-testid="composer-send-button"]`)).toBeVisible();
+    await page.locator(`${MAIN}[data-testid="iab-status-model"]`).click();
+    await list.getByTestId("model-picker-tab:api:lmstudio").click();
+    // The row "Auto" names the easy model too.
+    await list.getByRole("option").filter({ hasText: EASY }).last().click();
+    await expect(page.locator(`${MAIN}[data-testid="iab-status-model"]`)).toContainText(EASY);
+    await handOut();
+    await expect.poll(() => TASKS.map((task) => ranOn(task).at(-1)), { timeout: 30_000 }).toEqual([EASY, EASY, EASY]);
+    expect(judged.slice(asked).filter((state) => TASKS.some((task) => state.includes(task)))).toEqual([]);
+    await rows.last().click();
+    await expect(line).toHaveText(t("modelPick.subAgent.picked", { model: EASY }));
+    await shot("sub-3-picked");
   });
 
   test(`the guide offers the choice by task (${mode}, ${language}, ${width})`, async ({ app, mainWindow }, testInfo) => {

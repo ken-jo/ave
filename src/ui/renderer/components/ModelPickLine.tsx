@@ -89,7 +89,7 @@ export function SubAgentModelLine({ model, parentSessionId }: { model: SubAgentM
   const conversation = useContext(ConversationModelContext);
   const { pick, name } = model;
   const step = pick?.raised ?? pick?.first;
-  const text = !step ? t("modelPick.subAgent.model", { model: name })
+  const text = !step ? t(pick?.pinned ? "modelPick.subAgent.picked" : "modelPick.subAgent.model", { model: name })
     : step === pick?.raised ? pick.raised.held
       ? t("modelPick.held", { model: pick.raised.model, held: pick.raised.held })
       : t(RAISED_TEXT[pick.raised.reason], { model: pick.raised.model })

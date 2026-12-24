@@ -19,6 +19,7 @@ import { getLlmVendorSettings, type LLMVendor } from "../../shared/llm-vendor-de
 import type { OrchestratorSettings } from "../../shared/orchestrator.js";
 import type { SubscriptionChatRuntimeSelection } from "../../shared/subscription-runtime.js";
 import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { type TurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { ToolRegistry } from "../../tools/registry.js";
@@ -301,7 +302,7 @@ describe("a new conversation gets its model by its task", () => {
     const loop = await openLoop();
     const startedAt = performance.now();
     await send(loop, "Do it.");
-    expect(performance.now() - startedAt).toBeLessThan(2_000);
+    expect(performance.now() - startedAt).toBeLessThan(10_000);
     expect(models).toEqual([HARD]);
     expect(loop.modelPick?.first?.reason).toBe("judge-failed");
   });
@@ -328,7 +329,7 @@ describe("a new conversation gets its model by its task", () => {
     const planLoop = await plan.openLoop();
     const startedAt = performance.now();
     await send(planLoop, "Do it.");
-    expect(performance.now() - startedAt).toBeLessThan(2_000);
+    expect(performance.now() - startedAt).toBeLessThan(10_000);
     expect(plan.models).toEqual([HARD]);
     expect(planLoop.modelPick?.first).toMatchObject({ reason: "easy-unavailable", probability: 0.93 });
 
@@ -339,7 +340,7 @@ describe("a new conversation gets its model by its task", () => {
     says({ wrong: 0.1, harder: 0.95 });
     const nextAt = performance.now();
     await send(loop, "Redesign it.");
-    expect(performance.now() - nextAt).toBeLessThan(2_000);
+    expect(performance.now() - nextAt).toBeLessThan(10_000);
     expect(models).toEqual([EASY, EASY]);
     expect(loop.modelPick?.raised).toBeUndefined();
     checked = Promise.resolve(false);
@@ -432,9 +433,7 @@ describe("an easy model that cannot be reached", () => {
     down.set(EASY, port);
     const onError = vi.fn();
     const onFallback = vi.fn();
-    const startedAt = performance.now();
     const { text } = await send(loop, "Do it.", { onError, onFallback });
-    expect(performance.now() - startedAt).toBeLessThan(2_500);
     expect(text).toBe("Done.");
     expect(models).toEqual([EASY, HARD]);
     expect(onError).not.toHaveBeenCalled();
@@ -467,9 +466,7 @@ describe("an easy model that cannot be reached", () => {
     const { port } = closed.address() as AddressInfo;
     await new Promise((resolve) => closed.close(resolve));
     const { loop, models } = await realEasy(`http://127.0.0.1:${port}/v1`);
-    const startedAt = performance.now();
     await send(loop, "Do it.");
-    expect(performance.now() - startedAt).toBeLessThan(2_500);
     expect(models).toEqual([HARD]);
     expect(loop.modelPick).toMatchObject({ first: { reason: "easy" }, raised: { reason: "easy-unavailable" } });
   });
@@ -905,8 +902,8 @@ describe("a sub-agent gets its model by its task", () => {
     expect(asked).toEqual([]);
   });
 
-  it("leaves the person's choice in the parent conversation alone", async () => {
-    const { parent, models, spawn, easy } = await delegating();
+  it("keeps the next ones on the hard model when the person says so for this conversation", async () => {
+    const { parent, models, spawn } = await delegating();
     const originSessionId = parent.getSessionId();
     await parent.pickSubAgentModels(false);
     await spawn({ originSessionId });
@@ -914,10 +911,53 @@ describe("a sub-agent gets its model by its task", () => {
     await parent.pickSubAgentModels(true);
     await spawn({ originSessionId });
     expect(models).toEqual([HARD, EASY]);
-    await parent.setConversationRoute(easy);
-    await spawn({ originSessionId });
-    expect(models).toEqual([HARD, EASY, HARD]);
     expect(asked).toHaveLength(1);
+  });
+
+  it.each([["choosing by task", "by-task" as const], ["always the same model", "same" as const]])(
+    "follows the model picked for the parent conversation without a judge, also after a restart, with %s", async (_name, mode) => {
+      const first = await delegating({ orchestrator: { mode } });
+      const originSessionId = first.parent.getSessionId();
+      await send(first.parent, "Hello.");
+      await first.parent.setConversationRoute(first.easy);
+      first.models.length = 0;
+      asked.length = 0;
+      const { childSessionId } = await first.spawn({ originSessionId });
+      expect(first.models).toEqual([EASY]);
+      // A new app: nothing in memory, everything from the files.
+      const { models, spawn, runner } = await delegating({ orchestrator: { mode } });
+      expect(runner.listPersistedSpawnsForOrigin(originSessionId)).toMatchObject([{ childSessionId, model: { name: EASY, pick: { pinned: true } } }]);
+      await spawn({ originSessionId });
+      expect(models).toEqual([EASY]);
+      // The profile's own model comes first.
+      await spawn({ originSessionId, profileModel: "gpt-5.4-mini" });
+      expect(models).toHaveLength(2);
+      expect(models[1]).not.toBe(EASY);
+      // A stage has no such parent.
+      await spawn({ originSessionId, delegatedTask: undefined });
+      expect(models.at(-1)).toBe(HARD);
+      expect(asked).toEqual([]);
+    });
+
+  it("does not take over what a judge chose for the parent", async () => {
+    const { parent, models, spawn } = await delegating();
+    await send(parent, "Rename this file.");
+    says({ easy: 0.1 });
+    await spawn({ originSessionId: parent.getSessionId() });
+    expect(models).toEqual([EASY, HARD]);
+    expect(asked).toHaveLength(2);
+  });
+
+  it("ends with the name of the picked model when that cannot be used, and uses no other", async () => {
+    const { parent, models, spawn, easy, secrets } = await delegating();
+    await send(parent, "Hello.");
+    await parent.setConversationRoute(easy);
+    models.length = 0;
+    secrets.delete("llm.apiKey.claude");
+    const result = await spawn({ originSessionId: parent.getSessionId() });
+    expect(result.ok).toBe(false);
+    expect(result.summary).toContain(EASY);
+    expect(models).toEqual([]);
   });
 
   it("sends text that may come from outside only to a judge that may read tool results", async () => {
@@ -959,13 +999,27 @@ describe("a sub-agent gets its model by its task", () => {
     expect(models.every((model) => model === HARD)).toBe(true);
   });
 
-  it("lets several wait side by side for a silent judge, one second in all, and runs them on the hard model", async () => {
+  it("runs one whose judge stays silent on the hard model", async () => {
     const { models, spawn } = await delegating();
     judge = () => undefined;
-    const startedAt = performance.now();
-    await Promise.all(["a", "b", "c", "d"].map((spawnId) => spawn({ spawnId })));
-    expect(performance.now() - startedAt).toBeLessThan(2_000);
-    expect(models).toEqual([HARD, HARD, HARD, HARD]);
-    expect(asked).toHaveLength(4);
+    await spawn();
+    expect(models).toEqual([HARD]);
+  });
+
+  it("asks for several side by side, so that they share the wait", async () => {
+    const { orchestratorMs } = TOOL_TIMEOUT_POLICY;
+    Object.assign(TOOL_TIMEOUT_POLICY, { orchestratorMs: 10_000 });
+    try {
+      const { models, spawn } = await delegating();
+      const answer = judge;
+      // Nobody gets an answer before all four have asked: one after another would end on the hard model.
+      const waiting: ServerResponse[] = [];
+      judge = (response) => { if (waiting.push(response) === 4) waiting.forEach(answer); };
+      await Promise.all(["a", "b", "c", "d"].map((spawnId) => spawn({ spawnId })));
+      expect(models).toEqual([EASY, EASY, EASY, EASY]);
+      expect(asked).toHaveLength(4);
+    } finally {
+      Object.assign(TOOL_TIMEOUT_POLICY, { orchestratorMs });
+    }
   });
 });

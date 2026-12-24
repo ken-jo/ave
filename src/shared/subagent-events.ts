@@ -1,3 +1,4 @@
+import type { ChatRouteRef } from "./chat-route.js";
 import type { ModelPick } from "./orchestrator.js";
 import type { A2AProjectedTaskState } from "./a2a.js";
 
@@ -46,9 +47,12 @@ export interface AgentSpawnEvent<TEntry = unknown> {
   childSessionId?: string;
 }
 
-/** The model a stored sub-agent ran on. Known only where it was picked by the task. */
-export function storedSubAgentModel({ modelPick: pick, resumeCount }: { modelPick?: ModelPick; resumeCount?: number }): SubAgentModel | undefined {
+/** The model a stored sub-agent ran on. Known only where it was picked, by the task or by the person for the parent conversation. */
+export function storedSubAgentModel(
+  { chatRoute, modelPick: pick, resumeCount }: { chatRoute?: ChatRouteRef; modelPick?: ModelPick; resumeCount?: number },
+): SubAgentModel | undefined {
   if (!pick) return undefined;
+  if (pick.pinned) return chatRoute && { name: chatRoute.model ?? (chatRoute.kind === "subscription" ? chatRoute.provider : ""), pick };
   const { first, raised } = pick;
   // Moved up because it got stuck: that is for when it is continued.
   const isForLater = raised !== undefined && (raised.reason.endsWith("-failed") || raised.reason === "long-turn") && !resumeCount;

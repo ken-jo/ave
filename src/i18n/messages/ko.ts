@@ -8560,6 +8560,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "modelPick.subAgent.byTask": "다음 서브에이전트는 작업에 따라 선택",
   "modelPick.subAgent.keepHard": "다음 서브에이전트는 {model} 사용",
   "modelPick.subAgent.model": "모델 · {model}",
+  "modelPick.subAgent.picked": "이 대화에서 고른 모델 · {model}",
   "localModels.title": "내려받은 모델",
   "localModels.description": "이 컴퓨터의 Ollama로 Ave에서 받은 모델입니다. 다른 모델은 Ollama에서 관리합니다.",
   "localModels.none": "아직 없습니다.",
