@@ -440,6 +440,22 @@ describe("content inventory loss", () => {
         expect(next.content.list().map((entry) => [entry.name, entry.version])).toEqual([["fixture-skill", version]]);
       }));
 
+      it.each(["skill", "provider"] as const)("leaves no name after the only %s is removed", (kind) => withHome(async () => {
+        await writeSettings({});
+        const staged = STAGED[kind]("1.0.0");
+        const { content } = await reopenRecovery(options(), packages());
+        await content.install(staged, {});
+        await content.uninstall(kind, staged.plan.name, EMPTY_MARKETPLACE_POLICY);
+        for (let count = 0; count < 2; count++) {
+          const next = await reopenRecovery(options(), packages());
+          expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+          expect(next.content.hasRecoveryHold()).toBe(false);
+          // The files of a removed provider stay on disk.
+          if (kind === "skill") expect(existsSync(join(packages(), "skill", staged.plan.name))).toBe(false);
+          await next.settings.patch({ chat: { autoCompact: count === 0 } });
+        }
+      }));
+
       it("removes leftover files on the removal alone, and only those of that package", () => withHome(async () => {
         await leaveFiles();
         const { content } = await reopenRecovery(options(), packages());

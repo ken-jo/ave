@@ -1652,7 +1652,7 @@ export class ContentLedger {
   /** The guarded rename replaces the active selection and its projections together. */
   private async write(next: Map<string, LedgerEntry>, selection?: LedgerSelection, revisions = this.settingsRevisions, pending = this.pendingInstall ?? null, retained = this.retainedEntries, repairs = this.settingsRepairs, writeThrough = false): Promise<void> {
     const file = ledgerFile(this.version, { packages: [...next.values()], pendingInstall: pending ?? undefined,
-      selectionPublication: process.platform === "win32" ? writeThrough ? "write-through" : "rename" : undefined,
+      selectionPublication: writeThrough && process.platform === "win32" ? "write-through" : "rename",
       settingsRevisions: revisions.length > 0 ? revisions : undefined, legacySettings: this.legacySettings,
       retainedEntries: retained.length > 0 ? retained : undefined,
       settingsRepairs: Object.keys(repairs).length > 0 ? repairs : undefined });
