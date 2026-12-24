@@ -57,7 +57,9 @@ import { useWorkflowTools } from "../hooks/use-workflow-tools.js";
 import { useApprovalSurface } from "../hooks/use-approval.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import { useTranscriptView } from "../state/transcript-view.js";
+import { SubAgentModelLine } from "./ModelPickLine.js";
 import { TranscriptRenderer } from "./TranscriptRenderer.js";
+import type { SubAgentModel } from "../../../shared/subagent-events.js";
 import { historyToEntries } from "../utils/history.js";
 import { GuideReplyShownContext, GuideShownMark } from "../onboarding/GuideShownMark.js";
 import {
@@ -161,6 +163,11 @@ const SubAgentRow = memo(function SubAgentRow({
       <span className="min-w-0 flex-1 truncate font-medium" title={spawn.title}>
         {spawn.title}
       </span>
+      {spawn.model ? (
+        <span className="max-w-32 shrink-0 truncate text-tiny text-muted-foreground" title={spawn.model.name} data-testid="chat-side-panel-subagent-model">
+          {spawn.model.name}
+        </span>
+      ) : null}
       <span className={cn("shrink-0 text-tiny", subAgentStatusTone(spawn.status))}>
         {subAgentStatusLabel(spawn.status, t)}
       </span>
@@ -235,7 +242,7 @@ function mergeHydratedTranscriptWithLiveTail(hydratedEntries: ChatEntry[], liveE
 type TranscriptHydration =
   | { key: string; status: "loading" }
   | { key: string; status: "failed" }
-  | { key: string; status: "loaded"; entries: ChatEntry[] };
+  | { key: string; status: "loaded"; entries: ChatEntry[]; model?: SubAgentModel };
 
 export function SubAgentTranscriptDetail({
   api,
@@ -278,7 +285,7 @@ export function SubAgentTranscriptDetail({
     }).then((result) => {
       if (cancelled) return;
       setHydrated(result.ok
-        ? { key: hydrationKey, status: "loaded", entries: historyToEntries(result.messages) }
+        ? { key: hydrationKey, status: "loaded", entries: historyToEntries(result.messages), model: result.model }
         : { key: hydrationKey, status: "failed" });
     }).catch(() => {
       // Fail closed for persisted transcript hydration. The child JSONL keyed by
@@ -312,9 +319,12 @@ export function SubAgentTranscriptDetail({
   const isHydrating = Boolean(parentSessionId && spawn.childSessionId
     && typeof getSubAgentTranscript === "function"
     && (!activeHydration || activeHydration.status === "loading"));
+  // The file knows what happened after the last frame.
+  const model = (isTerminalSpawn && activeHydration?.status === "loaded" ? activeHydration.model : undefined) ?? spawn.model;
   const isHydrationFailed = isTerminalSpawn && activeHydration?.status === "failed";
   return (
     <div ref={transcriptRoot} className="min-h-0 min-w-0 space-y-3 py-1" data-testid="chat-side-panel-subagent-transcript">
+      {model ? <SubAgentModelLine model={model} parentSessionId={parentSessionId ?? undefined} /> : null}
       {isHydrating ? (
         <div role="status" className="py-1 text-micro text-muted-foreground">
           {t("subAgentCard.transcriptLoading")}

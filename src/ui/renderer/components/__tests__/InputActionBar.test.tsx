@@ -153,7 +153,7 @@ type RowProps = Parameters<typeof ComposerStatusRow>[0];
 const choose = vi.fn<ConversationModel["choose"]>(async () => null);
 const CONVERSATION: ConversationModel = {
   value: null, choose,
-  view: { sessionId: "s", own: null, pick: null, automatic: false, movesUp: false, auto: "setup", hard: "qwen3.8-27b-gguf", easy: null },
+  view: { sessionId: "s", own: null, pick: null, automatic: false, movesUp: false, auto: "setup", subAgentsByTask: null, hard: "qwen3.8-27b-gguf", easy: null },
 };
 
 function renderBar(overrides: Partial<BarProps & RowProps> = {}, width?: number, conversation: ConversationModel | null = CONVERSATION) {

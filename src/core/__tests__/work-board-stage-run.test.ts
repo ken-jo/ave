@@ -67,6 +67,10 @@ it("spawns only the pinned version's stages with the stage's tool scope", () => 
   expect(b.input.profileMode).toBe("execute");
   expect(b.input.instructions).toContain("No one can answer a question from you while this stage runs, so do not ask the user any questions.");
   expect(b.input.instructions).toContain("output of child-1");
+  // What picks the model has the goal and the item, not what an earlier stage gave.
+  expect(b.input.delegatedTask?.text).toContain("Do b");
+  expect(b.input.delegatedTask?.text).not.toContain("output of child-1");
+  expect(b.input.delegatedTask?.fromOutside).toBe(false);
   b.finish();
   await h.untilStage(id, "b", "awaiting_gate");
   expect(await h.decide(id, "b", "approve")).toEqual({ ok: true, status: "approved" });

@@ -199,7 +199,7 @@ describe("the page Agent setup", () => {
 });
 
 describe("Auto in the composer's list", () => {
-  const view: ConversationModelView = { sessionId: "s1", own: null, pick: null, automatic: false, movesUp: false, auto: "setup", hard: "heavy", easy: null };
+  const view: ConversationModelView = { sessionId: "s1", own: null, pick: null, automatic: false, movesUp: false, auto: "setup", subAgentsByTask: null, hard: "heavy", easy: null };
   const openCard = (api: unknown, over: Partial<ConversationModelView> = {}) => {
     window.aveApi = api as never;
     const choose = vi.fn(async () => null);
