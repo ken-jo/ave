@@ -1,6 +1,7 @@
 /** Boot installs absent requirements; upgrades and source switches wait in the idle apply queue.
  * Defaults are recorded once, except transient failures and held-back candidates are retried. */
 import { errorMessage } from "../../shared/error-message.js";
+import { windowsPathKindHelperTimeoutIn } from "../../shared/windows-path-kind-errors.js";
 import { bootInstallNoticeIsEmpty, type BootInstallNoticeView, type PackageKeyView, type RevokedPackageView, type UnmetRequirementReason } from "../../shared/git-marketplace.js";
 import { MarketplaceError } from "../errors.js";
 import { extensionStartConsentCause, type ExtensionStartUnconfinedCause } from "../../permissions/extension-start-consent.js";
@@ -30,8 +31,9 @@ export interface BootInstallInput {
 export interface BootInstallReport {
   installed: PackageKey[];
   skipped: Array<{ key: PackageKey; reason: string }>;
-  /** consentRequired: why the start needs a person's yes to run without OS isolation; a retry alone fails again. */
-  failed: Array<{ key: PackageKey; message: string; consentRequired?: ExtensionStartUnconfinedCause }>;
+  /** consentRequired: why the start needs a person's yes to run without OS isolation; a retry alone fails again.
+   * checkTimeout: the Windows path check that did not answer in time; a retry alone can succeed. */
+  failed: Array<{ key: PackageKey; message: string; consentRequired?: ExtensionStartUnconfinedCause; checkTimeout?: string }>;
 }
 
 const LISTABLE_ORIGINS = new Set<SourceOrigin>(["official", "managed"]);
@@ -153,7 +155,9 @@ async function required(key: PackageKey, input: BootInstallInput, report: BootIn
 function failure(key: PackageKey, error: unknown): BootInstallReport["failed"][number] {
   const message = errorMessage(error);
   const consentRequired = extensionStartConsentCause(error);
-  return consentRequired ? { key, message, consentRequired } : { key, message };
+  if (consentRequired) return { key, message, consentRequired };
+  const timeout = windowsPathKindHelperTimeoutIn(error);
+  return timeout ? { key, message, checkTimeout: timeout.message } : { key, message };
 }
 
 async function byDefault(key: PackageKey, input: BootInstallInput, report: BootInstallReport): Promise<void> {

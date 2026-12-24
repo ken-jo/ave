@@ -78,6 +78,8 @@ export function syncIntervalMs(stored: number | undefined): number {
 }
 
 const RECENT_APPLIED_MS = 24 * HOUR_MS;
+/** Leaves the work of the boot pass time to settle before the failed checks are asked again. */
+const SECOND_TRY_DELAY_MS = 30_000;
 
 const APPLIED_STATES: ReadonlySet<UpdatePackageState> = new Set(["applied", "applied-not-running", "approval-pending"]);
 
@@ -167,7 +169,12 @@ function statusFrom(report: BootInstallReport): AppBootstrapStatus {
   return {
     phase: "complete",
     installed: report.installed.map((key) => key.name),
-    failed: report.failed.map((item) => ({ id: item.key.name, error: scrubDiagnosticSecrets(item.message), ...(item.consentRequired ? { consentRequired: { cause: item.consentRequired, platform: bootstrapPlatform() } } : {}) })),
+    failed: report.failed.map((item) => ({
+      id: item.key.name,
+      error: scrubDiagnosticSecrets(item.message),
+      ...(item.consentRequired ? { consentRequired: { cause: item.consentRequired, platform: bootstrapPlatform() } } : {}),
+      ...(item.checkTimeout ? { reason: "check-timeout" as const } : {}),
+    })),
   };
 }
 
@@ -219,6 +226,9 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
   let discovering: Promise<DiscoveryOutcome> | null = null;
   let applying: Promise<void> | null = null;
   let bootPass: Promise<void> | null = null;
+  /** The boot pass failed only on checks that gave no answer in time: it is tried once more, and reported after that. */
+  let secondTryDue = false;
+  let secondTry: ReturnType<typeof setTimeout> | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   /** Stops scheduler effects and service stages together. */
   const shutdown = new AbortController();
@@ -719,8 +729,15 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     arm();
   }
 
+  function cancelSecondTry(): void {
+    secondTryDue = false;
+    if (secondTry) clearTimeout(secondTry);
+    secondTry = null;
+  }
+
   const runBoot = (applyAtBoot: boolean): Promise<void> => {
     if (bootPass) return bootPass;
+    cancelSecondTry();
     const run = (async () => {
       gate.emit(() => input.publishStatus({ phase: "start" }));
       let applied: Promise<void> | null = null;
@@ -738,10 +755,12 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
         const { report, notice } = await gate.work(() => service.applyBootInstalls(input.defaults, appliedDefaults, gate.signal));
         if (report.installed.length > 0) log.info(`marketplace boot installs: ${describe(report.installed)}`);
         if (report.failed.length > 0) {
-          log.warn(`marketplace boot installs failed: ${report.failed.map((item) => `${packageKeyId(item.key)}: ${item.message}`).join("; ")}`);
+          log.warn(`marketplace boot installs failed: ${report.failed.map((item) => `${packageKeyId(item.key)}: ${item.message}${item.checkTimeout ? ` (cause: ${item.checkTimeout})` : ""}`).join("; ")}`);
         }
         if (notice) gate.emit(() => input.publishNotice(notice));
-        gate.emit(() => input.publishStatus(statusFrom(report)));
+        secondTryDue = applyAtBoot && report.failed.length > 0 && report.failed.every((item) => item.checkTimeout !== undefined);
+        // The status stays at "start" until the second try has its result.
+        if (!secondTryDue) gate.emit(() => input.publishStatus(statusFrom(report)));
       };
       try {
         await pass();
@@ -776,9 +795,19 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     },
   );
 
+  const retryBoot = async (): Promise<void> => {
+    await runBoot(false);
+    await recheck();
+    arm();
+  };
+
   const started = loaded.then(
     async () => {
       await runBoot(true);
+      if (secondTryDue && !gate.closed) {
+        secondTry = setTimeout(detached.bind(() => void retryBoot()), SECOND_TRY_DELAY_MS);
+        secondTry.unref?.();
+      }
       await recheck();
       arm();
     },
@@ -799,9 +828,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       outside(async () => {
         await loaded;
         if (gate.closed) throw new SchedulerStopped();
-        await runBoot(false);
-        await recheck();
-        arm();
+        await retryBoot();
       }),
     recheck: () => outside(recheck),
     settingsChanged: () =>
@@ -858,6 +885,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       shutdown.abort(new SchedulerStopped());
       if (timer) clearTimeout(timer);
       timer = null;
+      cancelSecondTry();
       offResume();
     },
   };
