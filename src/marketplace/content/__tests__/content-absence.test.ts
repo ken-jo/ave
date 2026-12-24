@@ -168,7 +168,10 @@ describe("content inventory loss", () => {
     };
     const withHome = async (body: () => Promise<void>) => {
       if (process.platform === "win32") await fixture.bootStore();
-      else vi.stubEnv("AVE_HOME", fixture.root);
+      else {
+        vi.stubEnv("AVE_HOME", fixture.root);
+        await fs.mkdir(join(fixture.root, "config"), { recursive: true, mode: 0o700 });
+      }
       try {
         await body();
       } finally {
@@ -263,17 +266,27 @@ describe("content inventory loss", () => {
       expect(await backups()).toEqual(before);
     }));
 
+    // Beside a ledger with entries, only the stored marker holds a payload without an entry. The first save under that hold keeps it.
     it.each([
-      ["every package accounted for", "verified"],
-      ["a payload without an entry", "unavailable"],
-    ])("reads a stored marker beside installed content with %s", (_evidence, status) => withHome(async () => {
+      ["every package accounted for", 0, "verified", undefined],
+      ["every package accounted for", 1, "verified", undefined],
+      ["every package accounted for", 2, "verified", undefined],
+      ["a payload without an entry", 0, "unavailable", true],
+      ["a payload without an entry", 1, "unavailable", true],
+      ["a payload without an entry", 2, "verified", undefined],
+    ])("reads a stored marker beside installed content with %s, after %i saves and a restart", (evidence, saves, status, marker) => withHome(async () => {
+      const held = evidence !== "every package accounted for";
       await fixture.store.install(fixture.staged());
-      if (status === "unavailable") await retainProvider(packages(), "fixture-router");
-      await writeSettings({ marketplaceContentRecoveryRequired: true });
-      const settings = new SettingsService(options());
-      expect(settings.getSavedMarketplaceContentSelection().status).toBe(status);
-      if (status === "verified") await expect.poll(persistedMarker).toBeUndefined();
-      else expect(persistedMarker()).toBe(true);
+      if (held) await retainProvider(packages(), "fixture-router");
+      // A pending migration would be a save of its own.
+      await writeSettings({ marketplaceContentRecoveryRequired: true, appliedMigrations: ["system-app-mode-removed", "built-in-default-models-cleared",
+        "fallback-chain-mid-conversation-marked", "idle-memory-on-by-default", "due-soon-on-by-default"] });
+      const first = new SettingsService(options());
+      for (let save = 0; save < saves; save += 1) await first.patch({ chat: { autoCompact: save % 2 === 1 } });
+      if (saves === 0 && !held) await expect.poll(persistedMarker).toBeUndefined();
+      expect(persistedMarker()).toBe(marker);
+      expect(first.getSavedMarketplaceContentSelection().status).toBe(held && saves === 0 ? "unavailable" : "verified");
+      expect(new SettingsService(options()).getSavedMarketplaceContentSelection().status).toBe(status);
     }));
 
     it.each([[false, false], [false, true], [true, false], [true, true]])("settles the bare marker with no ledger and an old snapshot (a provider preset: %s, a save: %s)", (preset, save) => withHome(async () => {
@@ -299,7 +312,8 @@ describe("content inventory loss", () => {
     it.each([
       ["a document that does not parse", "corrupt", "{", "unavailable"],
       ["a document that is no object", "corrupt", "[]", "unavailable"],
-      ["selections that do not read", "recovery", JSON.stringify({ marketplace: { contentSelections: { "provider:fixture-router": 1 } } }), "unavailable"],
+      // Only Windows drops selections that do not read; elsewhere they stay in the settings, so their backup is not damaged.
+      ["selections that do not read", "recovery", JSON.stringify({ marketplace: { contentSelections: { "provider:fixture-router": 1 } } }), process.platform === "win32" ? "unavailable" : "verified"],
       ["whole settings under the old name", "corrupt", "{}", "verified"],
       ["whole settings", "recovery", "{}", "verified"],
     ])("reads a stored marker beside a backup of %s", (_backup, kind, bytes, status) => withHome(async () => {
@@ -457,7 +471,7 @@ describe("content inventory loss", () => {
       const settings = new SettingsService(options());
       held(settings);
       await settings.patch({ features: { onboardingCompleted: false } });
-      expect(persistedMarker()).toEqual(keyed ? { "provider:fixture-router": null } : undefined);
+      expect(persistedMarker()).toEqual(keyed ? { "provider:fixture-router": null } : true);
       held(new SettingsService(options()));
     }));
   });
