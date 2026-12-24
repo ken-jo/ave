@@ -188,3 +188,29 @@ test("AppImage smoke accepts validated readiness on clean early exit after drain
 test("AppImage smoke fails when group signals are denied and the group survives", (t) => {
   exerciseAppImageRelaunch(t, "denied-kill");
 });
+
+for (const drawn of [false, true]) {
+  test(`packaged smoke ${drawn ? "accepts a drawn window" : "refuses a ready app whose window drew nothing"}`, (t) => {
+    if (process.platform === "win32") return t.skip("requires a shebang executable");
+    const dir = mkdtempSync(join(tmpdir(), "smoke-drawn-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const app = join(dir, "app.cjs");
+    writeFileSync(app, `#!/usr/bin/env node
+const { mkdirSync, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const logs = join(process.env.AVE_HOME, "logs");
+mkdirSync(logs);
+const messages = ["boot: ready (1 tools, 0 plugins, 0 mcp)", "main interface loaded"${drawn ? ', "main interface drawn"' : ""}];
+writeFileSync(join(logs, "ave-2026-12-24.log"), messages.map((msg) => JSON.stringify({ time: Date.now(), msg }) + "\\n").join(""));
+setTimeout(() => process.exit(1), 12_000);
+`, { mode: 0o700 });
+    const result = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+      import { runPackagedAppOnce } from ${JSON.stringify(entry.href)};
+      const [app, dir] = process.argv.slice(1);
+      await runPackagedAppOnce(app, 2_000, { ...process.env, AVE_HOME: dir, AVE_USER_DATA_DIR: dir }, "first launch", "", false, true);
+    `, app, dir], { encoding: "utf8" });
+    assert.match(result.stdout, /boot readiness confirmed \(first launch\)/u);
+    assert.equal(result.status, drawn ? 0 : 1, result.stderr);
+    if (!drawn) assert.match(result.stderr, /packaged app is ready but the main window loaded its page but drew nothing/u);
+  });
+}

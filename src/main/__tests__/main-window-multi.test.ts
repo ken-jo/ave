@@ -154,6 +154,7 @@ await import("../app-shutdown.js");
 const appState = await import("../app-state.js");
 const approvalSurfaces = await import("../../permissions/approval-surface-registry.js");
 const { createWindow, getAppWindows, loadInitialMainInterface, loadMainInterface, rendererIndexUrl, showMainWindow, showStartupSplash } = await import("../main-window.js");
+const { APP_SHELL_DRAWN_SCRIPT } = await import("../interface-drawn.js");
 const { openNewMainWindow, showOrCreatePrimaryMainWindow } = await import("../app-tray.js");
 const { applyAppZoomLevel } = await import("../app-zoom.js");
 const browserWorkspace = await import("../browser/browser-workspace-desktop.js");
@@ -993,6 +994,15 @@ describe("main windows", () => {
       expect.stringMatching(/index\.html$/),
       { query: { aveWindow: "secondary" } },
     );
+  });
+
+  it("asks the loaded page whether the app shell was drawn", async () => {
+    const win = open();
+    const executeJavaScript = vi.fn(async () => undefined);
+    Object.assign(win.webContents, { executeJavaScript });
+    await loadMainInterface(win as never, "test");
+    expect(executeJavaScript).toHaveBeenCalledExactlyOnceWith(APP_SHELL_DRAWN_SCRIPT);
+    expect(executeJavaScript).toHaveBeenCalledAfter(win.loadFile);
   });
 
   it("lets a main window navigate only to the app document", () => {

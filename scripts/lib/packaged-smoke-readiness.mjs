@@ -35,6 +35,28 @@ export function launchSucceeded({ ready, timedOut, code, signal }) {
   return code === 0 || (timedOut && (signal === "SIGTERM" || signal === "SIGKILL"));
 }
 
+function messageTimestamp(logText, msg) {
+  for (const line of logText.split("\n")) {
+    try {
+      const row = JSON.parse(line);
+      if (row?.msg === msg && Number.isFinite(row.time)) return row.time;
+    } catch { /* Other output is not a structured production log entry. */ }
+  }
+  return null;
+}
+
+export function interfaceDrawnTimestamp(logText) {
+  return messageTimestamp(logText, "main interface drawn");
+}
+
+/** Boot readiness is logged before the page loads, so it cannot vouch for the window. Null when the app shell was drawn. */
+export function undrawnInterfaceFailure(logText) {
+  if (interfaceDrawnTimestamp(logText) !== null) return null;
+  return messageTimestamp(logText, "main interface loaded") === null
+    ? "the main window never loaded its page"
+    : "the main window loaded its page but drew nothing: the app shell never appeared in it";
+}
+
 function bootReadinessRecord(logText, accepts = () => true) {
   for (const line of logText.split("\n")) {
     try {
