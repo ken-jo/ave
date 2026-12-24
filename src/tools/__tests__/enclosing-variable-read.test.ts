@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { cardGate } from "../../__tests__/support/forced-shell-card.js";
@@ -150,14 +150,15 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
     await cleanupTmpDir(base);
   });
 
-  async function run(command: string, start: "asked" | "allowed" = "asked") {
+  async function run(command: string, start: "asked" | "allowed" = "asked", additionalDirectories: string[] = []) {
     const cards = approval.cards().length;
     const requests: Parameters<typeof mxc.openMxcRequestTransport>[0][] = [];
+    const parsers: typeof requests = [];
     const transport = vi.spyOn(mxc, "openMxcRequestTransport").mockImplementation(async (request) => {
       const script = Buffer.from(request.process.commandLine.split(" ").at(-1) ?? "", "base64").toString("utf16le");
       const parser = script.includes("::ParseInput(");
       child.outputs.push(parser ? JSON.stringify(parsed(command)) : "payload output");
-      if (!parser) requests.push(request);
+      (parser ? parsers : requests).push(request);
       return { args: ["--config-base64", ""], bindChild: () => {}, release: async () => {} } as never;
     });
     const permissions = new PermissionManager(join(base, "permissions.json"));
@@ -168,13 +169,13 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
       if (start === "allowed") {
         const result = await new PowerShellTool().execute({ command }, { cwd: project, extraAllowedDirectories: [], metadata: { sessionId: SESSION },
           blockReadsOutsideWorkingDirectories: false, hostShellExecutionPlan: getHostShellExecutionPlan() });
-        return { content: result.output, isError: result.isError === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length, cards: 0 };
+        return { content: result.output, isError: result.isError === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length, parsers, cards: 0 };
       }
       const [result] = await new ToolExecutor(registry, undefined, permissions, undefined, approval.gate).executeAll(
         [{ id: "read", name: "powershell", input: { command } }],
         { sessionId: SESSION, executionCwd: project,
-          permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories: [] } } as never);
-      return { content: String(result?.content), isError: result?.is_error === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length,
+          permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories } } as never);
+      return { content: String(result?.content), isError: result?.is_error === true, filesystem: requests.at(-1)?.filesystem, launches: requests.length, parsers,
         cards: approval.cards().length - cards };
     } finally { transport.mockRestore(); }
   }
@@ -221,6 +222,46 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
         }
       } finally { release(); }
     });
+  });
+
+  it("reads a variable path in the folder of a job, with a parser that opens only its own HOME", async () => {
+    const release = holdJobShellToFolder(SESSION, project);
+    try {
+      const own = await run("$p='notes.txt'; Get-Content $p");
+      expect(own).toMatchObject({ isError: false, launches: 1, content: expect.stringContaining("payload output") });
+      expect(granted(own)).toEqual([project]);
+      expect(own.parsers).toHaveLength(1);
+      const [parser] = own.parsers;
+      const issued = parser?.process.cwd ?? "";
+      expect(basename(issued)).toMatch(/^ave-sandbox-home-/u);
+      const opened = [...parser?.filesystem?.readwritePaths ?? [], ...parser?.filesystem?.readonlyPaths ?? []];
+      expect(opened).toContain(issued);
+      expect(opened.filter(path => mxc.isWindowsPathAtOrUnder(path, base) && !mxc.isWindowsPathAtOrUnder(path, issued))).toEqual([]);
+    } finally { release(); }
+  });
+
+  it.each([
+    ["beside the folder", () => join(root, "docs")],
+    ["above the folder", () => root],
+    ["in the home folder", () => join(base, "person", "Documents")],
+    ["in the temporary folder", () => join(base, "temp")],
+  ])("refuses a job a variable path outside its folder, also when it was given that place: %s", async (_label, at) => {
+    for (const name of ["TEMP", "TMP"]) vi.stubEnv(name, join(base, "temp"));
+    vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([join(base, "person")]);
+    const folder = project;
+    const place = at();
+    const file = join(place, "note.md");
+    for (const directory of [place, join(base, "temp")]) mkdirSync(directory, { recursive: true });
+    writeFileSync(file, "fixture");
+    const command = `$p='${file}'; Get-Content $p`;
+    // The same line opens the file for a conversation that works in that place.
+    project = place;
+    expect(await run(command)).toMatchObject({ isError: false, launches: 1 });
+    project = folder;
+    const release = holdJobShellToFolder(SESSION, folder);
+    try {
+      for (const given of [[], [place]]) expect(await run(command, "asked", given)).toMatchObject(incomplete);
+    } finally { release(); }
   });
 
   it.each([
