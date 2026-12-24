@@ -4794,8 +4794,8 @@ version (§18.7.2): it is applied and shown, stale or not.
   `failed` with code, detail and attempt count, and it is retried at the next
   apply check. After three failed attempts for one version, automatic
   attempts stop for it until a newer version or *Retry*; required installs
-  excepted (§18.7.2). Consent deferrals and failures after commit are not
-  attempts (§18.7.4's table).
+  excepted (§18.7.2). Consent deferrals, failures after commit and refusals
+  because a call or a worker still runs are not attempts (§18.7.4's table).
 - **Applied**: listed once in the notice (§15.1) under "Updated automatically"
   with versions and *What changed* (§15.6's commit range);
   `BootInstallNoticeView` (`shared/git-marketplace.ts:373-384`) gains

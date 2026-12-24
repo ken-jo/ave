@@ -10,15 +10,21 @@ interface StoppableWorker {
 export class PluginWorkerStarts {
   private readonly running = new Map<StoppableWorker, Promise<void>>();
   private readonly starting = new Set<Promise<unknown>>();
+  /** The ends of the workers that an update stopped. */
+  private readonly stopped = new Set<Promise<void>>();
   private held: Promise<void> | undefined;
 
   get idle(): boolean {
     return this.running.size === 0 && this.starting.size === 0;
   }
 
-  /** Settles once every worker that runs now has ended. */
-  async ended(): Promise<void> {
-    await Promise.all(this.running.values());
+  get stoppedAny(): boolean {
+    return this.stopped.size > 0;
+  }
+
+  /** Settles once every stopped worker has ended and every start under way is through. */
+  async settled(): Promise<void> {
+    await Promise.allSettled([...this.stopped, ...this.starting]);
   }
 
   async run<T extends StoppableWorker>(start: () => Promise<T>): Promise<T> {
@@ -55,14 +61,25 @@ export class PluginWorkerStarts {
     return release;
   }
 
-  /** Stop every worker, also one whose start is not finished, and wait once for their confirmed end. */
+  /** Stop every worker, also one whose start is not finished, and wait once for their confirmed end. After the limit nothing more is stopped. */
   async end(timeoutMs: number): Promise<void> {
-    const stopRunning = () => { for (const worker of this.running.keys()) worker.stop(); };
+    let over = false;
+    const stopRunning = () => {
+      for (const [worker, ended] of this.running) {
+        this.stopped.add(ended);
+        worker.stop();
+      }
+    };
     stopRunning();
-    await raceWithTimeout((async () => {
-      await Promise.allSettled(this.starting);
-      stopRunning();
-      await this.ended();
-    })(), timeoutMs, () => new PluginUpdateHeldError("worker"));
+    try {
+      await raceWithTimeout((async () => {
+        await Promise.allSettled(this.starting);
+        if (over) return;
+        stopRunning();
+        await Promise.all(this.running.values());
+      })(), timeoutMs, () => new PluginUpdateHeldError("worker"));
+    } finally {
+      over = true;
+    }
   }
 }

@@ -93,6 +93,11 @@ interface QueuedUpdate extends ApplyItem {
   candidate: UpdateCandidate;
 }
 
+/** A running request or worker passes by itself, so its refusal uses up no attempt. */
+function stillWorking(error: unknown): boolean {
+  return isMarketplaceError(error) && error.code === "PACKAGE_IN_USE" && (error.detail?.reason === "call" || error.detail?.reason === "worker");
+}
+
 /** Unexpected pre-commit failures use unavailable; marketplace refusals retain their code and detail. */
 function failureRecord(error: unknown, at: string): UpdateFailureRecord {
   if (isMarketplaceError(error)) {
@@ -630,8 +635,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
         await recheck();
         return;
       case "failed":
-        record = { ...base, state: "failed", attempts: attempts + 1, lastError: failureRecord(outcome.error, iso(now())) };
-        log.warn(`marketplace update of ${item.id} to ${candidate.to} failed (attempt ${attempts + 1}): ${errorMessage(outcome.error)}`);
+        record = { ...base, state: "failed", attempts: attempts + (stillWorking(outcome.error) ? 0 : 1), lastError: failureRecord(outcome.error, iso(now())) };
+        log.warn(`marketplace update of ${item.id} to ${candidate.to} failed (${record.attempts} attempts counted): ${errorMessage(outcome.error)}`);
         break;
       case "needs-review":
         // Consent deferral counts as neither a failure nor an attempt.

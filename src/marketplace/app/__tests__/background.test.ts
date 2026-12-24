@@ -1270,6 +1270,19 @@ describe("automatic apply (design §18.7.4, §18.7.5)", () => {
     }
   });
 
+  it.each([
+    ["call", 0],
+    ["worker", 0],
+    ["folder", 1],
+  ] as const)("counts a refusal because of a %s in use as %i of the three attempts", async (reason, attempts) => {
+    const error = new MarketplaceError("PACKAGE_IN_USE", "in use", { detail: { reason, name: "Meeting" } });
+    const h = applying([{ state: "failed", error }]);
+    const background = startMarketplaceBackground(h.input);
+    await idle(background);
+    expect(h.store.saved?.packages["ave:plugin:meeting"]).toMatchObject({ state: "failed", attempts, lastError: { code: "PACKAGE_IN_USE" } });
+    background.stop();
+  });
+
   it("stores a host-protocol refusal at activation as PACKAGE_INCOMPATIBLE, not as unavailable", async () => {
     const refusal = new IncompatibleHostProtocolError("meeting", { declared: null });
     const error = new MarketplaceError("PACKAGE_INCOMPATIBLE", refusal.message, {

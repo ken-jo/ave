@@ -257,6 +257,8 @@ export interface PluginRuntimeOptions {
   ) => PluginHostApi;
   deploymentGuard?: PluginDeploymentGuard;
   installReceiptCacheRoot?: string;
+  /** The system this host runs on. */
+  platform?: NodeJS.Platform;
   auditLog?: (level: "info" | "warn" | "error", message: string, data?: unknown) => void;
   onMalformedCredentialSelector?: (pluginId: string) => void;
   /** Teardown callbacks must be idempotent because failed startup can invoke them after an earlier stop. */
@@ -1401,6 +1403,7 @@ abstract class PluginRuntimeState {
   ) => PluginHostApi;
   protected readonly deploymentGuard?: PluginDeploymentGuard;
   protected readonly installReceiptCacheRoot?: string;
+  protected readonly platform: NodeJS.Platform;
   protected readonly auditLog?: (level: "info" | "warn" | "error", message: string, data?: unknown) => void;
   protected readonly onMalformedCredentialSelector?: (pluginId: string) => void;
   protected readonly onDisable?: (pluginId: string) => void;
@@ -1868,6 +1871,7 @@ abstract class PluginRuntimeState {
     this.configStore = new ConfigOverrideStore(options.configOverrides ?? {});
     this.createHostApi = options.createHostApi;
     this.deploymentGuard = options.deploymentGuard;
+    this.platform = options.platform ?? process.platform;
     this.installReceiptCacheRoot = options.installReceiptCacheRoot
       ? resolve(options.installReceiptCacheRoot)
       : undefined;
@@ -5159,21 +5163,21 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
   }
 
   /**
-   * Outside a container a worker can hold the installed folder, so the old version's workers end before it moves.
+   * On Windows a worker outside a container can hold the installed folder, so the old version's workers end before it moves.
    * The old version itself keeps running until the new one is published; a refusal after its workers were stopped restarts it.
    */
   private async withWorkersEndedForUpdate<T>(pluginId: string, replace: () => Promise<T>): Promise<T> {
+    if (this.platform !== "win32") return replace();
     const lifecycle = this.requireGenerationLifecycle("extension update");
     const incumbent = this.plugins.get(pluginId);
     const starts = incumbent && !this.usesNativeHolder(incumbent.confinement) ? this.workerStartsFor(incumbent) : undefined;
     const generationId = lifecycle.getActive(pluginId)?.generationId;
     // A call of the extension itself cannot wait for its own end.
     if (!incumbent || !starts || !generationId || lifecycle.currentAdmissionGenerationId?.(pluginId)) return replace();
-    const stopped = !starts.idle;
     let resumeCalls: (() => void) | undefined;
     let releaseStarts: ((refusal?: Error) => void) | undefined;
     try {
-      if (stopped) {
+      if (!starts.idle) {
         const calls = lifecycle.pauseRestartAdmission(pluginId, generationId, this.pluginRestartingError());
         resumeCalls = calls.resume;
         await raceWithTimeout(calls.drained, TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs, () => new PluginUpdateHeldError("call"));
@@ -5183,21 +5187,21 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       return await replace();
     } finally {
       const replaced = lifecycle.getActive(pluginId)?.generationId !== generationId;
-      const workersEnded = starts.ended();
       releaseStarts?.(replaced ? this.pluginRestartingError() : undefined);
       resumeCalls?.();
-      if (releaseStarts && stopped && !replaced) {
-        // A worker start that waited goes on first; then no restart is needed.
-        void workersEnded.then(() => nextTurn()).then(() => this.bringWorkersBack(pluginId, incumbent, starts))
+      if (starts.stoppedAny && !replaced) {
+        // A worker start that waited goes on first, so that the restart does not cut it off.
+        void nextTurn().then(() => starts.settled()).then(() => this.bringWorkersBack(pluginId, incumbent))
           .catch((error: unknown) => log.error(`${pluginId} restart after a refused update failed: ${errorMessage(error)}`));
       }
     }
   }
 
   /** An extension may start its workers only at its own start, so the kept version starts once more, after the refused update let go. */
-  private async bringWorkersBack(pluginId: string, incumbent: LoadedPlugin, starts: PluginWorkerStarts): Promise<void> {
-    if (!starts.idle || this.plugins.get(pluginId) !== incumbent) return;
-    await this.outsideOperations(() => this.restartPlugin(pluginId, { skipPreparation: true }));
+  private async bringWorkersBack(pluginId: string, incumbent: LoadedPlugin): Promise<void> {
+    if (this.plugins.get(pluginId) !== incumbent) return;
+    const result = await this.outsideOperations(() => this.restartPlugin(pluginId, { skipPreparation: true }));
+    if (result === "failed") log.error(`${pluginId} did not start again after a refused update`);
   }
 
   private async activateArtifact<T>(
