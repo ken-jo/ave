@@ -5,7 +5,8 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
-import { isDirectRuleAsk, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
+import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js";
+import { isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
@@ -167,7 +168,6 @@ import {
 import { createLogger } from "../lib/logger.js";
 import { aveHome, AveHomeConfigurationRefusedWriteError, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
 import { t } from "../i18n/index.js";
-import { issueAuthorizationRequiredControl } from "../shared/authorization-required.js";
 // ── Pipeline units — behavior-preserving extractions.
 // This runner owns preparation/path policy and composes the extracted
 // LOW/MEDIUM-risk helpers. Authorization and execution/finalization are
@@ -1914,12 +1914,15 @@ async function runToolInvocationAttempt(
       if (directoryPermission.decision === "allow") return { allowed: true, approvedDirectory: outOfAllowedTarget.realPath, scope: "turn", permissionResult: directoryPermission,
         ...(rationaleResumeContext === undefined ? {} : { pendingRationale: true as const }) };
       if (directoryPermission.decision === "deny") {
-        const msg = directoryPermission.reason;
+        const unanswered = isNoApproverDenial(directoryPermission.reasonCode);
+        const msg = unanswered ? unansweredRefusal(directoryPermission.reason, { ...directoryPermission, outsideFolders: true }) : directoryPermission.reason;
+        if (unanswered) {
+          emitToolStart(callbacks, toolUse.name, finalInput, meta);
+          callbacks?.onToolEnd?.(toolUse.name, unansweredNotice(toolUse.name, source, { ...directoryPermission, outsideFolders: true }, undefined), true,
+            { ...meta, hostDenial: "no-approver", hostDenialReason: "no-approver" }, undefined, Date.now() - startTime);
+        }
         await auditCurrentToolCall(sessionId, toolUse.name, source, trust, finalInput, msg, true, startTime, directoryPermission, Infinity, invocationPermissionContext, invocationCategory, executionCwd);
-        return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs: Date.now() - startTime,
-          ...(directoryPermission.reasonCode === "no-approver" && !headless && invocationPermissionContext.approvalSurface === "unavailable"
-            ? { authorizationRequired: issueAuthorizationRequiredControl({ kind: "tool", toolName: toolUse.name, source, category: invocationCategory, reason: "approval-surface-unavailable" }) } : {}),
-        }) };
+        return { allowed: false, result: withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: msg, is_error: true, hostRefused: true, durationMs: Date.now() - startTime }) };
       }
       dirLayerResult = directoryPermission;
       const directoryRequestId = behavior?.requestId ?? randomUUID();

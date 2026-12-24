@@ -89,10 +89,6 @@ import type { A2AAgentMailboxEntry } from "./a2a-agent-message-mailbox.js";
 import { parseWorkBoardOriginSessionId, workBoardOriginSessionId } from "../shared/work-board-types.js";
 import { hasControlChars } from "../shared/display-safe-text.js";
 import {
-  authorizationRequiredStateForOutput,
-  type AuthorizationRequiredState,
-} from "../shared/authorization-required.js";
-import {
   formatParentDirective,
   formatUserSteerDirective,
   hasUnsafeDirectiveControlChars,
@@ -299,7 +295,6 @@ export interface SubAgentSpawnResult {
   stopReason?: import("./turn/types.js").TurnStopReason;
   /** Live, host-issued authorization terminal from the child loop. This field is intentionally not reconstructed from persisted metadata:
    * process-local issuer identity is what lets the trusted agent_spawn builtin propagate it without accepting child text or stored JSON as authority. */
-  authorizationRequired?: AuthorizationRequiredState;
   /** A resumable terminate-and-return wait. Budget and question waits share the same mechanism; the typed reason tells the caller how to continue. */
   suspension?: SubAgentSuspension;
   /** Temporary compatibility alias derived from suspension. `true` when the child hit its host-assigned round budget (stopReason "round-cap") before producing a natural end_turn; i.e. the sub-agent ran out of rounds with WORK STILL PENDING. `summary` then holds the PARTIAL output (last assistant text), not a finished answer. This is distinct
@@ -2965,7 +2960,6 @@ export class SubAgentRunner {
     ok: boolean;
     failureReason: string | undefined;
     stopReason: TurnStopReason | undefined;
-    authorizationRequired: AuthorizationRequiredState | undefined;
     inputRequired: TurnInputRequired | undefined;
     suspensionSessionId: string;
     endTrustOrigin?: import("../tools/types.js").ToolTrustOrigin;
@@ -2980,9 +2974,6 @@ export class SubAgentRunner {
       ...(args.ok ? {} : { error: args.failureReason ?? args.summary }),
       ...(args.stopReason ? { stopReason: args.stopReason } : {}),
       ...(args.endTrustOrigin ? { endTrustOrigin: args.endTrustOrigin } : {}),
-      ...(args.authorizationRequired
-        ? { authorizationRequired: args.authorizationRequired }
-        : {}),
       ...(args.ok && args.stopReason === "round-cap"
         ? {
             suspension: createBudgetSuspension(args.suspensionSessionId),
@@ -3445,7 +3436,6 @@ export class SubAgentRunner {
     let childStopReason: import("./turn/types.js").TurnStopReason | undefined;
     let childEndTrustOrigin: import("../tools/types.js").ToolTrustOrigin | undefined;
     let childInputRequired: TurnInputRequired | undefined;
-    let childAuthorizationRequired: AuthorizationRequiredState | undefined;
 
     // Prepend the mode preamble (posture + auto-skill recommendation) to the instructions. The
     // preamble is empty for the default mode, leaving the profile body to drive the sub-agent unchanged.
@@ -3519,9 +3509,6 @@ export class SubAgentRunner {
       childStopReason = result.stopReason;
       childEndTrustOrigin = result.endTrustOrigin;
       childInputRequired = result.inputRequired;
-      childAuthorizationRequired = authorizationRequiredStateForOutput(
-        result.authorizationRequired,
-      );
       ok = isSuccessfulSubAgentStopReason(childStopReason, childInputRequired);
       if (stageParent && (childStopReason === "round-cap" || childStopReason === "input-required")) {
         ok = false;
@@ -3579,7 +3566,6 @@ export class SubAgentRunner {
       failureReason,
       stopReason: childStopReason,
       endTrustOrigin: childEndTrustOrigin,
-      authorizationRequired: childAuthorizationRequired,
       inputRequired: childInputRequired,
       suspensionSessionId: child.sessionId,
     });
@@ -4374,7 +4360,6 @@ export class SubAgentRunner {
     let ok = false;
     let failureReason: string | undefined;
     let childInputRequired: TurnInputRequired | undefined;
-    let childAuthorizationRequired: AuthorizationRequiredState | undefined;
     let childStopReason: import("./turn/types.js").TurnStopReason | undefined;
 
     try {
@@ -4417,9 +4402,6 @@ export class SubAgentRunner {
       lastText = turnResult.text;
       childInputRequired = turnResult.inputRequired;
       childStopReason = turnResult.stopReason;
-      childAuthorizationRequired = authorizationRequiredStateForOutput(
-        turnResult.authorizationRequired,
-      );
       ok = isSuccessfulSubAgentStopReason(childStopReason, childInputRequired);
       if (!ok) {
         failureReason = subAgentStopFailureReason(childStopReason, lastText, "resume");
@@ -4443,7 +4425,6 @@ export class SubAgentRunner {
       ok,
       failureReason,
       stopReason: childStopReason,
-      authorizationRequired: childAuthorizationRequired,
       inputRequired: childInputRequired,
       suspensionSessionId: resumeId,
     });

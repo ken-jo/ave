@@ -15,7 +15,7 @@ import {
 import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
 import { hostContextBaseline, hostPartsPatch, latestSystemPromptSha256, SKILL_MEMORY_KEY, systemPromptSha256, turnContextBaseline } from "./host-parts.js";
 import { renderTurnContext } from "../../prompts/turn-context.js";
-import { otherPrincipalFloor } from "../../permissions/decision-pipeline.js";
+import { NO_APPROVER_MESSAGE, otherPrincipalFloor } from "../../permissions/decision-pipeline.js";
 import { isUnattendedTurn, turnExtensionPolicyContext, turnFloor } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
@@ -98,13 +98,7 @@ import { toolResultCaps } from "../../shared/tool-result-trim.js";
 import { conversationLlmSettings, conversationModelOverride } from "../conversation-route.js";
 import type { TurnMemoryUse } from "../../prompts/system-prompt-builder.js";
 import type { MemoryTurnQuery } from "../../memory/memory-manager.js";
-import {
-  authorizationRequiredStateOf,
-  issueAuthorizationRequiredControl,
-  type AuthorizationRequiredControl,
-  type AuthorizationRequiredState,
-  type UnattendedTurnAuthority,
-} from "../../shared/authorization-required.js";
+import type { UnattendedTurnAuthority } from "../../shared/authorization-required.js";
 
 const log = createLogger("ave");
 
@@ -189,7 +183,6 @@ export async function queryLoop(
     usage?: TokenUsage;
     stopReason?: TurnStopReason;
     inputRequired?: TurnInputRequired;
-    authorizationRequired?: AuthorizationRequiredState;
     usageByModel: TokenUsageByModel[];
     subscriptionUsage: ReturnType<typeof createSubscriptionUsageCollector>["values"];
     vendorProvider?: LLMVendor;
@@ -331,7 +324,6 @@ export async function queryLoop(
         usage?: TokenUsage;
         stopReason?: TurnStopReason;
         inputRequired?: TurnInputRequired;
-        authorizationRequired?: AuthorizationRequiredState;
       },
     ) => ({
       ...result,
@@ -686,7 +678,7 @@ export async function queryLoop(
         self.history.restore(withoutImages, "image-placeholder");
         // The placeholder rewrites what those rows sent, so later replayed thinking no longer matches its prefix.
         const firstChanged = self.history.getMessages()[withoutImages.findIndex((row, index) => row !== withImages[index])];
-        // An earlier turn can end with its tool round still open (the authorization-required exit adds no assistant row).
+        // An earlier turn can end with its tool round still open (one that ends with a question adds no assistant row).
         if (firstChanged) self.history.withholdReplayedThinkingAfter(firstChanged, { keepOpenToolRound: keepOpenToolRound() });
         // The last request carried those images; it can no longer be repeated as a prefix, so its bytes are let go.
         self.rememberCachedChatRequest(undefined);
@@ -702,7 +694,7 @@ export async function queryLoop(
       if (self.lastSentSystemPromptSha256 === undefined || self.lastSentSystemPromptSha256 === sha || sha === withheldForSha) return;
       withheldForSha = sha;
       const first = self.history.getMessages()[0];
-      // A round can be open at turn start too: the authorization-required exit ends a turn on a tool
+      // A round can be open at turn start too: one that ends with a question stops on a tool
       // result without an assistant row, so the next user row joins that result. A no-op when no round is open.
       const withheld = first ? self.history.withholdReplayedThinkingAfter(first, { keepOpenToolRound: keepOpenToolRound() }) : 0;
       decide({ kind: "system_prompt.changed", branch, data: { withheldThinking: withheld } });
@@ -1800,9 +1792,6 @@ export async function queryLoop(
         toolTrustOrigin,
         effectiveSessionId,
       );
-      const interceptedAuthorizationRequired = interceptedMetaGate.denied
-        .map((denied) => authorizationRequiredStateOf(denied.authorizationRequired))
-        .find((state): state is AuthorizationRequiredState => state !== undefined);
       refusedToolCalls += interceptedMetaGate.denied.length;
       for (const denied of interceptedMetaGate.denied) {
         self.history.append({
@@ -1941,20 +1930,6 @@ export async function queryLoop(
 
       // Successful meta-only promotion refunds its assistant-round budget.
       if (toolUsesForExecutor.length === 0) {
-        if (interceptedAuthorizationRequired) {
-          decide({
-            kind: "early_exit",
-            branch: "authorization-required",
-            reason: interceptedAuthorizationRequired.reason,
-          });
-          return withServingIdentity({
-            text: mergedText,
-            toolCalls: allToolCalls,
-            usage: turnUsage,
-            stopReason: "authorization-required",
-            authorizationRequired: interceptedAuthorizationRequired,
-          });
-        }
         const promotedSomething =
           pluginOutcome.activatedPluginIds.length > 0 || searchPromotedThisRound;
         if (promotedSomething) round--;
@@ -2115,9 +2090,6 @@ export async function queryLoop(
                   content: denied.content,
                   is_error: true,
                   hostRefused: true,
-                  ...(denied.authorizationRequired
-                    ? { authorizationRequired: denied.authorizationRequired }
-                    : {}),
                   durationMs: 0,
                 };
               }
@@ -2340,24 +2312,6 @@ export async function queryLoop(
           toolCalls: allToolCalls,
           usage: turnUsage,
           stopReason: "interrupted",
-        });
-      }
-      const authorizationRequired = interceptedAuthorizationRequired
-        ?? toolResults
-          .map((toolResult) => authorizationRequiredStateOf(toolResult.authorizationRequired))
-          .find((state): state is AuthorizationRequiredState => state !== undefined);
-      if (authorizationRequired) {
-        decide({
-          kind: "early_exit",
-          branch: "authorization-required",
-          reason: authorizationRequired.reason,
-        });
-        return withServingIdentity({
-          text: mergedText,
-          toolCalls: allToolCalls,
-          usage: turnUsage,
-          stopReason: "authorization-required",
-          authorizationRequired,
         });
       }
       const inputRequiredControls = toolResults.flatMap((toolResult) => {
@@ -2996,7 +2950,6 @@ interface InterceptedMetaGateResult {
     toolUseId: string;
     toolName: string;
     content: string;
-    authorizationRequired?: AuthorizationRequiredControl;
   }>;
 }
 
@@ -3023,31 +2976,7 @@ export async function gateCrossAgentInterceptedMetaTools(
       continue;
     }
 
-    if (
-      self.deps.headless !== true
-      && self.deps.approvalSurface === "unavailable"
-      && self.currentAbortController?.signal.aborted !== true
-    ) {
-      const content =
-        "Authorization required: this cross-agent meta operation requires local approval, "
-        + "but this host has no approval surface. The turn has stopped and will not retry automatically.";
-      logPermissionEvent("cross_agent_authorization_required", { sessionId: permissionLogId(sessionId, "session") }, "warn");
-      denied.push({
-        toolUseId: toolUse.id,
-        toolName: toolUse.name,
-        content,
-        authorizationRequired: issueAuthorizationRequiredControl({
-          kind: "tool",
-          toolName: toolUse.name,
-          source: "builtin",
-          category: "meta",
-          reason: "approval-surface-unavailable",
-        }),
-      });
-      continue;
-    }
-
-    const gate = self.deps.approvalGate;
+    const gate = self.deps.headless !== true && self.deps.approvalSurface === "unavailable" ? undefined : self.deps.approvalGate;
     let failure: ApprovalFailureKind | undefined = "unavailable";
     let detail: string | undefined;
     if (gate) {
@@ -3088,7 +3017,7 @@ export async function gateCrossAgentInterceptedMetaTools(
       denied.push({
         toolUseId: toolUse.id,
         toolName: toolUse.name,
-        content: `cross-agent-approval-${failure}: ${toolUse.name}${detail === undefined ? "" : ` (${detail})`}`,
+        content: `cross-agent-approval-${failure}: ${toolUse.name}${detail !== undefined ? ` (${detail})` : failure === "unavailable" ? ` (${NO_APPROVER_MESSAGE})` : ""}`,
       });
     }
   }

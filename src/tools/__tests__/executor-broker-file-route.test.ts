@@ -1,3 +1,4 @@
+import { NO_APPROVER_MESSAGE } from "../../permissions/decision-pipeline.js";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { posix, join } from "node:path";
@@ -485,8 +486,7 @@ describe("executor canonical file workload-broker route", () => {
     if (process.platform === "win32") {
       expect(result?.is_error).toBe(true);
       expect(result?.content).toContain("Nobody can approve this request");
-      expect(result?.authorizationRequired?.state.reason).toBe("approval-surface-unavailable");
-      expect(result?.authorizationRequired?.state.source).toBe("plugin");
+      expect(result?.content).toContain(NO_APPROVER_MESSAGE);
       expect(receivedContext).toBeUndefined();
     } else {
       expect(result).toMatchObject({ content: "plugin-local" });

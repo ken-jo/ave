@@ -156,7 +156,6 @@ export interface ToolExecutionResult {
   browserPreview?: import("../shared/browser-workspace.js").BrowserPreviewImage;
   /** Host-private terminal control emitted by a trusted builtin. The executor accepts only controls
    * minted by the host; structural values returned by a plugin, MCP server, or test double are ignored. */
-  authorizationRequired?: import("../shared/authorization-required.js").AuthorizationRequiredControl;
 }
 
 /** §6.3 Layer 1 deny rule. When a rule matches a tool name the tool is hidden from {@link

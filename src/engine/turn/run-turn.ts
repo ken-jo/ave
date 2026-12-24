@@ -968,7 +968,6 @@ async function runTurnInSpan(
       result.stopReason !== "context-error" &&
       // Error notice rows must not receive completed-turn badges from partial failed-round usage.
       result.stopReason !== "stream-error" &&
-      result.stopReason !== "authorization-required" &&
       turnProducedAnswer;
     // Record diagnostic shape even when interrupted or failed turns suppress their summary.
     if (turnTrace) {
@@ -1107,8 +1106,7 @@ async function runTurnInSpan(
     if (
       result.stopReason !== "context-error" &&
       result.stopReason !== "stream-error" &&
-      result.stopReason !== "interrupted" &&
-      result.stopReason !== "authorization-required"
+      result.stopReason !== "interrupted"
     ) {
       // Reset consecutive recovery counts after clean completion; aborted turns cannot reset the spending cap.
       self.contextErrorRecoveryCount = 0;
@@ -1129,7 +1127,6 @@ async function runTurnInSpan(
       result.stopReason !== "interrupted" &&
       result.stopReason !== "context-error" &&
       result.stopReason !== "stream-error" &&
-      result.stopReason !== "authorization-required" &&
       typeof result.text === "string" &&
       result.text.trim().length > 0
     ) {
@@ -1147,7 +1144,7 @@ async function runTurnInSpan(
     }
 
     retainHostInjectedMessages = commitsHostInjectedMessages(result.stopReason);
-    const succeeded = terminalTranscriptCommitted && result.stopReason === "end_turn" && !result.inputRequired && !result.authorizationRequired && !turnSignal.aborted;
+    const succeeded = terminalTranscriptCommitted && result.stopReason === "end_turn" && !result.inputRequired && !turnSignal.aborted;
     await skillMemory?.finish(succeeded ? approveSkillMemoryEvidence({
       id: turnUserMessage.meta.messageId,
       input,

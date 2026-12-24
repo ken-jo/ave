@@ -230,4 +230,19 @@ describe("work after reading a file", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(await written()).toBeNull();
   });
+
+  it.each<[string, Record<string, unknown>, () => RunTurnOptions]>([
+    ["a run from the command line", { approvalSurface: "unavailable" }, () => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() })],
+    ["a routine", { headless: true }, () => ({ inputOrigin: "plugin-emitted" })],
+    ["a host with nobody to ask", { approvalSurface: "unavailable" }, () => userKeyboardTurn()],
+  ])("goes on after a refusal and lets the model take another way in %s", async (_name, deps, options) => {
+    const loop = makeLoop([call("web_fetch"), READ, call("write_probe"), READ, END], deps);
+    loop.deps.permissionManager?.setMode("allow");
+    const result = await turn(loop, "update the notes", options());
+    expect(result).toMatchObject({ stopReason: "end_turn" });
+    expect(result.allToolCallsRefused).toBeUndefined();
+    const refusal = loop.getHistory().getMessages().find((row) => row.role === "tool_result" && String(row.content).includes("Nobody can approve"));
+    expect(String(refusal?.content)).toMatch(/do not retry\. Cause: this turn holds content the user did not write/);
+    expect(requestAndWait).not.toHaveBeenCalled();
+  });
 });

@@ -114,11 +114,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { createMaskedProgressRelay, TOOL_OUTPUT_PROGRESS_METADATA_KEY } from "./tool-output-progress.js";
 import { APPROVAL_MEMORY_SCOPE_METADATA_KEY } from "./approval-memory-context.js";
 import { parseBrowserPreviewImage } from "../shared/browser-workspace.js";
-import {
-  authorizationRequiredStateOf,
-  issueAuthorizationRequiredControl,
-  type AuthorizationRequiredControl,
-} from "../shared/authorization-required.js";
+import { unansweredRefusal } from "./headless-denial-notice.js";
 
 const log = createLogger("executor");
 
@@ -521,8 +517,7 @@ export async function executeAuthorizedToolInvocation(
   let uiPayload: import("../mcp/types.js").McpUiPayload | undefined;
   let rawResult: unknown;
   let image: ToolResultImage | undefined;
-  let authorizationRequired: AuthorizationRequiredControl | undefined;
-  let effectAuthorizationRequired: AuthorizationRequiredControl | undefined;
+  let effectUnanswered: PermissionCheckResult | undefined;
   let effectNoApprover = false;
   let effectAskRuleDenial: PermissionCheckResult | undefined;
   let effectApprovalRefusal: EffectApprovalRefusal | undefined;
@@ -1575,13 +1570,10 @@ export async function executeAuthorizedToolInvocation(
                 preparedShellInvocation ? preparedShellCommand(preparedShellInvocation).homePath : undefined, signal);
             },
             (permission) => {
-              if (permission.reasonCode === RULE_ASK_NO_APPROVER_CODE) effectAskRuleDenial ??= permission;
-              effectAuthorizationRequired ??= issueAuthorizationRequiredControl({
-                kind: "tool", toolName: toolUse.name, source, category: invocationCategory,
-                reason: "approval-surface-unavailable",
-              });
+              effectNoApprover = true;
+              effectUnanswered ??= permission;
+              if (permission?.reasonCode === RULE_ASK_NO_APPROVER_CODE) effectAskRuleDenial ??= permission;
             },
-            () => { effectNoApprover = true; },
             (verdict) => {
               if (effectApprovalRefusal?.kind !== "person-denied" &&
                 (!effectApprovalRefusal || verdict.kind === "person-denied" || verdict.kind === "recheck-failed")) {
@@ -1700,16 +1692,11 @@ export async function executeAuthorizedToolInvocation(
   const effectPermissionRefusal = effectApprovalRefusal === undefined ? undefined
     : effectApprovalRefusal.kind === "denied" ? refusal(effectApprovalRefusal.fresh.reason, RULE_PROVENANCE)
     : refusal(effectApprovalRefusal.reason, effectApprovalRefusal.kind === "person-denied" ? effectApprovalRefusal.provenance : HOST_PROVENANCE);
-  if ((effectAuthorizationRequired || effectNoApprover) && effectApprovalRefusal?.kind !== "person-denied") {
-    // The host effect boundary latched this before blocking the mutation. A
-    // plugin may catch that thrown denial, but it cannot clear this outer
-    // invocation state or turn the missing approval UI into a retryable result.
-    authorizationRequired = effectAuthorizationRequired;
-    if (effectNoApprover) meta.hostDenial = "no-approver";
-    content = effectAuthorizationRequired
-      ? "Authorization required: this plugin effect requires explicit approval, "
-      + "but this host has no approval surface. The turn has stopped and will not retry automatically."
-      : NO_APPROVER_MESSAGE;
+  if (effectNoApprover && effectApprovalRefusal?.kind !== "person-denied") {
+    // The host effect boundary latched this before blocking the mutation. An extension may catch that denial, but it cannot turn the
+    // missing person into a result of its own.
+    meta.hostDenial = "no-approver";
+    content = unansweredRefusal(NO_APPROVER_MESSAGE, effectUnanswered);
     isError = true;
     terminationReason = "error";
   } else if (effectPermissionRefusal !== undefined) {
@@ -1728,9 +1715,6 @@ export async function executeAuthorizedToolInvocation(
     handlerRefused = shellExecutableRefused || isHostRefusal(result);
     content = result.output;
     isError = result.isError;
-    if (authorizationRequiredStateOf(result.authorizationRequired)) {
-      authorizationRequired = result.authorizationRequired;
-    }
     // MCP Apps §3.2 — propagate uiPayload from tool metadata
     if (result.metadata?.uiPayload) {
       uiPayload = result.metadata.uiPayload as import("../mcp/types.js").McpUiPayload;
@@ -2047,8 +2031,8 @@ export async function executeAuthorizedToolInvocation(
 
   // The outcome is fixed here, before post hooks and the final audit await: a refusal stops a browser_execute run's
   // other calls now, and the result below reports it as the same refusal.
-  const auditedPermissionResult = authorizationRequired || effectNoApprover
-    ? effectAskRuleDenial ?? refusal(effectNoApprover ? NO_APPROVER_MESSAGE : "authorization required but approval surface unavailable", HOST_PROVENANCE)
+  const auditedPermissionResult = effectNoApprover
+    ? effectAskRuleDenial ?? refusal(NO_APPROVER_MESSAGE, HOST_PROVENANCE)
     : permissionResult;
   const hostRefused = isError && (handlerRefused || sandboxBlock !== undefined || auditedPermissionResult?.decision === "deny");
   if (hostRefused) context.onBrowserActionRefused?.();
@@ -2188,7 +2172,6 @@ export async function executeAuthorizedToolInvocation(
     ...(uiPayload && { uiPayload }),
     ...(rawResult !== undefined && { rawResult }),
     ...(image && { image }),
-    ...(authorizationRequired ? { authorizationRequired } : {}),
     ...(outputArtifact ? { outputArtifact } : {}),
     durationMs,
   });

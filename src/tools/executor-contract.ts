@@ -1,11 +1,10 @@
 import type { ReplayRootBinding } from "../permissions/reviewer/replay-root-binding.js";
-import type { PermissionDecisionRequest, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
+import type { PermissionDecisionRequest } from "../permissions/decision-pipeline.js";
 import type { PermissionCheckContext } from "../permissions/permission-manager.js";
 import type { A2AAgentCausalContext } from "../engine/a2a-agent-message-envelope.js";
 import type { RemoteControllerAuthority } from "../shared/chat-origin.js";
 import type {
   ApprovalSurface,
-  AuthorizationRequiredControl,
 } from "../shared/authorization-required.js";
 import type { McpUiPayload } from "../mcp/types.js";
 import type { BrowserPreviewImage } from "../shared/browser-workspace.js";
@@ -45,7 +44,7 @@ export interface ToolCallMeta {
   // Renderer-only cancellation marker; model-facing is_error stays true because tool results have no cancellation state.
   cancelled?: boolean;
   hostDenial?: "headless-host-rule-required" | "no-approver";
-  hostDenialReason?: typeof RULE_ASK_NO_APPROVER_CODE;
+  hostDenialReason?: "rule-ask-no-approver" | "no-approver";
   /** What the safety filter says about the result. Display only. */
   safetyFilter?: SafetyFilterMark;
   /** Renderer-only page thumbnail from a builtin browser tool. */
@@ -76,7 +75,6 @@ export interface ToolResult {
   /** Host-issued renderer-safe shell substrate projection. */
   executionPlan?: HostShellExecutionPlanAuditProjection;
   /** Host-private terminal control. Structural lookalikes are ignored. */
-  authorizationRequired?: AuthorizationRequiredControl;
   /** Wall-clock pipeline duration, including every terminal path. */
   durationMs: number;
 }
