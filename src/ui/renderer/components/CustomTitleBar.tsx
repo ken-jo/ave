@@ -6,6 +6,7 @@ import { Button } from "../../../components/ui/button.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { BAND_EDGE_PAD, BAND_LEAD_PAD_DARWIN, BAND_LEAD_PAD_LINUX } from "../../../shared/shell-geometry.js";
 import { getPlatformBridge } from "../api-client.js";
+import { isRemoteMainWindow } from "../utils/main-window-role.js";
 
 // Without a native platform bridge, render no title bar; invalid data on a present bridge must throw.
 
@@ -170,7 +171,9 @@ export function CustomTitleBar({ children, leadClearance = 0, keepVisibleInFulls
   // There is no spacer before it: `children` (MainToolbar) is `flex-1` with its OWN inner spacer right-aligning its trailing
   // cluster; a second flex-1 spacer here would split the free space 50/50 and strand the toggle mid-band. The inset drag
   // rectangle covers empty toolbar space while controls explicitly exclude their own boxes.
-  const leading = platformBridge.windowControls === "leading";
+  // The window of an opened computer has the buttons of the computer it stands on, in the strip above this page.
+  const remote = isRemoteMainWindow();
+  const leading = !remote && platformBridge.windowControls === "leading";
   const controls = (
     <div
       data-testid="titlebar-controls"
@@ -191,7 +194,7 @@ export function CustomTitleBar({ children, leadClearance = 0, keepVisibleInFulls
       data-press-ground="canvas"
       style={{
         paddingLeft: `${Math.max(leading ? BAND_LEAD_PAD_LINUX : BAND_EDGE_PAD, leadClearance)}px`,
-        paddingRight: leading ? `${BAND_EDGE_PAD}px` : undefined,
+        paddingRight: remote || leading ? `${BAND_EDGE_PAD}px` : undefined,
         // @ts-expect-error — Electron-specific CSS extension
         WebkitAppRegion: "initial",
       }}
@@ -200,7 +203,7 @@ export function CustomTitleBar({ children, leadClearance = 0, keepVisibleInFulls
       {dragRegion}
       {leading ? controls : null}
       {children}
-      {leading ? null : controls}
+      {remote || leading ? null : controls}
     </div>
   );
 }
