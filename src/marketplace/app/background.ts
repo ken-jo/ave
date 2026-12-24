@@ -219,6 +219,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
   /** Null until classification has read the policy and sources. */
   let context: AutoUpdateContext | null = null;
   const pendingApprovals = new Map<string, NonNullable<Extract<AppliedState, { state: "approval-pending" }>["pendingApproval"]>>();
+  /** Installed updates whose extension still starts. */
+  const starting = new Set<string>();
   /** Null until the first discovery finishes. */
   let reached: ReadonlySet<string> | null = null;
   /** Only reached sources are classified; other offers retain stale prior state. */
@@ -354,6 +356,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       listed.add(id);
     }
     for (const [id, record] of Object.entries(history.packages)) {
+      // Whether an extension that still starts needs the person is not known yet.
+      if (starting.has(id) && record.state !== "applied") continue;
       if (APPLIED_STATES.has(record.state) && !listed.has(id)) next.push(appliedView(id, record));
     }
     shown = next;
@@ -521,8 +525,31 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     return run;
   };
 
+  /** Settle an applied update once more when the start of its extension has ended. */
+  const settleStarted = async (id: string, ended: Promise<void>): Promise<void> => {
+    try {
+      await gate.work(() => ended);
+      // A running check writes the records it read before.
+      await gate.work(() => applying);
+      const record = history.packages[id];
+      const settled = record && APPLIED_STATES.has(record.state) ? await settleApplied(id, record, true) : record;
+      starting.delete(id);
+      await commit(() => {
+        // A newer update of this package has its own record.
+        if (!record || history.packages[id] !== record) return;
+        if (settled) history.packages[id] = settled;
+        else delete history.packages[id];
+      });
+      classifyShown();
+      publish();
+    } catch (error) {
+      starting.delete(id);
+      if (!(error instanceof SchedulerStopped)) log.warn(`marketplace could not read whether ${id} runs: ${errorMessage(error)}`);
+    }
+  };
+
   /** Recheck installed version and approval/runtime state; null if that version is gone. */
-  const settleApplied = async (id: string, record: PackageUpdateRecord): Promise<PackageUpdateRecord | null> => {
+  const settleApplied = async (id: string, record: PackageUpdateRecord, startEnded = false): Promise<PackageUpdateRecord | null> => {
     const service = await gate.work(() => input.service());
     const settled = await gate.work(() => service.appliedState(parseUpdateRecordKey(id), record.to));
     if (!settled) {
@@ -531,7 +558,13 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     }
     if (settled.state === "approval-pending" && settled.pendingApproval) pendingApprovals.set(id, settled.pendingApproval);
     else pendingApprovals.delete(id);
-    return { ...record, state: settled.state };
+    if (settled.state !== "starting") return { ...record, state: settled.state };
+    if (startEnded) return { ...record, state: "applied-not-running" };
+    if (!starting.has(id)) {
+      starting.add(id);
+      void settleStarted(id, settled.ended);
+    }
+    return record;
   };
 
   const runApplyCheck = async (): Promise<void> => {

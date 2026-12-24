@@ -148,6 +148,8 @@ export function pluginInstaller(deps: IpcDeps, gated: ReturnType<typeof whileRun
       recordDigest: item.recordDigest,
     })),
     running: (name) => bundles().getActive(name) !== undefined,
+    switchedOff: (name) => !deps.pluginRuntime.isPluginEnabled(name),
+    pendingStart: (name) => deps.pluginRuntime.pendingPluginStart(name),
     backgroundWork: async (name, staged) => {
       const store = deps.pluginBackgroundEffects;
       const subject = await store?.currentSubject(name);

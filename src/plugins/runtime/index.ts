@@ -2626,6 +2626,14 @@ abstract class PluginRuntimeState {
     return this.preparation.waitForReady(canonicalId);
   }
 
+  /** The start still in progress, settled when it ends, whatever its result; null when there is none. */
+  pendingPluginStart(pluginId: string): Promise<void> | null {
+    const canonicalId = this.resolveKnownPluginId(pluginId);
+    const ready = this.capabilityBlockedReadiness.get(canonicalId)?.promise
+      ?? (this.preparation.isPreparing(canonicalId) ? this.preparation.waitForReady(canonicalId) : null);
+    return ready ? ready.catch(() => undefined) : null;
+  }
+
   /** Verify installed bytes before parsing once per manifest; preserve load-plan order despite bounded concurrency. */
 
   protected resetLoadedState(): void {

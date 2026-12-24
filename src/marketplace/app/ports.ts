@@ -81,6 +81,9 @@ export interface PluginInstallerPort {
   stagedFiles(staged: StagedPluginArtifact): PayloadFile[];
   componentApprovals(name: string): ComponentApprovalState[];
   running(name: string): boolean;
+  switchedOff(name: string): boolean;
+  /** The start still in progress, settled when it ends, whatever its result; null when there is none. */
+  pendingStart(name: string): Promise<void> | null;
   retire(name: string, retain: PluginConfigRetention): Promise<void>;
   uninstall(name: string, retain?: PluginConfigRetention): Promise<void>;
 }

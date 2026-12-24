@@ -12,6 +12,9 @@ import { sha256Hex as sha } from "../../__tests__/fixtures/package-files.js";
 import { policyLoad, policySource } from "../../__tests__/fixtures/policy.js";
 import { scrubMarketplaceStrings } from "../../errors.js";
 import { classifyUpdate, type AutoUpdateSettings } from "../../updates/eligibility.js";
+import { emptyUpdateHistory, type PackageUpdateRecord } from "../../updates/history.js";
+import { AppliedDefaults } from "../../boot-installs/applied.js";
+import { startMarketplaceBackground } from "../background.js";
 import type { ApplyDecision } from "../service.js";
 
 const RELEASE = { release: { repo: "acme/alpha", sha256: sha("never fetched") } };
@@ -128,6 +131,77 @@ describe("a folder's refresh (§18.7.6)", () => {
     expect(harness.installed.get("alpha")).toMatchObject({ reviewedAppVersion: getAveAppVersion() });
     expect(await harness.service.updates()).toEqual([]);
     await expect(harness.service.appliedState(KEY, "1.0.0")).resolves.toEqual({ state: "applied" });
+  });
+});
+
+describe("an update installed at an earlier start (§18.7.5)", () => {
+  type Start = "running" | "starting" | "off" | "stopped";
+  const ID = "team:plugin:alpha";
+
+  /** Starts the scheduler on the real service; `end` finishes a start still in progress. */
+  async function startWith(recorded: PackageUpdateRecord["state"], initial: Start) {
+    let start = initial;
+    let finish = () => {};
+    const ended = new Promise<void>((resolve) => { finish = resolve; });
+    Object.assign(harness.installers.plugin, {
+      running: () => start === "running",
+      switchedOff: () => start === "off",
+      pendingStart: () => (start === "starting" ? ended : null),
+    });
+    const history = emptyUpdateHistory();
+    history.packages[ID] = { to: "1.0.0", from: "0.9.0", displayName: "alpha", state: recorded, attempts: 0, appliedAt: new Date().toISOString() };
+    let saved = history;
+    const lists: string[][] = [];
+    // This rig has no git source to sync.
+    vi.spyOn(harness.service, "discover").mockResolvedValue({ result: "ok", reached: ["team"] });
+    const background = startMarketplaceBackground({
+      service: async () => harness.service,
+      appliedDefaults: () => AppliedDefaults.open(join(root, "applied-defaults.json")),
+      defaults: [],
+      settings: () => ({ updateNotices: true, autoUpdate: true }),
+      activity: { isBusy: () => false, onIdle: () => () => {} },
+      history: { load: async () => ({ history, reset: false }), save: async (next) => { saved = structuredClone(next); } },
+      publishStatus: () => {},
+      publishNotice: () => {},
+      publishUpdates: (updates) => lists.push(updates.map((update) => `${update.key.name}: ${update.state}`)),
+      publishUpdateStatus: () => {},
+      onResume: () => () => {},
+      log: { info: () => {}, warn: () => {} },
+    });
+    onTestFinished(() => background.stop());
+    await background.started;
+    return { lists, state: () => saved.packages[ID]?.state, end: (next: Start) => { start = next; finish(); } };
+  }
+
+  it("is not listed while the extension still starts, nor once it runs", async () => {
+    const start = await startWith("applied", "starting");
+    start.end("running");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(start.lists).toEqual([]);
+    expect(start.state()).toBe("applied");
+  });
+
+  it("is listed once the extension failed to start", async () => {
+    const start = await startWith("applied", "starting");
+    expect(start.lists).toEqual([]);
+    start.end("stopped");
+    await vi.waitFor(() => expect(start.lists).toEqual([["alpha: applied-not-running"]]));
+    expect(start.state()).toBe("applied-not-running");
+  });
+
+  it("leaves the list when an extension that needed a restart runs after it", async () => {
+    const start = await startWith("applied-not-running", "starting");
+    start.end("running");
+    await vi.waitFor(() => expect(start.state()).toBe("applied"));
+    expect(start.lists.at(-1) ?? []).toEqual([]);
+  });
+
+  it.each([
+    ["is listed while it waits for a restart", "stopped", [["alpha: applied-not-running"]]],
+    ["is not listed for an extension the person switched off, which no restart starts", "off", []],
+    ["is not listed for a running extension", "running", []],
+  ] as const)("%s", async (_name, initial, lists) => {
+    expect((await startWith("applied", initial)).lists).toEqual(lists);
   });
 });
 
