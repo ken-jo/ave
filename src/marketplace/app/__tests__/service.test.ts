@@ -1807,6 +1807,13 @@ describe("MarketplaceService", () => {
     const listed = async () => (await service.catalog({ installedOnly: true })).entries.map(({ key: listedKey, required, state, reinstallSourceId }) =>
       ({ sourceId: listedKey.sourceId, name: listedKey.name, required, state: state.state, reinstallSourceId }));
     expect(await listed()).toEqual([{ sourceId: null, name: "review", required: true, state: "unavailable", reinstallSourceId: "beta-tools" }]);
+    // Without its source no button is offered, and the unmet requirement says why.
+    const unmet = async () => (await service.autoUpdateContext()).unmetRequired.map(({ key: unmetKey, reason }) => [unmetKey.name, reason]);
+    expect(await unmet()).toEqual([]);
+    await service.setEnabled("beta-tools", false);
+    expect(await listed()).toEqual([expect.objectContaining({ name: "review", state: "unavailable", reinstallSourceId: undefined })]);
+    expect(await unmet()).toEqual([["review", "source-hidden"]]);
+    await service.setEnabled("beta-tools", true);
     await service.executeInstall((await service.planInstall(key)).planId, [], true);
     expect(await listed()).toEqual([expect.objectContaining({ sourceId: "beta-tools", name: "review", required: true, state: "installed" })]);
   });

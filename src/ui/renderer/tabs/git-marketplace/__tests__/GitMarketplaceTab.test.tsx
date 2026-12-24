@@ -123,8 +123,8 @@ describe("GitMarketplaceTab browse", () => {
     ["it is a skill", "skill", "review", "team", ["다시 설치", "제거"], false],
     ["the organization requires it", "skill", "review", "team", ["다시 설치"], false, true],
     ["the organization requires it and its source is gone", "skill", "review", undefined, [], false, true],
-  ] as const)("shows only the buttons that work for a withheld package known by name when %s", async (_case, kind, name, reinstallSourceId, buttons, keyAgain, required = false) => {
-    const item = { ...entry(null, kind, name, { state: { state: "unavailable" }, sourceOrigin: null, sourceLabel: null, required }), ...(reinstallSourceId ? { reinstallSourceId } : {}) };
+  ] as const)("shows only the buttons that work for a withheld package known by name when %s", async (_case, kind, name, reinstallSourceId, buttons, keyAgain, required?: boolean) => {
+    const item = { ...entry(null, kind, name, { state: { state: "unavailable" }, sourceOrigin: null, sourceLabel: null, required: required === true }), ...(reinstallSourceId ? { reinstallSourceId } : {}) };
     const fake = fakeMarketplace({ sources: [team], entries: [item] });
     const offered = entry("team", kind, name, { state: { state: "unavailable" } });
     fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(offered) });
