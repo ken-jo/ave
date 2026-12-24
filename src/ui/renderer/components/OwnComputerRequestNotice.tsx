@@ -1,6 +1,7 @@
-import { useContext, useEffect, useMemo, useState } from "react";
+import { useContext, useEffect, useMemo } from "react";
 import { useTranslation } from "../../../i18n/react.js";
 import { NotificationHistoryContext, useBannerNotice } from "../context/NotificationHistoryContext.js";
+import { useOwnComputers } from "../hooks/use-own-computers.js";
 import type { NoticeInput } from "../notification-history.js";
 import type { AveApi } from "../types.js";
 
@@ -8,15 +9,8 @@ import type { AveApi } from "../types.js";
 export function OwnComputerRequestNotice({ api, onOpen }: { api: AveApi; onOpen: () => void }) {
   const { t } = useTranslation();
   const history = useContext(NotificationHistoryContext);
-  const [name, setName] = useState<string>();
-  useEffect(() => {
-    const refresh = async () => {
-      const result = await api.ownComputers.snapshot().catch(() => null);
-      setName(result?.ok ? (result.snapshot.request ?? result.snapshot.environmentRequest)?.name : undefined);
-    };
-    void refresh();
-    return api.ownComputers.onChanged(() => { void refresh(); });
-  }, [api]);
+  const computers = useOwnComputers(api);
+  const name = (computers?.request ?? computers?.environmentRequest)?.name;
   const notice = useMemo<NoticeInput | null>(() => name === undefined ? null : {
     severity: "info",
     message: t("ownComputers.requestTitle", { name }),

@@ -1,6 +1,6 @@
 /** Measure and mark oversized results without changing in-memory content; wire serialization bounds previews and session saves use stubs plus artifacts. */
 
-import { estimateTokens } from "./token-estimate.js";
+import { budgetTokens } from "./token-estimate.js";
 import { TOOL_RESULT_WIRE_MAX_CHARS } from "./bounded-tool-output.js";
 
 /**
@@ -64,7 +64,7 @@ export function toolResultCaps(budget: ToolResultBudget): ToolResultCaps {
 
 /**
  * What a stubbed result costs on the wire, at most: the stub is bounded to `TOOL_RESULT_WIRE_MAX_CHARS`, and dense
- * Hangul is the heaviest text `estimateTokens` weighs.
+ * Hangul is the heaviest text `budgetTokens` weighs.
  */
 export const TOOL_RESULT_STUB_TOKENS = Math.ceil((TOOL_RESULT_WIRE_MAX_CHARS * 1.3) / 4) + 1;
 
@@ -110,7 +110,7 @@ export interface TrimmedToolResult {
 
 export function trimOversizedToolResult(content: string, capTokens: number): TrimmedToolResult {
   assertToolResultTokenCap(capTokens);
-  if (content.length <= HARD_BYTES_CEILING && estimateTokens(content) <= capTokens) return {};
+  if (content.length <= HARD_BYTES_CEILING && budgetTokens(content) <= capTokens) return {};
   return { truncated: measureToolResult(content) };
 }
 
@@ -122,7 +122,7 @@ export function measureToolResult(content: string): NonNullable<TrimmedToolResul
   }
   return {
     originalLines: countLines(content),
-    originalTokens: estimateTokens(content),
+    originalTokens: budgetTokens(content),
     originalBytes: content.length,
     trimmedAt: new Date().toISOString(),
   };
@@ -130,7 +130,7 @@ export function measureToolResult(content: string): NonNullable<TrimmedToolResul
 
 /** Stubbing a result saves context only when it is larger than the stub that replaces it. */
 export function toolResultWorthStubbing(content: string): boolean {
-  return content.length > HARD_BYTES_CEILING || estimateTokens(content) > TOOL_RESULT_STUB_TOKENS;
+  return content.length > HARD_BYTES_CEILING || budgetTokens(content) > TOOL_RESULT_STUB_TOKENS;
 }
 
 export function countLines(s: string): number {

@@ -577,6 +577,14 @@ function anthropicReasoningEfforts(record: Record<string, unknown>): string[] | 
   return levels.length > 0 ? levels : undefined;
 }
 
+/** What a row's `reasoning` object states: `mandatory`, or else whether "none" is among its levels.
+ * https://openrouter.ai/docs/guides/best-practices/reasoning-tokens */
+function reasoningCanBeOff(record: Record<string, unknown>): boolean | undefined {
+  const reasoning = optionalRecord(record.reasoning);
+  if (typeof reasoning?.mandatory === "boolean") return !reasoning.mandatory;
+  return optionalStringArray(reasoning?.supported_efforts)?.includes("none");
+}
+
 function modelEntryFromRow(row: unknown): LlmModelListEntry | null {
   const id = candidateId(row);
   if (!id) return null;
@@ -607,6 +615,7 @@ function modelEntryFromRow(row: unknown): LlmModelListEntry | null {
   const remoteHost = typeof record.remote_host === "string" ? record.remote_host.trim() : "";
   const supportedParameters = optionalStringArray(record.supported_parameters);
   const reasoningEfforts = anthropicReasoningEfforts(record);
+  const canBeOff = reasoningCanBeOff(record);
   const imageInput = optionalRecord(optionalRecord(record.capabilities)?.image_input)?.supported === true;
   const entry: LlmModelListEntry = {
     id,
@@ -621,6 +630,7 @@ function modelEntryFromRow(row: unknown): LlmModelListEntry | null {
     ...(remoteHost ? { remoteHost: URL.parse(remoteHost)?.host || remoteHost } : {}),
     ...(supportedParameters ? { supportedParameters } : {}),
     ...(reasoningEfforts ? { reasoningEfforts } : {}),
+    ...(canBeOff !== undefined ? { reasoningCanBeOff: canBeOff } : {}),
     ...(imageInput ? { imageInput } : {}),
     ...(pricing ? { pricing } : {}),
   };

@@ -305,6 +305,13 @@ describe("a filter model that does not answer", () => {
     expect(chat.ends[0]?.content).toBe(HIT);
   });
 
+  it("waits for an answer that takes a second", async () => {
+    delayMs = 1_000;
+    const chat = conversation(HIT, [round(call("web_fetch")), say("done")]);
+    await chat.run("compare hotels");
+    expect(chat.marks).toMatchObject([{ state: "held" }]);
+  });
+
   it("shares one limit among the results of a round", async () => {
     // Room for a slow machine: an answer comes in time once, but not twice.
     const { safetyFilterMs } = TOOL_TIMEOUT_POLICY;

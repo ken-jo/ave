@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "../../../../../test/renderer/setup.js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { registerProjectListRefresh } from "../../utils/project-list-signal.js";
@@ -1361,6 +1361,17 @@ describe("Sidebar rail", () => {
       expect(button.textContent?.trim().replace(/^[a-z]{1,2}$/, "")).toBe("");
     }
     expect(getByTestId("sidebar-group-plugins")).toBeTruthy();
+    restore();
+  });
+
+  it("leaves out what another computer cannot use of this one", () => {
+    const before = window.location.href;
+    window.history.replaceState(null, "", "/?aveWindow=remote");
+    onTestFinished(() => window.history.replaceState(null, "", before));
+    const { getByTestId, queryByTestId, restore } = renderSidebar();
+    expect([...getByTestId("sidebar-rail").querySelectorAll("button")].map((button) => button.dataset.testid))
+      .toEqual(["sidebar-project-button", "sidebar-new-chat", "sidebar-terminal"]);
+    expect(queryByTestId("sidebar-card-memory")).toBeNull();
     restore();
   });
 

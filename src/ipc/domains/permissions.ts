@@ -1,7 +1,7 @@
 import { desktopCalls, desktopProxy, wireObject } from "../../boot/desktop-loopback.js";
 import { createCoreChannels, createCoreCommands, GESTURE_REFUSED } from "../core-command.js";
 import { announcePermissionChange } from "../permission-changes.js";
-import type { SurfaceRef } from "../../permissions/approval-surface-registry.js";
+import { isRemoteSurface, type SurfaceRef } from "../../permissions/approval-surface-registry.js";
 import { surfaceForContents } from "../../main/approval-surfaces.js";
 import { isWindowsPathKindHelperUnavailable, RESTART } from "../../shared/windows-path-kind-errors.js";
 import { logPermissionEvent, permissionLogId } from "../../lib/permission-log.js";
@@ -286,7 +286,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
   };
   const coreCommands = createCoreCommands();
   const { command } = coreCommands;
-  const { handleRead, handleChange, handleCommandLine } = createCoreChannels(coreCommands);
+  const { handleRead, handleChange, handleAnswer, handleCommandLine } = createCoreChannels(coreCommands);
   // Windows re-read what they show: folders, rules and saved approvals can change from another window.
   const configChanged = () => announcePermissionChange(deps, { change: "config" });
 
@@ -1066,7 +1066,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
 
   // ── User-Approval Store handlers ──────────────────────────
 
-  handleChange(PERMISSIONS.userApprovalRecord, async (body, surface) => {
+  handleAnswer(PERMISSIONS.userApprovalRecord, async (body, surface) => {
     const scope = body.scope;
     const decision = body.decision ?? "allow";
     const displayedVerdictAtApproval = body.verdictAtApproval;
@@ -1102,6 +1102,12 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const authorityUnavailable = { ok: false, error: "no-such-request", message: "Approval authority is unavailable" } as const;
     if (!capturedAuthority) return authorityUnavailable;
     const rulePayload = body.rule === undefined ? undefined : payloadRecord(body.rule);
+    // The card there offers neither; see `cardFor` in the approval gate.
+    const connection = isRemoteSurface(surface) ? approvalGate.connectionHolding(requestId, surface) : undefined;
+    if (isRemoteSurface(surface) && (rulePayload?.pattern !== undefined
+      || (connection !== undefined && decision === "allow" && scope !== "session" && scope !== "run"))) {
+      return { ok: false, error: "only-at-this-computer", message: "This choice is made at the computer itself" };
+    }
     const isShellRuleSave = rulePayload !== undefined && snapshot.shellRule !== undefined;
     const isControllerCurrent = () => capturedAuthority.controller.isCurrent() && approvalGate.canAccessRendererRequest(requestId, surface, "desk");
     const settleChangedProjectScope = () => {
@@ -1148,7 +1154,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
         });
       };
       if (defersAllowSave && manager !== undefined) {
-        const plan = planApprovalCardRule(snapshot, rulePayload, { decision, scope, displayedVerdictAtApproval }, manager);
+        const plan = planApprovalCardRule(snapshot, rulePayload, { decision, scope, displayedVerdictAtApproval, ...(connection && { connection }) }, manager);
         if (!plan.ok) return plan;
         const checked = await plan.persist(authority, true);
         if (!checked.ok) return checked.error === "project-scope-changed" ? settleChangedProjectScope() : checked;
@@ -1168,7 +1174,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       const saveToken = manager === undefined ? undefined : approvalGate.beginApprovalRuleSave(requestId, manager.getPolicyEpoch());
       let savedScope: "session" | "run" | "project" | "always" | undefined;
       try {
-        const saved = await saveApprovalCardRule(snapshot, rulePayload, { decision, scope, displayedVerdictAtApproval }, manager, authority);
+        const saved = await saveApprovalCardRule(snapshot, rulePayload, { decision, scope, displayedVerdictAtApproval, ...(connection && { connection }) }, manager, authority);
         if (!saved.ok) return saved.error === "project-scope-changed" ? settleChangedProjectScope() : saved;
         savedScope = saved.scope;
         logRuleSaved(saved);

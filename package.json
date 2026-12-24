@@ -228,6 +228,7 @@
     "knip": "6.56.2",
     "lowlight": "3.3.0",
     "lucide-react": "^1.94.0",
+    "minimizer-webpack-plugin": "^5.16.2",
     "playwright": "^1.66.1",
     "postcss": "^8.5.35",
     "radix-ui": "^1.8.4",

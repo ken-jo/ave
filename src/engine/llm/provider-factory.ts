@@ -17,7 +17,7 @@ import type {
   StructuredOutputRequest,
 } from "./types.js";
 import type { DecisionWire } from "../../shared/decision-model.js";
-import type { DecisionUsageListener } from "./vercel/adapter.js";
+import type { DecisionUsageListener, JudgeModelFacts } from "./vercel/adapter.js";
 import { createOpenAiProvider } from "./openai/provider.js";
 
 let adapterModuleP: Promise<typeof import("./vercel/adapter.js")> | null = null;
@@ -100,7 +100,9 @@ export async function createEmbeddingModel(config: ProviderConfig, modelId: stri
   ).embeddingModel(modelId);
 }
 
-export async function createDecisionModel(config: ProviderConfig, modelId: string, wire: DecisionWire, onUsage: DecisionUsageListener) {
+export async function createDecisionModel(
+  config: ProviderConfig, modelId: string, wire: DecisionWire, onUsage: DecisionUsageListener, facts: JudgeModelFacts,
+) {
   const { VercelUnifiedProvider } = await loadAdapterModule();
   return new VercelUnifiedProvider(
     config.vendor, config.apiKey, config.baseUrl, config.fetch,
@@ -108,7 +110,7 @@ export async function createDecisionModel(config: ProviderConfig, modelId: strin
       wire: config.wire, vertexProject: config.vertexProject, vertexLocation: config.vertexLocation,
       getRetiredModelId: config.getRetiredModelId,
     }, config.providerMetadata,
-  ).decisionModel(modelId, wire, onUsage);
+  ).decisionModel(modelId, wire, onUsage, facts);
 }
 
 export { llmVendorSecretKey as secretKeyFor } from "../../shared/llm-vendor-defaults.js";

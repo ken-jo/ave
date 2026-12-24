@@ -3,10 +3,18 @@ import type { ConversationLoop } from "../engine/conversation-loop.js";
 
 const GROUP_ALLOCATION_WAIT_MS = 500;
 
-export interface ChatGroupRecord {
+/** The tile that shows a conversation: which page, and which tile of it. */
+export interface ChatGroupPlace {
   readonly document: AbortSignal;
   readonly tileId: string;
   readonly label: string;
+}
+
+/** A conversation keeps its loop when it moves to another tile; only the place changes. */
+export interface ChatGroupRecord {
+  document: AbortSignal;
+  tileId: string;
+  label: string;
   state: "allocated" | "active" | "retiring" | "closed";
   loop?: ConversationLoop;
   runtime?: unknown;
@@ -23,9 +31,11 @@ export class ChatGroupAddressError extends Error {
 
 export function createChatGroupLifecycle(createLoop: (label: string) => ConversationLoop) {
   const records = new Set<ChatGroupRecord>();
+  /** The place of the main conversation, which has no record: its own tile, a tile it moved to, or none after another took its tile. */
+  const main: { place: "home" | ChatGroupPlace | null } = { place: "home" };
   const lookup = (document: AbortSignal, tileId: string) =>
     [...records].find((record) => record.document === document && record.tileId === tileId);
-  const hasCapacity = () => [...records].filter((record) => record.state !== "closed").length + 1 < MAX_CHAT_GROUPS;
+  const hasCapacity = () => [...records].filter((record) => record.state !== "closed").length + (main.place === null ? 0 : 1) < MAX_CHAT_GROUPS;
   const isActive = (record: ChatGroupRecord) => record.state === "active" && !record.document.aborted;
   const finalize = (record: ChatGroupRecord) => {
     record.state = "closed";
@@ -52,7 +62,18 @@ export function createChatGroupLifecycle(createLoop: (label: string) => Conversa
     return attempt;
   };
   return {
+    main,
     lookup,
+    /** Shows the record's conversation in another tile, which nothing may hold. */
+    move(record: ChatGroupRecord, { document, tileId, label }: ChatGroupPlace) {
+      if (lookup(document, tileId)) throw new Error("chat-group-tile-taken");
+      Object.assign(record, { document, tileId, label });
+    },
+    /** Gives the record's tile free for another conversation and ends its own. */
+    evict(record: ChatGroupRecord, reason: string) {
+      record.document = AbortSignal.abort();
+      return retire(record, reason);
+    },
     isActive,
     finalize,
     retire,

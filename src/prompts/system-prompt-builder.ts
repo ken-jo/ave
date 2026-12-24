@@ -9,7 +9,7 @@ import {
 } from "../main/skill-store.js";
 import type { ToolCatalogEntry, ToolRegistry, ToolSchemaEntry } from "../tools/registry.js";
 import { stripAgentsMarkers } from "../shared/managed-agents-markers.js";
-import { estimateTokens } from "../shared/token-estimate.js";
+import { budgetTokens } from "../shared/token-estimate.js";
 import { t } from "../i18n/index.js";
 import { createLogger } from "../lib/logger.js";
 import { stagedOriginForSource } from "../shared/staged-origins.js";
@@ -306,7 +306,7 @@ export class SystemPromptBuilder {
     let catalogTokens = 0;
     for (const s of ordered) {
       if (skills.length >= MAX_SKILL_CATALOG_ENTRIES) break;
-      const recordTokens = estimateTokens(renderSkillCatalogRecord(s));
+      const recordTokens = budgetTokens(renderSkillCatalogRecord(s));
       if (skills.length > 0 && catalogTokens + recordTokens > SKILL_CATALOG_TOKEN_BUDGET) {
         break;
       }
@@ -565,7 +565,7 @@ export class SystemPromptBuilder {
           id: source.id,
           label: source.name,
           chars,
-          estTokens: estimateTokens(content),
+          estTokens: budgetTokens(content),
         });
       }
       sources.sort((a, b) => b.chars - a.chars);

@@ -46,7 +46,7 @@ import {
   type ToolResultTruncatedInfo,
 } from "../shared/tool-result-stub.js";
 import { countLines } from "../shared/tool-result-trim.js";
-import { estimateTokens } from "../shared/token-estimate.js";
+import { budgetTokens } from "../shared/token-estimate.js";
 import { SessionSearchIndex, type IndexedSessionInput } from "./session-search-index.js";
 import { InvalidSessionFilenameError, isSessionIoError } from "./session-read-error.js";
 import { isRecord } from "../shared/is-record.js";
@@ -2587,7 +2587,7 @@ export class SessionRepository {
         }
         const stored = this.writeToolResultArtifact(sessionId, message, {
           originalLines: countLines(message.content),
-          originalTokens: estimateTokens(message.content),
+          originalTokens: budgetTokens(message.content),
           originalBytes: Buffer.byteLength(message.content, "utf8"),
           trimmedAt: compactedAt,
         });

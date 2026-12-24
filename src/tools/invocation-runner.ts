@@ -94,6 +94,7 @@ import { PermissionManager, requiredTier, type PermissionCheckResult } from "../
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
   isRemoteControllerBoundToSession,
+  isRemoteConnection,
   isRemoteUserOrigin,
   isOwnComputerJob,
   remoteControllerOriginOf,
@@ -648,10 +649,11 @@ async function runToolInvocationAttempt(
       args: AuditToolCallArgs,
     ): Promise<void> => {
       const registeredTool = services.toolRegistry.findByName(toolUse.name);
+      const fromOtherController = permissionContext?.remoteControllerAuthority !== undefined && !isRemoteConnection(permissionContext.remoteControllerAuthority);
       const invocationRef = registeredTool && permissionContext?.trustOrigin && makeRecentlyDeniedInvocationRef(toolUse.input, {
         cwd: executionCwd, toolUseId: toolUse.id,
         pluginId: registeredTool.pluginId, mcpServerId: registeredTool.mcpServerId,
-        replayOrigin: { trustOrigin: permissionContext.trustOrigin, remoteController: permissionContext.remoteControllerAuthority !== undefined,
+        replayOrigin: { trustOrigin: permissionContext.trustOrigin, remoteController: fromOtherController,
           otherPrincipal: permissionContext.otherPrincipal === true || approvalReasonPrefix !== undefined || permissionContext.floor?.code === "other-principal" || isStagedTurnSource(overlayTriggerOrigin),
           ...(isStagedTurnSource(overlayTriggerOrigin) ? { overlayTriggerOrigin: overlayTriggerOrigin! } : {}),
         },
@@ -667,7 +669,9 @@ async function runToolInvocationAttempt(
           const result = await services.executeReplay({ ...toolUse, id: randomUUID(), input: structuredClone(inputSnapshot) }, {
             sessionId, executionCwd, replayRootBinding, approvalReasonPrefix,
             ...(invocationRef.replayOrigin!.overlayTriggerOrigin === undefined ? {} : { overlayTriggerOrigin: invocationRef.replayOrigin!.overlayTriggerOrigin }),
-            permissionContext: { ...permissionContext!, trustOrigin: invocationRef.replayOrigin!.trustOrigin, otherPrincipal: invocationRef.replayOrigin!.otherPrincipal, headless: false, ownerUnattended: false, approvalSurface: undefined, manualRerun: true },
+            permissionContext: { ...permissionContext!,
+              // The person at this computer runs it again; the owner's connection that sent it may have ended.
+              ...(fromOtherController ? {} : { remoteControllerAuthority: undefined }), trustOrigin: invocationRef.replayOrigin!.trustOrigin, otherPrincipal: invocationRef.replayOrigin!.otherPrincipal, headless: false, ownerUnattended: false, approvalSurface: undefined, manualRerun: true },
           });
           if ("is_error" in result && result.is_error) throw new Error("The manual rerun was denied or failed");
           return result;
@@ -3221,8 +3225,9 @@ async function runToolInvocationAttempt(
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
       toolName: tool.name, source, category: invocationCategory, trustOrigin: invocationPermissionContext.trustOrigin,
       approvalReasonPrefix, overlayTriggerOrigin,
-      // A job from the user's own computer reads on in its folder; every other remote controller keeps the floor.
-      remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
+      // The owner over their remote connection reads as at this computer, and a job from their own computer reads on in its folder.
+      remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined
+        && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority) && !isOwnComputerJob(invocationPermissionContext.remoteControllerAuthority),
       floorCode: invocationPermissionContext.floor?.code,
       targetsClear: () => {
         const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];
