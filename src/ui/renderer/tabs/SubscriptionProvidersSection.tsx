@@ -8,7 +8,7 @@ import { RadioGroup, RadioGroupItem } from "../../../components/ui/radio-group.j
 import { useTranslation } from "../../../i18n/react.js";
 import type { SubscriptionPlanUsage } from "../../../shared/subscription-plan-usage.js";
 import { SubscriptionPlanUsageView } from "./SubscriptionPlanUsageView.js";
-import { terminalPlatform } from "../components/terminal-keys.js";
+import { hostPlatform } from "../utils/host-platform.js";
 import { InstallCommandRow } from "../components/InstallCommandRow.js";
 import {
   installCommandsForPlatform,
@@ -264,7 +264,7 @@ export function SubscriptionAuthControls({
   const cliFound = discovered && hasRuntimeSelection && !cliNeedsUpdate && runtime !== "unavailable";
   const showGuidance = Boolean(descriptor.installGuidance)
     && (cliMissing || cliNeedsUpdate || cliNeedsNativeInstall || cliUnauthenticated || (!discovered && needsRuntimeSelection));
-  const installCommands = descriptor.installGuidance ? installCommandsForPlatform(descriptor.installGuidance, terminalPlatform()) : [];
+  const installCommands = descriptor.installGuidance ? installCommandsForPlatform(descriptor.installGuidance, hostPlatform()) : [];
   const checking = provider.refreshPending === true || provider.busyAction === "refresh";
   // A found CLI that could not be used for another reason (a probe that failed to run, an auth status it could not read)
   // gets the same way back.

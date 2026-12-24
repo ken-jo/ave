@@ -3,7 +3,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { RemoteEnvironmentAdmission, RemoteEnvironmentSession } from "../main/remote-environment-admission.js";
 import type { TailnetShareActorId } from "../main/tailnet-pairing-share-store.js";
-import { REMOTE_PAGE_TOKEN_HEADER } from "../shared/remote-environment-wire.js";
+import { REMOTE_PAGE_TOKEN_HEADER, REMOTE_PRESS_HEADER, REMOTE_PRESS_PATH } from "../shared/remote-environment-wire.js";
 
 export const REMOTE_ENVIRONMENT_PATH = "/environment/";
 const COOKIE_NAME = "__Host-ave_environment";
@@ -90,13 +90,15 @@ export async function routeRemoteEnvironment(req: IncomingMessage, res: ServerRe
   const cookie = cookieOf(req);
   const session = cookie === null ? null : ingress.admission.session(cookie, actorId);
   if (!session) return refuse(401, "environment-not-open");
+  // From the main process of the other computer, which is no page: it has the cookie, and no page can send this header.
+  const press = path === REMOTE_PRESS_PATH && req.method === "POST" && header(req, REMOTE_PRESS_HEADER) !== undefined && header(req, "sec-fetch-site") === "none";
   if (path === "") {
     if (req.method !== "GET" || !isOwnNavigation(req, origin)) return refuse(403, "same-origin-required");
-  } else if (header(req, "sec-fetch-site") !== "same-origin" || ![undefined, origin].includes(header(req, "origin"))) {
+  } else if (!press && (header(req, "sec-fetch-site") !== "same-origin" || ![undefined, origin].includes(header(req, "origin")))) {
     return refuse(403, "same-origin-required");
   }
   if (req.method !== "GET" && req.method !== "POST") return refuse(405, "method-not-allowed");
-  if (req.method === "POST" && header(req, REMOTE_PAGE_TOKEN_HEADER) !== session.pageToken) return refuse(403, "page-token-required");
+  if (req.method === "POST" && !press && header(req, REMOTE_PAGE_TOKEN_HEADER) !== session.pageToken) return refuse(403, "page-token-required");
   const body = await readBody(req);
   if (body === null) return refuse(413, "too-large");
   // The pairing may have ended, or another view taken over, while it arrived.

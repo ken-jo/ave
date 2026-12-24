@@ -7,10 +7,13 @@ import { createOwnComputerSender } from "../../../src/main/own-computer-sender.j
 import type { OwnComputerRecords } from "../../../src/main/own-computer-records.js";
 import { later, MODEL, startModel } from "./answering-model.js";
 import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
+import { writePretendNgrok } from "./pretend-ngrok.js";
 import { startServe } from "./pretend-serve.js";
 import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, teardownSeededElectron } from "./seeded-electron.js";
 
 const OWNER = "owner@example.test";
+const MADE_PAGE = '<h1>Sales of the office</h1><input style="width:200px;height:40px"><p>-</p>'
+  + '<script>document.querySelector("input").oninput = (event) => { document.querySelector("p").textContent = "typed: " + event.target.value; };</script>';
 const OFFICE = "https://office.example.ts.net";
 
 async function freePort(): Promise<number> {
@@ -57,7 +60,7 @@ test("a paired computer opens this one, works and answers there as the remote us
     "And one more": { text: duringBreak.value },
     "Write the file": { call: ["write_file", { path: outside, content: "written there\n" }], text: "The file is written." },
     "Ask me": { call: ["ask_user_question", { questions: [{ question: "Which one?", choices: ["The first", "The second"] }] }], text: "The first, then." },
-    "Make a page": { call: ["render_html", { title: "Sales page", html: "<h1>Sales of the office</h1>" }], text: "The page is made." },
+    "Make a page": { call: ["render_html", { title: "Sales page", html: MADE_PAGE }], text: "The page is made." },
     "Write another": { call: ["write_file", { path: testInfo.outputPath("another.txt"), content: "too\n" }], text: "Another is written." },
     "Write a third": { call: ["write_file", { path: testInfo.outputPath("third.txt"), content: "three\n" }], text: "A third is written." },
     "A long one": { begin: "It begins well.", text: untilCut.value },
@@ -69,6 +72,7 @@ test("a paired computer opens this one, works and answers there as the remote us
   const bin = testInfo.outputPath("cli");
   await mkdir(bin, { recursive: true });
   await writeFile(join(bin, process.platform === "win32" ? "tailscale.exe" : "tailscale"), "", { mode: 0o700 });
+  const { started } = await writePretendNgrok(bin, testInfo.outputPath("tunnels.txt"));
   const port = await freePort();
   const office = await launchSeededElectron({
     mainEntry: fileURLToPath(new URL("./tailnet-phone-cli-fixture.mjs", import.meta.url)),
@@ -108,7 +112,7 @@ test("a paired computer opens this one, works and answers there as the remote us
     const arriving = office.app.waitForEvent("window", { predicate: (page) => page.url().startsWith(serve.origin) || page.url() === "about:blank" });
     // A view like the laptop's: a store of its own and nothing of this app in it.
     await office.app.evaluate(async ({ BrowserWindow }, url) => {
-      const view = new BrowserWindow({ width: 1280, height: 860, show: false, focusable: false, webPreferences: { partition: "laptop", sandbox: true, backgroundThrottling: false } });
+      const view = new BrowserWindow({ width: 1280, height: 860, show: false, focusable: false, webPreferences: { partition: "laptop", sandbox: true, webviewTag: true, backgroundThrottling: false } });
       await view.loadURL(url);
     }, address);
     const laptop: Page = await arriving;
@@ -153,6 +157,7 @@ test("a paired computer opens this one, works and answers there as the remote us
     const once = (page: Page) => page.getByRole("button", { name: "한 번만 허용" });
     let shellPid = 0;
     await test.step("a person types into a terminal of the office", async () => {
+      const windows = process.platform === "win32";
       const rows = laptop.locator(".xterm-rows").first();
       const text = async () => await rows.textContent() ?? "";
       const type = async (line: string) => {
@@ -161,7 +166,7 @@ test("a paired computer opens this one, works and answers there as the remote us
       };
       await laptop.getByRole("button", { name: "새 터미널" }).first().click();
       await expect(laptop.locator(".xterm-helper-textarea").first()).toBeAttached({ timeout: 30_000 });
-      await type("PS1='% '; clear; KEPT=7; echo pid-$$-");
+      await type(windows ? "function prompt {'% '}; clear; $KEPT=7; echo \"pid-$PID-\"" : "PS1='% '; clear; KEPT=7; echo pid-$$-");
       await expect(rows).toContainText(/pid-\d+-/u, { timeout: 30_000 });
       shellPid = Number(/pid-(\d+)-/u.exec(await text())?.[1]);
       expect(() => process.kill(shellPid, 0)).not.toThrow();
@@ -180,7 +185,10 @@ test("a paired computer opens this one, works and answers there as the remote us
       });
       const before = await memory();
       const began = Date.now();
-      await type("yes 0123456789012345678901234567890123456789 | head -c 100000000; echo flood-$((1+1))-");
+      const flood = (megabytes: number, name: string) => type(windows
+        ? `$b=('0123456789012345678901234567890123456789'+[char]10)*2500; 1..${Math.ceil(megabytes * 1_000_000 / 102_500)}|%{[Console]::Out.Write($b)}; echo "${name}-$(1+1)-"`
+        : `yes 0123456789012345678901234567890123456789 | head -c ${megabytes}000000; echo ${name}-$((1+1))-`);
+      await flood(100, "flood");
       let slowest = 0;
       let most = before;
       const over = async () => (await text()).includes("flood-2-");
@@ -199,8 +207,17 @@ test("a paired computer opens this one, works and answers there as the remote us
       expect(slowest, measured).toBeLessThan(2_000);
       expect(most - before, measured).toBeLessThan(30);
 
+      // A window that is not drawn gives its page no idle time. The shell must not wait for it.
+      await laptop.evaluate(() => {
+        window.requestIdleCallback = (then, options) => window.setTimeout(() => then({ didTimeout: true, timeRemaining: () => 0 }), options?.timeout ?? 60_000);
+      });
+      const undrawn = Date.now();
+      await flood(10, "undrawn");
+      await expect(rows).toContainText("undrawn-2-", { timeout: 25_000 });
+      console.log(`10 MB without idle time in ${Date.now() - undrawn} ms`);
+
       const columns = async () => {
-        await type("clear; echo columns-$(tput cols)-");
+        await type(windows ? "clear; echo \"columns-$([Console]::WindowWidth)-\"" : "clear; echo columns-$(tput cols)-");
         await expect(rows).toContainText(/columns-\d+-/u);
         return Number(/columns-(\d+)-/u.exec(await text())?.[1]);
       };
@@ -214,7 +231,7 @@ test("a paired computer opens this one, works and answers there as the remote us
       await resize(1280, 860);
       await expect.poll(columns).toBeGreaterThanOrEqual(wide);
 
-      await type("clear; sleep 2; echo later-$((1+2))-");
+      await type(windows ? "clear; sleep 2; echo \"later-$(1+2)-\"" : "clear; sleep 2; echo later-$((1+2))-");
       serve.cutLine();
       await expect(laptop.getByTestId("connection-broken")).toBeVisible();
       await laptop.keyboard.type("echo typed-blind\n");
@@ -246,7 +263,14 @@ test("a paired computer opens this one, works and answers there as the remote us
 
     await test.step("what is allowed there for the conversation holds for it", async () => {
       await say("Write a third");
-      await laptop.getByRole("button", { name: "이번 대화 동안 허용", exact: true }).click();
+      await expect(once(laptop)).toBeVisible();
+      const forConversation = laptop.getByRole("button", { name: "이번 대화 동안 허용", exact: true });
+      // A card can keep the choice in the menu of its button, which then carries it.
+      if (!await forConversation.isVisible()) {
+        await laptop.getByTestId("approval-allow-menu").click();
+        await laptop.getByRole("menuitem", { name: /^이번 대화 동안 허용/u }).click();
+      }
+      await forConversation.click();
       await expect(laptop.getByText("A third is written.")).toHaveCount(1);
       await say("Write a third");
       await expect(laptop.getByText("A third is written.")).toHaveCount(2);
@@ -259,20 +283,99 @@ test("a paired computer opens this one, works and answers there as the remote us
       await expect(office.page.getByTestId("ask-user-question-card")).toHaveCount(0);
     });
 
-    await test.step("a page made there says where it can be seen", async () => {
-      await say("Make a page");
-      await expect(laptop.getByText("The page is made.")).toBeVisible();
-      const made = laptop.getByTestId("html-page-view");
+    const openMadePage = async () => {
       const open = laptop.getByTestId("html-preview-open");
       // Finished work folds itself away, and the page's card with it.
       await expect(async () => {
-        if (!await open.isVisible()) await laptop.getByRole("button", { name: /^작업 완료/u }).last().click();
+        if (!await open.isVisible()) await laptop.getByRole("button", { name: /^작업 완료/u }).last().click({ timeout: 2_000 });
         await open.click({ timeout: 2_000 });
       }).toPass();
-      await expect(made).toContainText("Sales page");
-      await expect(made).toContainText("연결한 컴퓨터 앞에서만 할 수 있습니다.");
+    };
+    await test.step("a page made there opens here, takes the keyboard, and stays while the line is broken", async () => {
+      await say("Make a page");
+      await expect(laptop.getByText("The page is made.")).toBeVisible();
+      await openMadePage();
+      await expect(laptop.getByTestId("html-page-view")).toContainText("Sales page");
+      const page = (script: string) => office.app.evaluate(({ webContents }, code) =>
+        webContents.getAllWebContents().find((contents) => contents.getType() === "webview")?.executeJavaScript(code) as Promise<string>, script);
+      await expect.poll(() => page("document.body.innerText")).toContain("Sales of the office");
+      // Input made up for the outer page does not reach a page in it, so its keys are pressed in the page itself.
+      const type = (text: string) => office.app.evaluate(({ webContents }, keys) => {
+        const made = webContents.getAllWebContents().find((contents) => contents.getType() === "webview");
+        for (const keyCode of keys) for (const type of ["keyDown", "char", "keyUp"] as const) made?.sendInputEvent({ type, keyCode });
+      }, text);
+      await laptop.getByTestId("html-page-webview").focus();
+      await expect.poll(() => page("String(document.hasFocus())")).toBe("true");
+      await page("document.querySelector('input').focus()");
+      await type("twelve");
+      await expect.poll(() => page("document.querySelector('p').textContent")).toBe("typed: twelve");
+      await expect(composer).toHaveValue("");
+
+      serve.cutLine();
+      await laptop.waitForTimeout(1_500);
+      await type("more");
+      await expect.poll(() => page("document.querySelector('p').textContent")).toBe("typed: twelvemore");
       await laptop.screenshot({ path: testInfo.outputPath("laptop-page.png") });
-      await expect(laptop.locator("webview")).toHaveCount(0);
+      serve.mend();
+      await composer.click();
+      await laptop.keyboard.type("back");
+      await expect(composer).toHaveValue("back");
+      await composer.fill("");
+      expect(await page("document.querySelector('p').textContent")).toBe("typed: twelvemore");
+
+      await laptop.getByTestId("chat-side-panel-close").click();
+    });
+
+    await test.step("a link to the page is opened by the office, on a real press at the laptop alone, and both see and stop it", async () => {
+      await openMadePage();
+      await laptop.getByTestId("share-artifact-private").click();
+      const dialog = laptop.getByTestId("artifact-share-dialog");
+      await expect(dialog).toContainText("연결한 컴퓨터에서 ngrok 서버를 거쳐");
+      const startIt = dialog.getByTestId("artifact-share-start");
+      if (process.platform === "win32") {
+        // The stand-in is a shell script; the two-app run covers Windows.
+        await expect(dialog.getByTestId("ngrok-install-guide")).toContainText("연결한 컴퓨터에 ngrok을 설치하세요");
+        await dialog.getByRole("button", { name: "취소" }).click();
+        return;
+      }
+      expect(await office.app.evaluate(() => process.env.PATH?.split(":"))).toEqual([bin, "/usr/bin", "/bin"]);
+      // The page's own word is not enough: here nothing in front of it vouches for the press yet.
+      await startIt.click();
+      await expect(dialog.getByTestId("artifact-share-failure")).toBeVisible();
+      expect(await started()).toBe(0);
+
+      // What the laptop's own Ave does for its view.
+      await office.app.evaluate(({ session }) => {
+        const own = session.fromPartition("laptop");
+        own.webRequest.onBeforeRequest({ urls: ["http://*/*"] }, ({ url, webContentsId }, answer) => {
+          const to = new URL(url);
+          if (to.pathname !== "/environment/pressed" || webContentsId === undefined) return answer({ cancel: false });
+          void own.fetch(to.origin + to.pathname, { method: "POST", headers: { "sec-ave-press": "1" }, body: to.searchParams.get("call") ?? "" })
+            .finally(() => answer({ cancel: true }));
+        });
+      });
+      await startIt.click();
+      await expect(dialog.getByTestId("artifact-share-link")).toContainText("https://made-up.example/");
+      expect(await started()).toBe(1);
+      await laptop.screenshot({ path: testInfo.outputPath("laptop-share.png") });
+      // The title band of the office says so, behind its first notice.
+      const more = office.page.getByRole("button").filter({ has: office.page.getByTestId("toolbar-status-more") });
+      await more.click();
+      const officeSays = office.page.locator('[data-testid="toolbar-status-row"][data-status="artifact-share"]');
+      await expect(officeSays).toContainText("임시 번호 6자리를 둘 다 아는 사람만");
+      await office.page.screenshot({ path: testInfo.outputPath("office-share.png") });
+      await officeSays.getByTestId("artifact-share-stop").click();
+      await expect(dialog.getByTestId("artifact-share-ended")).toBeVisible();
+      await expect(more).toHaveCount(0);
+
+      await dialog.getByTestId("artifact-share-again").click();
+      await startIt.click();
+      await expect(more).toBeVisible();
+      await dialog.getByTestId("artifact-share-dialog-stop").click();
+      await expect(more).toHaveCount(0);
+      expect(await started()).toBe(2);
+      await dialog.getByRole("button", { name: "닫기" }).last().click();
+      await laptop.getByTestId("chat-side-panel-close").click();
     });
 
     await test.step("it says that a card waits at the office", async () => {

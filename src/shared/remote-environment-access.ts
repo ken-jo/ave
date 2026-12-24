@@ -34,6 +34,11 @@ export const REMOTE_CALLS: ReadonlySet<string> = new Set([
   CHANNELS.terminal.block,
   CHANNELS.terminal.control,
   CHANNELS.terminal.fileReviews,
+  // Sharing an artifact by link: the opened computer opens it, and either side sees and stops it.
+  CHANNELS.artifactShare.snapshot,
+  CHANNELS.artifactShare.ngrokInstalled,
+  CHANNELS.artifactShare.start,
+  CHANNELS.artifactShare.stop,
   // Projects.
   CHANNELS.workspace.listRoots,
   // What the frame around them shows.
@@ -48,6 +53,9 @@ export const REMOTE_CALLS: ReadonlySet<string> = new Set([
   CHANNELS.settings.hasApiKey,
 ]);
 
+/** Carried out only on a real press of the person at the other computer, which that computer's own main process vouches for. */
+export const REMOTE_PRESSED_CALLS: ReadonlySet<string> = new Set([CHANNELS.artifactShare.start]);
+
 /** What a person presses that stays at the opened computer. Its controls do not all say so when it fails, so the page does. */
 export const REMOTE_REFUSALS_SAID: ReadonlySet<string> = new Set([
   CHANNELS.attach.openFile, CHANNELS.attach.openExternal, CHANNELS.attach.registerDrop, CHANNELS.attach.redeemDrop, CHANNELS.attach.saveClipboardImage,
@@ -57,7 +65,7 @@ export const REMOTE_REFUSALS_SAID: ReadonlySet<string> = new Set([
   CHANNELS.sessionGoal.pause, CHANNELS.sessionGoal.resume, CHANNELS.sessionGoal.clear, CHANNELS.sessionTasks.clear,
   CHANNELS.starred.add, CHANNELS.starred.remove, CHANNELS.shell.openExternal, PERMISSIONS.setMode,
   CHANNELS.workspace.pickRoot, CHANNELS.workspace.removeRoot, CHANNELS.workspace.reveal, CHANNELS.workspace.openPath, CHANNELS.workspace.openInEditor,
-  CHANNELS.workspace.saveEdit,
+  CHANNELS.workspace.saveEdit, CHANNELS.artifactShare.stopOther,
   // Menus of the system.
   UI.nativeContextMenu, UI.dynamicMenu,
 ]);
@@ -101,5 +109,6 @@ export const REMOTE_EVENTS: readonly string[] = [
   CHANNELS.agentSpawn.event,
   CHANNELS.bootstrap.status,
   CHANNELS.workspace.rootRemoved,
+  CHANNELS.artifactShare.changed,
   SETTINGS.updated,
 ];

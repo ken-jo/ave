@@ -8,6 +8,7 @@ import { memoryVerdict, OFFERED_MODEL_LIMIT, type LocalModelError, type OfferedM
 import type { ModelKind } from "../../../shared/model-kind.js";
 import { SafeguardsRemoved } from "./SafeguardsRemoved.js";
 import { useOfferedModels, type LocalModelsAccess, type LocalModelsView } from "../hooks/use-local-models.js";
+import { hostPlatform } from "../utils/host-platform.js";
 
 const note = "text-micro text-muted-foreground wrap-anywhere";
 const GUIDE_BY_PLATFORM = { mac: "https://docs.ollama.com/macos", windows: "https://docs.ollama.com/windows", linux: "https://docs.ollama.com/linux" };
@@ -41,8 +42,8 @@ export function LocalServerNotice({ api, models }: { api: LocalModelsAccess; mod
   const { t } = useTranslation();
   const { status, check } = models;
   if (!status || status.server === "running") return null;
-  const platform = window.navigator.platform;
-  const guide = GUIDE_BY_PLATFORM[platform === "Win32" ? "windows" : platform.startsWith("Mac") ? "mac" : "linux"];
+  const platform = hostPlatform();
+  const guide = GUIDE_BY_PLATFORM[platform === "win32" ? "windows" : platform === "darwin" ? "mac" : "linux"];
   return (
     <div className="space-y-2" data-testid="local-models-server">
       <p className="text-body-sm wrap-anywhere">{t(ERROR_KEYS[status.server])}</p>

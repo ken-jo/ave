@@ -16,11 +16,11 @@ import {
   type SubscriptionProviderStatus,
   type SubscriptionProviderView,
 } from "../SubscriptionProvidersSection.js";
-import type { TerminalPlatform } from "../../components/terminal-keys.js";
+import type { AvePlatformName } from "../../utils/host-platform.js";
 import { handleTerminalAtRequests } from "../../utils/app-shell-requests.js";
 
-const host = vi.hoisted(() => ({ platform: "darwin" as TerminalPlatform }));
-vi.mock("../../components/terminal-keys.js", () => ({ terminalPlatform: () => host.platform }));
+const host = vi.hoisted(() => ({ platform: "darwin" as AvePlatformName }));
+vi.mock("../../utils/host-platform.js", () => ({ hostPlatform: () => host.platform }));
 
 function renderProviders(
   providers: readonly SubscriptionProviderView[],
