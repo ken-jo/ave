@@ -302,6 +302,7 @@ export const DEFAULT_APP_INFO = {
   userDataPath: "/tmp/ave-test-user-data",
   startupSettings: { hardwareAcceleration: true, corpCaEnabled: true, corpCaCommonName: DEFAULT_CORP_CA_COMMON_NAME, corpCaDebugLog: false },
   bootCrashReportEndpoint: undefined,
+  bootLocalApi: false,
 };
 
 /** The terminal surface: every shell spawns, and output reaches the app through the `onData` listeners the app registered; a test drives them with `emitTerminalData` below. */
