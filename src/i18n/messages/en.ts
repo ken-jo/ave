@@ -8835,7 +8835,7 @@ export const en = {
   "safetyFilter.description": "Another model reads web pages and tool results before the agent does, and hides text that tries to give the agent instructions.",
   "safetyFilter.judgeHint": "The model that reads web pages and tool results first. With a model that runs on this computer, nothing leaves it.",
   "safetyFilter.judgeLocal": "Runs on this computer.",
-  "safetyFilter.judgeSends": "Tool results are sent to {destination}. Results of scheduled runs and of work from another computer are not.",
+  "safetyFilter.judgeSends": "Tool results are sent to {destination}. Results of scheduled runs and of work handed over from another computer are not.",
   "safetyFilter.consent": "I agree to send the web pages, search results, and MCP and extension results the agent receives to {destination}",
   "safetyFilter.consentElsewhere": "It runs elsewhere. I agree to send the web pages, search results, and MCP and extension results the agent receives to {destination}",
   "safetyFilter.alsoLocal": "Also turn on the safety filter with this model",
@@ -8882,7 +8882,7 @@ export const en = {
   "safetyFilter.miss.invalid": "The filter model's answer could not be read.",
   "safetyFilter.miss.unavailable": "The filter model is not available. Pick one again in Agent setup.",
   "safetyFilter.miss.consent-required": "You have not agreed to send tool results to this model.",
-  "safetyFilter.miss.scheduled": "Results of scheduled runs and of work from another computer are not sent to an outside filter model.",
+  "safetyFilter.miss.scheduled": "Results of scheduled runs and of work handed over from another computer are not sent to an outside filter model.",
 } as const;
 
 /** Keys shared by the built-in catalogs. */
