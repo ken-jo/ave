@@ -34,6 +34,8 @@ vi.mock("node:child_process", async (original) => ({
     execFileSyncMock(cmd, args, opts),
 }));
 
+vi.mock("../../main/managed-child-processes.js", async original => (await import("../../__tests__/support/ungated-managed-spawn.js"))
+  .withoutLaunchGate(await original()));
 vi.mock("../../permissions/os-sandbox.js", async original => ({
   ...await original<typeof import("../../permissions/os-sandbox.js")>(),
 }));

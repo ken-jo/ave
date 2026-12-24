@@ -26,9 +26,13 @@ const READ_ONLY_FILE_MODE = process.platform === "win32" ? 0o444 : 0o400;
 
 vi.mock("../../main/managed-child-processes.js", async original => {
   const actual = await original<typeof import("../../main/managed-child-processes.js")>();
+  const spawnManaged: typeof actual.spawnManaged = vi.fn();
   return {
     ...actual,
-    spawnManaged: vi.fn(),
+    spawnManaged,
+    // The fakes stand in for the office behind the launch gate; the gate has its own tests.
+    spawnGatedManagedProcess: async (...[command, args, options, { label, onSpawn }]: Parameters<typeof actual.spawnGatedManagedProcess>) =>
+      spawnManaged(command, args, options, { label, killProcessGroup: true }, onSpawn),
     forceKillManagedChildProcess: vi.fn(),
     observeManagedProcessGroup: (child: ChildProcess, scope?: Parameters<typeof actual.observeManagedProcessGroup>[1]) => {
       const group = actual.observeManagedProcessGroup(child, scope);

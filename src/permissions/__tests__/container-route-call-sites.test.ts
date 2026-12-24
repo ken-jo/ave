@@ -21,7 +21,8 @@ describe("container route call sites", () => {
   it("starts the document engine as an installed app, through no sandbox or holder (owner decision 2026-11-28)", () => {
     const engine = readFileSync(resolve("src/observation/libreoffice-process.ts"), "utf8");
     expect(engine).not.toMatch(/from "\.\.\/(permissions|sandbox)\//u);
-    expect(engine).toMatch(/\bspawnManaged\(command, \[\.\.\.args\]/u);
+    // The gate only ends the app together with Ave: it hands the command and its arguments on as they are.
+    expect(engine).toMatch(/\bspawnGatedManagedProcess\(command, args, /u);
   });
 
   it("shares the request builder between boot verification and the POSIX shell launch", () => {

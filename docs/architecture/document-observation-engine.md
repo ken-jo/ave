@@ -277,15 +277,17 @@ Processes remain registered with host child-lifecycle management. A crash or
 contract violation is reported as an error, with no empty success or suppressed
 dialog used as recovery.
 
-Each session's private temporary directory holds an owner record with the
-creating Ave process ID, outside the engine's output tree. If Ave itself
-crashes or is killed, its resident outlives it, also while it only waits for a
-next document, and the directory keeps its read-only input copies and profile.
-At boot, the engine host removes such a directory only when it is a real 0700
-directory of this user, carries a valid owner record, its owner is not running
-and no process still runs with that directory's unique profile argument. It never
-ends such a process: a scanned process ID does not authorize a signal. Unmarked
-directories, live owners, links and other users' entries are left alone.
+Each program starts behind the host's process group launch gate. If Ave itself
+crashes or is killed, the gate's watcher in that group ends the program, also
+while it only waits for a next document. Each session's private temporary
+directory holds an owner record with the creating Ave process ID, outside the
+engine's output tree; after a crash the directory keeps its read-only input
+copies and profile until the next start. At boot, the engine host removes such a
+directory only when it is a real 0700 directory of this user, carries a valid
+owner record, its owner is not running and no process still runs with that
+directory's unique profile argument. It never ends such a process: a scanned
+process ID does not authorize a signal. Unmarked directories, live owners, links
+and other users' entries are left alone.
 
 ## Host composition
 
