@@ -35,7 +35,8 @@ const EN: Record<string, EnBlock[]> = {
           points: [
             "After the official marketplace had changed, Ave could pause marketplace installs and stop finding updates for installed extensions, even after a restart.",
             "Ave recovers by itself once you have this version.",
-            "An installation that still has a model provider or connection chosen before 0.15 can stay paused; a fix is planned for the next version."
+            "An installation that still has a model provider or connection chosen before 0.15 can stay paused; a fix is planned for the next version.",
+            "Right after an update, the title bar can still count updates that are already done. You do not need to do anything."
           ]
         },
         {
