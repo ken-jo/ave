@@ -74,7 +74,9 @@ export function isChatNewResetUnavailable(error: Extract<ChatNewReply, { ok: fal
   return error === "streaming-active" || error === "queue-not-empty";
 }
 
-/** Keep the primary window resume target when New Chat automatically selects its tile. */
 export interface ChatNewOptions {
-  preserveResumeTarget: boolean;
+  /** Keep the primary window resume target when New Chat automatically selects its tile. */
+  preserveResumeTarget?: boolean;
+  /** The composer's project chooser replaces an empty chat; the model picked there goes along. */
+  keepsPickedModel?: boolean;
 }

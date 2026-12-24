@@ -210,7 +210,7 @@ export function useModelCatalog(settings: AppSettings, { otherKinds = false }: {
   return { options, tabs, value, pinned, togglePin };
 }
 
-/** The composer's catalogue: a pick changes the model chat runs on. */
+/** The composer's catalogue: `pick` makes a model the one in Settings, for the first model a person ever picks. */
 export function useChatModelCatalog(settings: AppSettings) {
   const { t } = useTranslation();
   const { api, save, guarded } = useGuardedSave();
@@ -230,7 +230,7 @@ export function useChatModelCatalog(settings: AppSettings) {
     const vendor = pickedPreset ? "openai-compatible" : rowId;
     if (!isLLMVendor(vendor)) return null;
     // What main holds after the patch; this window may not have heard of a subscription applied just before it.
-    let leavesSubscription = llm.activeChatRuntime?.kind === "subscription";
+    let leavesSubscription = false;
     const refused = await save({
       llm: {
         provider: vendor,

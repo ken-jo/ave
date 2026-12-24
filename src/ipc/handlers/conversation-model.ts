@@ -36,7 +36,6 @@ export function conversationModelView(settingsService: Settings, loop: Conversat
     automatic: awaitsFirst || (pick?.first !== undefined && !pick.pinned),
     movesUp: mayMoveUp(loop),
     auto: !orchestrator ? "setup" : pick?.first || loop.getHistory().length === 0 ? "ready" : "new-conversations",
-    picksHere: route !== undefined || pick !== undefined || awaitsFirst || loop.getHistory().length > 0,
     hard: chatRouteModelName(settingsService, undefined),
     easy: easy ? chatRouteModelName(settingsService, easy) : null,
     subAgentsByTask: orchestrator && !pick?.pinned ? !loop.subAgentsOnHard : null,

@@ -1641,6 +1641,7 @@ export const en = {
   "bottomActionRow.thinking": "Thinking",
   "bottomActionRow.reasoning": "Reasoning",
   "bottomActionRow.reasoningNone": "None",
+  "bottomActionRow.reasoningScope": "Applies to every chat with this provider",
   "bottomActionRow.thinkingDepthLabel": "Depth",
   "bottomActionRow.shortcuts": "Shortcuts",
   "bottomActionRow.shortcutsAndCommands": "Shortcuts and Commands",
@@ -4321,6 +4322,7 @@ export const en = {
 
   // modelPicker
   "modelPick.automatic": "Auto",
+  "modelPick.changeInSettings": "Change in Settings",
   "modelPick.chosen": "You chose {model}",
   "modelPick.connect": "Connect",
   "modelPick.duration": "Time taken",
@@ -4337,7 +4339,9 @@ export const en = {
   "modelPick.judge": "Judged by",
   "modelPick.keep": "Keep {model}",
   "modelPick.newChats": "New chats start with the chat model from Settings",
+  "modelPick.newChatsToo": "New chats will start with this model too",
   "modelPick.onThisComputer": "{model} · this computer",
+  "modelPick.planSignedOut": "The model in Settings is signed out",
   "modelPick.raised.answerWasWrong": "You said the last answer was wrong · {model} from this answer on",
   "modelPick.raised.attachment": "The model for easy tasks cannot take images · {model} from this answer on",
   "modelPick.raised.easyBusy": "The model for easy tasks did not answer after several tries · {model} from this answer on",

@@ -846,9 +846,15 @@ function ModelQuickPicker({
   const [pendingPick, setPendingPick] = useState<string | null>(null);
   // A refusal that arrives after the card closed is shown beside the model until a card has shown it.
   const [refusal, setRefusal] = useState<string | null>(null);
+  // Settings replace the chat, so they wait until the card is gone: without its anchor it would jump to the corner of the window.
+  const sectionAfterCloseRef = useRef<string | null>(null);
+  const [leaving, setLeaving] = useState(false);
   const changeOpen = useCallback((next: boolean) => {
-    if (next) openingRef.current += 1;
-    else setRefusal(null);
+    if (next) {
+      openingRef.current += 1;
+      sectionAfterCloseRef.current = null;
+      setLeaving(false);
+    } else setRefusal(null);
     setOpen(next);
   }, []);
   const handlePick = async (picked: string, save: () => Promise<string | null>) => {
@@ -866,7 +872,7 @@ function ModelQuickPicker({
   const chipRef = useRef<HTMLButtonElement>(null);
   const openedByChipRef = useRef(false);
   const drawn = useContext(OnboardingSurfaceVisibilityContext);
-  useOnboardingBlocker(open, "settings", modelPickerPresenceKey(sessionId));
+  useOnboardingBlocker(open || leaving, "settings", modelPickerPresenceKey(sessionId));
   useEffect(() => {
     if (!drawn) return;
     return handleModelPickerRequests(sessionId, () => {
@@ -892,8 +898,9 @@ function ModelQuickPicker({
   const { level, levelLabels, currentLabel, custom, apply } = useReasoningLevel({ enabled: enableThinking, onToggle: onToggleThinking });
 
   const openSettings = (section: string) => {
+    sectionAfterCloseRef.current = section;
+    setLeaving(true);
     changeOpen(false);
-    if (!requestSettingsSection({ tab: "llm", section })) onOpenModelSettings();
   };
 
   const reasoningLabel = t("bottomActionRow.reasoning");
@@ -947,6 +954,14 @@ function ModelQuickPicker({
           if (chipRef.current?.contains(event.target as Node)) event.preventDefault();
         }}
         onCloseAutoFocus={(event) => {
+          const section = sectionAfterCloseRef.current;
+          sectionAfterCloseRef.current = null;
+          if (section !== null) {
+            event.preventDefault();
+            if (!requestSettingsSection({ tab: "llm", section })) onOpenModelSettings();
+            setLeaving(false);
+            return;
+          }
           if (!openedByChipRef.current) return;
           event.preventDefault();
           chipRef.current?.focus();
@@ -961,11 +976,15 @@ function ModelQuickPicker({
             onRefusal={setRefusal}
             onPicked={() => changeOpen(false)}
             onOpenProvider={() => openSettings(MODEL_PROVIDERS_SECTION)}
+            onOpenSettings={() => openSettings(MODEL_CHOOSER_SECTION)}
           />
         ) : null}
         {reasoningAvailable ? (
           <div className="shrink-0 border-t border-border/(--opacity-medium) px-3 py-3" data-testid="model-quick-picker-reasoning">
-            <div className="mb-2 text-caption font-medium text-muted-foreground">{reasoningLabel}</div>
+            <div className="mb-2 flex flex-wrap items-baseline gap-x-2 text-caption text-muted-foreground">
+              <span className="font-medium">{reasoningLabel}</span>
+              <span data-testid="model-quick-picker-reasoning-scope">{t("bottomActionRow.reasoningScope")}</span>
+            </div>
             <ReasoningLevelControl level={level} levelLabels={levelLabels} currentLabel={currentLabel} custom={custom} apply={apply} label={reasoningLabel} />
           </div>
         ) : null}

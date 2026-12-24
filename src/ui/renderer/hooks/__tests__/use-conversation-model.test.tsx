@@ -30,7 +30,7 @@ const own = {
   reasoning: { vendor: "claude", model: EASY, enableThinking: true, thinkingBudgetTokens: 4_000, outputTokenLimit: 32_000, catalogModel: undefined },
 } satisfies ConversationModelView["own"];
 const viewOf = (over: Partial<ConversationModelView> = {}): ConversationModelView => ({
-  sessionId: "s1", own, pick: judged, automatic: true, movesUp: true, auto: "ready", picksHere: true, subAgentsByTask: null, hard: HARD, easy: EASY, ...over,
+  sessionId: "s1", own, pick: judged, automatic: true, movesUp: true, auto: "ready", subAgentsByTask: null, hard: HARD, easy: EASY, ...over,
 });
 
 function host(initial: ConversationModelView) {
