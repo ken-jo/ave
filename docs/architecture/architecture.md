@@ -5173,7 +5173,10 @@ in its directory.
   restart until Ave restarts, and adds that its contained process keeps the
   folder access it started with only when `grantsRetained` is true, i.e. a
   quarantined sandbox grant incarnation is still registered (stop, drain and
-  startup quarantines hold no quarantined grant incarnation). A folder removal whose revocation did not
+  startup quarantines hold no quarantined grant incarnation). Outside a container, a stop
+  that reaches its limit counts as finished once the exit is confirmed: the card says that
+  the plugin was ended (`endedAtStopLimit`) and the user can switch it off and on; Ave
+  does not replace it by itself. A folder removal whose revocation did not
   finish (`cleanupPending`) reports that as status text, never a confirmation,
   because the user performed the removal. The MCP tab re-reads server state
   when the window regains focus or becomes visible.

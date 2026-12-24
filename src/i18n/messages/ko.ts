@@ -5293,6 +5293,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginConfigTab.confinementNotSpawned": "프로세스 시작 전",
   "pluginConfigTab.doctorLifecycleQuarantined": "이 익스텐션이 멈췄는지 확인하지 못해 Ave 를 재시작할 때까지 다시 시작할 수 없습니다.",
   "pluginConfigTab.doctorLifecycleQuarantinedGrants": "그때까지 격리된 프로세스는 시작 당시의 폴더 접근을 유지하며, 이후 Ave 에서 제거한 폴더도 포함됩니다.",
+  "pluginConfigTab.endedAtStopLimit": "이 익스텐션이 제때 멈추지 않아 Ave가 종료했습니다.",
+  "pluginConfigTab.endedAtStopLimitSwitch": "다시 쓰려면 껐다가 켜 주세요.",
   "pluginConfigTab.lastUpdateRefused": "마지막 업데이트 거부됨: {message}",
   "pluginConfigTab.lastRestartRefused": "마지막 재시작 거부됨: {message}",
   "pluginConfigTab.phaseInstalling": "설치 중…",
