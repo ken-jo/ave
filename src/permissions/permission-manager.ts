@@ -2106,8 +2106,8 @@ export class PermissionManager {
       if (mayLift) {
         const before = this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, { ...context, floor: undefined, reportUnattendedDenials: false });
         if (mayBeAllowedCommand && before.pipelineRequest?.shellConversationGranted || afterReading && this.isWorkAfterReading(before.pipelineRequest, category, context)) return before;
-        // Outside the folders the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
-        if (category === "write" && context.outsideDirectory && context.onlyFileReads && context.conversationAnswers !== undefined
+        // Outside the project the floor stays, so the person answers and no reviewer; the card may be answered for the conversation.
+        if (category === "write" && context.fileWritePolicy?.insideProject === false && context.onlyFileReads && context.conversationAnswers !== undefined
           && this.asksOnlyAfterReading(before.pipelineRequest, context)) context = { ...context, conversationOffered: true };
       }
       return this.evaluatePermissionInDecision(toolName, source, category, overlayTriggerOrigin, context);

@@ -220,8 +220,9 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     expect(await helper(edit(notes))).toEqual([]);
     expect(await message(edit(notes))).toEqual([]);
     answer = "allow-once";
-    // Outside the project both get the same card: a folder's can be answered for the conversation, a file's in an always-allowed folder once.
-    for (const [folders, choices] of [[[], ["allow-once", "allow-session", "deny-once"]], [[shared], ["allow-once", "deny-once"]]]) {
+    // Outside the project both get the same card, which can be answered for the conversation, also in an always-allowed folder.
+    const choices = ["allow-once", "allow-session", "deny-once"];
+    for (const folders of [[], [shared]]) {
       alwaysAllowed.folders = folders;
       expect(await message(edit(file))).toEqual(["write_file"]);
       expect(offered()).toEqual([choices]);

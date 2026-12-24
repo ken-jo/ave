@@ -29,13 +29,15 @@ import { makeBasicConversationLoopDeps, makeTurnJournalStore, ScriptedTurnProvid
 import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 
 // The test folders lie in the temp folder, which is otherwise always allowed and gets no folder card.
-vi.mock("../../permissions/base-allowed-directories.js", () => ({ POSIX_SHARED_TMP: "/tmp", baseAllowedDirectories: () => [] }));
+const alwaysAllowed = vi.hoisted(() => ({ folders: [] as string[] }));
+vi.mock("../../permissions/base-allowed-directories.js", () => ({ POSIX_SHARED_TMP: "/tmp", baseAllowedDirectories: () => alwaysAllowed.folders }));
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
 
 const resources = new PermissionTestResources();
 const gates: ApprovalGate[] = [];
 afterEach(async () => {
   for (const gate of gates.splice(0)) gate.disposeAll();
+  alwaysAllowed.folders = [];
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   __resetSessionStoreForTest();
@@ -77,7 +79,7 @@ async function open(mode: Mode, from: From) {
         cards.push(card);
         const parent = card.outOfAllowedDir?.suggestedParent;
         void gate.resolveWithFreshIdentity(card.id, { ...allowOnceCardAnswer(card),
-          ...(answer === "allow-session" && parent && card.allowedChoices?.includes("allow-session") ? { choice: answer, rememberPattern: parent } : {}) }, { surface, frame: "main" });
+          ...(answer === "allow-session" && card.allowedChoices?.includes("allow-session") ? { choice: answer, ...(parent ? { rememberPattern: parent } : {}) } : {}) }, { surface, frame: "main" });
       });
     },
   });
@@ -138,6 +140,23 @@ describe.each(["desk", "laptop", "helper"] as const)("a file outside the working
     expect(reviewedFiles()).toBe(0);
   });
 
+  it.each(["strict", "auto"] as const)("is asked about once a file in %s mode where its folder is always allowed", async (mode) => {
+    const { message, reviewedFiles, shared, read } = await open(mode, from);
+    alwaysAllowed.folders = [shared];
+    const [file, next] = [join(shared, "a.txt"), join(shared, "b.txt")];
+    const [card, ...more] = await message("allow-session", read, write(file));
+    expect(more).toEqual([]);
+    expect(card?.outOfAllowedDir).toBeUndefined();
+    expect(card).toMatchObject({ allowedChoices: CONVERSATION, persistentAllowAllowed: false, exactRecordAllowed: false, requireExplicit: true });
+    const first = readFileSync(file, "utf8");
+    expect(await message("allow-once", call("read_file", { path: file }), write(file))).toEqual([]);
+    expect(readFileSync(file, "utf8")).not.toBe(first);
+    // The answer covers this file and this work only.
+    expect((await message("allow-once", read, write(next))).map(({ allowedChoices }) => allowedChoices)).toEqual([CONVERSATION]);
+    expect((await message("allow-once", read, call("delete_file", { path: file }))).map(({ allowedChoices }) => allowedChoices)).toEqual([ONCE]);
+    expect(reviewedFiles()).toBe(0);
+  });
+
   it("asks again after an answer for once, and for what the answer does not cover", async () => {
     const { message, shared, other, read } = await open("strict", from);
     const file = join(shared, "a.txt");
@@ -149,8 +168,9 @@ describe.each(["desk", "laptop", "helper"] as const)("a file outside the working
     }
   });
 
-  it("is asked about for once only after web or extension content, for a protected or secret file and for a deletion", async () => {
+  it.each([false, true])("is asked about for once only after web or extension content, for a protected or secret file and for a deletion (always-allowed folder: %s)", async (always) => {
     const { message, shared, other, read } = await open("strict", from);
+    if (always) alwaysAllowed.folders = [shared, other];
     writeFileSync(join(other, "old.txt"), "old");
     for (const calls of [[call("web_fetch"), read, write(join(other, "a.txt"))], [read, call("extension_lookup"), write(join(other, "a.txt"))],
       [read, write(join(shared, ".git", "config"))], [read, write(join(shared, ".env"))], [read, call("delete_file", { path: join(other, "old.txt") })]]) {

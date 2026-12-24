@@ -1901,9 +1901,9 @@ export class ApprovalGate implements ApprovalPort {
       (requestedSurfaceReviewFallback !== undefined && (requestedSurfaceReviewFallback !== true || requestedUserOwnedSurface === undefined))) {
       return rejectBeforeAnswer("Invalid user-owned surface approval");
     }
-    // A folder card the host forces to the person may still offer the conversation; every other reason to force a card keeps it at once.
-    const folderAnswerOffered = ruleAsk === undefined && requestedOutput === undefined && (childProvenance === undefined || answerSessionId !== undefined)
-      && req.kind === "out-of-allowed-dir" && req.allowedChoices?.includes("allow-session") === true && !req.allowedChoices.includes("allow-always");
+    // A card the host forces to the person may still offer the conversation, never always; every other reason to force a card keeps it at once.
+    const conversationAnswerOffered = ruleAsk === undefined && requestedOutput === undefined && (childProvenance === undefined || answerSessionId !== undefined)
+      && req.allowedChoices?.includes("allow-session") === true && !req.allowedChoices.includes("allow-always");
     const userOwnedSurface = !forceExplicit && req.category === "tool" && (req.kind === undefined || req.kind === "tool" || req.kind === "out-of-allowed-dir")
       ? requestedUserOwnedSurface : undefined;
     if (requestedUserOwnedSurface !== undefined && req.evaluationContext?.headless === true) {
@@ -2199,7 +2199,7 @@ export class ApprovalGate implements ApprovalPort {
           }
         : {}),
       allowedChoices:
-        ruleAsk?.conversation || folderAnswerOffered ? ["allow-once", "allow-session", "deny-once"]
+        ruleAsk?.conversation || conversationAnswerOffered ? ["allow-once", "allow-session", "deny-once"]
           : userOwnedSurface !== undefined || hostTerminal !== undefined || forceExplicit
             ? ["allow-once", "deny-once"]
             : req.allowedChoices,

@@ -50,7 +50,7 @@ export interface PermissionDecisionRequest {
   shellAnalysisLimited?: true;
   // The floor is sandbox-unavailable with no other floor behind it, so its card may offer "This session".
   floorSessionEligible?: true;
-  // Only the turn's own file reads raised the floor of this write outside the folders, so its card may offer "This conversation".
+  // Only the turn's own file reads raised the floor of this write outside the project, so its card may offer "This conversation".
   conversationOffered?: true;
   // The floor the sandbox-unavailable floor stands in front of; it keeps the card from offering "This session".
   competingFloor?: { code: PermissionFloorCode; reason: string };
