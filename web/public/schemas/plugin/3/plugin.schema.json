@@ -1752,6 +1752,16 @@
           "properties": {
             "readOnlyHint": {
               "type": "boolean"
+            },
+            "destructiveHint": {
+              "type": "boolean"
+            }
+          },
+          "not": {
+            "required": ["readOnlyHint", "destructiveHint"],
+            "properties": {
+              "readOnlyHint": { "const": true },
+              "destructiveHint": { "const": true }
             }
           }
         }

@@ -1,10 +1,11 @@
 import { createBootHostFixture, stationaryLeaseState } from "../../../../__tests__/support/host-runtime.js";
 /** Async config-listener failures must be handled at the producer boundary to avoid process-wide unhandled rejections. */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHostApiFactory } from "../host-api-factory.js";
+import { setActivePluginSurfacePermissionScope } from "../../../plugin-surface-permissions.js";
 import { HostApiGenerationScope } from "../../../../plugins/plugin-host-effect-scope.js";
 import { admittedGenerationAccess, pluginDataDirIn } from "../../../../plugins/__tests__/test-helpers.js";
 import type { PluginHostApiIncarnation } from "../../../../plugins/runtime/index.js";
@@ -27,7 +28,7 @@ const MANIFEST = {
 } as unknown as PluginManifest;
 
 /** Provide only dependencies this path touches so the fixture exposes its actual boundary. */
-function hostApiUnderTest(pluginDataDir: string): {
+function hostApiUnderTest(pluginDataDir: string, pick?: () => Promise<{ canceled: boolean; folders: string[] }>): {
   api: ReturnType<ReturnType<typeof createHostApiFactory>>;
   scope: HostApiGenerationScope;
 } {
@@ -39,8 +40,9 @@ function hostApiUnderTest(pluginDataDir: string): {
     isLifecycleHookActive: () => true,
     generationScope: scope,
   };
+  const host = createBootHostFixture();
   const factory = createHostApiFactory({
-    host: createBootHostFixture(),
+    host: pick ? { ...host, desktop: { ...host.desktop, pluginWindows: { pick } } } : host,
     getPluginRuntime: () => ({
       getApprovedPluginAccess: () => undefined,
       listPluginIds: () => [PLUGIN_ID],
@@ -76,6 +78,17 @@ afterEach(() => {
   _resetPluginConfigChangeBus();
   if (temporaryRoot) rmSync(temporaryRoot, { recursive: true, force: true });
   temporaryRoot = undefined;
+});
+
+describe("the folder dialog, on the real host member", () => {
+  it("hands what the person picked to that plugin's own page, by the host's plugin id", async () => {
+    const addPickedFolders = vi.fn();
+    setActivePluginSurfacePermissionScope({ addPickedFolders } as never);
+    onTestFinished(() => setActivePluginSurfacePermissionScope(undefined));
+    const { api } = hostApiUnderTest(pluginDataDirIn(temporaryRoot ?? ""), async () => ({ canceled: false, folders: ["/picked"] }));
+    await expect(api.pickFolders()).resolves.toEqual({ canceled: false, folders: ["/picked"] });
+    expect(addPickedFolders).toHaveBeenCalledExactlyOnceWith(PLUGIN_ID, ["/picked"]);
+  });
 });
 
 describe("a config.onChange listener that throws, on the real host member", () => {

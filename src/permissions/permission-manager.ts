@@ -262,6 +262,8 @@ export interface PermissionCheckContext {
   trustOrigin?: ToolTrustOrigin;
   approvalSurface?: ApprovalSurface;
   mcpReadOnlyHint?: boolean;
+  /** A page of an installed extension calls that extension's own tool, which is not declared irreversible. */
+  ownExtensionPage?: true;
   manualRerun?: boolean;
   secretRead?: boolean;
   floor?: PermissionDecisionRequest["floor"];
@@ -2675,6 +2677,7 @@ export class PermissionManager {
       ruleAnalysisAsk,
       sessionId: context.sessionId,
       tool: { name: toolName, source, kind: source === "mcp" && !mediatedConnection ? "mcp" : context.fileWritePolicy ? "file-write" : effectKind, readOnlyHint: context.mcpReadOnlyHint },
+      ...(context.ownExtensionPage ? { ownExtensionPage: true as const } : {}),
       mode: this.modeFor(context),
       rationaleAvailable: !unattended && context.rationaleAvailable === true,
       ...(unattended ? {

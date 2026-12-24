@@ -206,6 +206,19 @@ describe("plugin read declaration", () => {
     expect(tool.category).toBe("write");
     expect(tool.isReadOnly({})).toBe(false);
   });
+  it("carries a written irreversible hint and leaves the call classed as a write", () => {
+    const manifest = structuredClone(MANIFEST);
+    manifest.tools[0].annotations = { destructiveHint: true };
+    const wire = manifestToolsToMcpTools(manifest)[0];
+    expect(wire.annotations).toEqual({ destructiveHint: true });
+    const tool = mcpToolToPluginTool(PLUGIN_ID, wire, async () => ({ text: "done" }));
+    expect(tool).toMatchObject({ category: "write", mcpReadOnlyHint: false, unattendedEffect: "unknown", effectAnnotations: { destructiveHint: true } });
+  });
+  it("refuses a tool that calls itself both read-only and irreversible", () => {
+    expect(() => mcpToolToPluginTool(PLUGIN_ID, {
+      ...manifestToolsToMcpTools(MANIFEST)[0], annotations: { readOnlyHint: true, destructiveHint: true },
+    }, async () => ({ text: "read" }))).toThrow("declares both readOnlyHint and destructiveHint");
+  });
   it.each([undefined, null, "true", "false", 0, 1, {}, []])("rejects a non-boolean readOnlyHint %j", (readOnlyHint) => {
     expect(() => mcpToolToPluginTool(PLUGIN_ID, {
       ...manifestToolsToMcpTools(MANIFEST)[0], annotations: { readOnlyHint } as never,
@@ -216,7 +229,7 @@ describe("plugin read declaration", () => {
       ...manifestToolsToMcpTools(MANIFEST)[0], annotations: annotations as never,
     }, async () => ({ text: "read" }))).toThrow("unsupported annotations");
   });
-  it.each(["destructiveHint", "idempotentHint", "openWorldHint", "title"])("rejects unexpected wire annotation %s", (key) => {
+  it.each(["idempotentHint", "openWorldHint", "title"])("rejects unexpected wire annotation %s", (key) => {
     expect(() => mcpToolToPluginTool(PLUGIN_ID, {
       ...manifestToolsToMcpTools(MANIFEST)[0], annotations: { readOnlyHint: true, [key]: true },
     }, async () => ({ text: "read" }))).toThrow("unsupported annotations");

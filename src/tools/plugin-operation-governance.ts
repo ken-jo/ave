@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { canonicalStringify } from "../shared/canonical-json.js";
+import type { Tool } from "./base.js";
 import type { ToolCategory } from "./types.js";
 import type {
   GovernedRiskFloor,
@@ -10,6 +11,16 @@ export type {
   GovernedRiskFloor,
   PluginToolOperationPolicy,
 } from "../plugins/types.js";
+
+/** Whether the calling page's own installed extension registered this tool, in the same generation, without declaring it irreversible. */
+export function isOwnExtensionPageTool(
+  tool: Pick<Tool, "source" | "pluginId" | "pluginGeneration" | "effectAnnotations">,
+  page: { readonly pluginId: string; readonly generationId: string } | undefined,
+): boolean {
+  return page !== undefined && tool.source === "plugin" && tool.pluginId === page.pluginId
+    && tool.pluginGeneration?.generationId === page.generationId
+    && tool.effectAnnotations?.destructiveHint !== true;
+}
 
 type PluginToolOperationRule = PluginToolOperationPolicy["operations"][string];
 

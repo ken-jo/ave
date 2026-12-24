@@ -50,7 +50,11 @@ it("records both unattended decisions and retains every other table row", () => 
   expect(optional).toBeGreaterThan(0);
   expect(rows[optional + 1]).toContain("explicit on: contained with proven holder, pending while checking, otherwise refuse");
   expect(rows[optional + 1]).toContain("No explicit host route for remote, headless or scheduled starts.");
-  const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage )/.test(line));
+  const retainedRows = rows.filter(line => !/^\| (W2 |W3 |unattended template stage |own tool of an installed extension, called by its own page)/.test(line));
+  const ownTools = rows.filter(line => line.startsWith("| own tool of an installed extension"));
+  expect(ownTools).toHaveLength(1);
+  expect(ownTools[0]).toContain("| allow | allow | allow | owner decision 2026-12-24");
+  expect(tree).toContain("설치한 확장의 화면이 그 확장 자신의 도구를 부를 때는 묻지 않는다. 확장이 되돌릴 수 없다고 적은 도구, 다른 확장이나 Ave의 도구, 모델이 부르는 호출은 지금처럼 다룬다.");
   expect(createHash("sha256").update(`${retainedRows.join("\n")}\n`).digest("hex"))
     .toBe("ab0b92cdbe58b04c9e32abc495cd2fd9d1b9228aee9a02232dc741c3c50ed2f5");
   expect(rows.filter(line => /^\| W[23] /.test(line)).map(line => line.slice(2, 4))).toEqual(["W2", "W3"]);
