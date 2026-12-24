@@ -2277,6 +2277,7 @@ export async function queryLoop(
       const tookExternal = (toolUses: readonly ToolUseBlock[]): boolean => roundTookExternalContent(toolUses,
         (name) => self.deps.toolRegistry.findByName(name), toolResultProducerIn(self.history.getMessages()));
       if (tookExternal(toolUsesForExecutor)) bounds.onMemoryCaptureTaint?.("external-tool-result");
+      // A web or extension call the host refused before it ran mixed nothing in, so it does not count for that rule.
       tookOtherContent ||= tookExternal(toolUsesForExecutor.filter((_, index) => toolResults[index]?.refusedBeforeRun !== true))
         || turnTookMemoryContent(self.history.getMessages())
         // The output of a command an earlier turn started.
