@@ -770,6 +770,8 @@ async function runTurnInSpan(
       delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent" && !isOwnComputerJob(options.remoteControllerAuthority),
       helper: self.deps.helpedConversation !== undefined && options.unattendedAuthority === undefined,
     };
+    // A helper begins as the turn that started or continued it stood, so its calls ask where that turn's own would.
+    const helpedFileContent = sentBy.helper && isUntaintedToolTrustOrigin(toolTrustOrigin) ? self.deps.helpedConversation?.fileContent : undefined;
     const runQueryWithContext = () => runWithTurnDenials(() => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
       queryLoop(
         self,
@@ -790,7 +792,7 @@ async function runTurnInSpan(
           unattendedAuthority: options?.unattendedAuthority,
           inputOrigin,
           a2aCausalContext: options?.a2aCausalContext,
-          toolTrustOrigin,
+          toolTrustOrigin: helpedFileContent ? "file-content" : toolTrustOrigin,
           ...(requestAnchor ? { requestAnchor } : {}),
           permissionUserIntent,
           rolePrompt: options?.rolePrompt,
@@ -804,7 +806,7 @@ async function runTurnInSpan(
           }),
           conversationAnswersHold: (current) => conversationAnswersHold({ ...current, ...sentBy }),
           floorComesFromFileReads: (current) => floorComesFromFileReads({
-            ...current, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint, resumesOtherInput,
+            ...current, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint, resumesOtherInput: resumesOtherInput || helpedFileContent === "other",
           }),
           ...(stuckWatch ? { stuckWatch } : {}),
           ...(mayMoveUp(self) ? { leaveEasy: (reason: LeaveReason) => leaveEasy(self, turnUserMessage.meta.messageId, reason, turnSignal) } : {}),

@@ -250,7 +250,7 @@ export class RunTrustCell {
       ...options,
       permissionContext: {
         ...base,
-        ...(base.conversationAnswers && { conversationAnswers: { ...base.conversationAnswers, onlyFileReads: false } }),
+        ...(base.conversationAnswers && { conversationAnswers: { ...base.conversationAnswers, onlyFileReads: false, fileContent: trustOrigin === "file-content" ? "other" as const : undefined } }),
         trustOrigin,
         // The caller already decided the initial principal. Derive new evidence only after an inner advance.
         otherPrincipal: base.otherPrincipal === true || options.approvalReasonPrefix !== undefined ||

@@ -1,7 +1,8 @@
 // A helper (sub-agent) records its edits in the turn that started it: undoing that turn takes them back too, and neither that turn nor
-// a later one loses its own restore point. Whole turns through the real gate, with helpers inside the turn and in the background.
+// a later one loses its own restore point. It begins as that turn stood, so it asks where the turn's own calls would. Whole turns through the
+// real gate, with helpers inside the turn, in the background and continued by a later turn.
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { allowOnceCardAnswer } from "../../__tests__/support/approval-card-answer.js";
@@ -9,19 +10,21 @@ import { testSurface } from "../../__tests__/support/approval-surface.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { restoreCodeCheckpoint, withCodeCheckpoint } from "../../memory/code-checkpoints.js";
+import { MemoryManager } from "../../memory/memory-manager.js";
 import { ApprovalGate, IPC_APPROVAL_REQUEST, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetSessionStoreForTest } from "../../permissions/user-approval-store.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
-import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
+import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
+import { createDynamicTool } from "../../tools/base.js";
 import { DeleteFileTool, ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import { SubAgentRunner } from "../subagent-runner.js";
 import type { RunTurnOptions } from "../turn/types.js";
-import { makeBasicConversationLoopDeps, makeTurnJournalStore, ScriptedTurnProvider, toolCallRound as call } from "./support/conversation-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, ScriptedTurnProvider, toolCallRound as call } from "./support/conversation-loop-fixtures.js";
 import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 
 beforeAll(() => configureHostResources({ resourcePath: join(process.cwd(), "resources"), isPackaged: false }));
@@ -48,11 +51,13 @@ function open(background: boolean) {
   const manager = new PermissionManager(join(root, "permissions.json"));
   manager.setMode("strict");
   const cards: string[] = [];
+  const asked: string[] = [];
   const surface = testSurface({
     isDestroyed: () => false,
     send: (channel: string, card: ApprovalRequest) => {
       if (channel !== IPC_APPROVAL_REQUEST) return;
       cards.push(card.toolName);
+      if (/_file$/u.test(card.toolName)) asked.push(`${card.toolName} ${basename(String((card.args as { path?: unknown }).path))}: ${card.allowedChoices?.join(", ")}`);
       queueMicrotask(() => { void gate.resolveWithFreshIdentity(card.id, allowOnceCardAnswer(card), { surface, frame: "main" }); });
     },
   });
@@ -60,6 +65,12 @@ function open(background: boolean) {
   gates.push(gate);
   const toolRegistry = new ToolRegistry();
   for (const tool of [new ReadFileTool(), new WriteFileTool(), new DeleteFileTool()]) toolRegistry.register(tool);
+  for (const [name, spec] of [["web_fetch", { source: "builtin", arbitraryEgress: true }], ["extension_lookup", { source: "mcp", mcpServerId: "notes", mcpReadOnlyHint: true }]] as const) {
+    toolRegistry.register(createDynamicTool({ name, ...spec, description: "Content from outside", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "write a file", isError: false }) }));
+  }
+  const memory = new MemoryManager({ aveDir: join(root, "helpers") });
+  let maxRounds: number | undefined;
   let runner: SubAgentRunner | undefined;
   const helpers: Promise<void>[] = [];
   toolRegistry.register(createAgentSpawnTool({ getRunner: () => runner, emit: () => undefined, _onBackgroundCompletionForTest: (completion) => { helpers.push(completion); } }));
@@ -80,16 +91,25 @@ function open(background: boolean) {
       } });
       runner = new SubAgentRunner({
         parentDeps: makeSubagentLoopDeps(toolRegistry, { permissionManager: manager, approvalGate: gate, supportsA2AParentDelivery: background,
-          authorizeProject: () => ({ projectRoot: project, projectName: "project", isDefault: false }) }),
+          authorizeProject: () => ({ projectRoot: project, projectName: "project", isDefault: false }),
+          settingsService: { get: () => ({ ...fakeLlmSettings(), subAgentMaxRounds: maxRounds }), getSaved: () => ({ suggestedRepliesEnabled: false }), onChanged: () => () => undefined, getSecret: () => "test-key" } as never }),
         toolRegistry,
-        subAgentMemoryManager: { ...makePromptMemorySource({}), load: () => undefined, sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined,
-          saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] } } as never,
+        subAgentMemoryManager: memory,
       });
     }
     (loop as unknown as { provider: LLMProvider | null }).provider = new ScriptedTurnProvider([...own, DONE]);
     await withCodeCheckpoint({ sessionId: loop.sessionId, messageId }, () => loop.runTurn("Go on", undefined, undefined, options));
   };
-  return { message, cards, helpersEnd: () => Promise.all(helpers), file: (name: string) => join(project, name),
+  /** A turn starts a helper that stops after one round; returns the call that continues it. */
+  const startPaused = async (own: StreamEvent[][], round: StreamEvent[]) => {
+    maxRounds = 1;
+    await message("earlier", [...own, HELPER], [[round]]);
+    await Promise.all(helpers);
+    maxRounds = undefined;
+    const [paused] = runner?.listRunStatuses(loop.sessionId) ?? [];
+    return call("agent_spawn", { resumeId: paused.childSessionId, instructions: "Do part 0" });
+  };
+  return { message, cards, asked, manager, startPaused, helpersEnd: () => Promise.all(helpers), file: (name: string) => join(project, name),
     undo: (messageId: string) => restoreCodeCheckpoint(loop.sessionId, messageId, { cwd: project, extraAllowedDirectories: [] }) };
 }
 const writes = (file: string, content: string) => call("write_file", { path: file, content });
@@ -166,4 +186,36 @@ it("records nothing for a helper that a turn from another agent started", async 
   expect(text(file("made.txt"))).toBe("helper");
   expect(cards).toContain("write_file");
   expect(await undo("first")).toEqual({ ok: false, error: "code-checkpoint-unavailable" });
+});
+
+describe("a helper asks where the turn that started or continued it would ask itself", () => {
+  const ONCE = "allow-once, deny-once";
+  const [WEB, EXTENSION] = [call("web_fetch", {}), call("extension_lookup", {})];
+  const everything = [`delete_file gone.txt: ${ONCE}`, `write_file new.txt: ${ONCE}`, `write_file old.txt: ${ONCE}`];
+  // Editing old.txt takes a read of it, so after a web page alone that edit is one after both.
+  describe.each<[string, "strict" | "allow", (note: string) => StreamEvent[][], string[]]>([
+    ["only a read", "strict", (note) => [reads(note)], []],
+    ["a read and a web page", "strict", (note) => [reads(note), WEB], everything],
+    ["a read and extension content", "strict", (note) => [EXTENSION, reads(note)], everything],
+    ["only a web page", "strict", () => [WEB], everything.slice(2)],
+    ["only a read, in Allow mode", "allow", (note) => [reads(note)], []],
+    ["a read and a web page, in Allow mode", "allow", (note) => [reads(note), WEB], everything],
+  ])("after %s", (_state, mode, held, expected) => {
+    it.each(["the conversation itself", "a helper inside the turn", "a helper in the background", "a helper continued by a later turn"] as const)("%s", async (who) => {
+      const { message, asked, manager, startPaused, helpersEnd, file } = open(who === "a helper in the background");
+      manager.setMode(mode);
+      const [note, old, gone] = [file("note.txt"), file("old.txt"), file("gone.txt")];
+      for (const path of [note, old, gone]) writeFileSync(path, "old");
+      const work = [call("delete_file", { path: gone }), writes(file("new.txt"), "new"), reads(old), writes(old, "new")];
+      if (who === "the conversation itself") await message("now", [...held(note), ...work]);
+      else {
+        // The turn that first started the continued helper stood the other way round.
+        const start = who === "a helper continued by a later turn" ? await startPaused(expected.length > 0 ? [] : [reads(note), WEB], reads(note)) : HELPER;
+        await message("now", [...held(note), start], [work]);
+        await helpersEnd();
+      }
+      expect([gone, file("new.txt"), old].map(text)).toEqual([null, "new", "new"]);
+      expect(asked).toEqual(expected);
+    });
+  });
 });
