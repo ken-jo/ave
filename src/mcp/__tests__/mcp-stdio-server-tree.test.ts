@@ -140,6 +140,24 @@ describe.skipIf(process.platform === "win32")("an MCP server that a launcher suc
     expect(message).not.toMatch(/launch-gate|\bline \d|exec:/u);
   }, 30_000);
 
+  it("fails the start, not the app, when a server closes its input and then ends", async () => {
+    const script = join(root, "server.cjs");
+    // The input is closed before the answer goes out, so every later write of the client meets a closed pipe.
+    writeFileSync(script, `
+      const { closeSync, readSync } = require("node:fs");
+      const input = Buffer.alloc(65_536);
+      const { id } = JSON.parse(input.toString("utf8", 0, readSync(0, input)));
+      closeSync(0);
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id,
+        result: { protocolVersion: "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "tree", version: "1.0.0" } } }) + "\\n");
+      setTimeout(() => process.exit(1), 1_000);`);
+    const uncaught = vi.fn();
+    process.on("uncaughtException", uncaught);
+    onTestFinished(() => { process.off("uncaughtException", uncaught); });
+    expect(await startFailure(node, [script])).toContain(t("be_mcpClient.processExitedUnexpectedly"));
+    expect(uncaught).not.toHaveBeenCalled();
+  }, 30_000);
+
   it("names the program, not the gate, when the working folder is missing", async () => {
     const message = await startFailure(node, ["-e", ""], join(root, "missing"));
     expect(message).toContain(`spawn ${node} ENOENT`);
