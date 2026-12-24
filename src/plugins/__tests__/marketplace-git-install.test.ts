@@ -208,11 +208,12 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
   it("an unattended update that moves the minimum version and adds its first download host needs review", async () => {
     await install(plan("1.0.0", { minAppVersion: "0.16.0", authority: authority({ requires: { minAppVersion: "0.16.0" } }) }));
     const before = await entry();
-    const { consent } = (await service.getInstalledConsentBaseline("alpha"))!;
+    const baseline = await service.getInstalledConsentBaseline("alpha");
+    if (!baseline) throw new Error("expected a saved consent");
     const seal = vi.spyOn(pluginDependencyStore(), "seal");
     const next = dependencyPlan();
     const attempt = service.installGitPlugin(next, {
-      stage: async () => staged(next), assertConsent: requireConsentEqual("alpha", consent), unattended: true,
+      stage: async () => staged(next), assertConsent: requireConsentEqual("alpha", baseline.consent), unattended: true,
       activatePreparedArtifact: activateAndCommitPreparedPluginForTest,
     });
     await expect(attempt).rejects.toBeInstanceOf(UpdateNeedsReviewError);
