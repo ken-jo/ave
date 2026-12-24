@@ -148,18 +148,21 @@ describe("a new repository on this computer", () => {
     expect(decide(false, {}).decision).toBe("allow");
   });
 
-  it.skipIf(process.platform === "win32")("refuses a clone into the working folder itself under Linux isolation, with the cause and the way", () => {
+  it.skipIf(WINDOWS).each(["strict", "auto", "allow"] as const)("refuses a clone into the working folder itself under Linux isolation in %s mode, with the cause and the way", (mode) => {
     const cwd = realpathSync.native(resources.makeTmpDir("ave-new-repository-"));
     const manager = new PermissionManager(join(cwd, "permissions.json"));
-    manager.setMode("allow");
-    const decide = (command: string, runsSandboxed: boolean) => manager.checkDetailed("bash", "builtin", "shell", null, {
-      ruleSubject: { kind: "shell", dialect: "bash", command, cwd }, sessionId: "new-repository", shellExecution: { runsSandboxed }, ...NOBODY });
+    manager.setMode(mode);
+    const decide = (command: string, runsSandboxed: boolean, who: object = {}) => manager.checkDetailed("bash", "builtin", "shell", null, {
+      ruleSubject: { kind: "shell", dialect: "bash", command, cwd }, sessionId: "new-repository", shellExecution: { runsSandboxed }, ...who });
+    const others = mode === "allow" ? "allow" : "ask";
     vi.spyOn(process, "platform", "get").mockReturnValue("linux");
     try {
-      expect(decide("git clone https://example.com/a.git .", true)).toMatchObject({ decision: "deny", reasonCode: "contained-host-required", reason: expect.stringContaining("Clone into a new subfolder") });
-      expect(decide("git clone https://example.com/a.git", true).decision).not.toBe("deny");
-      expect(decide("git init .", true).decision).not.toBe("deny");
-      expect(decide("git clone https://example.com/a.git .", false).reasonCode).not.toBe("contained-host-required");
+      for (const who of [{}, NOBODY]) {
+        expect(decide("git clone https://example.com/a.git .", true, who)).toMatchObject({ decision: "deny", reasonCode: "contained-host-required", reason: expect.stringContaining("Clone into a new subfolder") });
+      }
+      expect(decide("git clone https://example.com/a.git", true).decision).toBe(others);
+      expect(decide("git init .", true).decision).toBe(others);
+      expect(decide("git clone https://example.com/a.git .", false).decision).toBe(others);
     } finally { vi.restoreAllMocks(); }
   });
 

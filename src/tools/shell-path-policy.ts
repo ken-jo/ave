@@ -1953,11 +1953,11 @@ export function inspectImplicitGitWriteTargets(
     const [source, named] = parsed.operands;
     if (source === undefined || directory === null) return "The new repository write target is unresolved.";
     const destination = resolveDirectory(named ?? cloneDirectoryName(source, bare), directory);
+    repositories?.clonedInto.add(destination);
     // Configuration, a template or a server program of the command's own choice keeps the floor, as it does for git init.
     if (gitDirectory === undefined && !ownTemplate && !["config", "template", "upload-pack"].some((option) => parsed.options.has(option)) && inspectionOptions.holdsNoRepository?.(destination, bare)) {
       checkPath(destination, "new repository", directory, "write");
       repositories?.created.add(bare ? destination : joinPath(destination, ".git"));
-      repositories?.clonedInto.add(destination);
       return undefined;
     }
     checkPath(bare ? destination : joinPath(destination, ".git"), "new repository control directory", directory, "write");
@@ -2037,7 +2037,7 @@ interface ShellWriteTargetProof {
   createsRepository?: true;
   /** Control folders of the repositories the command creates where none was before. */
   newRepositories?: ReadonlySet<string>;
-  /** Folders without a repository that it clones into. */
+  /** Folders it clones into, in every mode. */
   clonedInto?: ReadonlySet<string>;
   /** Allow mode: a write through a variable the command itself set. Its path is known and checked. */
   unboundWrite?: string;
@@ -2509,7 +2509,7 @@ export function inspectPosixShellPermissionPaths(command: string, cwd: string, f
   resolvedWriteTargetsOnly?: true;
   /** Control folders of the repositories it creates where the check found none before. */
   newRepositories?: readonly string[];
-  /** Folders without a repository that it clones into. */
+  /** Folders it clones into, in every mode. */
   clonedInto?: readonly string[];
   /** A stage runs git init or git clone. */
   createsRepository?: true;
