@@ -1652,8 +1652,7 @@ export function agentPluginDataUnreachable(path: string, storageName: string, se
 
 /** A ledger, empty or not, accounts for every payload, source snapshot and recovery identity on disk. */
 export function contentInventoryAccounted(ledgerPath: string): boolean {
-  const proof = proveContentAbsence(ledgerPath, { purpose: "sweep" });
-  return proof.complete && !proof.missing;
+  return proveContentAbsence(ledgerPath, { purpose: "sweep" }).complete;
 }
 
 /** Only a complete inventory with a ledger lets the retained set vouch that an unpinned source snapshot is no install's history. */
