@@ -20,4 +20,6 @@ export {
   telegramConversationDigest,
   telegramConversationDigestFor,
 } from "./telegram-connection-activation.js";
+export { createRemoteEnvironments } from "./remote-environments.js";
+export { createRemoteEnvironmentViews } from "./remote-environment-view.js";
 export { createTailnetSharingOwnerService } from "./tailnet-sharing-owner-service.js";

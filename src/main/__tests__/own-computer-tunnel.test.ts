@@ -4,6 +4,7 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
+import { NO_REMOTE_ENVIRONMENTS } from "../../__tests__/support/no-remote-environments.js";
 import { fakeNgrok } from "../../__tests__/support/fake-ngrok.js";
 import { processIsRunning } from "../../__tests__/support/process-is-running.js";
 import type { SecretStore } from "../../lib/protected-secret-store.js";
@@ -274,6 +275,7 @@ describe("the projects a tunnel can release", () => {
     assert(path);
     const { tunnel, subscribe } = await createOwnComputers({
       authorizer: { subscribe: () => () => undefined } as unknown as Parameters<typeof createOwnComputers>[0]["authorizer"],
+      ...NO_REMOTE_ENVIRONMENTS,
       encryption: {
         isAsyncEncryptionAvailable: async () => true,
         getSelectedStorageBackend: () => "unknown",

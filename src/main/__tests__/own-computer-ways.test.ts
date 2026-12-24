@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
+import { NO_REMOTE_ENVIRONMENTS } from "../../__tests__/support/no-remote-environments.js";
 import type { SecretEncryption } from "../../data/secret-document-store.js";
 import { createHostSecretStore } from "../../lib/host-secret-store.js";
 import type { SecretStore } from "../../lib/protected-secret-store.js";
@@ -95,7 +96,7 @@ async function createLaptop(tunnelHost = hostOf("laptop", async () => ({ publicB
   const authorizer = { currentOwnerLogin: () => null, actorIdFor: () => "", probeOwnerIdentity: async () => null, subscribe: () => () => undefined };
   const computers = await createOwnComputers({
     authorizer: authorizer as unknown as NonNullable<Parameters<typeof createOwnComputers>[0]["authorizer"]>,
-    encryption, tunnelHost, jobRunner: () => undefined, keepConversation: async () => undefined,
+    ...NO_REMOTE_ENVIRONMENTS, encryption, tunnelHost, jobRunner: () => undefined, keepConversation: async () => undefined,
   });
   cleanups.push(() => computers.close());
   return { ...computers, desk };

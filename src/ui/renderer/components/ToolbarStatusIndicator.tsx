@@ -41,11 +41,12 @@ const ICON_TONE: Record<ToolbarStatusPillTone, string> = {
 };
 
 /** The title band's one place for the app's own state: the most serious item in front, all of them in its list. */
-export function ToolbarStatusIndicator({ items, iconOnly = false, onEmptied }: {
+export function ToolbarStatusIndicator({ items, iconOnly = false, onEmptied, testId = "toolbar-status-indicator" }: {
   items: readonly ToolbarStatusItem[];
   iconOnly?: boolean;
   /** The indicator left the band while it or its explanation held focus. */
   onEmptied?: () => void;
+  testId?: string;
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
@@ -76,7 +77,7 @@ export function ToolbarStatusIndicator({ items, iconOnly = false, onEmptied }: {
       trailing={items.length > 1 && <span className="tabular-nums" data-testid="toolbar-status-more">+{items.length - 1}</span>}
       ariaLabel={items.length === 1 ? status : t("toolbarStatus.withMore", { status, count: items.length - 1 })}
       iconOnly={iconOnly}
-      testId="toolbar-status-indicator"
+      testId={testId}
       onFocusChange={(focused) => { if (focused || document.hasFocus()) heldFocus.current = focused; }}
       popover={{
         open,

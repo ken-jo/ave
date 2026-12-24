@@ -77,7 +77,7 @@ it("documents the saved-rule and attended read-only paths through the Windows Gi
   expect(floor).toContain("Deny takes precedence and an ask rule still requires an attended answer");
 
   const attended = lines.find(line => line.includes("**In-project read-only shells and the conversation allow"));
-  expect(attended).toContain("a local attended turn (not headless, unattended, remote or owner-unattended)");
+  expect(attended).toContain("a local attended turn (not headless, unattended or owner-unattended; a remote connection of the owner counts as local");
   expect(attended).toContain("on this floor only the Git Bash host plan qualifies");
 
   const verifiedRead = lines.find(line => line.startsWith("| verified ordinary host read"));

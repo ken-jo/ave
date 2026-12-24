@@ -68,7 +68,7 @@ function tailnet() {
   });
   return {
     clock, call, proxy, originOf, statusFor, nodes, ports,
-    async host(name: string, { route = proxy, environment = true, offered = true }: { route?: SendToOwnComputer; environment?: boolean; offered?: boolean } = {}) {
+    async host(name: string, { route = proxy, environment = true }: { route?: SendToOwnComputer; environment?: boolean } = {}) {
       const root = mkdtempSync(join(tmpdir(), "ave-own-computer-"));
       cleanups.push(() => cleanupTmpDir(root));
       const nodeId = `n${name}CNTRL`;
@@ -84,7 +84,7 @@ function tailnet() {
       const records = await openOwnComputerRecords(namespace);
       const computers = async () => ownComputersFromStatus(statusFor(nodeId));
       const receiver = createOwnComputerReceiver({
-        records, computers, now, offersEnvironment: environment && offered,
+        records, computers, now,
         ownerActorId: () => { const login = runtime.authorizer.currentOwnerLogin(); return login === null ? null : runtime.authorizer.actorIdFor(login); },
       });
       const sender = createOwnComputerSender({ records, computers, secrets, send: route, now, wait: () => new Promise((done) => setTimeout(done, 5)) });
@@ -112,7 +112,10 @@ function tailnet() {
         return target && call(new URL(target.origin).hostname.split(".")[0] ?? "", request.path, request.body, { authorization: `Bearer ${target.key}`, "a2a-version": "1.0" }, request.method).catch(() => null);
       };
       const sent = createOwnComputerJobClient({ send: sentOver });
-      const admission = createRemoteEnvironmentAdmission({ receiver, now });
+      const admission = createRemoteEnvironmentAdmission({
+        receiver, now,
+        ownerNow: async () => { const login = runtime.authorizer.currentOwnerLogin(); return login === null ? null : runtime.authorizer.actorIdFor(login); },
+      });
       records.subscribe(admission.refresh);
       const address: { origin: string | null } = { origin: originOf(name) };
       const answer: RemoteEnvironmentIngress["answer"] = async (_req, res, { path, session }) => {
@@ -954,14 +957,13 @@ describe("opening a paired computer", () => {
   it("asks once on the opened computer when it was paired before a card said what opening means", async () => {
     const net = tailnet();
     const laptop = await net.host("laptop");
-    const office = await net.host("office", { offered: false });
+    const office = await net.host("office");
     const { done, waiting } = await bothScreens(laptop, office);
-    expect(waiting.environment).toBe(false);
     await office.receiver.allow(waiting.id);
     await done;
     const id = laptop.records.current().outgoing[0]?.id ?? "";
     const pairingId = office.records.current().incoming[0]?.id ?? "";
-    expect(office.records.current().incoming[0]).not.toHaveProperty("environment");
+    await office.records.change({ incoming: office.records.current().incoming.map(({ environment: _asked, ...before }) => before) });
     expect(office.receiver.environmentRequest()).toBeNull();
     await expect(office.receiver.allowEnvironment(pairingId)).resolves.toBe(false);
 

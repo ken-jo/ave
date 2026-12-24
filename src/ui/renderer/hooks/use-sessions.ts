@@ -125,7 +125,7 @@ export function useSessionList(api: AveApi) {
 }
 
 export interface CurrentSessionDeps {
-  applyInitialSession?: (entries: ChatEntry[], replay?: LiveChatHistory["replay"]) => void;
+  applyInitialSession?: (entries: ChatEntry[], replay?: LiveChatHistory["replay"], live?: LiveChatHistory["live"]) => void;
   applyLoadedSession?: (entries: ChatEntry[]) => void;
   onLoadedSession?: () => void;
   /**
@@ -161,12 +161,14 @@ export interface CurrentSessionDeps {
   /** A session this tile asked for is held by another chat group — one that may be folded away on a narrow canvas, so the
    * renderer's mounted tiles cannot find it. Returns whether that group was brought forward. */
   focusSessionHolder?: (chatGroupId: string) => boolean;
+  /** A session this tile asked for is open on a paired computer. */
+  onHeldElsewhere?: (sessionId: string, computer: string) => void;
 }
 
 /** Use the tile-bound API and block session loads during streaming; fork truncation uses renderer history indices because
  * backend history omits reasoning/tool rows. */
 export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
-  const { applyInitialSession, onLoadedSession, restoreSubAgents, onSessionsChanged, focusSessionHolder } = deps;
+  const { applyInitialSession, onLoadedSession, restoreSubAgents, onSessionsChanged, focusSessionHolder, onHeldElsewhere } = deps;
   const resumeWindowActiveSession = deps.resumeWindowActiveSession ?? true;
   // Read at hydration time, not a dependency of it: the window's active project changing must not re-hydrate a tile that is
   // holding a conversation.
@@ -295,8 +297,8 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     try {
       const h = await api.chatGetHistory();
       if (token !== sessionReadTokenRef.current) return;
-      // A replay can settle during the list read. Bind its snapshot before yielding to that read.
-      if (isRefusedChatHistory(h) || !h.replay) await onSessionsChanged?.();
+      // A running answer goes on during the list read. Show its snapshot before yielding to that read, or what arrives meanwhile is lost.
+      if (isRefusedChatHistory(h) || !(h.replay || h.live)) await onSessionsChanged?.();
       if (token !== sessionReadTokenRef.current) return;
       if (isRefusedChatHistory(h)) { refuse(h.error); return; }
       if (!h.sessionId || !Array.isArray(h.messages)) { refuse("session-mismatch"); return; }
@@ -306,14 +308,21 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       // it holds, must show that conversation — the window's main-active
       // pointer may name another one (it never names a routine session).
       // Nothing here touches the persisted main-active state.
-      if (h.messages.length > 0 || h.replay) {
+      if (h.messages.length > 0 || h.replay || h.live) {
         applySessionId(h.sessionId);
         setCurrentSessionKind(h.sessionKind ?? "main");
         setCurrentSessionTitle(h.sessionTitle);
         setCurrentSessionProject(sessionProjectFromHistory(h));
         restoreSubAgents?.(h.restoredSubAgents ?? []);
-        applyInitialSession?.(historyToEntries(h.messages), h.replay);
-        if (h.replay) await onSessionsChanged?.();
+        // The running step comes with its frames; its rows can be saved by now as well.
+        const saved = new Set(h.messages.flatMap(({ messageId }) => messageId === undefined ? [] : [messageId]));
+        // The message that began it is its saved row; one that is not saved yet has no echo of this page to claim.
+        const frames = (h.live?.frames ?? []).filter(({ type, messageId }) => type !== "user_message" || !saved.has(messageId as string))
+          .map((frame) => frame.type === "user_message" ? { ...frame, hostSubmitted: true } : frame);
+        const running = new Set(frames.map(({ messageId }) => messageId));
+        const begun = h.messages.findIndex(({ messageId }) => messageId !== undefined && running.has(messageId));
+        applyInitialSession?.(historyToEntries(begun < 0 ? h.messages : h.messages.slice(0, begun)), h.replay, h.live && { ...h.live, frames });
+        if (h.replay || h.live) await onSessionsChanged?.();
         return;
       }
       if (!resumeWindowActiveSession) {
@@ -329,6 +338,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       const resumed = await api.chatSessionResume(activeState.mainActiveSessionId);
       if (token !== sessionReadTokenRef.current) return;
       if (!resumed?.ok) {
+        if (resumed?.heldBy !== undefined) onHeldElsewhere?.(activeState.mainActiveSessionId, resumed.heldBy);
         await applyFreshMain(h);
         return;
       }
@@ -347,7 +357,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     } catch {
       if (token === sessionReadTokenRef.current) refuse("session-mismatch");
     }
-  }, [api, applyInitialSession, applySessionId, restoreSubAgents, onSessionsChanged, resumeWindowActiveSession]);
+  }, [api, applyInitialSession, applySessionId, restoreSubAgents, onSessionsChanged, resumeWindowActiveSession, onHeldElsewhere]);
 
   useEffect(() => { void hydrateInitialSession(); }, [hydrateInitialSession]);
 
@@ -370,15 +380,24 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
     async (
       sessionId: string,
       applyLoadedSession: (entries: ChatEntry[]) => void,
+      take = false,
     ): Promise<boolean> => runSessionChange(async () => {
       try {
-        const res = await api.chatSessionResume(sessionId);
+        let res = await (take ? api.chatSessionResume(sessionId, { take }) : api.chatSessionResume(sessionId));
+        // The tile that holds it is not in this window any more, as after the page of a paired computer loaded again.
+        if (!res?.ok && res?.holderChatGroupId !== undefined) {
+          if (focusSessionHolder?.(res.holderChatGroupId)) return true;
+          res = await api.chatSessionResume(sessionId, { take: true });
+        }
+        // The host tells the tile to read itself again.
+        if (res?.moved) return true;
         if (!res?.ok) {
+          if (res?.heldBy !== undefined) onHeldElsewhere?.(sessionId, res.heldBy);
           if (!sessionVerifiedRef.current) {
             if (appliedSessionIdRef.current) await reconcileHeldSession(applyLoadedSession);
             else await hydrateInitialSession();
           }
-          return res?.holderChatGroupId !== undefined && (focusSessionHolder?.(res.holderChatGroupId) ?? false);
+          return false;
         }
         invalidateSession();
         const h = await api.chatSessionHistory(sessionId);
@@ -400,7 +419,7 @@ export function useCurrentSession(api: AveApi, deps: CurrentSessionDeps = {}) {
       const applied = await reconcileHeldSession(applyLoadedSession);
       return applied === sessionId;
     }),
-    [api, runSessionChange, invalidateSession, reconcileHeldSession, onLoadedSession, restoreSubAgents, focusSessionHolder, applySessionId, hydrateInitialSession],
+    [api, runSessionChange, invalidateSession, reconcileHeldSession, onLoadedSession, restoreSubAgents, focusSessionHolder, applySessionId, hydrateInitialSession, onHeldElsewhere],
   );
 
   const handleFork = useCallback(

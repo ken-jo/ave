@@ -151,6 +151,8 @@ export const CHANNELS = {
     branchFromCheckpoint: "ave:chat:branch-from-checkpoint",
     // A closed tile lets go of its conversation. INTERNAL (mutating).
     groupRelease: "ave:chat:group-release",
+    groupMoved: "ave:chat:group-moved",
+    waitsAtComputer: "ave:chat:waits-at-computer",
     getVerbatimToolResult: "ave:chat:get-verbatim-tool-result",
     getSubAgentTranscript: "ave:chat:get-sub-agent-transcript",
     getWriteDiff: "ave:chat:get-write-diff",
@@ -293,6 +295,12 @@ export const CHANNELS = {
     changed: "ave:tailnet-sharing:changed",
   },
   // Local-owner-only pairing of the owner's own computers. INTERNAL for the same reasons as tailnetSharing.
+  // Between main and the window without a picture that works for a computer which opened this one.
+  remoteEnvironment: {
+    call: "ave:remote-environment:call",
+    result: "ave:remote-environment:result",
+    event: "ave:remote-environment:event",
+  },
   ownComputers: {
     snapshot: "ave:own-computers:snapshot",
     ask: "ave:own-computers:ask",

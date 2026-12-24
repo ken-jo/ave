@@ -12,9 +12,9 @@ const command = (name: string, args: PowerShellArgument[] = []): PowerShellAstSu
 });
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { force: true, recursive: true }); });
-function check(summary: PowerShellAstSummary) {
+function check(summary: PowerShellAstSummary, source?: string) {
   const root = mkdtempSync(join(tmpdir(), "ave-ps-facts-")); roots.push(root);
-  return findPowerShellAstPathViolation(summary, root, root, [], true);
+  return findPowerShellAstPathViolation(summary, root, root, [], true, source);
 }
 
 // Windows path admission pins through the shipped path-kind helper; boot configures its resources first.
@@ -158,6 +158,17 @@ describe("native PowerShell AST facts", () => {
 
   it("refuses a backslash parent redirect target", () => {
     expect(check({ ...command("Write-Output", [literal("a")]), redirections: [literal(String.raw`..\x`)] })?.kind).toBe("sandbox-boundary");
+  });
+
+  it("names no file for a redirect to the bare $null, and only for that one", () => {
+    const redirected = (source: string, ...targets: string[]) =>
+      check({ ...command("Write-Output", [literal("a")]), redirections: targets.map((text) => ({ kind: "dynamic", text })) }, source);
+    expect(redirected("Write-Output a 2>$null", "$null")).toBeNull();
+    expect(redirected("Write-Output a 2>$null >$x", "$null", "$x")?.kind).toBe("dynamic-path");
+    expect(redirected("$null = 'b'; Write-Output a >$null", "$null")?.kind).toBe("dynamic-path");
+    for (const target of ["$" + "{null}", "$null.x", "$global:null", "\"$null/x\"", "$x"]) {
+      expect(redirected(`Write-Output a > ${target}`, target)?.kind, target).toBe("dynamic-path");
+    }
   });
 
   it("checks redirect values independently of a data-only command", () => {

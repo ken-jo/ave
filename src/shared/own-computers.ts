@@ -33,8 +33,8 @@ export interface OwnComputersSnapshot {
   readonly available: readonly { readonly nodeId: string; readonly name: string; readonly online: boolean; readonly paired: boolean }[] | null;
   /** Computers this one asked. Over ngrok `ended` means that it refuses, which is no proof: the entry stays and can connect again. Only over Tailscale can one be opened. */
   readonly outgoing: readonly { readonly id: string; readonly way: OwnComputerWay; readonly name: string; readonly state: "connected" | "offline" | "ended"; readonly origin: string | null }[];
-  /** Computers allowed here, with the folders they may work in. `isNew`: it paired over ngrok and the person has not confirmed seeing it. */
-  readonly incoming: readonly { readonly id: string; readonly way: OwnComputerWay; readonly name: string; readonly lastUsedAt: number; readonly folders: readonly string[]; readonly isNew: boolean }[];
+  /** Computers allowed here, with the folders they may work in and what they have open, which only one over Tailscale can. `isNew`: it paired over ngrok and the person has not confirmed seeing it. */
+  readonly incoming: readonly { readonly id: string; readonly way: OwnComputerWay; readonly name: string; readonly lastUsedAt: number; readonly folders: readonly string[]; readonly isNew: boolean; readonly use: RemoteUse | null }[];
   /** Computers permitted to hand work to this one, by pairing id. Over ngrok the pairing is the permission, so `cut` and `endWork` each end both. */
   readonly work: readonly { readonly computerId: string; readonly way: OwnComputerWay; readonly folders: readonly string[] }[];
   /** Jobs from other computers that wait or run here, and those that are over and changed files that can still be put back. */
@@ -48,14 +48,21 @@ export interface OwnComputersSnapshot {
   readonly workers: readonly { readonly computerId: string; readonly way: OwnComputerWay; readonly name: string; readonly folders: readonly WorkFolder[]; readonly state: "connected" | "offline" | "ended" }[];
   /** What the person can choose from when permitting work. */
   readonly projects: readonly { readonly id: string; readonly name: string; readonly path: string }[];
-  /** `open` shows a paired computer as a work environment. */
-  readonly canOpen: boolean;
   /** The pairing this computer asks for. */
   readonly asking: { readonly name: string; readonly digits: string | null; readonly failure: OwnComputerPairingFailure | null } | null;
   /** The pairing another computer asks for. */
-  readonly request: { readonly id: string; readonly name: string; readonly digits: string; readonly environment: boolean } | null;
-  /** An already paired computer wants to open this one; `environment` above and this need a card that says what it allows. */
+  readonly request: { readonly id: string; readonly name: string; readonly digits: string } | null;
+  /** An already paired computer wants to open this one: the person was not asked about that when they paired. */
   readonly environmentRequest: { readonly id: string; readonly name: string } | null;
+}
+
+/** What another of the person's computers has open in this one. */
+export interface RemoteUse {
+  /** Its window shows this computer now. */
+  readonly connected: boolean;
+  /** One is open in its window, or, once that window is closed, a turn still runs in one. */
+  readonly conversations: boolean;
+  readonly terminals: number;
 }
 
 /** A job at another of the person's computers. Everything in it is text from there. */

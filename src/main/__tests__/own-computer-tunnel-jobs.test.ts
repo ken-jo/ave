@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join } from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
+import { NO_REMOTE_ENVIRONMENTS } from "../../__tests__/support/no-remote-environments.js";
 import { t } from "../../i18n/runtime.js";
 import type { SecretStore } from "../../lib/protected-secret-store.js";
 import { addAllowedDirectoryPersist, removeAllowedDirectoryPersist } from "../../permissions/permission-settings-store.js";
@@ -71,6 +72,7 @@ async function createOffice({ authorizer, canRun = true }: { readonly authorizer
   const isAsyncEncryptionAvailable = vi.fn(async () => true);
   const computers = await createOwnComputers({
     authorizer,
+    ...NO_REMOTE_ENVIRONMENTS,
     encryption: {
       isAsyncEncryptionAvailable,
       getSelectedStorageBackend: () => "unknown",
@@ -164,7 +166,7 @@ describe("own computers while sharing over Tailscale is off", () => {
     for (const [name, content] of Object.entries(agreed)) writeFileSync(join(folder, name), JSON.stringify(content));
 
     const office = await createOffice();
-    await expect(office.snapshot()).resolves.toMatchObject({ available: null, outgoing: [], incoming: [], work: [], workers: [], canOpen: false, asking: null, request: null });
+    await expect(office.snapshot()).resolves.toMatchObject({ available: null, outgoing: [], incoming: [], work: [], workers: [], asking: null, request: null });
     expect(office.tunnel.state().state).toBe("closed");
     expect(routes.size).toBe(0);
     await expect(office.tunnel.open(1)).resolves.toBeNull();
@@ -249,7 +251,7 @@ describe("jobs over the tunnel", () => {
     expect(tailscale).toBe(false);
     expect(ngrok).toMatchObject({ state: "open", failure: null, key: null });
     expect(ngrok?.folders).toContainEqual({ id: reports.id, name: "reports" });
-    expect(incoming).toEqual([{ id, way: "ngrok", name: "laptop", lastUsedAt: expect.any(Number), isNew: true, folders: expect.arrayContaining(folders) }]);
+    expect(incoming).toEqual([{ id, way: "ngrok", name: "laptop", lastUsedAt: expect.any(Number), isNew: true, use: null, folders: expect.arrayContaining(folders) }]);
     expect(work).toEqual([{ computerId: id, way: "ngrok", folders: expect.arrayContaining(folders) }]);
     expect(office.tunnel.noticed(id)).toBe(true);
     expect((await office.snapshot()).incoming).toMatchObject([{ id, isNew: false }]);

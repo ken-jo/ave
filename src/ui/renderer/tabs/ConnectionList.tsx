@@ -10,6 +10,7 @@ import { useTimeLeft } from "../artifact-share/use-time-left.js";
 import type { AveApi } from "../types.js";
 import { Row, Rows } from "./connection-rows.js";
 import { relativeTime } from "./git-marketplace/labels.js";
+import { describeRemoteUse } from "../utils/remote-use.js";
 import { useRoomBelowApproval } from "./use-room-below-approval.js";
 import { useOpenUntil } from "./NgrokOpening.js";
 import { activePhones, countConnections, isOverNgrok, isOverTailscale, type Change, type Connections } from "./use-connections.js";
@@ -92,11 +93,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
     const result = await own.undoJob(id).catch(() => null);
     setUndoProblem(result?.ok ? null : t(result?.error === "changed" ? "connections.undoChanged" : "ownComputers.changeFailed"));
   };
-  const openComputer = async (id: string, name: string, origin: string | null) => {
-    if (!computers?.canOpen) {
-      if (origin) void api.openExternalUrl(origin);
-      return;
-    }
+  const openComputer = async (id: string, name: string) => {
     setOpenProblem(null);
     const result = await own.open(id).catch(() => null);
     setOpenProblem(result?.ok ? null : t(result ? OPEN_FAILURE_KEYS[result.error] : "ownComputers.changeFailed", { name }));
@@ -120,7 +117,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
           <Row key={id} name={name} kind={t("connections.kindOpensThere")} way={way} detail={t(STATE_KEYS[state])} live={state === "connected"}>
             {state === "ended" ? action(t("connections.clear"), t("connections.clearNamed", { name }), () => { void change(() => own.cut(id)); }) : (
               <>
-                {action(t("connections.open"), t("connections.openNamed", { name }), () => { void openComputer(id, name, origin); }, origin === null || state === "offline")}
+                {action(t("connections.open"), t("connections.openNamed", { name }), () => { void openComputer(id, name); }, origin === null || state === "offline")}
                 {cut(name, t("connections.remote"), t("ownComputers.cutQuestion", { name }), [
                   t("ownComputers.cutEffect"),
                   workers.some(({ computerId }) => computerId === id) && t("connections.cutEndsWork"),
@@ -131,12 +128,12 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
             )}
           </Row>
         ))}
-        {incoming.filter(isOverTailscale).map(({ id, name, way, lastUsedAt }) => (
-          <Row key={id} name={name} kind={t("connections.kindOpensHere")} way={way} detail={line(t("connections.allowed"), lastUsed(lastUsedAt))} live>
+        {incoming.filter(isOverTailscale).map(({ id, name, way, lastUsedAt, use }) => (
+          <Row key={id} name={name} kind={t("connections.kindOpensHere")} way={way} detail={use ? describeRemoteUse(t, use) : line(t("connections.allowed"), lastUsed(lastUsedAt))} live>
             {cut(name, t("connections.remote"), t("ownComputers.cutQuestion", { name }), [
+              use !== null && t("connections.cutStopsUse"),
               t("connections.cutIncoming", { name }),
               work.some(({ computerId }) => computerId === id) && t("connections.cutEndsWork"),
-              t("ownComputers.cutKeepsBrowser"),
             ], () => own.cut(id))}
           </Row>
         ))}

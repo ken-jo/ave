@@ -307,7 +307,7 @@ async function main() {
     deleteConversations, isConversationHeldByTurn, setPluginEnabledState, uninstallPluginAndBroadcast,
     previewWorkspaceRootRemoval, removeWorkspaceRoot, startCore,
     maybeStartRemoteA2AReceiverServer, stopRemoteA2AReceiverServer, loadTailnetObserverConfig, createTailnetObserverConfigService,
-    createOwnComputers, ngrokComputerHost, createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
+    createOwnComputers, createRemoteEnvironments, createRemoteEnvironmentViews, ngrokComputerHost, createTailnetPairedSharingRuntime, createTailnetSharingOwnerService, nudgeTelegramBridgeServer,
     stopTelegramBridgeServer, createTelegramConnectionStore, createNetworkOnlineSource, createTelegramConnectionService,
     reconcileTelegramActorKey, startTelegramConnectionActivation, telegramConversationDigest, telegramConversationDigestFor,
   } = await desktop.connections().catch((cause: unknown) => {
@@ -369,12 +369,16 @@ async function main() {
   if (isAppQuitRequested()) return;
 
   // Without Tailscale it offers the way through the tunnel only. Its own failure takes nothing else down.
-  ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime?.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(), tunnelHost: ngrokComputerHost, async keepConversation(id, title) {
-    const { sessions } = services.memoryManager;
-    if (sessions.hasSessionTranscript(id)) return;
-    await sessions.saveSession(id, []);
-    await sessions.saveSessionMetadata(id, { sessionKind: "main", title, ...services.findLoopBySessionId(id)?.getSessionProjectContext() });
-  } })
+  ownComputers = await createOwnComputers({ authorizer: tailnetPairedSharingRuntime?.authorizer, encryption: desktopSecretEncryption, jobRunner: () => services.getSubAgentRunner?.(), tunnelHost: ngrokComputerHost,
+    async keepConversation(id, title) {
+      const { sessions } = services.memoryManager;
+      if (sessions.hasSessionTranscript(id)) return;
+      await sessions.saveSession(id, []);
+      await sessions.saveSessionMetadata(id, { sessionKind: "main", title, ...services.findLoopBySessionId(id)?.getSessionProjectContext() });
+    },
+    environments: createRemoteEnvironments({ appearance: () => services.settingsService.getAll().appearance }),
+    createViews: createRemoteEnvironmentViews,
+  })
     .catch((err: unknown) => {
       log.error({ err }, "pairing own computers is unavailable");
       return undefined;

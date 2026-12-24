@@ -3,6 +3,7 @@ import "../../../../../test/renderer/setup.ts";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, fireEvent } from "@testing-library/react";
 import { CustomTitleBar } from "../CustomTitleBar.js";
+import { MAIN_WINDOW_ROLE_QUERY_KEY, REMOTE_MAIN_WINDOW_ROLE } from "../../../../shared/main-window-role.js";
 import { BAND_LEAD_PAD_DARWIN, RAIL_BAND_LEAD } from "../../../../shared/shell-geometry.js";
 
 const mockMinimize = vi.fn().mockResolvedValue(undefined);
@@ -131,6 +132,18 @@ describe("CustomTitleBar", () => {
       const { getByTestId, queryByTestId } = render(<CustomTitleBar />);
       expect(getByTestId("custom-titlebar")).toBeTruthy();
       expect(queryByTestId("custom-titlebar-darwin")).toBeNull();
+    });
+
+    it.each(["trailing", "leading"] as const)("leaves %s buttons out on the screen of an opened computer", (placement) => {
+      setupBridges(false, placement);
+      window.history.replaceState(null, "", `?${MAIN_WINDOW_ROLE_QUERY_KEY}=${REMOTE_MAIN_WINDOW_ROLE}`);
+      try {
+        const { getByTestId, queryByTestId } = render(<CustomTitleBar><span data-testid="content" /></CustomTitleBar>);
+        expect(getByTestId("content")).toBeVisible();
+        expect(queryByTestId("titlebar-controls")).toBeNull();
+      } finally {
+        window.history.replaceState(null, "", "/");
+      }
     });
 
     it("puts the scheme tint on the glass titlebar band", () => {

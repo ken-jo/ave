@@ -1012,6 +1012,7 @@ describe("preload sites follow the preload table", () => {
       "window src/main/floating-dock-surface.ts floatingDockPreload",
       "window src/main/link-window-service.ts preload",
       "window src/main/main-window-host.ts preload",
+      "window src/main/main-window-host.ts remoteEnvironmentRelay",
     ]);
     const used = new Set(real.sites.map((site) => site.id));
     expect(Object.keys(TABLE).filter((id) => !used.has(id))).toEqual([]);
@@ -1029,6 +1030,9 @@ describe("preload sites follow the preload table", () => {
       "src/main/auth-window-service.ts",
       "src/main/browser/browser-native-surfaces.ts",
       "src/main/device-code-dialog.ts",
+      // The strip that names another computer, and the screen that it serves.
+      "src/main/remote-environment-view.ts",
+      "src/main/remote-environment-view.ts",
     ]);
   });
 

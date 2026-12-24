@@ -61,6 +61,8 @@ const INTERFACE_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
   ["main/auth-window-content.ts", ["oauthWindow."]], // login window address and TLS chrome
   ["main/auth-window-service.ts", ["oauthWindow."]], // login window title and system-browser notice
   ["main/own-computer-jobs.ts", ["ownComputerJob."]], // why a job ended, shown to the person who handed it over
+  ["main/remote-environments.ts", ["remoteEnvironment.", "formatIpcError.onlyAtThisComputer"]], // shown on the asking computer
+  ["main/remote-environment-view.ts", ["remoteEnvironment."]], // the strip above an opened computer
   ["main/startup-launch.ts", ["startupTab."]], // login-item dialogs
   ["shared/format-time.ts", ["sidebar."]], // relative times in the sidebar
   ["shared/plugin-provenance.ts", ["alerts."]], // plugin identity on cards and notifications
