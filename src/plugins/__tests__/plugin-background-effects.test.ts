@@ -561,6 +561,17 @@ describe("what an update leaves open", () => {
     expect(store.isApproved(back)).toBe(true);
   });
 
+  it("keeps what was allowed before when the person updates from the page", async () => {
+    const store = new PluginBackgroundEffectApprovals(approvalsFile());
+    store.approve(version(T1, ["digest", "urgent"]));
+    const shown = version(T2, ["digest", "weekly"]);
+    await store.withInstallConsent("sample", shown.reviewSha256, async () => { await update(store, shown); });
+    expect(store.isApproved(shown)).toBe(true);
+    const back = version(T3, ["digest", "urgent", "weekly"]);
+    await update(store, back);
+    expect(store.isApproved(back)).toBe(true);
+  });
+
   it("counts a host as allowed when an allowed host already covers it, and never the other way round", () => {
     const store = new PluginBackgroundEffectApprovals();
     store.approve(version(T1, [], ["example.test"]));

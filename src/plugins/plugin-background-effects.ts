@@ -305,10 +305,13 @@ export class PluginBackgroundEffectApprovals {
     return read ? await read() : null;
   }
 
-  /** Another install stamp is approved only for a record this process already matched, so an update is not denied before it moves. */
   private allowedEffects(subject: PluginBackgroundEffectSubject): AllowedEffects | null {
     if (!subject.declared || subject.source === null) return null;
-    if (this.installConsents.get(subject.pluginId) === subject.reviewSha256) return subject.effects;
+    return this.installConsents.get(subject.pluginId) === subject.reviewSha256 ? subject.effects : this.savedEffects(subject);
+  }
+
+  /** Another install stamp is approved only for a record this process already matched, so an update is not denied before it moves. */
+  private savedEffects(subject: PluginBackgroundEffectSubject): AllowedEffects | null {
     const record = this.approvals.get(subject.pluginId);
     if (record?.source !== subject.source || !(sameInstall(record, subject) || this.current.has(subject.pluginId))) return null;
     return record.allowed ?? (record.scopeSha256 === subject.scopeSha256 ? subject.effects : null);
@@ -363,7 +366,7 @@ export class PluginBackgroundEffectApprovals {
     if (subject.installedAt === "") throw new Error("A background effect approval needs a non-empty install stamp");
     const next = new Map(this.approvals).set(subject.pluginId, {
       ...approvalRecord(subject.pluginId, subject.source, subject.scopeSha256, subject.installedAt),
-      allowed: mergeAllowed(this.allowedEffects(subject), subject.effects),
+      allowed: mergeAllowed(this.savedEffects(subject), subject.effects),
     });
     this.persist(next);
     this.approvals = next;

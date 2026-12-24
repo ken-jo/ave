@@ -163,7 +163,7 @@ for (const [locale, width, height] of [['ko', 1280, 860], ['en', 620, 860]] as c
         // 2. The same package kind installed with no page shown, as the boot installs do.
         const plan = await call<InstallPlanView>(mainWindow, 'planInstall', { sourceId: SOURCE_ID, kind: 'plugin', name: UNPRESSED.name });
         await call(mainWindow, 'executeInstall', plan.planId);
-        // The host drops notices under the test runtime, so unit tests hold the refusal notice; here its one attempt has passed and nothing shows.
+        // Its one attempt has passed by now, and nothing shows over the page.
         await mainWindow.waitForTimeout(3_000);
         expect(await allowed(mainWindow, UNPRESSED.name)).toBe(false);
         expect(await alertsFrom(mainWindow, UNPRESSED.name)).toEqual([]);
