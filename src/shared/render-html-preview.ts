@@ -83,7 +83,8 @@ export function normalizeThemeTokens(candidate: unknown): RenderHtmlThemeTokens 
 function themeDeclarations(themeTokens?: RenderHtmlThemeTokens): string {
   const merged = { ...DEFAULT_RENDER_HTML_THEME_TOKENS, ...(themeTokens ?? {}) };
   const values = RENDER_HTML_THEME_TOKEN_NAMES.map((name) => `--${name}:${merged[name]};`).join("");
-  return `${values}color-scheme:${merged.colorScheme};color:hsl(var(--foreground));`;
+  // A page with another scheme than its holder gets the browser's own ground, so the page's rule does not count here.
+  return `${values}color-scheme:${merged.colorScheme} !important;color:hsl(var(--foreground));`;
 }
 
 /** The style of the element that holds a page. The page paints no ground of its own, and shows this one only while both have the same scheme. */
@@ -93,7 +94,7 @@ export function renderHtmlGroundStyle(themeTokens?: RenderHtmlThemeTokens): stri
 }
 
 /** The theme for a page already open. Inserted, it comes before the page's sheets: it wins over the zero-weight rule the
- * page started with, and any rule of the page's own wins over it. */
+ * page started with, and any rule of the page's own wins over it, but for the scheme. */
 export function renderHtmlThemeRule(themeTokens: RenderHtmlThemeTokens): string {
   return `html{${themeDeclarations(themeTokens)}}`;
 }

@@ -49,9 +49,16 @@ it.each([
   }
 });
 
-it("draws controls in the look of the app, not in the one of the browser", async () => {
-  for (const page of await drawn("<button>x</button>", dark)) {
-    expect(page).toContain("color-scheme:dark;");
-    expect(page).not.toContain("light dark");
+it.each([
+  ["no scheme", "<button>x</button>"],
+  ["a scheme that follows the browser", "<style>:root{color-scheme:light dark}</style><button>x</button>"],
+])("a page with %s has the one of what holds it", async (_what, html) => {
+  for (const [theme, other] of [[light, dark], [dark, light]] as const) {
+    const [panel, shared] = await drawn(html, theme);
+    const [opened] = await drawn(html, other);
+    for (const page of [panel, shared, opened.replace("<style", () => `<style>${renderHtmlThemeRule(theme)}</style><style`)]) {
+      colors(page);
+      expect(getComputedStyle(document.documentElement).getPropertyValue("color-scheme")).toBe(theme.colorScheme);
+    }
   }
 });
