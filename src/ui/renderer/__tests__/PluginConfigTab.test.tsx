@@ -2050,8 +2050,8 @@ describe("PluginConfigTab — where a plugin runs, and a refused attempt", () =>
   });
 
   it.each([
-    ["failed", "이 익스텐션이 제때 멈추지 않아 Ave 가 종료했습니다. 다시 쓰려면 껐다가 켜 주세요."],
-    ["disabled", "이 익스텐션이 제때 멈추지 않아 Ave 가 종료했습니다."],
+    ["failed", "이 익스텐션이 제때 멈추지 않아 Ave가 종료했습니다. 다시 쓰려면 껐다가 켜 주세요."],
+    ["disabled", "이 익스텐션이 제때 멈추지 않아 Ave가 종료했습니다."],
   ] as const)("says that a %s plugin did not stop in time, without repair advice", async (loadStatus, text) => {
     showCards([{ ...base, id: "meeting", loadStatus, endedAtStopLimit: true }]);
     render(<PluginConfigTab />);

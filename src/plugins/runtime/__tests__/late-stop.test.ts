@@ -481,15 +481,19 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
   const HANGING_STOP = "new Promise(() => {})";
 
   it("can be switched on again once a process whose stop handler never answers was ended", async () => {
-    const { runtime } = await start(0, HANGING_STOP);
+    const { runtime } = await start(0, `(context.config?.note ? undefined : ${HANGING_STOP})`);
     const first = await runtime.call("late_stop_pid") as number;
     await expect(runtime.setPluginEnabled(ID, false)).rejects.toThrow();
     await vi.waitFor(() => expect(card(runtime)).toMatchObject({ loadStatus: "disabled", endedAtStopLimit: true }), { timeout: 15_000 });
     expect(() => process.kill(first, 0)).toThrow(/ESRCH/);
     expect(card(runtime)?.lifecycleQuarantined).toBeUndefined();
+    runtime.setConfigOverride(ID, { note: "answers its next stop" });
     await runtime.setPluginEnabled(ID, true);
     await expect(runtime.call("late_stop_pid")).resolves.not.toBe(first);
     expect(card(runtime)?.loadStatus).toBe("loaded");
+    expect(card(runtime)?.endedAtStopLimit).toBeUndefined();
+    await runtime.setPluginEnabled(ID, false);
+    expect(card(runtime)?.loadStatus).toBe("disabled");
     expect(card(runtime)?.endedAtStopLimit).toBeUndefined();
   }, 40_000);
 

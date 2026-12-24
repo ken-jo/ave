@@ -6019,6 +6019,7 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     this.disposers.set(manifest.id, disposers);
     this.markPluginUiRevision(manifest.id);
     this.failedPluginIds.delete(manifest.id);
+    this.stopLimitEnds.delete(manifest.id);
     this.disabledPluginIds.delete(manifest.id);
     logPluginLifecycle("debug", { pluginId: manifest.id, phase: PluginPhase.LOAD_OK }, "plugin loaded");
     // Inactive plugins retain host, UI, and auth registrations; conversation scope controls model exposure.
