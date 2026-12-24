@@ -2248,6 +2248,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "connections.kindGives": "A2A 연결 · 일을 맡김",
   "connections.kindOpensHere": "원격 연결 · 이 컴퓨터를 엶",
   "connections.kindOpensThere": "원격 연결 · 여기서 엶",
+  "connections.kindShared": "링크로 공유",
   "connections.kindTakes": "A2A 연결 · 일을 받음",
   "connections.listed": "연결된 것 {count}개는 연결 관리에서 보고 끊습니다.",
   "connections.localApiAfterRestart": "꺼짐 · 다시 시작하면 켜집니다",

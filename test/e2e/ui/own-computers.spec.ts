@@ -6,7 +6,7 @@ import { expect, type Page, test } from "@playwright/test";
 import { writePermissionSettingsFixture } from "../../../src/__tests__/support/permission-settings-fixture.js";
 import { closeInlineSettings, openInlineSettings } from "./inline-settings.js";
 import { startScriptedModel } from "./scripted-model.js";
-import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, type SeededElectronContext, teardownSeededElectron } from "./seeded-electron.js";
+import { buildE2eBaseSettings, buildLlmSettings, launchSeededElectron, MAIN_ENTRY, setWindowSize, type SeededElectronContext, teardownSeededElectron } from "./seeded-electron.js";
 
 const OWNER = "owner@example.test";
 const hostOf = (name: string) => `${name}.example.ts.net`;
@@ -198,6 +198,14 @@ test("a message goes to the other computer, works in the permitted folder, and c
       await expect(pages.laptop.getByTestId("tool-approval-panel")).toHaveCount(0);
       await expect(job).toContainText("office에서 하는 중reports그 컴퓨터에서 답을 기다립니다.", { timeout: 15_000 });
       await shoot("job-running");
+      // The card floats over the page; what ends a connection or the job stays in reach, also in a small window.
+      for (const [width, height] of [[820, 600], [480, 600], [1200, 860]] as const) {
+        await setWindowSize(office.app, width, height, pages.office);
+        const ends = list(pages.office).getByRole("button", { name: /(끊기|중단)$/ });
+        expect(await ends.count()).toBeGreaterThanOrEqual(3);
+        for (const button of await ends.all()) await button.click({ trial: true, timeout: 5_000 });
+        await shoot(`card-over-list-${width}`);
+      }
       await card.getByRole("button", { name: "거부", exact: true }).click();
       await expect(job).toContainText("office에서 끝냈습니다", { timeout: 30_000 });
       await expect(job.getByTestId("given-job-result")).toHaveText("June is summed up.");

@@ -2246,6 +2246,7 @@ export const en = {
   "connections.kindGives": "A2A · takes work",
   "connections.kindOpensHere": "Remote · opens this computer",
   "connections.kindOpensThere": "Remote · opened from here",
+  "connections.kindShared": "Shared by link",
   "connections.kindTakes": "A2A · sends work",
   "connections.listed": "Connected: {count}. See and end them under Manage.",
   "connections.localApiAfterRestart": "Off · turns on when Ave restarts",

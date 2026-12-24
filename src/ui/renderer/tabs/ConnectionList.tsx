@@ -5,9 +5,12 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { useTranslation } from "../../../i18n/react.js";
 import { formatMediumDateTime } from "../../../shared/format-time.js";
 import type { OwnComputerOpenFailure } from "../../../shared/own-computers.js";
+import { artifactShareApi, openShareDialog, useArtifactShare } from "../artifact-share/share-store.js";
+import { useTimeLeft } from "../artifact-share/use-time-left.js";
 import type { AveApi } from "../types.js";
 import { Row, Rows } from "./connection-rows.js";
 import { relativeTime } from "./git-marketplace/labels.js";
+import { useRoomBelowApproval } from "./use-room-below-approval.js";
 import { activePhones, countConnections, type Change, type Connections } from "./use-connections.js";
 
 const STATE_KEYS = { connected: "ownComputers.stateConnected", offline: "ownComputers.stateOffline", ended: "ownComputers.stateEnded" } as const;
@@ -43,6 +46,10 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
   const [question, setQuestion] = useState<Question | null>(null);
   const [openProblem, setOpenProblem] = useState<string | null>(null);
   const [undoProblem, setUndoProblem] = useState<string | null>(null);
+  const { ref: roomRef, room } = useRoomBelowApproval();
+  const { snapshot: share } = useArtifactShare();
+  const shareLeft = useTimeLeft(share.state === "running" ? share.endsAt : null);
+  const isShared = share.state === "running" || share.state === "stop-failed";
   const own = api.ownComputers;
   const { computers, sharing, telegram, localApi } = connections;
   const { outgoing = [], incoming = [], workers = [], work = [], jobs = [] } = computers ?? {};
@@ -73,10 +80,12 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
   const localApiName = t("localApiSurfaces.sectionTitle");
 
   return (
-    <div className="grid gap-5" data-testid="connection-list">
+    <div data-testid="connection-list">
+      <div ref={roomRef} aria-hidden="true" style={{ height: room }} />
+      <div className="grid gap-5">
       {openProblem ? <p role="alert" className="text-body-sm text-destructive">{openProblem}</p> : null}
       <Rows>
-        {counts.remote + counts.work + counts.other === 0 ? (
+        {counts.remote + counts.work + counts.other === 0 && !isShared ? (
           <Row name={t("connections.none")} detail={t("connections.noneHint")}>
             <Button type="button" size="sm" variant="outline" onClick={onAddRemote}>{t("connections.addRemote")}</Button>
             <Button type="button" size="sm" variant="outline" onClick={onAddWork}>{t("connections.addWork")}</Button>
@@ -135,6 +144,12 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
             </Row>
           );
         })}
+        {isShared ? (
+          <Row name={share.title} kind={t("connections.kindShared")} detail={t(share.state === "running" ? `artifactShare.${share.mode}Running` : "artifactShare.stopFailedTitle", { left: shareLeft })} live>
+            {action(t("connections.show"), t("connections.showNamed", { name: share.title }), () => openShareDialog())}
+            {action(t("connections.stop"), t("connections.stopNamed", { title: share.title }), () => { void artifactShareApi()?.stop(); })}
+          </Row>
+        ) : null}
         {telegram ? (
           <Row name={telegramName} kind={t("connections.other")} detail={t(telegram.state === "active" ? "ownComputers.stateConnected" : "connections.notActive")} live={telegram.state === "active"}>
             {action(t("connections.show"), t("connections.showNamed", { name: telegramName }), onOpenOther)}
@@ -167,6 +182,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
           </Rows>
         </section>
       ) : null}
+      </div>
 
       <Dialog open={question !== null} onOpenChange={(open) => { if (!open) setQuestion(null); }}>
         <DialogContent className="sm:max-w-md" data-testid="connection-question">
