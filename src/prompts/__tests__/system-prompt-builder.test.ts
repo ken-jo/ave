@@ -624,6 +624,21 @@ describe("SystemPromptBuilder — tool-use and output rules (en)", () => {
   const previousLocale = getLocale();
   afterEach(() => setLocale(previousLocale));
 
+  it("names the question tool only where a question can be answered", () => {
+    const argv = process.argv;
+    setLocale("en");
+    try {
+      expect(makeSystemPromptBuilder().build()).toContain("Use ask_user_question when a material choice cannot be inferred.");
+      process.argv = [...argv, "--exec"];
+      const prompt = makeSystemPromptBuilder().build();
+      expect(prompt).toContain("Nobody can answer a question during this run.");
+      expect(prompt).not.toContain("ask_user_question");
+      expect(prompt).not.toContain("{choices}");
+    } finally {
+      process.argv = argv;
+    }
+  });
+
   it("mirrors the ko call rules, output guard and session_tasks contract", () => {
     setLocale("en");
     const prompt = makeSystemPromptBuilder().build();

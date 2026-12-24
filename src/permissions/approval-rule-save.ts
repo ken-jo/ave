@@ -7,6 +7,7 @@ import { RuleSpecifierError, canonicalRuleSpecifier, isOfferedGitBashRule, match
 import { isWildcardShellRule, shellRuleCoversCommand } from "./rules/shell-rule-approval.js";
 import { maskSensitiveData } from "../audit/dlp-filter.js";
 import { withLocalityDecision } from "../shared/local-path-io.js";
+import { withSharedWindowsPathFacts } from "../shared/windows-boot-path-facts.js";
 import { isShellRuleSaveScope, type ShellRuleSaveScope } from "../shared/permissions-events.js";
 import { errorMessage } from "../shared/error-message.js";
 import { AveHomeConfigurationRefusedWriteError } from "../shared/ave-home.js";
@@ -137,7 +138,12 @@ export async function saveApprovalCardRule(
   return plan.ok ? plan.persist(authority) : plan;
 }
 
-export function planApprovalCardRule(
+export function planApprovalCardRule(...request: Parameters<typeof planCardRule>): ApprovalCardRulePlan | RefusedRule {
+  const plan = planCardRule(...request);
+  return plan.ok ? { ...plan, persist: (authority, checkOnly) => withSharedWindowsPathFacts(() => plan.persist(authority, checkOnly)) } : plan;
+}
+
+function planCardRule(
   snapshot: RequestSnapshot,
   rule: Record<string, unknown>,
   answer: CardRuleAnswer,

@@ -4,12 +4,13 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { COMMAND_LINE_BUDGET_CHARS, commandLineLength, runCommand } from "./hooks/spawn-command.mjs";
 import { EMPTY_TEST_ONLY_NOTICE, intersectTestOnlyFiles, readTestOnlyFiles } from "./lib/ci-test-only-selection.mjs";
-import { readWindowsCiPlan, windowsDefaultSelection } from "./lib/windows-test-requirements.mjs";
+import { isTestOnlyPlan, readWindowsCiPlan, windowsShardSuites } from "./lib/windows-test-requirements.mjs";
 import { collectedVitestFiles } from "./lib/vitest-collection.mjs";
 import { NATIVE_TIER_TESTS } from "./lib/vitest-tiers.mjs";
 
-// Shard IDs are fixed; the planner assigns each selected suite to exactly one
-// shard and splits each shard into the command batches the runner executes.
+// The planner assigns each selected suite to exactly one shard and splits each
+// shard into the command batches the runner executes. Shard IDs are fixed; a
+// test-only plan uses only as many of them as its changed suites need.
 export const WINDOWS_TEST_SHARDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
 export const WINDOWS_TEST_WORKERS = 2;
 export const WINDOWS_TIER_TEST_SHARDS = [1, 2];
@@ -47,9 +48,13 @@ export function tierWindowsSuites(collected, tiers) {
 /**
  * Check that a plan assigns every selected suite to exactly one fixed,
  * non-empty shard. The reference is the caller's own checkout, not the plan.
+ * Only a test-only plan has fewer shards, and one empty shard when no changed
+ * suite runs there.
  */
-export function assertWindowsPlan(plan, collected, expectedTiers, defaultSuites = defaultWindowsSuites(collected)) {
-  assertShardAssignment(plan?.shards, WINDOWS_TEST_SHARDS, defaultSuites, "Windows plan");
+export function assertWindowsPlan(plan, collected, expectedTiers, defaultSuites = defaultWindowsSuites(collected), testOnly = false) {
+  const planned = Array.isArray(plan?.shards) ? plan.shards.length : 0;
+  const ids = testOnly ? WINDOWS_TEST_SHARDS.slice(0, Math.max(1, planned)) : WINDOWS_TEST_SHARDS;
+  assertShardAssignment(plan?.shards, ids, defaultSuites, "Windows plan", testOnly && defaultSuites.length === 0);
   const tiers = plan?.tiers;
   if (!Array.isArray(tiers) || tiers.some(tier => !WINDOWS_PLAN_TIERS.includes(tier)) || new Set(tiers).size !== tiers.length) {
     throw new Error(`Windows plan tiers must be a subset of ${WINDOWS_PLAN_TIERS.join(", ")}`);
@@ -64,9 +69,9 @@ export function assertWindowsPlan(plan, collected, expectedTiers, defaultSuites 
   }
 }
 
-function assertShardAssignment(shards, ids, collected, what) {
+function assertShardAssignment(shards, ids, collected, what, mayBeEmpty = false) {
   if (!Array.isArray(shards) || shards.length !== ids.length
-    || !shards.every((shard, index) => shard?.id === ids[index] && Array.isArray(shard.files) && shard.files.length > 0)) {
+    || !shards.every((shard, index) => shard?.id === ids[index] && Array.isArray(shard.files) && (mayBeEmpty || shard.files.length > 0))) {
     throw new Error(`${what} must have non-empty shards ${ids.join(", ")} in order`);
   }
   const expected = new Set(collected);
@@ -89,15 +94,19 @@ function assertShardAssignment(shards, ids, collected, what) {
 }
 
 /** The files of one default or tier shard after the plan is checked against the checkout at root. */
-function windowsShard(plan, shard, root, expectedTiers, tier = "default", eventName, ciPlanPath) {
+function windowsShard(plan, shard, root, expectedTiers, tier = "default", eventName, ciPlanPath, jobs) {
   if (tier !== "default" && tier !== "tiers") throw new Error(`Invalid Windows test tier: ${tier}`);
   const ids = tier === "default" ? WINDOWS_TEST_SHARDS : WINDOWS_TIER_TEST_SHARDS;
   if (!ids.includes(shard)) throw new Error(`Invalid Windows test shard: ${shard}`);
   const collected = collectedVitestFiles(root);
   const impact = eventName === "pull_request" ? readWindowsCiPlan(root, collected, ciPlanPath) : null;
-  assertWindowsPlan(plan, collected, expectedTiers, windowsDefaultSelection(root, defaultWindowsSuites(collected), eventName, impact));
+  assertWindowsPlan(plan, collected, expectedTiers, windowsShardSuites(root, defaultWindowsSuites(collected), eventName, impact), isTestOnlyPlan(impact));
   if (tier === "tiers" && plan.tiers.length === 0) throw new Error("The Windows plan selects no tier");
-  return (tier === "default" ? plan.shards : plan.tierShards).find(bucket => bucket.id === shard);
+  const planned = tier === "default" ? plan.shards : plan.tierShards;
+  const bucket = planned.find(({ id }) => id === shard);
+  if (!bucket) throw new Error(`The Windows plan has no shard ${shard}`);
+  if (jobs !== undefined && jobs !== planned.length) throw new Error(`The Windows matrix has ${jobs} shard(s), its plan ${planned.length}`);
+  return bucket;
 }
 
 export function windowsShardFiles(plan, shard, root, expectedTiers, tier = "default", eventName, ciPlanPath) {
@@ -137,11 +146,12 @@ function runWindowsTests(commands) {
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   if (process.argv.length !== 2) throw new Error("The Windows shard runner takes its plan and shard from the environment");
-  const { AVE_WINDOWS_TEST_PLAN: planPath, AVE_WINDOWS_TEST_SHARD: shard, AVE_WINDOWS_TEST_TIER: tier = "default" } = process.env;
+  const { AVE_WINDOWS_TEST_PLAN: planPath, AVE_WINDOWS_TEST_SHARD: shard, AVE_WINDOWS_TEST_SHARDS: jobs, AVE_WINDOWS_TEST_TIER: tier = "default" } = process.env;
   if (!planPath || !/^[1-9]\d*$/u.test(shard ?? "")) throw new Error("A Windows test shard requires AVE_WINDOWS_TEST_PLAN and AVE_WINDOWS_TEST_SHARD");
   const selection = readTestOnlyFiles();
   const expectedTiers = windowsPlanTiers(process.env.AVE_WINDOWS_TEST_TIERS);
-  const inventory = windowsShard(JSON.parse(readFileSync(planPath, "utf8")), Number(shard), process.cwd(), expectedTiers, tier, process.env.GITHUB_EVENT_NAME);
+  const inventory = windowsShard(JSON.parse(readFileSync(planPath, "utf8")), Number(shard), process.cwd(), expectedTiers, tier, process.env.GITHUB_EVENT_NAME,
+    undefined, jobs === undefined ? undefined : Number(jobs));
   const batches = inventory.batches.map(batch => intersectTestOnlyFiles(batch, selection)).filter(batch => batch.length > 0);
   if (batches.length === 0) {
     console.log(EMPTY_TEST_ONLY_NOTICE);

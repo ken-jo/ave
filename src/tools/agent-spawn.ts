@@ -124,6 +124,7 @@ function agentSpawnRunsInBackground(metadata: Readonly<Record<string, unknown>>)
 export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
   return createDynamicTool({
     name: "agent_spawn",
+    resultReadAsJson: true,
     // Its result is content Ave does not author: memory writes and capture stop for the turn (owner decision 2026-12-21).
     externalContentResult: true,
     description: t("be_agentSpawn.toolDescription"),
