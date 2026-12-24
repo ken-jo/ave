@@ -5,11 +5,15 @@ import {
 } from "../llm-vendor-defaults.js";
 import { llmModelListCacheKey, type LlmModelListCache } from "../llm-model-list.js";
 
-/** The route's model list as already answered: without it a turn asks the provider's real address for one. */
-export function answeredModelList(vendor: LLMVendor, baseUrl?: string, credentialScope?: string): LlmModelListCache {
+/**
+ * The route's model list as already answered: without it a turn asks the provider's real address for one. A Claude route asks even then,
+ * unless the list or the catalog states how `model` reasons.
+ */
+export function answeredModelList(vendor: LLMVendor, baseUrl?: string, credentialScope?: string, model?: string): LlmModelListCache {
   return { [llmModelListCacheKey(vendor, baseUrl, credentialScope)]: {
     vendor, ...(baseUrl ? { baseUrl } : {}), ...(credentialScope ? { credentialScope } : {}),
-    endpoint: "https://models.invalid/v1/models", models: ["listed-model"], fetchedAt: new Date().toISOString(),
+    endpoint: "https://models.invalid/v1/models", models: [model ?? "listed-model"],
+    ...(model === undefined ? {} : { modelEntries: [{ id: model, reasoningEfforts: ["low"] }] }), fetchedAt: new Date().toISOString(),
   } };
 }
 
