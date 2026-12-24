@@ -1898,7 +1898,7 @@ describe("HostApi incarnation authority", () => {
     ["approved", "shell-approval"],
     ["no capability", "shell-approval"],
     ["no approval", "shell-approval"],
-    ["stale approval", "shell-approval"],
+    ["approval of other work", "shell-approval"],
     ["deny rule", "rule-deny"],
     ["ask rule", "rule-ask"],
     ["oversized payload", "shell-analysis-limit"],
@@ -1954,8 +1954,8 @@ describe("HostApi incarnation authority", () => {
     } as PluginManifest;
     const api = createHostApi("plugin-a", manifest, pluginDataDirIn(root), activeIncarnation(), null, entry) as unknown as Required<PluginHostApi>;
     if (scenario !== "no approval") {
-      const approvedManifest: PluginManifest = scenario === "stale approval"
-        ? { ...manifest, capabilities: ["background:spawn-worker", "background:call-llm"] } : manifest;
+      const approvedManifest: PluginManifest = scenario === "approval of other work"
+        ? { ...manifest, capabilities: ["background:call-llm"] } : manifest;
       approvals.approve(backgroundEffectSubject(approvedManifest, entry));
     }
     runtimeTestState.spawnWorker.mockResolvedValue({
