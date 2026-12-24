@@ -103,6 +103,8 @@ export interface ToolPermissionContext {
   manualRerun?: boolean;
   /** Host provenance; never inferred from argument text. */
   otherPrincipal?: boolean;
+  /** The turn took in web, extension or agent output (`roundTookExternalContent`), which leaves `trustOrigin` as it is. Read for an allow given over a remote connection. */
+  tookExternalContent?: true;
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   floor?: PermissionDecisionRequest["floor"];
   shellAnalysisLimited?: PermissionCheckContext["shellAnalysisLimited"];

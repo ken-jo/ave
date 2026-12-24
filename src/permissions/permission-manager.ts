@@ -259,6 +259,8 @@ export interface PermissionCheckContext {
   userOwnedBrowser?: UserOwnedBrowserScope;
   hostTerminalTurn?: HostTerminalCommandScope;
   trustOrigin?: ToolTrustOrigin;
+  /** The turn took in web, extension or agent output (`roundTookExternalContent`), which leaves `trustOrigin` as it is. Read for an allow given over a remote connection. */
+  tookExternalContent?: true;
   approvalSurface?: ApprovalSurface;
   mcpReadOnlyHint?: boolean;
   manualRerun?: boolean;
@@ -1346,10 +1348,10 @@ export class PermissionManager {
   }
 
   // A scheduled wake turn inherits no floor session grant, like the other session allows.
-  private holdsFloorSessionGrant({ sessionId, remoteControllerAuthority, trustOrigin }: PermissionCheckContext): boolean {
+  private holdsFloorSessionGrant({ sessionId, remoteControllerAuthority, trustOrigin, tookExternalContent }: PermissionCheckContext): boolean {
     if (sessionId === undefined || sessionAuthorityWithheld(sessionId, approvalConversationRoot(sessionId))) return false;
     const epoch = getShellContainmentEpoch();
-    return this.floorSessionGrants.get(sessionId) === epoch || ((trustOrigin === undefined || isUntaintedToolTrustOrigin(trustOrigin))
+    return this.floorSessionGrants.get(sessionId) === epoch || (tookExternalContent !== true && (trustOrigin === undefined || isUntaintedToolTrustOrigin(trustOrigin))
       && this.floorSessionGrants.get(shellGrantHolder(sessionId, remoteControllerAuthority)) === epoch);
   }
 
@@ -2522,7 +2524,7 @@ export class PermissionManager {
     const conversationEligible = category === "shell" && source === "builtin" && (toolName === "bash" || toolName === "powershell") &&
       requestedRuleSubject !== undefined && requestedRuleSubject.dialect === toolName && requestedRuleSubject.hostTerminal === undefined &&
       conversationCwd !== undefined && command !== undefined && context.sessionId !== undefined && context.sessionId.length > 0 &&
-      !headless && !unattended && !context.ownerUnattended && (context.remoteControllerAuthority === undefined || isRemoteConnection(context.remoteControllerAuthority)) &&
+      !headless && !unattended && !context.ownerUnattended && (context.remoteControllerAuthority === undefined || (isRemoteConnection(context.remoteControllerAuthority) && context.tookExternalContent !== true)) &&
       context.hostTerminalTurn === undefined && context.userOwnedBrowser === undefined && !context.agentBrowser &&
       (context.trustOrigin === undefined || isUntaintedToolTrustOrigin(context.trustOrigin)) &&
       !sessionAuthorityWithheld(context.sessionId, approvalConversationRoot(context.sessionId)) &&

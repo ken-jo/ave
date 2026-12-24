@@ -427,7 +427,9 @@ come down one stream. Both pass a hidden window of the opened computer
   conversation: no rule and no standing leave to type into a terminal. The connection
   holds that conversation allow (`shellGrantHolder` in the permission manager), so it
   ends with the connection, and only a turn that the person started over it can give
-  or use it. A request that belongs to no
+  or use it. Such a turn loses it with the first web, extension or agent output
+  (`tookExternalContent`, the fact that also closes memory to the turn), and the next
+  one has it again. A request that belongs to no
   conversation, such as a change of the permission mode, asks at the opened computer,
   and so does the start of an extension without isolation. The tile that waits for
   such a card says so, also for input that an MCP server asks for during its turn

@@ -1112,6 +1112,7 @@ export async function authorizeToolInvocation(
           ...(remoteControllerOrigin === undefined
             ? {}
             : { remoteControllerOrigin }),
+          ...(invocationPermissionContext.tookExternalContent === true ? { tookExternalContent: true as const } : {}),
           ...(invocationPermissionContext.remoteControllerAuthority === undefined
             ? {}
             : { remoteControllerAuthority: invocationPermissionContext.remoteControllerAuthority }),

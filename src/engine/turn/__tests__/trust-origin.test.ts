@@ -63,7 +63,7 @@ describe("run trust", () => {
       expect(cell.current).toBe("file-content");
       return cell.replay(list, options, async (use, step) => {
         expect(step.permissionContext).toEqual({
-          ...base, trustOrigin: "file-content", otherPrincipal: true,
+          ...base, trustOrigin: "file-content", otherPrincipal: true, tookExternalContent: true,
         });
         return success(use);
       });
@@ -72,6 +72,8 @@ describe("run trust", () => {
   });
 
   it("snapshots concurrent calls at dispatch and merges late completions into the current origin", async () => {
+    // The script itself can read pages, so none of its calls counts as clean of outside content.
+    const inScript = { ...base, tookExternalContent: true };
     const cell = new RunTrustCell(base.trustOrigin);
     const pendingRead = deferred<ToolResult>();
     const pendingList = deferred<ToolResult>();
@@ -84,7 +86,7 @@ describe("run trust", () => {
       contexts.push(step.permissionContext);
       return pendingList.promise;
     });
-    expect(contexts).toEqual([base, base]);
+    expect(contexts).toEqual([inScript, inScript]);
     expect(contexts[0]).not.toBe(contexts[1]);
     pendingRead.resolve(success(read));
     await first;
@@ -94,7 +96,7 @@ describe("run trust", () => {
     });
     pendingList.resolve(success(list));
     await sibling;
-    expect(contexts).toEqual([base, base]);
+    expect(contexts).toEqual([inScript, inScript]);
     expect(cell.current).toBe("file-content");
     expect(new RunTrustCell(base.trustOrigin).current).toBe("llm-tool-arg");
   });

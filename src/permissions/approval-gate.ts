@@ -424,6 +424,8 @@ export type ApprovalRequestInput = Omit<
   // Host-only: the host-derived subject (command text, dialect, cwd, route) an "Allow for this conversation" answer would hold, and the
   // policy epoch it was offered at. Memory only, this conversation only.
   readonly shellConversationSubject?: string;
+  /** See `ToolPermissionContext.tookExternalContent`. */
+  readonly tookExternalContent?: true;
   readonly shellConversationPolicyEpoch?: string;
   // Host-only: this request types one command into the user's own host terminal. Only the desktop window answers it (no remote, plugin,
   // parked observer or away answer), it is never remembered and offers no rule saves. Set by the
@@ -951,6 +953,7 @@ interface PendingEntry {
   // Remote-controller origin captured with the prompt. Host-only, exactly as it is on ApprovalRequestInput — it is retained here and never sent anywhere, so the rows written long after the request object is gone (decided, timeout, cancelled) can still state where the blocked turn came from.
   remoteControllerOrigin?: RemoteControllerOrigin;
   remoteControllerAuthority?: RemoteControllerAuthority;
+  tookExternalContent?: true;
   toolName: string;
   // Raw host-owned finalized input; never forwarded from this pending entry.
   args: unknown;
@@ -1665,7 +1668,7 @@ export class ApprovalGate implements ApprovalPort {
     const entry = this.pending.get(requestId);
     if (entry === undefined || !isRemoteSurface(surface ?? null) || !runsWithoutIsolation(entry)) return undefined;
     const origin = entry.rendererRequest?.trustOrigin;
-    return isRemoteConnection(entry.remoteControllerAuthority) && (origin === undefined || isUntaintedToolTrustOrigin(origin))
+    return isRemoteConnection(entry.remoteControllerAuthority) && entry.tookExternalContent !== true && (origin === undefined || isUntaintedToolTrustOrigin(origin))
       && (entry.floorSessionGrant !== undefined || entry.shellConversationGrant !== undefined) ? "conversation" : "none";
   }
 
@@ -1826,6 +1829,7 @@ export class ApprovalGate implements ApprovalPort {
       floorSessionAllowed: requestedFloorSessionAllowed,
       floorSessionPolicyEpoch,
       shellConversationSubject,
+      tookExternalContent,
       shellConversationPolicyEpoch,
       hostTerminal,
       hostTerminalAfterExternalContent: _requestedAfterExternalContent,
@@ -2425,6 +2429,7 @@ export class ApprovalGate implements ApprovalPort {
         // Carried from the request, not re-derived: the pending entry outlives the request object and is the only copy the decided/timeout/cancelled rows can read.
         remoteControllerOrigin,
         remoteControllerAuthority,
+        tookExternalContent,
         turnSignal: req.abortSignal,
         presentationSignal: presentation.signal,
         toolName: fullReq.toolName,

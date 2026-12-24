@@ -141,6 +141,8 @@ export class RunTrustCell {
       ...options,
       permissionContext: {
         ...base,
+        // The script itself is an external-content tool, so every call it makes may act on what it read.
+        tookExternalContent: true,
         trustOrigin,
         // The caller already decided the initial principal. Derive new evidence only after an inner advance.
         otherPrincipal: base.otherPrincipal === true || options.approvalReasonPrefix !== undefined ||
