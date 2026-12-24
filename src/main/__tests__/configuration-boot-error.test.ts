@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import Module from "node:module";
 import { join } from "node:path";
 import { runInNewContext } from "node:vm";
 import { dialog } from "electron";
@@ -15,6 +16,7 @@ import { AveHomeConfigurationUntrustedError } from "../../shared/ave-home.js";
 import { LlmProviderSettingsError } from "../../shared/custom-provider.js";
 import { showConfigurationBootError } from "../configuration-boot-error.js";
 import { showProviderSettingsStartupError } from "../provider-settings-startup-error.js";
+import { bootstrapErrorForLog } from "../bootstrap-error-log.js";
 import { EXEC_FAILURE_EXIT_CODE, GUI_BOOT_FAILURE_EXIT_CODE } from "../exec-mode.js";
 
 vi.mock("electron", () => ({ dialog: { showErrorBox: vi.fn() } }));
@@ -27,10 +29,29 @@ const locale = getLocale();
 afterEach(() => {
   vi.mocked(dialog.showErrorBox).mockClear();
   stderr.mockClear();
+  vi.restoreAllMocks();
   vi.unstubAllEnvs();
   _resetForTest();
   setLocale(locale);
 });
+
+/** The record of a failed koffi load, made by the code that opens the home helper. */
+async function nativeCallsBlocked(): Promise<() => unknown> {
+  vi.resetModules();
+  const { lockWindowsExecutable, windowsNativeCallsError } = await import("../../../scripts/lib/windows-locked-executable.mjs");
+  expect(windowsNativeCallsError()).toBeUndefined();
+  const loader = Module as unknown as { _load(request: string, ...rest: unknown[]): unknown };
+  const load = loader._load;
+  vi.spyOn(loader, "_load").mockImplementation((request, ...rest) => {
+    if (request === "koffi") throw Object.assign(new Error("The specified module could not be found."), { code: "ERR_DLOPEN_FAILED" });
+    return load.call(Module, request, ...rest);
+  });
+  // koffi is asked for before anything of Windows itself, so the platform name is all another host needs.
+  const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  expect(() => lockWindowsExecutable("C:\\Ave\\helper.exe")).toThrow("The specified module could not be found.");
+  platform.mockRestore();
+  return windowsNativeCallsError;
+}
 
 function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boolean; cancelled?: boolean } = {}) {
   const source = readFileSync(join(import.meta.dirname, "..", "..", "main.ts"), "utf8");
@@ -74,6 +95,7 @@ function bootstrapFailureHandler(options: { headless?: boolean; quitting?: boole
     showNativeError,
     t,
     retireWindowsDesktopPathFacts,
+    windowsNativeCallsError: (): unknown => undefined,
     require: (path: string) => {
       expect(path).toBe("./main/provider-settings-startup-error.js");
       return { showProviderSettingsStartupError: showProviderError };
@@ -90,13 +112,14 @@ const DESKTOP_BOOT = "./desktop-boot.js";
 const DESKTOP_CONNECTIONS = "./main/desktop-connections.js";
 const IPC_BRIDGE = "./ipc-bridge.js";
 
-function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, splash, preLockHomeUnavailable = false, hostReady, servicesReady }: {
+function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, splash, preLockHomeUnavailable = false, hostReady, servicesReady, windowsNativeCallsError = () => undefined }: {
   recovery?: boolean;
   pendingImport?: typeof DESKTOP_BOOT | typeof DESKTOP_CONNECTIONS | typeof IPC_BRIDGE;
   splash?: Promise<void>;
   preLockHomeUnavailable?: boolean;
   hostReady?: Promise<void>;
   servicesReady?: Promise<void>;
+  windowsNativeCallsError?: () => unknown;
 } = {}) {
   const boot = bootstrapFailureHandler();
   const pending = deferred<Error | undefined>();
@@ -145,7 +168,7 @@ function startDesktopStartup({ recovery = false, pendingImport = IPC_BRIDGE, spl
     loader: "ts", target: "es2022",
   }).code;
   const context = Object.assign(boot.context, {
-    join, loadModule, loadMainStartupDependencies, observeStartupImport, preLockHomeUnavailable, pluginSmokeIds: null,
+    join, loadModule, loadMainStartupDependencies, observeStartupImport, preLockHomeUnavailable, windowsNativeCallsError, pluginSmokeIds: null,
     projectRoot: import.meta.dirname, desktopResourcePath: vi.fn(), installSideBrowserPartitionPolicy: vi.fn(),
     resourceStartupPromise: null, configureNativeWindowCoordinator: vi.fn(), showOrCreateMainWindow: vi.fn(),
     openNewMainWindow: vi.fn(), onLocaleChange: vi.fn(), readStartupLaunchState: () => ({}),
@@ -221,6 +244,21 @@ describe("deferred desktop startup", () => {
     expect(boot.bootstrap).not.toHaveBeenCalled();
     expect(boot.context.log.error).not.toHaveBeenCalled();
     expect(boot.loadInitialMainInterface).not.toHaveBeenCalled();
+  });
+
+  it("names the missing component for a fresh home when koffi does not load", async () => {
+    setLocale("en");
+    const boot = startDesktopStartup({ preLockHomeUnavailable: true, windowsNativeCallsError: await nativeCallsBlocked() });
+    boot.context.bootstrapErrorForLog = bootstrapErrorForLog;
+    await boot.settle();
+    expect(boot.context.log.error).toHaveBeenCalledExactlyOnceWith(
+      { err: expect.objectContaining({ stack: expect.stringContaining("The specified module could not be found.") }) }, "bootstrap failed",
+    );
+    expect(dialog.showErrorBox).toHaveBeenCalledExactlyOnceWith(t("be_main.ipcLoadErrorTitle"), t("be_main.ipcLoadErrorDetail"));
+    expect(boot.context.updateSplashStatus).not.toHaveBeenCalled();
+    expect(boot.context.loadModule).not.toHaveBeenCalled();
+    expect(boot.quit).toHaveBeenCalledOnce();
+    expect(boot.context.process.exitCode).toBe(GUI_BOOT_FAILURE_EXIT_CODE);
   });
 
   it.each([false, true])("registers before opening the renderer (recovery: %s)", async (recovery) => {
@@ -385,6 +423,18 @@ describe("configuration boot refusal", () => {
       presentation.resolve(false);
       await stopped;
     }
+  });
+
+  it("names the missing component for an existing home when koffi does not load", async () => {
+    setLocale("en");
+    const boot = bootstrapFailureHandler();
+    boot.context.windowsNativeCallsError = await nativeCallsBlocked();
+    const error = new AveHomeConfigurationUntrustedError(join(import.meta.dirname, "fixture-home", "config"), "Windows folder classifier could not be opened (ERR_DLOPEN_FAILED).");
+    await boot.handle(error);
+    expect(dialog.showErrorBox).toHaveBeenCalledExactlyOnceWith(t("be_main.ipcLoadErrorTitle"), t("be_main.ipcLoadErrorDetail"));
+    expect(boot.context.log.error).toHaveBeenCalledWith({ err: error }, "bootstrap failed");
+    expect(boot.quit).toHaveBeenCalledOnce();
+    expect(boot.context.process.exitCode).toBe(GUI_BOOT_FAILURE_EXIT_CODE);
   });
 
   it("quits a headless configuration refusal without opening a dialog", async () => {

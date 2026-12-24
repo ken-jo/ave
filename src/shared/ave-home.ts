@@ -1,5 +1,5 @@
 import { retireWindowsDesktopPathFacts, retireWindowsHomePathFacts, withWindowsDesktopPathFacts } from "./windows-boot-path-facts.js";
-import { execFile, spawnSync, type ChildProcess } from "node:child_process";
+import { execFile, type ChildProcess } from "node:child_process";
 import { randomInt } from "node:crypto";
 import { z } from "zod";
 import { TOOL_TIMEOUT_POLICY } from "./tool-timeout-policy.js";
@@ -18,6 +18,7 @@ export { win32SystemBinary } from "./windows-system-path.js";
 import { AVE_HOME_CONFIGURATION_SOURCES_NAME, AVE_HOME_RUNTIME_DIRECTORY, AVE_HOME_TRUST_MANIFEST_NAME, isWindowsHomeRootForeignTraversal, isWindowsWorkspaceForeignWriter, WINDOWS_WORKSPACE_TRUSTED_WRITERS, isWindowsHomeRootSafe } from "./windows-home-boundary.js";
 import { fileIdentityKey } from "../lib/file-identity.js";
 import { openWindowsConfigurationHandles, windowsConfigurationDirectoryEntries, type WindowsConfigurationHandleEntry } from "./windows-configuration-handles.js";
+import { spawnProcessSync } from "./sync-process.js";
 
 export const AVE_HOME_CONFIGURATION_DIRECTORY = "config";
 export const AVE_HOME_CONFIGURATION_MARKER = ".ave-config-migrated";
@@ -908,9 +909,7 @@ function runHomeOperationSync<T>(operation: string, input: string, schema: z.Zod
     assertWindowsNativeHost();
     windowsSystemRoot();
     output = withWindowsPathKindHelper(helper => {
-      const result = spawnSync(helper, [HELPER_ARGUMENT], {
-        input, timeout, windowsHide: true, stdio: ["pipe", "pipe", "pipe"],
-      });
+      const result = spawnProcessSync(helper, [HELPER_ARGUMENT], { input, timeout });
       if (result.error || result.signal || result.status !== 0 || !result.stdout || result.stderr?.length) {
         throw new Error("Windows home helper did not complete");
       }

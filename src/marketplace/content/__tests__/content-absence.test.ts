@@ -175,6 +175,34 @@ describe("content inventory loss", () => {
         expect(await backups()).toEqual([]);
         expect(persistedMarker()).toBeUndefined();
       }));
+
+      // Every update that adds a settings migration has one pending on its first start. That start is not the person's save. The file here
+      // is from before two of the migrations of 0.17.0, as 0.15 and older leave it.
+      it("does not lock a held older home on the first start of this version, and stores the pending migrations once", () => withHome(async () => {
+        await writeSettings({ appliedMigrations: ["system-app-mode-removed"], features: { onboardingCompleted: true } });
+        await skippedDefault();
+        await publishing(null, [current]);
+        const original = readFileSync(settingsFilePath(fixture.root));
+        const commit = vi.spyOn(SettingsService.prototype as unknown as { commit(): Promise<void> }, "commit");
+        try {
+          const held = new SettingsService(options());
+          expect(held.getSavedMarketplaceContentSelection()).toMatchObject({ status: "unavailable", retainedPayload: true });
+          expect(commit).not.toHaveBeenCalled();
+          expect(readFileSync(settingsFilePath(fixture.root))).toEqual(original);
+
+          await publishing(current, [current]);
+          const verified = new SettingsService(options());
+          expect(verified.getSavedMarketplaceContentSelection().status).toBe("verified");
+          expect(commit).toHaveBeenCalledTimes(1);
+          await commit.mock.results[0]?.value;
+          expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).appliedMigrations)
+            .toEqual(expect.arrayContaining(["built-in-default-models-cleared", "fallback-chain-mid-conversation-marked"]));
+          expect(await backups()).toEqual([]);
+          expect(persistedMarker()).toBeUndefined();
+        } finally {
+          commit.mockRestore();
+        }
+      }));
     });
 
     it("names the backup of a readable settings file for recovery, not corruption", () => withHome(async () => {

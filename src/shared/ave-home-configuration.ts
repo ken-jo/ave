@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -13,6 +12,7 @@ import { admitWindowsReparse, isOwnerOnlyDacl, readWindowsDacls, windowsOwnerRul
 import { initialAveHomeTrustManifest } from "./ave-home-trust.js";
 import { assertWindowsNativeHost, decodeWindowsNativeReply } from "./windows-native-host.js";
 import { windowsSystemRoot } from "./windows-system-path.js";
+import { spawnProcessSync } from "./sync-process.js";
 
 const CONFIGURATION_FILES = ["settings.json", "policy.json", "ave-secrets.json"] as const;
 
@@ -387,8 +387,8 @@ function windowsConfigurationRequest(home: string, commit?: { documents: string[
     });
     const output = withWindowsPathKindHelper(helper => {
       // Keep the verified image pinned through exit. The previous synchronous launch had no explicit deadline.
-      const result = spawnSync(helper, ["--commit-home-config-v1"], {
-        input, windowsHide: true, stdio: ["pipe", "pipe", "ignore"],
+      const result = spawnProcessSync(helper, ["--commit-home-config-v1"], {
+        input, ignoreStderr: true,
       });
       if (result.error || result.status !== 0 || result.signal || !result.stdout) {
         throw new Error("Configuration helper did not complete");
