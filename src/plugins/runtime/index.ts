@@ -5196,7 +5196,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
 
   /** An extension may start its workers only at its own start, so the kept version starts once more, after the refused update let go. */
   private async bringWorkersBack(pluginId: string, incumbent: LoadedPlugin, starts: PluginWorkerStarts): Promise<void> {
-    if (!starts.idle || this.isShuttingDown() || this.plugins.get(pluginId) !== incumbent || this.inactivePluginIds.has(pluginId)) return;
+    if (!starts.idle || this.plugins.get(pluginId) !== incumbent) return;
     await this.outsideOperations(() => this.restartPlugin(pluginId, { skipPreparation: true }));
   }
 

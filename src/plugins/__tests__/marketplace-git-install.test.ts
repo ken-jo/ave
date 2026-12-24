@@ -396,7 +396,8 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
   it("reports an extension that is still in use and keeps its installed version", async () => {
     await install(plan("1.0.0"));
     const held = async () => { throw new PluginUpdateHeldError("worker"); };
-    await expect(install(plan("2.0.0"), staged(plan("2.0.0")), held)).rejects.toMatchObject({
+    const next = plan("2.0.0");
+    await expect(install(next, staged(next), held)).rejects.toMatchObject({
       code: "PACKAGE_IN_USE", detail: { reason: "worker", name: "Alpha" },
     });
     expect(JSON.parse(await readFile(join(pluginsDir, "alpha", "plugin.json"), "utf8"))).toMatchObject({ version: "1.0.0" });

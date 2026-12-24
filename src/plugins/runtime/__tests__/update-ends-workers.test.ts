@@ -27,17 +27,21 @@ function handWorker() {
   return { stop: vi.fn(), onExit: (listener: () => void) => { void ended.then(listener); }, confirmEnd };
 }
 
+type WorkerStart = NonNullable<PluginHostApiIncarnation["runWorkerStart"]>;
+/** The time limits of the update pass only when the test says so. */
+const LIMITS_BY_HAND = { toFake: ["setTimeout", "clearTimeout"] } satisfies Parameters<typeof vi.useFakeTimers>[0];
+
 describe("PluginRuntime — an update of an extension with workers", () => {
   let testDir: string;
   let installed: string;
-  let incarnations: PluginHostApiIncarnation[];
+  /** Starts a worker through the newest instance the host built. */
+  let newestWorkerStart: WorkerStart;
   /** Version of every extension instance the host built. */
   let built: string[];
 
   beforeEach(() => {
     testDir = mkdtempSync(join(tmpdir(), "ave-update-workers-"));
     installed = join(testDir, "plugins", ID);
-    incarnations = [];
     built = [];
   });
 
@@ -73,7 +77,8 @@ describe("PluginRuntime — an update of an extension with workers", () => {
     const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot }, {
       installReceiptCacheRoot: testDir,
       createHostApi: (id, manifest, dataDir, incarnation) => {
-        incarnations.push(incarnation);
+        if (!incarnation.runWorkerStart) throw new Error("the host built an extension without worker starts");
+        newestWorkerStart = incarnation.runWorkerStart;
         built.push(manifest.version);
         return createNoopHostApiForTests(id, manifest, dataDir);
       },
@@ -110,28 +115,26 @@ describe("PluginRuntime — an update of an extension with workers", () => {
     await writeFile(registryPath, JSON.stringify({ version: 1, plugins: [{ id: ID, manifestPath: `${ID}/plugin.json`, ...first.registryEntry }] }));
     const { runtime, lifecycle } = makeRuntime();
     await runtime.startAll();
-    const old = incarnations.at(-1)!;
+    const oldWorkerStart = newestWorkerStart;
 
     const staged = join(testDir, "staged");
     const second = await writeVersion(staged, "2.0.0");
-    const move = vi.fn(async () => {
+    const moveFolder = async () => {
       await rename(installed, `${installed}.old`);
       await rename(staged, installed);
       await writeInstallReceipt(testDir, second.receipt);
-    });
+    };
+    const move = vi.fn(moveFolder);
     const update = () => runtime.activatePreparedArtifact({
       installId: ID, pluginRoot: staged, manifest: flattenAgentPluginsManifest(second.document),
       receiptRaw: JSON.stringify(second.receipt), registryEntry: second.registryEntry, durableCommit: move,
     });
-    const startWorker = <T extends { stop(): void; onExit(listener: () => void): void }>(worker: T) => old.runWorkerStart!(async () => worker);
-    return { runtime, lifecycle, again: () => makeRuntime().runtime, move, update, old, startWorker, version: () => runtime.call("held_folder_version") };
+    const startWorker = <T extends { stop(): void; onExit(listener: () => void): void }>(worker: T) => oldWorkerStart(async () => worker);
+    return { runtime, lifecycle, again: () => makeRuntime().runtime, move, moveFolder, update, oldWorkerStart, startWorker, version: () => runtime.call("held_folder_version") };
   }
 
-  /** From here on the update's time limits pass only when the test says so. */
-  const holdTime = () => { vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }); };
-
   it("waits for the end of a worker that holds the folder, then moves it", async () => {
-    const { move, update, startWorker, version } = await start();
+    const { move, moveFolder, update, startWorker, version } = await start();
     const child = spawn(process.execPath, ["-e", "require('fs').openSync('entry.mjs', 'r'); console.log('up'); setInterval(() => {}, 1000)"],
       { cwd: installed, stdio: ["ignore", "pipe", "ignore"] });
     try {
@@ -139,10 +142,9 @@ describe("PluginRuntime — an update of an extension with workers", () => {
       // The end comes well after the request for it.
       await startWorker({ stop: () => { setTimeout(() => child.kill(), 300); }, onExit: (listener) => { child.once("exit", listener); } });
       let aliveAtMove: boolean | undefined;
-      const rename = move.getMockImplementation()!;
       move.mockImplementation(async () => {
         aliveAtMove = child.exitCode === null && child.signalCode === null;
-        await rename();
+        await moveFolder();
       });
       await (await update()).completion;
       expect(aliveAtMove).toBe(false);
@@ -156,7 +158,7 @@ describe("PluginRuntime — an update of an extension with workers", () => {
   it("moves nothing when a worker does not end, and the old version can start workers again", async () => {
     const { move, update, startWorker, version } = await start();
     const stuck = handWorker();
-    const stopping = new Promise<void>((resolve) => { stuck.stop.mockImplementationOnce(() => { holdTime(); resolve(); }); });
+    const stopping = new Promise<void>((resolve) => { stuck.stop.mockImplementationOnce(() => { vi.useFakeTimers(LIMITS_BY_HAND); resolve(); }); });
     await startWorker(stuck);
     const refused = expect(update()).rejects.toMatchObject({ reason: "worker" });
     await stopping;
@@ -173,11 +175,11 @@ describe("PluginRuntime — an update of an extension with workers", () => {
   }, 30_000);
 
   it("ends a worker whose start is not finished yet", async () => {
-    const { lifecycle, move, update, old } = await start();
+    const { lifecycle, move, update, oldWorkerStart } = await start();
     const worker = handWorker();
     worker.stop.mockImplementation(worker.confirmEnd);
     let ready!: () => void;
-    const starting = old.runWorkerStart!(() => new Promise<typeof worker>((resolve) => { ready = () => resolve(worker); }));
+    const starting = oldWorkerStart(() => new Promise<typeof worker>((resolve) => { ready = () => resolve(worker); }));
     move.mockImplementation(async () => { throw new Error("stop here"); });
     const paused = vi.spyOn(lifecycle, "pauseRestartAdmission");
     const refused = expect(update()).rejects.toThrow("stop here");
@@ -187,7 +189,7 @@ describe("PluginRuntime — an update of an extension with workers", () => {
     ready();
     await starting;
     await refused;
-    expect(worker.stop.mock.invocationCallOrder[0]).toBeLessThan(move.mock.invocationCallOrder[0]!);
+    expect(worker.stop).toHaveBeenCalledBefore(move);
   }, 30_000);
 
   it("refuses while a call still runs, without touching the worker", async () => {
@@ -197,7 +199,7 @@ describe("PluginRuntime — an update of an extension with workers", () => {
     const call = await lifecycle.acquire(ID);
     const pause = lifecycle.pauseRestartAdmission.bind(lifecycle);
     const waiting = new Promise<void>((resolve) => {
-      vi.spyOn(lifecycle, "pauseRestartAdmission").mockImplementationOnce((...args) => { holdTime(); resolve(); return pause(...args); });
+      vi.spyOn(lifecycle, "pauseRestartAdmission").mockImplementationOnce((...args) => { vi.useFakeTimers(LIMITS_BY_HAND); resolve(); return pause(...args); });
     });
     const refused = expect(update()).rejects.toMatchObject({ reason: "call" });
     await waiting;
@@ -223,7 +225,7 @@ describe("PluginRuntime — an update of an extension with workers", () => {
     expect(worker.stop).not.toHaveBeenCalled();
     call.release();
     await (await updated).completion;
-    expect(worker.stop.mock.invocationCallOrder[0]).toBeLessThan(move.mock.invocationCallOrder[0]!);
+    expect(worker.stop).toHaveBeenCalledBefore(move);
   }, 30_000);
 
   it("keeps the old version and lets its waiting worker start when the move fails for another reason", async () => {
@@ -244,6 +246,9 @@ describe("PluginRuntime — an update of an extension with workers", () => {
     expect(worker.stop).toHaveBeenCalledOnce();
     expect(startedAtMove).toBe(false);
     await next;
+    // The extension has a worker again, so it is not started once more.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(built).toEqual(["1.0.0", "2.0.0"]);
     await expect(version()).resolves.toBe("1.0.0");
   }, 30_000);
 
@@ -262,14 +267,14 @@ describe("PluginRuntime — an update of an extension with workers", () => {
     expect(builtUnderLock).toBe(2);
     await vi.waitFor(() => expect(built).toEqual(["1.0.0", "2.0.0", "1.0.0"]), { timeout: 10_000 });
     await vi.waitFor(async () => { await expect(version()).resolves.toBe("1.0.0"); }, { timeout: 10_000 });
-    await incarnations.at(-1)!.runWorkerStart!(async () => worker);
+    await newestWorkerStart(async () => worker);
   }, 30_000);
 
   /** An update refused because the worker did not end in time. */
   async function refusedByWorker() {
     const started = await start();
     const stuck = handWorker();
-    const stopping = new Promise<void>((resolve) => { stuck.stop.mockImplementationOnce(() => { holdTime(); resolve(); }); });
+    const stopping = new Promise<void>((resolve) => { stuck.stop.mockImplementationOnce(() => { vi.useFakeTimers(LIMITS_BY_HAND); resolve(); }); });
     await started.startWorker(stuck);
     const refused = expect(started.update()).rejects.toMatchObject({ reason: "worker" });
     await stopping;
@@ -286,6 +291,15 @@ describe("PluginRuntime — an update of an extension with workers", () => {
     stuck.confirmEnd();
     await vi.waitFor(() => expect(built).toEqual(["1.0.0", "2.0.0", "1.0.0"]), { timeout: 10_000 });
     await vi.waitFor(async () => { await expect(version()).resolves.toBe("1.0.0"); }, { timeout: 10_000 });
+  }, 30_000);
+
+  it("leaves an extension alone that was already started again before the worker ended", async () => {
+    const { runtime, stuck } = await refusedByWorker();
+    await runtime.restartPlugin(ID, { skipPreparation: true });
+    expect(built).toEqual(["1.0.0", "2.0.0", "1.0.0"]);
+    stuck.confirmEnd();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(built).toEqual(["1.0.0", "2.0.0", "1.0.0"]);
   }, 30_000);
 
   it("starts nothing when the person switched the extension off before the worker ended", async () => {
@@ -314,13 +328,12 @@ describe("PluginRuntime — an update of an extension with workers", () => {
   }, 30_000);
 
   it("refuses a worker start of the old version that waited while the new one took over", async () => {
-    const { move, update, old, version } = await start();
+    const { move, moveFolder, update, oldWorkerStart, version } = await start();
     const start2 = vi.fn(async () => handWorker());
     let waited!: Promise<unknown>;
-    const rename = move.getMockImplementation()!;
     move.mockImplementation(async () => {
-      waited = old.runWorkerStart!(start2).catch((error: unknown) => error);
-      await rename();
+      waited = oldWorkerStart(start2).catch((error: unknown) => error);
+      await moveFolder();
     });
     await (await update()).completion;
     expect(await waited).toMatchObject({ code: "plugin-restarting" });

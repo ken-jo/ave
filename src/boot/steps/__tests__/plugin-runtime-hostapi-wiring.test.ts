@@ -1198,7 +1198,7 @@ describe("HostApi incarnation authority", () => {
     });
     const disposers: Array<() => void> = [];
     let active = true;
-    const runWorkerStart = vi.fn(<T>(start: () => Promise<T>) => start());
+    let workerStarts = 0;
     const createHostApi = await initAndGetFactory(settings);
     const api = createHostApi(
       "plugin-a",
@@ -1207,7 +1207,10 @@ describe("HostApi incarnation authority", () => {
       {
         registerDisposer: (dispose) => disposers.push(dispose),
         trackOperation: <T>(operation: Promise<T>) => operation,
-        runWorkerStart,
+        runWorkerStart: (start) => {
+          workerStarts += 1;
+          return start();
+        },
         isActive: () => active,
         isLifecycleHookActive: () => false,
       },
@@ -1227,7 +1230,7 @@ describe("HostApi incarnation authority", () => {
     });
     if (worker.control !== "output-only-v1") throw new Error("expected an output-only handle");
     // An update holds back and ends the workers that start through the incarnation.
-    expect(runWorkerStart).toHaveBeenCalledOnce();
+    expect(workerStarts).toBe(1);
     const stdoutListener = vi.fn();
     const stderrListener = vi.fn();
     const exitListener = vi.fn();
