@@ -5,7 +5,7 @@ import { resolveAddFormats, resolveAjv, type AjvCtor } from "../../plugins/confi
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { parseStrictJsonText } from "../../shared/strict-json.js";
 import { describeNonJson } from "../../shared/json-representable.js";
-import { isChatSendInputOrigin } from "../../shared/chat-origin.js";
+import { isChatSendInputOrigin, isRemoteUserOrigin } from "../../shared/chat-origin.js";
 import { isStagedTurnSource } from "../../shared/staged-origins.js";
 import { isValidSessionId } from "../../shared/session-id.js";
 import { isValidToolUseId } from "../../shared/tool-use-id.js";
@@ -91,8 +91,8 @@ export function createRecentlyDeniedReplayResolver(deps: RecentlyDeniedReplayDep
   return async (entry: RecentlyDeniedEntry) => {
     const unavailable = { ok: false, error: "rerun-unavailable" } as const;
     const ref = normalizeRecentlyDeniedInvocationRef(entry.invocationRef);
-    if (!ref?.replayOrigin || ref.replayOrigin.remoteController || ref.replayOrigin.trustOrigin === "tailnet-surface"
-      || ref.replayOrigin.trustOrigin === "platform-bridge" || !isValidSessionId(entry.sessionId)) return unavailable;
+    if (!ref?.replayOrigin || ref.replayOrigin.remoteController || isRemoteUserOrigin(ref.replayOrigin.trustOrigin)
+      || !isValidSessionId(entry.sessionId)) return unavailable;
     let input: Record<string, unknown>;
     let cwd: string;
     try {

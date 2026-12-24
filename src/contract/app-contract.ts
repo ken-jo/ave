@@ -292,6 +292,24 @@ export const CHANNELS = {
     // Main → renderer only. Carries no data; consumers pull a fresh safe snapshot.
     changed: "ave:tailnet-sharing:changed",
   },
+  // Local-owner-only pairing of the owner's own computers. INTERNAL for the same reasons as tailnetSharing.
+  ownComputers: {
+    snapshot: "ave:own-computers:snapshot",
+    ask: "ave:own-computers:ask",
+    cancel: "ave:own-computers:cancel",
+    allow: "ave:own-computers:allow",
+    decline: "ave:own-computers:decline",
+    cut: "ave:own-computers:cut",
+    // Which paired computer may hand work to this one, and in which folders.
+    allowWork: "ave:own-computers:allow-work",
+    endWork: "ave:own-computers:end-work",
+    // Jobs handed over from here.
+    sendJob: "ave:own-computers:send-job",
+    readSentJob: "ave:own-computers:read-sent-job",
+    stopSentJob: "ave:own-computers:stop-sent-job",
+    // Main → renderer only. Carries no data.
+    changed: "ave:own-computers:changed",
+  },
   // Local-owner-only Tailnet observer configuration. INTERNAL for the same
   // reasons as tailnetSharing: `apply` decides whether a listener comes up at
   // all, which capability key authorizes it, and whether remote control and the
@@ -337,6 +355,17 @@ export const CHANNELS = {
     status: "ave:cli-command:status",
     install: "ave:cli-command:install",
     remove: "ave:cli-command:remove",
+  },
+  // Local-owner-only link sharing of one artifact. INTERNAL: it opens a public address, so only a click in the app window may
+  // drive it; no Local API, CLI, MCP or tailnet caller, tool or rendered page can.
+  artifactShare: {
+    snapshot: "ave:artifact-share:snapshot",
+    start: "ave:artifact-share:start",
+    stop: "ave:artifact-share:stop",
+    stopOther: "ave:artifact-share:stop-other",
+    ngrokInstalled: "ave:artifact-share:ngrok-installed",
+    // Main → renderer only. Carries no data; the window reads a fresh snapshot.
+    changed: "ave:artifact-share:changed",
   },
   // Local-owner-only arming of the desk-armed away answerer. INTERNAL for the
   // same reasons as the two above, and additionally because arming is the one
@@ -1012,6 +1041,16 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.tailnetSharing.createCurrentConversationShare]: "required",
   [CHANNELS.tailnetSharing.revokeShare]: "required",
   [CHANNELS.tailnetSharing.revokePairing]: "required",
+  [CHANNELS.ownComputers.ask]: "required",
+  [CHANNELS.ownComputers.cancel]: "required",
+  [CHANNELS.ownComputers.allow]: "required",
+  [CHANNELS.ownComputers.decline]: "required",
+  [CHANNELS.ownComputers.cut]: "required",
+  [CHANNELS.ownComputers.allowWork]: "required",
+  [CHANNELS.ownComputers.endWork]: "required",
+  // Only text the person sends counts as theirs on the other computer.
+  [CHANNELS.ownComputers.sendJob]: "required",
+  [CHANNELS.ownComputers.stopSentJob]: "required",
   // Enabling the observer, moving its port, or widening its scope is an owner
   // decision made at this keyboard, exactly like a share.
   [CHANNELS.tailnetObserver.apply]: "required",
@@ -1036,6 +1075,9 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   // Installing or removing the `ave` command changes the user PATH: same rule.
   [CHANNELS.cliCommand.install]: "required",
   [CHANNELS.cliCommand.remove]: "required",
+  // Opening a public address: same rule. Stopping one's own share needs no gesture.
+  [CHANNELS.artifactShare.start]: "required",
+  [CHANNELS.artifactShare.stopOther]: "required",
   // Steering or stopping a running work-board execution is the local user's
   // own action (permission-decision-tree.md S→T): a consumed keyboard gesture,
   // refused without one rather than downgraded to another principal.

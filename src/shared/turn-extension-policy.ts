@@ -66,7 +66,9 @@ export function resolveTurnExtensionPolicy(
 }
 
 const isUnattended = (policy: TurnExtensionPolicy | undefined): boolean => policy !== undefined
-  && (policy.headless === true || policy.ownerUnattended === true || policy.unattendedStage === true || policy.startedUnattended === true);
+  && (policy.headless === true || policy.ownerUnattended === true || policy.unattendedStage === true || policy.startedUnattended === true
+    // Handed over from another computer: whoever wrote it is not here.
+    || policy.remoteControllerAuthority?.kind === "own-computer");
 
 /** Whether nobody attends the running turn: it, or the one that started it, is headless, unattended or a schedule in an open conversation. */
 export const isUnattendedTurn = (sessionId: string): boolean =>

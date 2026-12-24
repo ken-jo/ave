@@ -1,7 +1,7 @@
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
-import { isUserKeyboardOrigin } from "../../shared/chat-origin.js";
+import { isRemoteUserOrigin, isUserKeyboardOrigin } from "../../shared/chat-origin.js";
 import { stagedOriginForInput } from "../../shared/staged-origins.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
@@ -31,7 +31,7 @@ export function initialToolTrustOrigin(inputOrigin: ChatInputOrigin, turnInput: 
     return "agent-message";
   }
   // Preserve staged-origin provenance through tools; it never becomes keyboard-authored input.
-  if (inputOrigin === "surface-user" || inputOrigin === "tailnet-surface" || inputOrigin === "platform-bridge") {
+  if (inputOrigin === "surface-user" || isRemoteUserOrigin(inputOrigin)) {
     return inputOrigin;
   }
   // Resolve registered origins centrally so newly added kinds cannot default to untainted arguments.
@@ -257,6 +257,21 @@ export function externalSourceOf(
 /** The producer lookup over a session history, through the same row lookup the chunk reader uses. */
 export function toolResultProducerIn(messages: readonly GenericMessage[]): ToolResultProducer {
   return (toolUseId) => toolResultRowsWithId(messages, toolUseId).map((row) => row.toolName);
+}
+
+/**
+ * Whether what came before the running turn may hold outside content: an external-content call or an attachment in any earlier turn, or
+ * a summary, which no longer tells. The running turn has its own record. No permission and no memory rule reads this.
+ */
+export function earlierTurnsMayHoldOutsideContent(
+  messages: readonly GenericMessage[],
+  findTool: (name: string) => Tool | undefined,
+): boolean {
+  if (messages.some((message) => message.meta?.compactBoundary === true)) return true;
+  const producerOf = toolResultProducerIn(messages);
+  return messages.slice(0, Math.max(0, messages.findLastIndex(isTurnStartMessage))).some((message) =>
+    message.role === "assistant" ? message.toolCalls?.some((call) => callTookExternalContent(call, findTool, producerOf)) === true
+      : message.role === "user" && Array.isArray(message.content));
 }
 
 /**

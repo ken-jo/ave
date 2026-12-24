@@ -42,11 +42,13 @@ import { serializePermissionJudgeSettingsPatch, type PermissionJudgeSettings } f
 import { mcpApiSurface } from "./mcp-api-surface.js";
 import { buildTelegramConnectionApiSurface } from "./telegram-connection-api-surface.js";
 import { buildCliCommandApiSurface } from "./cli-command-api-surface.js";
+import { buildArtifactShareApiSurface } from "./artifact-share-api-surface.js";
 import { buildTailnetObserverApiSurface } from "./tailnet-observer-api-surface.js";
 import { buildGitMarketplaceApiSurface } from "./git-marketplace-api-surface.js";
 import { buildPluginStudioApiSurface } from "./plugin-studio-api-surface.js";
 import { buildGitRuntimeApiSurface } from "./git-runtime-api-surface.js";
 import { buildInstalledContentApiSurface } from "./installed-content-api-surface.js";
+import { buildOwnComputersApiSurface } from "./own-computers-api-surface.js";
 import { buildTailnetSharingApiSurface } from "./tailnet-sharing-api-surface.js";
 import { buildDocumentEngineApiSurface } from "./document-engine-api-surface.js";
 import { buildLocalModelsApiSurface } from "./local-models-api-surface.js";
@@ -200,6 +202,7 @@ export function buildInternalApiSurface() {
     action: invokeRemoteA2AAction,
   },
   tailnetSharing: buildTailnetSharingApiSurface(),
+  ownComputers: buildOwnComputersApiSurface(),
   tailnetObserver: buildTailnetObserverApiSurface(),
   gitRuntime: buildGitRuntimeApiSurface(),
   gitMarketplace: buildGitMarketplaceApiSurface(),
@@ -207,6 +210,7 @@ export function buildInternalApiSurface() {
   installedContent: buildInstalledContentApiSurface(),
   telegramConnection: buildTelegramConnectionApiSurface(),
   cliCommand: buildCliCommandApiSurface(),
+  artifactShare: buildArtifactShareApiSurface(),
   documentEngine: buildDocumentEngineApiSurface(),
   localModels: buildLocalModelsApiSurface(),
   onSubscriptionRuntimeStatusUpdated: (

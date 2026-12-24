@@ -23,7 +23,7 @@ import { isUserTurnMessage, type GenericMessage, type LLMProvider, type LLMVendo
 import { selectAssistantWireThinkingBlocks } from "../llm/assistant-wire-content.js";
 import { takeReadPointer } from "../../tools/file-read-state.js";
 import { claudeThinkingIsAdaptive } from "../llm/thinking-route.js";
-import type { ChatInputOrigin } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, type ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { PermissionReviewEvent } from "../../shared/permission-review-status.js";
 import type { ToolTrustOrigin } from "../../tools/types.js";
 import type { RequestAnchor } from "../../tools/pipeline/rationale-control.js";
@@ -55,7 +55,7 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
-import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
+import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
 import { compactRearmGrowth, contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
@@ -1969,6 +1969,7 @@ export async function queryLoop(
           stubbedOnWire: !toolResultContentReachesWire(resultMeta),
           attached: attachedDirectoryInstructions,
           gitIgnoreVerdicts: self.gitIgnoreVerdicts,
+          folderOnly: isOwnComputerJob(bounds?.remoteControllerAuthority),
           toolResultTokenCap: turnToolResultTokenCap,
         });
         const pointerTo = toolUse?.name === "read_file" && tr.is_error !== true
@@ -2027,6 +2028,7 @@ export async function queryLoop(
           // A caller that does not report the turn's taint gets no memory writes.
           memoryWriteTainted: bounds.isMemoryWriteTainted ? bounds.isMemoryWriteTainted() : true,
           ...(bounds.isMemoryExternalToolResult?.() === true ? { memoryExternalToolResult: true as const } : {}),
+          earlierOutsideContent: () => earlierTurnsMayHoldOutsideContent(self.history.getMessages(), (name) => self.deps.toolRegistry.findByName(name)),
           supportsA2AParentDelivery: self.deps.supportsA2AParentDelivery === true,
           approvalReasonPrefix: activeApprovalReasonPrefix,
           // Pass the turn abort signal so blocking tools honor user stop.
@@ -2278,7 +2280,11 @@ export async function queryLoop(
       }
 
       bounds.stuckWatch?.toolResults(toolUsesForExecutor, toolResults);
-      refusedToolCalls += toolResults.filter(result => result.hostRefused).length;
+      for (const [index, result] of toolResults.entries()) {
+        if (!result.hostRefused) continue;
+        refusedToolCalls += 1;
+        callbacks?.onToolRefused?.(toolUsesForExecutor[index]?.name ?? "");
+      }
       toolErrorsRun += toolResults.filter((tr) => tr.is_error === true).length;
 
       // Synthetic terminal results have no invocation callback; completed calls are already stored.

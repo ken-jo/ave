@@ -52,6 +52,7 @@ import type {
   SubscriptionRuntimeStatusUpdatedEvent,
 } from "../../shared/subscription-runtime.js";
 import type { ChatSendInputOrigin, ChatSendOptions } from "../../shared/chat-origin.js";
+import type { OwnComputersApi } from "../../shared/own-computers.js";
 import type { TailnetSharingOwnerApi } from "../../shared/tailnet-sharing.js";
 import type { TailnetObserverConfigApi } from "../../shared/tailnet-observer-config.js";
 import type { GitMarketplaceApi, PackageUpdateView } from "../../shared/git-marketplace.js";
@@ -61,6 +62,7 @@ import type { GitRuntimeApi } from "../../shared/git-runtime.js";
 import type { InstalledContentApi } from "../../shared/installed-content.js";
 import type { TelegramConnectionOwnerApi } from "../../shared/telegram-connection.js";
 import type { CliCommandApi } from "../../shared/cli-command.js";
+import type { ArtifactShareApi } from "../../shared/artifact-share.js";
 import type { RolePreset } from "../../data/role-presets.js";
 import type {
   AssistantAgentSummary,
@@ -438,6 +440,7 @@ export type AvePreloadApi = {
     action: RemoteA2AActionCall;
   };
   tailnetSharing: TailnetSharingOwnerApi;
+  ownComputers: OwnComputersApi;
   tailnetObserver: TailnetObserverConfigApi;
   /** Git marketplace runtime: status, managed install, install progress. */
   gitRuntime: GitRuntimeApi;
@@ -449,6 +452,8 @@ export type AvePreloadApi = {
   telegramConnection: TelegramConnectionOwnerApi;
   /** Settings › Local API: install or remove the `ave` command. */
   cliCommand: CliCommandApi;
+  /** Share an artifact by link. */
+  artifactShare: ArtifactShareApi;
 
   notifyPluginTheme: (payload: {
     bundleId: string;

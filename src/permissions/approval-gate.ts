@@ -6,7 +6,7 @@ import { HostExitAbortError, isHostExitAbort } from "../shared/host-exit-abort.j
 import { browserOrigin } from "../shared/browser-tools.js";
 import { extensionStartApprovalRows, isBrowserSiteChoice, isExtensionStartChoices, type BrowserSiteChoice, type ExtensionStartChoice } from "../shared/permissions-events.js";
 import { aveHome, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
-import { isRemoteControllerBoundToSession, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
+import { isRemoteControllerBoundToSession, isRemoteUserOrigin, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { isApprovalRendererUnresponsive, observeApprovalOwnerRelease, registeredSurface, isSurfaceAttached, sameSurface, type SurfaceRef, type WorkBoardApprovalProject } from "./approval-surface-registry.js";
 import { APPROVAL_SETTLED_CHANNEL } from "../contract/app-contract.js";
@@ -251,6 +251,8 @@ export interface ApprovalRequest {
   toolUseId?: string;
   // Display-only title derived from host-tracked child provenance.
   requestingAgentTitle?: string;
+  /** The other computer of the owner whose job asks, from its host-checked authority. Display-only. */
+  requestingComputer?: string;
   // Host-derived from the run engine's membership record, present iff a template run's stage session asked: the stage whose approval lane
   // draws this card, and whether "Allow for this run" may be recorded for it (an attended run, and a card that may be remembered for
   // its session). Display-only: the record handler checks the membership and the request again. Never an approval capability.
@@ -385,7 +387,7 @@ export function signApprovalRequest(
 // Input accepted by ApprovalGate.requestAndWait before the host seals nonce/HMAC and derives the renderer-facing `requireExplicit` field. `forceExplicit` is deliberately one-way: callers can only make a prompt stricter than the current policy, never relax it. It is used by execution routes whose substrate requires per-invocation, affirmative consent.
 export type ApprovalRequestInput = Omit<
   ApprovalRequest,
-  "requireExplicit" | "humanOnlyFloor" | "manualRerunApproval" | "explicitAskRule" | "executionPlan" | "persistentAllowAllowed" | "exactRecordAllowed" | "persistentApprovalCwd" | "shellRule" | "hostTerminalAfterExternalContent" | "homeFolderRefused" | "requestingAgentTitle" | "runStage" | "workBoardProjectApproval" | "readjudication" | "requestedOutputCard"
+  "requireExplicit" | "humanOnlyFloor" | "manualRerunApproval" | "explicitAskRule" | "executionPlan" | "persistentAllowAllowed" | "exactRecordAllowed" | "persistentApprovalCwd" | "shellRule" | "hostTerminalAfterExternalContent" | "homeFolderRefused" | "requestingAgentTitle" | "requestingComputer" | "runStage" | "workBoardProjectApproval" | "readjudication" | "requestedOutputCard"
 > & {
   // Host-only: the tool call this card asks about. Its accepted answer is bound to it and never sent to the renderer.
   readonly invocationToolUseId?: string;
@@ -1066,6 +1068,7 @@ const REMOTE_CONTROLLER_ORIGIN_AUDIT_TOKENS: Record<
 > = {
   "tailnet-controller": "tailnet-controller",
   "platform-bridge": "platform-bridge",
+  "own-computer": "own-computer",
 };
 
 // Audit token for an approval no remote controller stands behind.
@@ -1779,6 +1782,7 @@ export class ApprovalGate implements ApprovalPort {
       onSettled,
       childProvenance,
       requestingAgentTitle: _requestedAgentTitle,
+      requestingComputer: _requestedComputer,
       runStage: _requestedRunStage,
       workBoardProjectApproval: _requestedProjectApproval,
       requestedOutputCard: _requestedOutputCard,
@@ -1793,7 +1797,7 @@ export class ApprovalGate implements ApprovalPort {
       gitBashRuleEnvironment,
       invocationToolUseId,
       ...request
-    } = req as ApprovalRequestInput & { humanOnlyFloor?: unknown; manualRerunApproval?: unknown; hostTerminalAfterExternalContent?: unknown; homeFolderRefused?: unknown; requestingAgentTitle?: unknown; runStage?: unknown; workBoardProjectApproval?: unknown; readjudication?: unknown; requestedOutputCard?: unknown };
+    } = req as ApprovalRequestInput & { humanOnlyFloor?: unknown; requestingComputer?: unknown; manualRerunApproval?: unknown; hostTerminalAfterExternalContent?: unknown; homeFolderRefused?: unknown; requestingAgentTitle?: unknown; runStage?: unknown; workBoardProjectApproval?: unknown; readjudication?: unknown; requestedOutputCard?: unknown };
     if (toolApprovalWait !== undefined && !isIssuedToolApprovalWait(toolApprovalWait)) {
       return rejectBeforeAnswer("Approval execution budget was not issued by the host");
     }
@@ -1953,7 +1957,7 @@ export class ApprovalGate implements ApprovalPort {
     const gitBashHost = isGitBashHostPlan(executionPlanAudit);
     if (gitBashHost && (this.isHeadlessExec || req.evaluationContext?.headless ||
         (ownerUnattended || turnExtensionPolicyContext.getStore()?.withholdSessionAuthority === true) && !this.hasToolApprovalRecipient(req.sessionId) ||
-        remoteControllerAuthority !== undefined || req.trustOrigin === "tailnet-surface" || req.trustOrigin === "platform-bridge")) {
+        remoteControllerAuthority !== undefined || isRemoteUserOrigin(req.trustOrigin))) {
       return rejectBeforeAnswer(NO_APPROVER_MESSAGE, request, executionPlanAudit);
     }
     const gitBashPlan = gitBashHost ? oneShotPermitBinding?.plan : undefined;
@@ -2104,6 +2108,7 @@ export class ApprovalGate implements ApprovalPort {
       ...(runStage === undefined ? {} : { runStage }),
       ...(readjudication === undefined ? {} : { args: JSON.parse(exactCanonicalStringify(req.args)) }),
       ...(requestingAgentTitle === undefined ? {} : { requestingAgentTitle: maskSensitiveData(requestingAgentTitle).masked.slice(0, 240) }),
+      ...(remoteControllerAuthority?.kind === "own-computer" ? { requestingComputer: remoteControllerAuthority.computer } : {}),
       ...(hostTerminal?.afterExternalContent === true ? { hostTerminalAfterExternalContent: true as const } : {}),
       ...(isAveHomeConfigurationRefused(aveHome()) ? { homeFolderRefused: true as const } : {}),
       ...(userOwnedSurface === undefined ? {} : { userOwnedSurface }),

@@ -82,6 +82,7 @@
       "src/ipc/domains/__tests__/cli-command.test.ts",
       "src/ipc/domains/__tests__/preview-document.test.ts",
       "src/main/__tests__/codex-conversation-runtime.test.ts",
+      "src/main/__tests__/ngrok-tunnel.test.ts",
       "src/main/__tests__/process-group-reaper.test.ts",
       "src/main/__tests__/windows-program-lookup.test.ts",
       "src/main/browser/__tests__/browser-actions.test.ts",

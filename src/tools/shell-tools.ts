@@ -166,7 +166,7 @@ import { attachHostShellControlChannel, authorizeShellStart, hostShellGrantAutho
 import { spawnWithImageHold } from "./shell-image-hold.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../permissions/sandbox-write-jail.js";
 import { linkedWorktreeGitReads } from "../permissions/linked-worktree-gitdir.js";
-import { UnattendedShellIsolationError } from "../permissions/unattended-lane-registry.js";
+import { UnattendedShellIsolationError, unattendedShellProfileOf } from "../permissions/unattended-lane-registry.js";
 import { resolveShellTimeoutMs, TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   assertManagedChildProcessAdmissionOpen,
@@ -4688,8 +4688,9 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
     }
     const commandReadPaths: string[] = [];
     const policyCwd = mxcCwdIdentity?.realpath ?? resolvedCwd;
+    // A shell held to its folder never gets the repository around it.
     const enclosingRepository = protectedReadPayload !== undefined ? protectedReadPayload.enclosingRepository
-      : hostShellPlan.substrate === "mxc" ? await discoverEnclosingRepository(ctx.cwd, policyCwd, ctx.abortSignal) : undefined;
+      : hostShellPlan.substrate === "mxc" && !unattendedShellProfileOf(boundarySessionOf(ctx)) ? await discoverEnclosingRepository(ctx.cwd, policyCwd, ctx.abortSignal) : undefined;
     const commandPathViolation = withWindowsRuntimePathFacts(() => findPowerShellAstPathViolation(
       protectedReadPayload?.resolvedAst ?? commandAst,
       policyCwd,
@@ -5670,7 +5671,7 @@ export async function prepareContainedPowerShellVariableRead(parse: PreCardPower
     const physicalProject = withWindowsRuntimePathFacts(() => admitMxcGitDiscoveryProject(project, cwd));
     let proof = proveContainedVariableReads(parse, project);
     // Only a read outside the project pays for the enclosing repository and its scan.
-    const enclosingRepository = proof?.violation?.kind === "sandbox-boundary"
+    const enclosingRepository = proof?.violation?.kind === "sandbox-boundary" && !unattendedShellProfileOf(pinned.sessionId)
       ? await discoverEnclosingRepository(physicalProject, cwd, signal) : undefined;
     if (enclosingRepository !== undefined) proof = proveContainedVariableReads(parse, project, enclosingRepository.root);
     if (!proof || proof.violation) return proof?.violation ? { violation: proof.violation } : undefined;
@@ -5741,7 +5742,8 @@ function isContainedVariableReadCandidate(command: string): boolean {
 
 /**
  * Parses a host-plan PowerShell command in the contained parser before its card. The container gets a fresh empty
- * working directory and no write root, so nothing of the command's own directory is granted. Undefined
+ * working directory and no write root, so nothing of the command's own directory is granted; for a shell held to its
+ * folder that directory is the container's own HOME. Undefined
  * when no container is available or the parse fails; the caller keeps today's path then.
  */
 export async function parsePowerShellAstBeforeCard(
@@ -5760,11 +5762,13 @@ export async function parsePowerShellAstBeforeCard(
       : TOOL_TIMEOUT_POLICY.windowsPowerShellPreCardParseMs)
     : HOST_PRE_CARD_PARSE_BUDGET_MS;
   const parse = async (parseSignal: AbortSignal | undefined) => {
-    const parseCwd = realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
+    // The temporary folder is closed to a shell held to its folder, so its parser starts in the HOME its launch gets anyway.
+    const home = unattendedShellProfileOf(sessionId) === undefined ? undefined : createSandboxProcessHome();
+    const parseCwd = home?.path ?? realpathSync.native(mkdtempSync(join(tmpdir(), "ave-ps-parse-")));
     try {
       const identity = withWindowsRuntimePathFacts(() => captureShellWorkingDirectoryIdentity(parseCwd));
       if (identity == null) return undefined;
-      const response = parserResponseTo(command);
+      const response = { ...parserResponseTo(command), ...(home === undefined ? {} : { home }) };
       const result = await spawnPowerShellInMxc(containedPowerShellAstParser(), parseCwd, identity, [], budgetMs / 1000, plan, parseSignal,
         undefined, undefined, undefined, response, [], undefined, sessionId, undefined, [], startMxcPowerShellTiming());
       parseSignal?.throwIfAborted();
@@ -5774,7 +5778,8 @@ export async function parsePowerShellAstBeforeCard(
       }
       return normalizePowerShellAstSummary(JSON.parse(response.read()));
     } finally {
-      rmSync(parseCwd, { recursive: true, force: true });
+      if (home === undefined) rmSync(parseCwd, { recursive: true, force: true });
+      else await home.cleanup();
     }
   };
   try {
@@ -6232,7 +6237,7 @@ async function spawnPowerShellInMxc(
     if (!withWindowsRuntimePathFacts(() => matchesShellWorkingDirectoryIdentity(requestedCwd, cwdIdentity))) throw new HostShellDirectoryHoldError();
   };
   try {
-    const sandboxHome = protectedRead === undefined ? createSandboxProcessHome() : protectedRead.claimHome();
+    const sandboxHome = protectedRead?.claimHome() ?? parserResponse?.home ?? createSandboxProcessHome();
     failurePrefix = "";
     lifecycle.defer(() => sandboxHome.cleanup());
     const physicalProject = parserResponse === undefined && projectDirectory !== undefined

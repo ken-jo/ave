@@ -26,13 +26,13 @@ import {
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
-import { isRemoteControllerBoundToSession } from "../../shared/chat-origin.js";
+import { isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
 import { continuedTurnTookExternalContent, initialToolTrustOrigin, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
 import { fireContinuableStop } from "./lifecycle-hooks.js";
-import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { isUnattendedTurn, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { stripLeadingSlash } from "../../shared/slash-sanitizer.js";
 import { approveSkillMemoryEvidence } from "../../memory/skill-memory-policy.js";
 import { claimScheduledSkillEvidence, isDirectSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
@@ -179,7 +179,7 @@ async function runTurnInSpan(
     }
     const inputOrigin: ChatInputOrigin = options.inputOrigin;
     const isRemoteControllerTurn = options.remoteControllerAuthority !== undefined;
-    if (!isRemoteControllerBoundToSession(options.remoteControllerAuthority, effectiveSessionId) || ((inputOrigin === "tailnet-surface" || inputOrigin === "platform-bridge") && !isRemoteControllerTurn)) {
+    if (!isRemoteControllerBoundToSession(options.remoteControllerAuthority, effectiveSessionId) || (isRemoteUserOrigin(inputOrigin) && !isRemoteControllerTurn)) {
       throw new Error("Remote controller authentication or session binding is unavailable");
     }
     // Spend only host-minted unattended authority once; lookalikes and replay fail closed.
@@ -662,9 +662,11 @@ async function runTurnInSpan(
     // Only a host-validated plugin-prompt turn may carry turn-scoped plugin ids.
     const resolveScope = () => self.resolveToolScope(input,
       inputOrigin === "plugin-prompt-emitted" ? options.turnScopedPluginIds : undefined, effectiveSessionId, options.approvalReasonPrefix);
-    // Runs beside the steps below that do not depend on the model; the first one that does waits for it.
-    const picking = judged ? (await import("../orchestrator.js")).judgeTask(self, isFirstMessage, {
-      messageId: turnUserMessage.meta.messageId, text: input, profile: options.rolePrompt?.name, signal: turnSignal,
+    const delegated = self.sessionKind === "subagent" && !noApprover && !self.deps.modelOverride && !isUnattendedTurn(effectiveSessionId)
+      ? options.delegatedTask : undefined;
+    const taskMessage = {
+      messageId: turnUserMessage.meta.messageId, text: delegated?.text ?? input, profile: options.rolePrompt?.name, signal: turnSignal,
+      ...(delegated ? { isDelegated: true as const } : {}),
       hasImages: attachmentParts.some((part) => part.type === "image"),
       requestTokens: () => {
         const messageScope = resolveScope();
@@ -674,7 +676,10 @@ async function runTurnInSpan(
           toolSchemas: self.rebuildToolSchemas(messageScope),
         }).totalTokens;
       },
-    }) : undefined;
+    };
+    // Runs beside the steps below that do not depend on the model; the first one that does waits for it.
+    const picking = judged ? (await import("../orchestrator.js")).judgeTask(self, isFirstMessage, taskMessage)
+      : delegated ? (await import("../orchestrator.js")).judgeDelegated(self, delegated.fromOutside, taskMessage) : undefined;
     // Persist accepted input before preflight or provider work can throw and erase the question.
     await flushTranscript(self, "turn-accepted");
     // Start append journaling after the baseline flush; snapshot partial streaming text for crash recovery.
@@ -755,7 +760,7 @@ async function runTurnInSpan(
     const hostTerminalTurn = (userKeyboardVerified || isRemoteControllerTurn) && isUntaintedToolTrustOrigin(toolTrustOrigin) && memoryCaptureTaint.size === 0
       && options?.unattendedAuthority === undefined && self.sessionKind !== "subagent"
       ? { sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId } : undefined;
-    const stuckWatch = judged ? watchForStuck(self, turnUserMessage.meta.messageId) : undefined;
+    const stuckWatch = judged || delegated ? watchForStuck(self, turnUserMessage.meta.messageId) : undefined;
     const runQueryWithContext = () => runWithTurnDenials(() => runWithHostTerminalTurn(hostTerminalTurn, () => runWithAgentObservationTurn({ sessionId: effectiveSessionId, turnId: turnUserMessage.meta.messageId }, () => sessionContext.run({ sessionId: effectiveSessionId }, () =>
       queryLoop(
         self,
@@ -792,9 +797,11 @@ async function runTurnInSpan(
         },
       ),
     ))));
-    if (self.sessionKind === "subagent") await markCodeCheckpointUnavailable();
+    // A child's edits belong to the turn that started it. A job from another own computer has none: it keeps its own, like a chat turn.
+    const editsForParent = self.sessionKind === "subagent" && options?.remoteControllerAuthority?.kind !== "own-computer";
+    if (editsForParent) await markCodeCheckpointUnavailable();
     const runQuery = () => runWithLocalOwner(() => skillMemory ? skillMemory.run(runQueryWithContext) : runQueryWithContext());
-    const { guidanceStepLimitReached, ...queryResult } = self.deps.disableSessionPersistence || self.sessionKind === "subagent"
+    const { guidanceStepLimitReached, ...queryResult } = self.deps.disableSessionPersistence || editsForParent
       ? await runQuery()
       : await withCodeCheckpoint({ sessionId: effectiveSessionId, messageId: turnUserMessage.meta.messageId }, runQuery);
     result = queryResult;

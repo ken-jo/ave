@@ -66,6 +66,9 @@ import {
 import { UUID_PATTERN } from "../shared/uuid.js";
 import { errorMessage } from "../shared/error-message.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
+import type { OwnComputerReceiver } from "../main/own-computer-receiver.js";
+import type { AnswerPaired } from "../main/own-computer-tailscale-way.js";
+import { OWN_COMPUTER_JOB_MAX_BODY_BYTES, OWN_COMPUTER_JOB_PATH, OWN_COMPUTER_MAX_BODY_BYTES, OWN_COMPUTER_PATH, routeOwnComputer, routeOwnComputerJob } from "./tailnet-own-computers.js";
 import { requirePositiveInteger } from "../shared/safe-integer.js";
 import type { Locale } from "../i18n/locale.js";
 import { loadLocaleMessages, type Messages } from "../i18n/messages/index.js";
@@ -163,7 +166,10 @@ export interface TailnetSurfaceServerOptions {
   readonly log?: (message: string) => void;
   readonly pairing?: TailnetPairingOptions;
   readonly web?: TailnetWebOptions;
-
+  /** The owner's other computers may pair with this one; needs paired sharing. */
+  readonly ownComputers?: OwnComputerReceiver;
+  /** Jobs of paired computers; needs `ownComputers`. */
+  readonly ownComputerJobs?: AnswerPaired;
 }
 
 interface TailnetListenerCapabilities {
@@ -554,6 +560,8 @@ async function route(
   const attachmentRoute = path === "/tailnet/v3/attachments";
   const pairingRoute = path === "/tailnet/v2/pairing/claim";
   const pairingEnabled = pairingRoute && capabilities().pairedSharingEnabled && options.pairing !== undefined && options.pairedSharing !== undefined;
+  const ownComputerJobRoute = options.ownComputerJobs !== undefined && path.startsWith(OWN_COMPUTER_JOB_PATH);
+  const ownComputerRoute = ownComputerJobRoute || path.startsWith(OWN_COMPUTER_PATH);
   const webDocumentRoute = path === "/tailnet/v2/web" || path === "/";
   const webSnapshotRoute = path === "/tailnet/v2/web/snapshot";
   const webEventsRoute = path === "/tailnet/v2/web/events";
@@ -580,6 +588,7 @@ async function route(
     && !(controllerRoute && controllerBroker)
     && !(attachmentRoute && controllerBroker && attachmentStore)
     && !pairingEnabled
+    && !(ownComputerRoute && options.ownComputers !== undefined && options.pairedSharing !== undefined && capabilities().pairedSharingEnabled)
     && !(webRoute && web !== undefined)
   ) {
     // Drain unknown writes before replying so they cannot occupy bounded sockets until timeout.
@@ -594,7 +603,7 @@ async function route(
   }
   const role = webWorkDecisionRoute ? TAILNET_WORK_DECISION_CAPABILITY
     : controllerRoute || attachmentRoute || webCommandRoute || webAttachmentRoute ? "controller"
-    : pairingRoute || webPairingClaimRoute ? "pairing" : "observer";
+    : pairingRoute || webPairingClaimRoute || ownComputerRoute ? "pairing" : "observer";
   const authenticatedLogin = authorizedTailnetLogin(req.headers, options.authorization, role) ?? (webDocumentRoute ? authorizedTailnetLogin(req.headers, options.authorization, "pairing") : undefined);
   if (authenticatedLogin !== undefined && (!controllerRequest || isControllerCurrent())) {
     const admissionLimiter = webSnapshotRoute || webEventsRoute ? webReadRequestLimiter : requestLimiter;
@@ -658,6 +667,29 @@ async function route(
       maxConnections,
       maxStreamLifetimeMs,
     );
+    return;
+  }
+
+  const { ownComputers, pairedSharing } = options;
+  if (ownComputerRoute && ownComputers && pairedSharing) {
+    const login = authenticatedLogin;
+    const cardRead = ownComputerJobRoute && method === "GET";
+    if (method !== "POST" && !cardRead || login === undefined) {
+      req.resume();
+      sendJson(res, login === undefined ? 401 : 405, { ok: false, error: login === undefined ? "unauthorized" : "method-not-allowed" });
+      return;
+    }
+    const body = cardRead ? { ok: true as const, value: undefined }
+      : await readTailnetJsonBody(req, ownComputerJobRoute ? OWN_COMPUTER_JOB_MAX_BODY_BYTES : OWN_COMPUTER_MAX_BODY_BYTES);
+    if (!body.ok) {
+      sendJson(res, body.status, { ok: false, error: "bad-request" });
+      return;
+    }
+    const actorId = pairedSharing.actorIdFor(login);
+    if (actorId === null) throw new TailnetOwnerIdentityError("tailnet-owner-identity-unavailable");
+    const request = { path, body: body.value, actorId, receiver: ownComputers, assertIdentity: requestOwnerGuard(options), sendJson };
+    if (ownComputerJobRoute && options.ownComputerJobs) await routeOwnComputerJob(req, res, { ...request, answer: options.ownComputerJobs });
+    else await routeOwnComputer(req, res, request);
     return;
   }
 

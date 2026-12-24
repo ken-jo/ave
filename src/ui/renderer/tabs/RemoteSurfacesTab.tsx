@@ -7,6 +7,7 @@ import {
   MessagingConnectionsSection,
   messagingConnectionRowForSection,
 } from "./MessagingConnectionsSection.js";
+import { OwnComputersSection } from "./OwnComputersSection.js";
 import { TailnetAccessContent } from "./TailnetAccessContent.js";
 import type { AveApi } from "../types.js";
 import type { TailnetObserverSnapshot } from "../../../shared/tailnet-observer-config.js";
@@ -31,11 +32,8 @@ const LOCAL_API_ROW = "connection:local-api";
  * The row names the address because "on" is not one, and this is what a companion actually connects to. */
 const LOCAL_API_HOST = "127.0.0.1";
 
-/** What main answers when a switched-on remote A2A gate did not start this run. */
-const REMOTE_A2A_START_FAILED = "a2a-remote-start-failed";
-
-/** The four opt-ins the local-API row summarizes and its body switches. */
-const LOCAL_API_GATE_COUNT = 4;
+/** The opt-ins the local-API row summarizes and its body switches. */
+const LOCAL_API_GATE_COUNT = 2;
 
 /**
  * Which row holds each anchor the registry lists for this tab.
@@ -115,10 +113,9 @@ export function RemoteSurfacesTab({ api, sectionTarget = null }: RemoteSurfacesT
     void (async () => {
       // Settled separately: one read failing must not leave the other row unread, and a rejected read is a state to show, not an
       // unhandled rejection that leaves both lines blank.
-      const [observerRead, settingsRead, remoteA2ARead] = await Promise.allSettled([
+      const [observerRead, settingsRead] = await Promise.allSettled([
         api.tailnetObserver.snapshot(),
         api.getSettings(),
-        api.remoteA2a.status(),
       ]);
       if (!alive) return;
       const observer = observerRead.status === "fulfilled" && observerRead.value.ok
@@ -128,30 +125,13 @@ export function RemoteSurfacesTab({ api, sectionTarget = null }: RemoteSurfacesT
       const gatesOn = settings === null ? null : [
         settings.system?.localApiServer,
         settings.features?.a2aLoopbackServer,
-        settings.features?.a2aRemoteRouting,
-        settings.features?.a2aRemoteReceiver,
       ].filter((gate) => gate === true).length;
-      // The switches say what the owner asked for; this says whether the remote
-      // A2A runtime behind two of them actually came up. A switch that is on
-      // over a runtime that failed to start is not "connected". A status read
-      // that itself failed claims nothing either way.
-      const remoteA2AStartFailed = remoteA2ARead.status === "fulfilled"
-        && !remoteA2ARead.value.ok
-        && remoteA2ARead.value.error === REMOTE_A2A_START_FAILED;
-      // A switch moved since launch is configured but not running: the owner's next move is a restart, which is what "pending"
-      // means on this row.
-      const remoteA2ARestartPending = remoteA2ARead.status === "fulfilled"
-        && remoteA2ARead.value.restartPending === true;
       setReadings({
         tailnet: observer === null ? "attention" : tailnetRowState(observer),
         tailnetOrigin: observer?.derivedWebOrigin ?? null,
-        // Off rather than "setup needed": these four are the owner's own switches, and all of them down is a resting state, not an
+        // Off rather than "setup needed": these are the owner's own switches, and all of them down is a resting state, not an
         // unfinished one.
-        localApi: gatesOn === null || remoteA2AStartFailed
-          ? "attention"
-          : remoteA2ARestartPending
-            ? "pending"
-            : gatesOn > 0 ? "connected" : "off",
+        localApi: gatesOn === null ? "attention" : gatesOn > 0 ? "connected" : "off",
         localApiGatesOn: gatesOn,
       });
     })();
@@ -173,6 +153,8 @@ export function RemoteSurfacesTab({ api, sectionTarget = null }: RemoteSurfacesT
         title={t("settingsContent.tabRemoteSurfaces")}
         description={t("remoteSurfacesTab.pageDescription")}
       />
+      <OwnComputersSection api={api} onSetUpTailscale={() => setExpandedRowIds((open) => open.includes(TAILNET_ROW) ? open : [...open, TAILNET_ROW])} />
+      <h3 className="pt-3 text-body font-semibold leading-6">{t("ownComputers.otherConnections")}</h3>
       <div
         className="flex flex-col gap-3"
         data-testid="remote-connections-list"

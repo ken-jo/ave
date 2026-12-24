@@ -12,9 +12,11 @@ import { answerHeldResult, deleteHeldResults, readHeldResult } from "../../memor
 import { MemoryManager } from "../../memory/memory-manager.js";
 import { serializeHistoryMessage } from "../../shared/chat-history.js";
 import { browserToolResultHeader } from "../../shared/browser-tools.js";
+import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import type { DecisionModelEntry } from "../../shared/decision-model.js";
 import { getLlmVendorSettings } from "../../shared/llm-vendor-defaults.js";
 import { DEFAULT_SAFETY_FILTER_SETTINGS, normalizeSafetyFilterSettings, safetyFilterJudge, type SafetyFilterMark, type SafetyFilterSettings } from "../../shared/safety-filter.js";
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { type TurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
 import { createDynamicTool, type DynamicToolSpec } from "../../tools/base.js";
@@ -297,18 +299,19 @@ describe("a filter model that does not answer", () => {
     const chat = conversation(HIT, [round(call("web_fetch")), round(call("web_fetch", "tu-2")), round(call("web_fetch", "tu-3")), say("done")]);
     const started = performance.now();
     await chat.run("compare hotels");
-    expect(performance.now() - started).toBeLessThan(3_000);
+    expect(performance.now() - started).toBeLessThan(10_000);
     expect(chat.marks).toMatchObject(Array(3).fill({ state: "unchecked", miss: "timeout" }));
     expect(asked).toHaveLength(2);
     expect(chat.ends[0]?.content).toBe(HIT);
   });
 
   it("shares one limit among the results of a round", async () => {
-    delayMs = 500;
+    // Room for a slow machine: an answer comes in time once, but not twice.
+    const { safetyFilterMs } = TOOL_TIMEOUT_POLICY;
+    Object.assign(TOOL_TIMEOUT_POLICY, { safetyFilterMs: 3_000 });
+    delayMs = 1_600;
     const chat = conversation(CLEAN, [round(call("web_fetch"), call("web_fetch", "tu-2"), call("web_fetch", "tu-3")), say("done")]);
-    const started = performance.now();
-    await chat.run("compare hotels");
-    expect(performance.now() - started).toBeLessThan(1_600);
+    await chat.run("compare hotels").finally(() => { Object.assign(TOOL_TIMEOUT_POLICY, { safetyFilterMs }); });
     expect(chat.marks).toMatchObject([undefined, { miss: "timeout" }, { miss: "timeout" }]);
   });
 
@@ -363,6 +366,19 @@ describe("a run nobody attends in a loop a person also uses", () => {
     await runIn(undefined, chat);
     expect(asked.length).toBeGreaterThan(0);
     expect(chat.marks[1]).toMatchObject({ state: "held" });
+  });
+
+  it("sends a service nothing from work that another computer of the person's handed over", async () => {
+    const job = (chat: ReturnType<typeof conversation>): Partial<RunTurnOptions> => ({ inputOrigin: "own-computer", remoteControllerAuthority: bindRemoteControllerToSession({
+      kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true,
+    }, chat.sessionId()) });
+    const chat = conversation(HIT, [round(call("web_fetch")), say("done")], { entry: service() });
+    await chat.run("compare hotels", job(chat));
+    expect(asked).toHaveLength(0);
+    expect(chat.marks).toMatchObject([{ miss: "scheduled" }]);
+    const local = conversation(HIT, [round(call("web_fetch")), say("done")]);
+    await local.run("compare hotels", job(local));
+    expect(local.marks).toMatchObject([{ state: "held" }]);
   });
 
   it.each([

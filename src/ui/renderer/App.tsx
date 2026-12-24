@@ -16,9 +16,11 @@ import { TooltipProvider } from "../../components/ui/tooltip.js";
 import { ThemeProvider } from "./theme/index.js";
 import { OverlayContextProvider, type OverlayItem } from "./context/OverlayContext.js";
 import { OnboardingSurfaceVisibilityContext } from "../../components/ui/modal-presence.js";
+import { OwnComputerRequestNotice } from "./components/OwnComputerRequestNotice.js";
 import { ReleaseNotice } from "./components/ReleaseNotice.js";
 import type { ReleaseScenarioId } from "../../shared/tour-contract.js";
 import { CustomTitleBar } from "./components/CustomTitleBar.js";
+import { ArtifactShareDialog } from "./artifact-share/ArtifactShareDialog.js";
 import { MainToolbar } from "./MainToolbar.js";
 import { SubAgentConversationDialog } from "./dialogs/SubAgentConversationDialog.js";
 import { Sidebar, type SidebarLaunchKind } from "./components/Sidebar.js";
@@ -67,7 +69,7 @@ import { AgentBrowserPipLayer } from "./preview/AgentBrowserPipLayer.js";
 import { attachToComposer } from "./preview/composer-targets.js";
 import { FolderView } from "./components/folder-view/FolderView.js";
 import { stageTerminalCommand } from "./preview/live-terminal-registry.js";
-import { handleFolderViewAtRequests, handleSettingsSectionRequests, handleTerminalAtRequests } from "./utils/app-shell-requests.js";
+import { handleFolderViewAtRequests, handleSettingsSectionRequests, handleTerminalAtRequests, installCommandAt } from "./utils/app-shell-requests.js";
 import { requestModelPicker } from "./utils/model-picker-request.js";
 import { useMainLayout } from "./hooks/use-main-layout.js";
 import { useUnownedPanelTabs } from "./preview/unowned-panel-tabs.js";
@@ -173,7 +175,6 @@ import { RemoveProjectDialog } from "./components/sidebar/RemoveProjectDialog.js
 import { formatIpcError } from "./format-ipc-error.js";
 import type { ProjectErrorReporter } from "./hooks/use-add-project-folder.js";
 import { TEST_IDS } from "../../shared/test-ids.js";
-import { subscriptionRuntimeInstallCommand } from "../../shared/subscription-runtime.js";
 import { EnterScope } from "../../components/ui/motion/enter-scope.js";
 import { errorMessage } from "../../shared/error-message.js";
 import type { MemoryFixTarget } from "./components/MemoryFixCard.js";
@@ -1228,7 +1229,7 @@ export function App() {
   // focused pane when the canvas has room, otherwise in that pane, as the folder view's own "open terminal here" does.
   // An install command from settings opens the same way, in the project folder.
   useEffect(() => handleTerminalAtRequests(({ dir, projectRoot: requestedProjectRoot, command, installCommand }) => {
-    const run = installCommand && subscriptionRuntimeInstallCommand(installCommand.runtimeId, installCommand.commandIndex);
+    const run = installCommand && installCommandAt(installCommand);
     const projectRoot = requestedProjectRoot ?? surfaceProjectRoot();
     if (!projectRoot) return;
     const terminal = mainSurfaces.create("terminal", { cwd: dir ?? projectRoot, projectRoot });
@@ -1917,6 +1918,7 @@ export function App() {
   }, []);
   const { markReleaseSeen } = onboarding;
   // Seen is recorded once the notes are on screen, not on the click.
+  const openOwnComputers = useCallback(() => navigateToSettingsPath({ tab: "remote-surfaces", section: "remote-own-computers" }), [navigateToSettingsPath]);
   const openReleaseNotes = useCallback((id: ReleaseScenarioId) => navigateToSettingsPath(
     { tab: "getting-started", section: "getting-started-release-notes" },
     () => markReleaseSeen(id),
@@ -2943,6 +2945,7 @@ export function App() {
       <ThemeProvider api={api}>
         <TooltipProvider>
           <NotificationHistoryContext.Provider value={notificationHistory}>
+          <OwnComputerRequestNotice api={api} onOpen={openOwnComputers} />
           <IdleMemoryNotice visible={idleMemoryNoticeVisible} dueSoonReminderOn={dueSoonReminderOn} onSeen={handleIdleMemoryNoticeSeen}
             {...(idleMemoryNoticeUndelivered ? { onDelivered: handleIdleMemoryNoticeDelivered } : {})}
             onOpenSettings={openIdleMemorySettings} onOpenMemory={openMemoryView} />
@@ -3485,6 +3488,7 @@ export function App() {
             {/* App-level dialogs that remain available after removing setup flows. */}
             <HoldWhileClosing>{openSubAgentSession && <SubAgentConversationDialog api={api} session={sessions.find((row) => row.id === openSubAgentSession.id) ?? openSubAgentSession} onClose={() => setOpenSubAgentSession(null)} />}</HoldWhileClosing>
             <RecentlyDeniedDialog open={recentlyDeniedOpen} onOpenChange={setRecentlyDeniedOpen} />
+            <ArtifactShareDialog />
             <BackgroundWorkNotices cards={pluginCards} onOpenPluginSettings={openPluginSettings} />
             <WelcomeDialog
               request={onboarding.welcomeRequest}

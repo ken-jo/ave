@@ -385,6 +385,9 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   }
   input.markParserTiming?.("launcher-verified");
   const { preparedReadPolicy } = input;
+  const held = unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) !== undefined;
+  // The first policy below already holds a repository that was handed over, so it is refused here and not only left out later.
+  if (held && input.enclosingRepository !== undefined) throw new Error("A shell held to its folder cannot take the repository around it");
   if (preparedReadPolicy !== undefined) {
     if (input.protectedReadScan === undefined || preparedReadPolicy.observation.home !== input.sandboxHome
         || preparedReadPolicy.observation.cwd !== resolvePathForPolicy(input.cwd)
@@ -402,8 +405,7 @@ export async function prepareMxcShellLaunch(input: PrepareMxcShellLaunchInput, l
   const baseline = preparedReadPolicy
     ?? withWindowsRuntimePathFacts(() => observeMxcShellFilesystem(overlapped ? withoutRepository : input, assertRuntimeRoot, issuedHome));
   // The scan of a protected read covers exactly its prepared policy, so nothing may widen that policy here.
-  const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined || input.protectedReadScan !== undefined
-    || unattendedShellProfileOf(currentAveHomeBoundarySnapshot()?.sessionId) ? undefined
+  const accepted = input.gitDiscovery === undefined || input.rowScope !== undefined || input.protectedReadScan !== undefined || held ? undefined
     : input.enclosingRepository ?? await discoverEnclosingRepository(input.gitDiscovery.project, input.cwd, lifecycle.signal);
   assertAdmission();
   markTiming?.("sandbox-prep");
