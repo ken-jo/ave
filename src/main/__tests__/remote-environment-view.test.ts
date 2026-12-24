@@ -50,7 +50,7 @@ beforeEach(() => {
   electron.windows.length = 0;
   loads = async () => undefined;
   electron.cleared.mockClear();
-  electron.fromPartition.mockReturnValue({ setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(), clearStorageData: electron.cleared });
+  electron.fromPartition.mockReturnValue({ setProxy: vi.fn(async () => undefined), webRequest: { onBeforeRequest: vi.fn() }, setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(), clearStorageData: electron.cleared });
 });
 
 describe("the window that shows an opened computer", () => {
@@ -115,6 +115,23 @@ describe("the window that shows an opened computer", () => {
     expect(allowed("clipboard-sanitized-write", "https://elsewhere.example.test/")).toEqual([false, false]);
     expect(allowed("clipboard-sanitized-write", "https://office.example.ts.net/", false)).toEqual([false, false]);
     for (const permission of ["clipboard-read", "media", "notifications", "geolocation"]) expect(allowed(permission)).toEqual([false, false]);
+  });
+
+  it("goes to that computer without a proxy, and nowhere else", async () => {
+    let direct = false;
+    loads = async () => { expect(direct).toBe(true); };
+    const onBeforeRequest = vi.fn();
+    electron.fromPartition.mockReturnValue({
+      ...electron.fromPartition(), webRequest: { onBeforeRequest }, setProxy: async ({ mode }: { mode: string }) => { direct = mode === "direct"; },
+    });
+    await expect(views().open("p1")).resolves.toEqual({ ok: true });
+    const cancelled = (url: string) => {
+      const answer = vi.fn();
+      onBeforeRequest.mock.lastCall?.[1]({ url }, answer);
+      return answer.mock.lastCall?.[0].cancel;
+    };
+    expect(cancelled("https://office.example.ts.net/environment/events")).toBe(false);
+    expect(["https://elsewhere.example.test/x.png", "http://office.example.ts.net/", "wss://elsewhere.example.test/"].map(cancelled)).toEqual([true, true, true]);
   });
 
   it("keeps its store in memory and opens the same window again", async () => {

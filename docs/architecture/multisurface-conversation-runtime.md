@@ -471,6 +471,7 @@ come down one stream. Both pass a hidden window of the opened computer
   a view that holds only the other computer's page: the page cannot cover or change the
   strip, and it stays while the page loads, breaks or has ended. No agent tool reaches
   the view: it has no preload and is no browser tab.
+  Its session goes to the opened computer without a proxy and loads nothing from elsewhere.
 - **What the screen leaves out.** Pages, folders, plans, memory, search and settings of
   the opened computer, and the conversation beside a terminal. Commands for them are
   not listed; a shortcut or a link that leads there says that this is possible only at
