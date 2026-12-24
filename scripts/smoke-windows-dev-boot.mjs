@@ -13,11 +13,11 @@ const REPOSITORY = fileURLToPath(new URL("..", import.meta.url));
 
 class DevBootFailure extends Error {}
 
-async function withDeadline(promise, timeoutMs, message) {
+async function withDeadline(promise, timeoutMs, describe) {
   let timer;
   try {
     return await Promise.race([promise, new Promise((_, reject) => {
-      timer = setTimeout(() => reject(new DevBootFailure(message)), timeoutMs);
+      timer = setTimeout(() => reject(new DevBootFailure(describe())), timeoutMs);
     })]);
   } finally {
     clearTimeout(timer);
@@ -43,6 +43,7 @@ export async function checkDevBoot(child, requestQuit, {
   const failed = Promise.withResolvers();
   const shutdown = new AbortController();
   let interfaceLoaded = false;
+  let interfaceDrawn = false;
   let inspectorUrl;
   let quitting = false;
   let mxcRuntimeRoot;
@@ -71,6 +72,10 @@ export async function checkDevBoot(child, requestQuit, {
           if (!interfaceLoaded) onLine("main interface loaded (bootstrap-complete)");
           interfaceLoaded = true;
         }
+        if (record?.msg === "main interface drawn" && record.reason === "bootstrap-complete") {
+          if (!interfaceDrawn) onLine("main interface drawn (bootstrap-complete)");
+          interfaceDrawn = true;
+        }
         const message = record?.msg;
         if (message === "bootstrap failed" || message === "shutdown cleanup timed out"
           || (message === "failed to load index.html" && record.reason === "bootstrap-complete")) {
@@ -79,7 +84,7 @@ export async function checkDevBoot(child, requestQuit, {
           failed.reject(new DevBootFailure("before-quit: shutdown cleanup failed"));
         }
       }
-      if (interfaceLoaded && inspectorUrl) boot.resolve(inspectorUrl);
+      if (interfaceDrawn && inspectorUrl) boot.resolve(inspectorUrl);
     });
     output.on("error", failed.reject);
     return output;
@@ -94,14 +99,16 @@ export async function checkDevBoot(child, requestQuit, {
 
   try {
     const url = await withDeadline(Promise.race([boot.promise, failed.promise]),
-      bootTimeoutMs, "Timed out waiting for development desktop boot");
+      bootTimeoutMs, () => interfaceLoaded && !interfaceDrawn
+        ? "Timed out waiting for development desktop boot: the main window loaded its page but drew nothing"
+        : "Timed out waiting for development desktop boot");
     quitting = true;
     const quitAndExit = async () => {
       await requestQuit(url, shutdown.signal);
       await closed.promise;
     };
     await withDeadline(Promise.race([quitAndExit(), failed.promise]),
-      quitTimeoutMs, "Timed out waiting for development desktop to quit");
+      quitTimeoutMs, () => "Timed out waiting for development desktop to quit");
   } catch (error) {
     if (error instanceof DevBootFailure) onLine(error.message);
     throw error;
@@ -176,7 +183,7 @@ async function smokeWindowsDevBoot() {
       onLine: (line) => console.log(line),
       onRawLine: (stream, line) => writeSync(log, `${stream}: ${line}\n`),
     });
-    console.log("Development desktop loaded its main interface and exited with code 0.");
+    console.log("Development desktop drew its main interface and exited with code 0.");
   } catch (error) {
     writeSync(log, `${error}\n`);
     throw error;

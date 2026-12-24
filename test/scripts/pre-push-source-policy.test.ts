@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { posix, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
+import { API, type CreateSnapshotParams } from "typescript/sync";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -48,6 +49,36 @@ describe("pre-push source parsing", () => {
       ["src/panel.ts", 'export const title = "other.title";'],
     ]));
     expect(sources.size).toBe(process.platform === "win32" ? 0 : 2);
+  });
+
+  // CI planning parses the whole tree in one session. The compiler goes over every loaded file for
+  // each file or program it is asked to open, so a request per input makes the time grow by the square.
+  it("asks the compiler for the same number of openings however many files it parses", () => {
+    const original = Object.getOwnPropertyDescriptor(API.prototype, "createSnapshot") ?? {};
+    let openings = 0;
+    Object.defineProperty(API.prototype, "createSnapshot", {
+      configurable: true,
+      get(this: API) {
+        const create = original.get?.call(this);
+        return (params: CreateSnapshotParams) => {
+          openings += (params.openFiles?.length ?? 0) + (params.openProjects?.length ?? 0) + (params.createPrograms?.length ?? 0);
+          return create(params);
+        };
+      },
+    });
+    const openingsFor = (count: number) => {
+      openings = 0;
+      const texts = new Map(Array.from({ length: count }, (_, file) => [`src/file-${file}.ts`, "export {};"] as const));
+      expect(parseSourceTexts(texts).size).toBe(count);
+      return openings;
+    };
+    try {
+      const few = openingsFor(2);
+      expect(few).toBeGreaterThan(0);
+      expect(openingsFor(40)).toBe(few);
+    } finally {
+      Object.defineProperty(API.prototype, "createSnapshot", original);
+    }
   });
 });
 

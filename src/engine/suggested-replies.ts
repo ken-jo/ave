@@ -1,9 +1,12 @@
 import { z } from "zod";
 import { createLogger } from "../lib/logger.js";
 import { resolvePricingOverrides } from "../shared/pricing-overrides.js";
+import { resolveModelContextWindow, resolveOutputTokenLimit } from "../shared/context-budget.js";
+import { DEFAULT_LLM_OUTPUT_TOKEN_LIMIT } from "../shared/model-host-policy.js";
 import { hasSuggestedReplyCommandPrefix } from "../shared/suggested-reply.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import type { LLMSettings } from "../data/settings-store.js";
+import { backgroundOutputTokenLimitWithRoom, cautiousInputTokens } from "./llm/output-token-limit.js";
 import { computeCost, normalizeAiSdkUsageForCost, resolveModelPricing } from "./llm/pricing.js";
 import type { LLMProvider, StructuredOutputRequest, TokenUsage } from "./llm/types.js";
 import { reportBackgroundCall } from "./background-usage.js";
@@ -129,16 +132,24 @@ export async function generateSuggestedReplies(
   if (!route.provider.generateStructured || route.provider.subscriptionRuntime || signal.aborted) return [];
   const abortSignal = AbortSignal.any([signal, AbortSignal.timeout(TOOL_TIMEOUT_POLICY.suggestedRepliesMs)]);
   let reported = false;
+  const modelRoute = { vendor: route.provider.vendor, model: route.model, catalogModel: route.catalogModel };
+  const output = resolveOutputTokenLimit({
+    ...modelRoute, requested: { value: DEFAULT_LLM_OUTPUT_TOKEN_LIMIT, source: "host-default" },
+  });
+  const prompt = JSON.stringify({
+    userMessage: prefix(userMessage, USER_INPUT_CHARACTERS),
+    answer: prefix(answer, ANSWER_INPUT_CHARACTERS),
+  });
+  const outputTokenLimit = backgroundOutputTokenLimitWithRoom(
+    OUTPUT_TOKEN_LIMIT, { ...modelRoute, ...resolveModelContextWindow(modelRoute), output }, cautiousInputTokens(SYSTEM_PROMPT + prompt),
+  ) ?? OUTPUT_TOKEN_LIMIT;
   const request: StructuredOutputRequest = {
     model: route.model,
     catalogModel: route.catalogModel,
     systemPrompt: SYSTEM_PROMPT,
-    prompt: JSON.stringify({
-      userMessage: prefix(userMessage, USER_INPUT_CHARACTERS),
-      answer: prefix(answer, ANSWER_INPUT_CHARACTERS),
-    }),
+    prompt,
     schema: WIRE_SCHEMA,
-    outputTokenLimit: OUTPUT_TOKEN_LIMIT,
+    outputTokenLimit,
     abortSignal,
     onUsage: (usage) => {
       reported = true;

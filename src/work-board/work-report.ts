@@ -17,7 +17,7 @@ import type {
 } from "../shared/work-board-types.js";
 
 interface CallLlm {
-  (prompt: string, opts?: { maxTokens?: number; systemPrompt?: string }): Promise<string>;
+  (prompt: string, opts?: { maxTokens?: number; systemPrompt?: string; rejectCutOff?: boolean }): Promise<string>;
 }
 
 interface ReportBoardReader {
@@ -105,6 +105,13 @@ export function createWorkBoardReporter(deps: WorkBoardReporterDeps): WorkBoardR
   const report: ReportStorage = storage;
   const nowMs = (): number => (deps.now ? deps.now() : Date.now());
 
+  /** A report that is cut off or empty is a failure, so nothing unfinished is filed or shown as done. */
+  async function writeReport(prompt: string, options: { maxTokens: number; systemPrompt: string }): Promise<string> {
+    const markdown = await callLlm(prompt, { ...options, rejectCutOff: true });
+    if (!markdown.trim()) throw new Error("The model returned an empty report");
+    return markdown;
+  }
+
   async function items(input?: { projectRoot?: string; includeUnscoped?: boolean }): Promise<WorkItemResolved[]> {
     const listed = await store.list(input?.projectRoot
       ? { projectRoot: input.projectRoot, includeUnscoped: input.includeUnscoped === true }
@@ -159,7 +166,7 @@ export function createWorkBoardReporter(deps: WorkBoardReporterDeps): WorkBoardR
       "1) Today's Wins, 2) Work in Progress, 3) Overdue Items That Need Attention, 4) Tomorrow's Priorities. " +
       "Write concise English Markdown.";
 
-    const markdown = await callLlm(prompt, { maxTokens: 800, systemPrompt: DAILY_SYSTEM_PROMPT });
+    const markdown = await writeReport(prompt, { maxTokens: 800, systemPrompt: DAILY_SYSTEM_PROMPT });
 
     const dir = reportDir("daily", input?.projectRoot);
     await report.mkdir(dir);
@@ -230,7 +237,7 @@ export function createWorkBoardReporter(deps: WorkBoardReporterDeps): WorkBoardR
       ].join("\n\n") +
       `\n\n${WEEKLY_PROMPT_SUFFIX}`;
 
-    const markdown = await callLlm(prompt, { maxTokens: 1000, systemPrompt: WEEKLY_SYSTEM_PROMPT });
+    const markdown = await writeReport(prompt, { maxTokens: 1000, systemPrompt: WEEKLY_SYSTEM_PROMPT });
 
     const dir = reportDir("weekly", input?.projectRoot);
     await report.mkdir(dir);

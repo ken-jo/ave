@@ -2,8 +2,8 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript/unstable/ast";
-import { API } from "typescript/unstable/sync";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 import { describe, expect, it } from "vitest";
 import { approvalSurfaceRegistry } from "../approval-surface-registry.js";
 
@@ -122,7 +122,7 @@ function inspectSourceFiles(files: string[], ownerFile: string): string[] {
   writeFileSync(config, JSON.stringify({ compilerOptions: { allowJs: true, noResolve: true, noLib: true, types: [] }, files }));
   const api = new API({ cwd: project });
   try {
-    const program = api.updateSnapshot({ openProjects: [config] }).getProjects()[0]?.program;
+    const program = api.createSnapshot({ openProjects: [config] }).getProjects()[0]?.program;
     if (!program) throw new Error("Approval writer source project did not load");
     const sources = files.map((path) => {
       const source = program.getSourceFile(path);
