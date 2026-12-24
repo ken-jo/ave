@@ -848,7 +848,7 @@ function proveContentAbsence(path: string, request: AbsenceRequest): AbsenceProo
       .some((key) => !accountedKeys.has(key))
       || !established && (Object.keys(selectors).length > 0 || settings?.status === "unavailable"
         || settings?.status === "verified" && (settings.declaredKeys ?? []).some((key) => !accountedKeys.has(key)));
-    const ledgerEmpty = (missing || synthesized) && !ledger?.settingsRevisions?.length && !ledger?.pendingInstall && !ledger?.retiredPayloads.length
+    const ledgerEmpty = (missing || synthesized) && !ledger?.pendingInstall && !ledger?.retiredPayloads.length
       && !unresolvedSelectors && ![...recovery, ...repairKeys].some((key) => !accountedKeys.has(key));
     const source = unaccountedSourceEvidence(join(dirname(root), "marketplaces"), established, ledgerEmpty);
     const sealing = request.purpose === "seal";

@@ -1,10 +1,12 @@
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { ENCRYPTION, OAUTH_KEY, observeOAuth } from "../../../__tests__/support/content-evidence-fixture.js";
-import { PROVIDER_PRESET, registerSupplementalMutationAdmissionFixture, reopenRecovery, retainProvider, stagedMessaging } from "../../../__tests__/support/mutation-admission-fixture.js";
+import { ENCRYPTION, OAUTH_KEY, observeOAuth, stageAgent } from "../../../__tests__/support/content-evidence-fixture.js";
+import { PROVIDER_PRESET, registerSupplementalMutationAdmissionFixture, reopenRecovery, retainProvider, stagedMessaging, stagedProvider } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { hasInstalledStateMutationInFlight } from "../../../main/installed-state-mutation.js";
+import { parseContent } from "../kinds.js";
+import { treeDigest } from "../../resolve/plugin-ladder.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
 import { withSourceHostResources } from "../../../__tests__/support/source-host-resources.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
@@ -237,6 +239,147 @@ describe("content inventory loss", () => {
       const { content } = await reopenRecovery(options(), packages());
       expect(content.hasRecoveryHold()).toBe(false);
     }));
+
+    describe("installs into a home with an old snapshot", () => {
+      const oldSnapshot = async () => {
+        const source = join(fixture.root, "marketplaces", "fixture-source");
+        await fs.mkdir(join(source, "snapshots"), { recursive: true });
+        await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
+        for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
+      };
+      const instruction = (kind: "skill" | "agent", version: string) => {
+        const name = `fixture-${kind}`;
+        const text = `---\nname: ${name}\ndescription: Fixture\n---\nVersion ${version}.\n`;
+        const files = [{ path: kind === "skill" ? "SKILL.md" : "AGENTS.md", data: Buffer.from(text), executable: false }];
+        const staged = stagedProvider(PROVIDER_PRESET, version, "c");
+        return { ...staged, plan: { ...staged.plan, kind, name, packagePath: `${kind}s/${name}` }, files, contentSha256: treeDigest(files),
+          content: parseContent(kind, files, { name, version, payload: null, sourceOrigin: "custom" }) } as ReturnType<typeof stagedProvider>;
+      };
+      const STAGED = {
+        provider: (version: string) => stagedProvider(PROVIDER_PRESET, version, "c"),
+        "built-in vendor": (version: string) => {
+          const files = [{ path: "provider.json", data: Buffer.from(JSON.stringify({ providerId: "groq" })), executable: false }];
+          const staged = stagedProvider(PROVIDER_PRESET, version, "c");
+          return { ...staged, plan: { ...staged.plan, name: "groq", packagePath: "providers/groq" }, files, contentSha256: treeDigest(files),
+            content: { kind: "provider", vendor: { providerId: "groq" } } } as ReturnType<typeof stagedProvider>;
+        },
+        "messaging connection": (version: string) => stagedMessaging(version, "c"),
+        skill: (version: string) => instruction("skill", version),
+        agent: (version: string) => instruction("agent", version),
+        "Agent Plugin": (version: string) => stageAgent(version, "c".repeat(40)),
+      };
+      const other = () => stagedProvider({ ...PROVIDER_PRESET, providerId: "other-router" }, "1.0.0", "c");
+
+      it.each((Object.keys(STAGED) as (keyof typeof STAGED)[]).flatMap((kind) => (["no ledger", "an empty ledger", "a preset only in the settings"] as const)
+        .map((home) => [kind, home] as const)))("installs, updates and removes a %s beside %s, with every next start free", (kind, home) => withHome(async () => {
+        const kept = { ...PROVIDER_PRESET, providerId: "kept-router" };
+        const legacy = home === "a preset only in the settings";
+        await writeSettings(legacy ? { marketplace: { installedProviderPresets: [kept] } } : {});
+        if (home === "an empty ledger") await writeAuthorityFileAtomicAtPath(join(packages(), "ledger.json"), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+        await oldSnapshot();
+        const first = STAGED[kind]("1.0.0");
+        const key = `${first.plan.kind}:${first.plan.name}`;
+        const free = async (step: string, expected: string[]) => {
+          const next = await reopenRecovery(options(), packages());
+          expect(next.view.marketplaceRecoveryPackages, step).toBeUndefined();
+          expect(next.content.list().map((entry) => `${entry.kind}:${entry.name}@${entry.version}`).sort(), step).toEqual([...expected].sort());
+          expect(next.settings.getSavedMarketplaceContentSelection().status, step).toBe("verified");
+          const saved = JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8"));
+          expect(saved.marketplaceContentRecoveryRequired, step).toBeUndefined();
+          const presets = (saved.marketplace?.installedProviderPresets ?? []).map((preset: { providerId: string }) => preset.providerId);
+          expect(presets.includes("kept-router"), step).toBe(legacy);
+          expect(presets.includes("other-router"), step).toBe(expected.includes("provider:other-router@1.0.0"));
+          expect(updateRecoveryIdentities(join(packages(), "ledger.json")), step).toEqual(new Set());
+          return next;
+        };
+        let current = await free("the first start", []);
+        await current.content.install(first, {});
+        await current.settings.patch({ chat: { autoCompact: false } });
+        current = await free("the install", [`${key}@1.0.0`]);
+        await current.content.install(other(), {});
+        current = await free("the second install", [`${key}@1.0.0`, "provider:other-router@1.0.0"]);
+        await current.content.uninstall("provider", "other-router", EMPTY_MARKETPLACE_POLICY);
+        current = await free("the first removal", [`${key}@1.0.0`]);
+        await current.content.install(STAGED[kind]("2.0.0"), {});
+        current = await free("the update", [`${key}@2.0.0`]);
+        await current.content.uninstall(first.plan.kind as "provider", first.plan.name, EMPTY_MARKETPLACE_POLICY);
+        await current.settings.patch({ chat: { autoCompact: true } });
+        current = await free("the last removal", []);
+        await current.content.install(STAGED[kind]("1.0.0"), {});
+        await free("the install after it", [`${key}@1.0.0`]);
+      }));
+
+      it("stays free after an install that was refused before its selection", () => withHome(async () => {
+        await writeSettings({});
+        await oldSnapshot();
+        const { content } = await reopenRecovery(options(), packages());
+        await expect(content.install(other(), { validateCandidate: async () => { throw new Error("refused"); } })).rejects.toThrow("refused");
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        await next.content.install(other(), {});
+        expect((await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages).toBeUndefined();
+      }));
+
+      // Only Windows records the publication, and only that record makes a ledger without packages an established one.
+      it.each([["Windows", "rename"], ["macOS and Linux", undefined]] as const)("starts and saves free beside the revision-only ledger %s writes", (_platform, selectionPublication) => withHome(async () => {
+        await writeSettings({});
+        await oldSnapshot();
+        const { content } = await reopenRecovery(options(), packages());
+        await expect(content.install(other(), { validateCandidate: async () => { throw new Error("refused"); } })).rejects.toThrow("refused");
+        const path = join(packages(), "ledger.json");
+        const { selectionPublication: _written, ...ledger } = JSON.parse(readFileSync(path, "utf8"));
+        expect(ledger).toMatchObject({ packages: [], settingsRevisions: [{ name: "other-router" }], legacySettings: {} });
+        await writeAuthorityFileAtomicAtPath(path, JSON.stringify({ ...ledger, version: selectionPublication ? 3 : 1, selectionPublication }));
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        await next.settings.patch({ chat: { autoCompact: false } });
+        expect((await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages).toBeUndefined();
+      }));
+
+      it("stays free after the last provider was removed", () => withHome(async () => {
+        await writeSettings({});
+        await (await reopenRecovery(options(), packages())).content.install(other(), {});
+        await oldSnapshot();
+        await (await reopenRecovery(options(), packages())).content.uninstall("provider", "other-router", EMPTY_MARKETPLACE_POLICY);
+        const next = await reopenRecovery(options(), packages());
+        expect(next.view.marketplaceRecoveryPackages).toBeUndefined();
+        expect(next.content.list()).toEqual([]);
+        await next.content.install(other(), {});
+        expect((await reopenRecovery(options(), packages())).content.list().map((entry) => entry.name)).toEqual(["other-router"]);
+      }));
+
+      // One guarded write replaces packages and revisions together, so only an edit by hand empties one of them.
+      it.each([
+        ["frees", "only an old snapshot is left", false],
+        ["holds", "a payload is left that no revision explains", true],
+      ] as const)("%s a ledger that lost its packages and kept its revisions when %s", (_result, _left, payload) => withHome(async () => {
+        await writeSettings({});
+        const { content } = await reopenRecovery(options(), packages());
+        await content.install(other(), {});
+        await content.install(instruction("skill", "1.0.0"), {});
+        const path = join(packages(), "ledger.json");
+        const { selectionPublication: _written, ...ledger } = JSON.parse(readFileSync(path, "utf8"));
+        expect(ledger).toMatchObject({ packages: [{ name: "fixture-skill" }], settingsRevisions: [{ name: "other-router" }] });
+        await writeAuthorityFileAtomicAtPath(path, JSON.stringify({ ...ledger, version: 1, packages: [] }));
+        await writeSettings({});
+        await oldSnapshot();
+        if (!payload) await fs.rm(join(packages(), "skill"), { recursive: true });
+        const names = (await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages;
+        if (payload) expect(names).toContain("skill:fixture-skill");
+        else expect(names).toBeUndefined();
+      }));
+
+      it.each(["gone", "damaged"])("holds an installed provider when the settings file is %s", (state) => withHome(async () => {
+        await writeSettings({});
+        await (await reopenRecovery(options(), packages())).content.install(other(), {});
+        await oldSnapshot();
+        if (state === "gone") await fs.rm(settingsFilePath(fixture.root));
+        else await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), "{");
+        for (let count = 0; count < 2; count++) {
+          expect((await reopenRecovery(options(), packages())).view.marketplaceRecoveryPackages).toEqual(["provider:other-router"]);
+        }
+      }));
+    });
 
     // An install makes the ledger non-empty, so a marker that outlives the start that settled it would hold the home again.
     it.each(["an install", "a settings save and an install", "a quit"])("settles the bare marker an older version stored for good at the first good start, followed by %s", (next) => withHome(async () => {
