@@ -14,7 +14,7 @@ import { DEFAULT_INSTALLS } from "../../boot-installs/default-installs.js";
 import { writeAuthorityFileAtomicAtPath } from "../../../main/storage/feature-namespace.js";
 import { retainedCommitsFrom } from "../../sources/retained.js";
 import { SourceSyncer, type SourceSyncOptions } from "../../sources/sync.js";
-import { contentLedgerOrigins, HOST_PACKAGE_RECORDS, updateRecoveryIdentities } from "../ledger.js";
+import { contentInventoryEstablished, contentLedgerOrigins, HOST_PACKAGE_RECORDS, updateRecoveryIdentities } from "../ledger.js";
 import { emptyUpdateHistory, UPDATE_HISTORY_FILE, updateHistoryStore } from "../../updates/history.js";
 import { SERVICE_MOVE_RECORD_FILES } from "../../service/client.js";
 import { MarketplaceError } from "../../errors.js";
@@ -116,6 +116,39 @@ describe("content inventory loss", () => {
       expect(existsSync(old)).toBe(true);
     } finally {
       pendingReview.clear();
+      if (process.platform !== "win32") vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    [`ledger.json.${"0f".repeat(16)}.tmp`, "complete"],
+    [".state.json.4242.0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f.tmp", "complete"],
+    [".DS_Store", "complete"],
+    ["desktop.ini", "complete"],
+    ["Thumbs.db", "complete"],
+    ["notes.tmp", "held"],
+    ["ledger.json.bak", "held"],
+  ])("reads the inventory beside a stray %s as %s", async (name, expected) => {
+    if (process.platform === "win32") await fixture.bootStore();
+    else vi.stubEnv("AVE_HOME", fixture.root);
+    try {
+      const packages = join(fixture.root, "packages");
+      const source = join(fixture.root, "marketplaces", "fixture-source");
+      const ledger = join(packages, "ledger.json");
+      await writeAuthorityFileAtomicAtPath(ledger, JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+      await fs.mkdir(join(source, "snapshots"), { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: null }));
+      for (const dir of [packages, join(fixture.root, "marketplaces"), source, join(source, "snapshots")]) {
+        const stray = join(dir, name);
+        await fs.writeFile(stray, "");
+        expect(contentInventoryEstablished(ledger)).toBe(expected === "complete");
+        await fs.rm(stray);
+        expect(contentInventoryEstablished(ledger)).toBe(true);
+        await fs.mkdir(stray);
+        expect(contentInventoryEstablished(ledger)).toBe(false);
+        await fs.rmdir(stray);
+      }
+    } finally {
       if (process.platform !== "win32") vi.unstubAllEnvs();
     }
   });
