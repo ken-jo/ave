@@ -1185,6 +1185,18 @@ describe("transcript window", () => {
       expect(selection.rangeCount).toBe(0);
     });
 
+    it.each([["got its late part", true], ["stays different", false]])("copies a kept selection only as it was when its row came back and %s", async (_name, same) => {
+      const { around, text, select, copy } = selectable(100);
+      select(text(100), 0, text(101), 2);
+      around(400);
+      around(100);
+      const shown = text(100).data;
+      await act(async () => { text(100).data = "Loading"; });
+      if (same) await act(async () => { text(100).data = shown; });
+      around(400);
+      expect(copy()).toBe(same ? `${shown}\n10` : undefined);
+    });
+
     it("refuses a copy whose end in the conversation has no place in a turn", () => {
       const { host, before, select, send } = selectable(300);
       const box = host.querySelector("[data-window-rows]") as HTMLElement;

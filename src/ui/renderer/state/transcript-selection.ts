@@ -146,7 +146,7 @@ export function read(elements: Element[], turn = 0) {
   return { runs, text, filled };
 }
 
-/** Reads the mounted turns. A text saved before is only marked when it changed, unless `renew` lets the current one replace it. */
+/** Reads the mounted turns. A text saved before is only marked while it differs, unless `renew` lets the current one replace it. */
 function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, Projection>, include?: (turn: number) => boolean,
   renew?: (turn: number, text: string, saved: Projection) => boolean) {
   const all: Run[] = [];
@@ -157,7 +157,7 @@ function project(root: HTMLElement, turns: TranscriptTurn[], rows: Map<number, P
     for (const run of runs) all.push(run);
     const saved = rows.get(turn);
     if (turns[turn] && (!saved || renew?.(turn, text, saved))) rows.set(turn, { revision: turns[turn], text });
-    else if (saved && saved.text !== text) saved.changed = true;
+    else if (saved) saved.changed = saved.text !== text;
   }
   return all;
 }
