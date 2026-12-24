@@ -39,9 +39,11 @@ export function WorkerChoice({ choice: { workers, worker, folder, gone, choose }
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <NativeSelect size="sm" aria-label={t("givenWork.who")} value={worker?.computerId ?? ""} onChange={(event) => choose(event.target.value || null)} className="max-w-full">
           <NativeSelectOption value="">{t("givenWork.thisComputer")}</NativeSelectOption>
-          {computers.map(({ computerId, name, state }) => (
-            <NativeSelectOption key={computerId} value={computerId}>{state === "connected" ? name : `${name} · ${t("ownComputers.stateOffline")}`}</NativeSelectOption>
-          ))}
+          {computers.map(({ computerId, way, name, state }) => {
+            // The same computer can be there over both ways.
+            const label = way === "ngrok" ? `${name} · ngrok` : name;
+            return <NativeSelectOption key={computerId} value={computerId}>{state === "connected" ? label : `${label} · ${t(way === "ngrok" ? "givenWork.notReached" : "ownComputers.stateOffline")}`}</NativeSelectOption>;
+          })}
         </NativeSelect>
         {worker ? (
           <NativeSelect size="sm" aria-label={t("givenWork.folder")} value={folder?.id} disabled={gone === "not-permitted"} onChange={(event) => choose(worker.computerId, event.target.value)} className="max-w-full">

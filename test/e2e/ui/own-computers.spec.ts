@@ -89,7 +89,7 @@ async function pair({ laptop, office }: { readonly laptop: Page; readonly office
   await laptop.getByTestId("own-computers-dialog").getByRole("button", { name: /^office/ }).click();
   await office.getByTestId("own-computer-request").getByRole("button", { name: "허용" }).click();
   await expect(laptop.getByTestId("own-computers-dialog")).toHaveCount(0);
-  await expect(list(laptop)).toContainText("office원격 연결 · 여기서 엶연결됨");
+  await expect(list(laptop)).toContainText("office원격 연결 · 여기서 엶Tailscale연결됨");
 }
 
 /** Until the laptop has asked the paired computers again: a look at the page does it, at most every 15 seconds. */
@@ -121,8 +121,8 @@ test("two computers of one account pair, and either side ends it", async () => {
     await expect(request).toHaveCount(0);
     await expect(dialog).toHaveCount(0);
     // What was added is in sight on both sides.
-    await expect(list(pages.laptop)).toContainText("office원격 연결 · 여기서 엶연결됨");
-    await expect(list(pages.office)).toContainText("laptop원격 연결 · 이 컴퓨터를 엶허용됨 · 마지막 사용");
+    await expect(list(pages.laptop)).toContainText("office원격 연결 · 여기서 엶Tailscale연결됨");
+    await expect(list(pages.office)).toContainText("laptop원격 연결 · 이 컴퓨터를 엶Tailscale허용됨 · 마지막 사용");
     const saved = await readFile(join(laptop.aveHome, "tailnet-sharing", "own-computers.json"), "utf8");
     expect(JSON.parse(saved)).toMatchObject({ outgoing: [{ name: "office" }], incoming: [] });
 
@@ -167,8 +167,8 @@ test("a message goes to the other computer, works in the permitted folder, and c
       await grant.getByRole("checkbox", { name: "reports" }).click();
       await shoot("grant");
       await grant.getByRole("button", { name: "허용" }).click();
-      await expect(list(pages.office)).toContainText("laptopA2A 연결 · 일을 받음허용됨 · reports");
-      await eventually(pages.laptop, () => list(pages.laptop).textContent()).toContain("officeA2A 연결 · 일을 맡김연결됨 · reports");
+      await expect(list(pages.office)).toContainText("laptopA2A 연결 · 일을 받음Tailscale허용됨 · reports");
+      await eventually(pages.laptop, () => list(pages.laptop).textContent()).toContain("officeA2A 연결 · 일을 맡김Tailscale연결됨 · reports");
       await shoot("connected");
 
       await closeInlineSettings(laptop.app, pages.laptop);

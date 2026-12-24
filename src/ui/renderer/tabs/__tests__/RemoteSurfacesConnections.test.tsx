@@ -24,7 +24,8 @@ async function open(first: OwnComputersSnapshot | null, { sharing, telegram = fa
     snapshot: vi.fn(async () => current ? { ok: true as const, snapshot: current } : { ok: false as const, error: "own-computers-unavailable" }),
     ask: vi.fn(done), cancel: vi.fn(done), allow: vi.fn(done), decline: vi.fn(done), cut: vi.fn(done),
     open: vi.fn<OwnComputersApi["open"]>(done), allowEnvironment: vi.fn(done), declineEnvironment: vi.fn(done),
-    openNgrok: vi.fn(done), closeNgrok: vi.fn(done), newNgrokKey: vi.fn(done), dropNgrokKey: vi.fn(done), connectNgrok: vi.fn(done), noticedNgrok: vi.fn(done),
+    openNgrok: vi.fn<OwnComputersApi["openNgrok"]>(done), closeNgrok: vi.fn<OwnComputersApi["closeNgrok"]>(done), newNgrokKey: vi.fn<OwnComputersApi["newNgrokKey"]>(done), dropNgrokKey: vi.fn(done),
+    connectNgrok: vi.fn<OwnComputersApi["connectNgrok"]>(done), noticedNgrok: vi.fn(done),
     allowWork: vi.fn(done), endWork: vi.fn(done), stopJob: vi.fn(done),
     undoJob: vi.fn<OwnComputersApi["undoJob"]>(done),
     giveWork: vi.fn(done), givenJobs: vi.fn(async () => []), stopGivenJob: vi.fn(done), closeGivenJob: vi.fn(done), leaveWork: vi.fn(done),
@@ -148,11 +149,21 @@ describe("pairing", () => {
   });
 
   it("points to the Tailscale setup while it is missing", async () => {
-    await open(null);
+    await open({ ...EMPTY, tailscale: false, available: null });
+    expect(screen.getByTestId("connection-list")).toHaveTextContent("전에 Tailscale로 연결한 컴퓨터가 있다면 연결은 남아 있고");
     goTo("원격 연결");
+    expect(await screen.findByText("Tailscale 설정 필요")).toBeInTheDocument();
     expect(screen.queryByTestId("own-computers-add")).toBeNull();
     expect(screen.getByTestId("connection:tailnet:toggle")).toHaveAttribute("aria-expanded", "false");
   });
+});
+
+it("says that the connections could not be read, and not that Tailscale is missing", async () => {
+  await open(null);
+  expect(screen.getByRole("alert")).toHaveTextContent("연결을 읽지 못했습니다");
+  goTo("원격 연결");
+  await screen.findByTestId("connection:tailnet:toggle");
+  expect(screen.queryByText("Tailscale 설정 필요")).toBeNull();
 });
 
 describe("the list", () => {
@@ -217,9 +228,9 @@ describe("the list", () => {
       sharing: { invitations: [], pairings: [phone("a", "phone"), phone("b", "tablet"), phone("c", "watch")], shares: [share("a", null), share("b", Date.now() + 60_000)] },
     });
     const list = screen.getByTestId("connection-list");
-    expect(list).toHaveTextContent("phone원격 연결 · 이 컴퓨터를 엶대화 공유 중 · 끌 때까지");
-    expect(list).toHaveTextContent(/tablet원격 연결 · 이 컴퓨터를 엶대화 공유 중 · .+까지/);
-    expect(list).toHaveTextContent("watch원격 연결 · 이 컴퓨터를 엶지금 공유한 대화 없음");
+    expect(list).toHaveTextContent("phone원격 연결 · 이 컴퓨터를 엶Tailscale대화 공유 중 · 끌 때까지");
+    expect(list).toHaveTextContent(/tablet원격 연결 · 이 컴퓨터를 엶Tailscale대화 공유 중 · .+까지/);
+    expect(list).toHaveTextContent("watch원격 연결 · 이 컴퓨터를 엶Tailscale지금 공유한 대화 없음");
     fireEvent.click(screen.getByRole("button", { name: "phone 원격 연결 끊기" }));
     await answerDialog("끊기");
     await waitFor(() => expect(revokePairing).toHaveBeenCalledWith("a"));
@@ -308,4 +319,276 @@ it.each([["remote-own-computers", "연결 관리"], ["remote-environment", "원�
   await open(EMPTY, { sectionTarget: section });
   expect(tab(name)).toHaveAttribute("aria-selected", "true");
   expect(document.querySelector(`[data-settings-section="${section}"]`)).not.toBeNull();
+});
+
+describe("the way over ngrok", () => {
+  type Ngrok = NonNullable<OwnComputersSnapshot["ngrok"]>;
+  const NGROK: Ngrok = { state: "closed", installed: true, failure: null, until: null, key: null, folders: PROJECTS.map(({ id, name }) => ({ id, name })) };
+  const OPEN: Ngrok = { ...NGROK, state: "open", until: Date.now() + 60 * 60_000 };
+  const LINE = "0000-1111 made-up.example";
+  const STUDIO_NGROK = { ...STUDIO, id: "g1", way: "ngrok" as const, folders: ["reports"] };
+  const REJECTED = { ok: false as const, error: "own-computers-rejected" };
+  const pending = <T,>() => {
+    let settle: (value: T) => void = () => undefined;
+    const promise = new Promise<T>((resolve) => { settle = resolve; });
+    return { promise, settle: (value: T) => act(async () => { settle(value); }) };
+  };
+  const grantDialog = async (first: Partial<OwnComputersSnapshot> = {}) => {
+    const page = await open({ ...EMPTY, ngrok: NGROK, projects: PROJECTS, ...first });
+    goTo("A2A 연결");
+    fireEvent.click(await screen.findByTestId("grant-work"));
+    return { ...page, dialog: within(await screen.findByTestId("grant-work-dialog")) };
+  };
+  const list = () => screen.getByTestId("connection-list");
+
+  it("offers no key where no tunnel can be started", async () => {
+    await open({ ...EMPTY, incoming: [STUDIO], projects: PROJECTS });
+    goTo("A2A 연결");
+    fireEvent.click(await screen.findByTestId("grant-work"));
+    expect(within(await screen.findByTestId("grant-work-dialog")).queryByRole("radio", { name: /다른 컴퓨터/ })).toBeNull();
+    expect(screen.queryByTestId("enter-work-key")).toBeNull();
+  });
+
+  it("opens for the chosen time, makes a key for the chosen folders and shows it until it is used", async () => {
+    const { own, show, dialog } = await grantDialog();
+    fireEvent.click(dialog.getByRole("button", { name: "열고 키 만들기" }));
+    expect(dialog.getByRole("alert")).toHaveTextContent("폴더를 하나 이상");
+    expect(own.openNgrok).not.toHaveBeenCalled();
+    fireEvent.click(dialog.getByRole("checkbox", { name: "reports" }));
+    fireEvent.click(dialog.getByRole("radio", { name: "24시간" }));
+    const opening = pending<{ ok: true }>();
+    own.openNgrok.mockReturnValueOnce(opening.promise);
+    fireEvent.click(dialog.getByRole("button", { name: "열고 키 만들기" }));
+    expect(own.openNgrok).toHaveBeenCalledWith(24);
+    expect(await dialog.findByRole("status")).toHaveTextContent("여는 중");
+    expect(dialog.getByTestId("grant-work-submit")).toBeDisabled();
+    await show({ ngrok: { ...OPEN, key: { line: LINE, until: Date.now() + 600_000 } } });
+    await opening.settle({ ok: true });
+    await waitFor(() => expect(own.newNgrokKey).toHaveBeenCalledWith(["p2"]));
+    const key = within(await screen.findByTestId("work-key-dialog"));
+    expect(key.getByTestId("work-key-line")).toHaveTextContent(LINE);
+    expect(key.getByText(/^기다리는 중 · (10:00|9:\d\d) 남음$/)).toBeInTheDocument();
+    expect(key.queryByRole("link")).toBeNull();
+    await show({ ngrok: OPEN, incoming: [{ ...STUDIO_NGROK, isNew: true }] });
+    await waitFor(() => expect(screen.queryByTestId("work-key-dialog")).toBeNull());
+    expect(tab("연결 관리")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("offers the key by itself when opening outlasted the press", async () => {
+    const { own, show, dialog } = await grantDialog();
+    fireEvent.click(dialog.getByRole("checkbox", { name: "reports" }));
+    const opening = pending<{ ok: true }>();
+    own.openNgrok.mockReturnValueOnce(opening.promise);
+    own.newNgrokKey.mockResolvedValueOnce({ ok: false, error: "user-keyboard-required" });
+    fireEvent.click(dialog.getByRole("button", { name: "열고 키 만들기" }));
+    await show({ ngrok: OPEN });
+    await opening.settle({ ok: true });
+    const make = await dialog.findByRole("button", { name: "키 만들기" });
+    expect(dialog.queryByRole("alert")).toBeNull();
+    expect(dialog.getByText(/^열려 있음 · .+까지$/)).toBeInTheDocument();
+    fireEvent.click(make);
+    await waitFor(() => expect(own.newNgrokKey).toHaveBeenCalledTimes(2));
+    expect(own.openNgrok).toHaveBeenCalledOnce();
+    expect(await screen.findByTestId("work-key-dialog")).toBeInTheDocument();
+  });
+
+  it("gives up an opening when the dialog is closed, and makes no key afterwards", async () => {
+    const { own, dialog } = await grantDialog();
+    fireEvent.click(dialog.getByRole("checkbox", { name: "reports" }));
+    const opening = pending<{ ok: true }>();
+    own.openNgrok.mockReturnValueOnce(opening.promise);
+    fireEvent.click(dialog.getByRole("button", { name: "열고 키 만들기" }));
+    fireEvent.click(dialog.getByRole("button", { name: "취소" }));
+    expect(own.closeNgrok).toHaveBeenCalledOnce();
+    await opening.settle({ ok: true });
+    expect(own.newNgrokKey).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("work-key-dialog")).toBeNull();
+  });
+
+  it("shows how to install ngrok, and looks again only when asked", async () => {
+    const { own, show, dialog } = await grantDialog({ ngrok: { ...NGROK, installed: false } });
+    expect(dialog.getByTestId("ngrok-install-guide")).toBeInTheDocument();
+    expect(dialog.queryByTestId("grant-work-submit")).toBeNull();
+    const before = own.snapshot.mock.calls.length;
+    fireEvent.click(dialog.getByTestId("ngrok-setup:check-again"));
+    await waitFor(() => expect(own.snapshot.mock.calls.length).toBeGreaterThan(before));
+    await show({ ngrok: NGROK });
+    expect(dialog.queryByTestId("ngrok-install-guide")).toBeNull();
+    expect(dialog.getByRole("button", { name: "열고 키 만들기" })).toBeEnabled();
+    expect(own.openNgrok).not.toHaveBeenCalled();
+  });
+
+  it("shows ngrok's own sign-in command, with no field for a token, and tries again", async () => {
+    const { own, dialog } = await grantDialog({ ngrok: { ...NGROK, failure: { code: "not-signed-in" } } });
+    const help = within(dialog.getByTestId("work-ngrok-sign-in"));
+    expect(help.getByText("ngrok config add-authtoken <토큰>")).toBeInTheDocument();
+    expect(help.queryByRole("button", { name: /터미널/ })).toBeNull();
+    expect(dialog.queryByRole("textbox")).toBeNull();
+    fireEvent.click(dialog.getByRole("checkbox", { name: "reports" }));
+    own.openNgrok.mockResolvedValueOnce(REJECTED);
+    fireEvent.click(dialog.getByRole("button", { name: "다시 확인" }));
+    await waitFor(() => expect(own.openNgrok).toHaveBeenCalledWith(8));
+    expect(own.newNgrokKey).not.toHaveBeenCalled();
+  });
+
+  it.each<[Ngrok["failure"], string]>([
+    [{ code: "limit-reached" }, "ngrok 계정의 한도에 도달했습니다."],
+    [{ code: "start-failed" }, "이 컴퓨터를 열지 못했습니다. 다시 시도하세요."],
+    [{ code: "in-use", usedBy: "something-new" }, "이 컴퓨터를 열지 못했습니다. 다시 시도하세요."],
+  ])("says why it did not open and lets the person try again: %o", async (failure, text) => {
+    const { dialog } = await grantDialog({ ngrok: { ...NGROK, failure } });
+    expect(dialog.getByTestId("work-ngrok-problem")).toHaveTextContent(text);
+    expect(dialog.getByRole("button", { name: "열고 키 만들기" })).toBeEnabled();
+  });
+
+  it("stops the artifact share that holds ngrok, and then offers to open", async () => {
+    let share: ArtifactShareSnapshot = { state: "running", mode: "public", title: "Report", url: "https://made-up.example", endsAt: null };
+    let changed = () => {};
+    const stop = vi.fn(async () => { share = { state: "ended", mode: "public", title: "Report", reason: "stopped" }; changed(); });
+    Object.assign(window, { aveApi: { artifactShare: { snapshot: async () => share, stop, onChanged: (handler: () => void) => { changed = handler; return () => {}; } } } });
+    const { own, dialog } = await grantDialog({ ngrok: { ...NGROK, failure: { code: "in-use", usedBy: "artifact-share" } } });
+    expect(await dialog.findByTestId("work-ngrok-problem")).toHaveTextContent("아티팩트 공유가 ngrok을 쓰고 있습니다.");
+    fireEvent.click(dialog.getByRole("button", { name: "아티팩트 공유 중지" }));
+    expect(await dialog.findByRole("button", { name: "열고 키 만들기" })).toBeEnabled();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(dialog.queryByTestId("work-ngrok-problem")).toBeNull();
+    expect(own.openNgrok).not.toHaveBeenCalled();
+    Reflect.deleteProperty(window, "aveApi");
+  });
+
+  it("takes the key away when its time is over, though nothing announces it, and makes the next for the same folders", async () => {
+    const until = Date.now() + 600_000;
+    const { own, show } = await grantDialog({ ngrok: { ...OPEN, key: { line: LINE, until } } });
+    fireEvent.click(screen.getByRole("checkbox", { name: "reports" }));
+    fireEvent.click(screen.getByRole("button", { name: "키 만들기" }));
+    await screen.findByTestId("work-key-line");
+    const now = vi.spyOn(Date, "now").mockReturnValue(until + 1);
+    await waitFor(() => expect(screen.queryByTestId("work-key-line")).toBeNull(), { timeout: 3_000 });
+    expect(screen.getByTestId("work-key-dialog")).toHaveTextContent("이 연결 키는 더 쓸 수 없습니다");
+    expect(document.body).not.toHaveTextContent(LINE);
+    now.mockRestore();
+    await show({ ngrok: OPEN });
+    fireEvent.click(screen.getByRole("button", { name: "새 키 만들기" }));
+    expect(await screen.findByRole("checkbox", { name: "reports" })).toBeChecked();
+    expect(screen.getByRole("radio", { name: /다른 컴퓨터/ })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "키 만들기" }));
+    await waitFor(() => expect(own.newNgrokKey.mock.calls).toEqual([[["p2"]], [["p2"]]]));
+  });
+
+  it("copies the whole line, finds a waiting key again and discards it", async () => {
+    const writeText = vi.fn(async () => undefined);
+    vi.stubGlobal("navigator", Object.assign(Object.create(window.navigator), { clipboard: { writeText } }));
+    const { own } = await open({ ...EMPTY, ngrok: { ...OPEN, key: { line: LINE, until: Date.now() + 600_000 } } });
+    goTo("A2A 연결");
+    fireEvent.click(await screen.findByTestId("show-work-key"));
+    fireEvent.click(await screen.findByTestId("work-key-copy"));
+    expect(writeText).toHaveBeenCalledWith(LINE);
+    fireEvent.click(screen.getByRole("button", { name: "키 없애기" }));
+    expect(own.dropNgrokKey).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["bad-key", "연결 키 모양이 아닙니다"],
+    ["refused", "키가 틀렸거나, 이미 썼거나, 시간이 지났습니다"],
+    ["offline", "일을 받을 컴퓨터에 닿지 않습니다"],
+    ["not-saved", "이 컴퓨터에 연결을 저장하지 못했습니다"],
+    ["own-computers-rejected", "처리하지 못했습니다. 다시 시도하세요."],
+    ["user-keyboard-required", "처리하지 못했습니다. 다시 시도하세요."],
+  ])("says what to do after %s, and keeps the line", async (error, text) => {
+    const { own } = await open({ ...EMPTY, ngrok: NGROK });
+    goTo("A2A 연결");
+    fireEvent.click(await screen.findByTestId("enter-work-key"));
+    const dialog = within(await screen.findByTestId("connect-by-key-dialog"));
+    expect(dialog.getByRole("button", { name: "연결" })).toBeDisabled();
+    fireEvent.change(dialog.getByRole("textbox"), { target: { value: LINE } });
+    own.connectNgrok.mockResolvedValueOnce({ ok: false, error } as Awaited<ReturnType<OwnComputersApi["connectNgrok"]>>);
+    fireEvent.click(dialog.getByRole("button", { name: "연결" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent(text);
+    expect(dialog.getByRole("textbox")).toHaveValue(LINE);
+    fireEvent.click(dialog.getByRole("button", { name: "연결" }));
+    await waitFor(() => expect(screen.queryByTestId("connect-by-key-dialog")).toBeNull());
+    expect(own.connectNgrok).toHaveBeenLastCalledWith(LINE);
+    expect(tab("연결 관리")).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("is one row and one count for each computer, and a cut says that it ends everything", async () => {
+    const { own } = await open({ ...EMPTY, ngrok: OPEN,
+      incoming: [STUDIO_NGROK], work: [{ computerId: "g1", way: "ngrok", folders: ["reports"] }],
+      outgoing: [
+        { id: "g2", way: "ngrok", name: "office", state: "connected", origin: null },
+        { id: "g3", way: "ngrok", name: "attic", state: "offline", origin: null },
+        { id: "g4", way: "ngrok", name: "cellar", state: "ended", origin: null },
+      ],
+      workers: [{ computerId: "g2", way: "ngrok", name: "office", folders: [{ id: "f1", name: "shop-api" }], state: "connected" }],
+    });
+    expect(list()).toHaveTextContent("officeA2A 연결 · 일을 맡김ngrok연결됨 · shop-api");
+    expect(list()).toHaveTextContent("atticA2A 연결 · 일을 맡김ngrok닿지 않음");
+    expect(list()).toHaveTextContent("cellarA2A 연결 · 일을 맡김ngrok지금은 받지 않음");
+    expect(list()).toHaveTextContent("studioA2A 연결 · 일을 받음ngrok허용됨 · reports");
+    expect(screen.getAllByText("studio")).toHaveLength(1);
+    expect(screen.getAllByText("office")).toHaveLength(1);
+    for (const [name, id, text] of [["studio", "g1", "새 연결 키로 연결해야 합니다"], ["office", "g2", "새 연결 키가 필요합니다"], ["attic", "g3", "그 목록에 이 컴퓨터가 남고"], ["cellar", "g4", "새 연결 키가 필요합니다"]] as const) {
+      fireEvent.click(screen.getByRole("button", { name: `${name} A2A 연결(ngrok) 끊기` }));
+      const said = await answerDialog("끊기");
+      expect(said).toContain(text);
+      expect(said).not.toContain("원격 연결은 그대로");
+      await waitFor(() => expect(own.cut).toHaveBeenLastCalledWith(id));
+    }
+    expect(own.endWork).not.toHaveBeenCalled();
+    expect(own.leaveWork).not.toHaveBeenCalled();
+    goTo("A2A 연결");
+    expect(await screen.findByText(/연결된 것 4개는/)).toBeInTheDocument();
+    goTo("원격 연결");
+    await screen.findByTestId("connection:tailnet:toggle");
+    expect(screen.queryByText(/연결된 것/)).toBeNull();
+  });
+
+  it("closes at once, but asks first while a job from there runs", async () => {
+    const job = { id: "j1", title: "Sum up June", computerId: "g1", computer: "studio", folder: "reports", undoable: 0, state: "running" as const };
+    const { own, show } = await open({ ...EMPTY, ngrok: OPEN, incoming: [STUDIO_NGROK], jobs: [job] });
+    const close = () => fireEvent.click(screen.getByRole("button", { name: "이 컴퓨터 닫기" }));
+    close();
+    expect(own.closeNgrok).not.toHaveBeenCalled();
+    expect(await answerDialog("닫기")).toContain("진행 중인 일 1개도 중단합니다");
+    await waitFor(() => expect(own.closeNgrok).toHaveBeenCalledOnce());
+    await show({ jobs: [] });
+    close();
+    expect(own.closeNgrok).toHaveBeenCalledTimes(2);
+    await show({ ngrok: { ...NGROK, state: "close-failed" } });
+    expect(list()).toHaveTextContent("ngrok이 아직 끝나지 않았습니다");
+    expect(screen.getByRole("button", { name: "이 컴퓨터 닫기" })).toHaveTextContent("다시 닫기");
+    close();
+    expect(own.closeNgrok).toHaveBeenCalledTimes(3);
+  });
+
+  it("opens again for those that are connected, without folders or a key", async () => {
+    const { own, show } = await open({ ...EMPTY, ngrok: NGROK, incoming: [STUDIO_NGROK] });
+    expect(list()).toHaveTextContent("닫혀 있음");
+    fireEvent.click(screen.getByRole("button", { name: "이 컴퓨터 열기" }));
+    const dialog = within(await screen.findByTestId("grant-work-dialog"));
+    expect(dialog.queryByRole("checkbox")).toBeNull();
+    fireEvent.click(dialog.getByRole("radio", { name: "닫을 때까지" }));
+    fireEvent.click(dialog.getByRole("button", { name: "열기" }));
+    await waitFor(() => expect(own.openNgrok).toHaveBeenCalledWith("until-stopped"));
+    await waitFor(() => expect(screen.queryByTestId("grant-work-dialog")).toBeNull());
+    expect(own.newNgrokKey).not.toHaveBeenCalled();
+    await show({ ngrok: { ...OPEN, until: null } });
+    expect(list()).toHaveTextContent("열려 있음 · 닫을 때까지");
+  });
+
+  it("names a computer that used a key until the person has seen it, or cuts it", async () => {
+    const { own, show } = await open({ ...EMPTY, ngrok: OPEN, incoming: [{ ...STUDIO_NGROK, isNew: true }] });
+    const card = () => within(screen.getByTestId("own-computer-paired"));
+    card().getByText("studio에서 연결 키로 이 컴퓨터에 연결했습니다");
+    card().getByText("맡길 수 있는 폴더: reports. 내가 연결한 컴퓨터가 아니면 끊으세요.");
+    expect(own.noticedNgrok).not.toHaveBeenCalled();
+    fireEvent.click(card().getByRole("button", { name: "끊기" }));
+    await waitFor(() => expect(own.cut).toHaveBeenCalledWith("g1"));
+    await waitFor(() => expect(card().getByRole("button", { name: "확인" })).toBeEnabled());
+    fireEvent.click(card().getByRole("button", { name: "확인" }));
+    await waitFor(() => expect(own.noticedNgrok).toHaveBeenCalledWith("g1"));
+    await show({ incoming: [STUDIO_NGROK] });
+    expect(screen.queryByTestId("own-computer-paired")).toBeNull();
+  });
 });

@@ -11,12 +11,20 @@ import type { AveApi } from "../types.js";
 import { Row, Rows } from "./connection-rows.js";
 import { relativeTime } from "./git-marketplace/labels.js";
 import { useRoomBelowApproval } from "./use-room-below-approval.js";
-import { activePhones, countConnections, type Change, type Connections } from "./use-connections.js";
+import { useOpenUntil } from "./NgrokOpening.js";
+import { activePhones, countConnections, isOverNgrok, isOverTailscale, type Change, type Connections } from "./use-connections.js";
 
 const STATE_KEYS = { connected: "ownComputers.stateConnected", offline: "ownComputers.stateOffline", ended: "ownComputers.stateEnded" } as const;
 
+/** Over ngrok a computer that is closed looks like one that is off, and only a refusal is heard. */
+const NGROK_STATE_KEYS = { connected: "ownComputers.stateConnected", offline: "connections.unreached", ended: "connections.refusedThere" } as const;
+
 const LOCAL_API_KEYS = {
   on: "connections.localApiOn", "until-restart": "connections.localApiUntilRestart", "after-restart": "connections.localApiAfterRestart",
+} as const;
+
+const THIS_COMPUTER_KEYS = {
+  closed: "connections.closedNow", opening: "connections.opening", closing: "connections.closing", "close-failed": "connections.closeFailed",
 } as const;
 
 const OPEN_FAILURE_KEYS: Record<OwnComputerOpenFailure, string> = {
@@ -34,12 +42,14 @@ interface Question {
   readonly run: () => Promise<unknown>;
 }
 
-export function ConnectionList({ api, connections, change, onAddRemote, onAddWork, onOpenOther }: {
+export function ConnectionList({ api, connections, change, onAddRemote, onAddWork, onOpenThis, onOpenOther }: {
   api: AveApi;
   connections: Connections;
   change: Change;
   onAddRemote: () => void;
   onAddWork: () => void;
+  /** Open this computer again over ngrok. */
+  onOpenThis: () => void;
   onOpenOther: () => void;
 }) {
   const { t, locale } = useTranslation();
@@ -53,6 +63,11 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
   const own = api.ownComputers;
   const { computers, sharing, telegram, localApi } = connections;
   const { outgoing = [], incoming = [], workers = [], work = [], jobs = [] } = computers ?? {};
+  const ngrok = computers?.ngrok ?? null;
+  const openUntil = useOpenUntil(ngrok);
+  const overNgrok = incoming.filter(isOverNgrok);
+  const showsThis = ngrok !== null && (ngrok.state !== "closed" || overNgrok.length > 0);
+  const openJobs = (isFrom: (computerId: string) => boolean) => jobs.filter((job) => isFrom(job.computerId) && job.state !== "over").length;
   const counts = countConnections(connections);
   const lastUsed = (at: number) => t("ownComputers.lastUsed", { when: relativeTime(new Date(at).toISOString(), locale) });
   const line = (...parts: readonly (string | null)[]) => parts.filter(Boolean).join(" · ");
@@ -63,6 +78,12 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
     action(t("ownComputers.cut"), t("connections.cutNamed", { name, kind }), () => setQuestion({
       title, text: text.filter(Boolean).join(" "), action: t("ownComputers.cut"), run: () => change(run),
     }));
+  const closeThis = () => {
+    const count = openJobs((computerId) => overNgrok.some(({ id }) => id === computerId));
+    const run = () => change(() => own.closeNgrok());
+    if (count === 0) void run();
+    else setQuestion({ title: t("connections.closeQuestion"), text: t("connections.closeStops", { count }), action: t("connections.close"), run });
+  };
   const undo = async (id: string) => {
     const result = await own.undoJob(id).catch(() => null);
     setUndoProblem(result?.ok ? null : t(result?.error === "changed" ? "connections.undoChanged" : "ownComputers.changeFailed"));
@@ -85,14 +106,14 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
       <div className="grid gap-5">
       {openProblem ? <p role="alert" className="text-body-sm text-destructive">{openProblem}</p> : null}
       <Rows>
-        {counts.remote + counts.work + counts.other === 0 && !isShared ? (
+        {counts.remote + counts.work + counts.other === 0 && !isShared && !showsThis ? (
           <Row name={t("connections.none")} detail={t("connections.noneHint")}>
             <Button type="button" size="sm" variant="outline" onClick={onAddRemote}>{t("connections.addRemote")}</Button>
             <Button type="button" size="sm" variant="outline" onClick={onAddWork}>{t("connections.addWork")}</Button>
           </Row>
         ) : null}
-        {outgoing.map(({ id, name, state, origin }) => (
-          <Row key={id} name={name} kind={t("connections.kindOpensThere")} detail={t(STATE_KEYS[state])} live={state === "connected"}>
+        {outgoing.filter(isOverTailscale).map(({ id, name, way, state, origin }) => (
+          <Row key={id} name={name} kind={t("connections.kindOpensThere")} way={way} detail={t(STATE_KEYS[state])} live={state === "connected"}>
             {state === "ended" ? action(t("connections.clear"), t("connections.clearNamed", { name }), () => { void change(() => own.cut(id)); }) : (
               <>
                 {action(t("connections.open"), t("connections.openNamed", { name }), () => { void openComputer(id, name, origin); }, origin === null || state === "offline")}
@@ -106,8 +127,8 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
             )}
           </Row>
         ))}
-        {incoming.map(({ id, name, lastUsedAt }) => (
-          <Row key={id} name={name} kind={t("connections.kindOpensHere")} detail={line(t("connections.allowed"), lastUsed(lastUsedAt))} live>
+        {incoming.filter(isOverTailscale).map(({ id, name, way, lastUsedAt }) => (
+          <Row key={id} name={name} kind={t("connections.kindOpensHere")} way={way} detail={line(t("connections.allowed"), lastUsed(lastUsedAt))} live>
             {cut(name, t("connections.remote"), t("ownComputers.cutQuestion", { name }), [
               t("connections.cutIncoming", { name }),
               work.some(({ computerId }) => computerId === id) && t("connections.cutEndsWork"),
@@ -121,26 +142,56 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
           const shared = ends.length === 0 ? t("connections.nothingShared") : ends.includes(null) ? t("connections.sharedUntilOff")
             : t("connections.sharedUntil", { time: formatMediumDateTime(Math.max(...ends.map(Number)), locale) });
           return (
-            <Row key={id} name={name} kind={t("connections.kindOpensHere")} detail={line(shared, lastSeenAt === null ? null : lastUsed(lastSeenAt))} live={ends.length > 0}>
+            <Row key={id} name={name} kind={t("connections.kindOpensHere")} way="tailscale" detail={line(shared, lastSeenAt === null ? null : lastUsed(lastSeenAt))} live={ends.length > 0}>
               {cut(name, t("connections.remote"), t("ownComputers.cutQuestion", { name }), [t("connections.cutPhone")], () => api.tailnetSharing.revokePairing(id))}
             </Row>
           );
         })}
-        {workers.map(({ computerId, name, folders, state }) => (
-          <Row key={`worker:${computerId}`} name={name} kind={t("connections.kindGives")} detail={line(t(STATE_KEYS[state]), folders.map((folder) => folder.name).join(", "))} live={state === "connected"}>
+        {workers.filter(isOverTailscale).map(({ computerId, name, way, folders, state }) => (
+          <Row key={`worker:${computerId}`} name={name} kind={t("connections.kindGives")} way={way} detail={line(t(STATE_KEYS[state]), folders.map((folder) => folder.name).join(", "))} live={state === "connected"}>
             {cut(name, t("connections.work"), t("connections.cutWorkerQuestion", { name }), [
               t("connections.cutWorker"), state !== "connected" && t("connections.cutReachesLater", { name }), t("connections.cutKeepsRemote"),
             ], () => own.leaveWork(computerId))}
           </Row>
         ))}
-        {work.map(({ computerId, folders }) => {
+        {outgoing.filter(isOverNgrok).map(({ id, name, way, state }) => (
+          <Row key={id} name={name} kind={t("connections.kindGives")} way={way} detail={line(t(NGROK_STATE_KEYS[state]), workers.find(({ computerId }) => computerId === id)?.folders.map((folder) => folder.name).join(", ") ?? null)} live={state === "connected"}>
+            {cut(name, t("connections.workOverNgrok"), t("connections.cutWorkerQuestion", { name }), [
+              t("connections.cutNgrokWorker"), state !== "connected" && t("connections.cutNgrokStaysThere", { name }),
+            ], () => own.cut(id))}
+          </Row>
+        ))}
+        {work.filter(isOverTailscale).map(({ computerId, way, folders }) => {
           const name = incoming.find(({ id }) => id === computerId)?.name ?? "";
-          const open = jobs.filter((job) => job.computerId === computerId && job.state !== "over").length;
+          const open = openJobs((id) => id === computerId);
           return (
-            <Row key={`work:${computerId}`} name={name} kind={t("connections.kindTakes")} detail={line(t("connections.allowed"), folders.join(", "))} live>
+            <Row key={`work:${computerId}`} name={name} kind={t("connections.kindTakes")} way={way} detail={line(t("connections.allowed"), folders.join(", "))} live>
               {cut(name, t("connections.work"), t("connections.endWorkQuestion", { name }), [
                 t("connections.endWork", { name }), open > 0 && t("connections.endWorkStops", { count: open }), t("connections.cutKeepsRemote"),
               ], () => own.endWork(computerId))}
+            </Row>
+          );
+        })}
+        {showsThis ? (
+          <Row
+            name={t("connections.thisComputer")}
+            kind={t("connections.kindTakesByKey")}
+            way="ngrok"
+            detail={ngrok.state === "open" ? openUntil : t(THIS_COMPUTER_KEYS[ngrok.state])}
+            live={ngrok.state === "open"}
+          >
+            {ngrok.state === "closing" ? null
+              : ngrok.state === "closed" ? action(t("connections.open"), t("connections.openThis"), onOpenThis)
+              : action(t(ngrok.state === "close-failed" ? "connections.closeAgain" : "connections.close"), t("connections.closeThis"), closeThis)}
+          </Row>
+        ) : null}
+        {overNgrok.map(({ id, name, way, lastUsedAt, folders }) => {
+          const open = openJobs((computerId) => computerId === id);
+          return (
+            <Row key={id} name={name} kind={t("connections.kindTakes")} way={way} detail={line(t("connections.allowed"), folders.join(", "), lastUsed(lastUsedAt))} live={ngrok?.state === "open"}>
+              {cut(name, t("connections.workOverNgrok"), t("connections.endWorkQuestion", { name }), [
+                t("connections.endWork", { name }), open > 0 && t("connections.endWorkStops", { count: open }), t("connections.endNgrokWork"),
+              ], () => own.cut(id))}
             </Row>
           );
         })}
@@ -162,6 +213,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
           </Row>
         ) : null}
       </Rows>
+      {computers?.tailscale === false ? <p className="text-micro text-muted-foreground">{t("connections.tailscaleOff")}</p> : null}
       {jobs.length > 0 ? (
         <section aria-labelledby="work-done-here" className="grid gap-2" data-testid="work-done-here">
           <h3 id="work-done-here" className="text-body-sm font-semibold">{t("connections.workHere")}</h3>

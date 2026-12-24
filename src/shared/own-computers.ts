@@ -1,5 +1,5 @@
 /** How two computers reach each other. The same computer over both ways is two entries with two ids, and neither stands in for the other. */
-type OwnComputerWay = "tailscale" | "ngrok";
+export type OwnComputerWay = "tailscale" | "ngrok";
 
 /** `usedBy` with `in-use`: what else of Ave holds the one tunnel. */
 export interface NgrokOpenFailure {
