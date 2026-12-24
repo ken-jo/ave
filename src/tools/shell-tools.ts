@@ -3,7 +3,7 @@ import { proveLocalShellExecutable, sameShellExecutable } from "../permissions/r
 import { assertWindowsNativeInvocationCurrent, holdWindowsNativeInvocation, windowsNativeInvocationFor, type WindowsNativeInvocation } from "../permissions/windows-native-invocation.js";
 import { discoverEnclosingRepository, type EnclosingRepositoryGrant } from "../permissions/enclosing-repository-discovery.js";
 import { ConversationShellRouteChangedError } from "../permissions/host-shell-execution-plan-issuance.js";
-import { inspectPowerShellPermissionPaths, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, readPowerShellTextCommands } from "../permissions/rules/powershell-exfiltration.js";
+import { inspectPowerShellPermissionPaths, mayDiscardToPowerShellNull, POWERSHELL_PROVIDER_VARIABLE_REASON, powerShellProviderVariable, readPowerShellTextCommands } from "../permissions/rules/powershell-exfiltration.js";
 import { redactTerminalOutput, redactTerminalText } from "../observation/terminal-adapter.js";
 import { TERMINAL_OBSERVATION_LIMITS } from "../shared/agent-observation.js";
 import type { CommandNotRunReason, CommandRoute } from "../shared/agent-observation.js";
@@ -5285,7 +5285,11 @@ function checkPowerShellAstPaths(
     return null;
   };
   const native = windowsNativeInvocationFor(windowsNativeInvocation, source, cwd, "powershell");
-  for (const redirect of ast.redirections) { const violation = inspect(redirect, "write"); if (violation) return violation; }
+  const nullRedirects = ast.redirections.length > 0 && source !== undefined && mayDiscardToPowerShellNull(source);
+  for (const redirect of ast.redirections) {
+    if (nullRedirects && redirect.kind === "dynamic" && redirect.text.toLowerCase() === "$null") continue;
+    const violation = inspect(redirect, "write"); if (violation) return violation;
+  }
   for (const command of ast.commands) {
     const name = effectPowerShellCommandName(command.name!);
     writesOperands = FILESYSTEM_COMMANDS.has(name) && name !== "copy-item" && name !== "copy-itemproperty";
