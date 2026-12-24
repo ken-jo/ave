@@ -1032,6 +1032,11 @@ export function createOutOfProcessPluginFactory(
       // The channel and `teardown` stay here: the lifecycle gets the instance, whose `stop` is its one hand on the child's lifetime.
       nativeInstances.add(session.instance);
     } else if (!session.construction.lifecycleHooks.includes("stop")) hooklessInstances.add(session.instance);
+    if (("confinement" in spawned ? spawned.confinement : spawned.containerConfinement) === "unconfined") {
+      const { instance, stopForRetirement } = session;
+      // The stop still settles only with the confirmed exit, so the end is as sure as after an answered stop.
+      instance.stop = () => stopForRetirement(() => { endedAtStopLimit.add(instance); });
+    }
     const recovery = "deadlineRecovery" in spawned ? spawned.deadlineRecovery : undefined;
     if (recovery) {
       let initialStop: Promise<void> | undefined;
@@ -1079,11 +1084,17 @@ const nativeFactories = new WeakSet<RuntimePluginFactory>();
 const nativeInstances = new WeakSet<RuntimePlugin>();
 /** Ordinary children with no stop hook: only the host's own termination steps run in their stop. */
 const hooklessInstances = new WeakSet<RuntimePlugin>();
+/** Children outside a container whose stop call reached its limit; their settled stop means that the host ended them. */
+const endedAtStopLimit = new WeakSet<RuntimePlugin>();
 const mxcRetirements = new WeakMap<RuntimePlugin, {
   readonly recovering: boolean;
   stop(): Promise<void>;
   quarantine(cause: unknown): PluginChildTerminationUnverifiedError;
 }>();
+
+export function wasEndedAtStopLimit(instance: RuntimePlugin): boolean {
+  return endedAtStopLimit.has(instance);
+}
 
 export function getMxcPluginRetirement(instance: RuntimePlugin) {
   return mxcRetirements.get(instance);

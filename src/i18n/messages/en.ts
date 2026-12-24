@@ -612,6 +612,7 @@ export const en = {
   "approvalAction.network": "Transfer network data",
   "approvalAction.shell": "Run a system command",
   "approvalAction.meta": "Change app or agent state",
+  "approvalAction.fileData": "data, {size}",
 
   // approvalAttribution
   "approvalAttribution.extensionSessionRequest": "Extension request · {extension}",
@@ -5290,6 +5291,8 @@ export const en = {
   "pluginConfigTab.confinementNotSpawned": "process not started",
   "pluginConfigTab.doctorLifecycleQuarantined": "Ave could not confirm that this extension stopped, so it cannot be restarted until you restart Ave.",
   "pluginConfigTab.doctorLifecycleQuarantinedGrants": "Its contained process keeps the folder access it was started with until then, even for folders removed from Ave since.",
+  "pluginConfigTab.endedAtStopLimit": "This extension did not stop in time, so Ave ended it.",
+  "pluginConfigTab.endedAtStopLimitSwitch": "Switch it off and on to use it again.",
   "pluginConfigTab.lastUpdateRefused": "Last update refused: {message}",
   "pluginConfigTab.lastRestartRefused": "Last restart refused: {message}",
   "pluginConfigTab.phaseInstalling": "Installing…",
