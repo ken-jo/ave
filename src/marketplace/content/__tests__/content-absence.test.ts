@@ -1,6 +1,7 @@
 import { existsSync, promises as fs, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { ENCRYPTION } from "../../../__tests__/support/content-evidence-fixture.js";
 import { registerSupplementalMutationAdmissionFixture, reopenRecovery, retainProvider, stagedMessaging } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { deferred } from "../../../__tests__/support/deferred.js";
 import { hasInstalledStateMutationInFlight } from "../../../main/installed-state-mutation.js";
@@ -195,10 +196,51 @@ describe("content inventory loss", () => {
       expect(prune).toBe(status === "verified" ? "pruned" : "withheld");
       expect(existsSync(join(source, "snapshots", `${"a".repeat(40)}.json`))).toBe(status !== "verified");
       await settings.patch({ features: { onboardingCompleted: false } });
-      if (status === "unavailable") return expect(persistedMarker()).toBeDefined();
+      if (status === "unavailable") return expect(persistedMarker()).toEqual({ "provider:fixture-router": null });
       expect(persistedMarker()).toBeUndefined();
       const { content } = await reopenRecovery(options(), packages());
       expect(content.hasRecoveryHold()).toBe(false);
+    }));
+
+    // An install makes the ledger non-empty, so a marker that outlives the start that settled it would hold the home again.
+    it.each(["an install", "a settings save and an install", "a quit"])("settles the bare marker an older version stored for good at the first good start, followed by %s", (next) => withHome(async () => {
+      await writeAuthorityFileAtomicAtPath(join(packages(), "ledger.json"), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+      await writeSettings({});
+      await fs.mkdir(join(packages(), "provider", "Invalid Name"), { recursive: true });
+      const held = new SettingsService({ ...options(), encryption: ENCRYPTION });
+      await held.setSecret("mcp.oauth.index", "{}");
+      await held.patch({ chat: { autoCompact: false } });
+      expect(persistedMarker()).toBeUndefined();
+      expect(new SettingsService(options()).getSavedMarketplaceContentSelection().status).toBe("unavailable");
+      const saved = JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8"));
+      await writeAuthorityFileAtomicAtPath(settingsFilePath(fixture.root), JSON.stringify({ ...saved, marketplaceContentRecoveryRequired: true }));
+      await fs.rm(join(packages(), "provider"), { recursive: true });
+      const before = await backups();
+      const first = new SettingsService(options());
+      await expect.poll(persistedMarker).toBeUndefined();
+      if (next === "a settings save and an install") await first.patch({ features: { onboardingCompleted: false } });
+      if (next !== "a quit") await fixture.store.install(fixture.staged());
+      const settled = readFileSync(settingsFilePath(fixture.root));
+      const second = new SettingsService(options());
+      expect(second.getSavedMarketplaceContentSelection().status).toBe("verified");
+      expect(second.getSaved("chat")?.autoCompact).toBe(false);
+      expect(second.getSaved("features")?.onboardingCompleted).toBe(next !== "a settings save and an install");
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      expect(readFileSync(settingsFilePath(fixture.root))).toEqual(settled);
+      expect(await backups()).toEqual(before);
+    }));
+
+    it.each([
+      ["every package accounted for", "verified"],
+      ["a payload without an entry", "unavailable"],
+    ])("reads a stored marker beside installed content with %s", (_evidence, status) => withHome(async () => {
+      await fixture.store.install(fixture.staged());
+      if (status === "unavailable") await retainProvider(packages(), "fixture-router");
+      await writeSettings({ marketplaceContentRecoveryRequired: true });
+      const settings = new SettingsService(options());
+      expect(settings.getSavedMarketplaceContentSelection().status).toBe(status);
+      if (status === "verified") await expect.poll(persistedMarker).toBeUndefined();
+      else expect(persistedMarker()).toBe(true);
     }));
 
     // SourceSyncer names the revision it is publishing before it writes the snapshot, so a first publication (or one a crash
@@ -334,7 +376,7 @@ describe("content inventory loss", () => {
       const settings = new SettingsService(options());
       held(settings);
       await settings.patch({ features: { onboardingCompleted: false } });
-      expect(persistedMarker()).toEqual(keyed ? { "provider:fixture-router": null } : true);
+      expect(persistedMarker()).toEqual(keyed ? { "provider:fixture-router": null } : undefined);
       held(new SettingsService(options()));
     }));
   });

@@ -19,7 +19,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { prepareAppSettingsDirectory, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
-import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, contentInventoryEmpty, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
+import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, contentInventoryAccounted, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isRecord } from "../shared/is-record.js";
@@ -847,10 +847,6 @@ type SettingsRecovery = {
 /** The settings source the store read (parsed bytes, or none) as a recovery: a readable file is backed up under the `.recovery-` name. */
 function recoveryFromSource(source: Pick<SettingsRecovery, "bytes" | "directory">): SettingsRecovery {
   return { ...source, needsBackup: source.bytes !== undefined, source: source.bytes === undefined ? "missing" : "readable" };
-}
-
-function recoveryMarker(repair: ReadonlyMap<string, string | null>, global: boolean) {
-  return repair.size ? Object.fromEntries(repair) : global ? true : undefined;
 }
 
 function hasMarketplaceSelectionData(marketplace: MarketplaceSettings, ignoreEmptyMaps = false): boolean {
@@ -2331,8 +2327,11 @@ export class SettingsService {
       this.#committedMarketplaceSelectors = structuredClone(marketplace.contentSelections);
       let marketplaceSelection: MarketplaceContentSelection["status"] = "verified";
       const storedMarker: unknown = managed ? stored.marketplaceContentRecoveryRequired : undefined;
-      // A marker that names no package came from a hold on the whole inventory; it ends once that inventory is proven empty.
-      const marker = storedMarker === true && contentInventoryEmpty(marketplaceLedgerPath(), this.settingsPath) ? undefined : storedMarker;
+      // Older versions stored a bare marker for any save under a hold. It names nothing and every hold is derived again from disk, so a
+      // complete inventory settles it, in the file too: ignoring it would bring the hold back.
+      const settledMarker = storedMarker === true && this.recoveryRecord !== undefined && contentInventoryAccounted(marketplaceLedgerPath());
+      if (settledMarker) migrationWriteBack = true;
+      const marker = settledMarker ? undefined : storedMarker;
       const markerEntries = isRecord(marker) ? Object.entries(marker) : [];
       const validMarkerEntries = markerEntries.filter(([key, id]) =>
         isSettingsContentKey(key) && (id === null || typeof id === "string" && CONTENT_INSTALL_ID.test(id)));
@@ -2780,7 +2779,8 @@ export class SettingsService {
       : [];
     for (const [key, id] of selectionChanges) if (id !== null) repair.delete(key);
     if (repair.size > 0) omitMarketplaceContent(settings.marketplace, repair);
-    const marker = recoveryMarker(repair, !!hold || !!recovery && !recovery.absentLedger && this.isMarketplaceSelectionUnavailable());
+    const marker = repair.size ? Object.fromEntries(repair) : undefined;
+    const held = marker || hold || recovery && !recovery.absentLedger && this.isMarketplaceSelectionUnavailable();
     const body = JSON.stringify({ ...settings, skillMemoryGeneration, marketplaceContentRecoveryRequired: marker }, null, 2);
     const repaired = selectionChanges.filter(([key, id]) => id !== null && this.recoveryRecord?.has(key)).map(([key]) => key);
     const pending = this.pendingMarketplaceContent;
@@ -2806,7 +2806,7 @@ export class SettingsService {
         recovery.bytes = bytes;
         recovery.source = "readable";
       }
-      this.settingsRecovery = marker ? recovery : undefined;
+      this.settingsRecovery = held ? recovery : undefined;
       this.contentRepair = repair;
       this.#committedMarketplaceSelectors = structuredClone(settings.marketplace.contentSelections);
       this.savedSkillMemoryGeneration = skillMemoryGeneration;

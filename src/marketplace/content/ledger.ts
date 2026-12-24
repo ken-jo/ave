@@ -1647,10 +1647,10 @@ export function agentPluginDataUnreachable(path: string, storageName: string, se
     && !proof.entries.some(({ kind, name }) => kind === "agent-plugin" && agentPluginStorageName(name) === storageName);
 }
 
-/** A readable empty ledger with no payload, selection, recovery identity or stored sign-in beside it: there is no content to recover. */
-export function contentInventoryEmpty(ledgerPath: string, settingsPath: string): boolean {
-  const proof = proveContentAbsence(ledgerPath, { purpose: "seal", settingsPath });
-  return proof.complete && proof.synthesized && proof.entries.length === 0;
+/** A ledger, empty or not, accounts for every payload, source snapshot and recovery identity on disk. */
+export function contentInventoryAccounted(ledgerPath: string): boolean {
+  const proof = proveContentAbsence(ledgerPath, { purpose: "sweep" });
+  return proof.complete && !proof.missing;
 }
 
 /** Only a complete inventory with a ledger lets the retained set vouch that an unpinned source snapshot is no install's history. */
