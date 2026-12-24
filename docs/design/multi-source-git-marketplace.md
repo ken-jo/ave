@@ -1101,6 +1101,17 @@ item; a replacement, a settings write or quitting changes what is queued at
 any time, so what a call check found is used only if nothing changed while it
 waited, and otherwise the loop checks again.
 
+**A plugin the person switched off stays off.** Its update checks and commits
+the new version, keeps `enabled: false` in the registry and starts nothing;
+switching it on starts the new version. The update review shows what changed
+but asks for no approval of a server, a hook or background work: that is asked
+for after the switch-on, and what nobody allowed does not run. Background work
+allowed before stays allowed when the update comes from the same source.
+Servers and hooks are asked for again even if unchanged, because their
+approvals carry over only from a running version. A plugin that policy
+requires is the exception: its update switches it on and asks as for a running
+one.
+
 **Applying one package** (`service.applyUpdate`) runs under the marketplace
 operation and the package's own lock, which every install and uninstall of
 that package also takes. The order is one everywhere: the operation, then

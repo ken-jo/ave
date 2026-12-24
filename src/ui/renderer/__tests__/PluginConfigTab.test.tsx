@@ -256,6 +256,26 @@ describe("PluginConfigTab", () => {
     await waitFor(() => expect(listPluginContributionTrust).toHaveBeenCalledTimes(2));
   });
 
+  it("lists the components that wait for approval as soon as the extension is switched on", async () => {
+    let active = false;
+    const row = {
+      kind: "hook" as const, pluginId: "meeting", pluginVersion: "2.0.0", generationId: "a".repeat(64),
+      localId: "audit", fingerprint: "b".repeat(64), approvalDigest: "c".repeat(64), status: "approval_required" as const,
+    };
+    setRendererApi({
+      listPluginCards: vi.fn(async () => [makePluginCard({ active, runtimeLoaded: active, loadStatus: active ? "loaded" : "disabled" })]),
+      listPluginContributionTrust: vi.fn(async () => ({ ok: true as const, rows: active ? [row] : [] })),
+      setPluginEnabled: vi.fn(async () => { active = true; return { ok: true as const }; }),
+      listPluginUiExtensions: vi.fn(async () => []),
+    });
+
+    render(<PluginConfigTab />);
+    fireEvent.click(await screen.findByTestId("plugin-config:enabled-toggle:meeting"));
+
+    const trust = await screen.findByTestId("plugin-config:contribution-trust:meeting");
+    expect(within(trust).getByRole("button", { name: "승인" })).toBeInTheDocument();
+  });
+
   it("surfaces thrown contribution trust IPC failures", async () => {
     setRendererApi({
       listPluginContributionTrust: vi.fn(async () => {

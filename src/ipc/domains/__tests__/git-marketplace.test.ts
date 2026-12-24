@@ -777,11 +777,77 @@ describe("git marketplace IPC boundary", () => {
       },
     };
     const port = pluginInstaller(deps as never, whileRunning(lifetime.signal));
-    await expect(port.install({ name: "calendar" } as never, { stage: false, switchSource: false } as never)).resolves.toEqual({ action: "update", staged: false });
-    expect(installGitPlugin).toHaveBeenCalledTimes(1);
+    await expect(port.install({ name: "calendar" } as never, { stage: false, switchSource: false, requiredByPolicy: true } as never)).resolves.toEqual({ action: "update", staged: false });
+    expect(installGitPlugin).toHaveBeenCalledExactlyOnceWith({ name: "calendar" }, expect.objectContaining({ requiredByPolicy: true }));
     expect(lifecycleUninstall).not.toHaveBeenCalled();
     expect(revoke).not.toHaveBeenCalled();
     expect(store.isApproved(subject)).toBe(true);
+  });
+
+  it.each([
+    ["accepts an update of a switched-off plugin, which does not run", false],
+    ["refuses an install that left a switched-on plugin not running", true],
+  ])("%s", async (_name, enabled) => {
+    const { lifetime } = await setup();
+    const { pluginInstaller } = await import("../git-marketplace.js");
+    const { whileRunning } = await import("../../../marketplace/app/background.js");
+    const port = pluginInstaller({
+      pluginMarketplace: { installGitPlugin: async () => ({ pluginId: "calendar", action: "update", staged: false }) },
+      pluginRuntime: {
+        resolvePluginId: (id: string) => id,
+        resolvePluginInstallIdIfKnown: () => "calendar",
+        cancelPendingRestart: vi.fn(),
+        listPluginIds: () => [],
+        isPluginEnabled: () => enabled,
+        activatePreparedArtifact: vi.fn(),
+      },
+    } as never, whileRunning(lifetime.signal));
+    const installed = port.install({ name: "calendar" } as never, { stage: false, switchSource: false } as never);
+    if (enabled) await expect(installed).rejects.toThrow("without active runtime");
+    else await expect(installed).resolves.toEqual({ action: "update", staged: false });
+  });
+
+  it.each([
+    ["moves the background approval of a switched-off plugin to its updated install", true],
+    ["leaves the move to the started version when the plugin is on", false],
+  ])("%s", async (_name, switchedOff) => {
+    const { lifetime } = await setup();
+    const { pluginInstaller } = await import("../git-marketplace.js");
+    const { whileRunning } = await import("../../../marketplace/app/background.js");
+    const { PluginBackgroundEffectApprovals } = await import("../../../plugins/plugin-background-effects.js");
+    const store = new PluginBackgroundEffectApprovals();
+    const moveTo = vi.spyOn(store, "moveTo");
+    const prepared = {
+      switchedOff,
+      manifest: { id: "calendar", name: "Calendar", version: "2.0.0", entry: "plugin.mjs", description: "calendar", tools: [] },
+      registryEntry: { installSource: "user", origin: { sourceId: "example-source", installedAt: "2026-11-02T00:00:00.000Z" } },
+    };
+    const port = pluginInstaller({
+      pluginMarketplace: {
+        installGitPlugin: async (_plan: unknown, options: { activatePreparedArtifact: (input: unknown) => Promise<unknown> }) => {
+          await options.activatePreparedArtifact(prepared);
+          return { pluginId: "calendar", action: "update", staged: false };
+        },
+      },
+      pluginBackgroundEffects: store,
+      pluginRuntime: {
+        resolvePluginId: (id: string) => id,
+        resolvePluginInstallIdIfKnown: () => "calendar",
+        cancelPendingRestart: vi.fn(),
+        listPluginIds: () => (switchedOff ? [] : ["calendar"]),
+        isPluginEnabled: () => !switchedOff,
+        activatePreparedArtifact: vi.fn(async () => {
+          expect(moveTo).not.toHaveBeenCalled();
+          return {};
+        }),
+      },
+    } as never, whileRunning(lifetime.signal));
+
+    await port.install({ name: "calendar" } as never, { stage: false, switchSource: false } as never);
+
+    expect(moveTo.mock.calls).toEqual(switchedOff
+      ? [[expect.objectContaining({ pluginId: "calendar", installedAt: "2026-11-02T00:00:00.000Z", committed: true })]]
+      : []);
   });
 
   it("takes the background review the page showed as one hash and passes it on", async () => {

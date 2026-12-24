@@ -409,6 +409,11 @@ export class PluginBackgroundEffectApprovals {
       return;
     }
     if (this.subjects.get(pluginId)?.at(-1) !== read) return;
+    this.moveTo(subject);
+  }
+
+  /** `carry` calls this for a live binding; the update of a switched-off plugin, which binds none, calls it once it has committed. */
+  moveTo(subject: PluginBackgroundEffectSubject): void {
     const record = this.approvals.get(subject.pluginId);
     if (!record || record.source !== subject.source || !(record.allowed || record.scopeSha256 === subject.scopeSha256)) return;
     if (sameInstall(record, subject)) {

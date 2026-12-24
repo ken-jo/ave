@@ -266,6 +266,28 @@ describe("the update review (§18.7.3)", () => {
     expect(harness.installed.get("alpha")?.componentConsents).toEqual([hook!.consent]);
   });
 
+  it.each([
+    ["asks nothing about what a switched-off extension would run, and still shows what changed", false],
+    ["asks for a switched-off extension that policy requires, because the update switches it on", true],
+  ])("%s", async (_name, required) => {
+    const { baseline } = harness.installers.plugin;
+    harness.installers.plugin.baseline = async (name) => {
+      const found = await baseline(name);
+      return found && { ...found, enabled: false };
+    };
+    if (required) harness.policy.change(policyLoad({ requiredInstalls: [{ source: "team", kind: "plugin", name: "alpha" }] }));
+    await edit(pluginFiles({ hook: true, alerts: true }));
+    const install = vi.spyOn(harness.installers.plugin, "install");
+
+    const review = await harness.service.planUpdate(KEY);
+
+    expect(review.consentDelta).toEqual(expect.arrayContaining([expect.objectContaining({ field: "hook:audit", before: null })]));
+    expect(review.reviewComponents.map(({ field }) => field)).toEqual(required ? ["hook:audit"] : []);
+    expect(review.backgroundWork === null).toBe(!required);
+    await harness.service.executeInstall(review.planId, [], true);
+    expect(install.mock.lastCall?.[1].requiredByPolicy).toBe(required ? true : undefined);
+  });
+
   it("a code-free release of a package with a hook is the one-row review", async () => {
     await edit({ ...pluginFiles({ hook: true }) });
     await harness.service.executeInstall((await harness.service.planUpdate(KEY)).planId, [], true);

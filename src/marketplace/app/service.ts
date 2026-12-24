@@ -1729,6 +1729,8 @@ export class MarketplaceService implements RetirementEntryLookup {
         delta = authorityDelta(previous ? authorityView(previous) : authorityView({ capabilities: [] }), plan.authority);
       }
       const components = staged?.components ?? plan.components;
+      // An extension that stays switched off starts nothing here; what is new in it is asked when it is switched on.
+      const starts = baseline.enabled || requiresPackage(this.policy, key);
       if (key.kind === "agent-plugin" && components) {
         const previous = await this.options.installers.content.installedComponents(key.name);
         componentsDelta = componentDelta(previous, components);
@@ -1744,9 +1746,9 @@ export class MarketplaceService implements RetirementEntryLookup {
         needsConfirmation: changedDownloadHost || widensAuthority(delta) || historyRewritten !== null,
         consentDelta,
         codeFreeChange: isCodeFreeChange(consentDelta),
-        reviewComponents: reviewComponentsOf(key.kind, consentDelta, staged?.consent ?? null, components),
+        reviewComponents: starts ? reviewComponentsOf(key.kind, consentDelta, staged?.consent ?? null, components) : [],
         rungs,
-        backgroundWork: held.kind === "plugin" && held.staged ? await this.reviewBackgroundWork(held, held.staged) : null,
+        backgroundWork: starts && held.kind === "plugin" && held.staged ? await this.reviewBackgroundWork(held, held.staged) : null,
       };
     } catch (error) {
       this.plans.cancel(plan.planId);
@@ -1906,6 +1908,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         ...(review.reviewedAppVersion ? { reviewedAppVersion: review.reviewedAppVersion } : {}),
         ...(review.assertConsent ? { assertConsent: review.assertConsent } : {}),
         ...(review.unattended ? { unattended: true } : {}),
+        ...(requiresPackage(this.policy, { sourceId: plan.sourceId, kind: "plugin", name: plan.name }) ? { requiredByPolicy: true } : {}),
         ...(review.explicit && reviewed && held.dependencyReview ? { reviewedDependencies: held.dependencyReview } : {}),
         ...(extensionConsents.length > 0 ? { componentConsents: extensionConsents } : {}),
         ...(held.backgroundReview !== undefined && review.shownBackgroundWork === held.backgroundReview ? { backgroundConsent: held.backgroundReview } : {}),
