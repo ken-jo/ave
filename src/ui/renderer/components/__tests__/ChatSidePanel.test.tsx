@@ -48,11 +48,12 @@ beforeEach(() => {
 });
 afterEach(() => {
   (window as unknown as { ave: unknown }).ave = initialWindowAve;
-  delete (window as unknown as { avePlatform?: unknown }).avePlatform;
+  keyboard?.mockRestore();
 });
 /** The launcher hints and keys are platform-specific; these cases are written for a Mac. */
+let keyboard: { mockRestore(): void } | undefined;
 function onMac(): void {
-  (window as unknown as { avePlatform: unknown }).avePlatform = { isDarwin: true, windowControls: "native" };
+  keyboard = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Macintosh; Intel Mac OS X 10_15_7");
 }
 
 let nativeContextActionHandler: ((action: NativeContextMenuAction) => void) | null = null;

@@ -9,10 +9,11 @@ import { TerminalBehaviorFields } from "../TerminalBehaviorFields.js";
 const { api, theme, platform, saved } = vi.hoisted(() => ({
   api: { updateSettings: vi.fn() },
   theme: { appearance: { terminal: { scrollback: 5000, cursorStyle: "block", optionAsMeta: false, copyOnSelect: false, shell: "" } as Record<string, unknown> } },
-  platform: { darwin: true },
+  platform: { keyboard: "darwin" },
   saved: vi.fn(),
 }));
-vi.mock("../../api-client.js", () => ({ getApi: () => api, isDarwin: () => platform.darwin }));
+vi.mock("../../api-client.js", () => ({ getApi: () => api }));
+vi.mock("../../utils/host-platform.js", async (original) => ({ ...await original<object>(), keyboardPlatform: () => platform.keyboard }));
 vi.mock("../../theme/index.js", () => ({ useTheme: () => theme }));
 vi.mock("../../context/SavedToastContext.js", () => ({ useNotifySaved: () => saved }));
 
@@ -21,7 +22,7 @@ const sent = (): Array<Partial<TerminalBehaviorSettings>> => api.updateSettings.
 beforeEach(() => {
   api.updateSettings.mockReset().mockResolvedValue({});
   saved.mockReset();
-  platform.darwin = true;
+  platform.keyboard = "darwin";
   theme.appearance = { terminal: { ...DEFAULT_TERMINAL_BEHAVIOR } };
 });
 
@@ -49,8 +50,8 @@ describe("terminal behaviour settings", () => {
     expect(screen.getByRole("button", { name: `${t("appearanceTab.terminalScrollback")} +` })).toBeDisabled();
   });
 
-  it("offers Option-as-Meta on macOS only", () => {
-    platform.darwin = false;
+  it("offers Option-as-Meta for a Mac keyboard only", () => {
+    platform.keyboard = "win32";
     render(<TerminalBehaviorFields />);
     expect(screen.queryByTestId("terminal-option-as-meta")).toBeNull();
     expect(screen.getByTestId("terminal-copy-on-select")).toBeTruthy();

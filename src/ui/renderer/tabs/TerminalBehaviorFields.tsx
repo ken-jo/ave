@@ -8,13 +8,13 @@ import {
   DEFAULT_TERMINAL_BEHAVIOR, TERMINAL_CURSOR_STYLES, TERMINAL_SCROLLBACK_STEP, isTerminalScrollback, isTerminalShellPath,
   type TerminalBehaviorSettings, type TerminalCursorStyle,
 } from "../../../shared/appearance-settings.js";
-import { getApi, isDarwin } from "../api-client.js";
+import { getApi } from "../api-client.js";
 import { requirePersistedResult } from "../hooks/use-settings-persistence.js";
 import { useNotifySaved } from "../context/SavedToastContext.js";
 import { useTheme } from "../theme/index.js";
 import { useTranslation } from "../../../i18n/react.js";
 import { SELECTED_ROW_RAISE } from "../components/sidebar/SelectionPlate.js";
-import { hostPlatform } from "../utils/host-platform.js";
+import { hostPlatform, keyboardPlatform } from "../utils/host-platform.js";
 
 const CURSOR_LABELS: Record<TerminalCursorStyle, string> = {
   block: "appearanceTab.terminalCursorBlock",
@@ -92,7 +92,7 @@ export function TerminalBehaviorFields() {
           <input type="checkbox" className="mt-0.5" checked={shown.copyOnSelect} data-testid="terminal-copy-on-select" onChange={(event) => update({ copyOnSelect: event.target.checked })} />
           <span>{t("appearanceTab.terminalCopyOnSelect")}</span>
         </label>
-        {isDarwin() ? (
+        {keyboardPlatform() === "darwin" ? (
           <label data-setting-id="appearance.terminal.optionAsMeta" className="flex items-start gap-2 text-body-sm">
             <input type="checkbox" className="mt-0.5" checked={shown.optionAsMeta} data-testid="terminal-option-as-meta" onChange={(event) => update({ optionAsMeta: event.target.checked })} />
             <span>{t("appearanceTab.terminalOptionAsMeta")}<span className="block text-dense text-muted-foreground">{t("appearanceTab.terminalOptionAsMetaHint")}</span></span>

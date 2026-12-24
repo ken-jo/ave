@@ -8,9 +8,9 @@ import { NGROK_INSTALL_GUIDANCE, NGROK_INSTALL_PAGES } from "../../../../shared/
 import { windowControlsPlacement } from "../../../../shared/shell-geometry.js";
 import { TooltipProvider } from "../../../../components/ui/tooltip.js";
 import { NgrokInstallGuide } from "../../components/NgrokInstallGuide.js";
-import { terminalPlatform } from "../../components/terminal-keys.js";
 import { ToolbarStatusIndicator } from "../../components/ToolbarStatusIndicator.js";
 import { handleTerminalAtRequests } from "../../utils/app-shell-requests.js";
+import { keyboardPlatform } from "../../utils/host-platform.js";
 import { fileManagerRevealKey } from "../../utils/file-manager-reveal-key.js";
 import { ArtifactShareDialog } from "../ArtifactShareDialog.js";
 import { ShareArtifactButtons } from "../ShareArtifactButtons.js";
@@ -123,9 +123,9 @@ describe.each([
     expect(openPage).toHaveBeenLastCalledWith(NGROK_INSTALL_PAGES[platform].download);
   });
 
-  it("names the opened computer's file manager and keeps the laptop's terminal keys", () => {
+  it("names the opened computer's file manager and keeps the laptop's keys", () => {
     expect(fileManagerRevealKey()).toBe(reveal);
-    expect(terminalPlatform()).toBe(keyboard);
+    expect(keyboardPlatform()).toBe(keyboard);
   });
 });
 
