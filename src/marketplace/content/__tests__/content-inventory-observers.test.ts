@@ -86,6 +86,7 @@ describe("content absence across observers", () => {
       const reopened = await recoveryRuntime(config, packages, manager);
       expect(reopened.view.marketplaceRecoveryPackages).toEqual(key ? [key] : []);
       expect(reopened.view.marketplaceRepairPackages).toBeUndefined();
+      expect(reopened.view.marketplaceInventoryHeld).toBe(true);
       expect(reopened.content.hasVerifiedInventory()).toBe(false);
       expect(reopened.content.hasRecoveryHold()).toBe(true);
       expect(await reopened.content.sweep()).toEqual([]);
