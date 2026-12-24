@@ -39,7 +39,6 @@ import type { RationaleCoordinatorFactory } from "./rationale-conversation-orche
 import type { ExecutionMode } from "../../shared/permission-mode.js";
 import type {
   ApprovalSurface,
-  AuthorizationRequiredState,
   UnattendedTurnAuthority,
 } from "../../shared/authorization-required.js";
 
@@ -249,7 +248,6 @@ export type TurnStopReason =
   // Input-required ends the loop; continuation rehydrates persisted state rather than parking a coroutine.
   | "input-required"
   // Authorization-required is terminal without a local approval surface; retries cannot repair authority.
-  | "authorization-required"
   // Blocking hook refusal occurs before the model receives the prompt.
   | "blocked";
 
@@ -276,7 +274,6 @@ export interface TurnResult {
   /** The session's project work was revoked; queued input must be discarded. */
   projectWorkRevoked?: true;
   inputRequired?: TurnInputRequired;
-  authorizationRequired?: AuthorizationRequiredState;
   /** The tool trust origin when the turn ended. Set only by a turn that ran to its end; absent means unknown, never clean. */
   endTrustOrigin?: import("../../tools/types.js").ToolTrustOrigin;
 }

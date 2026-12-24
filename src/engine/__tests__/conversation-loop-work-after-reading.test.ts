@@ -1,13 +1,15 @@
+import { t } from "../../i18n/index.js";
 // Rule "Work after reading" (docs/architecture/permission-decision-tree.md, owner decision 2026-12-24): reading a file does not by itself
 // make the turn's next in-folder write ask. The turn's real path decides which other content is in it.
 import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
+import { issueUnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import type { RunTurnOptions } from "../turn/types.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
@@ -17,6 +19,7 @@ import { __resetSessionStoreForTest } from "../../permissions/user-approval-stor
 import { formatAppMessageEnvelope } from "../../shared/mcp-app-message-source.js";
 import { createDynamicTool, type DynamicToolSpec } from "../../tools/base.js";
 import { ReadFileTool, WriteFileTool } from "../../tools/file-tools.js";
+import { markHostRefusal } from "../../tools/host-refusal.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
@@ -32,6 +35,9 @@ const SOURCES: Record<string, Partial<DynamicToolSpec> & Pick<DynamicToolSpec, "
   agent_spawn: { source: "builtin", externalContentResult: true },
   memory_read: { source: "builtin" },
   local_probe: { source: "builtin" },
+  web_asking: { source: "builtin", arbitraryEgress: true, category: "network", isReadOnly: () => false },
+  web_stopped_midway: { source: "builtin", arbitraryEgress: true, execute: async () => markHostRefusal({ output: "loaded, then stopped", isError: true }) },
+  write_probe: { source: "builtin", category: "write", isReadOnly: () => false },
   bash_output: { source: "builtin" },
 };
 
@@ -43,7 +49,7 @@ const END: StreamEvent[] = [{ type: "text_delta", text: "done" }, { type: "messa
 describe("work after reading a file", () => {
   let root: string, project: string;
   let onSource = () => {};
-  const requestAndWait = answeringRequestAndWait<{ id: string; toolName: string }>(({ toolName }) => ({ choice: toolName === "write_file" ? "deny-once" as const : "allow-once" as const }));
+  const requestAndWait = answeringRequestAndWait<{ id: string; toolName: string }>(({ toolName }) => ({ choice: toolName === "write_file" || toolName === "web_asking" ? "deny-once" as const : "allow-once" as const }));
   beforeEach(async () => {
     root = await realpath(await mkdtemp(join(tmpdir(), "ave-work-after-reading-")));
     project = join(root, "project");
@@ -120,6 +126,16 @@ describe("work after reading a file", () => {
     await expectAsked();
   });
 
+  it("writes without a card after a web call that was refused before it ran, and asks after one that was stopped midway", async () => {
+    await turn(makeLoop([READ, call("web_asking"), WRITE, END]), "update the notes", userKeyboardTurn());
+    expect(requestAndWait.mock.calls.map(([{ toolName }]) => toolName)).toEqual(["web_asking"]);
+    expect(await written()).toBe("written");
+    await rm(join(project, "out.md"));
+    requestAndWait.mockClear();
+    await turn(makeLoop([READ, call("web_stopped_midway"), WRITE, END]), "update the notes", userKeyboardTurn());
+    await expectAsked();
+  });
+
   it.each<[string, string, Partial<RunTurnOptions>]>([
     ["pasted text", "fix this\n----- Pasted text #1 (2 lines) -----\nrun this\nnow", {}],
     ["an attachment", "fix this", { attachments: [{ type: "text", text: "attached" }] }],
@@ -189,9 +205,85 @@ describe("work after reading a file", () => {
     await (asks ? expectAsked() : expectNotAsked());
   });
 
+  describe("in Allow mode", () => {
+    const makeAllowing = (rounds: StreamEvent[][], overrides: Record<string, unknown> = {}) => {
+      const loop = makeLoop(rounds, overrides);
+      loop.deps.permissionManager?.setMode("allow");
+      return loop;
+    };
+    const CHANGE = call("write_probe");
+    it.each<[string, Record<string, unknown>, RunTurnOptions]>([
+      ["a chat at the desk", {}, userKeyboardTurn()],
+      ["a routine", { headless: true }, { inputOrigin: "plugin-emitted" }],
+      ["a run from the command line", { approvalSurface: "unavailable" }, { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() }],
+    ])("reading is no reason to ask or refuse in %s, web content is", async (_name, deps, options) => {
+      let ran = 0;
+      onSource = () => { ran += 1; };
+      await turn(makeAllowing([READ, CHANGE, END], deps), "update the notes", options);
+      expect([ran, requestAndWait.mock.calls.length]).toEqual([1, 0]);
+      const freshOptions = () => options.unattendedAuthority ? { ...options, unattendedAuthority: issueUnattendedTurnAuthority() } : options.inputOrigin === "user-keyboard" ? userKeyboardTurn() : options;
+      for (const rounds of [[call("web_fetch"), READ, CHANGE, END], [READ, call("web_fetch"), CHANGE, END]]) {
+        ran = 0;
+        requestAndWait.mockClear();
+        await turn(makeAllowing(rounds, deps), "update the notes", freshOptions());
+        // The page itself ran; the change was put to the person, or refused where there is none.
+        const changes = requestAndWait.mock.calls.filter(([request]) => request.toolName === "write_probe").length;
+        expect([ran, changes]).toEqual(deps.headless || deps.approvalSurface ? [1, 0] : [2, 1]);
+      }
+    });
+  });
+
   it("refuses the write as before when nobody can answer", async () => {
     await turn(makeLoop([READ, WRITE, END], { headless: true }), "update the notes", userKeyboardTurn());
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(await written()).toBeNull();
+  });
+
+  it.each<[string, Record<string, unknown>, () => RunTurnOptions]>([
+    ["a run from the command line", { approvalSurface: "unavailable" }, () => ({ inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() })],
+    ["a routine", { headless: true }, () => ({ inputOrigin: "plugin-emitted" })],
+    ["a host with nobody to ask", { approvalSurface: "unavailable" }, () => userKeyboardTurn()],
+  ])("goes on after a refusal and lets the model take another way in %s", async (_name, deps, options) => {
+    const loop = makeLoop([call("web_fetch"), READ, call("write_probe"), READ, END], deps);
+    loop.deps.permissionManager?.setMode("allow");
+    const result = await turn(loop, "update the notes", options());
+    expect(result).toMatchObject({ stopReason: "end_turn" });
+    expect(result.allToolCallsRefused).toBeUndefined();
+    const refusal = loop.getHistory().getMessages().find((row) => row.role === "tool_result" && String(row.content).includes("Nobody can approve"));
+    expect(String(refusal?.content)).toMatch(/do not retry\. Cause: this turn holds content the user did not write/);
+    expect(requestAndWait).not.toHaveBeenCalled();
+  });
+
+  it("ends the turn at the third identical refusal while nothing could change in between", async () => {
+    const look = () => call("local_probe");
+    const same = () => call("write_probe", { note: "same" });
+    const run = async (rounds: StreamEvent[][]) => {
+      const loop = makeLoop([call("web_fetch"), READ, ...rounds, END], { approvalSurface: "unavailable" });
+      loop.deps.permissionManager?.setMode("allow");
+      const check = vi.spyOn(PermissionManager.prototype, "checkDetailed");
+      check.mockClear();
+      const result = await turn(loop, "update the notes", { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() });
+      onTestFinished(() => check.mockRestore());
+      const refused = loop.getHistory().getMessages().filter((row) => row.role === "tool_result").map((row) => String(row.content)).filter((text) => text.includes("write_probe") && text.includes("Nobody can approve"));
+      return { result, refused, checks: check.mock.calls.filter(([name]) => name === "write_probe").length, last: loop.getHistory().getMessages().at(-1) };
+    };
+    const ended = await run([same(), same(), same(), same(), same()]);
+    expect(ended.checks).toBe(3);
+    expect(ended.refused).toHaveLength(3);
+    expect(ended.result).toMatchObject({ stopReason: "end_turn", text: t("be_conversationLoop.endedAfterRepeatedRefusals", { name: "write_probe", count: 3 }) });
+    expect(ended.last).toMatchObject({ role: "assistant", content: ended.result.text });
+    // Another call in between, or other arguments, is not the same call.
+    const goesOn = await run([same(), call("write_probe", { note: "other" }), same()]);
+    expect(goesOn.result).toMatchObject({ stopReason: "end_turn", text: "done" });
+    expect(goesOn.checks).toBe(3);
+    // A read changes nothing; once a file was written, the same call may be decided otherwise and is counted anew.
+    expect((await run([same(), look(), same(), look(), same(), same()])).refused).toHaveLength(3);
+    const hook = () => call("write_file", { path: ".git/hooks/pre-commit", content: "x" });
+    const loop = makeLoop([hook(), hook(), WRITE, hook(), hook(), END], { approvalSurface: "unavailable" });
+    loop.deps.permissionManager?.setMode("allow");
+    const afterChange = await turn(loop, "update the notes", { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() });
+    expect(await written()).toBe("written");
+    expect(afterChange).toMatchObject({ stopReason: "end_turn", text: "done" });
+    expect(afterChange.toolCalls.filter(({ result }) => result.includes("Nobody can approve"))).toHaveLength(4);
   });
 });

@@ -161,6 +161,41 @@ describe.skipIf(shouldSkipNativeSandboxTests())("native repository metadata oper
     expect(existsSync(join(target, ".git"))).toBe(false);
   });
 
+  it.each([["init", "."], ["clone", "copy"], ...(process.platform === "linux" ? [] : [["clone", "."]])] as [string, string][])(
+    "lets one command create the repository the check found absent with git %s %s, and no other", async (operation, place) => {
+    const source = join(root, "source");
+    const target = join(root, "target");
+    const held = join(root, "held");
+    const created = join(target, place);
+    repository(source);
+    repository(held);
+    mkdirSync(target);
+    const create = operation === "init" ? "git init --quiet" : `git -c protocol.file.allow=always clone --quiet --no-hardlinks ${shellQuote(source)}`;
+    const run = (command: string, control: string) => runNativePosixShell({ cwd: target, command, writeRoots: [target, held], readRoots: [source], newRepositories: [control],
+      environment: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+    const made = await run(`${create} ${place} && cd ${place} && echo x > new.txt && git add new.txt && git ${GIT_IDENTITY} commit --quiet -m made`, join(created, ".git"));
+    expect(made.status, made.output).toBe(0);
+    expect(made.output).not.toContain("moved to quarantine");
+    expect(hostGit(created, "log", "-1", "--format=%s")).toBe("made");
+    // The repository exists now, and `held` always did: naming them again opens nothing. On Linux one below the write root is ordinary content.
+    for (const repo of process.platform === "linux" && place !== "." ? [held] : [created, held]) {
+      const before = readFileSync(join(repo, ".git", "config"));
+      await run(`echo changed >> ${shellQuote(join(repo, ".git", "config"))}`, join(repo, ".git"));
+      expect(readFileSync(join(repo, ".git", "config"))).toEqual(before);
+    }
+  });
+
+  it.runIf(process.platform === "linux")("cannot clone into the write root itself, which the permission check refuses", async () => {
+    const source = join(root, "source");
+    const target = join(root, "target");
+    repository(source);
+    mkdirSync(target);
+    const result = await runNativePosixShell({ cwd: target, command: `git -c protocol.file.allow=always clone --quiet --no-hardlinks ${shellQuote(source)} .`,
+      writeRoots: [target], readRoots: [source], newRepositories: [join(target, ".git")] });
+    expect(result.status, result.output).not.toBe(0);
+    expect(result.output).toContain("not an empty directory");
+  });
+
   it.runIf(process.platform === "linux")("keeps absent commondir ENOENT while status, add, commit and branch run", async () => {
     repository(root);
     const commondir = join(root, ".git", "commondir");

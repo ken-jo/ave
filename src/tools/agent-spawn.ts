@@ -28,10 +28,6 @@ import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { resolveSubAgentCeilingMs } from "../shared/tool-timeout-policy.js";
 import { SUBAGENT_MAX_ROUNDS_DEFAULT } from "../shared/subagent-policy.js";
 import { isDeterministicProviderRequestRejection } from "../engine/llm/error-classifier.js";
-import {
-  authorizationRequiredStateForOutput,
-  issueAuthorizationRequiredControl,
-} from "../shared/authorization-required.js";
 
 function spawnFailure(error: string, state: "rejected" | "error" = "rejected") {
   return {
@@ -452,22 +448,6 @@ export function createAgentSpawnTool(deps: AgentSpawnToolDeps): Tool {
         const result = await run();
         // FAILED and REJECTED remain errors even when runTurn returns a result.
         const { taskState, status } = emitTerminalFrame(result);
-        const authorizationRequired = authorizationRequiredStateForOutput(
-          result.authorizationRequired,
-        );
-        if (authorizationRequired) {
-          return {
-            output: JSON.stringify({
-              error: "sub-agent requires user authorization",
-              taskState,
-              stopReason: "authorization-required",
-            }),
-            isError: true,
-            authorizationRequired: issueAuthorizationRequiredControl(
-              authorizationRequired,
-            ),
-          };
-        }
         if (status === "error") {
           // Preserve the same child for authorized resume failures; only transient causes invite identical retries.
           // Host refusals are permanent, while deterministic remote rejection requires changed request conditions.

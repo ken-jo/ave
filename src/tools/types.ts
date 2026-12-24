@@ -59,6 +59,8 @@ export interface ToolExecutionContext {
   /** For `agent_spawn` only: what the person allowed in this conversation, for the helper it starts. */
   conversationAnswers?: import("./executor-contract.js").ConversationAnswers;
   cwd: string;
+  /** Control folders of repositories the permission check found absent; this command's isolation may create them. */
+  newRepositories?: readonly string[];
   /** Host authority over the original operands of a local file operation. */
   fileTargetSeal?: TargetSeal;
   /** Host permission decision for each candidate of a scheduled grep. */
@@ -158,7 +160,6 @@ export interface ToolExecutionResult {
   browserPreview?: import("../shared/browser-workspace.js").BrowserPreviewImage;
   /** Host-private terminal control emitted by a trusted builtin. The executor accepts only controls
    * minted by the host; structural values returned by a plugin, MCP server, or test double are ignored. */
-  authorizationRequired?: import("../shared/authorization-required.js").AuthorizationRequiredControl;
 }
 
 /** §6.3 Layer 1 deny rule. When a rule matches a tool name the tool is hidden from {@link

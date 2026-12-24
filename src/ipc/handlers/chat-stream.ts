@@ -14,10 +14,7 @@ import type { UserContentPart } from "../../engine/llm/types.js";
 import { suggestedReplySkipReason, type SuggestionModelRoute } from "../../engine/suggested-replies.js";
 import { detectFromStream } from "../../lib/stream-markers.js";
 import { createDlpSafeUuid } from "../../shared/dlp-safe-id.js";
-import {
-  authorizationRequiredStateForOutput,
-  type UnattendedTurnAuthority,
-} from "../../shared/authorization-required.js";
+import type { UnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import { parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import {
   countResourceAttachmentFences,
@@ -458,13 +455,10 @@ export async function runStreamedTurn(
     if (replay && !turnFailed) send({ kind: "turn.completed", ...refusePendingReplay(), interrupted: true });
     throw error;
   }).finally(reportRedactions);
-  const authorizationRequired = authorizationRequiredStateForOutput(
-    result.authorizationRequired,
-  );
   const userInitiated = userKeyboardIntent !== undefined
     || (inputOrigin === "queue-auto" && options.queueDelivery !== undefined);
   const answerSucceeded = userInitiated && result.stopReason === "end_turn" && result.route !== "command"
-    && !turnFailed && !options.abortSignal?.aborted && !result.projectWorkRevoked && !authorizationRequired
+    && !turnFailed && !options.abortSignal?.aborted && !result.projectWorkRevoked
     && hasFinalAnswer ? answerMessageId
     : undefined;
   send({
@@ -474,11 +468,8 @@ export async function runStreamedTurn(
     ...(result.stopReason === "interrupted" ? { interrupted: true as const } : {}),
     ...(result.projectWorkRevoked ? { projectWorkRevoked: true as const } : {}),
     ...(result.route === "command" ? { route: "command" } : {}),
-    ...(authorizationRequired
-      ? { authorizationRequired }
-      : {}),
   });
-  if (suggestionRoute && hasFinalAnswer && !turnFailed && !authorizationRequired && suggestionInput?.trim()
+  if (suggestionRoute && hasFinalAnswer && !turnFailed && suggestionInput?.trim()
     && result.stopReason === "end_turn" && !result.projectWorkRevoked) {
     const answer = detectFromStream(result.text).cleanedText;
     if (answer.trim() && result.route !== "command"

@@ -90,7 +90,6 @@ const SCENARIOS = {
   ],
   [TerminalPath.NonAnswerReturn]: [
     { name: "input wait", guide: true, second: "tool", result: "input-required" },
-    { name: "authorization wait", guide: true, second: "tool", result: "authorization-required" },
     { name: "round cap", guide: true, result: "round-cap" },
     { name: "output cap", result: "max_tokens" },
     { name: "blocked start", control: true, partial: true, result: "blocked" },

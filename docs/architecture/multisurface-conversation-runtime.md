@@ -761,8 +761,9 @@ Exit codes are `0` completed, `1` the turn failed or the secret could not be
 stored, `2` the turn ended asking for input, `64` a malformed command line,
 `75` another Ave process holds the single-instance lock (retry once it has quit; that
 case quits before `whenReady`, so it exits hard with its code and runs no
-cleanup), and `77` the turn requires authorization that this process cannot
-present. The branch ends with `app.quit()`, not `app.exit()`, so the
+cleanup), and `77` nothing could run at all: every tool call was refused, at least one
+because nobody could approve it. A finished turn exits `0` with its refusals
+listed on stderr. The branch ends with `app.quit()`, not `app.exit()`, so the
 `before-quit` shutdown cleanup flushes the session transcript and audit rows
 the run produced; the code itself is applied by a `will-quit` handler through
 `app.exit()`, because Electron's `quit()` exits 0 whatever `process.exitCode`
@@ -787,28 +788,15 @@ surface, can neither inherit nor replay it. Routine loops remain in their existi
 fail-closed and deferred-review behavior; approval availability does not turn
 that scope flag into foreground authority.
 
-When a turn without that authority still needs explicit authorization after the
-normal policy and reviewer paths — an attached client's turn on a retained
-session, or a child agent boundary re-issued through `agent_spawn` — the host
-appends its single paired error result and terminates the turn before another
-model round.
-The terminal event carries only the tool identity, category, reason, and safe
-execution-plan projection; it carries no arguments, command, path, prompt, or
-reviewer prose. JSON output similarly omits the partial result and raw tool-call
-array for this outcome. The process exits `77` (`EX_NOPERM`). A host-private
-control identity prevents a plugin, MCP server, or model-shaped result from
-forging this terminal state. A sub-agent started by a windowless owner stays
-inline until its result is known, so a child authorization boundary is
-re-issued by the trusted `agent_spawn` builtin and terminates the parent turn
-before another parent-model round. Persisted child JSON and background result
-text never carry that authority.
+A turn without that authority — an attached client's turn on a retained session,
+or a child agent — gets the same denial when nobody can answer: the model reads
+the cause and the turn goes on. A sub-agent started by a windowless owner stays
+inline until its result is known.
 
-The safety statement above is about the terminal control record. `stream-json`
-is still the local owner's detailed live timeline, so events emitted before the
-terminal decision can include owner-only user text, assistant text, and tool
-input under `ownerDetail`. Consumers that need only the bounded terminal state
-use `--exec-output=json`; shared or remote surfaces continue to use the shared
-event projection instead of serializing the owner stream.
+`stream-json` is the local owner's detailed live timeline and can include
+owner-only user text, assistant text, and tool input under `ownerDetail`.
+Shared or remote surfaces use the shared event projection instead of
+serializing the owner stream.
 
 `--exec-approve=allow` still sets the permission manager's allow mode without
 removing any Layer 0 check. Allow mode does not cover the Layer-1
