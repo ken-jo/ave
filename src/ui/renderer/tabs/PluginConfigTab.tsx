@@ -44,6 +44,7 @@ import { isReinstallFixableFailureKind } from "../../../shared/plugin-install-fa
 import { errorMessage } from "../../../shared/error-message.js";
 
 import { useAlertKinds } from "../hooks/use-alert-kinds.js";
+import { hostPlatform } from "../utils/host-platform.js";
 
 type KV = { key: string; value: string };
 type BannerType = "error" | "success" | "warning";
@@ -911,7 +912,7 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
         title={t("pluginConfigTab.pageTitle")}
         description={t("pluginConfigTab.pageDescription")}
       />
-      {window.navigator.platform === "Win32" && typeof window.ave?.permission?.sandboxCapability === "function" && (
+      {hostPlatform() === "win32" && typeof window.ave?.permission?.sandboxCapability === "function" && (
         <HomePrivacyDoctorEntry subscribeToSettings={alertsApi?.onSettingsUpdated} />
       )}
       {/* The installed-plugin list and its detail card are one deep-link

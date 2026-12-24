@@ -231,6 +231,33 @@ describe("useCurrentSession — what a tile holds on mount", () => {
     expect(result.current.entries).toMatchObject([{ kind: "user", text: "Go on" }, { kind: "assistant", text: "One two" }]);
   });
 
+  it.each([
+    ["a new message and its answer", [
+      { type: "user_message", streamId: 5, text: "From the phone", origin: "user-keyboard", messageId: "m2", hostSubmitted: true },
+      { type: "text_delta", streamId: 5, text: "Here" },
+      { type: "done", streamId: 5 },
+    ], [{ kind: "user", text: "From the phone" }, { kind: "assistant", text: "Here" }]],
+    ["the last turn's summary", [
+      { type: "turn_summary", streamId: 4, turnDurationMs: 9, toolCount: 0, cumulativeToolMs: 0, tokensIn: 1, freshInputTokens: 1, tokensOut: 1 },
+    ], [{ kind: "turn_summary" }]],
+    ["the last turn's error", [{ type: "error", streamId: 4, error: "boom" }], [{ kind: "assistant", terminalError: true }]],
+  ] as [string, Parameters<ReturnType<typeof makeMockAveApi>["emitChatStream"]>[0][], object[]][])("the history stands before %s that comes while the list is read", async (_what, events, rows) => {
+    const { api, emitChatStream } = makeMockAveApi({ mainActiveState: resumeState, history: { sessionId: "held", messages: [
+      { role: "user", content: "Question", messageId: "m1" }, { role: "assistant", content: "Answer", messageId: "a1" },
+    ] } });
+    let listRead = () => {};
+    const onSessionsChanged = vi.fn(() => new Promise<void>((resolve) => { listRead = resolve; }));
+    const { result } = renderHook(() => {
+      const chat = useChatState(api as unknown as AveApi, () => {});
+      useCurrentSession(api as unknown as AveApi, { applyInitialSession: chat.applyInitialSession, onSessionsChanged });
+      return chat;
+    });
+    await waitFor(() => expect(onSessionsChanged).toHaveBeenCalled());
+    act(() => { for (const event of events) emitChatStream(event); });
+    await act(async () => { listRead(); });
+    expect(result.current.entries).toMatchObject([{ kind: "user", text: "Question" }, { kind: "assistant", text: "Answer" }, ...rows]);
+  });
+
   it("a refused history read on mount applies nothing and is never read as a history", async () => {
     const { api } = makeMockAveApi({ mainActiveState: resumeState, history: { sessionId: "loop-fresh", messages: [] } });
     api.chatGetHistory.mockResolvedValue({ ok: false, error: "unauthorized-frame" });

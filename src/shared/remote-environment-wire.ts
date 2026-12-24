@@ -69,3 +69,7 @@ export interface RemotePageStart {
 export const ONLY_AT_THIS_COMPUTER = "only-at-this-computer";
 export const REMOTE_PAGE_START_META = "ave-remote-environment";
 export const REMOTE_PAGE_TOKEN_HEADER = "x-ave-page";
+/** Where the page names the call that a press was made for, as `?call=`. The main process in front of the person stops that request and sends its own. */
+export const REMOTE_PRESS_PATH = "pressed";
+/** Only a main process can send it: a browser lets no page set a header that begins with "Sec-". */
+export const REMOTE_PRESS_HEADER = "sec-ave-press";
