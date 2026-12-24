@@ -4,6 +4,7 @@ import { createDynamicTool, unknownFieldNote, withInputNote } from "../base.js";
 import { ToolExecutor } from "../executor.js";
 import { createFileTools, ReadFileTool } from "../file-tools.js";
 import { ToolRegistry } from "../registry.js";
+import { createRenderHtmlTool } from "../render-html.js";
 import { BashTool, BashToolInputSchema, PowerShellTool } from "../shell-tools.js";
 import type { ToolSource } from "../types.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
@@ -36,6 +37,7 @@ describe("a field that a tool does not have", () => {
     const card = { name: "edit_file", resultReadAsJson: true } as const;
     expect(JSON.parse(withInputNote(card, '{"id":"r1","cron":"0 9 * * *"}\n', "note"))).toEqual({ id: "r1", cron: "0 9 * * *", inputNote: "note" });
     expect(withInputNote(card, "{ not JSON", "note")).toBe("{ not JSON\n\n[Input Note]\nnote");
+    expect(JSON.parse(withInputNote(createRenderHtmlTool(), '{"kind":"ave.render_html","html":"<p>a</p>"}', "note"))).toMatchObject({ html: "<p>a</p>", inputNote: "note" });
   });
 
   it("leaves the text of a file or a command as it is", () => {
