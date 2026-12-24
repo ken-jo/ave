@@ -1,3 +1,4 @@
+import tokenCounts from "./fixtures/token-counts.json" with { type: "json" };
 import { budgetTokens } from "../../shared/token-estimate.js";
 import { describe, it, expect, vi } from "vitest";
 import { ConversationHistory } from "../conversation-history.js";
@@ -143,22 +144,15 @@ describe("countHangul", () => {
 });
 
 describe("estimateTokens — by kind of character", () => {
-  // Made-up texts of the kinds that were counted with two providers; the bounds are those counts per character, widened by a tenth.
-  it.each([
-    ["Korean chat", "어제 말한 결제 화면 수정은 어디까지 됐어? 버튼이 두 번 눌리는 문제부터 먼저 봐 줘. 오늘 저녁에 배포하고 싶은데, 테스트가 아직 안 끝났으면 내일로 미뤄도 괜찮아.", 0.50, 1.21],
-    ["a Korean table", "| 항목 | 담당 | 상태 |\n| --- | --- | --- |\n| 결제 재시도 | 김하늘 | 진행 중 |\n| 로그인 화면 | 박서준 | 완료 |\n| 알림 설정 | 이도윤 | 대기 |", 0.40, 1.01],
-    ["code with Korean comments", "// 재시도 횟수를 센다\nfunction retry(count: number) {\n  if (count > 3) return false; // 세 번까지만\n  return send({ count });\n}", 0.31, 0.58],
-    ["English", "The payment page still sends the form twice when the button is pressed quickly. Please look at that first.", 0.18, 0.32],
-    ["Japanese", "昨日話した支払い画面の修正はどこまで進みましたか。ボタンが二回押される問題から先に見てください。", 0.51, 1.07],
-    ["Chinese", "昨天说的支付页面修改到哪一步了？请先看按钮被点击两次的问题。如果测试还没完成，可以推迟到明天。", 0.62, 1.23],
-  ])("lies between the two counted providers for %s", (_kind, text, low, high) => {
-    const perCharacter = (estimateTokens(text) - 1) / text.length;
-    expect(perCharacter).toBeGreaterThan(low);
-    expect(perCharacter).toBeLessThan(high);
+  // Made-up texts, each with the fewest and the most tokens that two providers counted for it.
+  it.each(tokenCounts)("lies between two providers' counts: $kind", ({ text, fewest, most }) => {
+    expect(estimateTokens(text)).toBeGreaterThan(fewest);
+    expect(estimateTokens(text)).toBeLessThan(most);
   });
 
-  it("counts Latin text four characters to a token, and an empty text as one", () => {
-    expect(estimateTokens("hello123")).toBe(3);
+  it("counts Latin letters and spaces four to a token, digits and signs higher, and an empty text as one", () => {
+    expect(estimateTokens("hello you")).toBe(4);
+    expect(estimateTokens("{\"a\": 12}")).toBe(7);
     expect(estimateTokens("")).toBe(1);
   });
 
@@ -182,10 +176,10 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
     const history = new ConversationHistory();
     const parts = [{ type: "text" as const, text: "short" }];
     const row = history.append({ role: "user", content: parts });
-    expect(estimateMessagesTokens(history.getMessages())).toBe(10);
+    expect(estimateMessagesTokens(history.getMessages())).toBe(16);
     parts[0].text = "x".repeat(1200);
-    expect(estimateMessageTokensForWire(row)).toBe(308);
-    expect(estimateMessagesTokens(history.getMessages())).toBe(308);
+    expect(estimateMessageTokensForWire(row)).toBe(314);
+    expect(estimateMessagesTokens(history.getMessages())).toBe(314);
   });
 
   it("tracks live text, image dimensions, signed reasoning and nested call arguments", () => {
@@ -325,7 +319,7 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
     expect(firstMarked?.role).toBe("tool_result");
     if (firstMarked?.role === "tool_result") {
       expect(firstMarked.content.length).toBeGreaterThan(1_000);
-      expect(estimateMessagesTokens([firstMarked])).toBeLessThan(100);
+      expect(estimateMessagesTokens([firstMarked])).toBeLessThan(150);
     }
   });
 

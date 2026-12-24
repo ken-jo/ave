@@ -859,7 +859,7 @@ describe("round-loop token preflight — a turn that grows its own context", () 
     const sessionId = "7c9d2b41-3e18-4c05-8b6a-9d4f1e0a2c73";
     // Preflight measures the stored re-prompt as part of the assembled request; this threshold sits
     // between the last tool round and the re-prompt round.
-    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = "1220";
+    process.env.AVE_DEV_PREFLIGHT_OVERRIDE = "1350";
     const provider = new NudgeAndCompactProvider();
     const deps = makeDeps({
       settingsService: makeSettings(true, "gpt-4o", "openai"),

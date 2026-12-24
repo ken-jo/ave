@@ -9,18 +9,23 @@ export function countHangul(text: string): number {
   return count;
 }
 
-/** Hundredths of a token for one character of a kind. Tokenizers differ by about two times on the first three; these lie in the middle. */
+/** Hundredths of a token for one character of a kind, in the middle of tokenizers that differ by about two times on the same text. */
 const HANGUL = 100;
 const IDEOGRAPH = 90;
 const KANA = 70;
+/** ASCII digits and punctuation: tables, code and JSON cost more than prose. */
+const DIGIT_OR_SIGN = 70;
 const OTHER = 25;
+/** By character code, so that Latin text costs one lookup a character. */
+const ASCII = Uint8Array.from({ length: 128 }, (_, c) => /[!-@[-`{-~]/.test(String.fromCharCode(c)) ? DIGIT_OR_SIGN : OTHER);
 
 /** What a text costs a model, about: whether a request fits, and what it will be billed. A provider's own count goes before it. */
 export function estimateTokens(text: string): number {
   let hundredths = 0;
   for (let i = 0; i < text.length; i++) {
     const c = text.charCodeAt(i);
-    if (c < 0x1100) hundredths += OTHER;
+    if (c < 128) hundredths += ASCII[c] ?? OTHER;
+    else if (c < 0x1100) hundredths += OTHER;
     else if ((c >= 0xac00 && c <= 0xd7a3) || c <= 0x11ff || (c >= 0x3130 && c <= 0x318f)) hundredths += HANGUL;
     else if (c >= 0x3040 && c <= 0x30ff) hundredths += KANA;
     // Ideographs, and the full-width punctuation written between them.

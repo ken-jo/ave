@@ -119,7 +119,7 @@ describe("estimateRequestInputProjection", () => {
       toolSchemas: [],
     });
 
-    expect(projection.messageTokens).toBeLessThan(100);
+    expect(projection.messageTokens).toBeLessThan(150);
     expect(projection.totalTokens).toBe(projection.messageTokens);
   });
 });
