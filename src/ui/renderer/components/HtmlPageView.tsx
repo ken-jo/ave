@@ -33,7 +33,7 @@ export function HtmlPageView({ target }: { target: Extract<ChatPreviewTarget, { 
       <div className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b px-3 py-2">
         <span className="min-w-0 flex-[1_1_8rem] truncate text-sm font-semibold" title={title}>{title}</span>
         <div className="flex max-w-full flex-wrap gap-2">
-          <ShareArtifactButtons title={title} content={() => ({ kind: "html", html, allowScripts: true, themeTokens })} />
+          <ShareArtifactButtons title={title} content={() => ({ kind: "html", html, themeTokens })} />
         </div>
       </div>
       {createElement("webview", {

@@ -9,7 +9,7 @@ import { startShareServer } from "../share-server.js";
 const PUBLIC = "https://made-up.example";
 const SECRET_TITLE = "Quarterly secret title";
 const SECRET_TEXT = "Only for invited eyes";
-const HTML: ArtifactShareContent = { kind: "html", html: `<p>${SECRET_TEXT}</p><script>document.title</script>`, allowScripts: true };
+const HTML: ArtifactShareContent = { kind: "html", html: `<p>${SECRET_TEXT}</p><script>document.title</script>` };
 
 beforeAll(() => loadAllLocaleMessages());
 
@@ -176,7 +176,6 @@ describe("a public share", () => {
   it.each<[string, ArtifactShareContent]>([
     ["markdown", { kind: "markdown", html: `<h1>${SECRET_TEXT}</h1>` }],
     ["a picture", { kind: "image", dataUrl: "data:image/png;base64,iVBORw0KGgo=" }],
-    ["a page shown without scripts", { kind: "html", html: `<p>${SECRET_TEXT}</p>`, allowScripts: false }],
   ])("runs no script in %s", async (_name, content) => {
     const { base, ask } = await share("public", { content });
     expect((await ask(base)).body).toContain('sandbox=""');

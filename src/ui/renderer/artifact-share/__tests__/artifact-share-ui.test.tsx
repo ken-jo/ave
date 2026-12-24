@@ -36,7 +36,7 @@ function StatusSign() {
 }
 
 function Surface() {
-  return <><ShareArtifactButtons title="Page" content={() => ({ kind: "html", html: "<p>x</p>", allowScripts: true })} /><StatusSign /><ArtifactShareDialog /></>;
+  return <><ShareArtifactButtons title="Page" content={() => ({ kind: "html", html: "<p>x</p>" })} /><StatusSign /><ArtifactShareDialog /></>;
 }
 
 beforeEach(() => {
@@ -83,7 +83,7 @@ describe("sharing an artifact", () => {
     const dialog = await openSetup();
     expect(dialog).toHaveTextContent(t("artifactShare.privateAudience"));
     fireEvent.click(screen.getByTestId("artifact-share-start"));
-    await waitFor(() => expect(start).toHaveBeenCalledWith({ mode: "private", minutes: 60, title: "Page", content: { kind: "html", html: "<p>x</p>", allowScripts: true } }));
+    await waitFor(() => expect(start).toHaveBeenCalledWith({ mode: "private", minutes: 60, title: "Page", content: { kind: "html", html: "<p>x</p>" } }));
   });
 
   it("can stay open until it is stopped, and says so before the start and while it runs", async () => {

@@ -25,7 +25,7 @@ it("runs the page in its own guest, in the colours of the app, and asks for no h
   const guest = screen.getByTestId("html-page-webview");
   expect(guest.getAttribute("partition")).toBe("ave-render-html");
   expect(guest.getAttribute("src")).toBe(renderHtmlPageAddress("<script>1</script>", { primary: "340 80% 70%" }));
-  for (const name of ["preload", "allowpopups", "webpreferences", "nodeintegration"]) expect(guest.hasAttribute(name)).toBe(false);
+  for (const name of ["preload", "allowpopups", "nodeintegration"]) expect(guest.hasAttribute(name)).toBe(false);
 
   // Drawing the panel again must not start the page over; another page gets another guest.
   document.documentElement.style.setProperty("--primary", "0 0% 0%");

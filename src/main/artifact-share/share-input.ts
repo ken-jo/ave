@@ -33,8 +33,7 @@ export interface CheckedShareStart {
 
 function documentOf(content: ArtifactShareContent): Omit<SharedDocument, "title"> | null {
   if (content.kind === "html" && typeof content.html === "string" && content.html.length <= MAX_CONTENT_CHARS) {
-    const allowScripts = content.allowScripts === true;
-    return { allowScripts, html: wrapRenderHtmlDocument(content.html, { allowScripts, themeTokens: normalizeThemeTokens(content.themeTokens) }) };
+    return { allowScripts: true, html: wrapRenderHtmlDocument(content.html, { allowScripts: true, themeTokens: normalizeThemeTokens(content.themeTokens) }) };
   }
   if (content.kind === "markdown" && typeof content.html === "string" && content.html.length <= MAX_CONTENT_CHARS) {
     return { allowScripts: false, html: wrapRenderHtmlDocument(`<head>${MARKDOWN_STYLE}</head><body><main>${content.html}</main></body>`) };
