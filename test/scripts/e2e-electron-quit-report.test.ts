@@ -5,10 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { reportElectronQuit } from "../e2e/ui/electron-quit-report.js";
 
 const NODE_NAME = basename(process.execPath);
-/** Starts a child that keeps the inherited output pipe open, prints its id, and then ends with code 7 or stays. */
+/**
+ * On Windows, Node ends a child with its parent unless it is detached. Elsewhere it stays in the group of its parent.
+ * Starts a child that keeps the inherited output pipe open, prints its id, and then ends with code 7 or stays.
+ */
 const parent = (stays: boolean) => `
   const child = require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", "secret-argument"],
-    { stdio: ["ignore", "inherit", "inherit"] });
+    { stdio: ["ignore", "inherit", "inherit"], detached: process.platform === "win32", windowsHide: true });
   child.once("spawn", () => process.stdout.write(child.pid + "\\n", () => { ${stays ? "" : "process.exit(7);"} }));
   ${stays ? "setInterval(() => {}, 1000);" : ""}`;
 
@@ -41,9 +44,8 @@ describe("the report of a test application's quit", { timeout: 3 * LINE_LIMIT_MS
   it("tells a process that ended from the child that holds its pipes, by name only", async () => {
     const { holder, line, lines } = start(false, 1_500);
     expect(await line("process ended")).toMatch(/^\[electron:quit\] process ended: code 7 \(\d+ ms\)\n$/u);
-    const report = await line("children alive");
-    expect(report).toContain("process ended, output pipes still open; children alive: ");
-    expect(report).toContain(NODE_NAME);
+    await line("process ended, output pipes still open");
+    expect(await line("children alive")).toContain(NODE_NAME);
     process.kill(await holder, "SIGKILL");
     await line("output pipes closed");
     expect(lines.join("")).not.toMatch(/secret-argument|[\\/]/u);
@@ -51,9 +53,8 @@ describe("the report of a test application's quit", { timeout: 3 * LINE_LIMIT_MS
 
   it("says that a process that does not end is still running, then names its signal", async () => {
     const { app, holder, line } = start(true, 1_500);
-    const report = await line("children alive");
-    expect(report).toContain("process still running, output pipes still open; children alive: ");
-    expect(report).toContain(NODE_NAME);
+    await line("process still running, output pipes still open");
+    expect(await line("children alive")).toContain(NODE_NAME);
     app.kill("SIGKILL");
     expect(await line("process ended")).toContain("process ended: signal SIGKILL");
     process.kill(await holder, "SIGKILL");
@@ -77,6 +78,6 @@ describe("the report of a test application's quit", { timeout: 3 * LINE_LIMIT_MS
     app.kill("SIGKILL");
     await line("output pipes closed");
     await new Promise((resolve) => setTimeout(resolve, 1_200));
-    expect(lines.filter((entry) => entry.includes("children"))).toEqual([]);
+    expect(lines.filter((entry) => /still open|children/u.test(entry))).toEqual([]);
   });
 });

@@ -49,10 +49,11 @@ export function reportElectronQuit(child: ChildProcess, reportAfterMs = REPORT_A
   if (hasEnded()) print(`process had already ended: ${outcome()}`);
   else child.once("exit", () => print(`process ended: ${outcome()}`));
   const timer = setTimeout(() => {
-    const missing = hasEnded() ? "process ended, output pipes still open" : "process still running, output pipes still open";
+    // Said at once: the list takes seconds on Windows, and what is missing can change meanwhile.
+    print(hasEnded() ? "process ended, output pipes still open" : "process still running, output pipes still open");
     void (child.pid === undefined ? Promise.resolve("unknown") : aliveChildren(child.pid)).then(
-      (children) => print(`${missing}; children alive: ${children}`),
-      (error: unknown) => print(`${missing}; children not listed: ${error instanceof Error ? error.message : "process query failed"}`),
+      (children) => print(`children alive: ${children}`),
+      (error: unknown) => print(`children not listed: ${error instanceof Error ? error.message : "process query failed"}`),
     );
   }, reportAfterMs);
   timer.unref();
