@@ -28,7 +28,7 @@ export type MisfitReason = typeof MISFIT_REASONS[number];
 const UNSERVED_REASONS = ["easy-unavailable", "easy-refused", "easy-missing", "easy-busy"] as const;
 /** Moves the host makes because the easy model cannot answer, not because it struggles. */
 export type LeaveReason = MisfitReason | typeof UNSERVED_REASONS[number];
-const FIRST_REASONS = ["easy", "hard", "judge-failed", "easy-unavailable", ...MISFIT_REASONS] as const;
+const FIRST_REASONS = ["easy", "hard", "judge-failed", "easy-unavailable", "outside-text", ...MISFIT_REASONS] as const;
 const RAISE_REASONS = [
   "harder-message", "answer-was-wrong", "tools-failed", "same-input-failed", "long-turn", ...UNSERVED_REASONS, ...MISFIT_REASONS,
 ] as const;
@@ -118,6 +118,8 @@ export type OrchestratorSetResult = { ok: true; settings: OrchestratorSettings }
 export type ConversationModelChoice =
   /** Back to what the orchestrator chose, or lets it choose with the first message. */
   | { kind: "auto" }
+  /** For the next sub-agents of the conversation, not for itself. */
+  | { kind: "sub-agents"; byTask: boolean }
   | { kind: "easy" }
   | { kind: "hard" }
   | { kind: "api"; vendor: string; model: string; marketplaceProviderPresetId?: string }

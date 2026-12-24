@@ -55,7 +55,7 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
-import { nextToolTrustOrigin, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn } from "./trust-origin.js";
+import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
 import { compactRearmGrowth, contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
@@ -134,6 +134,9 @@ const REQUEST_IMAGE_COMPACT_THRESHOLD = 80;
 // oldest images become the placeholder down to this count, one declared prefix break that leaves room for 10 more.
 const REQUEST_IMAGE_PLACEHOLDER_TARGET = 70;
 
+/** Conversations in which a command contacted a host or ran without isolation. */
+const loopsWithOtherCommandContent = new WeakSet<object>();
+
 export async function queryLoop(
   self: LoopContext,
     initialSystemPrompt: string,
@@ -164,6 +167,9 @@ export async function queryLoop(
       turnMessageId?: string;
       /** Whether anything other than the user's own keyboard text has entered this turn; memory writes refuse while it is. */
       isMemoryWriteTainted?: () => boolean;
+      /** Rule "Work after reading": the run-turn facts of {@link onlyFileReadsAddedContent} joined with the loop's current ones. */
+      onlyFileReadsAddedContent?: (current: Pick<Parameters<typeof onlyFileReadsAddedContent>[0],
+        "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookOtherContent">) => boolean;
       /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
       isMemoryExternalToolResult?: () => boolean;
       /** Set while the conversation may still move up to the model for hard tasks. */
@@ -495,6 +501,9 @@ export async function queryLoop(
       recorded: new Set<string>(),
     };
     let toolTrustOrigin = bounds.toolTrustOrigin;
+    // Kept apart from the rows: compaction can drop the row that shows it.
+    let tookOtherContent = false;
+    const onOtherCommandContent = (): void => { tookOtherContent = true; loopsWithOtherCommandContent.add(self); };
     // Staged origin only tightens; non-user guidance forces remaining write, shell, and network calls to ask.
     let stagedOrigin = overlayTriggerOrigin;
     // Activation writes, reads, and clears must use the same overridden session ID as sessionContext.
@@ -2028,6 +2037,7 @@ export async function queryLoop(
           // A caller that does not report the turn's taint gets no memory writes.
           memoryWriteTainted: bounds.isMemoryWriteTainted ? bounds.isMemoryWriteTainted() : true,
           ...(bounds.isMemoryExternalToolResult?.() === true ? { memoryExternalToolResult: true as const } : {}),
+          earlierOutsideContent: () => earlierTurnsMayHoldOutsideContent(self.history.getMessages(), (name) => self.deps.toolRegistry.findByName(name)),
           supportsA2AParentDelivery: self.deps.supportsA2AParentDelivery === true,
           approvalReasonPrefix: activeApprovalReasonPrefix,
           // Pass the turn abort signal so blocking tools honor user stop.
@@ -2061,6 +2071,9 @@ export async function queryLoop(
             getAdditionalDirectories: () => self.getTurnAdditionalDirectories(),
             trustOrigin: toolTrustOrigin,
             otherPrincipal: otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix),
+            ...(bounds.onlyFileReadsAddedContent?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent })
+              ? { onlyFileReads: true as const } : {}),
+            onOtherCommandContent,
             ...(bounds.remoteControllerAuthority
               ? { remoteControllerAuthority: bounds.remoteControllerAuthority }
               : {}),
@@ -2258,12 +2271,16 @@ export async function queryLoop(
       if (rationaleBatch.rationaleUsage) {
         recordProviderUsage(rationaleBatch.rationaleUsage, false);
       }
-      // Memory only (owner decision 2026-12-21): external tool output blocks memory writes and capture for the rest of the turn. It does
-      // not change the permission trust origin, so the other-principal floor and its tree rows are untouched.
+      // External tool output blocks memory writes and capture for the rest of the turn (owner decision 2026-12-21). It does not change the
+      // permission trust origin; it only keeps the other-principal floor that "Work after reading" would lift.
       if (roundTookExternalContent(toolUsesForExecutor, (name) => self.deps.toolRegistry.findByName(name),
         toolResultProducerIn(self.history.getMessages()))) {
         bounds.onMemoryCaptureTaint?.("external-tool-result");
       }
+      tookOtherContent ||= turnTookMemoryContent(self.history.getMessages())
+        // The output of a command an earlier turn started.
+        || loopsWithOtherCommandContent.has(self) && toolUsesForExecutor.some(({ name }) =>
+          name === "bash_output" || self.deps.toolRegistry.findByName(name)?.rereadsToolResult === true);
       const nextTrustOrigin = nextToolTrustOrigin(toolTrustOrigin, toolUsesForExecutor, toolResults);
       if (nextTrustOrigin !== toolTrustOrigin) {
         toolTrustOrigin = nextTrustOrigin;

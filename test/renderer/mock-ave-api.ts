@@ -302,6 +302,7 @@ export const DEFAULT_APP_INFO = {
   userDataPath: "/tmp/ave-test-user-data",
   startupSettings: { hardwareAcceleration: true, corpCaEnabled: true, corpCaCommonName: DEFAULT_CORP_CA_COMMON_NAME, corpCaDebugLog: false },
   bootCrashReportEndpoint: undefined,
+  bootLocalApi: false,
 };
 
 /** The terminal surface: every shell spawns, and output reaches the app through the `onData` listeners the app registered; a test drives them with `emitTerminalData` below. */
@@ -774,6 +775,8 @@ export function makeMockAveApi(overrides: ApiOverrides = {}): {
     orchestratorSet: vi.fn(async (settings: Parameters<AveApi["orchestratorSet"]>[0]): ReturnType<AveApi["orchestratorSet"]> => ({ ok: true, settings })),
     safetyFilter: vi.fn(async (): ReturnType<AveApi["safetyFilter"]> => ({ ok: true, settings: { on: false, web: true, extensions: true, hideFrom: 0.85, unchecked: "pass" } })),
     safetyFilterSet: vi.fn(async (settings: Parameters<AveApi["safetyFilterSet"]>[0]): ReturnType<AveApi["safetyFilterSet"]> => ({ ok: true, settings })),
+    agentSetupExport: vi.fn(async (): ReturnType<AveApi["agentSetupExport"]> => ({ ok: true, saved: true, leftOut: 0 })),
+    agentSetupImport: vi.fn(async (): ReturnType<AveApi["agentSetupImport"]> => ({ ok: true, setup: null })),
     heldResult: vi.fn(async (): ReturnType<AveApi["heldResult"]> => ({ ok: false, error: "held-result-gone" })),
     heldResultAnswer: vi.fn(async (): ReturnType<AveApi["heldResultAnswer"]> => ({ ok: false, error: "held-result-gone" })),
     decisionModels: vi.fn(async (): ReturnType<AveApi["decisionModels"]> => ({ ok: true, models: [] })),

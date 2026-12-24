@@ -4,6 +4,7 @@ import type { Locator } from "@playwright/test";
 import { llmModelListCacheKey } from "../../../src/shared/llm-model-list.js";
 import type { AveApi } from "../../../src/ui/renderer/types.js";
 import { expect, test } from "./fixtures.js";
+import { makeTestT } from "./i18n.js";
 import { openInlineSettings } from "./inline-settings.js";
 import { setWindowSize } from "./seeded-electron.js";
 
@@ -199,8 +200,9 @@ for (const { mode, language, width } of [
     await expect(option("nomic-embed-text:latest")).not.toHaveAttribute("aria-disabled", "true");
     await shot("embedding");
     await popup.getByTestId("model-picker-tab:api:claude").click();
-    await expect(popup.getByTestId("model-picker-nothing-fits")).toBeVisible();
-    await shot("embedding-nothing-fits");
+    // Nothing answers for this provider here, and the list says that instead of "nothing fits".
+    await expect(popup.getByTestId("model-picker-problem")).toHaveText(makeTestT(language)("llmTab.chatCatalogueFailed"));
+    await shot("embedding-list-failed");
     await popup.getByTestId("model-picker-tab:api:openrouter").click();
     await expect(option("vendor-2/vectors-large")).toBeVisible();
     await popup.getByTestId("model-picker-show-all").click();
@@ -213,10 +215,10 @@ for (const { mode, language, width } of [
     await closed();
     await page.screenshot({ path: testInfo.outputPath(`embedding-picked-${mode}-${width}.png`) });
 
-    // Nothing fits here: the way to another provider leads to where one is connected.
+    // The list failed here: the way to the provider leads to where one is connected.
     await open(embedding);
     await popup.getByTestId("model-picker-tab:api:claude").click();
-    await popup.getByTestId("model-picker-connect-provider").click();
+    await popup.getByTestId("model-picker-connect").click();
     await expect(page.getByTestId("llm-tab:add-provider")).toBeVisible();
     await expect(page.locator('[data-settings-panel="llm"]')).toBeVisible();
   });

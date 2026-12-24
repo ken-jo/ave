@@ -8,6 +8,8 @@ export type BootSystemSettings = Pick<SystemSettings,
 export interface BootSettingsSnapshot {
   startupSettings: BootSystemSettings;
   bootCrashReportEndpoint: string | undefined;
+  /** The local API server was switched on when Ave started; it runs, or stays off, until the next start. */
+  bootLocalApi: boolean;
 }
 
 export type AppUpdateCheckResult =

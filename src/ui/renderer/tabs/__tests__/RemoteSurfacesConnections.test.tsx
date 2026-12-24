@@ -13,8 +13,8 @@ const REQUEST = { id: "request-1", name: "laptop", digits: "482913", environment
 const STUDIO = { id: "i1", way: "tailscale" as const, folders: [], isNew: false, name: "studio", lastUsedAt: Date.now() };
 const PROJECTS = [{ id: "p1", name: "shop-api", path: "/work/shop-api" }, { id: "p2", name: "reports", path: "/work/reports" }];
 
-async function open(first: OwnComputersSnapshot | null, { sharing, telegram = false, localApi = false, sectionTarget }: {
-  sharing?: TailnetSharingSnapshot; telegram?: boolean; localApi?: boolean; sectionTarget?: string;
+async function open(first: OwnComputersSnapshot | null, { sharing, telegram = false, localApi = false, localApiRuns = localApi, sectionTarget }: {
+  sharing?: TailnetSharingSnapshot; telegram?: boolean; localApi?: boolean; localApiRuns?: boolean; sectionTarget?: string;
 } = {}) {
   let current = first;
   let changed: (() => void) | undefined;
@@ -39,6 +39,7 @@ async function open(first: OwnComputersSnapshot | null, { sharing, telegram = fa
     telegramConnection: { snapshot: async () => ({ ok: true, snapshot: { state: telegram ? "active" : "disconnected", pairing: telegram ? { id: "t1" } : null, botUsername: null } }), disconnect, onChanged: never },
     tailnetObserver: { snapshot: async () => ({ ok: false, error: "tailnet-observer-unavailable" }) },
     getSettings: async () => ({ marketplace: { installedMessagingConnections: null }, system: { localApiServer: localApi }, features: {} }),
+    getAppInfo: async () => ({ bootLocalApi: localApiRuns }), envForcedSettings: async () => [], onSettingsUpdated: never,
   } as unknown as AveApi;
   render(<RemoteSurfacesTab api={api} sectionTarget={sectionTarget ?? null} />);
   if (sectionTarget === undefined) await screen.findByTestId("connection-list");
@@ -195,6 +196,16 @@ describe("the list", () => {
     fireEvent.click(screen.getByRole("button", { name: "studio A2A 연결 끊기" }));
     await answerDialog("끊기");
     await waitFor(() => expect(own.endWork).toHaveBeenCalledWith("i1"));
+  });
+
+  it.each([
+    [true, true, "켜짐 · 이 컴퓨터 안의 프로그램만"],
+    [false, true, "아직 켜져 있음 · 다시 시작하면 꺼집니다"],
+    [true, false, "꺼짐 · 다시 시작하면 켜집니다"],
+  ])("lists the local API by what runs (saved: %s, running: %s)", async (localApi, localApiRuns, text) => {
+    await open(EMPTY, { localApi, localApiRuns });
+    expect(screen.getByTestId("connection-list")).toHaveTextContent(text);
+    expect(screen.queryByText("연결된 것이 없습니다")).toBeNull();
   });
 
   it("lists phones with the end of their share, Telegram, and the local API", async () => {

@@ -10,7 +10,7 @@ import { SETTINGS } from "../../../shared/ipc-channels.js";
 import { getLlmVendorSettings } from "../../../shared/llm-vendor-defaults.js";
 import { normalizeModelPick, normalizeOrchestratorSettings, type ModelPick, type OrchestratorSettings } from "../../../shared/orchestrator.js";
 import { systemSubagentRouteIdentity } from "../../../shared/system-subagent-model.js";
-import { conversationModelView, routeOfChoice } from "../../handlers/conversation-model.js";
+import { conversationModelView, isSubAgentChoice, routeOfChoice } from "../../handlers/conversation-model.js";
 import type { IpcDeps } from "../../types.js";
 import { registerOrchestratorHandlers } from "../orchestrator.js";
 
@@ -87,7 +87,8 @@ describe("orchestrator settings", () => {
   });
 });
 
-const loopOf = ({ route, pick, rows = 0 }: { route?: ChatRouteRef; pick?: ModelPick; rows?: number } = {}) => ({
+const loopOf = ({ route, pick, rows = 0, subAgentsOnHard = false }: { route?: ChatRouteRef; pick?: ModelPick; rows?: number; subAgentsOnHard?: boolean } = {}) => ({
+  subAgentsOnHard,
   nextConversationRoute: route, conversationRoute: route, modelPick: pick, getSessionId: () => "session-1", getSessionKind: () => "main",
   getHistory: () => ({ length: rows, getMessages: () => [] }), setConversationRoute: vi.fn(async () => undefined), resumeModelPick: vi.fn(async () => undefined),
 }) as unknown as ConversationLoop;
@@ -103,11 +104,23 @@ describe("the model of one conversation", () => {
     expect(auto({ rows: 4 })).toBe("new-conversations");
   });
 
+  it("offers the choice for the next sub-agents while it is on and the person has not picked the model here", () => {
+    const next = (over: Parameters<typeof loopOf>[0]) => conversationModelView(settingsService, loopOf(over)).subAgentsByTask;
+    sections.orchestrator = DEFAULT_SETTINGS.orchestrator;
+    expect(next({})).toBeNull();
+    sections.orchestrator = byTask;
+    expect(next({})).toBe(true);
+    expect(next({ subAgentsOnHard: true })).toBe(false);
+    expect(next({ pick: { pinned: true } })).toBeNull();
+    expect(isSubAgentChoice({ kind: "sub-agents", byTask: false })).toBe(true);
+    for (const wrong of [null, { kind: "sub-agents" }, { kind: "sub-agents", byTask: "no" }, { kind: "easy", byTask: true }]) expect(isSubAgentChoice(wrong)).toBe(false);
+  });
+
   it("shows the conversation's own model, not the one in Settings", () => {
     const pick: ModelPick = { first: { reason: "easy", messageId: "1", model: "claude-sonnet-4-5" } };
     expect(conversationModelView(settingsService, loopOf({ route: easy, pick, rows: 2 }))).toMatchObject({
       own: { active: { kind: "api", vendor: "claude", model: "claude-sonnet-4-5" }, projection: { vendor: "claude", model: "claude-sonnet-4-5" }, reasoning: { vendor: "claude", model: "claude-sonnet-4-5", thinkingBudgetTokens: expect.any(Number) } },
-      automatic: true, picksHere: true, hard: "gpt-5.4", easy: null,
+      automatic: true, hard: "gpt-5.4", easy: null,
     });
     expect(conversationModelView(settingsService, loopOf({ route: easy, pick: { ...pick, pinned: true }, rows: 2 })))
       .toMatchObject({ automatic: false, movesUp: false });
@@ -117,10 +130,10 @@ describe("the model of one conversation", () => {
   });
 
   it("sends a composer pick to an open conversation, and to Settings while the chat is empty and nothing chooses for it", () => {
-    expect(conversationModelView(settingsService, loopOf({ rows: 2 }))).toMatchObject({ own: null, automatic: false, picksHere: true });
-    expect(conversationModelView(settingsService, loopOf())).toMatchObject({ automatic: false, picksHere: false });
+    expect(conversationModelView(settingsService, loopOf({ rows: 2 }))).toMatchObject({ own: null, automatic: false });
+    expect(conversationModelView(settingsService, loopOf())).toMatchObject({ automatic: false });
     sections.orchestrator = byTask;
-    expect(conversationModelView(settingsService, loopOf())).toMatchObject({ automatic: true, picksHere: true });
+    expect(conversationModelView(settingsService, loopOf())).toMatchObject({ automatic: true });
   });
 
   it("turns a choice into a route, or refuses it", () => {

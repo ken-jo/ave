@@ -8,6 +8,7 @@ import { validateHostRendererSender, UNAUTHORIZED_FRAME, auditUnauthorized, admi
 import type { IpcDeps } from "../types.js";
 import { hasUserKeyboardIntent } from "../../shared/chat-origin.js";
 import { endedInCrash, readLogRuns, reportLogLines } from "../../lib/error-report-log.js";
+import { resolveEnvBackedBoolean } from "../../shared/env-backed-settings.js";
 import { aveHome } from "../../shared/ave-home.js";
 import type { ErrorReportContextResult } from "../../shared/error-report.js";
 import { join, resolve } from "node:path";
@@ -27,6 +28,8 @@ export function registerAppHandlers(deps: IpcDeps): void {
   const bootSettings: import("../../shared/restart-settings.js").BootSettingsSnapshot = {
     startupSettings,
     bootCrashReportEndpoint: deps.settingsService.get("telemetry").crashReportEndpoint,
+    bootLocalApi: resolveEnvBackedBoolean("system.localApiServer", systemAtBoot.localApiServer === true, process.env, false)
+      || resolveEnvBackedBoolean("features.a2aLoopbackServer", deps.settingsService.get("features")?.a2aLoopbackServer === true, process.env, false),
   };
   ipcMain.handle(CHANNELS.app.relaunch, (event, payload: unknown): AppRelaunchResult => {
     const refuse = (error: AppRelaunchError): AppRelaunchResult => {

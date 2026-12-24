@@ -89,6 +89,7 @@ function makeApi(options: {
     ? { ok: false as const, error: "telegram-connection-unavailable" as const }
     : { ok: true as const }));
   const api = {
+    getAppInfo: vi.fn(async () => ({ bootLocalApi: false })), envForcedSettings: vi.fn(async () => []), onSettingsUpdated: vi.fn(() => () => undefined),
     getSettings: vi.fn(async () => ({
       marketplace: {
         installedMessagingConnections: options.installed === undefined

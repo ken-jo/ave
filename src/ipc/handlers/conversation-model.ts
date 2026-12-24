@@ -7,7 +7,7 @@ import { projectChatModel, reasoningRoute } from "../../shared/chat-model-projec
 import { isChatRouteRef, type ChatRouteRef } from "../../shared/chat-route.js";
 import type { ConversationModelView } from "../../shared/conversation-model.js";
 import { isLLMVendor } from "../../shared/llm-vendor-defaults.js";
-import { activeOrchestrator } from "../../shared/orchestrator.js";
+import { activeOrchestrator, type ConversationModelChoice } from "../../shared/orchestrator.js";
 
 type Settings = Pick<SettingsService, "get">;
 
@@ -36,11 +36,14 @@ export function conversationModelView(settingsService: Settings, loop: Conversat
     automatic: awaitsFirst || (pick?.first !== undefined && !pick.pinned),
     movesUp: mayMoveUp(loop),
     auto: !orchestrator ? "setup" : pick?.first || loop.getHistory().length === 0 ? "ready" : "new-conversations",
-    picksHere: route !== undefined || pick !== undefined || awaitsFirst || loop.getHistory().length > 0,
     hard: chatRouteModelName(settingsService, undefined),
     easy: easy ? chatRouteModelName(settingsService, easy) : null,
+    subAgentsByTask: orchestrator && !pick?.pinned ? !loop.subAgentsOnHard : null,
   };
 }
+
+export const isSubAgentChoice = (choice: unknown): choice is Extract<ConversationModelChoice, { kind: "sub-agents" }> =>
+  typeof choice === "object" && choice !== null && "kind" in choice && choice.kind === "sub-agents" && "byTask" in choice && typeof choice.byTask === "boolean";
 
 /** The route a window's choice names. A choice that names no usable route is refused; `route: undefined` follows Settings. */
 export function routeOfChoice(settingsService: Settings, choice: unknown): { route: ChatRouteRef | undefined } | null {

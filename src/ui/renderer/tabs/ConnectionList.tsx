@@ -12,6 +12,10 @@ import { activePhones, countConnections, type Change, type Connections } from ".
 
 const STATE_KEYS = { connected: "ownComputers.stateConnected", offline: "ownComputers.stateOffline", ended: "ownComputers.stateEnded" } as const;
 
+const LOCAL_API_KEYS = {
+  on: "connections.localApiOn", "until-restart": "connections.localApiUntilRestart", "after-restart": "connections.localApiAfterRestart",
+} as const;
+
 const OPEN_FAILURE_KEYS: Record<OwnComputerOpenFailure, string> = {
   offline: "ownComputers.failureOffline",
   "no-answer": "ownComputers.failureNoAnswer",
@@ -138,7 +142,7 @@ export function ConnectionList({ api, connections, change, onAddRemote, onAddWor
           </Row>
         ) : null}
         {localApi ? (
-          <Row name={localApiName} kind={t("connections.other")} detail={t("connections.localApiOn")} live>
+          <Row name={localApiName} kind={t("connections.other")} detail={t(LOCAL_API_KEYS[localApi])} live={localApi !== "after-restart"}>
             {action(t("connections.show"), t("connections.showNamed", { name: localApiName }), onOpenOther)}
           </Row>
         ) : null}
