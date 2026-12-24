@@ -1232,6 +1232,22 @@ describe("transcript window", () => {
       expect(copy()).toBe([...Array.from({ length: 300 }, (_, i) => String(300 + i)), "card"].join("\n\n"));
     });
 
+    it("starts anew with a click with Shift after the last turn when the row of the last click mounts with other text", () => {
+      const { host, around, row, text, show, select, selection } = selectable(100, answered("Answer one"));
+      const card = document.createElement("p");
+      card.textContent = "card";
+      host.append(card);
+      const target = text(100).parentElement as HTMLElement;
+      fireEvent.pointerDown(target);
+      select(text(100), 7, text(100), 7);
+      fireEvent.pointerUp(target);
+      around(400);
+      expect(row(100)).toBeNull();
+      show(answered("Loading"));
+      fireEvent.pointerDown(card, { shiftKey: true });
+      expect(selection.rangeCount).toBe(0);
+    });
+
     it("refuses a copy whose end in the conversation has no place in a turn", () => {
       const { host, before, select, send } = selectable(300);
       const box = host.querySelector("[data-window-rows]") as HTMLElement;

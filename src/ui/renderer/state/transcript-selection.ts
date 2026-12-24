@@ -485,7 +485,10 @@ export function bindTranscriptSelection(
     // The browser extends its selection from the caret, and loses the caret with its row.
     if (held?.turn === turn && held.offset === end.offset) return;
     if (shown.length || !inTurns(event.target as Node)) {
-      select(end, end);
+      if (!select(end, end)) {
+        caret = undefined;
+        selection?.removeAllRanges();
+      }
       return;
     }
     const edge = turn < (runs[0]?.turn ?? 0) ? runs[0] : runs[runs.length - 1];
