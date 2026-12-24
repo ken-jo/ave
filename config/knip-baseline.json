@@ -164,11 +164,6 @@
     },
     {
       "type": "exports",
-      "file": "src/shared/a2a-wire.ts",
-      "name": "A2A_VERSION_HEADER"
-    },
-    {
-      "type": "exports",
       "file": "src/shared/a2a.ts",
       "name": "A2A_TASK_STATE_AUTH_REQUIRED"
     },
@@ -666,11 +661,6 @@
       "type": "types",
       "file": "src/shared/a2a-wire.ts",
       "name": "A2AErrorInfo"
-    },
-    {
-      "type": "types",
-      "file": "src/shared/a2a-wire.ts",
-      "name": "A2AHostErrorDefinition"
     },
     {
       "type": "types",

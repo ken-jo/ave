@@ -377,6 +377,7 @@
                     "enum": [
                       "telegram",
                       "tailnetSharing",
+                      "ownComputers",
                       "prompts",
                       "workApprovals",
                       "workTemplates"

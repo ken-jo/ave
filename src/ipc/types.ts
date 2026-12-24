@@ -3,6 +3,7 @@ import type { MainWindow } from "../main/main-window-host.js";
 import type { AppServices } from "../boot/types.js";
 import type { ConversationSurfaceRuntime } from "../engine/conversation-surface-runtime.js";
 import type { ConversationCommandPort } from "../main/conversation-command-port.js";
+import type { OwnComputers } from "../main/own-computers.js";
 import type { TailnetSharingOwnerService } from "../main/tailnet-sharing-owner-service.js";
 import type { TelegramConnectionService } from "../main/telegram-connection-service.js";
 import type { TailnetObserverConfigService } from "../main/tailnet-observer-config-service.js";
@@ -16,6 +17,7 @@ export type IpcDeps = AppServices & {
   conversationCommandPort?: ConversationCommandPort;
   // The pairing/share facade exists only when its immutable boot gate is enabled.
   tailnetSharingOwnerService?: TailnetSharingOwnerService;
+  ownComputers?: OwnComputers;
   // Absent connection wiring returns telegram-connection-disabled.
   telegramConnectionService?: TelegramConnectionService;
   // Absent observer wiring returns tailnet-observer-unavailable.

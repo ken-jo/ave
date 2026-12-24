@@ -112,6 +112,8 @@ export interface TurnCallbacks {
     uiPayload: import("../../mcp/types.js").McpUiPayload | undefined,
     durationMs: number,
   ) => void;
+  /** The host refused this call: a rule, a declined or unanswered question. */
+  onToolRefused?: (name: string) => void;
   onAssistantRound?: (round: {
     roundIndex: number;
     text: string;
