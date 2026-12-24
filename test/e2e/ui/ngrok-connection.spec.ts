@@ -101,7 +101,7 @@ test("a key made on one computer connects the other, and both pages show and end
     await expect(grant.getByTestId("work-ngrok-problem")).toHaveText("ngrok 계정의 한도에 도달했습니다. 이 계정으로 켜 둔 다른 ngrok이 있으면 끄고 다시 시도하세요.", { timeout: 30_000 });
     await shoot("office", "05-limit");
 
-    // It runs and never says that it is open: giving up ends it, once the minute that ngrok gets for a start is over.
+    // It runs and never says that it is open: giving up ends it at once.
     await behave({ opens: false });
     await grant.getByRole("button", { name: "열고 키 만들기" }).click();
     await expect(grant.getByRole("status")).toContainText("여는 중");
@@ -110,7 +110,7 @@ test("a key made on one computer connects the other, and both pages show and end
     await expect.poll(() => pages.office.evaluate(async () => {
       const read = await window.aveApi.ownComputers.snapshot();
       return read.ok ? read.snapshot.ngrok?.state : read.error;
-    }), { timeout: 80_000 }).toBe("closed");
+    }), { timeout: 10_000 }).toBe("closed");
 
     await behave({});
     await pages.office.getByTestId("grant-work").click();
