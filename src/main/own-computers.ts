@@ -5,6 +5,7 @@ import { A2ATaskState, isA2ATerminalTaskState } from "../shared/a2a.js";
 import type { SecretEncryption } from "../data/secret-document-store.js";
 import type { RemoteEnvironmentIngress } from "../api/tailnet-remote-environment.js";
 import type { OwnComputerOpened, OwnComputersSnapshot } from "../shared/own-computers.js";
+import { onWorkspaceRootRemoved } from "../permissions/permission-settings-store.js";
 import { registeredWorkspaceRoots } from "../permissions/workspace-authorized-roots.js";
 import { createOwnComputerJobAgent } from "./own-computer-job-agent.js";
 import { openGivenWork, type GivenWork } from "./own-computer-given-work.js";
@@ -17,6 +18,7 @@ import { readOwnComputers } from "./own-computer-list.js";
 import { createOwnComputerReceiver, type OwnComputerReceiver } from "./own-computer-receiver.js";
 import { openOwnComputerRecords } from "./own-computer-records.js";
 import { createOwnComputerSender, type OwnComputerSender } from "./own-computer-sender.js";
+import { createOwnComputerTunnel, type OwnComputerTunnel, type OwnComputerTunnelHost } from "./own-computer-tunnel.js";
 import { createRemoteEnvironmentAdmission } from "./remote-environment-admission.js";
 import { openWorkPermissions, type WorkPermissions } from "./work-permissions.js";
 import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runtime.js";
@@ -32,6 +34,8 @@ interface RemoteEnvironmentViews {
 
 export interface OwnComputers {
   readonly receiver: OwnComputerReceiver;
+  /** Null where no tunnel can be started. */
+  readonly tunnel: OwnComputerTunnel | null;
   snapshot(): Promise<OwnComputersSnapshot>;
   ask(nodeId: string): void;
   cancel(): void;
@@ -56,11 +60,12 @@ export interface OwnComputers {
   subscribe(listener: () => void): () => void;
 }
 
-export async function createOwnComputers({ authorizer, encryption, jobRunner, keepConversation, answerEnvironment, createViews }: {
+export async function createOwnComputers({ authorizer, encryption, jobRunner, keepConversation, tunnelHost, answerEnvironment, createViews }: {
   readonly authorizer: TailnetPairedSharingRuntime["authorizer"];
   readonly encryption: SecretEncryption;
   readonly jobRunner: () => JobRunner | undefined;
   readonly keepConversation: (id: string, title: string) => Promise<void>;
+  readonly tunnelHost?: OwnComputerTunnelHost;
   /** Both absent: no computer opens another one. */
   readonly answerEnvironment?: RemoteEnvironmentIngress["answer"];
   readonly createViews?: (sender: Pick<OwnComputerSender, "open">) => RemoteEnvironmentViews;
@@ -75,7 +80,8 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
       return login === null ? null : authorizer.actorIdFor(login);
     },
   });
-  const sender = createOwnComputerSender({ records, computers: readOwnComputers, secrets: await createHostSecretStore(encryption), send: sendToOwnComputer });
+  const secrets = await createHostSecretStore(encryption);
+  const sender = createOwnComputerSender({ records, computers: readOwnComputers, secrets, send: sendToOwnComputer });
   authorizer.subscribe(receiver.prune);
   let checkedAt = 0;
 
@@ -86,7 +92,21 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
     connectedName: ({ computerId }) => receiver.pairedName(computerId),
     folderPaths: () => registeredWorkspaceRoots().filter(({ isDefault }) => !isDefault).map(({ path }) => path),
   });
-  const jobs = await openOwnComputerJobs({ runner: jobRunner, ways: [work], changed });
+  const tunnelListeners = new Set<() => void>();
+  /** Work must end with its permission, so one listener that fails does not keep the next from hearing it. */
+  const tunnelChanged = () => {
+    for (const listener of tunnelListeners) {
+      try { listener(); }
+      catch (err) { log.error({ err }, "a listener failed after a computer's permission changed"); }
+    }
+  };
+  const tunnel = tunnelHost === undefined ? null : createOwnComputerTunnel({ host: tunnelHost, secrets, folders: work.projects, changed: tunnelChanged });
+  if (tunnel !== null) onWorkspaceRootRemoved(tunnelChanged);
+  const tunnelSource = tunnel && { peer: tunnel.peer, subscribe(listener: () => void) { tunnelListeners.add(listener); } };
+  const jobs = await openOwnComputerJobs({ runner: jobRunner, ways: tunnelSource ? [work, tunnelSource] : [work], changed });
+  tunnelSource?.subscribe(changed);
+  // Over the tunnel the pairing is the permission, so giving one up ends both.
+  tunnel?.way.receive(createOwnComputerJobAgent(jobs, tunnel.way.address, async (id) => tunnel.cut(id)));
   work.subscribe(changed);
   records.subscribe(work.refresh);
   const ownAddress = createOwnComputerAddress(readOwnComputers);
@@ -105,6 +125,7 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
 
   return {
     receiver,
+    tunnel,
     work,
     answerJobs: way.answer,
     given,
