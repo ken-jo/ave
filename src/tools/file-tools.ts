@@ -1027,6 +1027,7 @@ export class ReadDocumentTool extends FileTool<typeof ReadDocumentInputSchema> {
 
 export class OpenDocumentTool extends FileTool<typeof OpenDocumentInputSchema> {
   readonly name = "open_document";
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly requiresAttendedStage = true;
   readonly description =
@@ -1258,6 +1259,7 @@ async function storeWriteDiff(ctx: ToolExecutionContext, before: string | null, 
 
 export class WriteFileTool extends FileTool<typeof WriteFileInputSchema> {
   readonly name = "write_file";
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Create or overwrite a UTF-8 text file. Parent directories are created automatically. " +
@@ -1434,6 +1436,7 @@ abstract class TextEditTool<TSchema extends z.ZodTypeAny> extends FileTool<TSche
 
 export class EditFileTool extends TextEditTool<typeof EditFileInputSchema> {
   readonly name = "edit_file";
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Replace exact text in an existing UTF-8 file. Fails when the match is missing or ambiguous. " +
@@ -1482,6 +1485,7 @@ export class EditFileTool extends TextEditTool<typeof EditFileInputSchema> {
 
 export class MultiEditTool extends TextEditTool<typeof MultiEditInputSchema> {
   readonly name = "multi_edit";
+  readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly description =
     "Apply one or more exact text replacements to an existing UTF-8 file, in order. Fails before writing " +

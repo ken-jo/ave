@@ -53,7 +53,7 @@ toolRegistry.register(createDynamicTool({
   source: "builtin",
   category: "read",
   isReadOnly: () => true,
-  jsonSchema: { type: "object", properties: {} },
+  jsonSchema: { type: "object", properties: { round: { type: "number" } } },
   execute: async (input) => ({ output: `work output ${JSON.stringify(input)}`, isError: false }),
 }));
 toolRegistry.register(createDynamicTool({

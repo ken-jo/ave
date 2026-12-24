@@ -93,6 +93,8 @@ export interface Tool {
   readonly category: ToolCategory;
   /** This tool needs attended stage authority, such as a foreground session. */
   readonly requiresAttendedStage?: true;
+  /** Its successful result is one JSON object that Ave wrote and a card or the host parses. Never for the text of a file or a command. */
+  readonly resultReadAsJson?: true;
   readonly unattendedEffect?: import("../permissions/tool-effect-evidence.js").ToolEffectEvidence;
   readonly effectAnnotations?: import("../permissions/tool-effect-evidence.js").ExternalEffectAnnotations;
   readonly categoryForInput?: (input: unknown, ctx?: ToolPolicyContext) => ToolCategory;
@@ -244,6 +246,38 @@ export abstract class ZodTool<TSchema extends z.ZodTypeAny = z.ZodTypeAny>
   ): Promise<ToolExecutionResult>;
 }
 
+/** Names in a call that the tool's schema does not have, with the field that was probably meant. Undefined when every name is a field. */
+export function unknownFieldNote(tool: Pick<Tool, "name" | "toJsonSchema">, input: unknown): string | undefined {
+  if (input === null || typeof input !== "object" || Array.isArray(input)) return undefined;
+  const names = Object.keys(input);
+  if (names.length === 0) return undefined;
+  const schema = tool.toJsonSchema() as { properties?: Record<string, unknown>; additionalProperties?: unknown } | undefined;
+  if (!schema?.properties || (schema.additionalProperties !== undefined && schema.additionalProperties !== false)) return undefined;
+  const fields = Object.keys(schema.properties);
+  const unknown = names.filter((name) => !fields.includes(name));
+  if (unknown.length === 0) return undefined;
+  const plain = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  return unknown.slice(0, 5).map((name) => {
+    const written = plain(name);
+    const meant = fields.filter((field) => written.length > 2 && (plain(field).includes(written) || written.includes(plain(field))));
+    const hint = meant.length > 0 ? `Did you mean ${meant.map((field) => `\`${field}\``).join(" or ")}?`
+      : `Its fields: ${fields.map((field) => `\`${field}\``).join(", ") || "none"}.`;
+    return `\`${name.slice(0, 60)}\` is not a field of ${tool.name} and had no effect. ${hint}`;
+  }).join("\n");
+}
+
+/** A result with a note for the model. In a result that is read as JSON the note is a field; any other text stays as it is, before the note. */
+export function withInputNote(tool: Pick<Tool, "name" | "resultReadAsJson">, output: string, note: string): string {
+  if (tool.resultReadAsJson && output.startsWith("{")) {
+    try {
+      return JSON.stringify({ ...JSON.parse(output) as object, inputNote: note });
+    } catch {
+      // An error in words, or a result cut to its budget.
+    }
+  }
+  return `${output}\n\n[Input Note]\n${note}`;
+}
+
 /** Specification consumed by {@link createDynamicTool}. Runtime-built tools (plugin manifest
  * registration, MCP discovery) supply a raw JSON Schema and an execute callback rather than a Zod schema + subclass. */
 export interface DynamicToolSpec {
@@ -260,6 +294,7 @@ export interface DynamicToolSpec {
   mcpServerId?: string;
   mcpReadOnlyHint?: boolean;
   requiresAttendedStage?: Tool["requiresAttendedStage"];
+  resultReadAsJson?: Tool["resultReadAsJson"];
   unattendedEffect?: Tool["unattendedEffect"];
   effectAnnotations?: Tool["effectAnnotations"];
   mcpRuleIdentity?: Tool["mcpRuleIdentity"];
@@ -315,6 +350,7 @@ export function createDynamicTool(spec: DynamicToolSpec): Tool {
     mcpServerId: spec.mcpServerId,
     mcpReadOnlyHint: spec.mcpReadOnlyHint,
     ...(spec.requiresAttendedStage && { requiresAttendedStage: true }),
+    ...(spec.resultReadAsJson && { resultReadAsJson: true }),
     unattendedEffect: spec.unattendedEffect,
     effectAnnotations: spec.effectAnnotations,
     mcpRuleIdentity: spec.mcpRuleIdentity,

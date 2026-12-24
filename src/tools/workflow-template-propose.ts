@@ -76,6 +76,7 @@ const draftSchema = z.strictObject({
 export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore): Tool {
   return createDynamicTool({
     name: WORKFLOW_TEMPLATE_PROPOSE_TOOL,
+    resultReadAsJson: true,
     description: t("be_workflowTemplates.proposeToolDescription"),
     source: "builtin",
     category: "read",

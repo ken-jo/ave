@@ -142,7 +142,7 @@ function conversation(output: string | string[], turns: StreamEvent[][], {
   const toolRegistry = new ToolRegistry();
   for (const [name, spec] of Object.entries(TOOLS)) {
     toolRegistry.register(createDynamicTool({
-      name, description: name, category: "read", jsonSchema: { type: "object", properties: {} }, isReadOnly: () => true,
+      name, description: name, category: "read", jsonSchema: { type: "object", properties: {}, additionalProperties: true }, isReadOnly: () => true,
       execute: async () => ({ output: (outputs.length > 1 ? outputs.shift() : outputs[0]) ?? "", isError: false }), ...spec, ...tool,
     }));
   }

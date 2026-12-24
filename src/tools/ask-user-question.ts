@@ -57,6 +57,7 @@ const FREE_TEXT_STAND_IN_SET = new Set(
 export function createAskUserQuestionTool(deps: AskUserQuestionToolDeps): Tool {
   return createDynamicTool({
     name: "ask_user_question",
+    resultReadAsJson: true,
     description: t("be_askUserQuestion.toolDescription"),
     source: "builtin",
     category: "meta",
