@@ -1,5 +1,4 @@
 import { existsSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { afterQueuedCallbacks, deferred } from "../../__tests__/support/deferred.js";
@@ -149,31 +148,6 @@ describe("container start answer before the packet watch ends", () => {
       expect(settled).not.toHaveBeenCalled();
       arrival.resolve("absent");
       await recheck;
-    });
-
-    it("leaves no folder when the process ends while the container still runs", async () => {
-      await simulateHostLauncher();
-      const launched = deferred<MxcContainerRequest>();
-      let finish = (): void => {};
-      h.execFile.mockImplementation((_file: string, args: string[], _options: unknown, done: (error: Error) => void) => {
-        finish = () => done(new Error("ended"));
-        launched.resolve(JSON.parse(Buffer.from(args[1] ?? "", "base64").toString("utf8")));
-      });
-      const listeners = new Set(process.listeners("exit"));
-      const { probeHostMxcPowerShellStart } = await import("../mxc-windows.js");
-      const whole = probeHostMxcPowerShellStart();
-      const [folder = ""] = (await launched.promise).filesystem.readwritePaths;
-      expect(folder.toLowerCase()).toContain(join(tmpdir(), "ave-mxc-probe-").toLowerCase());
-      expect(existsSync(folder)).toBe(true);
-      const added = process.listeners("exit").filter((listener) => !listeners.has(listener));
-      try {
-        for (const listener of added) listener.call(process, 0);
-        expect(existsSync(folder)).toBe(false);
-      } finally {
-        finish();
-        await whole;
-      }
-      expect(process.listeners("exit").filter((listener) => !listeners.has(listener))).toEqual([]);
     });
 
     it("gives no early answer when the runtime root changed during the start", async () => {

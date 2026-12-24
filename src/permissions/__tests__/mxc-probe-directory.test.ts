@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createMxcProbeDirectory, removeMxcProbeDirectory, scheduleMxcProbeDirectorySweep, sweepMxcProbeDirectories } from "../mxc-probe-directory.js";
+import { createMxcProbeDirectory, scheduleMxcProbeDirectorySweep, sweepMxcProbeDirectories } from "../mxc-probe-directory.js";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -23,16 +23,16 @@ describe("container check folders", () => {
   });
   afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
-  it("names its owner and is gone after the check", async () => {
+  it("carry the process id of their owner", async () => {
     const path = await createMxcProbeDirectory();
     expect(basename(path)).toMatch(new RegExp(`^ave-mxc-probe-${process.pid}-[A-Za-z0-9]{6}$`));
-    await removeMxcProbeDirectory(path);
-    expect(existsSync(path)).toBe(false);
+    rmSync(path, { recursive: true });
   });
 
   it("removes the folder of an ended process with its content and keeps that of a running one", async () => {
     const left = make(`ave-mxc-probe-${endedPid}-aB3dE6`);
-    writeFileSync(join(left, "cache"), "x");
+    // What a container leaves in its LOCALAPPDATA.
+    mkdirSync(join(left, "Packages", "sandbox.0123abcd", "AC"), { recursive: true });
     make(`ave-mxc-probe-${process.pid}-aB3dE6`);
     expect(await sweepMxcProbeDirectories(root)).toBe(1);
     expect(readdirSync(root)).toEqual([`ave-mxc-probe-${process.pid}-aB3dE6`]);

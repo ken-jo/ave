@@ -1,5 +1,4 @@
 /** The folder a Windows container check runs in. It lives for one check; the name carries the process that owns it. */
-import { rmdirSync } from "node:fs";
 import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,29 +15,11 @@ const UNOWNED_MIN_AGE_MS = 24 * 60 * 60 * 1_000;
 /** Past the busy part of the start, yet early enough that a series of short runs cleans up too. */
 const SWEEP_DELAY_MS = 5_000;
 
-const live = new Set<string>();
-
-/** A quit does not wait for a running check, so its `finally` may never run. A folder a container still holds stays for the sweep. */
-function removeLiveAtExit(): void {
-  for (const path of live) {
-    try { rmdirSync(path); } catch { /* Held or not empty. */ }
-  }
+export function createMxcProbeDirectory(): Promise<string> {
+  return mkdtemp(join(tmpdir(), `${PREFIX}${process.pid}-`));
 }
 
-export async function createMxcProbeDirectory(): Promise<string> {
-  const path = await mkdtemp(join(tmpdir(), `${PREFIX}${process.pid}-`));
-  if (live.size === 0) process.once("exit", removeLiveAtExit);
-  live.add(path);
-  return path;
-}
-
-export async function removeMxcProbeDirectory(path: string): Promise<void> {
-  await rm(path, { recursive: true, force: true });
-  live.delete(path);
-  if (live.size === 0) process.removeListener("exit", removeLiveAtExit);
-}
-
-/** Removes the folders of checks whose process ended first. A link is never followed, and a folder still held stays. */
+/** Removes the folders of checks whose process ended first: a quit does not wait for a running check. A link is never followed, and a folder still held stays. */
 export async function sweepMxcProbeDirectories(root = tmpdir(), now = Date.now()): Promise<number> {
   let removed = 0;
   for (const name of await readdir(root)) {

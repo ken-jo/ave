@@ -2178,9 +2178,10 @@ async function withHostMxcDeps<T extends MxcSupport>(
   assertRoot?: () => void,
   probeHelper?: MxcStartProbeHelper,
 ): Promise<T> {
-  const [{ execFile }, { existsSync }, { createMxcProbeDirectory, removeMxcProbeDirectory }, os, path] = await Promise.all([
+  const [{ execFile }, { existsSync }, { rm }, { createMxcProbeDirectory }, os, path] = await Promise.all([
     import("node:child_process"),
     import("node:fs"),
+    import("node:fs/promises"),
     import("./mxc-probe-directory.js"),
     import("node:os"),
     import("node:path"),
@@ -2219,7 +2220,7 @@ async function withHostMxcDeps<T extends MxcSupport>(
         }),
     }, assertLaunch);
   } finally {
-    if (probeDirectory !== os.tmpdir()) await removeMxcProbeDirectory(probeDirectory);
+    if (probeDirectory !== os.tmpdir()) await rm(probeDirectory, { recursive: true, force: true });
   }
   if (expectedLauncherIdentity !== undefined) assertLaunch();
   return result;
