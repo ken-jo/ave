@@ -97,16 +97,21 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
     const originalStop = instance.stop.bind(instance);
     let entered!: () => void;
     const inStop = new Promise<void>((resolve) => { entered = resolve; });
+    let follow!: (end: Promise<void>) => void;
+    const reallyEnded = new Promise<void>((resolve) => { follow = resolve; });
+    reallyEnded.catch(() => undefined);
     let confirmStop!: () => void;
     let refuse!: (error: Error) => void;
     const gate = new Promise<void>((resolve, reject) => { confirmStop = resolve; refuse = reject; });
     gate.catch(() => undefined);
     vi.spyOn(instance, "stop").mockImplementation(async () => {
       entered();
-      await originalStop();
+      const end = Promise.resolve(originalStop());
+      follow(end);
+      await end;
       await gate;
     });
-    return { inStop, confirmStop, refuse };
+    return { inStop, reallyEnded, confirmStop, refuse };
   }
 
   /** Restart, with the old process past the stop limit. */
@@ -340,10 +345,12 @@ describe("PluginRuntime — a stop that ends after its limit", () => {
   /** Switched off, then on, while the old process outlives every stop attempt: the switch-on is kept. */
   async function keepSwitchOn() {
     const { runtime } = await start();
-    const { inStop, confirmStop, refuse } = holdStop(runtime);
+    const { inStop, reallyEnded, confirmStop, refuse } = holdStop(runtime);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const off = expect(runtime.setPluginEnabled(ID, false)).rejects.toThrow("generation retirement failed");
     await inStop;
+    // The two moves of the clock pass the limit of the stop call itself, so the process ends before them.
+    await reallyEnded;
     await vi.advanceTimersByTimeAsync(RETIREMENT_WINDOW_MS);
     await off;
     expect(card(runtime)).toMatchObject({ loadStatus: "failed", enableKept: false });
