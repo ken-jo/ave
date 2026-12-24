@@ -16,7 +16,7 @@ import { resolveDependencies } from "../dependency-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import type { ValidateFunction } from "ajv";
-import { readPluginRegistry, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
+import { readPluginRegistry, repeatLockedRegistrySave, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
 import { isTrustedRegistryManifestPath } from "../registry-manifest-trust.js";
 import { createLogger } from "../../lib/logger.js";
 import { isDevModeUnlocked } from "../../boot/dev-flags.js";
@@ -84,7 +84,6 @@ import type { FloatingDockErrorCode, ResolvedFloatingSurface } from "../../main/
 import type { InvocationOrigin } from "./origin-chain.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
-import { retryOnFileLock } from "../../lib/transient-fs-lock-retry.js";
 
 const log = createLogger("plugin-runtime");
 
@@ -7939,9 +7938,9 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
    * leave it on for the next start of Ave. The caller holds the install lock, which a new switch-on waits for. Quitting keeps it on.
    */
   private saveKeptEnableAsOff(pluginId: string): Promise<void> {
-    return retryOnFileLock(async () => {
+    return repeatLockedRegistrySave(async () => {
       if (!this.isShuttingDown()) await this.savePluginEnabled(this.getPluginInstallClaim(pluginId) ?? null, false);
-    }, 3);
+    });
   }
 
   private async changePluginEnabled(
