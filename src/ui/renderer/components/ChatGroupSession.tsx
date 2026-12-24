@@ -4,7 +4,8 @@ import type { SideChatOpenRequest } from "./SideChatView.js";
 import type { RewindMode } from "../../../shared/code-rewind.js";
 import type { ActiveChatModel } from "../../../shared/active-chat-model.js";
 import type { UserKeyboardIntentSnapshot } from "../../../shared/chat-origin.js";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { getRefusedDrafts, subscribeToRefusedDrafts, takeRefusedDraft } from "../state/refused-conversation-drafts.js";
 import { isComposerDraftEmpty, parkComposerDraft, offerComposerText as offerComposerTextTo } from "../state/composer-draft-store.js";
 import type { ResolvedOutputTokenLimit, RouteInputModalities } from "../../../shared/context-budget.js";
 import type { ModelPricingRoute } from "../../../shared/model-pricing.js";
@@ -186,12 +187,17 @@ export interface ChatGroupEnvironment {
   onProjectError: React.ComponentProps<typeof ChatView>["onProjectError"];
 }
 
+/** A conversation that is open on `computer`, null for the computer Ave itself runs on. */
+export interface HeldConversation { sessionId: string; computer: string | null }
+
 export interface CreatedChat {
   history: LiveChatHistory;
   opening?: NewChatOpening;
 }
 
 export interface ChatGroupSessionProps {
+  /** The conversation this tile showed until another computer took it. */
+  takenConversation?: HeldConversation;
   createdChat?: CreatedChat;
   newChatDeparturePending?: boolean;
   newChatNotice?: React.ComponentProps<typeof ChatView>["newChatNotice"];
@@ -266,7 +272,7 @@ const MID_TURN_LIST_READS = 3;
 
 export function ChatGroupSession({
   chatGroupId, api: windowApi, registry, env, children, panelOpen, focused, hidden,
-  paneHidden, createdChat, newChatDeparturePending = false, newChatNotice, isNewChatDepartureLocked, newChatFocus, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
+  paneHidden, takenConversation, createdChat, newChatDeparturePending = false, newChatNotice, isNewChatDepartureLocked, newChatFocus, onSidePanelOpenChange, thumbnailOpen, onThumbnailOpenChange, revealMessage, onMessageRevealHandled,
 }: ChatGroupSessionProps) {
   const { t } = useTranslation();
 
@@ -281,6 +287,10 @@ export function ChatGroupSession({
   );
   const onProjectError = env.onProjectError;
   const [bindingNotice, setBindingNotice] = useState<ToastItem | null>(null);
+  const [heldElsewhere, setHeldElsewhere] = useState<HeldConversation | null>(takenConversation ?? null);
+  const [waitsAtComputer, setWaitsAtComputer] = useState(false);
+  useEffect(() => api.onChatWaitsAtComputer?.(({ waiting }) => setWaitsAtComputer(waiting)), [api]);
+  const reportHeldElsewhere = useCallback((sessionId: string, computer: string) => setHeldElsewhere({ sessionId, computer }), []);
   const reportChatNewRefused = useCallback((error: string, retry?: () => void) => {
     if (!retry) {
       onProjectError?.("new-chat", error);
@@ -422,6 +432,7 @@ export function ChatGroupSession({
     freshProject: freshTileProject,
     onChatNewRefused: reportChatNewRefused,
     focusSessionHolder: env.focusChatGroup,
+    onHeldElsewhere: reportHeldElsewhere,
   });
   const conversationModel = useConversationModel(api, currentSessionId);
   // What the composer shows and measures by: the conversation's own model where it has one, else the window's.
@@ -639,10 +650,38 @@ export function ChatGroupSession({
     statusRemovePersistent: removeTilePersistent,
   });
 
-  const handleLoadSession = useCallback(
-    (sessionId: string) => sessionLoad(sessionId, applyLoadedSession),
-    [sessionLoad, applyLoadedSession],
-  );
+  const handleLoadSession = useCallback(async (sessionId: string) => {
+    const loaded = await sessionLoad(sessionId, applyLoadedSession);
+    if (loaded) setHeldElsewhere(null);
+    return loaded;
+  }, [sessionLoad, applyLoadedSession]);
+  // Whoever goes on in this tile does not want the other conversation here.
+  useEffect(() => { if (streaming) setHeldElsewhere(null); }, [streaming]);
+  // Sent from here while the conversation went to another computer: it was not taken there, and this tile's composer has it again.
+  const takenSessionId = takenConversation?.sessionId ?? "";
+  const unsent = useSyncExternalStore(subscribeToRefusedDrafts, () => getRefusedDrafts(takenSessionId));
+  const [notSent, setNotSent] = useState(false);
+  useEffect(() => {
+    const [next] = unsent;
+    if (!next || !currentSessionId || currentSessionId === takenSessionId) return;
+    const draft = takeRefusedDraft(takenSessionId, next.id, false);
+    if (!draft) return;
+    setQuestion((current) => [current, draft.question].filter(Boolean).join("\n\n"));
+    setAttachments((current) => current.length > 0 ? current : draft.attachments);
+    setNotSent(true);
+    if (takenConversation) setHeldElsewhere(takenConversation);
+  }, [unsent, currentSessionId, takenSessionId, takenConversation, setQuestion, setAttachments]);
+  const heldNotice = useMemo((): ToastItem | null => heldElsewhere && {
+    id: `held-${heldElsewhere.sessionId}`, severity: "info", expiresAt: Infinity, sticky: true, kind: "conversation-elsewhere",
+    message: [
+      heldElsewhere.computer === null ? t("chatGroup.openAtOpenedComputer") : t("chatGroup.openElsewhere", { computer: heldElsewhere.computer }),
+      ...(notSent ? [t("chatGroup.messageNotSent")] : []),
+    ].join(" "),
+    action: {
+      label: t("chatGroup.bringHere"),
+      run: () => { void sessionLoad(heldElsewhere.sessionId, applyLoadedSession, true).then((moved) => { if (!moved) setHeldElsewhere(heldElsewhere); }); },
+    },
+  }, [heldElsewhere, notSent, sessionLoad, applyLoadedSession, t]);
 
   const handleLoadSessionAndRefresh = useCallback(async (sessionId: string) => {
     const loaded = await handleLoadSession(sessionId);
@@ -1116,10 +1155,11 @@ export function ChatGroupSession({
     const unanswered = turnEnd.ownedApprovals.filter(
       (req) => req.category === "tool" && req.sessionId === turnEnd.currentSessionId,
     );
-    if (unanswered.length === 0) return;
-    const tools = [...new Set(unanswered.map((req) => req.toolName))].join(", ");
+    // From another computer the turn can end before this window hears that its answer arrived.
+    const dropped = turnEnd.dropSettled(unanswered.map((req) => req.id));
+    if (dropped.length === 0) return;
+    const tools = [...new Set(unanswered.filter(({ id }) => dropped.includes(id)).map((req) => req.toolName))].join(", ");
     turnEnd.appendSystemEntry(turnEnd.t("chatView.approvalUnansweredNotice", { tools }));
-    turnEnd.dropSettled(unanswered.map((req) => req.id));
   }), [api]);
 
   // The project home's continue-chat start offers text here; a draft the user left is never replaced (offerComposerText).
@@ -1298,7 +1338,8 @@ export function ChatGroupSession({
         acceptsPendingDraft={acceptsPendingDraft}
         unsentQueueInputReader={unsentQueueInputReader}
         sendSuggestionRef={sendSuggestionRef}
-        newChatNotice={newChatNotice ?? (bindingNotice ? { visibleToast: bindingNotice, onToastDismiss: () => setBindingNotice(null) } : undefined)}
+        newChatNotice={newChatNotice ?? (bindingNotice ? { visibleToast: bindingNotice, onToastDismiss: () => setBindingNotice(null) }
+          : heldNotice ? { visibleToast: heldNotice, onToastDismiss: () => setHeldElsewhere(null) } : undefined)}
         composerRef={composerRef}
         trackStaging={trackStaging}
         chatGroupId={chatGroupId}
@@ -1340,6 +1381,7 @@ export function ChatGroupSession({
         onResolveAskQuestion={dismissAskQuestion}
         approvalSentenceInterceptSubmit={env.approvalSentenceInterceptSubmit}
         pendingApprovals={pendingApprovals}
+        waitsAtComputer={waitsAtComputer}
         busyEnterMode={env.busyEnterMode}
         sideChatPendingAnswer={sideChatPendingAnswer}
         sideChatWorking={sideChat?.streaming ?? false}

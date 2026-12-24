@@ -40,6 +40,7 @@ import { updateApprovalSurface } from "../permissions/approval-surface-registry.
 import { MAIN_WINDOW_ROLE_QUERY_KEY } from "../shared/main-window-role.js";
 import {
   getLastRendererReloadAt,
+  getMainAndRemoteWindows,
   getMainWindows,
   getPrimaryMainWindow,
   getServices,
@@ -251,6 +252,8 @@ export function createWindow(
     // Its shells go with it. On macOS the app outlives its last window, and a window opened later restores the layout under the same terminal ids, in new
     // shells (`pty-manager.ts` waits for these to exit first).
     killTerminalsOwnedBy(windowId);
+    // Outside macOS the app ends with its last window; the ones nobody can see here do not hold it open.
+    if (process.platform !== "darwin" && getMainWindows().length === 0) for (const remote of getMainAndRemoteWindows()) remote.destroy();
     requestNativeChromeRefresh();
   });
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
@@ -391,5 +394,5 @@ export function toggleMainWindowVisibility(win: MainWindow): "shown" | "hidden" 
 
 // Every open main window — the broadcast target set (see `app-state.ts`).
 export function getAppWindows(): MainWindow[] {
-  return getMainWindows();
+  return getMainAndRemoteWindows();
 }

@@ -1200,6 +1200,18 @@ export function resizeTerminal(ref: TerminalSessionRef, cols: number, rows: numb
   return { ok: true };
 }
 
+/** Hold a shell's output while its window cannot take more: the program in it waits, as at a slow terminal. */
+export function holdTerminalOutput(tabId: string, ownerWindowId: number, held: boolean): void {
+  const session = sessions.get(terminalLaneKey({ tabId, lane: "manual" }));
+  if (!session || session.exited || session.ownerWindowId !== ownerWindowId) return;
+  if (held) session.pty.pause();
+  else session.pty.resume();
+}
+
+export function countRunningTerminals(ownerWindowId: number): number {
+  return [...sessions.values()].filter((session) => session.ownerWindowId === ownerWindowId && !session.exited && !session.closing).length;
+}
+
 /** How long a spawn may wait, in all, for closing shells under the same id; past the SIGKILL escalation. */
 const RETIRING_WAIT_MS = 5_000;
 

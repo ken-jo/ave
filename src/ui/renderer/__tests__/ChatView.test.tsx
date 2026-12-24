@@ -441,7 +441,7 @@ describe("ChatView", () => {
         "user-keyboard",
         expect.objectContaining({ inputOrigin: "user-keyboard" }),
         undefined,
-        { expectedSessionId: MOCK_DEFAULT_SESSION_ID },
+        { expectedSessionId: MOCK_DEFAULT_SESSION_ID, sendRequestId: expect.any(String) },
       );
     });
     expect(api.hasApiKey.mock.calls.length).toBe(apiKeyChecksBeforeSend);

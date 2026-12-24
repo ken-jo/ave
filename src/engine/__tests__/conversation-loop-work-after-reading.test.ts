@@ -1,6 +1,7 @@
 import { t } from "../../i18n/index.js";
 // Rule "Work after reading" (docs/architecture/permission-decision-tree.md, owner decision 2026-12-24): reading a file does not by itself
 // make the turn's next in-folder write ask. The turn's real path decides which other content is in it.
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -98,6 +99,12 @@ describe("work after reading a file", () => {
 
   it("writes without a card in a turn the user typed", async () => {
     await turn(makeLoop([READ, WRITE, END]), "update the notes", userKeyboardTurn());
+    await expectNotAsked();
+  });
+
+  it("writes without a card in a turn the owner sent over their remote connection", async () => {
+    const loop = makeLoop([READ, WRITE, END]);
+    await turn(loop, "update the notes", { inputOrigin: "tailnet-surface", remoteControllerAuthority: remoteConnectionFixture().in(loop.sessionId) });
     await expectNotAsked();
   });
 

@@ -180,7 +180,7 @@ describe("shared session surface contract matrix", () => {
         }
       }
       expect(store.get("child", "host-terminal")).toBe("ask");
-      store.clear("conversation");
+      store.clearMatching((held) => held === "conversation");
       expect(store.get("conversation", "browser")).toBe("ask");
       expect(store.get("conversation", "host-terminal")).toBe("ask");
     });

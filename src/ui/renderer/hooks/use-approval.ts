@@ -74,8 +74,8 @@ export interface ApprovalQueueApi {
     pattern?: string,
     extras?: ApprovalDecisionExtras,
   ) => Promise<void>;
-  /** Forget requests the host settled without an answer from this window. */
-  dropSettled: (ids: readonly string[]) => void;
+  /** Forget requests the host settled without an answer from this window; gives those, without the ones whose answer is under way. */
+  dropSettled: (ids: readonly string[]) => readonly string[];
   claims: ApprovalSurfaceClaims;
 }
 
@@ -184,8 +184,8 @@ export function useApproval(notifyOutputResolution?: (requestId: string, by: "ta
    * its ask was parked. A request whose answer is in flight is left to `decide`, which removes it once the host acknowledges. */
   const dropSettled = useCallback((ids: readonly string[]) => {
     const settled = ids.filter((id) => !inFlightRequestIdsRef.current.has(id));
-    if (settled.length === 0) return;
-    setQueue((q) => approvalQueueReducer(q, { type: "drop", ids: settled }));
+    if (settled.length > 0) setQueue((q) => approvalQueueReducer(q, { type: "drop", ids: settled }));
+    return settled;
   }, []);
 
   /** Answer one pending request. On `respond()` rejection we only log; we do NOT re-push the request. The main process may

@@ -398,6 +398,94 @@ lost connection. It ends with the pairing and when sharing is switched off, whic
 also ends its session and running answers. Without something to answer the
 requests, or an address of this computer, `open` says `unavailable`.
 
+#### The screen of an opened computer
+
+`/environment/` is Ave's own screen: the built renderer and the unchanged preload,
+with a stand-in for the part of Electron the preload uses
+(`src/remote-environment-page.ts`). Its calls go up as POSTs, answers and events
+come down one stream. Both pass a hidden window of the opened computer
+(`src/main/remote-environment-window.ts`), so handlers see an ordinary window.
+
+- **Whom it acts for.** The window is registered with a remote user, and a message
+  in its conversations needs that user's authority, bound to the conversation.
+  Without it `handleChatSend` refuses. The authority ends with the pairing and asks
+  Tailscale for the account again before an effect. A claimed keystroke counts for
+  nothing (`captureKeyboardSurface`).
+- **What it may ask.** `src/shared/remote-environment-access.ts` lists the calls and
+  events; any other name is refused before it reaches the window. Settings start as
+  the defaults, and only the named ones are this computer's own. The page numbers
+  its calls and sends one request at a time; a call whose answer was lost goes
+  again with its number and is carried out once, and so is a message sent twice
+  under one `sendRequestId`.
+- **What it is not.** Never the primary window or the one in use, and not in
+  `getMainWindows()`.
+- **Cards and questions.** The window owns those of its conversations, so they show
+  on the opening computer only, and an answer is recorded as `paired-computer`. A
+  person there gets the same cards, the same choices and the same silence as at the
+  desk (owner decision 2026-12-24). Only what changes rules or isolation stays at the
+  opened computer (`cardFor` in the gate): a card saves only the rule it offers, and
+  none that lets a command run without isolation. What is allowed for the
+  conversation without isolation, and for all of the person's own tabs and terminal,
+  is held by the connection (`holdersFor` in the permission manager). It serves turns
+  sent over it, and turns started at the desk while it lasts, and ends with it. What an
+  MCP server asks for during a turn shows there too. A request that belongs to no
+  conversation, such as a change of the permission mode, asks at the opened computer,
+  and so does the start of an extension without isolation. The tile that waits for
+  such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
+  changes of rules, extensions, pairing and isolation are not among the calls.
+- **Terminals.** The window owns the shells opened in it: the opened computer's own
+  windows neither show nor reach them, and its own are not shown there. What the person
+  types goes over the numbered calls, so it arrives in order and once; while the line is
+  known to be down nothing is taken. Output has its own pace
+  (`src/main/remote-terminal-output.ts`): at most 256 KiB is ahead of what the page
+  confirmed, pieces of several shells take turns, and a shell that prints faster is held
+  like at a slow terminal. Without a page a shell runs on and the last 1 MiB is kept.
+  A page that loads again asks for its terminals and gets what they show.
+- **Only a person uses the view.** On the opening computer it is a window of its own
+  (`src/main/remote-environment-view.ts`) without a preload, with its own store, that
+  only a click in the connection page opens. It is no browser tab, so the browser tools
+  cannot name it: they act on guests in `browser-tab-registry.ts`, and that takes only a
+  `<webview>` of a window of this app. Keep it out of there: whoever can type into
+  the view runs commands on the other computer without a card.
+- **One screen at a time.** Opening a conversation there that is open here moves it: the
+  tile's loop, running turn, waiting messages and cards change their place
+  (`moveToTile` in `src/ipc/domains/chat.ts`), and the old window's card is taken down.
+  The tile that lost it, and whoever opens it from the list here, is told which computer
+  has it and can bring it back, also with that computer away. The conversation of the
+  primary window's first tile is the one other transports share; when another takes its
+  tile it waits without one and returns with the next conversation begun there. Until
+  then the first tile shows a conversation that is not the shared one, also after this
+  computer brought one from there into it.
+  A message that waits in the queue moves too, and is sent for whoever has the
+  conversation then: moved here, it is this computer's queued message, and cutting the
+  other computer off does not remove it; moved there, it is the remote user's. A
+  message that was still on its way there when this computer took the conversation is
+  refused and goes back into the input box there.
+- **A window that loads again.** Its conversations keep their tiles and their running
+  answers; the page asks for its tiles by the same ids. One that it does not show any
+  more ends after 30 seconds. Waiting messages end with the page.
+- **Connection lost.** The window, its turns and up to 8 MiB of the stream stay; the
+  page goes on where it was, or loads again. After ten minutes without a page the
+  window closes if no conversation and no running shell is left in it. Cut off, it closes at once, which
+  stops its turns and terminals; a turn begun there stops also after its conversation
+  moved to this computer.
+
+- **The laptop's window.** A strip that this Ave draws names the opened computer, above
+  a view that holds only the other computer's page: the page cannot cover or change the
+  strip, and it stays while the page loads, breaks or has ended. No agent tool reaches
+  the view: it has no preload and is no browser tab.
+  Its session goes to the opened computer without a proxy and loads nothing from elsewhere.
+- **What the screen leaves out.** Pages, folders, plans, memory, search and settings of
+  the opened computer, and the conversation beside a terminal. Commands for them are
+  not listed; a shortcut or a link that leads there says that this is possible only at
+  the opened computer. A refused call reads as the same sentence.
+- **The clipboard.** The page may write to the clipboard of the computer in front and
+  never read it. Text is pasted by the person's own paste; pictures and files are not.
+- **The opened computer says so.** The title band and the row of the connection name who
+  works here and what is open: a conversation, terminals. After the view closed they name
+  what is left of it, a turn that still runs and open terminals, and go when nothing is.
+  Both end the connection.
+
 ### Jobs from another of the owner's computers
 
 Being paired permits nothing. The owner permits a computer to hand over work on

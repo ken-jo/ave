@@ -1,7 +1,7 @@
 import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import { containerHolderStopMs } from "../../shared/tool-timeout-policy.js";
-import { isOwnComputerJob, isRemoteUserOrigin, isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
+import { isOwnComputerJob, isRemoteConnection, isRemoteUserOrigin, isUntaintedToolTrustOrigin, isUserKeyboardOrigin, type RemoteControllerAuthority } from "../../shared/chat-origin.js";
 import { isStagedTurnSource, parseStagedEnvelope, stagedOriginForInput } from "../../shared/staged-origins.js";
 import type { MemoryCaptureTaintReason } from "../../memory/memory-capture-service.js";
 import { MCP_RESOURCE_FENCE_OPEN } from "../../shared/mcp-resource-bounds.js";
@@ -103,9 +103,9 @@ export function onlyFileReadsAddedContent(turn: {
 }): boolean {
   // A queued message is the user's own and carries no fresh keyboard proof.
   const queued = turn.inputOrigin === "queue-auto";
-  // The user wrote the job on another of their computers; any other remote controller keeps the floor.
-  const job = isOwnComputerJob(turn.remoteControllerAuthority);
-  return (turn.keyboardVerified || queued || job) && !turn.delegated && (turn.remoteControllerAuthority === undefined || job)
+  // The user wrote the job on another of their computers, or sent the turn over their remote connection; any other remote controller keeps the floor.
+  const ownComputer = isOwnComputerJob(turn.remoteControllerAuthority) || isRemoteConnection(turn.remoteControllerAuthority);
+  return (turn.keyboardVerified || queued || ownComputer) && !turn.delegated && (turn.remoteControllerAuthority === undefined || ownComputer)
     && isUntaintedToolTrustOrigin(turn.startTrustOrigin === "queue-auto" ? "llm-tool-arg" : turn.startTrustOrigin)
     && turn.trustOrigin === "file-content" && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin)
     && [...turn.taintReasons].every((reason) => reason === "external-tool-result" || queued && reason === "non-keyboard-origin") && !turn.tookOtherContent;

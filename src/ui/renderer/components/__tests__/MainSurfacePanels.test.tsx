@@ -259,6 +259,21 @@ describe("SurfacePane", () => {
     expect(body.textContent).not.toContain("사용자의 호스트 프로필과 HOME을 사용합니다. 직접 채팅에 첨부한 명령과 출력만 공유됩니다.");
   });
 
+  it("offers no conversation beside a terminal that another computer opened, and says that no agent reaches it", async () => {
+    const before = window.location.href;
+    window.history.replaceState(null, "", "/?aveWindow=remote");
+    onTestFinished(() => window.history.replaceState(null, "", before));
+    const { api } = makeMockAveApi();
+    render(
+      <TooltipProvider>
+        <SurfacePane tileShown chatOpen={false} onChatOpenChange={() => {}} chatRuntime={CHAT_RUNTIME} api={{ ...api, terminal: terminalApi() } as never}
+          surface={{ kind: "terminal", tabId: "terminal:909", projectRoot: "", slot: "main", cwd: null, title: null, url: null } as never} paneId="pane-remote" frame={{}} onNavigate={() => {}} />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("terminal-pane-host-chip")).toHaveTextContent(t("ptyTerminal.hostChipAgentless")));
+    expect(screen.queryByTestId("pane-action-surface.chat")).toBeNull();
+  });
+
   it("pushes the terminal aside from the chat pane's breakpoint up and overlays it below, as a chat pane's panel does", async () => {
     const modeAt = async (width: number) => {
       vi.stubGlobal("ResizeObserver", class {
