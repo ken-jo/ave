@@ -77,7 +77,7 @@ export class PluginWorkerStarts {
         if (over) return;
         stopRunning();
         await Promise.all(this.running.values());
-      })(), timeoutMs, () => new PluginUpdateHeldError("worker"));
+      })(), timeoutMs, () => new PluginUpdateHeldError("worker", undefined, this.stoppedAny));
     } finally {
       over = true;
     }

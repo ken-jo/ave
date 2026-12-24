@@ -175,6 +175,19 @@ describe("the queue and the rows (§18.7.4, §18.7.5)", () => {
     await waitFor(() => expect(fake.market.applyUpdatesNow).toHaveBeenCalledOnce());
   });
 
+  it("shows why an update was refused without a count when the refusal used up no attempt", async () => {
+    const fake = fakeMarketplace({
+      sources: [team],
+      entries: [entry("team", "plugin", "meeting", { state: { state: "update", from: "1.0.0", to: "1.1.0" } })],
+      updateStatus: updateStatus({ packages: [pkg({ state: "failed", failure: { code: "PACKAGE_IN_USE", detail: { reason: "call", name: "Meeting" }, message: "held", attempts: 0 } })] }),
+    });
+    renderTab(fake);
+    const row = await screen.findByTestId("git-marketplace:updates:row:team:plugin:meeting");
+    expect(within(row).queryByTestId("git-marketplace:updates:attempts")).toBeNull();
+    fireEvent.click(within(row).getByTestId("git-marketplace:updates:details"));
+    expect(within(row).getByTestId("git-marketplace:updates:failure")).toHaveTextContent("아직 요청을 처리하고 있어");
+  });
+
   it("shows a failed update's attempts, its sentence behind Details, and retries through the review", async () => {
     const fake = fakeMarketplace({
       sources: [team],

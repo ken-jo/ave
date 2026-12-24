@@ -19,6 +19,7 @@ import {
   type UpdateStatusView,
 } from "../../shared/git-marketplace.js";
 import { isSkippedPackageUpdate, packageUpdateSkipKey, readSkippedPluginUpdates } from "../../shared/skipped-plugin-updates.js";
+import { PluginUpdateHeldError } from "../../plugins/plugin-update-held-error.js";
 import { isMarketplaceError, scrubMarketplaceErrorDetail } from "../errors.js";
 import { ApplyQueue, type ApplyItem, type ApplyOutcome } from "../updates/apply.js";
 import { classifyUpdate, requiresPackage, resolvePackageSwitch, resolveSourceSwitch, type AutoUpdateSettings, type UpdateClassification } from "../updates/eligibility.js";
@@ -93,9 +94,10 @@ interface QueuedUpdate extends ApplyItem {
   candidate: UpdateCandidate;
 }
 
-/** A running request or worker passes by itself, so its refusal uses up no attempt. */
+/** A running call or a slow worker start passes by itself and nothing was interrupted, so the refusal uses up no attempt. */
 function stillWorking(error: unknown): boolean {
-  return isMarketplaceError(error) && error.code === "PACKAGE_IN_USE" && (error.detail?.reason === "call" || error.detail?.reason === "worker");
+  const held = isMarketplaceError(error) ? error.cause : undefined;
+  return held instanceof PluginUpdateHeldError && held.reason !== "folder" && !held.stoppedWorker;
 }
 
 /** Unexpected pre-commit failures use unavailable; marketplace refusals retain their code and detail. */

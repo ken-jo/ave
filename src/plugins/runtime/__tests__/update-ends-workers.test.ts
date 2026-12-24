@@ -274,7 +274,7 @@ describe("PluginRuntime — an update of an extension with workers", () => {
     const stuck = handWorker();
     const stopping = new Promise<void>((resolve) => { stuck.stop.mockImplementationOnce(() => { vi.useFakeTimers(LIMITS_BY_HAND); resolve(); }); });
     await started.startWorker(stuck);
-    const refused = expect(started.update()).rejects.toMatchObject({ reason: "worker" });
+    const refused = expect(started.update()).rejects.toMatchObject({ reason: "worker", stoppedWorker: true });
     await stopping;
     await vi.advanceTimersByTimeAsync(10_000);
     vi.useRealTimers();
@@ -318,7 +318,7 @@ describe("PluginRuntime — an update of an extension with workers", () => {
     const checked = new Promise<void>((resolve) => {
       vi.spyOn(lifecycle, "pauseRestartAdmission").mockImplementationOnce((...args) => { vi.useFakeTimers(LIMITS_BY_HAND); resolve(); return pause(...args); });
     });
-    const refused = expect(update()).rejects.toMatchObject({ reason: "worker" });
+    const refused = expect(update()).rejects.toMatchObject({ reason: "worker", stoppedWorker: running.length > 0 });
     await checked;
     await new Promise((resolve) => setImmediate(resolve));
     await vi.advanceTimersByTimeAsync(10_000);

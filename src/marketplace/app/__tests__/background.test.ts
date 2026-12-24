@@ -7,6 +7,7 @@ import type { AppliedDefaults } from "../../boot-installs/applied.js";
 import type { BootInstallReport } from "../../boot-installs/run.js";
 import { UPDATE_PACKAGE_STATES, type PackageUpdateOffer, type PackageUpdateView, type UpdateStatusView } from "../../../shared/git-marketplace.js";
 import { MarketplaceError } from "../../errors.js";
+import { PluginUpdateHeldError } from "../../../plugins/plugin-update-held-error.js";
 import { IncompatibleHostProtocolError } from "../../../plugins/isolation/host-api-wire.js";
 import type { ApplyOutcome } from "../../updates/apply.js";
 import { emptyUpdateHistory, updateHistoryStore, type PackageUpdateRecord, type SyncDiscovery, type UpdateHistory, type UpdateHistoryStore } from "../../updates/history.js";
@@ -1271,11 +1272,13 @@ describe("automatic apply (design §18.7.4, §18.7.5)", () => {
   });
 
   it.each([
-    ["call", 0],
-    ["worker", 0],
-    ["folder", 1],
-  ] as const)("counts a refusal because of a %s in use as %i of the three attempts", async (reason, attempts) => {
-    const error = new MarketplaceError("PACKAGE_IN_USE", "in use", { detail: { reason, name: "Meeting" } });
+    ["a running call", "call", false, 0],
+    ["a slow worker start", "worker", false, 0],
+    ["a stopped worker that did not end", "worker", true, 1],
+    ["a held folder", "folder", false, 1],
+  ] as const)("counts an update refused by %s correctly among the three attempts", async (_name, reason, stoppedWorker, attempts) => {
+    const cause = new PluginUpdateHeldError(reason, undefined, stoppedWorker);
+    const error = new MarketplaceError("PACKAGE_IN_USE", cause.message, { cause, detail: { reason, name: "Meeting" } });
     const h = applying([{ state: "failed", error }]);
     const background = startMarketplaceBackground(h.input);
     await idle(background);
