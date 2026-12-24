@@ -1,7 +1,7 @@
 import { AsyncLocalStorage, createHook } from "node:async_hooks";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { afterEach, expect, it, vi } from "vitest";
 import { parseSourceTexts } from "../../../scripts/lib/ts7-ast.mjs";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";

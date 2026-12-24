@@ -57,7 +57,7 @@ import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js"
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
 import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type floorComesFromFileReads, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
-import { compactRearmGrowth, contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
+import { compactRearmGrowth, contextBudgetForCurrentRuntime, requestPressure, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
 import { promptCacheLifetimeMs, writtenPromptCacheTtl } from "../llm/vercel/prompt-cache.js";
@@ -74,6 +74,9 @@ import { apiRoundLlmSettings } from "./round-llm-settings.js";
 import { planReasoning } from "../llm/reasoning-plan.js";
 import { activeModelCatalog } from "../../shared/model-catalog/active.js";
 import type { ContextWindowSource } from "../../shared/context-budget.js";
+import type { ImageTokenRoute } from "../../shared/multimodal-token-estimate.js";
+import { backgroundOutputTokenLimitWithRoom, type OutputRoomRoute } from "../llm/output-token-limit.js";
+import { estimateRequestInputProjection } from "../request-input-projection.js";
 import type { RunModelSettings } from "../../shared/run-model-settings.js";
 import {
   resolveModelPricing,
@@ -744,6 +747,16 @@ export async function queryLoop(
           messages: request.messages,
           onResponse: () => commitRequestHandbacks(request),
           ...(apiRound?.modelCapabilities !== undefined ? { modelCapabilities: apiRound.modelCapabilities } : {}),
+          ...(modelSettingsBase === undefined ? {} : {
+            route: {
+              vendor: llmSettings.provider,
+              contextWindow: modelSettingsBase.contextWindow.tokens,
+              source: modelSettingsBase.contextWindow.source,
+              ...(runtimeContextBudget.baseUrl !== undefined ? { baseUrl: runtimeContextBudget.baseUrl } : {}),
+              output: modelSettingsBase.output,
+              imageTokenRoute: runtimeContextBudget.imageTokenRoute,
+            },
+          }),
           ...(abortSignal ? { abortSignal } : {}),
         });
         turnUsage = mergeFinalizeUsage(turnUsage, finalized);
@@ -997,7 +1010,8 @@ export async function queryLoop(
         !self.deps.disableSessionPersistence &&
         runtimeContextBudget.preflight > 0
       ) {
-        const projected = self.lastRoundInputProjection.totalTokens;
+        const estimated = self.lastRoundInputProjection.totalTokens;
+        const projected = requestPressure(self, estimated);
         // Images stay for the whole turn, so their count, not only their tokens, can outgrow a request.
         const projectedImages = countRequestImages(requestForRound.messages);
         const imageBound = projectedImages >= REQUEST_IMAGE_COMPACT_THRESHOLD;
@@ -1064,8 +1078,10 @@ export async function queryLoop(
             while (browserHandbacks.deliveryPending) await browserHandbacks.deliveryPending;
             requestForRound = assembleRoundRequest();
             self.lastRoundInputProjection = projectRound(requestForRound.messages);
-            // Re-arm after compaction or require real growth after a no-op.
-            roundCompactArmedAbove = (compacted ? self.lastRoundInputProjection.totalTokens : projected) + roundCompactRearmGrowth;
+            // Re-arm after compaction or require real growth after a no-op. The next check has the model's count, so the estimate of the
+            // shortened request is taken to that measure.
+            roundCompactArmedAbove = roundCompactRearmGrowth
+              + (compacted ? self.lastRoundInputProjection.totalTokens * projected / Math.max(1, estimated) : projected);
           }
         }
       }
@@ -2317,10 +2333,11 @@ export async function queryLoop(
       const changedSomething = toolResults.some((result, index) => result.hostRefused !== true
         && self.deps.toolRegistry.findByName(toolUsesForExecutor[index]?.name ?? "")?.category !== "read");
       if (changedSomething) clearUnansweredInTurn();
-      const repeated = changedSomething ? -1 : toolResults.findIndex((result) => (result.unansweredRefusals ?? 0) >= UNANSWERED_REPEAT_LIMIT);
-      if (repeated >= 0 && self.guidanceQueue.length === 0) {
+      const repeated = changedSomething ? undefined
+        : toolUsesForExecutor.find((_use, index) => (toolResults[index]?.unansweredRefusals ?? 0) >= UNANSWERED_REPEAT_LIMIT);
+      if (repeated && self.guidanceQueue.length === 0) {
         decide({ kind: "early_exit", branch: "repeated-refusal", data: { assistantRoundsRun, toolCalls: allToolCalls.length } });
-        const text = t("be_conversationLoop.endedAfterRepeatedRefusals", { name: toolUsesForExecutor[repeated]!.name, count: UNANSWERED_REPEAT_LIMIT });
+        const text = t("be_conversationLoop.endedAfterRepeatedRefusals", { name: repeated.name, count: UNANSWERED_REPEAT_LIMIT });
         const row = self.history.append({ role: "assistant", content: text });
         callbacks?.onTextDelta?.(text);
         callbacks?.onAssistantRound?.({ roundIndex, text, thought: "", stopReason: "end_turn", messageId: row.meta.messageId, hasToolCalls: false });
@@ -2507,6 +2524,8 @@ export interface RoundCapFinalizeParams {
   systemPrompt: string;
   messages: GenericMessage[];
   modelCapabilities?: import("../llm/types.js").StreamTurnParams["modelCapabilities"];
+  /** The serving API route's limits; a subscription runtime owns its own. */
+  route?: OutputRoomRoute & { readonly imageTokenRoute: ImageTokenRoute };
   abortSignal?: AbortSignal;
   onResponse?: () => void;
 }
@@ -2528,9 +2547,18 @@ export async function finalizeAfterRoundCap(
     { role: "user", content: t("be_conversationLoop.roundCapFinalizePrompt") },
   ];
 
+  const outputTokenLimit = params.route === undefined
+    ? FINALIZE_OUTPUT_TOKEN_LIMIT
+    : backgroundOutputTokenLimitWithRoom(FINALIZE_OUTPUT_TOKEN_LIMIT, params.route, estimateRequestInputProjection({
+      systemPrompt: params.systemPrompt,
+      messages,
+      toolSchemas: [],
+      imageTokenRoute: params.route.imageTokenRoute,
+    }, params.provider).totalTokens);
   let text = "";
   let usage: TokenUsage | undefined;
   let completed = false;
+  let cutOff = false;
   try {
     for await (const event of params.provider.streamTurn({
       model: params.model,
@@ -2538,7 +2566,8 @@ export async function finalizeAfterRoundCap(
       messages,
       ...(params.modelCapabilities !== undefined ? { modelCapabilities: params.modelCapabilities } : {}),
       // No tools: finalization reports work without extending it.
-      outputTokenLimit: FINALIZE_OUTPUT_TOKEN_LIMIT,
+      outputTokenLimit,
+      requestedOutputTokenLimit: FINALIZE_OUTPUT_TOKEN_LIMIT,
       functionId: MODEL_CALL_FUNCTION_IDS.finalize,
       ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
     })) {
@@ -2546,6 +2575,7 @@ export async function finalizeAfterRoundCap(
       else if (event.type === "text_replaced") text = event.text;
       else if (event.type === "message_complete") {
         completed = true;
+        cutOff = event.stopReason === "max_tokens";
         usage = event.usage;
       }
       else if (event.type === "error") {
@@ -2565,7 +2595,8 @@ export async function finalizeAfterRoundCap(
   if (completed) params.onResponse?.();
   const trimmed = text.trim();
   if (trimmed.length === 0) return null;
-  return usage ? { text: trimmed, usage } : { text: trimmed };
+  const answer = cutOff ? `${trimmed}\n\n${t("be_conversationLoop.roundCapTextCutOff")}` : trimmed;
+  return usage ? { text: answer, usage } : { text: answer };
 }
 
 /** Prefer the final handoff, then real partial text, then a notice only when no answer exists. */

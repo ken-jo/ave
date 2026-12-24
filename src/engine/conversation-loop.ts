@@ -246,7 +246,7 @@ export class ConversationLoop {
   lastRoundInputProjection: RequestInputProjection | null = null;
   // Context fill uses final projected input; in-flight provider input is only a calibration anchor.
   lastContextInputTokens = 0;
-  /** Local full-request projection corresponding to `lastContextInputTokens`. */
+  /** Local full-request projection corresponding to `lastContextInputTokens`; 0 when another model may have counted. */
   lastContextInputProjectionTokens = 0;
   currentAbortController: AbortController | null = null;
   manualCompactionAbortController: AbortController | null = null;
@@ -531,6 +531,7 @@ export class ConversationLoop {
 
   refreshProvider(): Promise<void> {
     this.lastReportedSubscriptionContextWindow = null;
+    this.lastContextInputProjectionTokens = 0;
     // A turn already running keeps the current provider until the build settles; turns starting now wait for it.
     const generation = ++this.#providerGeneration;
     const ready = buildProvider(this.deps, { route: this.#conversationRoute }).then((provider) => {
@@ -625,6 +626,7 @@ export class ConversationLoop {
       this.#nextRoute = null;
       this.#conversationRoute = move.route;
       this.lastReportedSubscriptionContextWindow = null;
+      this.lastContextInputProjectionTokens = 0;
       this.provider = move.provider;
       this.notifyProviderReadiness();
     } else if (move && this.hasActiveTurn()) this.#nextRoute = { route: move.route };
@@ -698,8 +700,11 @@ export class ConversationLoop {
     rejectCutOff?: boolean,
   ): Promise<string> {
     const llm = conversationLlmSettings(this);
-    const selection = compactionModelSelection(llm, this.deps.settingsService.get("marketplace").installedProviderPresets);
+    const { installedProviderPresets } = this.deps.settingsService.get("marketplace");
+    const selection = compactionModelSelection(llm, installedProviderPresets);
     const options = {
+      strictLength: true,
+      installedProviderPresets,
       functionId: MODEL_CALL_FUNCTION_IDS.compaction,
       ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
       ...(rejectCutOff ? { rejectCutOff } : {}),

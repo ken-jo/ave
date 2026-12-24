@@ -1,3 +1,6 @@
+import tokenCounts from "./fixtures/token-counts.json" with { type: "json" };
+import { COUNT_PER_ESTIMATE } from "../request-input-projection.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { describe, it, expect, vi } from "vitest";
 import { ConversationHistory } from "../conversation-history.js";
 import * as tokenEstimate from "../../shared/token-estimate.js";
@@ -141,39 +144,35 @@ describe("countHangul", () => {
   });
 });
 
-describe("estimateTokens — chars/4 + 1 with Korean weighting (P11)", () => {
-  it("100% English: weight 1.0", () => {
-    expect(estimateTokens("hello123")).toBe(3);
+describe("estimateTokens — by kind of character", () => {
+  // Made-up texts, each with the fewest and the most tokens that two providers counted for it.
+  it.each(tokenCounts)("lies between two providers' counts: $kind", ({ text, fewest, most }) => {
+    expect(estimateTokens(text)).toBeGreaterThan(fewest);
+    expect(estimateTokens(text)).toBeLessThan(most);
+    // Neither count may pass for an incomplete one, also in the serialized form that a request is estimated in.
+    const wire = estimateTokens(JSON.stringify({ role: "user", content: text }));
+    expect(fewest / wire).toBeGreaterThan(COUNT_PER_ESTIMATE.min);
+    expect(most / wire).toBeLessThan(COUNT_PER_ESTIMATE.max);
   });
 
-  it("100% Korean (ratio = 1.0): weight 1.3", () => {
-    expect(estimateTokens("안녕하세요")).toBe(3);
-  });
-
-  it("Korean ≥ 50% triggers weight 1.3", () => {
-    expect(estimateTokens("한글ABC글한")).toBe(4);
-  });
-
-  it("Korean < 50% does NOT trigger weight (mixed code+comment)", () => {
-    const text = "function 한글() { return 1; }";
-    const expected = Math.ceil(text.length / 4) + 1;
-    expect(estimateTokens(text)).toBe(expected);
-  });
-
-  it("50:50 boundary edge — exactly 50% triggers weight", () => {
-    expect(estimateTokens("ABCDE안녕하세요")).toBe(5);
-  });
-
-  it("empty string returns 1 (no division by zero)", () => {
+  it("counts Latin letters and spaces four to a token, digits and signs higher, and an empty text as one", () => {
+    expect(estimateTokens("hello you")).toBe(4);
+    expect(estimateTokens("{\"a\": 12}")).toBe(7);
     expect(estimateTokens("")).toBe(1);
   });
 
-  it("Korean estimate is strictly larger than naive chars/4 for hangul-heavy", () => {
-    const longHangul = "안녕".repeat(100);
-    const naive = Math.ceil(200 / 4) + 1;
-    const weighted = estimateTokens(longHangul);
-    expect(weighted).toBeGreaterThan(naive);
-    expect(weighted).toBe(Math.ceil(200 * 1.3 / 4) + 1);
+  it("grows with every Korean character, without a step at one half", () => {
+    const at = (hangul: number) => estimateTokens("가".repeat(hangul) + "a".repeat(1_000 - hangul));
+    expect(at(500) - at(499)).toBeLessThanOrEqual(1);
+    expect(at(499)).toBeGreaterThan(at(100));
+  });
+});
+
+describe("budgetTokens — the measure of fixed budgets", () => {
+  it("keeps the amount of Korean text the budgets were chosen for", () => {
+    expect(budgetTokens("a".repeat(1_000))).toBe(251);
+    expect(budgetTokens("가".repeat(1_000))).toBe(326);
+    expect(budgetTokens("漢".repeat(1_000))).toBe(251);
   });
 });
 
@@ -182,10 +181,10 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
     const history = new ConversationHistory();
     const parts = [{ type: "text" as const, text: "short" }];
     const row = history.append({ role: "user", content: parts });
-    expect(estimateMessagesTokens(history.getMessages())).toBe(10);
+    expect(estimateMessagesTokens(history.getMessages())).toBe(16);
     parts[0].text = "x".repeat(1200);
-    expect(estimateMessageTokensForWire(row)).toBe(308);
-    expect(estimateMessagesTokens(history.getMessages())).toBe(308);
+    expect(estimateMessageTokensForWire(row)).toBe(314);
+    expect(estimateMessagesTokens(history.getMessages())).toBe(314);
   });
 
   it("tracks live text, image dimensions, signed reasoning and nested call arguments", () => {
@@ -325,7 +324,7 @@ describe("estimateMessagesTokens — provider-wire shape", () => {
     expect(firstMarked?.role).toBe("tool_result");
     if (firstMarked?.role === "tool_result") {
       expect(firstMarked.content.length).toBeGreaterThan(1_000);
-      expect(estimateMessagesTokens([firstMarked])).toBeLessThan(100);
+      expect(estimateMessagesTokens([firstMarked])).toBeLessThan(150);
     }
   });
 

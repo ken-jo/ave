@@ -4,7 +4,7 @@ import {
   isEnumMember, isIdentifier, isImportEqualsDeclaration, isImportTypeNode, isLiteralTypeNode,
   isGetAccessorDeclaration, isMethodDeclaration, isMethodSignatureDeclaration, isNoSubstitutionTemplateLiteral, isPropertyAccessExpression, isPropertyAssignment,
   isPropertyDeclaration, isPropertySignatureDeclaration, isQualifiedName, isSetAccessorDeclaration, isStringLiteral,
-} from "typescript/unstable/ast";
+} from "typescript/ast";
 
 const PROTOCOL_DIRECTORY = "core-protocol/";
 const PROTOCOL_INDEX = `${PROTOCOL_DIRECTORY}index.ts`;
