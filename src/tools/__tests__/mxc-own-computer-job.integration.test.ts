@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createLocalAppDataFixtureRoot } from "../../__tests__/support/fixture-owner.js";
 import { cardGate } from "../../__tests__/support/forced-shell-card.js";
 import { requireMxcCapability } from "../../__tests__/support/mxc-capability.js";
 import { quotePowerShell } from "../../__tests__/support/powershell-literal.js";
@@ -67,9 +66,12 @@ function probeScript(at: Readonly<Record<Folder, string>>): string {
 it.runIf(process.platform === "win32")("holds the container shell of a job from another computer to its folder, and still starts programs from PATH",
   { timeout: (FOLDERS.length + 3 + 2 * (NAMED.length + 2) + NAMED.length) * TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs }, async (testContext) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
+    const started = await requireMxcCapability(testContext.skip);
+    const homeParent = process.env.AVE_TEST_JOB_HOME_PARENT;
+    if (!homeParent) return testContext.skip("AVE_TEST_JOB_HOME_PARENT names no folder outside the temporary folder");
     const systemTemp = realpathSync.native(tmpdir());
     // The temporary folder is closed to a job as a whole, so a home folder in it would prove nothing about the home folder.
-    const ownRoot = () => realpathSync.native(process.env.AVE_TEST_JOB_HOME_PARENT ? mkdtempSync(join(process.env.AVE_TEST_JOB_HOME_PARENT, "ave-job-")) : createLocalAppDataFixtureRoot());
+    const ownRoot = () => realpathSync.native(mkdtempSync(join(homeParent, "ave-job-")));
     const above = ownRoot();
     // Beside every place that a shell is given, as the app keeps its containers' homes in the local application data.
     const sandboxBase = ownRoot();
@@ -90,7 +92,6 @@ it.runIf(process.platform === "win32")("holds the container shell of a job from 
       git("init", "-q");
       git("add", "secret.txt");
       git("commit", "-q", "-m", "seed");
-      const started = await requireMxcCapability(testContext.skip);
       vi.stubEnv("PATH", [tools, process.env.PATH ?? ""].join(delimiter));
       vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([home]);
       vi.spyOn(workspaceRoots, "registeredWorkspaceRoots").mockReturnValue([{ path: folder, isDefault: false }, { path: project, isDefault: false }]);

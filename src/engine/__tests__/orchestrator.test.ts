@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
 import { readSecretsThrough } from "../../__tests__/support/settings-secrets.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
@@ -645,25 +646,30 @@ describe("the orchestrator stays out", () => {
     expect(asked).toEqual([]);
   });
 
-  it("when another computer of the person's handed the work over", async () => {
-    const { models, openLoop } = host();
-    const project = join(dir, "reports");
-    mkdirSync(project);
-    const memoryManager = new MemoryManager({ aveDir: dir });
-    const toolRegistry = new ToolRegistry();
-    const { deps } = await openLoop({ systemPromptBuilder: new SystemPromptBuilder({ memoryManager, toolRegistry }), authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }) });
-    const runner = new SubAgentRunner({ parentDeps: deps, toolRegistry, subAgentMemoryManager: memoryManager });
-    const result = await runner.runOwnComputerJob({
-      id: randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: project,
-      authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true },
-    }, {});
-    expect(result).toMatchObject({ ok: true, summary: "Done." });
-    // The model of Settings here, and no judge sees text of the other computer.
-    expect(models).toEqual([HARD]);
-    expect(asked).toEqual([]);
-    // The same message of the person here is judged.
-    await send(await openLoop(), "Sum up June");
-    expect(asked).toHaveLength(1);
+  describe("when another computer of the person's handed the work over", () => {
+    // Windows asks for a settings home before it holds the job to its folder.
+    setupCommittedAveHome("ave-orchestrator-job-");
+
+    it("runs it on the model of Settings, unjudged", async () => {
+      const { models, openLoop } = host();
+      const project = join(dir, "reports");
+      mkdirSync(project);
+      const memoryManager = new MemoryManager({ aveDir: dir });
+      const toolRegistry = new ToolRegistry();
+      const { deps } = await openLoop({ systemPromptBuilder: new SystemPromptBuilder({ memoryManager, toolRegistry }), authorizeProject: (projectRoot) => ({ projectRoot, projectName: "reports", isDefault: false }) });
+      const runner = new SubAgentRunner({ parentDeps: deps, toolRegistry, subAgentMemoryManager: memoryManager });
+      const result = await runner.runOwnComputerJob({
+        id: randomUUID(), title: "laptop: June", text: "Sum up June", projectRoot: project,
+        authority: { kind: "own-computer", actorId: "own-computer:pairing", computer: "laptop", isCurrent: () => true },
+      }, {});
+      expect(result).toMatchObject({ ok: true, summary: "Done." });
+      // The model of Settings here, and no judge sees text of the other computer.
+      expect(models).toEqual([HARD]);
+      expect(asked).toEqual([]);
+      // The same message of the person here is judged.
+      await send(await openLoop(), "Sum up June");
+      expect(asked).toHaveLength(1);
+    });
   });
 
   it.each<[string, TurnExtensionPolicy]>([
