@@ -36,6 +36,7 @@ import type { PathEffect } from "../permissions/allowed-directories.js";
 import { isPathAllowed } from "../permissions/allowed-directories.js";
 import { canonicalizePathForMatch, caseFoldForMatch, judgedPathNamesOpenedFile } from "../permissions/sensitive-paths.js";
 import { fileTargetSealFailureKey, openSealedReadTarget, TargetIdentityChangedError, type TargetSeal } from "../permissions/target-seal.js";
+import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { registeredUnattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import { resolvePhysicalFilesystemPath } from "../shared/shell-filesystem-path.js";
 import { displayHostPath } from "../shared/display-safe-text.js";
@@ -1030,6 +1031,8 @@ export class OpenDocumentTool extends FileTool<typeof OpenDocumentInputSchema> {
   readonly resultReadAsJson = true;
   readonly unattendedEffect = "safe";
   readonly requiresAttendedStage = true;
+  /** A headless turn has no window to open it in, and its call is refused. */
+  readonly offeredInSession = (): boolean => turnExtensionPolicyContext.getStore()?.headless !== true;
   readonly description =
     "Present a local CSV, TSV, XLSX, XLS, ODS, PDF, PPTX, DOCX, ODT, HWP or HWPX to the user. " +
     "HWP and HWPX require the optional document engine and compatible import runtime, and are not supported on macOS yet. " +

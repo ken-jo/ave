@@ -58,6 +58,8 @@ export function createAskUserQuestionTool(deps: AskUserQuestionToolDeps): Tool {
   return createDynamicTool({
     name: "ask_user_question",
     resultReadAsJson: true,
+    // A run started from the command line answers every question itself, for as long as its process lives.
+    ...(execTurnRequested(process.argv) ? { offeredInSession: () => false } : {}),
     description: t("be_askUserQuestion.toolDescription"),
     source: "builtin",
     category: "meta",
