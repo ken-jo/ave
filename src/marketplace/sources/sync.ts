@@ -184,7 +184,7 @@ export class SourceSyncer {
     await this.publishNamedSnapshot(source.id, built.snapshot);
     await this.options.registry.updateState(source.id, (current) => {
       const { pendingRewrite: _cleared, previousPin: _replaced, publishing: _published, ...rest } = current;
-      return { ...rest, pinnedCommit: commit, ...previousPinRecord(commit, previousPin, retained), lastSync: { at: this.now(), result: "ok" } };
+      return { ...rest, pinnedCommit: commit, ...previousPinRecord(commit, previousPin, this.options.contentInventoryEstablished() ? retained : new Set()), lastSync: { at: this.now(), result: "ok" } };
     });
     await this.pruneAfterPublication(source.id, commit, previousPin);
     if (this.options.onCatalogChanged) bindAveHomeAuthority(this.sourceDir(source.id))();
@@ -230,13 +230,36 @@ export class SourceSyncer {
       const { publishing: _published, ...pinned } = current;
       if (reusable) return { ...pinned, ...held, pinnedCommit: revision, folder: identity, lastSync: { at: this.now(), result: "ok" } };
       const { previousPin: _replaced, ...rest } = pinned;
-      return { ...rest, pinnedCommit: revision, ...previousPinRecord(revision, pin, retained), folder: identity, lastSync: { at: this.now(), result: "ok" } };
+      return { ...rest, pinnedCommit: revision, ...previousPinRecord(revision, pin, this.options.contentInventoryEstablished() ? retained : new Set()), folder: identity, lastSync: { at: this.now(), result: "ok" } };
     });
     if (reusable) return { result: { status: "ok", pinnedCommit: revision, changed: false }, tree, snapshot: built.snapshot, builder };
     await this.pruneAfterPublication(source.id, revision, pin);
     if (this.options.onCatalogChanged) bindAveHomeAuthority(this.sourceDir(source.id))();
     this.options.onCatalogChanged?.(source.id);
     return { result: { status: "ok", pinnedCommit: revision, changed: true }, tree, snapshot: built.snapshot, builder };
+  }
+
+  /**
+   * Without an established content inventory every snapshot must be named by the state or by an installed extension, and only
+   * content reads an older one. Collect them while the absence proof still accounts for each: once the pin moves on, or the
+   * extension is updated or removed, nothing would name them and the proof would hold for good.
+   */
+  private async collectOldSnapshots(id: string): Promise<void> {
+    const dir = join(this.sourceDir(id), "snapshots");
+    if (this.options.contentInventoryEstablished() || !existsSync(dir)) return;
+    const needed = (state: SourceState, commit: string) => state.pinnedCommit === commit || state.publishing === commit;
+    const state = await this.options.registry.readState(id);
+    const old = (await readdir(dir)).filter((name) => SNAPSHOT_FILE.test(name)).map((name) => name.slice(0, -".json".length))
+      .filter((commit) => !needed(state, commit));
+    const accounted = () => this.options.retainedCommits(id).then(() => true, () => false);
+    for (const commit of old) {
+      const path = this.snapshotPath(id, commit);
+      const proof = await proveRemoval({ kind: "tree", path }, async () =>
+        !needed(await readSourceState(this.options.root, id), commit) && !this.options.contentInventoryEstablished() && await accounted());
+      if (!proof) return;
+      await removeContent(proof);
+      forgetAveHomeInputSync(path);
+    }
   }
 
   /**
@@ -371,6 +394,7 @@ export class SourceSyncer {
 
   private async runOnce(id: string, signal?: AbortSignal): Promise<SyncResult> {
     const source = this.source(id);
+    await this.collectOldSnapshots(id);
     if (source.transport === "folder") return (await this.readFolder(source, signal)).result;
     // Write state before repository creation so later state loss cannot silently unpin history.
     const state = await this.options.registry.updateState(id, (current) => current);
@@ -597,7 +621,7 @@ export class SourceSyncer {
 
 /** The previous pin that pruning keeps beside a newly published pin, recorded so the content absence proof can tell it from
  * history an install retained. Republishing the same pin keeps no previous pin, and a previous pin an install retains is left
- * unrecorded: its snapshot stays evidence of that install. */
+ * unrecorded: its snapshot stays evidence of that install. Callers pass no retained pins beside an unestablished inventory. */
 function previousPinRecord(pin: string, previousPin: string | null, retained: ReadonlySet<string>): Pick<SourceState, "previousPin"> {
   return previousPin !== null && previousPin !== pin && !retained.has(previousPin) ? { previousPin } : {};
 }

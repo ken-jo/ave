@@ -18,6 +18,17 @@ import { emptyUpdateHistory, UPDATE_HISTORY_FILE, updateHistoryStore } from "../
 import { SERVICE_MOVE_RECORD_FILES } from "../../service/client.js";
 import { MarketplaceError } from "../../errors.js";
 
+// A path listed here reads as pending review, as the home content trust manifest reports a changed file.
+const pendingReview = vi.hoisted(() => new Set<string>());
+vi.mock("../../../shared/ave-home-trust.js", async (original) => {
+  const actual = await original<typeof import("../../../shared/ave-home-trust.js")>();
+  const readAveHomeInputSync: typeof actual.readAveHomeInputSync = (path, options) => {
+    const input = actual.readAveHomeInputSync(path, options);
+    return pendingReview.has(path) && input.status === "trusted" ? { ...input, status: "untrusted", reason: "changed" } : input;
+  };
+  return { ...actual, readAveHomeInputSync };
+});
+
 describe("content inventory loss", () => {
   withSourceHostResources();
   const fixture = registerSupplementalMutationAdmissionFixture();
@@ -69,6 +80,42 @@ describe("content inventory loss", () => {
       });
       expect(outcome).toBe(expected === "installed" ? "installed" : "PACKAGE_ID_CONFLICT: Content recovery requires an admitted repair");
     } finally {
+      if (process.platform !== "win32") vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    ["an installed extension came from it", "installed"],
+    ["no extension names it", "withheld"],
+    ["the extension registry is waiting for review", "withheld"],
+    ["the extension registry is malformed", "withheld"],
+  ] as const)("installs content beside an old source snapshot: %s", async (reason, expected) => {
+    if (process.platform === "win32") await fixture.bootStore();
+    else vi.stubEnv("AVE_HOME", fixture.root);
+    const registry = join(fixture.root, "plugins", "registry.json");
+    try {
+      const source = join(fixture.root, "marketplaces", "fixture-source");
+      const current = "c".repeat(40);
+      const old = "a".repeat(40);
+      await fs.mkdir(join(source, "snapshots"), { recursive: true });
+      await fs.mkdir(join(fixture.root, "plugins"), { recursive: true });
+      await writeAuthorityFileAtomicAtPath(join(fixture.root, "packages", "ledger.json"), JSON.stringify({ version: 1, packages: [], legacySettings: {} }));
+      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: current }));
+      for (const commit of [current, old]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit}.json`), "{}");
+      await writeAuthorityFileAtomicAtPath(registry, reason === "the extension registry is malformed" ? "{" : JSON.stringify({ version: 1, plugins: [{
+        id: "meeting", manifestPath: "meeting/plugin.json", origin: {
+          sourceId: "fixture-source", sourceOrigin: "custom", commit: reason === "no extension names it" ? current : old, packagePath: "plugins/meeting",
+          version: "1.0.0", rung: "release", artifactSha256: "d".repeat(64), installedAt: "2026-09-23T00:00:00.000Z",
+        },
+      }] }));
+      if (reason === "the extension registry is waiting for review") pendingReview.add(registry);
+      const outcome = await fixture.store.install(fixture.staged()).then(() => "installed", (error: unknown) => {
+        if (!(error instanceof MarketplaceError)) throw error;
+        return `${error.code}: ${error.message}`;
+      });
+      expect(outcome).toBe(expected === "installed" ? "installed" : "PACKAGE_ID_CONFLICT: Content recovery requires an admitted repair");
+    } finally {
+      pendingReview.clear();
       if (process.platform !== "win32") vi.unstubAllEnvs();
     }
   });
