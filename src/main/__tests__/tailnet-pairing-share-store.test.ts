@@ -1,6 +1,6 @@
 import { refuseNamespaceFileCreation } from "../../__tests__/support/feature-namespace.js";
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FeatureNamespaceHandle } from "../storage/feature-namespace.js";
@@ -28,8 +28,8 @@ function namespace(directory: string): FeatureNamespaceHandle {
       return directory;
     },
     createFile: refuseNamespaceFileCreation,
-    async readJson<T>(_name: string, fallback: T): Promise<T> {
-      return fallback;
+    async readJson<T>(name: string, fallback: T): Promise<T> {
+      return existsSync(join(directory, name)) ? JSON.parse(readFileSync(join(directory, name), "utf8")) as T : fallback;
     },
     async writeJson<T>(name: string, value: T): Promise<void> {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -43,8 +43,7 @@ function namespace(directory: string): FeatureNamespaceHandle {
   };
 }
 
-async function makeStore(nowRef: { value: number }) {
-  const directory = mkdtempSync(join(tmpdir(), "ave-tailnet-sharing-"));
+async function makeStore(nowRef: { value: number }, directory = mkdtempSync(join(tmpdir(), "ave-tailnet-sharing-"))) {
   directories.push(directory);
   const store = createTailnetPairingShareStore({
     getOwnerActorId: () => ACTOR,
@@ -109,6 +108,20 @@ describe("TailnetPairingShareStore", () => {
     expect(persisted).not.toContain(CONVERSATION);
     expect(persisted).not.toContain(OTHER_CONVERSATION);
     expect(persisted).not.toContain("owner@example.com");
+  });
+
+  it("keeps a share without an end until the owner ends it, also after a restart", async () => {
+    const now = { value: 10_000 };
+    const { store, directory } = await makeStore(now);
+    const pairingId = await activePairing(store);
+    await expect(store.createShare({ ...shareInput(pairingId, "observe"), ttlMs: null })).resolves.toMatchObject({ expiresAt: null });
+    now.value += 400 * 24 * 60 * 60 * 1_000;
+    const { store: reopened } = await makeStore(now, directory);
+    const [share] = reopened.ownerSnapshot(CONVERSATION).shares;
+    expect(share?.expiresAt).toBeNull();
+    expect(reopened.resolveActiveShare(ACTOR, CONVERSATION, "observe")).not.toBeNull();
+    await expect(reopened.revokeShare(share?.id ?? "")).resolves.toBe(true);
+    expect(reopened.resolveActiveShare(ACTOR, CONVERSATION, "observe")).toBeNull();
   });
 
   it("uses an invite once, does not let an account create duplicate pending pairings, and expires claims", async () => {

@@ -1,6 +1,8 @@
 import type { PluginConfigRetention } from "../../plugins/retired-config.js";
 import type { ComponentConsent, ExtensionComponentConsent, ReviewedComponentConsent } from "../../shared/git-marketplace.js";
 import type { PayloadFile } from "../../plugins/contribution-approval-digest.js";
+import type { PluginBackgroundWork } from "../../shared/plugin-background-work.js";
+import type { StagedBackgroundScope } from "../../plugins/plugin-background-effects.js";
 import type { ConsentFingerprint } from "../updates/consent-record.js";
 import type { AgentPluginComponents, PackageKind, PluginAuthority } from "../catalog/types.js";
 import type { ContentStore, StagedContent } from "../content/store.js";
@@ -68,8 +70,12 @@ export interface PluginInstallerPort {
       reviewedAppVersion?: string;
       reviewedDependencies?: string;
       componentConsents?: readonly ExtensionComponentConsent[];
+      /** The background work review the person was shown and installed; recorded only if the installed scope is that one. */
+      backgroundConsent?: string;
     },
   ): Promise<{ action: InstallAction; staged: StagedPluginArtifact }>;
+  /** What the running version declares it does by itself, and whether everything `staged` declares is already allowed; null when it is not running. */
+  backgroundWork(name: string, staged: StagedBackgroundScope): Promise<{ work: PluginBackgroundWork; allowed: boolean } | null>;
   /** Consent baseline and receipt-covered files; null when not installed. */
   baseline(name: string): Promise<{ consent: ConsentFingerprint; reviewedAppVersion: string | null; enabled: boolean; files: PayloadFile[] | null } | null>;
   stagedFiles(staged: StagedPluginArtifact): PayloadFile[];

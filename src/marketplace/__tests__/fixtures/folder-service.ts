@@ -125,6 +125,7 @@ export async function folderService(options: {
       stagedFiles: zipFiles,
       componentApprovals: (name) => approvals.get(name) ?? [],
       running: () => true,
+      backgroundWork: async () => null,
       retire: async () => {},
       uninstall: async (name) => {
         await onUninstall.current?.();

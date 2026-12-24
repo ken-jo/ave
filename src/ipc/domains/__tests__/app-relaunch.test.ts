@@ -44,7 +44,7 @@ let marketplace: FolderServiceHarness | undefined;
 let settingsRoot: string | undefined;
 let presetDeps: IpcDeps;
 let bootTelemetry: { crashReportEndpoint?: string } = { crashReportEndpoint: "https://reports.example/boot" };
-let bootSystem = { hardwareAcceleration: true, corpCaEnabled: true, corpCaCommonName: "Test Root", corpCaDebugLog: false };
+let bootSystem = { hardwareAcceleration: true, corpCaEnabled: true, corpCaCommonName: "Test Root", corpCaDebugLog: false, localApiServer: true };
 
 beforeEach(() => {
   clearAppUpdateInstallRequested();
@@ -54,7 +54,7 @@ beforeEach(() => {
   mainEvent = hostFrameEvent();
   Object.assign(mainEvent.sender, { mainFrame: mainEvent.senderFrame });
   vi.spyOn(ipcMain, "handle").mockImplementation((channel, handler) => { handlers.set(channel, handler); });
-  bootSystem = { hardwareAcceleration: true, corpCaEnabled: true, corpCaCommonName: "Test Root", corpCaDebugLog: false };
+  bootSystem = { hardwareAcceleration: true, corpCaEnabled: true, corpCaCommonName: "Test Root", corpCaDebugLog: false, localApiServer: true };
   bootTelemetry = { crashReportEndpoint: "https://reports.example/boot" };
   registerAppHandlers({ settingsService: { get: (key: string) => key === "telemetry" ? bootTelemetry : bootSystem }, relaunchApp, getMainWindow: () => ({ webContents: mainEvent.sender, isDestroyed: () => false }) } as unknown as IpcDeps);
 });
@@ -566,10 +566,13 @@ describe("app relaunch boundary", () => {
 it("reports immutable startup inputs after settings change and a renderer remount", async () => {
   bootSystem.hardwareAcceleration = false;
   bootSystem.corpCaCommonName = "Changed Root";
+  bootSystem.localApiServer = false;
   const handler = handlers.get(CHANNELS.app.info);
   expect(handler).toBeDefined();
   const info = await handler?.(mainEvent);
   expect(info.startupSettings).toEqual({ hardwareAcceleration: true, corpCaEnabled: true, corpCaCommonName: "Test Root", corpCaDebugLog: false });
+  // Switched off since, and still running.
+  expect(info.bootLocalApi).toBe(true);
   const again = await handler?.(mainEvent);
   expect(again.startupSettings).toEqual(info.startupSettings);
 });

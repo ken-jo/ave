@@ -32,9 +32,10 @@ function fixture(options: { headless?: boolean; forced?: boolean; askEnabled?: b
   const manager = new PermissionManager(join(directory, "permissions.json"));
   manager.setMode(options.mode ?? "strict");
   const onNoApprover = vi.fn();
+  const onNetworkContact = vi.fn();
   const owner: ShellEgressOwner = { kind: "shell", toolName: "bash", toolUseId: "call-1", context: {
     sessionId: "session-1", workspaceRoot: directory, headless: options.headless,
-    approvalSurface: options.headless ? "unavailable" : "interactive", onNoApprover,
+    approvalSurface: options.headless ? "unavailable" : "interactive", onNoApprover, onNetworkContact,
     ...(options.forced ? { permissionContext: { floor: { code: "other-principal", reason: "Another principal owns this turn." } } } : {}),
     ...(options.remoteControllerAuthority ? { permissionContext: { remoteControllerAuthority: options.remoteControllerAuthority } } : {}),
   } };
@@ -67,7 +68,7 @@ function fixture(options: { headless?: boolean; forced?: boolean; askEnabled?: b
     requestId: request.id, nonce: request.nonce, hmac: request.hmac, choice: allow ? "allow-once" : "deny-once",
     ...(allow ? { egressScope: scope } : {}),
   }, testSurface(wc));
-  return { manager, owner, grants, wc, gate, evaluate, subject, callback, connection, card, answer, onNoApprover, audit };
+  return { manager, owner, grants, wc, gate, evaluate, subject, callback, connection, card, answer, onNoApprover, onNetworkContact, audit };
 }
 
 async function remember(f: ReturnType<typeof fixture>) {
@@ -75,6 +76,23 @@ async function remember(f: ReturnType<typeof fixture>) {
 }
 
 describe("actual shell network pipeline authority", () => {
+  // Rule "Work after reading": the command starts without a card, its contact keeps the turn's floor.
+  it.each((["strict", "auto", "allow"] as const).flatMap((mode) => [[mode, false], [mode, true]] as const))(
+    "asks once for a contact with the floor in %s mode, host allowed earlier: %s", async (mode, allowedEarlier) => {
+      const f = fixture({ forced: true, mode });
+      if (allowedEarlier) await remember(f);
+      const contact = () => f.callback(DESTINATION, { attributionKey: TOKEN, identity: "listener", phase: "resolved",
+        addresses: ["93.184.216.34"], resolution: "pinned" });
+      const refused = contact();
+      f.answer(await f.card(1), false, "once");
+      expect((await refused)).toMatchObject({ allow: false });
+      expect(f.onNetworkContact).not.toHaveBeenCalled();
+      const accepted = contact();
+      f.answer(await f.card(2), true, "once");
+      expect(await accepted).not.toMatchObject({ allow: false });
+      expect(f.onNetworkContact).toHaveBeenCalledOnce();
+    });
+
   it.each([
     { throws: true, basis: "policy", reason: "Permission recheck failed during approval." },
     { throws: false, basis: "rule", reason: "denied by host rule Network(downloads.example.com:443)" },

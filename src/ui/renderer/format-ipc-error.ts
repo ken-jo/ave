@@ -137,7 +137,7 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "tailnet-observer-input-invalid": "formatIpcError.invalidInput",
   "tailnet-observer-unavailable": "formatIpcError.tailnetObserverUnavailable",
   "tailnet-observer-write-failed": "formatIpcError.tailnetObserverWriteFailed",
-  "own-computers-unavailable": "ownComputers.needsTailscale",
+  "own-computers-unavailable": "connections.unavailable",
   "own-computers-rejected": "ownComputers.changeFailed",
   "no-answer": "formatIpcError.ownComputerNoAnswer",
   "not-available": "formatIpcError.ownComputerNotAvailable",
@@ -435,9 +435,8 @@ export const COMMON_IPC_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "no-such-plugin": "formatIpcError.unknownPluginId",
   "invalid-background-effects-request": "formatIpcError.invalidRequest",
   "background-effects-review-stale": "formatIpcError.contributionReviewStale",
-  "background-effects-update-failed": "pluginConfigTab.backgroundEffectsError",
+  "background-effects-update-failed": "backgroundWork.saveFailed",
   "background-effects-unavailable": "formatIpcError.backgroundEffectsUnavailable",
-  "background-effects-upgrade-elsewhere": "formatIpcError.backgroundEffectsUpgradeElsewhere",
   // The target Electron webview was already destroyed or is not registered
   // as a live plugin panel. Reuse the established not-registered wording.
   "webview-not-live": "formatIpcError.notRegistered",

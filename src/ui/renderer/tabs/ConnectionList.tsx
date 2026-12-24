@@ -1,0 +1,193 @@
+/** Everything this computer is connected to, in both directions, and the work it does for others. */
+import { useState } from "react";
+import { Button } from "../../../components/ui/button.js";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "../../../components/ui/dialog.js";
+import { useTranslation } from "../../../i18n/react.js";
+import { formatMediumDateTime } from "../../../shared/format-time.js";
+import type { OwnComputerOpenFailure } from "../../../shared/own-computers.js";
+import type { AveApi } from "../types.js";
+import { Row, Rows } from "./connection-rows.js";
+import { relativeTime } from "./git-marketplace/labels.js";
+import { activePhones, countConnections, type Change, type Connections } from "./use-connections.js";
+
+const STATE_KEYS = { connected: "ownComputers.stateConnected", offline: "ownComputers.stateOffline", ended: "ownComputers.stateEnded" } as const;
+
+const LOCAL_API_KEYS = {
+  on: "connections.localApiOn", "until-restart": "connections.localApiUntilRestart", "after-restart": "connections.localApiAfterRestart",
+} as const;
+
+const OPEN_FAILURE_KEYS: Record<OwnComputerOpenFailure, string> = {
+  offline: "ownComputers.failureOffline",
+  "no-answer": "ownComputers.failureNoAnswer",
+  "not-paired": "connections.openNotPaired",
+  "not-available": "connections.openNotAvailable",
+  "needs-consent": "connections.openNeedsConsent",
+};
+
+interface Question {
+  readonly title: string;
+  readonly text: string;
+  readonly action: string;
+  readonly run: () => Promise<unknown>;
+}
+
+export function ConnectionList({ api, connections, change, onAddRemote, onAddWork, onOpenOther }: {
+  api: AveApi;
+  connections: Connections;
+  change: Change;
+  onAddRemote: () => void;
+  onAddWork: () => void;
+  onOpenOther: () => void;
+}) {
+  const { t, locale } = useTranslation();
+  const [question, setQuestion] = useState<Question | null>(null);
+  const [openProblem, setOpenProblem] = useState<string | null>(null);
+  const [undoProblem, setUndoProblem] = useState<string | null>(null);
+  const own = api.ownComputers;
+  const { computers, sharing, telegram, localApi } = connections;
+  const { outgoing = [], incoming = [], workers = [], work = [], jobs = [] } = computers ?? {};
+  const counts = countConnections(connections);
+  const lastUsed = (at: number) => t("ownComputers.lastUsed", { when: relativeTime(new Date(at).toISOString(), locale) });
+  const line = (...parts: readonly (string | null)[]) => parts.filter(Boolean).join(" · ");
+  const action = (label: string, spoken: string, onClick: () => void, disabled = false) => (
+    <Button type="button" size="sm" variant="outline" aria-label={spoken} disabled={disabled} onClick={onClick}>{label}</Button>
+  );
+  const cut = (name: string, kind: string, title: string, text: readonly (string | false)[], run: Parameters<Change>[0]) =>
+    action(t("ownComputers.cut"), t("connections.cutNamed", { name, kind }), () => setQuestion({
+      title, text: text.filter(Boolean).join(" "), action: t("ownComputers.cut"), run: () => change(run),
+    }));
+  const undo = async (id: string) => {
+    const result = await own.undoJob(id).catch(() => null);
+    setUndoProblem(result?.ok ? null : t(result?.error === "changed" ? "connections.undoChanged" : "ownComputers.changeFailed"));
+  };
+  const openComputer = async (id: string, name: string, origin: string | null) => {
+    if (!computers?.canOpen) {
+      if (origin) void api.openExternalUrl(origin);
+      return;
+    }
+    setOpenProblem(null);
+    const result = await own.open(id).catch(() => null);
+    setOpenProblem(result?.ok ? null : t(result ? OPEN_FAILURE_KEYS[result.error] : "ownComputers.changeFailed", { name }));
+  };
+  const telegramName = t("connections.telegram");
+  const localApiName = t("localApiSurfaces.sectionTitle");
+
+  return (
+    <div className="grid gap-5" data-testid="connection-list">
+      {openProblem ? <p role="alert" className="text-body-sm text-destructive">{openProblem}</p> : null}
+      <Rows>
+        {counts.remote + counts.work + counts.other === 0 ? (
+          <Row name={t("connections.none")} detail={t("connections.noneHint")}>
+            <Button type="button" size="sm" variant="outline" onClick={onAddRemote}>{t("connections.addRemote")}</Button>
+            <Button type="button" size="sm" variant="outline" onClick={onAddWork}>{t("connections.addWork")}</Button>
+          </Row>
+        ) : null}
+        {outgoing.map(({ id, name, state, origin }) => (
+          <Row key={id} name={name} kind={t("connections.kindOpensThere")} detail={t(STATE_KEYS[state])} live={state === "connected"}>
+            {state === "ended" ? action(t("connections.clear"), t("connections.clearNamed", { name }), () => { void change(() => own.cut(id)); }) : (
+              <>
+                {action(t("connections.open"), t("connections.openNamed", { name }), () => { void openComputer(id, name, origin); }, origin === null || state === "offline")}
+                {cut(name, t("connections.remote"), t("ownComputers.cutQuestion", { name }), [
+                  t("ownComputers.cutEffect"),
+                  workers.some(({ computerId }) => computerId === id) && t("connections.cutEndsWork"),
+                  state === "offline" && t("ownComputers.cutStaysThere", { name }),
+                  state === "offline" && workers.some(({ computerId }) => computerId === id) && t("connections.cutLeavesWork"),
+                ], () => own.cut(id))}
+              </>
+            )}
+          </Row>
+        ))}
+        {incoming.map(({ id, name, lastUsedAt }) => (
+          <Row key={id} name={name} kind={t("connections.kindOpensHere")} detail={line(t("connections.allowed"), lastUsed(lastUsedAt))} live>
+            {cut(name, t("connections.remote"), t("ownComputers.cutQuestion", { name }), [
+              t("connections.cutIncoming", { name }),
+              work.some(({ computerId }) => computerId === id) && t("connections.cutEndsWork"),
+              t("ownComputers.cutKeepsBrowser"),
+            ], () => own.cut(id))}
+          </Row>
+        ))}
+        {activePhones(sharing).map(({ id, label, lastSeenAt }) => {
+          const name = label ?? t("tailnetAccessTab.unknownDevice");
+          const ends = sharing?.shares.filter(({ pairingId }) => pairingId === id).map(({ expiresAt }) => expiresAt) ?? [];
+          const shared = ends.length === 0 ? t("connections.nothingShared") : ends.includes(null) ? t("connections.sharedUntilOff")
+            : t("connections.sharedUntil", { time: formatMediumDateTime(Math.max(...ends.map(Number)), locale) });
+          return (
+            <Row key={id} name={name} kind={t("connections.kindOpensHere")} detail={line(shared, lastSeenAt === null ? null : lastUsed(lastSeenAt))} live={ends.length > 0}>
+              {cut(name, t("connections.remote"), t("ownComputers.cutQuestion", { name }), [t("connections.cutPhone")], () => api.tailnetSharing.revokePairing(id))}
+            </Row>
+          );
+        })}
+        {workers.map(({ computerId, name, folders, state }) => (
+          <Row key={`worker:${computerId}`} name={name} kind={t("connections.kindGives")} detail={line(t(STATE_KEYS[state]), folders.map((folder) => folder.name).join(", "))} live={state === "connected"}>
+            {cut(name, t("connections.work"), t("connections.cutWorkerQuestion", { name }), [
+              t("connections.cutWorker"), state !== "connected" && t("connections.cutReachesLater", { name }), t("connections.cutKeepsRemote"),
+            ], () => own.leaveWork(computerId))}
+          </Row>
+        ))}
+        {work.map(({ computerId, folders }) => {
+          const name = incoming.find(({ id }) => id === computerId)?.name ?? "";
+          const open = jobs.filter((job) => job.computerId === computerId && job.state !== "over").length;
+          return (
+            <Row key={`work:${computerId}`} name={name} kind={t("connections.kindTakes")} detail={line(t("connections.allowed"), folders.join(", "))} live>
+              {cut(name, t("connections.work"), t("connections.endWorkQuestion", { name }), [
+                t("connections.endWork", { name }), open > 0 && t("connections.endWorkStops", { count: open }), t("connections.cutKeepsRemote"),
+              ], () => own.endWork(computerId))}
+            </Row>
+          );
+        })}
+        {telegram ? (
+          <Row name={telegramName} kind={t("connections.other")} detail={t(telegram.state === "active" ? "ownComputers.stateConnected" : "connections.notActive")} live={telegram.state === "active"}>
+            {action(t("connections.show"), t("connections.showNamed", { name: telegramName }), onOpenOther)}
+            {cut(telegramName, t("connections.other"), t("ownComputers.cutQuestion", { name: telegramName }), [t("telegramConnection.disconnectNotice")], () => api.telegramConnection.disconnect())}
+          </Row>
+        ) : null}
+        {localApi ? (
+          <Row name={localApiName} kind={t("connections.other")} detail={t(LOCAL_API_KEYS[localApi])} live={localApi !== "after-restart"}>
+            {action(t("connections.show"), t("connections.showNamed", { name: localApiName }), onOpenOther)}
+          </Row>
+        ) : null}
+      </Rows>
+      {jobs.length > 0 ? (
+        <section aria-labelledby="work-done-here" className="grid gap-2" data-testid="work-done-here">
+          <h3 id="work-done-here" className="text-body-sm font-semibold">{t("connections.workHere")}</h3>
+          {undoProblem ? <p role="alert" className="text-body-sm text-destructive">{undoProblem}</p> : null}
+          <Rows>
+            {jobs.map(({ id, title, computer, folder, state, undoable: count }) => (
+              <Row
+                key={id}
+                name={title}
+                detail={line(t("connections.givenBy", { name: computer }), folder, state === "over" ? t("connections.jobChanged", { count }) : t(state === "running" ? "connections.jobRunning" : "connections.jobWaiting"))}
+                live={state === "running"}
+              >
+                {state === "over"
+                  ? action(t("connections.undo"), t("connections.undoNamed", { title }), () => setQuestion({ title: t("connections.undoQuestion", { count }), text: t("connections.undoEffect"), action: t("connections.undo"), run: () => undo(id) }))
+                  : action(t("connections.stop"), t("connections.stopNamed", { title }), () => { void change(() => own.stopJob(id)); })}
+              </Row>
+            ))}
+          </Rows>
+        </section>
+      ) : null}
+
+      <Dialog open={question !== null} onOpenChange={(open) => { if (!open) setQuestion(null); }}>
+        <DialogContent className="sm:max-w-md" data-testid="connection-question">
+          <DialogHeader>
+            <DialogTitle>{question?.title}</DialogTitle>
+            <DialogDescription>{question?.text}</DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="sm:justify-start">
+            <Button
+              type="button"
+              onClick={() => {
+                setQuestion(null);
+                void question?.run();
+              }}
+            >
+              {question?.action}
+            </Button>
+            <Button type="button" variant="outline" onClick={() => setQuestion(null)}>{t("ownComputers.cancel")}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}

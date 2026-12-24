@@ -23,6 +23,8 @@ export interface IncomingComputer {
   readonly keyDigest: string;
   readonly pairedAt: number;
   readonly lastUsedAt: number;
+  /** The person allowed it, on a card that said so, to open this computer as a work environment. Missing for a pairing without that. */
+  readonly environment?: true;
 }
 
 /** A computer this one asked. */
@@ -46,7 +48,9 @@ function isOutgoing(value: unknown): value is OutgoingComputer {
 }
 
 function isIncoming(value: unknown): value is IncomingComputer {
-  return isRecord(value) && hasExactKeys(value, ["id", "nodeId", "name", "actorId", "keyDigest", "pairedAt", "lastUsedAt"])
+  return isRecord(value)
+    && hasExactKeys(value, ["id", "nodeId", "name", "actorId", "keyDigest", "pairedAt", "lastUsedAt", ...("environment" in value ? ["environment"] : [])])
+    && (value.environment === undefined || value.environment === true)
     && isUuid(value.id) && isText(value.nodeId) && isText(value.name) && isTailnetShareActorId(value.actorId)
     && typeof value.keyDigest === "string" && SHA256_HEX.test(value.keyDigest)
     && isNonNegativeSafeInteger(value.pairedAt) && isNonNegativeSafeInteger(value.lastUsedAt);

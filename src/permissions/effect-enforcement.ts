@@ -51,6 +51,8 @@ export const pathReadEffectPaths: ReadonlySet<string> = new Set(Object.entries(H
 // The executor binds a context for each invocation; exact one-shot grants live only in that frame.
 export interface EffectGateContext {
   readonly assertShellAttendance?: () => void;
+  /** The command of this call was let through to a host. */
+  readonly onNetworkContact?: () => void;
   // True iff this invocation runs in a headless/routine policy lane.
   readonly headless: boolean;
   // Whether this host process can present and settle a local approval.
@@ -398,7 +400,7 @@ export interface EffectEnforcementDeps {
 
 export type StandaloneScope = (methodPath: string, target: string | undefined) => boolean | Promise<boolean>;
 
-// The enable-time card is the explicit allow for these category asks; floors, guardrails, secret reads, ask rules and unknown reasons still need a person.
+// The person's approval of the declared scope is the explicit allow for these category asks; floors, guardrails, secret reads, ask rules and unknown reasons still need a person.
 const CARD_ANSWERED_ASKS: ReadonlySet<string> = new Set(["file-write", "shell-approval", "network-approval"]);
 
 function cardAnswersAsk(permission: Pick<PermissionCheckResult, "decision" | "reasonCode" | "reason" | "forceModal" | "pipelineRequest">, ownStorageWrite: boolean): boolean {
@@ -530,7 +532,7 @@ export async function gateMutatingEffect(params: {
       : permission.decision !== "allow" && (storageRead || !cardAnswersAsk(permission, ownStorageWrite)) ? "needs an approval that work outside a tool call cannot ask for"
         : ownStorageWrite ? insideOwnStorage(paths, ownStorageRoot()) ? undefined : "outside the plugin's own storage"
           : !storageRead && await params.standaloneScope?.(params.methodPath, params.target) !== true
-            ? "outside the background effects approved when the plugin was enabled" : undefined;
+            ? "outside the background effects the user allowed for this plugin" : undefined;
     if (denial !== undefined) throw new EffectBoundaryDeniedError(params.pluginId, params.methodPath, params.target, "denied", denial);
     assertTargets();
     return;

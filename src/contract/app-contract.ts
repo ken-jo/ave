@@ -248,8 +248,6 @@ export const CHANNELS = {
     contributionTrustSet: "ave:plugins:contribution-trust:set",
     backgroundEffectsGet: "ave:plugins:background-effects:get",
     backgroundEffectsApprove: "ave:plugins:background-effects:approve",
-    backgroundEffectsUpgradeGet: "ave:plugins:background-effects:upgrade-get",
-    backgroundEffectsUpgradeDone: "ave:plugins:background-effects:upgrade-done",
     directoryReadGrants: "ave:plugins:directory-read-grants",
     /** Trusted-renderer, AVE_E2E-only bundle generation observation. */
     e2eBundleSnapshot: "ave:plugins:e2e:bundle-snapshot",
@@ -302,13 +300,22 @@ export const CHANNELS = {
     allow: "ave:own-computers:allow",
     decline: "ave:own-computers:decline",
     cut: "ave:own-computers:cut",
+    // Shows a paired computer as a work environment, in a window of its own.
+    open: "ave:own-computers:open",
+    allowEnvironment: "ave:own-computers:allow-environment",
+    declineEnvironment: "ave:own-computers:decline-environment",
     // Which paired computer may hand work to this one, and in which folders.
     allowWork: "ave:own-computers:allow-work",
     endWork: "ave:own-computers:end-work",
-    // Jobs handed over from here.
-    sendJob: "ave:own-computers:send-job",
-    readSentJob: "ave:own-computers:read-sent-job",
-    stopSentJob: "ave:own-computers:stop-sent-job",
+    // A job another computer handed over, stopped here.
+    stopJob: "ave:own-computers:stop-job",
+    undoJob: "ave:own-computers:undo-job",
+    // Jobs handed over from a conversation here.
+    giveWork: "ave:own-computers:give-work",
+    givenJobs: "ave:own-computers:given-jobs",
+    stopGivenJob: "ave:own-computers:stop-given-job",
+    closeGivenJob: "ave:own-computers:close-given-job",
+    leaveWork: "ave:own-computers:leave-work",
     // Main → renderer only. Carries no data.
     changed: "ave:own-computers:changed",
   },
@@ -1051,8 +1058,12 @@ export const CHANNEL_GESTURE: Record<string, "required" | "none"> = {
   [CHANNELS.ownComputers.allowWork]: "required",
   [CHANNELS.ownComputers.endWork]: "required",
   // Only text the person sends counts as theirs on the other computer.
-  [CHANNELS.ownComputers.sendJob]: "required",
-  [CHANNELS.ownComputers.stopSentJob]: "required",
+  [CHANNELS.ownComputers.giveWork]: "required",
+  [CHANNELS.ownComputers.stopJob]: "required",
+  [CHANNELS.ownComputers.undoJob]: "required",
+  [CHANNELS.ownComputers.stopGivenJob]: "required",
+  [CHANNELS.ownComputers.closeGivenJob]: "required",
+  [CHANNELS.ownComputers.leaveWork]: "required",
   // Enabling the observer, moving its port, or widening its scope is an owner
   // decision made at this keyboard, exactly like a share.
   [CHANNELS.tailnetObserver.apply]: "required",

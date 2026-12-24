@@ -103,6 +103,10 @@ export interface ToolPermissionContext {
   manualRerun?: boolean;
   /** Host provenance; never inferred from argument text. */
   otherPrincipal?: boolean;
+  /** Host provenance: the content of the turn's own built-in file reads is its only other principal (rule "Work after reading"). */
+  onlyFileReads?: true;
+  /** The turn learns that a command contacted a host or ran without isolation, so its output can be another principal's. */
+  onOtherCommandContent?: () => void;
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   floor?: PermissionDecisionRequest["floor"];
   shellAnalysisLimited?: PermissionCheckContext["shellAnalysisLimited"];
