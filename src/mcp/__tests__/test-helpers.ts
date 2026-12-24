@@ -55,6 +55,7 @@ export class FakeChildProcess extends EventEmitter {
   stderr = new PassThrough();
   stdin = {
     writable: true,
+    on: () => undefined,
     write: (chunk: string) => {
       this.stdinBuffer += chunk;
       this.parseAndRespond();
