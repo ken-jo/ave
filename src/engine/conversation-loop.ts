@@ -700,8 +700,11 @@ export class ConversationLoop {
     rejectCutOff?: boolean,
   ): Promise<string> {
     const llm = conversationLlmSettings(this);
-    const selection = compactionModelSelection(llm, this.deps.settingsService.get("marketplace").installedProviderPresets);
+    const { installedProviderPresets } = this.deps.settingsService.get("marketplace");
+    const selection = compactionModelSelection(llm, installedProviderPresets);
     const options = {
+      strictLength: true,
+      installedProviderPresets,
       functionId: MODEL_CALL_FUNCTION_IDS.compaction,
       ...(outputTokenLimit === undefined ? {} : { outputTokenLimit }),
       ...(rejectCutOff ? { rejectCutOff } : {}),

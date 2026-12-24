@@ -82,7 +82,7 @@ describe("hidden compaction instance routing", () => {
       expect(createProvider).toHaveBeenLastCalledWith(expect.objectContaining({
         vendor: "claude", model: "summary-model", apiKey: "route-secret", baseUrl: "https://summary.example.test/v1",
       }));
-      expect(requests).toEqual([{ vendor: "claude", params: expect.objectContaining({ model: "summary-model", tools: [], systemPrompt: "recap", outputTokenLimit: 1_200 }) }]);
+      expect(requests).toEqual([{ vendor: "claude", params: expect.objectContaining({ model: "summary-model", tools: [], systemPrompt: "recap", outputTokenLimit: 1_200 + 8_192, requestedOutputTokenLimit: 1_200 }) }]);
       expect(loop.provider).toBe(mainProvider);
       expect(subscriptionProviderFactory).toHaveBeenCalledTimes(subscriptionCalls);
       expect(sessions.saveSession).not.toHaveBeenCalled();
