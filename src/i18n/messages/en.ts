@@ -612,6 +612,7 @@ export const en = {
   "approvalAction.network": "Transfer network data",
   "approvalAction.shell": "Run a system command",
   "approvalAction.meta": "Change app or agent state",
+  "approvalAction.fileData": "data, {size}",
 
   // approvalAttribution
   "approvalAttribution.extensionSessionRequest": "Extension request · {extension}",

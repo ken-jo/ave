@@ -614,6 +614,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "approvalAction.network": "네트워크 데이터 전송",
   "approvalAction.shell": "시스템 명령 실행",
   "approvalAction.meta": "앱 또는 에이전트 상태 변경",
+  "approvalAction.fileData": "데이터, {size}",
 
   // approvalAttribution
   "approvalAttribution.extensionSessionRequest": "익스텐션 요청 · {extension}",
