@@ -1344,8 +1344,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_renderHtml.propHtmlDescription": "완전한 HTML 조각 또는 <html> 문서. 인라인 <script>와 on* 이벤트는 허용됩니다. <iframe>/<object>/<embed>/<meta http-equiv=refresh>, <script src=...> 외부 로드, <a href=external-URL>은 자동 제거됩니다. 현재 앱 테마 토큰(--background, --foreground, --primary, --muted, --border 등)을 기준으로 페이지 색상을 맞추세요.",
   "be_renderHtml.propTitleDescription": "패널 탭에 보일 페이지 제목 (60자 이내).",
 
-  // be_renderHtmlPreview
-
   // be_rolePresets
   "be_rolePresets.defaultName": "기본",
 
@@ -1573,8 +1571,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_tools.webFetchError": "웹 페이지를 읽을 수 없습니다.",
   "be_tools.webFetchPdfUnsupported": "URL 이 PDF 문서를 돌려주었습니다. web_fetch 는 텍스트만 돌려주고 Ave 에는 PDF 텍스트 추출기가 없어 PDF 를 읽지 않았습니다. 문서의 HTML 판이나 텍스트 출처를 찾아 보세요.",
   "be_tools.webFetchBinaryUnsupported": "URL 이 바이너리 콘텐츠({contentType})를 돌려주었습니다. web_fetch 는 텍스트·HTML·JSON·XML 만 돌려줍니다.",
-
-  // be_windowDomain
 
   // be_windowTitlebarShell
   "be_windowTitlebarShell.minimize": "최소화",

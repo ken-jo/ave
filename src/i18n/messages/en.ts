@@ -1342,8 +1342,6 @@ export const en = {
   "be_renderHtml.propHtmlDescription": "A complete HTML fragment or <html> document. Inline <script> and on* events are allowed. <iframe>/<object>/<embed>/<meta http-equiv=refresh>, external <script src=...> loads, and <a href=external-URL> are stripped automatically. Match the page colors to the current app theme tokens (--background, --foreground, --primary, --muted, --border, etc.).",
   "be_renderHtml.propTitleDescription": "Title of the page, shown on its panel tab (max 60 chars).",
 
-  // be_renderHtmlPreview
-
   // be_rolePresets
   "be_rolePresets.defaultName": "Default",
 
@@ -1571,8 +1569,6 @@ export const en = {
   "be_tools.webFetchError": "Unable to read the web page.",
   "be_tools.webFetchPdfUnsupported": "The URL returned a PDF document. web_fetch returns text only and Ave bundles no PDF text extractor, so the PDF was not read. Look for an HTML version of the document or a text source instead.",
   "be_tools.webFetchBinaryUnsupported": "The URL returned binary content ({contentType}). web_fetch returns text, HTML, JSON and XML only.",
-
-  // be_windowDomain
 
   // be_windowTitlebarShell
   "be_windowTitlebarShell.minimize": "Minimize",
