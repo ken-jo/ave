@@ -6,6 +6,7 @@ import { useTranslation } from "../../../i18n/react.js";
 import { formatBytes } from "../../../lib/turn-summary-format.js";
 import { memoryVerdict, OFFERED_MODEL_LIMIT, type LocalModelError, type OfferedModel } from "../../../shared/local-models.js";
 import type { ModelKind } from "../../../shared/model-kind.js";
+import { SafeguardsRemoved } from "./SafeguardsRemoved.js";
 import { useOfferedModels, type LocalModelsAccess, type LocalModelsView } from "../hooks/use-local-models.js";
 
 const note = "text-micro text-muted-foreground wrap-anywhere";
@@ -96,7 +97,10 @@ export function OfferedModels({ api, job, models, open = false, onOpen, classNam
               {shown.map((model) => (
                 <li key={model.repo} className="flex min-w-0 items-center justify-between gap-3" data-offered-model={model.repo}>
                   <div className="min-w-0">
-                    <p className="text-body-sm wrap-anywhere">{model.repo}</p>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <p className="min-w-0 text-body-sm wrap-anywhere">{model.repo}</p>
+                      {model.safeguardsRemoved ? <SafeguardsRemoved /> : null}
+                    </div>
                     <p className={note}>{sizeText(model)} · {licenceText(model.licence)}</p>
                   </div>
                   <Button type="button" size="sm" variant="outline" className="shrink-0" onClick={() => onOpen(model)}
@@ -161,6 +165,7 @@ export function LocalModelPanel({ api, model, job, models, onBack, onReady, clas
     { term: t("localModels.folder"), warn: shortOfSpace === true, text: status?.disk
       ? t(shortOfSpace ? "localModels.spaceShort" : "localModels.space", { path: status.disk.path, free: formatBytes(status.disk.freeBytes) })
       : t("localModels.spaceUnknown") },
+    ...(model.safeguardsRemoved ? [{ term: t("localModels.unguarded"), text: t("localModels.unguardedDetail") }] : []),
     { term: t("localModels.from"), text: `huggingface.co/${model.repo}` },
   ];
   const done = download?.state === "done" && isHere;
