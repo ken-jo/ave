@@ -150,7 +150,7 @@ export function wrapWithCsp(body: string, title?: string): string {
     '<meta charset="utf-8">' +
     `<title>${safeTitle}</title>` +
     // Keep font-family aligned with src/shared/host-font-stack.ts.
-    '<style>html,body{margin:0;padding:8px;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;color:#e5e7eb;background:transparent;}</style>' +
+    '<style>html,body{margin:0;padding:8px;box-sizing:border-box;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Apple SD Gothic Neo","Noto Sans KR","Malgun Gothic",sans-serif;}</style>' +
     "</head><body>" +
     body +
     "</body></html>"

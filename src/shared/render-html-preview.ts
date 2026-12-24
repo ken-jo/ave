@@ -83,7 +83,8 @@ function buildRenderHtmlThemeStyle(themeTokens?: RenderHtmlThemeTokens): string 
   return (
     `<style id="ave-render-html-theme">` +
     `:root{${declarations}color-scheme:light dark;}` +
-    `html,body{min-height:100%;background:hsl(var(--background));color:hsl(var(--foreground));}` +
+    // One element each: a page's own colour is inherited, and its own body background fills the whole view.
+    `html,body{min-height:100%;}html{color:hsl(var(--foreground));}body{background:hsl(var(--background));}` +
     `body{margin:0;font-family:ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}` +
     `</style>`
   );
