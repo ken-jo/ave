@@ -6,9 +6,9 @@ import { HostExitAbortError, isHostExitAbort } from "../shared/host-exit-abort.j
 import { browserOrigin } from "../shared/browser-tools.js";
 import { extensionStartApprovalRows, isBrowserSiteChoice, isExtensionStartChoices, type BrowserSiteChoice, type ExtensionStartChoice } from "../shared/permissions-events.js";
 import { aveHome, isAveHomeConfigurationRefused } from "../shared/ave-home.js";
-import { isRemoteConnection, isRemoteControllerBoundToSession, isRemoteUserOrigin, isUntaintedToolTrustOrigin, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
+import { isRemoteConnection, isRemoteControllerBoundToSession, isRemoteUserOrigin, refreshRemoteControllerBoundToSession } from "../shared/chat-origin.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { isApprovalRendererUnresponsive, isRemoteSurface, observeApprovalOwnerRelease, registeredSurface, isSurfaceAttached, sameSurface, type SurfaceRef, type WorkBoardApprovalProject } from "./approval-surface-registry.js";
+import { bindAnswerConnection, connectionOf, isApprovalRendererUnresponsive, isRemoteSurface, observeApprovalOwnerRelease, registeredSurface, isSurfaceAttached, sameSurface, type SurfaceRef, type WorkBoardApprovalProject } from "./approval-surface-registry.js";
 import { APPROVAL_SETTLED_CHANNEL } from "../contract/app-contract.js";
 import { t } from "../i18n/index.js";
 import { approvalActionSummary } from "../shared/approval-action-summary.js";
@@ -247,8 +247,8 @@ export interface PendingApprovalSummary {
 export interface ApprovalRequest {
   /** Shown on a paired computer: a choice saves the rule as offered, and none is written there. */
   offeredRulesOnly?: true;
-  /** Shown on a paired computer for a command that runs without isolation: the only allow that may outlive it. */
-  lastingAllow?: "none" | "conversation";
+  /** Shown on a paired computer for a command that runs without isolation: no allow is saved as a rule there. */
+  noSavedAllow?: true;
   /** Shared lossless presentation of a requested workflow output. */
   requestedOutputCard?: RequestedOutputCardContent;
   browserSite?: string;
@@ -424,8 +424,6 @@ export type ApprovalRequestInput = Omit<
   // Host-only: the host-derived subject (command text, dialect, cwd, route) an "Allow for this conversation" answer would hold, and the
   // policy epoch it was offered at. Memory only, this conversation only.
   readonly shellConversationSubject?: string;
-  /** See `ToolPermissionContext.tookExternalContent`. */
-  readonly tookExternalContent?: true;
   readonly shellConversationPolicyEpoch?: string;
   // Host-only: this request types one command into the user's own host terminal. Only the desktop window answers it (no remote, plugin,
   // parked observer or away answer), it is never remembered and offers no rule saves. Set by the
@@ -953,7 +951,6 @@ interface PendingEntry {
   // Remote-controller origin captured with the prompt. Host-only, exactly as it is on ApprovalRequestInput — it is retained here and never sent anywhere, so the rows written long after the request object is gone (decided, timeout, cancelled) can still state where the blocked turn came from.
   remoteControllerOrigin?: RemoteControllerOrigin;
   remoteControllerAuthority?: RemoteControllerAuthority;
-  tookExternalContent?: true;
   toolName: string;
   // Raw host-owned finalized input; never forwarded from this pending entry.
   args: unknown;
@@ -1648,11 +1645,10 @@ export class ApprovalGate implements ApprovalPort {
     return kind === "extension-start" && isRemoteSurface(surface) ? this.liveSurfaceFor(undefined) : surface;
   }
 
-  /** From a paired computer a card saves only the rules it offers, and running without isolation is allowed once or for the conversation. */
+  /** The card as at this computer, but for changes of rules: from a paired one it saves only a rule it offers, and none that lets a command run without isolation. */
   private cardFor(surface: SurfaceRef, request: ApprovalRequest): ApprovalRequest {
     if (!isRemoteSurface(surface)) return request;
-    const lastingAllow = this.lastingAllow(request.id, surface);
-    return { ...request, offeredRulesOnly: true, ...(lastingAllow && { lastingAllow }) };
+    return { ...request, offeredRulesOnly: true, ...(runsWithoutIsolation(request) && { noSavedAllow: true }) };
   }
 
   /** A sending error is thrown at once: the caller then refuses the request. */
@@ -1660,16 +1656,10 @@ export class ApprovalGate implements ApprovalPort {
     return Promise.resolve(requireApprovalCardPresenters().presentApprovalCard(surface, this.cardFor(surface, request), signal));
   }
 
-  /**
-   * What may outlive the one command that runs without isolation when the answer comes from this window; undefined when the card itself
-   * decides. For the conversation (owner decision 2026-12-24) only what the person asked for over that connection, which then holds the allow.
-   */
-  lastingAllow(requestId: string, surface: SurfaceRef | undefined): ApprovalRequest["lastingAllow"] {
+  /** The remote connection that holds an allow of a command without isolation, or of the person's own browser or terminal, answered over it. */
+  connectionHolding(requestId: string, surface: SurfaceRef | undefined): RemoteControllerAuthority | undefined {
     const entry = this.pending.get(requestId);
-    if (entry === undefined || !isRemoteSurface(surface ?? null) || !runsWithoutIsolation(entry)) return undefined;
-    const origin = entry.rendererRequest?.trustOrigin;
-    return isRemoteConnection(entry.remoteControllerAuthority) && entry.tookExternalContent !== true && (origin === undefined || isUntaintedToolTrustOrigin(origin))
-      && (entry.floorSessionGrant !== undefined || entry.shellConversationGrant !== undefined) ? "conversation" : "none";
+    return entry !== undefined && (runsWithoutIsolation(entry) || entry.userOwnedSurface !== undefined) ? connectionOf(surface) : undefined;
   }
 
   /** Whether a conversation open on a paired computer waits for a card that is answered at this one. */
@@ -1829,7 +1819,6 @@ export class ApprovalGate implements ApprovalPort {
       floorSessionAllowed: requestedFloorSessionAllowed,
       floorSessionPolicyEpoch,
       shellConversationSubject,
-      tookExternalContent,
       shellConversationPolicyEpoch,
       hostTerminal,
       hostTerminalAfterExternalContent: _requestedAfterExternalContent,
@@ -2141,9 +2130,7 @@ export class ApprovalGate implements ApprovalPort {
       const shellRule: ShellRuleApproval | undefined = cardShellRule !== undefined && shellConversationGrant !== undefined &&
         (builtShellRule?.exactRule != null || builtShellRule?.exactRuleUnavailable === "runtime-evaluation" ||
           builtShellRule?.exactRuleUnavailable === "compound") &&
-        cardShellRule.floorSessionOnly !== true && (!cardShellRule.sessionAllowed ||
-          // A session rule belongs to no connection; the conversation allow does.
-          isRemoteConnection(remoteControllerAuthority) && runsWithoutIsolation({ toolCategory: req.toolCategory, executionPlan: executionPlanAudit }))
+        cardShellRule.floorSessionOnly !== true && !cardShellRule.sessionAllowed
         ? { ...cardShellRule, conversationAllowed: true } : cardShellRule;
       const projectRootBinding = shellRule?.persistentAllowed ? captureProjectRuleRootBinding(shellRule.projectCwd) : undefined;
       const shellRuleProjectRoot = projectRootBinding?.path === shellRule?.projectRoot ? projectRootBinding : undefined;
@@ -2429,7 +2416,6 @@ export class ApprovalGate implements ApprovalPort {
         // Carried from the request, not re-derived: the pending entry outlives the request object and is the only copy the decided/timeout/cancelled rows can read.
         remoteControllerOrigin,
         remoteControllerAuthority,
-        tookExternalContent,
         turnSignal: req.abortSignal,
         presentationSignal: presentation.signal,
         toolName: fullReq.toolName,
@@ -2600,7 +2586,9 @@ export class ApprovalGate implements ApprovalPort {
       let surfaceUnavailable = false;
       try {
         // Resolve the live owner again before sending; a conversation may have moved.
-        const surface = this.cardSurface(fullReq);
+        // What an extension asks for during a turn names no conversation; it goes to the paired computer that shows the turn's.
+        const during = askedDuring !== undefined && fullReq.source === "mcp" && fullReq.kind === "agent-action" ? this.liveSurfaceFor(askedDuring) : null;
+        const surface = isRemoteSurface(during) ? during : this.cardSurface(fullReq);
         if (!surface) {
           if (canDeliverToPhone() || canDeliverRemotely()) return;
           surfaceUnavailable = true;
@@ -2783,9 +2771,9 @@ export class ApprovalGate implements ApprovalPort {
       // damage the owner's pending request, even with valid signed contents.
       return null;
     }
-    // The card there offers none of these; the request stays open for the person.
-    if (this.lastingAllow(requestId, responder) !== undefined && (decision.choice === "allow-session" || decision.choice === "allow-always"
-      || (decision.userOwnedSurfaceChoice !== undefined && decision.userOwnedSurfaceChoice !== "ask"))) return null;
+    const connection = this.connectionHolding(requestId, responder);
+    // The card there does not offer it; the request stays open for the person.
+    if (connection !== undefined && decision.choice === "allow-always") return null;
     // Tailnet answers need a fresh owner-identity probe; a synchronous answer path for them is a host contract violation, not a revoked controller.
     if (entry.remoteControllerAuthority?.kind === "tailnet-controller" && !identityRefreshed) throw new ApprovalFreshIdentityRequiredError(requestId);
     if (!isRemoteControllerBoundToSession(entry.remoteControllerAuthority, entry.sessionId)) {
@@ -2998,6 +2986,7 @@ export class ApprovalGate implements ApprovalPort {
         output.invocation.recordWinner(outputAnswer ?? { isCurrent: desktopCurrent, refreshCurrent: async () => desktopCurrent() });
       }
     }
+    if (connection !== undefined) bindAnswerConnection(resolvedDecision, connection);
     if (nativeRenderer && entry.userOwnedSurface !== undefined && entry.sessionId !== undefined && resolvedDecision.choice === "allow-once" && isUserOwnedSurfaceChoice(resolvedDecision.userOwnedSurfaceChoice)) {
       this.approvedSurfaceChoices.set(resolvedDecision, { sessionId: entry.sessionId, surface: entry.userOwnedSurface, choice: resolvedDecision.userOwnedSurfaceChoice });
     }
@@ -3092,8 +3081,6 @@ export class ApprovalGate implements ApprovalPort {
     shellRule: ShellRuleApproval | undefined;
     shellRuleProjectRoot?: ProjectRuleRootBinding;
     gitBashExecutable?: GitBashExecutableProof;
-    /** Holds the conversation allow of this card, when it was asked for over the remote connection. */
-    remoteConnection?: RemoteControllerAuthority;
     floorSessionGrant?: PendingEntry["floorSessionGrant"];
     shellConversationGrant?: PendingEntry["shellConversationGrant"];
     hostShellExecutionPlan?: import("./host-shell-execution-plan.js").HostShellExecutionPlan;
@@ -3123,7 +3110,6 @@ export class ApprovalGate implements ApprovalPort {
       shellRule: entry.shellRule,
       ...(entry.shellRuleProjectRoot === undefined ? {} : { shellRuleProjectRoot: entry.shellRuleProjectRoot }),
       ...(entry.gitBashExecutable === undefined ? {} : { gitBashExecutable: entry.gitBashExecutable }),
-      ...(isRemoteConnection(entry.remoteControllerAuthority) ? { remoteConnection: entry.remoteControllerAuthority } : {}),
       ...(entry.floorSessionGrant === undefined ? {} : { floorSessionGrant: entry.floorSessionGrant }),
       ...(entry.shellConversationGrant === undefined ? {} : { shellConversationGrant: entry.shellConversationGrant }),
       ...(entry.hostShellExecutionPlan === undefined ? {} : { hostShellExecutionPlan: entry.hostShellExecutionPlan }),

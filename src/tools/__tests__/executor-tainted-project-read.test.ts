@@ -1,3 +1,4 @@
+import { remoteConnectionFixture } from "../../__tests__/support/remote-connection.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -59,6 +60,11 @@ describe("tainted project read", () => {
     withCodeCheckpoint({ sessionId, messageId: "turn" }, () => executor.executeAll([{ id: randomUUID(), name, input }], {
       sessionId, executionCwd: project, permissionContext: TAINTED, ...opts,
     }));
+
+  it.each([["the owner over a remote connection", false, 0], ["a phone", true, 1]] as const)("asks %s as often as it should", async (_who, phone, cards) => {
+    await run("read_file", { path: "src/main.ts" }, { permissionContext: { ...TAINTED, remoteControllerAuthority: remoteConnectionFixture({ phone }).in(sessionId) } });
+    expect(requestAndWait).toHaveBeenCalledTimes(cards);
+  });
 
   it("reads, greps and lists inside the project without a card", async () => {
     expect((await run("read_file", { path: join(project, "README.md") }))[0].is_error).toBeFalsy();

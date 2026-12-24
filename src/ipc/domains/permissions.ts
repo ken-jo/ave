@@ -1102,10 +1102,10 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
     const authorityUnavailable = { ok: false, error: "no-such-request", message: "Approval authority is unavailable" } as const;
     if (!capturedAuthority) return authorityUnavailable;
     const rulePayload = body.rule === undefined ? undefined : payloadRecord(body.rule);
-    // The card there offers none of these; see `cardFor` in the approval gate.
-    const lastingAllow = isRemoteSurface(surface) && decision === "allow" ? approvalGate.lastingAllow(requestId, surface) : undefined;
-    if (isRemoteSurface(surface) && (rulePayload?.pattern !== undefined || lastingAllow === "none"
-      || (lastingAllow === "conversation" && (scope !== "session" || rulePayload?.scope !== "session")))) {
+    // The card there offers neither; see `cardFor` in the approval gate.
+    const connection = isRemoteSurface(surface) ? approvalGate.connectionHolding(requestId, surface) : undefined;
+    if (isRemoteSurface(surface) && (rulePayload?.pattern !== undefined
+      || (connection !== undefined && decision === "allow" && scope !== "session" && scope !== "run"))) {
       return { ok: false, error: "only-at-this-computer", message: "This choice is made at the computer itself" };
     }
     const isShellRuleSave = rulePayload !== undefined && snapshot.shellRule !== undefined;
@@ -1154,7 +1154,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
         });
       };
       if (defersAllowSave && manager !== undefined) {
-        const plan = planApprovalCardRule(snapshot, rulePayload, { decision, scope, displayedVerdictAtApproval }, manager);
+        const plan = planApprovalCardRule(snapshot, rulePayload, { decision, scope, displayedVerdictAtApproval, ...(connection && { connection }) }, manager);
         if (!plan.ok) return plan;
         const checked = await plan.persist(authority, true);
         if (!checked.ok) return checked.error === "project-scope-changed" ? settleChangedProjectScope() : checked;
@@ -1174,7 +1174,7 @@ export function registerPermissionsHandlers(deps: IpcDeps): void {
       const saveToken = manager === undefined ? undefined : approvalGate.beginApprovalRuleSave(requestId, manager.getPolicyEpoch());
       let savedScope: "session" | "run" | "project" | "always" | undefined;
       try {
-        const saved = await saveApprovalCardRule(snapshot, rulePayload, { decision, scope, displayedVerdictAtApproval }, manager, authority);
+        const saved = await saveApprovalCardRule(snapshot, rulePayload, { decision, scope, displayedVerdictAtApproval, ...(connection && { connection }) }, manager, authority);
         if (!saved.ok) return saved.error === "project-scope-changed" ? settleChangedProjectScope() : saved;
         savedScope = saved.scope;
         logRuleSaved(saved);

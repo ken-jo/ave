@@ -94,6 +94,7 @@ import { PermissionManager, requiredTier, type PermissionCheckResult } from "../
 import { registeredUnattendedStageOf, reportUnattendedDenial, unattendedStageOf } from "../permissions/unattended-lane-registry.js";
 import {
   isRemoteControllerBoundToSession,
+  isRemoteConnection,
   isRemoteUserOrigin,
   isOwnComputerJob,
   remoteControllerOriginOf,
@@ -3219,7 +3220,8 @@ async function runToolInvocationAttempt(
 
     const taintedProjectRead = !brokeredFileRouteSelected && isTaintedProjectReadExempt({
       toolName: tool.name, source, category: invocationCategory, trustOrigin: invocationPermissionContext.trustOrigin,
-      approvalReasonPrefix, overlayTriggerOrigin, remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined,
+      approvalReasonPrefix, overlayTriggerOrigin,
+      remoteController: invocationPermissionContext.remoteControllerAuthority !== undefined && !isRemoteConnection(invocationPermissionContext.remoteControllerAuthority),
       floorCode: invocationPermissionContext.floor?.code,
       targetsClear: () => {
         const rawProjectRoots = [executionCwd, ...(permissionContext.projectDirectories ?? [])];

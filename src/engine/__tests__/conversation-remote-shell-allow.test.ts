@@ -1,5 +1,5 @@
-// Owner decision 2026-12-24: the conversation allow of a command without isolation, given over the remote connection, does not cover a
-// turn that took in web, extension or agent output. That output leaves the turn's trust origin as it is, so only the real loop shows it.
+// Owner decision 2026-12-24: over the remote connection a person gets the same cards, the same choices and the same silence as at this
+// computer. The real loop shows it for turns that take in web and extension output, which nothing below the loop sees.
 import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -60,7 +60,7 @@ async function conversation(sandboxRequested: boolean, from: "laptop" | "desk") 
   const surface = testSurface(contents);
   if (from === "laptop") {
     updateApprovalSurface({ kind: "surface/detached", surface });
-    updateApprovalSurface({ kind: "surface/attached", surface, state: "running", remote: true });
+    updateApprovalSurface({ kind: "surface/attached", surface, state: "running", connection: laptop.authority });
   }
   const gate = new ApprovalGate(surface);
   gates.push(gate);
@@ -80,7 +80,7 @@ async function conversation(sandboxRequested: boolean, from: "laptop" | "desk") 
   loop.provider = { vendor: "claude", async *streamTurn() { yield* rounds.shift() ?? []; } } satisfies LLMProvider;
   await loop.newConversation("main", { projectRoot });
 
-  /** One turn that calls these tools, one a round; returns the cards of its command and whether each call worked. */
+  /** One turn that calls these tools, one a round; returns for each card of its command whether it offers the conversation. */
   const turn = async (...tools: string[]) => {
     cards.length = 0;
     rounds.push(...tools.map((name, index): StreamEvent[] => [
@@ -91,32 +91,25 @@ async function conversation(sandboxRequested: boolean, from: "laptop" | "desk") 
     await loop.runTurn("Run it", { onToolEnd: (...[name, output, isError]: unknown[]) => { if (isError) failed.push(`${String(name)}: ${String(output)}`); } },
       undefined, from === "desk" ? userKeyboardTurn() : { inputOrigin: "tailnet-surface", remoteControllerAuthority: laptop.in(loop.getSessionId()) });
     expect(failed).toEqual([]);
-    return cards.map(({ lastingAllow }) => lastingAllow);
+    return cards.map(({ shellRule }) => shellRule?.conversationAllowed === true || shellRule?.sessionAllowed === true);
   };
   /** "Allow for this conversation" on the last card, as `approval-rule-save` stores it. */
   const allowForConversation = () => {
-    const { floorSessionGrant, shellConversationGrant, remoteConnection } = asked ?? {};
-    if (floorSessionGrant) manager.addFloorSessionGrant(loop.getSessionId(), floorSessionGrant, remoteConnection);
-    else if (shellConversationGrant) manager.addShellConversationGrant(loop.getSessionId(), shellConversationGrant.subject, remoteConnection);
+    const held = from === "laptop" ? laptop.authority : undefined;
+    const { floorSessionGrant, shellConversationGrant } = asked ?? {};
+    if (floorSessionGrant) manager.addFloorSessionGrant(loop.getSessionId(), floorSessionGrant, held);
+    else if (shellConversationGrant) manager.addShellConversationGrant(loop.getSessionId(), shellConversationGrant.subject, held);
   };
   return { turn, allowForConversation };
 }
 
-describe.skipIf(process.platform === "win32")("a conversation allow for a command without isolation", () => {
-  it.each([["a waiver", true], ["an allow of this command", false]] as const)("given from afar as %s asks again in a turn with outside content", async (_kind, sandboxRequested) => {
-    const { turn, allowForConversation } = await conversation(sandboxRequested, "laptop");
-    expect(await turn("bash")).toEqual(["conversation"]);
+describe.skipIf(process.platform === "win32").each(["desk", "laptop"] as const)("a command without isolation, asked for from the %s", (from) => {
+  it.each([["a waiver", true], ["an allow of this command", false]] as const)("runs without a card after %s for the conversation, also in turns with outside content", async (_kind, sandboxRequested) => {
+    const { turn, allowForConversation } = await conversation(sandboxRequested, from);
+    expect(await turn("web_fetch", "bash")).toEqual([true]);
     allowForConversation();
     expect(await turn("bash")).toEqual([]);
-    expect(await turn("web_fetch", "bash")).toEqual(["none"]);
-    expect(await turn("mcp_lookup", "bash")).toEqual(["none"]);
-    expect(await turn("bash")).toEqual([]);
-  });
-
-  it("given at the desk stays as it is", async () => {
-    const { turn, allowForConversation } = await conversation(true, "desk");
-    expect(await turn("bash")).toHaveLength(1);
-    allowForConversation();
     expect(await turn("web_fetch", "bash")).toEqual([]);
+    expect(await turn("mcp_lookup", "bash")).toEqual([]);
   });
 });

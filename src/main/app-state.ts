@@ -1,5 +1,6 @@
 import { requireServiceShutdown } from "./service-shutdown.js";
 import type { RemoteEnvironment } from "./remote-environment-admission.js";
+import { remoteControllerAuthorityFor } from "./conversation-command-port.js";
 import type { MainWindow } from "./main-window-host.js";
 // Shared runtime accessors return live values, never snapshots.
 import type { Tray, WebContents } from "electron";
@@ -90,7 +91,7 @@ export function registerRemoteWindow(win: MainWindow, environment: RemoteEnviron
   const id = win.id;
   const contents = win.webContents;
   const onDestroyed = (): void => unregisterMainWindow(win);
-  mainWindows.set(win, { id, contents, onDestroyed, attachment: attachApprovalSurface(contents, id, { remote: true }), environment });
+  mainWindows.set(win, { id, contents, onDestroyed, attachment: attachApprovalSurface(contents, id, { connection: remoteControllerAuthorityFor(environment.remoteUser) }), environment });
   contents.once?.("destroyed", onDestroyed);
 }
 

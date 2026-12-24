@@ -58,13 +58,36 @@ it("holds a conversation allow given over a remote connection for that connectio
   if (subject === undefined) throw new Error("Expected an eligible conversation grant");
   manager.addShellConversationGrant("opened-from-afar", subject, laptop.authority);
   expect(check(laptop)).toMatchObject({ decision: "allow", reasonCode: "shell-conversation-allow" });
-  for (const [who, asked] of Object.entries({
-    office: check(), later: check(later), phone: check(phone), command: check(laptop, { command: "node other.js" }),
-    web: check(laptop, { trustOrigin: "file-content" }), agent: check(laptop, { trustOrigin: "agent-message" }),
-  })) expect(asked.decision, who).toBe("ask");
-  // What runs without any card stays with a person at this computer.
-  expect(check(undefined, { command: "pwd" }).pipelineRequest?.inProjectReadOnly).toBe(true);
-  expect(check(laptop, { command: "pwd" }).pipelineRequest?.inProjectReadOnly).toBeUndefined();
+  expect(check().decision).toBe("allow");
+  for (const [who, asked] of Object.entries({ later: check(later), phone: check(phone), command: check(laptop, { command: "node other.js" }) })) {
+    expect(asked.decision, who).toBe("ask");
+  }
+  laptop.pairing.current = false;
+  expect(check().decision).toBe("ask");
+  laptop.pairing.current = true;
   manager.endSession("opened-from-afar");
   expect(check(laptop).decision).toBe("ask");
+});
+
+it.each(["strict", "auto", "allow"] as const)("decides for the owner over a remote connection as at this computer in %s mode", mode => {
+  const cwd = realpathSync.native(resources.makeTmpDir("ave-shell-conversation-"));
+  const manager = new PermissionManager(join(cwd, "permissions.json"));
+  manager.setMode(mode);
+  const laptop = remoteConnectionFixture();
+  const decide = (dialect: "bash" | "powershell", command: string, trustOrigin: ToolTrustOrigin, runsSandboxed: boolean, afar: boolean) => {
+    const { decision, reasonCode, pipelineRequest } = manager.checkDetailed(dialect, "builtin", "shell", null, {
+      sessionId: "same", trustOrigin, ruleSubject: { kind: "shell", dialect, command, cwd }, approvedRoots: [cwd],
+      shellExecution: { runsSandboxed, environmentSnapshot: {} }, ...(afar && { remoteControllerAuthority: laptop.in("same") }),
+    });
+    return { decision, reasonCode, free: pipelineRequest?.inProjectReadOnly, offered: pipelineRequest?.shellConversationSubject };
+  };
+  let free = 0;
+  for (const [dialect, command] of [["bash", "pwd"], ["bash", "echo hi"], ["bash", "git status"], ["bash", "node build.js"], ["bash", "rm -r output"], ["bash", "eval echo hi"], ["powershell", "Get-Location"]] as const) {
+    for (const origin of ["user-keyboard", "llm-tool-arg", "file-content", "agent-message"] as const) for (const sandboxed of [true, false]) {
+      const here = decide(dialect, command, origin, sandboxed, false);
+      expect(decide(dialect, command, origin, sandboxed, true), `${command} ${origin} ${sandboxed}`).toEqual(here);
+      if (here.free) free += 1;
+    }
+  }
+  expect(free).toBeGreaterThan(0);
 });

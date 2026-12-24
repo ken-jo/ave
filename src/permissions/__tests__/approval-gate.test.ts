@@ -2127,7 +2127,7 @@ describe("a conversation shown on a paired computer", () => {
   const sessionId = "shown-elsewhere";
   function setup() {
     const [desk, laptop] = [makeMockWebContents(), makeMockWebContents()];
-    const attached = attachApprovalSurface(laptop as never, -9_001, { remote: true });
+    const attached = attachApprovalSurface(laptop as never, -9_001, { connection: remoteConnectionFixture().authority });
     updateApprovalSurface({ kind: "surface/focused", surface: testSurface(desk) });
     updateApprovalSurface({ kind: "attach", sessionId, surface: attached.surface });
     const gate = new ApprovalGate(approvalSurfaceRegistry.resolve, undefined, 1_000);
@@ -2183,31 +2183,29 @@ describe("a conversation shown on a paired computer", () => {
     });
   }
 
-  it.each(["bash", "powershell"] as const)("asks there for a %s command that runs without isolation, once only", async (toolName) => {
-    const { desk, laptop, gate, answer, away } = setup();
-    const waiting = gate.requestAndWait(hostCommand(toolName, remoteConnectionFixture().authority));
-    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
-    expect(card).toMatchObject({ id: "host-command", lastingAllow: "none" });
+  const askedOver = remoteConnectionFixture().authority;
+  const conversationAllow = { shellConversationSubject: "subject", shellConversationPolicyEpoch: "epoch", gitBashRuleEnvironment: {} };
+  it.each<[string, () => RequestInput]>([
+    ["a Git Bash command", () => ({ ...hostCommand("bash", askedOver), ...conversationAllow })],
+    ["a Git Bash command of a turn started at the desk", () => ({ ...hostCommand("bash", undefined), ...conversationAllow, trustOrigin: "llm-tool-arg" })],
+    ["a Git Bash command of a turn that read a file", () => ({ ...hostCommand("bash", askedOver), ...conversationAllow, trustOrigin: "file-content" })],
+    ["a command without any isolation", () => hostCommand("powershell", askedOver)],
+    ["the person's own tab", () => makeRequest({ id: "host-command", sessionId, userOwnedSurface: "browser" })],
+  ])("shows there the card of the desk for %s", async (_what, request) => {
+    const { desk, laptop, gate, answer, office, away } = setup();
+    const waiting = gate.requestAndWait(request());
+    const [there] = sentApprovalCards<ApprovalRequest>(laptop);
     expect(sentApprovalCards(desk)).toEqual([]);
-    expect(gate.lastingAllow("host-command", away)).toBe("none");
-    await answer(away, card);
+    updateApprovalSurface({ kind: "attach", sessionId, surface: office });
+    gate.refreshRecipients();
+    const [here] = sentApprovalCards<ApprovalRequest>(desk);
+    const { offeredRulesOnly, noSavedAllow, ...same } = there ?? {} as ApprovalRequest;
+    expect(same).toEqual(here);
+    expect([offeredRulesOnly, noSavedAllow]).toEqual([true, here?.toolCategory === "shell" ? true : undefined]);
+    updateApprovalSurface({ kind: "attach", sessionId, surface: away });
+    gate.refreshRecipients();
+    await answer(away, there);
     await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
-  });
-
-  it.each([
-    ["the person's own turn", {}, "conversation"],
-    ["a turn that read a page", { trustOrigin: "file-content" }, "none"],
-    ["a turn that carries another agent's words", { trustOrigin: "agent-message" }, "none"],
-    ["a turn started at the office", { remoteControllerAuthority: undefined, trustOrigin: "llm-tool-arg" }, "none"],
-  ] as const)("offers the conversation allow of a Git Bash command there for %s", async (_turn, change, lastingAllow) => {
-    const { laptop, gate, answer, away } = setup();
-    const waiting = gate.requestAndWait({ ...hostCommand("bash", remoteConnectionFixture().authority), trustOrigin: "llm-tool-arg",
-      shellConversationSubject: "subject", shellConversationPolicyEpoch: "epoch", gitBashRuleEnvironment: {}, ...change });
-    const [card] = sentApprovalCards<ApprovalRequest>(laptop);
-    expect(card).toMatchObject({ lastingAllow, shellRule: { conversationAllowed: true } });
-    expect(gate.lastingAllow("host-command", away)).toBe(lastingAllow);
-    await answer(away, card);
-    await waiting;
   });
 
   it.each<[string, RemoteControllerAuthority | undefined]>([
@@ -2252,6 +2250,17 @@ describe("a conversation shown on a paired computer", () => {
     expect(settled(desk)).toBe(0);
     gate.disposeAll();
     await waiting;
+  });
+
+  it("asks there for the input that an extension wants during a turn", async () => {
+    const { desk, laptop, gate, answer, away } = setup();
+    const waiting = runWithAgentObservationTurn({ sessionId, turnId: "turn" }, () =>
+      gate.requestAndWait(makeRequest({ id: "input", category: "agent-action", kind: "agent-action", source: "mcp" })));
+    await vi.waitFor(() => expect(sentApprovalCards(laptop)).toHaveLength(1));
+    expect(sentApprovalCards(desk)).toEqual([]);
+    expect(gate.waitsAtThisComputer((id) => id === sessionId)).toBe(false);
+    await answer(away, sentApprovalCards<ApprovalRequest>(laptop)[0]);
+    await expect(waiting).resolves.toMatchObject({ choice: "allow-once" });
   });
 
   it("names the conversation whose turn asks for something that belongs to none", async () => {

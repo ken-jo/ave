@@ -1,4 +1,5 @@
 import type { WebContents } from "electron";
+import type { RemoteControllerAuthority } from "../shared/chat-origin.js";
 import { isRemoteSurface, registeredSurface, sameSurface, type SurfaceRef, updateApprovalSurface } from "../permissions/approval-surface-registry.js";
 
 const references = new WeakMap<WebContents, SurfaceRef>();
@@ -29,12 +30,12 @@ export function contentsForSurface(surface: SurfaceRef): WebContents | undefined
   return contents && sameSurface(surface, references.get(contents)) && !contents.isDestroyed() ? contents : undefined;
 }
 
-export function attachApprovalSurface(contents: WebContents, windowId: number, { remote = false } = {}) {
+export function attachApprovalSurface(contents: WebContents, windowId: number, { connection }: { connection?: RemoteControllerAuthority } = {}) {
   const surface = Object.freeze({ surfaceId: String(windowId), generation: ++generation });
   if (references.has(contents)) throw new Error("approval-surface: duplicate recipient");
   const processState = () => contents.isDestroyed() ? "destroyed"
     : contents.isCrashed?.() || contents.getOSProcessId?.() === 0 ? "offline" : "running";
-  updateApprovalSurface({ kind: "surface/attached", surface, state: processState(), remote });
+  updateApprovalSurface({ kind: "surface/attached", surface, state: processState(), ...(connection && { connection }) });
   references.set(contents, surface);
   recipients.set(surface.surfaceId, contents);
   const onHung = () => updateApprovalSurface({ kind: "surface/unresponsive", surface });

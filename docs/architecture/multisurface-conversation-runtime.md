@@ -420,20 +420,18 @@ come down one stream. Both pass a hidden window of the opened computer
 - **What it is not.** Never the primary window or the one in use, and not in
   `getMainWindows()`.
 - **Cards and questions.** The window owns those of its conversations, so they show
-  on the opening computer only, and an answer is recorded as `paired-computer`. What
-  an answer remembers means the same as at the desk, with two exceptions (`cardFor` in
-  the gate): a card saves only the rule it offers, and a command that its plan does not
-  prove isolated is allowed once or, where the card at the desk offers it, for this
-  conversation: no rule and no standing leave to type into a terminal. The connection
-  holds that conversation allow (`shellGrantHolder` in the permission manager), so it
-  ends with the connection, and only a turn that the person started over it can give
-  or use it. Such a turn loses it with the first web, extension or agent output
-  (`tookExternalContent`, the fact that also closes memory to the turn), and the next
-  one has it again. A request that belongs to no
+  on the opening computer only, and an answer is recorded as `paired-computer`. A
+  person there gets the same cards, the same choices and the same silence as at the
+  desk (owner decision 2026-12-24). Only what changes rules or isolation stays at the
+  opened computer (`cardFor` in the gate): a card saves only the rule it offers, and
+  none that lets a command run without isolation. What is allowed for the
+  conversation without isolation, and for all of the person's own tabs and terminal,
+  is held by the connection (`holdersFor` in the permission manager). It serves turns
+  sent over it, and turns started at the desk while it lasts, and ends with it. What an
+  MCP server asks for during a turn shows there too. A request that belongs to no
   conversation, such as a change of the permission mode, asks at the opened computer,
   and so does the start of an extension without isolation. The tile that waits for
-  such a card says so, also for input that an MCP server asks for during its turn
-  (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
+  such a card says so (`waitsAtThisComputer` in `src/permissions/approval-gate.ts`);
   changes of rules, extensions, pairing and isolation are not among the calls.
 - **Terminals.** The window owns the shells opened in it: the opened computer's own
   windows neither show nor reach them, and its own are not shown there. What the person

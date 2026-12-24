@@ -82,7 +82,7 @@ import {
   shellRuleSaveFor,
   shellDecisionModel,
   offeredRulesOnly,
-  withoutIsolationFromAfar,
+  noSavedAllow,
   type ApprovalCardChoice,
   type RememberingChoice,
 } from "./permissions/approval-decision.js";
@@ -673,8 +673,8 @@ export function ToolApprovalContent({
   }, [explicitAskRule, conversationAskOffered, shellRule, outOfDirScopes, outOfDirSuggestedParent, settingsEditing, approvalIsOneShot, finalVerdict, rememberIsSessionOnly, hasSession, exactAllowRefusal, exactDenyRefusal, runStage, coversSite]);
   const decisionModel = useMemo(() => {
     const offered = request?.offeredRulesOnly ? offeredRulesOnly(fullDecisionModel) : fullDecisionModel;
-    return request?.lastingAllow ? withoutIsolationFromAfar(offered, request.lastingAllow) : offered;
-  }, [request?.offeredRulesOnly, request?.lastingAllow, fullDecisionModel]);
+    return request?.noSavedAllow ? noSavedAllow(offered) : offered;
+  }, [request?.offeredRulesOnly, request?.noSavedAllow, fullDecisionModel]);
   const decision = useApprovalDecisionState(request?.id ?? null);
   const readjudicationOffered = request?.readjudication !== undefined && request.source === "plugin"
     && finalVerdict === "high" && decisionModel.variant === "exact" && !approvalIsOneShot

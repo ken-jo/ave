@@ -99,11 +99,11 @@ describe("allowing one shell command for the conversation", () => {
 
   it.each([
     ["this computer", {}, undefined],
-    ["a remote connection", { remoteConnection: remoteConnectionFixture().authority }, expect.objectContaining({ remoteConnection: true })],
-  ])("records the grant for the card's own command and conversation, held by %s", async (_holder, rest, controller) => {
+    ["a remote connection", { connection: remoteConnectionFixture().authority }, expect.objectContaining({ remoteConnection: true })],
+  ])("records the grant for the card's own command and conversation, held by %s", async (_holder, answer, connection) => {
     const add = vi.spyOn(manager, "addShellConversationGrant");
-    expect(await saveApprovalCardRule(card(rest), choice, SESSION, manager)).toMatchObject({ ok: true, scope: "session" });
-    expect(add).toHaveBeenCalledExactlyOnceWith("chat", "command-subject", controller);
+    expect(await saveApprovalCardRule(card(), choice, { ...SESSION, ...answer }, manager)).toMatchObject({ ok: true, scope: "session" });
+    expect(add).toHaveBeenCalledExactlyOnceWith("chat", "command-subject", connection);
   });
 
   it.each([
