@@ -150,6 +150,11 @@ export function stagedBackgroundReview(pluginId: string, document: unknown, orig
   return { source, scopeSha256, effects, work: declaredBackgroundWork(manifest), declared: true, reviewSha256: sourceReviewSha256(pluginId, source, scopeSha256) };
 }
 
+/** Whether an update declares work that the installed version does not. */
+export function addsBackgroundWork(staged: StagedBackgroundScope | null, installed: StagedBackgroundScope | null): boolean {
+  return staged !== null && (!installed || workParts(workWithin(staged.work, installed.effects)) < workParts(staged.work));
+}
+
 /** Whether a standalone effect's own target is one the manifest declares; the gate keeps own-storage writes inside that storage. */
 export function withinBackgroundScope(effects: AllowedEffects, methodPath: string, target: string | undefined): boolean {
   switch (methodPath) {

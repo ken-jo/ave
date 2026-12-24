@@ -173,11 +173,10 @@ export function pluginInstaller(deps: IpcDeps, gated: ReturnType<typeof whileRun
           ...(options.unattended ? { unattended: true } : {}),
           ...(options.requiredByPolicy ? { requiredByPolicy: true } : {}),
           ...(options.reviewedDependencies ? { reviewedDependencies: options.reviewedDependencies } : {}),
-          activatePreparedArtifact: async (prepared) => {
-            const committed = await pluginRuntime.activatePreparedArtifact<string>(prepared);
-            if (prepared.switchedOff) deps.pluginBackgroundEffects?.moveTo(backgroundEffectSubject(prepared.manifest, prepared.registryEntry, true));
-            return committed;
-          },
+          activatePreparedArtifact: (prepared) => pluginRuntime.activatePreparedArtifact<string>({
+            ...prepared,
+            afterSwitchedOffCommit: () => deps.pluginBackgroundEffects?.moveTo(backgroundEffectSubject(prepared.manifest, prepared.registryEntry, true)),
+          }),
         });
         const install = () => backgroundConsent !== undefined && deps.pluginBackgroundEffects
           ? deps.pluginBackgroundEffects.withInstallConsent(pluginId, backgroundConsent, installPackage)

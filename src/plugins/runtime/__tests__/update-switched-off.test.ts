@@ -76,11 +76,12 @@ describe("update of a switched-off plugin", () => {
     expect(stopped).toEqual({ unfinished: [], leftHomes: [] });
   });
 
-  async function startedRuntime() {
+  async function startedRuntime(onRuntimeUpdated?: (pluginId: string) => void) {
     const runtime = makeTestPluginRuntime(
       { rootDir: testDir, registryPath, pluginsRoot: join(testDir, "plugins") },
       {
         installReceiptCacheRoot: join(testDir, "plugins", ".cache"),
+        ...(onRuntimeUpdated ? { onRuntimeUpdated } : {}),
         createHostApi: (...args) => {
           built.push(args[1].version);
           return createNoopHostApiForTests(args[0], args[1], args[2]);
@@ -91,17 +92,17 @@ describe("update of a switched-off plugin", () => {
     return runtime;
   }
 
-  const install = (runtime: Awaited<ReturnType<typeof startedRuntime>>, plan: PluginInstallPlan, options: { requiredByPolicy?: boolean } = {}) =>
+  const install = (runtime: Awaited<ReturnType<typeof startedRuntime>>, plan: PluginInstallPlan, options: { requiredByPolicy?: boolean; afterSwitchedOffCommit?: () => void } = {}) =>
     service.installGitPlugin(plan, {
-      ...options,
+      ...(options.requiredByPolicy ? { requiredByPolicy: true } : {}),
       stage: async () => stagedFor(plan),
-      activatePreparedArtifact: (prepared) => runtime.activatePreparedArtifact<string>(prepared),
+      activatePreparedArtifact: (prepared) => runtime.activatePreparedArtifact<string>({ ...prepared, ...options }),
     });
 
   const savedEntry = async () => (await readPluginRegistry(registryPath)).plugins.find(({ id }) => id === "alpha");
 
-  async function installedAndSwitchedOff() {
-    const runtime = await startedRuntime();
+  async function installedAndSwitchedOff(onRuntimeUpdated?: (pluginId: string) => void) {
+    const runtime = await startedRuntime(onRuntimeUpdated);
     await install(runtime, planFor("1.0.0"));
     await expect(runtime.call("alpha_version")).resolves.toBe("1.0.0");
     await runtime.setPluginEnabled("alpha", false);
@@ -146,6 +147,22 @@ describe("update of a switched-off plugin", () => {
     expect(built).toEqual(["2.0.0"]);
     expect((await savedEntry())?.enabled).toBe(true);
     expect(runtime.isPluginEnabled("alpha")).toBe(true);
+    await expect(runtime.call("alpha_version")).resolves.toBe("2.0.0");
+  });
+
+  it.each(["the runtime notice", "the follow-up of the commit"])("keeps the committed version when %s fails", async (step) => {
+    let failing = false;
+    const fail = () => { if (failing) throw new Error("follow-up failed"); };
+    const runtime = await installedAndSwitchedOff(step === "the runtime notice" ? fail : undefined);
+    failing = true;
+
+    await expect(install(runtime, planFor("2.0.0"), step === "the runtime notice" ? {} : { afterSwitchedOffCommit: fail }))
+      .rejects.toMatchObject({ code: "PLUGIN_GENERATION_PUBLICATION_FAILED_AFTER_COMMIT", publicationCause: { message: "follow-up failed" } });
+
+    failing = false;
+    expect(built).toEqual([]);
+    expect(await savedEntry()).toMatchObject({ enabled: false, origin: { version: "2.0.0" } });
+    await runtime.setPluginEnabled("alpha", true);
     await expect(runtime.call("alpha_version")).resolves.toBe("2.0.0");
   });
 

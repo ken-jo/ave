@@ -836,8 +836,9 @@ describe("git marketplace IPC boundary", () => {
         cancelPendingRestart: vi.fn(),
         listPluginIds: () => (switchedOff ? [] : ["calendar"]),
         isPluginEnabled: () => !switchedOff,
-        activatePreparedArtifact: vi.fn(async () => {
+        activatePreparedArtifact: vi.fn(async (input: { switchedOff: boolean; afterSwitchedOffCommit(): void }) => {
           expect(moveTo).not.toHaveBeenCalled();
+          if (input.switchedOff) input.afterSwitchedOffCommit();
           return {};
         }),
       },

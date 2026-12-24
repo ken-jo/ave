@@ -49,7 +49,7 @@ import type {
 } from "../../shared/git-marketplace.js";
 import type { McpRuntimeSpec } from "../../plugins/types.js";
 import { AGENT_PLUGIN_DECLARATION_PATHS, extensionDeclarationPaths, type PayloadFile } from "../../plugins/contribution-approval-digest.js";
-import { stagedBackgroundReview } from "../../plugins/plugin-background-effects.js";
+import { addsBackgroundWork, stagedBackgroundReview } from "../../plugins/plugin-background-effects.js";
 import type { PluginBackgroundWorkReview } from "../../shared/plugin-background-work.js";
 import { packageUpdateSkipKey } from "../../shared/skipped-plugin-updates.js";
 import { aggregateCatalog, findRevocation, versionExclusions, type CatalogRow, type VersionChoiceContext } from "../catalog/aggregate.js";
@@ -1647,11 +1647,21 @@ export class MarketplaceService implements RetirementEntryLookup {
       const held = this.plans.peek(plan.planId);
       if (held.kind !== "plugin") throw new Error(`plan ${plan.planId} is not an extension plan`);
       held.staged = await this.stagePlugin(null, held, held.plan);
-      return { ...plan, rungs: stagedRungViews(plan.rungs, held.staged), backgroundWork: await this.reviewBackgroundWork(held, held.staged) };
+      const baseline = await this.baselineOf("plugin", held.plan.name);
+      return {
+        ...plan,
+        rungs: stagedRungViews(plan.rungs, held.staged),
+        backgroundWork: !baseline || this.startsAfterInstall(plan.key, baseline) ? await this.reviewBackgroundWork(held, held.staged) : null,
+      };
     } catch (error) {
       this.plans.cancel(plan.planId);
       throw error;
     }
+  }
+
+  /** An extension that stays switched off starts nothing; what is new in it is asked when it is switched on. */
+  private startsAfterInstall(key: PackageKeyView, baseline: InstalledBaseline): boolean {
+    return baseline.enabled || requiresPackage(this.policy, key);
   }
 
   /** Holds the review hash with the plan: Install allows this work only if the page names the same hash. */
@@ -1729,8 +1739,12 @@ export class MarketplaceService implements RetirementEntryLookup {
         delta = authorityDelta(previous ? authorityView(previous) : authorityView({ capabilities: [] }), plan.authority);
       }
       const components = staged?.components ?? plan.components;
-      // An extension that stays switched off starts nothing here; what is new in it is asked when it is switched on.
-      const starts = baseline.enabled || requiresPackage(this.policy, key);
+      const starts = this.startsAfterInstall(key, baseline);
+      const installedManifest = baseline.files?.find(({ path }) => path === "plugin.json");
+      const asksAtSwitchOn = !starts && held.kind === "plugin" && held.staged !== undefined && addsBackgroundWork(
+        stagedBackgroundReview(key.name, held.staged.manifestDocument, held.plan),
+        installedManifest ? stagedBackgroundReview(key.name, JSON.parse(installedManifest.data.toString("utf8")), held.plan) : null,
+      );
       if (key.kind === "agent-plugin" && components) {
         const previous = await this.options.installers.content.installedComponents(key.name);
         componentsDelta = componentDelta(previous, components);
@@ -1748,6 +1762,7 @@ export class MarketplaceService implements RetirementEntryLookup {
         codeFreeChange: isCodeFreeChange(consentDelta),
         reviewComponents: starts ? reviewComponentsOf(key.kind, consentDelta, staged?.consent ?? null, components) : [],
         rungs,
+        ...(asksAtSwitchOn ? { newBackgroundWorkAtSwitchOn: true as const } : {}),
         backgroundWork: starts && held.kind === "plugin" && held.staged ? await this.reviewBackgroundWork(held, held.staged) : null,
       };
     } catch (error) {

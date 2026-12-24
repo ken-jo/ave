@@ -723,6 +723,17 @@ describe("the update review's consent rows (§18.7.3)", () => {
     expect(within(sheet).getByTestId("git-marketplace:consent-unchanged")).toBeInTheDocument();
   });
 
+  it.each([
+    ["says when it asks about background work that an update adds to a switched-off extension", true],
+    ["says nothing about background work that an update of a switched-off extension does not add", false],
+  ])("%s", async (_name, adds) => {
+    const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
+    fake.market.planUpdate.mockResolvedValue({ ok: true, value: plan(adds ? { newBackgroundWorkAtSwitchOn: true } : {}) });
+    renderTab(fake);
+    const line = within(await openReview(fake)).queryByTestId("git-marketplace:background-work:at-switch-on");
+    expect(line?.textContent).toBe(adds ? "이 업데이트로 백그라운드 작업이 추가되면 익스텐션을 켤 때 허용할지 묻습니다." : undefined);
+  });
+
   it("a code-free change is one row of non-code files and one Approve update that approves every changed component", async () => {
     const fake = fakeMarketplace({ sources: [team], entries: [calendar] });
     fake.market.planUpdate.mockResolvedValue({ ok: true, value: plan({

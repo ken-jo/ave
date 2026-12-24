@@ -49,7 +49,7 @@ import {
 } from "../process-entry.js";
 import { revocationRegistry } from "../revocation/revocation-registry.js";
 import { isPluginRuntimeDetachedOperationError, PluginRuntimeDetachedOperationError } from "./detached-operation.js";
-import { isCommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
+import { CommittedPluginGenerationPublicationError, isCommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
 import { ensurePluginDataDir, resolvePluginDataDir, resolveEntryPath, buildPluginContext, resolveRealEntryPath } from "./sandbox.js";
 import { buildMethodMap, declaredAppVisibleToolMethods } from "./plugin-loader.js";
 import { withPluginInstallLock, hasExclusivePluginLifecycleMutation, isPluginInstallLockHeld, withAllPluginInstallLocks, withResolvedPluginInstallLocks } from "../install-lifecycle.js";
@@ -209,6 +209,8 @@ interface PreparedArtifactRuntimeActivationInput<T> {
   approvedPluginAccess?: PluginAccessSpec;
   /** The person switched this install off: commit the new version without starting it. */
   switchedOff?: boolean;
+  /** Follow-up of a switched-off commit; its failure leaves the committed version in place. */
+  afterSwitchedOffCommit?(): void;
   durableCommit(): Promise<T>;
 }
 
@@ -5050,10 +5052,19 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
         throw new Error(`prepared artifact '${manifest.id}' receipt does not verify against its payload: ${staged.reason}`);
       }
       const result = await input.durableCommit();
-      this.rememberSwitchedOffPlugin(manifest, installId, input.approvedPluginAccess);
-      this.onRuntimeUpdated?.(manifest.id);
       const settled = Promise.resolve();
-      return Object.freeze({ result, retirement: settled, completion: settled, retirementDeferred: false });
+      const committed = Object.freeze({ result, retirement: settled, completion: settled, retirementDeferred: false });
+      try {
+        this.rememberSwitchedOffPlugin(manifest, installId, input.approvedPluginAccess);
+        input.afterSwitchedOffCommit?.();
+        this.onRuntimeUpdated?.(manifest.id);
+      } catch (error) {
+        // The new files, receipt and registry entry are in place: nothing may be rolled back under them.
+        throw new CommittedPluginGenerationPublicationError(manifest.id, undefined, error, {
+          retired: settled, markDispatchReady: () => settled, markDispatchUnavailable: () => undefined,
+        }, committed);
+      }
+      return committed;
     });
   }
 

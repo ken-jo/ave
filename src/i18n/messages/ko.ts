@@ -5506,6 +5506,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "backgroundWork.new": "새로 추가됨",
   "backgroundWork.installAllows": "설치하면 위 작업이 허용됩니다.",
   "backgroundWork.updateAllows": "업데이트하면 위 작업이 허용됩니다.",
+  "backgroundWork.asksAtSwitchOn": "이 업데이트로 백그라운드 작업이 추가되면 익스텐션을 켤 때 허용할지 묻습니다.",
   "backgroundWork.alreadyAllowed": "위 작업은 이미 허용되어 있습니다.",
   "backgroundWork.stateAllowed": "허용됨",
   "backgroundWork.statePending": "아직 허용하지 않아 멈춰 있습니다.",
