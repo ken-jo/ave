@@ -5,7 +5,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { dirname, resolve } from "node:path";
 import type { PluginAccessSpec, PluginRegistry, PluginRegistryEntry, PluginRegistryEntryInstallSource } from "./types.js";
 import { logPluginLifecycle, PluginPhase } from "./lifecycle-log.js";
-import { type AveHomeInput, assertAveHomeInputWritable, readAveHomeInput, readAveHomeInputSync } from "../shared/ave-home-trust.js";
+import { assertAveHomeInputWritable, readAveHomeInput } from "../shared/ave-home-trust.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { withAveHomeAuthorityLock, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { withInstalledStateMutation } from "../main/installed-state-mutation.js";
@@ -132,15 +132,7 @@ export async function readPluginRegistry(registryPath: string): Promise<PluginRe
   logPluginLifecycle("debug", { pluginId: "<registry>", phase: PluginPhase.DISCOVERY_START, registryPath }, "registry read");
   // One verified buffer. An absent first-boot registry means empty state; other read failures remain errors. A registry pending
   // review activates nothing and vouches for nothing, so no sweep prunes what it names.
-  return parsePluginRegistry(await readAveHomeInput(registryPath), registryPath);
-}
-
-/** For the synchronous content absence proof; the same trusted read and validation as readPluginRegistry. */
-export function readPluginRegistrySync(registryPath: string): PluginRegistry {
-  return parsePluginRegistry(readAveHomeInputSync(registryPath), registryPath);
-}
-
-function parsePluginRegistry(input: AveHomeInput, registryPath: string): PluginRegistry {
+  const input = await readAveHomeInput(registryPath);
   if (input.status === "absent") {
     logPluginLifecycle("info", { pluginId: "<registry>", phase: PluginPhase.DISCOVERY_SKIP, reason: "first_boot_no_registry" }, "no registry — first boot");
     return { version: 1, plugins: [] };

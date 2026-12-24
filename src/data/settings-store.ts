@@ -19,7 +19,7 @@ import { aveHome } from "../shared/ave-home.js";
 import { prepareAppSettingsDirectory, writeAveHomeAuthorityFile } from "../shared/ave-home-authority.js";
 import { readAveHomeInputSync } from "../shared/ave-home-trust.js";
 import { writeAuthorityFileAtomicAtPath } from "../main/storage/feature-namespace.js";
-import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
+import { ContentLedger, collectRecoveryIdentities, absentLedgerInventory, contentInventoryEmpty, hasSettingsRepairIntent, recordLegacySettingsSupersession, settingsRepairProof, settingsSelectionsResolve, updateRecoveryIdentities } from "../marketplace/content/ledger.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { CONTENT_INSTALL_ID, isSettingsContentKey } from "../shared/marketplace-content-key.js";
 import { isRecord } from "../shared/is-record.js";
@@ -2279,7 +2279,9 @@ export class SettingsService {
       const marketplace = normalizeMarketplace(marketplaceParsed);
       this.#committedMarketplaceSelectors = structuredClone(marketplace.contentSelections);
       let marketplaceSelection: MarketplaceContentSelection["status"] = "verified";
-      const marker: unknown = managed ? stored.marketplaceContentRecoveryRequired : undefined;
+      const storedMarker: unknown = managed ? stored.marketplaceContentRecoveryRequired : undefined;
+      // A marker that names no package came from a hold on the whole inventory; it ends once that inventory is proven empty.
+      const marker = storedMarker === true && contentInventoryEmpty(marketplaceLedgerPath(), this.settingsPath) ? undefined : storedMarker;
       const markerEntries = isRecord(marker) ? Object.entries(marker) : [];
       const validMarkerEntries = markerEntries.filter(([key, id]) =>
         isSettingsContentKey(key) && (id === null || typeof id === "string" && CONTENT_INSTALL_ID.test(id)));
