@@ -29,6 +29,7 @@ import {
   type PluginRung,
 } from "../plugin-install-receipt.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { type PluginDeploymentGuard, assertDisableAllowed } from "../deployment-guard.js";
 import { pluginArtifactGenerationId } from "../plugin-artifact-identity.js";
@@ -82,6 +83,8 @@ import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import { checkRuntimeAdmission } from "./runtime-admission.js";
 import type { FloatingDockErrorCode, ResolvedFloatingSurface } from "../../main/floating-dock.js";
 import type { InvocationOrigin } from "./origin-chain.js";
+import { PluginWorkerStarts } from "./worker-starts.js";
+import { PluginUpdateHeldError } from "../plugin-update-held-error.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 
@@ -224,6 +227,8 @@ export interface PluginHostApiIncarnation {
   registerDisposer(dispose: () => void): void;
   trackOperation<T>(operation: Promise<T>): Promise<T>;
   runConfigWrite?<T>(persist: () => Promise<T>): Promise<T>;
+  /** Start a worker that an update can hold back or end. */
+  runWorkerStart?: PluginWorkerStarts["run"];
   isActive(): boolean;
   isLifecycleHookActive(): boolean;
   /**
@@ -252,6 +257,8 @@ export interface PluginRuntimeOptions {
   ) => PluginHostApi;
   deploymentGuard?: PluginDeploymentGuard;
   installReceiptCacheRoot?: string;
+  /** The system this host runs on. */
+  platform?: NodeJS.Platform;
   auditLog?: (level: "info" | "warn" | "error", message: string, data?: unknown) => void;
   onMalformedCredentialSelector?: (pluginId: string) => void;
   /** Teardown callbacks must be idempotent because failed startup can invoke them after an earlier stop. */
@@ -1396,6 +1403,7 @@ abstract class PluginRuntimeState {
   ) => PluginHostApi;
   protected readonly deploymentGuard?: PluginDeploymentGuard;
   protected readonly installReceiptCacheRoot?: string;
+  protected readonly platform: NodeJS.Platform;
   protected readonly auditLog?: (level: "info" | "warn" | "error", message: string, data?: unknown) => void;
   protected readonly onMalformedCredentialSelector?: (pluginId: string) => void;
   protected readonly onDisable?: (pluginId: string) => void;
@@ -1596,6 +1604,9 @@ abstract class PluginRuntimeState {
   protected readonly confinedRestartClaims = new Map<string, string | null>();
   protected readonly configLockWaitControllers = new Map<string, AbortController>();
   private readonly configWritesByScope = new WeakMap<PluginLifecycleHookScope, PluginConfigWrites>();
+  /** Runs work that must wait for the locks of the operation that asks for it, not join them. */
+  protected readonly outsideOperations = AsyncLocalStorage.snapshot();
+  private readonly workerStartsByScope = new WeakMap<PluginLifecycleHookScope, PluginWorkerStarts>();
   protected readonly sandboxSettlementsByFactory = new WeakMap<RuntimePluginFactory, Promise<SandboxEnvelopeSettlement>>();
   protected wildcardConfigRevision = 0;
   private nextConfigRevision = 0;
@@ -1620,6 +1631,10 @@ abstract class PluginRuntimeState {
 
   protected configWritesFor(plugin: LoadedPlugin) {
     return plugin.lifecycleHookScope && this.configWritesByScope.get(plugin.lifecycleHookScope);
+  }
+
+  protected workerStartsFor(plugin: LoadedPlugin) {
+    return plugin.lifecycleHookScope && this.workerStartsByScope.get(plugin.lifecycleHookScope);
   }
 
   protected appliedConfigFor(plugin: LoadedPlugin | undefined) {
@@ -1856,6 +1871,7 @@ abstract class PluginRuntimeState {
     this.configStore = new ConfigOverrideStore(options.configOverrides ?? {});
     this.createHostApi = options.createHostApi;
     this.deploymentGuard = options.deploymentGuard;
+    this.platform = options.platform ?? process.platform;
     this.installReceiptCacheRoot = options.installReceiptCacheRoot
       ? resolve(options.installReceiptCacheRoot)
       : undefined;
@@ -2019,6 +2035,8 @@ abstract class PluginRuntimeState {
     const lifecycleHookScope: PluginLifecycleHookScope = { active: true, depth: 0 };
     const configWrites: PluginConfigWrites = { pending: new Set() };
     this.configWritesByScope.set(lifecycleHookScope, configWrites);
+    const workerStarts = new PluginWorkerStarts();
+    this.workerStartsByScope.set(lifecycleHookScope, workerStarts);
     let pending = true;
     let deactivate!: () => void;
     const forgetPending = () => {
@@ -2076,6 +2094,7 @@ abstract class PluginRuntimeState {
         void Promise.prototype.then.call(write, forget, forget);
         return write;
       },
+      runWorkerStart: (start) => workerStarts.run(start),
       isActive: () => active,
       isLifecycleHookActive: () =>
         lifecycleHookScope.active && lifecycleHookScope.depth > 0,
@@ -5143,6 +5162,48 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
     }));
   }
 
+  /**
+   * On Windows a worker outside a container can hold the installed folder, so the old version's workers end before it moves.
+   * The old version itself keeps running until the new one is published; a refusal after its workers were stopped restarts it.
+   */
+  private async withWorkersEndedForUpdate<T>(pluginId: string, replace: () => Promise<T>): Promise<T> {
+    if (this.platform !== "win32") return replace();
+    const lifecycle = this.requireGenerationLifecycle("extension update");
+    const incumbent = this.plugins.get(pluginId);
+    const starts = incumbent && !this.usesNativeHolder(incumbent.confinement) ? this.workerStartsFor(incumbent) : undefined;
+    const generationId = lifecycle.getActive(pluginId)?.generationId;
+    // A call of the extension itself cannot wait for its own end.
+    if (!incumbent || !starts || !generationId || lifecycle.currentAdmissionGenerationId?.(pluginId)) return replace();
+    let resumeCalls: (() => void) | undefined;
+    let releaseStarts: ((refusal?: Error) => void) | undefined;
+    try {
+      if (!starts.idle) {
+        const calls = lifecycle.pauseRestartAdmission(pluginId, generationId, this.pluginRestartingError());
+        resumeCalls = calls.resume;
+        await raceWithTimeout(calls.drained, TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs, () => new PluginUpdateHeldError("call"));
+      }
+      releaseStarts = starts.hold();
+      await starts.end(HOST_API_OPERATION_DRAIN_TIMEOUT_MS);
+      return await replace();
+    } finally {
+      const replaced = lifecycle.getActive(pluginId)?.generationId !== generationId;
+      releaseStarts?.(replaced ? this.pluginRestartingError() : undefined);
+      resumeCalls?.();
+      if (starts.stoppedAny && !replaced) {
+        // A worker start that waited goes on first, so that the restart does not cut it off.
+        void nextTurn().then(() => starts.settled()).then(() => this.bringWorkersBack(pluginId, incumbent))
+          .catch((error: unknown) => log.error(`${pluginId} restart after a refused update failed: ${errorMessage(error)}`));
+      }
+    }
+  }
+
+  /** An extension may start its workers only at its own start, so the kept version starts once more, after the refused update let go. */
+  private async bringWorkersBack(pluginId: string, incumbent: LoadedPlugin): Promise<void> {
+    if (this.plugins.get(pluginId) !== incumbent) return;
+    const result = await this.outsideOperations(() => this.restartPlugin(pluginId, { skipPreparation: true }));
+    if (result === "failed") log.error(`${pluginId} did not start again after a refused update`);
+  }
+
   private async activateArtifact<T>(
     input: Omit<PreparedArtifactRuntimeActivationInput<T>, "installId" | "registryEntry"> &
       Partial<Pick<PreparedArtifactRuntimeActivationInput<T>, "installId" | "registryEntry">>,
@@ -5401,7 +5462,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
         let result: Awaited<ReturnType<typeof generationLifecycle.replaceRuntimeWithCommit<T>>>;
         let displacedRetirement: Promise<void>;
         try {
-          result = await generationLifecycle.replaceRuntimeWithCommit(
+          const replace = () => generationLifecycle.replaceRuntimeWithCommit(
             projection,
             input.receiptRaw,
             input.durableCommit,
@@ -5442,6 +5503,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
               commit();
             }),
           );
+          result = await (local || restoring ? replace() : this.withWorkersEndedForUpdate(manifest.id, replace));
           if (!local) this.configStore.setPrepared(manifest.id, candidateConfigOverride);
 
           // Clear blocked retry state only after durable commit and pointer publication; failed commits leave it retryable.

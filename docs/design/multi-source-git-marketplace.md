@@ -994,6 +994,7 @@ check, and cleared on quit; a stopped scheduler starts nothing.
 
 ```
 { version: 1,
+  aveVersion: string,   // failed attempts of another Ave are forgotten on load
   discovery: { lastAttemptAt, lastSuccessAt, result: "ok" | "partial" | "offline" | "error" } | null,
   applyCheckAt: string | null,
   packages: { "<sourceId>:<kind>:<name>": { to, state, attempts,
@@ -2576,6 +2577,7 @@ subject in both catalogs.
 | `SOURCE_LOCAL_UNREADABLE` | a folder source, or a folder being added, cannot be read (§7.7); the last good snapshot stays served and the next read tries again | `not-found` (path), `permission` (path, message), `io` (path, message), `moved` (path, target: the stored path now leads elsewhere, which is not read), `not-a-directory` (path), `ambiguous-case` (path: the volume resolves the typed name and two entries match it ignoring case), `changed-during-read` (path), `classifier-unavailable` (path: the Windows folder classifier is missing or broken, so Ave cannot tell whether the folder is on another computer) — `message` is the system's, scrubbed | `.localUnreadable`, `.localUnreadable.<reason>`; `notFound` with `.entry` (a folder being typed) and `.managed`, `moved` with `.managed` |
 | `PLAN_EXPIRED` | plan/preview id expired or reused, made under another managed policy (§12), a plan whose package is no longer installed as it was when the plan was made, or a component approval for a generation that is no longer installed (§15.6) | `policy-changed`, `package-changed` | `.planExpired`, `.planExpired.policyChanged`, `.planExpired.packageChanged` |
 | `PACKAGE_INCOMPATIBLE` | no version is offered to this installation: `minAppVersion` above the app version, another platform, a pre-release without canary, or a rollout that excludes it | `min_app_version` (name, version), `platform` (name, platform), `host_protocol` (name) — when the excluded version is known | `.incompatible`, `.incompatible.minAppVersion`, `.incompatible.platform`, `.incompatible.hostProtocol` |
+| `PACKAGE_IN_USE` | an update moved nothing because the installed extension is still in use | `call`, `worker`, `folder` (name) | `.inUse`, `.inUse.call`, `.inUse.worker`, `.inUse.folder` |
 | `PACKAGE_COMPAT_UNDECLARED` | git-installed plugin without `requires.minAppVersion` | — | `.compatUndeclared` |
 | `PACKAGE_YANKED` / `PACKAGE_REVOKED` | every version is yanked or revoked (revoked when all are revoked); `PACKAGE_REVOKED` also when a plan's version was revoked after the plan was made | — | `.yanked` / `.revoked` |
 | `PACKAGE_ID_CONFLICT` | same `(kind, name)` installed from another source, or from no source; also a signed-catalog install, update or rollback over a git-bound plugin | — | `.idConflict` |
@@ -4792,8 +4794,9 @@ version (§18.7.2): it is applied and shown, stale or not.
   `failed` with code, detail and attempt count, and it is retried at the next
   apply check. After three failed attempts for one version, automatic
   attempts stop for it until a newer version or *Retry*; required installs
-  excepted (§18.7.2). Consent deferrals and failures after commit are not
-  attempts (§18.7.4's table).
+  excepted (§18.7.2). Consent deferrals, failures after commit and refusals
+  because a call or a worker start still runs are not attempts (§18.7.4's
+  table). A refusal that had already stopped a worker is one.
 - **Applied**: listed once in the notice (§15.1) under "Updated automatically"
   with versions and *What changed* (§15.6's commit range);
   `BootInstallNoticeView` (`shared/git-marketplace.ts:373-384`) gains
@@ -5041,6 +5044,7 @@ the slice that adds the code or reason.
 | `GIT_RUNTIME_MISSING`, `GIT_RUNTIME_TOO_OLD` | E | today's sentences | "Reinstall Ave, or install or update git on this computer." | today's |
 | `PLAN_EXPIRED` · `expired`, `replaced`, `folder-changed`, `policy-changed`, `package-changed` | E | today's; for a folder "The folder changed while you were reviewing."; for policy "Your organization's policy changed while you were reviewing."; for `package-changed` (an approval of §18.7.5 whose reviewed generation or approval digest no longer matches, or a plan whose package was installed, updated or removed since, §18.6) "This package changed since you reviewed it. Review it again." | the review reopens with a fresh plan, or with the installed generation for `package-changed` | today's; "검토하는 사이 조직 정책이 바뀌었습니다."; "검토한 뒤 패키지가 바뀌었습니다. 다시 검토하세요." |
 | `PACKAGE_INCOMPATIBLE` · `min_app_version` / `platform` / `prerelease` / `rollout` / `host_protocol` | E | "<name> needs Ave <version>" / "not available for <OS>" / "only pre-releases exist" / "rolling out gradually; offered to you later" / "needs a newer plugin protocol" | *Update Ave* / — / "Turn on pre-releases under Updates" / — / *Update Ave* | reason by reason |
+| `PACKAGE_IN_USE` · `call`, `worker`, `folder` | E | "<name> was not updated because it is still in use" | "Update it again later" / for a held folder, close what uses it first | reason by reason |
 | `PACKAGE_COMPAT_UNDECLARED` | E | "The plugin does not declare which Ave version it needs (`requires.minAppVersion`)." | "Ask its author to declare it." | "필요한 Ave 버전을 선언하지 않았습니다." |
 | `PACKAGE_YANKED`, `PACKAGE_REVOKED` | E | "Withdrawn by <source>: <reason>." | "Choose another version, or uninstall." | "<소스>가 철회했습니다." |
 | `PACKAGE_ID_CONFLICT` | E | "<name> is installed from <other source>." | *Switch to <source>* (its data stays, §15.1) | today's key |

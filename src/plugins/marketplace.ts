@@ -37,6 +37,7 @@ import { assertGitInstallManifest, expectedPluginOf, manifestAuthority } from ".
 import { classifyInstall, type InstallAction } from "../marketplace/resolve/identity.js";
 import { MarketplaceError } from "../marketplace/errors.js";
 import { IncompatibleHostProtocolError } from "./isolation/host-api-wire.js";
+import { PluginUpdateHeldError } from "./plugin-update-held-error.js";
 import { pluginConsent, unknownConsent, UpdateNeedsReviewError, type ConsentFingerprint } from "../marketplace/updates/consent.js";
 import { readPayloadFiles, type PayloadFile } from "./contribution-approval-digest.js";
 import type { PluginAuthority } from "../marketplace/catalog/types.js";
@@ -885,6 +886,12 @@ export class PluginMarketplaceService {
                 throw new MarketplaceError("PACKAGE_INCOMPATIBLE", error.message, {
                   cause: error,
                   detail: { reason: "host_protocol", name: pluginId },
+                });
+              }
+              if (error instanceof PluginUpdateHeldError) {
+                throw new MarketplaceError("PACKAGE_IN_USE", error.message, {
+                  cause: error,
+                  detail: { reason: error.reason, name: preparedManifest.name ?? pluginId },
                 });
               }
               throw error;
