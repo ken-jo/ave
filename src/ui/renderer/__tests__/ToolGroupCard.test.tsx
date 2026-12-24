@@ -453,11 +453,10 @@ describe("ToolGroupCard", () => {
   });
 
   it("render_html: the card names the page and what was removed, and has one button, which opens it in the panel", () => {
-    render(inChat(makeGroup({ tools: [makeTool({ toolUseId: "tu-page", name: "render_html", result: pageResult("매출 보고서", ["removed <iframe>"]) })] })));
-    const card = screen.getByTestId("html-preview-open").parentElement!.parentElement!;
-    expect(card.textContent).toContain("매출 보고서");
-    expect(card.textContent).toContain("removed <iframe>");
-    expect(within(card).getAllByRole("button").map((button) => button.textContent)).toEqual([t("htmlPreview.openButton")]);
+    const { container } = render(inChat(makeGroup({ tools: [makeTool({ toolUseId: "tu-page", name: "render_html", result: pageResult("매출 보고서", ["removed <iframe>"]) })] })));
+    expect(container.textContent).toContain("매출 보고서");
+    expect(container.textContent).toContain("removed <iframe>");
+    expect(within(screen.getByTestId("html-preview-card")).getAllByRole("button").map((button) => button.textContent)).toEqual([t("htmlPreview.openButton")]);
     // A page of the history waits for the click.
     expect(pageOpener.openFinished).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("html-preview-open"));

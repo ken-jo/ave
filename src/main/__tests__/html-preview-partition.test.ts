@@ -106,12 +106,12 @@ describe("installHtmlPreviewPartitionBlock", () => {
 
   it("refuses a rendered page every permission, device and download, and gives it no preload", () => {
     const answer = vi.fn();
-    mockSession.setPermissionRequestHandler.mock.calls[0]![0](null, "media", answer, {});
+    mockSession.setPermissionRequestHandler.mock.calls[0][0](null, "media", answer, {});
     expect(answer).toHaveBeenCalledWith(false);
-    expect(mockSession.setPermissionCheckHandler.mock.calls[0]![0]()).toBe(false);
-    expect(mockSession.setDevicePermissionHandler.mock.calls[0]![0]()).toBe(false);
+    expect(mockSession.setPermissionCheckHandler.mock.calls[0][0]()).toBe(false);
+    expect(mockSession.setDevicePermissionHandler.mock.calls[0][0]()).toBe(false);
     const download = { preventDefault: vi.fn() };
-    const [event, onDownload] = mockSession.on.mock.calls[0]!;
+    const [event, onDownload] = mockSession.on.mock.calls[0];
     expect(event).toBe("will-download");
     onDownload(download);
     expect(download.preventDefault).toHaveBeenCalledOnce();
@@ -123,14 +123,14 @@ describe("installHtmlPreviewPartitionBlock", () => {
     const lock = (contents: ReturnType<typeof guest>) => lockRenderHtmlGuest(contents as unknown as Electron.WebContents, mockSessionApi);
     const page = guest(mockSession);
     expect(lock(page)).toBe(true);
-    const [event, onNavigate] = page.on.mock.calls[0]!;
+    const [event, onNavigate] = page.on.mock.calls[0];
     expect(event).toBe("will-frame-navigate");
     for (const url of ["https://example.com/", "data:text/html,other", "about:blank"]) {
       const navigation = { url, preventDefault: vi.fn() };
       onNavigate(navigation);
       expect(navigation.preventDefault).toHaveBeenCalledOnce();
     }
-    expect(page.setWindowOpenHandler.mock.calls[0]![0]({ url: "https://example.com/" })).toEqual({ action: "deny" });
+    expect(page.setWindowOpenHandler.mock.calls[0][0]({ url: "https://example.com/" })).toEqual({ action: "deny" });
 
     const other = guest(mockMcpSession);
     expect(lock(other)).toBe(false);
