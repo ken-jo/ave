@@ -495,7 +495,7 @@ export class ContentStore {
         return { action, entry };
       } catch (error) {
         // A refused repair keeps its intent, so that the next attempt can finish it.
-        const discarded = admission && !admission.repairBasis && await this.discardRefused(entry);
+        const discarded = admission && !admission.repairBasis && await this.#discardRefused(entry);
         const retained = discarded && !this.ledger.selectionDurable
           || this.ledger.list(entry.kind, undefined, "retained").some((row) => row.origin.installId === installId);
         if (!retained) {
@@ -506,7 +506,7 @@ export class ContentStore {
     });
   }
 
-  private async discardRefused(entry: LedgerEntry): Promise<boolean> {
+  async #discardRefused(entry: LedgerEntry): Promise<boolean> {
     return this.ledger.discardRefusedRevision(entry).catch((error: unknown) => {
       log.warn({ err: errorMessage(error) }, "Refused settings revision retained");
       return false;
@@ -643,7 +643,7 @@ export class ContentStore {
           await select?.();
         }
       } catch (error) {
-        if (removal && !admission?.repairBasis) await this.discardRefused(removal);
+        if (removal && !admission?.repairBasis) await this.#discardRefused(removal);
         throw error;
       }
       if (!entry || admission || !this.ledger.selectionDurable) return target;
