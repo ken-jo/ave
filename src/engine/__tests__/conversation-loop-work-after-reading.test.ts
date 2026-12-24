@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
+import { issueUnattendedTurnAuthority } from "../../shared/authorization-required.js";
 import type { RunTurnOptions } from "../turn/types.js";
 import { configureHostResources } from "../../main/host-resources.js";
 import { withCodeCheckpoint } from "../../memory/code-checkpoints.js";
@@ -34,6 +35,7 @@ const SOURCES: Record<string, Partial<DynamicToolSpec> & Pick<DynamicToolSpec, "
   local_probe: { source: "builtin" },
   web_asking: { source: "builtin", arbitraryEgress: true, category: "network", isReadOnly: () => false },
   web_stopped_midway: { source: "builtin", arbitraryEgress: true, execute: async () => markHostRefusal({ output: "loaded, then stopped", isError: true }) },
+  write_probe: { source: "builtin", category: "write", isReadOnly: () => false },
   bash_output: { source: "builtin" },
 };
 
@@ -193,6 +195,34 @@ describe("work after reading a file", () => {
     await turn(loop, input, options.inputOrigin ? options as RunTurnOptions : { ...userKeyboardTurn(), ...options });
     await turn(loop, "continue", { ...userKeyboardTurn(), resumesInterruptedTurn: true });
     await (asks ? expectAsked() : expectNotAsked());
+  });
+
+  describe("in Allow mode", () => {
+    const makeAllowing = (rounds: StreamEvent[][], overrides: Record<string, unknown> = {}) => {
+      const loop = makeLoop(rounds, overrides);
+      loop.deps.permissionManager?.setMode("allow");
+      return loop;
+    };
+    const CHANGE = call("write_probe");
+    it.each<[string, Record<string, unknown>, RunTurnOptions]>([
+      ["a chat at the desk", {}, userKeyboardTurn()],
+      ["a routine", { headless: true }, { inputOrigin: "plugin-emitted" }],
+      ["a run from the command line", { approvalSurface: "unavailable" }, { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() }],
+    ])("reading is no reason to ask or refuse in %s, web content is", async (_name, deps, options) => {
+      let ran = 0;
+      onSource = () => { ran += 1; };
+      await turn(makeAllowing([READ, CHANGE, END], deps), "update the notes", options);
+      expect([ran, requestAndWait.mock.calls.length]).toEqual([1, 0]);
+      const freshOptions = () => options.unattendedAuthority ? { ...options, unattendedAuthority: issueUnattendedTurnAuthority() } : options.inputOrigin === "user-keyboard" ? userKeyboardTurn() : options;
+      for (const rounds of [[call("web_fetch"), READ, CHANGE, END], [READ, call("web_fetch"), CHANGE, END]]) {
+        ran = 0;
+        requestAndWait.mockClear();
+        await turn(makeAllowing(rounds, deps), "update the notes", freshOptions());
+        // The page itself ran; the change was put to the person, or refused where there is none.
+        const changes = requestAndWait.mock.calls.filter(([request]) => request.toolName === "write_probe").length;
+        expect([ran, changes]).toEqual(deps.headless || deps.approvalSurface ? [1, 0] : [2, 1]);
+      }
+    });
   });
 
   it("refuses the write as before when nobody can answer", async () => {

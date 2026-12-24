@@ -5,7 +5,7 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { observeRefusedShellCommand } from "./agent-terminal-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { commitTerminalRow, type TerminalDenialLifecycle, type TerminalDenyKind } from "./invocation-ledger.js";
-import { isDirectRuleAsk, isProjectFileEdit, permissionFloorCode } from "../permissions/decision-pipeline.js";
+import { isDirectRuleAsk, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
@@ -1878,7 +1878,7 @@ async function runToolInvocationAttempt(
             ruleSubject: scopedRuleSubjectFor(tool, finalInput, executionCwd, canonicalTargets),
             fileWritePolicy: { insideProject: false, checkpointAvailable: false, directoryApproved: false },
           }),
-          ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: { code: "other-principal" as const, reason: "This action requires the user's approval." } } : {}),
+          ...(approvalReasonPrefix || invocationPermissionContext.otherPrincipal ? { floor: otherPrincipalFloor("This action requires the user's approval.", approvalReasonPrefix ? undefined : invocationPermissionContext.floorFromFileReads) } : {}),
         });
       });
       let directoryPermission: PermissionCheckResult;

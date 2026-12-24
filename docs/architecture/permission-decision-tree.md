@@ -292,6 +292,7 @@ Notes that are part of the contract:
 
   The conversation allow holds after a read too (owner decision 2026-12-24): "격리된 명령이면 파일을 읽은 뒤에도 '이 대화에서 허용'을 인정한다. 웹이나 다른 에이전트의 내용이 섞인 차례, 네트워크 접속, 격리되지 않은 명령은 지금처럼 묻는다."
   A job from the user's own computer follows "Tainted project read" and "Work after reading", also with nobody there. It cannot use the conversation allow, and outside its permitted folder it reaches nothing.
+- **Reading in Allow mode (owner decision 2026-12-24):** "허용 모드에서는 파일을 읽었다는 이유만으로 묻거나 거부하지 않는다. 사람이 없는 실행과 격리되지 않은 명령도 읽기 전과 같은 규칙을 따른다. 웹, 외부 도구, 다른 에이전트에서 온 내용이 섞인 차례와 보호 파일은 지금처럼 다룬다."
 - Native copy-class operand grammar (destination slot, protected-write floor) is matched by the executable spelling as typed,
   extension included (`copy.exe`), before the extension-stripped verb. Bare `copy` stays the cmd builtin / copy-item alias.
 - Exfil (owner decision 2026-10-30, aligned with Codex, Claude Code and Hermes): an upload/exfil signal found in

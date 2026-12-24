@@ -2041,6 +2041,12 @@ export class PermissionManager {
     overlayTriggerOrigin: string | null | undefined,
     context: PermissionCheckContext,
   ): PermissionCheckResult {
+    // Rule "Reading in Allow mode": what the turn read itself asks and refuses nothing there. Dropped before the other floors are found, so each
+    // of them still applies. In a template stage only native shells and file edits follow the chat mode.
+    if (context.floor?.fromFileReads && this.modeFor(context) === "allow" && (!registeredUnattendedStageOf(context.sessionId)
+      || isNativeShellRequest({ kind: category, name: toolName, source }) || isProjectFileEdit({ name: toolName, source }))) {
+      context = { ...context, floor: undefined };
+    }
     const mayLift = context.onlyFileReads && context.floor?.code === "other-principal" && source === "builtin" && (category === "write" || category === "shell");
     return withLocalityDecision(() => {
       if (mayLift) {

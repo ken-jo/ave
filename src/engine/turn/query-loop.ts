@@ -15,7 +15,8 @@ import {
 import type { ToolOutputCapture } from "../../shared/tool-output-artifact.js";
 import { hostContextBaseline, hostPartsPatch, latestSystemPromptSha256, SKILL_MEMORY_KEY, systemPromptSha256, turnContextBaseline } from "./host-parts.js";
 import { renderTurnContext } from "../../prompts/turn-context.js";
-import { isUnattendedTurn, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { otherPrincipalFloor } from "../../permissions/decision-pipeline.js";
+import { isUnattendedTurn, turnExtensionPolicyContext, turnFloor } from "../../shared/turn-extension-policy.js";
 import { randomUUID } from "node:crypto";
 import type { ConversationLoop as LoopContext } from "../conversation-loop.js";
 import type { CachedChatRequest, GuidanceInjectionSource, RunTurnOptions, TurnCallbacks, TurnDecisionEvent, TurnInputRequired, TurnStopReason, TurnToolCall, ToolScope } from "./types.js";
@@ -55,7 +56,7 @@ import { FallbackProvider } from "../llm/vercel/fallback-chain.js";
 import { vendorSupportsLengthContinuation } from "../llm/vendor-capabilities.js";
 import { rejectedToolNameFromError, withoutDroppedTools } from "../llm/rejected-tool-schema.js";
 import { createToolResultCheck, shownResultTexts, wakeSafetyFilter } from "../safety-filter.js";
-import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
+import { earlierTurnsMayHoldOutsideContent, nextToolTrustOrigin, type floorComesFromFileReads, type onlyFileReadsAddedContent, otherPrincipalOf, rationaleProvenanceFor, roundTookExternalContent, toolResultProducerIn, turnTookMemoryContent } from "./trust-origin.js";
 import { compactRearmGrowth, contextBudgetForCurrentRuntime, routePrefixChecksThinking, warnUnstatedReasoningOnce, type PreviousCompactionTurn } from "./compaction.js";
 import { apiRouteIdentity } from "./provider.js";
 import { dropToolResultImages, countRequestImages, isContextLengthError, applyRequestImageBound } from "../auto-compact.js";
@@ -161,7 +162,7 @@ export async function queryLoop(
       permissionUserIntent?: string;
       rolePrompt?: ActiveRolePrompt;
       onMemoryCaptureTaint?: (reason: "staged-guidance" | "external-tool-result") => void;
-      onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string }) => void;
+      onPermissionProvenanceChanged?: (state: { toolTrustOrigin: ToolTrustOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string; fromFileReads?: boolean }) => void;
       memoryQuery?: MemoryTurnQuery;
       /** The user message that opened this turn; anchors memory use rows. */
       turnMessageId?: string;
@@ -170,6 +171,8 @@ export async function queryLoop(
       /** Rule "Work after reading": the run-turn facts of {@link onlyFileReadsAddedContent} joined with the loop's current ones. */
       onlyFileReadsAddedContent?: (current: Pick<Parameters<typeof onlyFileReadsAddedContent>[0],
         "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookOtherContent">) => boolean;
+      /** Rule "Reading in Allow mode": the run-turn facts of {@link floorComesFromFileReads} joined with the loop's current ones. */
+      floorComesFromFileReads?: (current: Pick<Parameters<typeof floorComesFromFileReads>[0], "trustOrigin" | "approvalReasonPrefix" | "stagedOrigin" | "tookExternalContent">) => boolean;
       /** True once this turn took in external tool output; memory tools then name that reason (owner decision 2026-12-21). */
       isMemoryExternalToolResult?: () => boolean;
       /** Set while the conversation may still move up to the model for hard tasks. */
@@ -503,6 +506,7 @@ export async function queryLoop(
     let toolTrustOrigin = bounds.toolTrustOrigin;
     // Kept apart from the rows: compaction can drop the row that shows it.
     let tookOtherContent = false;
+    let tookExternalContent = false;
     const onOtherCommandContent = (): void => { tookOtherContent = true; loopsWithOtherCommandContent.add(self); };
     // Staged origin only tightens; non-user guidance forces remaining write, shell, and network calls to ask.
     let stagedOrigin = overlayTriggerOrigin;
@@ -531,16 +535,17 @@ export async function queryLoop(
         ? bounds.a2aCausalContext
         : undefined;
     if (activeA2ACausalContext) toolTrustOrigin = "agent-message";
+    const isFloorFromFileReads = (): boolean => bounds.floorComesFromFileReads?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookExternalContent }) === true;
     const refreshExtensionPolicy = (): void => {
       const inherited = turnExtensionPolicyContext.getStore();
       const otherPrincipal = otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix) || isStagedTurnSource(stagedOrigin);
       turnExtensionPolicyContext.enterWith(Object.freeze({
         ...inherited,
         allowExternalHooks: inherited?.allowExternalHooks !== false,
-        floor: inherited?.floor ?? (otherPrincipal ? { code: "other-principal" as const, reason: activeApprovalReasonPrefix ?? "This principal requires local approval for the action." } : undefined),
+        floor: turnFloor(inherited?.floor, otherPrincipal ? otherPrincipalFloor(activeApprovalReasonPrefix ?? "This principal requires local approval for the action.", isFloorFromFileReads()) : undefined),
         overlayTriggerOrigin: stagedOrigin,
       }));
-      bounds.onPermissionProvenanceChanged?.({ toolTrustOrigin, overlayTriggerOrigin: stagedOrigin, approvalReasonPrefix: activeApprovalReasonPrefix });
+      bounds.onPermissionProvenanceChanged?.({ toolTrustOrigin, overlayTriggerOrigin: stagedOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, fromFileReads: isFloorFromFileReads() });
     };
     refreshExtensionPolicy();
 
@@ -2074,6 +2079,7 @@ export async function queryLoop(
             otherPrincipal: otherPrincipalOf(toolTrustOrigin, activeApprovalReasonPrefix),
             ...(bounds.onlyFileReadsAddedContent?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin, tookOtherContent })
               ? { onlyFileReads: true as const } : {}),
+            ...(isFloorFromFileReads() ? { floorFromFileReads: true as const } : {}),
             onOtherCommandContent,
             ...(bounds.remoteControllerAuthority
               ? { remoteControllerAuthority: bounds.remoteControllerAuthority }
@@ -2276,15 +2282,17 @@ export async function queryLoop(
       // permission trust origin; it only keeps the other-principal floor that "Work after reading" would lift.
       const tookExternal = (toolUses: readonly ToolUseBlock[]): boolean => roundTookExternalContent(toolUses,
         (name) => self.deps.toolRegistry.findByName(name), toolResultProducerIn(self.history.getMessages()));
+      const wasFromFileReads = isFloorFromFileReads();
       if (tookExternal(toolUsesForExecutor)) bounds.onMemoryCaptureTaint?.("external-tool-result");
       // A web or extension call the host refused before it ran mixed nothing in, so it does not count for that rule.
-      tookOtherContent ||= tookExternal(toolUsesForExecutor.filter((_, index) => toolResults[index]?.refusedBeforeRun !== true))
+      tookExternalContent ||= tookExternal(toolUsesForExecutor.filter((_, index) => toolResults[index]?.refusedBeforeRun !== true));
+      tookOtherContent ||= tookExternalContent
         || turnTookMemoryContent(self.history.getMessages())
         // The output of a command an earlier turn started.
         || loopsWithOtherCommandContent.has(self) && toolUsesForExecutor.some(({ name }) =>
           name === "bash_output" || self.deps.toolRegistry.findByName(name)?.rereadsToolResult === true);
       const nextTrustOrigin = nextToolTrustOrigin(toolTrustOrigin, toolUsesForExecutor, toolResults);
-      if (nextTrustOrigin !== toolTrustOrigin) {
+      if (nextTrustOrigin !== toolTrustOrigin || wasFromFileReads) {
         toolTrustOrigin = nextTrustOrigin;
         refreshExtensionPolicy();
       }

@@ -107,6 +107,8 @@ export interface ToolPermissionContext {
   otherPrincipal?: boolean;
   /** Host provenance: the content of the turn's own built-in file reads is its only other principal (rule "Work after reading"). */
   onlyFileReads?: true;
+  /** Host provenance, whoever started the turn: only its own file reads make it another principal's (rule "Reading in Allow mode"). */
+  floorFromFileReads?: true;
   /** The turn learns that a command contacted a host or ran without isolation, so its output can be another principal's. */
   onOtherCommandContent?: () => void;
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];

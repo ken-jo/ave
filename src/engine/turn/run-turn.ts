@@ -27,12 +27,13 @@ import type { ChatInputOrigin } from "../../shared/chat-origin.js";
 import type { MessageMeta } from "../llm/types.js";
 import type * as QueryLoopModule from "./query-loop.js";
 import { isOwnComputerJob, isRemoteControllerBoundToSession, isRemoteUserOrigin } from "../../shared/chat-origin.js";
-import { continuedTurnHeldOtherContent, continuedTurnTookExternalContent, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
+import { continuedTurnHeldOtherContent, continuedTurnHeldOtherInput, continuedTurnTookExternalContent, floorComesFromFileReads, initialToolTrustOrigin, onlyFileReadsAddedContent, otherPrincipalOf, summarizePermissionUserIntent, turnStartToolTrustOrigin,
 } from "./trust-origin.js";
 import { projectNextTurnInputTokens } from "../request-input-projection.js";
 import { carriedPluginIds } from "./tool-scope.js";
 import { fireContinuableStop } from "./lifecycle-hooks.js";
-import { isUnattendedTurn, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
+import { otherPrincipalFloor } from "../../permissions/decision-pipeline.js";
+import { isUnattendedTurn, turnExtensionPolicyContext, turnFloor } from "../../shared/turn-extension-policy.js";
 import { stripLeadingSlash } from "../../shared/slash-sanitizer.js";
 import { approveSkillMemoryEvidence } from "../../memory/skill-memory-policy.js";
 import { claimScheduledSkillEvidence, isDirectSkillMemoryOwnerInput } from "../../memory/skill-memory-service.js";
@@ -215,10 +216,12 @@ async function runTurnInSpan(
     if (resumedExternalContent) memoryCaptureTaint.add("external-tool-result");
     const resumedOtherContent = resumedExternalContent
       || options.resumesInterruptedTurn === true && continuedTurnHeldOtherContent(self.history.getMessages());
+    const resumesOtherInput = resumedExternalContent
+      || options.resumesInterruptedTurn === true && continuedTurnHeldOtherInput(self.history.getMessages());
     // An admitted, session-bound remote controller is the user (owner decision 2026-11-02): its turn enters the permission tree with keyboard provenance.
     const permissionInputOrigin: ChatInputOrigin = isRemoteControllerTurn ? "user-keyboard" : inputOrigin;
     const toolTrustOrigin = turnStartToolTrustOrigin(permissionInputOrigin, turnInput, attachmentParts);
-    let lifecycleProvenance: { toolTrustOrigin: ChatInputOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string } = {
+    let lifecycleProvenance: { toolTrustOrigin: ChatInputOrigin; overlayTriggerOrigin: string | null; approvalReasonPrefix?: string; fromFileReads?: boolean } = {
       toolTrustOrigin, overlayTriggerOrigin: options.originSource ?? null, approvalReasonPrefix: options.approvalReasonPrefix,
     };
     const permissionUserIntent = summarizePermissionUserIntent(permissionInputOrigin, turnInput,
@@ -293,7 +296,7 @@ async function runTurnInSpan(
         allowExternalHooks: inherited?.allowExternalHooks !== false,
         headless: self.deps.headless, ownerUnattended: options.unattendedAuthority !== undefined,
         approvalSurface: self.deps.approvalSurface, remoteControllerAuthority: options.remoteControllerAuthority,
-        floor: inherited?.floor ?? (otherPrincipal ? { code: "other-principal" as const, reason: lifecycleProvenance.approvalReasonPrefix ?? "This principal requires local approval for the action." } : undefined),
+        floor: turnFloor(inherited?.floor, otherPrincipal ? otherPrincipalFloor(lifecycleProvenance.approvalReasonPrefix ?? "This principal requires local approval for the action.", lifecycleProvenance.fromFileReads) : undefined),
         overlayTriggerOrigin: lifecycleProvenance.overlayTriggerOrigin, abortSignal: turnSignal,
       }), operation));
     };
@@ -795,6 +798,9 @@ async function runTurnInSpan(
             ...current, tookOtherContent: current.tookOtherContent || resumedOtherContent, inputOrigin, keyboardVerified: userKeyboardVerified, startTrustOrigin: toolTrustOrigin,
             delegated: options.unattendedAuthority !== undefined || self.sessionKind === "subagent" && !isOwnComputerJob(options.remoteControllerAuthority),
             remoteControllerAuthority: options.remoteControllerAuthority, taintReasons: memoryCaptureTaint,
+          }),
+          floorComesFromFileReads: (current) => floorComesFromFileReads({
+            ...current, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint, resumesOtherInput,
           }),
           ...(stuckWatch ? { stuckWatch } : {}),
           ...(mayMoveUp(self) ? { leaveEasy: (reason: LeaveReason) => leaveEasy(self, turnUserMessage.meta.messageId, reason, turnSignal) } : {}),

@@ -118,3 +118,7 @@ export function sessionAuthorityWithheld(...sessionIds: ReadonlyArray<string | u
 export function areExternalTurnHooksAllowed(): boolean {
   return turnExtensionPolicyContext.getStore()?.allowExternalHooks ?? true;
 }
+
+/** The floor a turn hands to what runs in it. One that only file reads raised never stands in for a wider one. */
+export const turnFloor = (inherited: TurnExtensionPolicy["floor"], own: TurnExtensionPolicy["floor"]): TurnExtensionPolicy["floor"] =>
+  inherited?.fromFileReads ? own ?? inherited : inherited ?? own;
