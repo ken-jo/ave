@@ -3925,7 +3925,7 @@ export const en = {
   "llmTab.addEntry": "+ Add",
 
   // localApiSurfaces
-  "ownComputerJob.interrupted": "Ave was closed on that computer while the job ran. It was not started again.",
+  "ownComputerJob.interrupted": "Ave was closed on that computer before the job was finished. It was not started again.",
   "ownComputerJob.unfinished": "Stopped before it was finished.",
   "ownComputerJob.folderGone": "The folder is no longer released.",
   "ownComputerJob.failed": "The job could not be run.",

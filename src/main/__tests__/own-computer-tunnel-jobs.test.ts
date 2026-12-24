@@ -87,7 +87,7 @@ async function createOffice() {
     const file: { jobs: Array<{ id: string; state: string }> } = JSON.parse(readFileSync(join(aveHome(), "tailnet-sharing", "own-computer-jobs.json"), "utf8"));
     return file.jobs.find((job) => job.id === id);
   };
-  return { tunnel, runs, now, stopped, paths, saved };
+  return { tunnel, close, runs, now, stopped, paths, saved };
 }
 
 /** The computer that hands work over, with everything it puts on the wire. */
@@ -201,7 +201,6 @@ describe("jobs over the tunnel", () => {
     ["the other computer gives the permission up", "no-answer", ({ laptop, id }) => expect(laptop.sent.leave(id)).resolves.toBe(true)],
     ["the way closes", "no-answer", ({ office }) => office.tunnel.close()],
     ["the time is over", "no-answer", () => { vi.advanceTimersByTime(60 * 60_000 + 10_000); }],
-    ["the app quits", "no-answer", () => { for (const hook of hooks) hook(); }],
   ];
   it.each(phases.flatMap((phase) => ends.map(([name, heard, endIt]) => ({ phase, name, heard, endIt }))))("ends a job that $phase when $name", async ({ phase, heard, endIt }) => {
     vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
@@ -213,6 +212,23 @@ describe("jobs over the tunnel", () => {
     expect(office.stopped).toEqual(phase === "waits" ? [] : [job.id]);
     expect(JSON.stringify(office.saved(job.id))).not.toContain("too late");
     await expect(read()).resolves.toEqual({ ok: false, error: heard });
+  });
+
+  it.each(phases)("ends a job that %s when the app quits, and says so", async (phase) => {
+    const { office, job, read } = await jobThat(phase);
+    office.close();
+    for (const hook of hooks) hook();
+    await vi.waitFor(() => expect(office.saved(job.id)).toMatchObject({ state: A2ATaskState.CANCELED, note: t("ownComputerJob.interrupted"), text: "" }));
+    expect(office.runs.map(({ authority }) => authority.isCurrent())).toEqual(phase === "waits" ? [] : [false]);
+    await expect(read()).resolves.toEqual({ ok: false, error: "no-answer" });
+  });
+
+  it("says that Ave was closed of a job that still waited when Ave ended without quitting", async () => {
+    const { office, job } = await jobThat("waits");
+    expect(office.saved(job.id)).toMatchObject({ state: A2ATaskState.SUBMITTED });
+    const again = await createOffice();
+    await vi.waitFor(() => expect(again.saved(job.id)).toMatchObject({ state: A2ATaskState.CANCELED, note: t("ownComputerJob.interrupted"), text: "" }));
+    expect(again.runs).toHaveLength(0);
   });
 
   it.each(phases)("keeps a job that %s when the computer that sent it quits, and answers it after its restart", async (phase) => {

@@ -58,12 +58,19 @@ export interface OwnComputerJobs {
   /** Put the files back that a finished job changed. */
   undo(id: string): Promise<CodeRestoreResult>;
   /** "ended": it was over already. */
-  stop(id: string, reason: "here" | "there" | "cut"): Promise<"stopped" | "ended" | "unknown">;
+  stop(id: string, reason: keyof typeof STOP_NOTES): Promise<"stopped" | "ended" | "unknown">;
   /** Stops what a computer handed over whose pairing is over, and starts what waits. */
   refresh(): void;
   /** Ave is quitting: what waits stays waiting for the next start. */
   close(): void;
 }
+
+const STOP_NOTES = {
+  here: "ownComputerJob.stoppedHere",
+  there: "ownComputerJob.stopped",
+  cut: "ownComputerJob.cut",
+  quit: "ownComputerJob.interrupted",
+} as const;
 
 const isOver = ({ state }: OwnComputerJob) => isA2ATerminalTaskState(state);
 
@@ -209,7 +216,7 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
     if (!job) return "unknown";
     if (isOver(job)) return "ended";
     // The new state comes first: it takes the job's authority away before the run hears of it.
-    const saving = update(id, { state: A2ATaskState.CANCELED, text: "", note: t(reason === "cut" ? "ownComputerJob.cut" : reason === "here" ? "ownComputerJob.stoppedHere" : "ownComputerJob.stopped") });
+    const saving = update(id, { state: A2ATaskState.CANCELED, text: "", note: t(STOP_NOTES[reason]) });
     if (job.childSessionId) runner()?.stopOwnComputerJob(id, job.childSessionId);
     log.info({ job: id, reason }, "own computer job stopped");
     await saving;
@@ -218,7 +225,10 @@ export async function openOwnComputerJobs({ runner, ways, changed, namespace = o
 
   const refresh = () => {
     for (const job of jobs) {
-      if (!isOver(job) && !folderOf(job)) void stop(job.id, "cut").catch((err: unknown) => log.error({ err }, "own computer jobs were not saved"));
+      if (isOver(job) || folderOf(job)) continue;
+      // Ave quits, or the job waited since before Ave started: nobody took the permission away.
+      const reason = closed || !cameUnder.has(job.id) ? "quit" : "cut";
+      void stop(job.id, reason).catch((err: unknown) => log.error({ err }, "own computer jobs were not saved"));
     }
     startWaiting();
   };
