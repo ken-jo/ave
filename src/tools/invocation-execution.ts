@@ -257,6 +257,7 @@ export interface ExecutionStageContext {
   memoryExternalToolResult: true | undefined;
   a2aCausalContext: A2AAgentCausalContext | undefined;
   toolResultChunkReader: ExecuteOptions["toolResultChunkReader"];
+  checkToolResult: ExecuteOptions["checkToolResult"];
   toolResultTokenCap: ExecuteOptions["toolResultTokenCap"];
   toolOutputCaptureFactory?: ExecuteOptions["toolOutputCaptureFactory"];
   executionCwd: string;
@@ -331,6 +332,7 @@ export async function executeAuthorizedToolInvocation(
     memoryExternalToolResult,
     a2aCausalContext,
     toolResultChunkReader,
+    checkToolResult,
     toolResultTokenCap: requestedToolResultTokenCap,
     toolOutputCaptureFactory,
     executionCwd,
@@ -533,6 +535,8 @@ export async function executeAuthorizedToolInvocation(
   let indeterminateSettlementTracked = false;
   let interruptionReason: "ceiling" | "user-abort" | undefined;
   let settledToolDetail: SettledToolDetail | undefined;
+  /** The host refused an effect of the call, so its text is the host's own. */
+  let isRefusalText = false;
   let holdOperationLeaseForFinalBoundary = false;
   let pluginAuthLifecycleSettled = false;
   const completePluginAuthSuccess = (result: unknown): void => {
@@ -1700,6 +1704,7 @@ export async function executeAuthorizedToolInvocation(
   } else if (effectPermissionRefusal !== undefined) {
     permissionResult = effectPermissionRefusal;
     content = effectPermissionRefusal.reason;
+    isRefusalText = true;
     isError = true;
     terminationReason = "error";
   } else if (outcome.ok) {
@@ -1948,6 +1953,24 @@ export async function executeAuthorizedToolInvocation(
       );
     } else if (!holdOperationLeaseForFinalBoundary) {
       operationExecutionLease?.release();
+    }
+  }
+
+  // The safety filter reads what the tool brought back before hooks, history and the model do. It decides nothing about the call.
+  const isToolText = settledToolDetail !== undefined || (!isRefusalText && interruptionReason === undefined);
+  const checked = isToolText ? await checkToolResult?.({ name: toolUse.name, input: finalInput, content, tokenCap: resultTokenCap, signal: abortSignal }) : undefined;
+  if (checked) {
+    meta.safetyFilter = checked.mark;
+    if (checked.content !== undefined) {
+      content = checked.content;
+      settledToolDetail = undefined;
+    }
+    if (checked.held) {
+      image = undefined;
+      uiPayload = undefined;
+      rawResult = undefined;
+      // The saved full output is dropped with it, so no later read finds it.
+      outputArtifact = undefined;
     }
   }
 

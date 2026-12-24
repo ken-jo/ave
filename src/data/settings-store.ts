@@ -48,6 +48,7 @@ import {
 import { DUE_SOON_KIND_KEY, type AlertSettings, type RetiredPluginConfigRecord } from "../shared/alerts-types.js";
 import { normalizeDecisionModels, type DecisionModelEntry } from "../shared/decision-model.js";
 import { normalizeOrchestratorSettings, type OrchestratorSettings } from "../shared/orchestrator.js";
+import { normalizeSafetyFilterSettings, type SafetyFilterSettings } from "../shared/safety-filter.js";
 import type { UpstreamProxySettings } from "../shared/upstream-proxy.js";
 import {
   activeLlmRouteModel,
@@ -616,6 +617,8 @@ export interface AppSettings {
   decisionModels: DecisionModelEntry[];
   /** Whether and how a new conversation gets its model by task. Written only through its own channel. */
   orchestrator: OrchestratorSettings;
+  /** Which model reads outside tool results first, and what it holds back. */
+  safetyFilter: SafetyFilterSettings;
   /** §E2; diagnostics bundle + log retention. */
   diagnostics: DiagnosticsSettings;
   /** Visual theme and UI preferences. */
@@ -1354,7 +1357,7 @@ export class SettingsService {
     partial: Partial<Omit<
       AppSettings,
       | "llm" | "chat" | "marketplace" | "shortcuts" | "telemetry" | "appliedMigrations"
-      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding" | "decisionModels" | "orchestrator"
+      | "alerts" | "retiredPluginConfigs" | "upstreamProxy" | "appearance" | "documents" | "memoryEmbedding" | "decisionModels" | "orchestrator" | "safetyFilter"
     >> & {
       // Each document setting is saved on its own.
       documents?: Partial<DocumentSettings>;
@@ -2492,6 +2495,7 @@ export class SettingsService {
         upstreamProxy: normalizeUpstreamProxy(parsed.upstreamProxy),
         decisionModels: normalizeDecisionModels(parsed.decisionModels),
         orchestrator: normalizeOrchestratorSettings(parsed.orchestrator),
+        safetyFilter: normalizeSafetyFilterSettings(parsed.safetyFilter),
         diagnostics: normalizeDiagnostics(parsed.diagnostics),
         appearance,
         webView: normalizeWebView(parsed.webView),

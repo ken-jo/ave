@@ -11,9 +11,13 @@ export const appearanceApiSurface = {
   decisionModels: async () => ipcRenderer.invoke(SETTINGS.decisionModels),
   decisionModelAdd: async (model: Parameters<AvePreloadApi["decisionModelAdd"]>[0]) => ipcRenderer.invoke(SETTINGS.decisionModelAdd, { ...model, intent: ipcUserKeyboardIntent() }),
   decisionModelCheck: async (ref: Parameters<AvePreloadApi["decisionModelCheck"]>[0]) => ipcRenderer.invoke(SETTINGS.decisionModelCheck, { ref, intent: ipcUserKeyboardIntent() }),
-  decisionModelRemove: async (ref: Parameters<AvePreloadApi["decisionModelRemove"]>[0]) => ipcRenderer.invoke(SETTINGS.decisionModelRemove, { ref, intent: ipcUserKeyboardIntent() }),
+  decisionModelRemove: async (ref: Parameters<AvePreloadApi["decisionModelRemove"]>[0], use: Parameters<AvePreloadApi["decisionModelRemove"]>[1]) => ipcRenderer.invoke(SETTINGS.decisionModelRemove, { ref, use, intent: ipcUserKeyboardIntent() }),
   orchestrator: async () => ipcRenderer.invoke(SETTINGS.orchestrator),
   orchestratorSet: async (settings: Parameters<AvePreloadApi["orchestratorSet"]>[0]) => ipcRenderer.invoke(SETTINGS.orchestratorSet, { ...settings, intent: ipcUserKeyboardIntent() }),
+  safetyFilter: async () => ipcRenderer.invoke(SETTINGS.safetyFilter),
+  safetyFilterSet: async (settings: Parameters<AvePreloadApi["safetyFilterSet"]>[0]) => ipcRenderer.invoke(SETTINGS.safetyFilterSet, { ...settings, intent: ipcUserKeyboardIntent() }),
+  heldResult: async (result: Parameters<AvePreloadApi["heldResult"]>[0]) => ipcRenderer.invoke(SETTINGS.heldResult, result),
+  heldResultAnswer: async (result: Parameters<AvePreloadApi["heldResultAnswer"]>[0]) => ipcRenderer.invoke(SETTINGS.heldResultAnswer, { ...result, intent: ipcUserKeyboardIntent() }),
   chatRoute: async (choice: Parameters<AvePreloadApi["chatRoute"]>[0]) => ipcRenderer.invoke(SETTINGS.chatRoute, { choice }),
   getSettings: async () => ipcRenderer.invoke(CHANNELS.settings.get),
   updateSettings: async (partial: Parameters<AvePreloadApi["updateSettings"]>[0]) => ipcRenderer.invoke(CHANNELS.settings.update, partial),
@@ -24,4 +28,4 @@ export const appearanceApiSurface = {
   },
   notifyPluginTheme: (payload: Parameters<AvePreloadApi["notifyPluginTheme"]>[0]) =>
     ipcRenderer.invoke(CHANNELS.host.pluginThemeNotify, payload),
-} satisfies Pick<AvePreloadApi, "getSettingsDefaults" | "openSettingsFile" | "pickSettingsDirectory" | "orchestrator" | "orchestratorSet" | "chatRoute" | "decisionModels" | "decisionModelAdd" | "decisionModelCheck" | "decisionModelRemove" | "getSettings" | "updateSettings" | "onSettingsUpdated" | "notifyPluginTheme">;
+} satisfies Pick<AvePreloadApi, "getSettingsDefaults" | "openSettingsFile" | "pickSettingsDirectory" | "orchestrator" | "orchestratorSet" | "safetyFilter" | "safetyFilterSet" | "heldResult" | "heldResultAnswer" | "chatRoute" | "decisionModels" | "decisionModelAdd" | "decisionModelCheck" | "decisionModelRemove" | "getSettings" | "updateSettings" | "onSettingsUpdated" | "notifyPluginTheme">;

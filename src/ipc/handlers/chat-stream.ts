@@ -328,6 +328,7 @@ export async function runStreamedTurn(
               : { executionPlan: meta.executionPlan }),
             ...(uiPayload === undefined ? {} : { uiPayload }),
             ...(meta.browserPreview === undefined ? {} : { browserPreview: meta.browserPreview }),
+            ...(meta.safetyFilter === undefined ? {} : { safetyFilter: meta.safetyFilter }),
           },
         });
       },

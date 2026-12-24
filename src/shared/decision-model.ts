@@ -19,8 +19,10 @@ export interface DecisionModelEntry {
   inputLimitBytes: number;
   /** Stated with the model. A loopback address is required but proves nothing: a server there can pass a model on to a service. */
   runsOnThisComputer: boolean;
-  /** When the user agreed that content may leave the computer for this model. */
+  /** When the user agreed that messages to judge may leave the computer for this model. */
   consentedAt?: string;
+  /** The same for tool results, which the safety filter reads. Neither agreement covers the other. */
+  resultsConsentedAt?: string;
 }
 
 export type DecisionFailureReason =
@@ -51,8 +53,8 @@ type DecisionModelRefusal =
 /** `tooSlow`: it works, but not within the time a message waits for it. */
 export interface DecisionModelCheck { latencyMs: number; tooSlow?: true }
 export type DecisionModelCheckResult = ({ ok: true } & DecisionModelCheck) | DecisionModelRefusal;
-/** What the page sends to add a model. `consent` is the user's answer to sending content to a service. */
-export type DecisionModelDraft = Pick<DecisionModelEntry, "ref" | "inputLimitBytes" | "runsOnThisComputer"> & { consent?: boolean };
+/** What the page sends to add a model. `consent` is the user's answer to sending the content of these `uses` to a service. */
+export type DecisionModelDraft = Pick<DecisionModelEntry, "ref" | "inputLimitBytes" | "runsOnThisComputer"> & { consent?: boolean; uses?: readonly DecisionUse[] };
 export type DecisionModelRemoveResult = DecisionModelsReadResult | DecisionModelRefusal;
 export type DecisionModelAddResult = ({ ok: true; models: DecisionModelEntry[] } & DecisionModelCheck) | DecisionModelRefusal;
 
@@ -85,22 +87,37 @@ export function hasLoopbackAddress(ref: DecisionModelRef): boolean {
   return isLoopbackUrlHostname(URL.parse(ref.route?.baseUrl ?? "")?.hostname ?? "");
 }
 
-/** Whether conversation content may be sent to the model. */
-export function mayReceiveContent({ ref, runsOnThisComputer, consentedAt }: DecisionModelEntry): boolean {
-  return consentedAt !== undefined || (runsOnThisComputer && hasLoopbackAddress(ref));
+/** What a request carries out of the conversation. `test` is the fixed question, which holds none of it. */
+export type DecisionUse = "message" | "tool-results";
+export type DecisionContent = DecisionUse | "test";
+
+/** Whether this content may be sent to the model. */
+export function mayReceiveContent({ ref, runsOnThisComputer, consentedAt, resultsConsentedAt }: DecisionModelEntry, content: DecisionContent = "message"): boolean {
+  if (runsOnThisComputer && hasLoopbackAddress(ref)) return true;
+  return (content !== "tool-results" && consentedAt !== undefined) || (content !== "message" && resultsConsentedAt !== undefined);
 }
+
+const isTime = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
 
 function normalizeEntry(value: unknown): DecisionModelEntry | undefined {
   if (!value || typeof value !== "object") return undefined;
-  const { ref, inputLimitBytes, runsOnThisComputer, consentedAt } = value as Record<string, unknown>;
+  const { ref, inputLimitBytes, runsOnThisComputer, consentedAt, resultsConsentedAt } = value as Record<string, unknown>;
   if (!isDecisionModelRef(ref) || !isDecisionInputLimit(inputLimitBytes)) return undefined;
   const entry: DecisionModelEntry = {
     ref,
     inputLimitBytes,
     runsOnThisComputer: runsOnThisComputer === true && hasLoopbackAddress(ref),
-    ...(typeof consentedAt === "string" && Number.isFinite(Date.parse(consentedAt)) ? { consentedAt } : {}),
+    ...(isTime(consentedAt) ? { consentedAt } : {}),
+    ...(isTime(resultsConsentedAt) ? { resultsConsentedAt } : {}),
   };
-  return mayReceiveContent(entry) ? entry : undefined;
+  return mayReceiveContent(entry, "test") ? entry : undefined;
+}
+
+/** The entry without one of its uses, or undefined when no other use holds it. */
+export function withoutUse(entry: DecisionModelEntry, use: DecisionUse, isOtherUseOn: boolean): DecisionModelEntry | undefined {
+  if (!isOtherUseOn) return undefined;
+  const { consentedAt, resultsConsentedAt, ...rest } = entry;
+  return normalizeEntry(use === "message" ? { ...rest, resultsConsentedAt } : { ...rest, consentedAt });
 }
 
 /** Keep only complete entries that may receive content, each model once. */

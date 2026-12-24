@@ -596,6 +596,8 @@ describe("preload contextBridge world shape lock", () => {
           ],
           "hasApiKey": "function",
           "hasWebApiKey": "function",
+          "heldResult": "function",
+          "heldResultAnswer": "function",
           "homeDocsStatus": "function",
           "installAppUpdate": "function",
           "installedContent": [
@@ -767,6 +769,8 @@ describe("preload contextBridge world shape lock", () => {
           "retryWorkStageOutput": "function",
           "runWorkBoardBriefing": "function",
           "runWorkBoardItem": "function",
+          "safetyFilter": "function",
+          "safetyFilterSet": "function",
           "savePersonaPrompt": "function",
           "sendRoutineRequest": "function",
           "setActiveSurface": "function",
