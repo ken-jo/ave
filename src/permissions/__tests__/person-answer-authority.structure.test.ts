@@ -587,7 +587,9 @@ describe("authority from a person's answer", () => {
     expect(guard !== undefined && plugin.end < guard.pos && guard.end <= issuance.pos).toBe(true);
     // Only the owner's rule for an extension page's own tool issues the grant without a person's answer.
     const texts = gate.statements.map((statement) => statement.getText());
-    expect(texts.find((text) => text.startsWith("const ownPageCall ="))).toMatch(/origin === "mcp-app" && [\s\S]*isOwnExtensionPageTool\(governedTool, \{ pluginId: pagePluginId, generationId: activeGeneration\.generationId \}\);$/);
+    expect(texts.find((text) => text.startsWith("const ownPageCall ="))?.replace(/\s+/g, " ")).toBe(
+      'const ownPageCall = origin === "mcp-app" && expectedGenerationId !== undefined && pagePluginId !== undefined'
+      + " && isOwnExtensionPageTool(governedTool, { pluginId: pagePluginId, generationId: activeGeneration.generationId });");
     expect(texts).toContain("const { answer, denialReason } = ownPageCall ? { answer: undefined, denialReason: undefined } : await askPerson();");
   });
 });
