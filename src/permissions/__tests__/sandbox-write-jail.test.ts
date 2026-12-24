@@ -1,6 +1,6 @@
 // Derive the canonical, deduplicated union of the plugin data root and allowed directories without invoking OS isolation.
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { join, sep } from "node:path";
 import { baseAllowedDirectories } from "../base-allowed-directories.js";
 import { containerShellAllowedDirectories, deriveSandboxWritePaths } from "../sandbox-write-jail.js";
@@ -85,6 +85,17 @@ describe("deriveSandboxWritePaths", () => {
       allowedDirectories: ["", cwd],
     });
     expect(result).toEqual([canonicalizePathForMatch(cwd)]);
+  });
+
+  it.skipIf(process.platform === "win32")("leaves out an allowed folder that was deleted, and takes it again once it is back", () => {
+    const [cwd, allowed] = [resources.makeTmpDir("ave-jail-cwd-"), resources.makeTmpDir("ave-jail-deleted-")];
+    const roots = () => deriveSandboxWritePaths({ allowedDirectories: [cwd, allowed] });
+    const both = [cwd, allowed].map((path) => canonicalizePathForMatch(path));
+    expect(roots()).toEqual(both);
+    rmSync(allowed, { recursive: true });
+    expect(roots()).toEqual(both.slice(0, 1));
+    mkdirSync(allowed);
+    expect(roots()).toEqual(both);
   });
 
   it("returns an empty set when no writable region is supplied", () => {
