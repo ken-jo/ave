@@ -154,10 +154,10 @@ describe("main window webview attach", () => {
     expect(guest.event.preventDefault).toHaveBeenCalledTimes(1);
   });
 
-  const installPartition = (setProxy: () => Promise<void>) => installHtmlPreviewPartitionBlock({ leaveOut: vi.fn() }, {
+  const installPartition = (setProxy: () => Promise<void>) => installHtmlPreviewPartitionBlock({ setOwnProxy: setProxy }, {
     fromPartition: () => ({
       webRequest: { onBeforeRequest: vi.fn() }, setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(),
-      setDevicePermissionHandler: vi.fn(), on: vi.fn(), setProxy,
+      setDevicePermissionHandler: vi.fn(), on: vi.fn(),
     }) as unknown as Electron.Session,
   });
   beforeEach(() => installPartition(async () => undefined));

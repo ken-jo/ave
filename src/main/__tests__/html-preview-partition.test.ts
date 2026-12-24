@@ -13,6 +13,7 @@ const mockRegisterPreloadScriptPlugin = vi.fn();
 const mockProtocolHandlePlugin = vi.fn();
 const mockRegisterPreloadScriptMcp = vi.fn();
 const mockProtocolHandleMcp = vi.fn();
+const setOwnProxy = vi.fn(async () => undefined);
 const mockSession = {
   webRequest: {
     onBeforeRequest: mockOnBeforeRequest,
@@ -22,7 +23,6 @@ const mockSession = {
   setPermissionCheckHandler: vi.fn(),
   setDevicePermissionHandler: vi.fn(),
   on: vi.fn(),
-  setProxy: vi.fn(async () => undefined),
 };
 const mockMcpSession = {
   webRequest: {
@@ -77,7 +77,7 @@ const invokeMcpHandler = (url: string) => invokeRegisteredHandler(mockOnBeforeRe
 describe("installHtmlPreviewPartitionBlock", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    void installHtmlPreviewPartitionBlock({ leaveOut: vi.fn() }, mockSessionApi);
+    void installHtmlPreviewPartitionBlock({ setOwnProxy }, mockSessionApi);
   });
 
   it("installs ONLY the strict inline-only gate on ave-render-html (no boot-time mcp-app install)", () => {
@@ -139,7 +139,7 @@ describe("installHtmlPreviewPartitionBlock", () => {
     expect(other.on).not.toHaveBeenCalled();
 
     // Neither is enough without the other.
-    expect(mockSession.setProxy).toHaveBeenCalledExactlyOnceWith({ proxyRules: "http://127.0.0.1:9", proxyBypassRules: "<-loopback>" });
+    expect(setOwnProxy).toHaveBeenCalledExactlyOnceWith(mockSession, { proxyRules: "http://127.0.0.1:9", proxyBypassRules: "<-loopback>" });
     expect(page.setWebRTCIPHandlingPolicy).toHaveBeenCalledExactlyOnceWith("disable_non_proxied_udp");
     expect(other.setWebRTCIPHandlingPolicy).not.toHaveBeenCalled();
   });

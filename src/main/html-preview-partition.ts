@@ -123,7 +123,7 @@ export function renderHtmlPartitionClosedOff(): boolean {
 }
 
 /** What a rendered page may do outside its own document: nothing. The per-server MCP app partitions have their own policy above. */
-export async function installHtmlPreviewPartitionBlock(proxySetting: Pick<DesktopProxy, "leaveOut">, sessionApi: SessionApi = getElectronSession()): Promise<void> {
+export async function installHtmlPreviewPartitionBlock(proxy: Pick<DesktopProxy, "setOwnProxy">, sessionApi: SessionApi = getElectronSession()): Promise<void> {
   closedOff = false;
   const ses = sessionApi.fromPartition(RENDER_HTML_PARTITION);
   installStrictInlineOnly(ses);
@@ -132,9 +132,8 @@ export async function installHtmlPreviewPartitionBlock(proxySetting: Pick<Deskto
   ses.setDevicePermissionHandler(() => false);
   ses.on("will-download", (event) => { event.preventDefault(); });
   // Rendered pages have connection settings of their own, whatever proxy is set in Ave.
-  proxySetting.leaveOut(ses);
   try {
-    await ses.setProxy({ proxyRules: "http://127.0.0.1:9", proxyBypassRules: "<-loopback>" });
+    await proxy.setOwnProxy(ses, { proxyRules: "http://127.0.0.1:9", proxyBypassRules: "<-loopback>" });
     closedOff = true;
   } catch (error) {
     log.error({ err: error }, "rendered pages stay closed: their session could not be cut off");
