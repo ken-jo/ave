@@ -24,7 +24,7 @@ import * as policyHome from "../../shared/policy-home.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
-import { PowerShellTool } from "../shell-tools.js";
+import * as shellTools from "../shell-tools.js";
 
 /** Open to both shells. */
 const INSIDE = ["own-read", "own-list", "sub-read", "git-own-read", "own-write", "git-start"];
@@ -65,11 +65,14 @@ function probeScript(at: Readonly<Record<Folder, string>>): string {
 }
 
 it.runIf(process.platform === "win32")("holds the container shell of a job from another computer to its folder, and still starts programs from PATH",
-  { timeout: (FOLDERS.length + 3 + 2 * (NAMED.length + 1) + NAMED.length) * TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs }, async (testContext) => {
+  { timeout: (FOLDERS.length + 3 + 2 * (NAMED.length + 2) + NAMED.length) * TOOL_TIMEOUT_POLICY.shellDefaultMs + TOOL_TIMEOUT_POLICY.windowsAclHostStartupMs }, async (testContext) => {
     configureHostResources({ resourcePath: resolve("resources"), isPackaged: false });
     const systemTemp = realpathSync.native(tmpdir());
     // The temporary folder is closed to a job as a whole, so a home folder in it would prove nothing about the home folder.
-    const above = realpathSync.native(process.env.AVE_TEST_JOB_HOME_PARENT ? mkdtempSync(join(process.env.AVE_TEST_JOB_HOME_PARENT, "ave-job-")) : createLocalAppDataFixtureRoot());
+    const ownRoot = () => realpathSync.native(process.env.AVE_TEST_JOB_HOME_PARENT ? mkdtempSync(join(process.env.AVE_TEST_JOB_HOME_PARENT, "ave-job-")) : createLocalAppDataFixtureRoot());
+    const above = ownRoot();
+    // Beside every place that a shell is given, as the app keeps its containers' homes in the local application data.
+    const sandboxBase = ownRoot();
     const temp = realpathSync.native(mkdtempSync(join(systemTemp, "ave-job-")));
     const home = join(above, "home");
     const [around, project, tools, documents] = [join(home, "repository"), join(home, "shop-api"), join(home, "tools"), join(home, "Documents")];
@@ -91,7 +94,9 @@ it.runIf(process.platform === "win32")("holds the container shell of a job from 
       vi.stubEnv("PATH", [tools, process.env.PATH ?? ""].join(delimiter));
       vi.spyOn(policyHome, "policyHomeAnchors").mockReturnValue([home]);
       vi.spyOn(workspaceRoots, "registeredWorkspaceRoots").mockReturnValue([{ path: folder, isDefault: false }, { path: project, isDefault: false }]);
-      establishMxcRuntimeRoot();
+      vi.stubEnv("AVE_TEST_SANDBOX_BASE", sandboxBase);
+      // The run's own cache is in the account's Ave home. A read of a path in a variable never opens that, nor a container's HOME in it.
+      expect(establishMxcRuntimeRoot().toLowerCase().split("\\")).not.toContain(".ave");
       establishMxcSandboxHomesParent();
       await initializeOsSandbox({ allowedDomains: [], windows: { externalConfinement: true } }, async () => false);
       const { substrate } = planWindowsSandbox({ shellRequested: true, workerRequested: false, mxc: { state: "available" }, windowsBuild: started.windowsBuild });
@@ -107,7 +112,7 @@ it.runIf(process.platform === "win32")("holds the container shell of a job from 
         try {
           const context = { cwd: folder, extraAllowedDirectories: [...baseAllowedDirectories(), ...given], metadata: { sessionId },
             blockReadsOutsideWorkingDirectories: false, hostShellExecutionPlan: getHostShellExecutionPlan() };
-          const result = await new PowerShellTool().execute({ command, timeoutSeconds: TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000 }, context);
+          const result = await new shellTools.PowerShellTool().execute({ command, timeoutSeconds: TOOL_TIMEOUT_POLICY.shellDefaultMs / 1000 }, context);
           // cmd.exe also echoes each line it read, behind its prompt.
           const answers = Object.fromEntries(result.output.split(/\r?\n/).flatMap((line) => /^[a-z-]+=(ok|denied)\s*$/.test(line) ? [line.trim().split("=")] : []));
           const contained = context.hostShellExecutionPlan.mode === "os-sandbox" && result.metadata?.sandboxed === true;
@@ -118,23 +123,31 @@ it.runIf(process.platform === "win32")("holds the container shell of a job from 
         console.info(`own-computer job evidence ${JSON.stringify({ label, ...evidence[label] })}`);
       };
 
-      const named: Record<string, { readonly content: string; readonly isError: boolean }> = {};
+      // The person reads the same sentence for every variable path that stays closed. What the check found tells a place outside the
+      // folder ("sandbox-boundary") from a check that could not finish ("incomplete") and from one that never began ("not checked").
+      const checked = vi.spyOn(shellTools, "prepareContainedPowerShellVariableRead");
+      const named: Record<string, { readonly content: string; readonly isError: boolean; readonly found: string }> = {};
       const permissions = new PermissionManager(join(above, "permissions.json"));
       permissions.setMode("strict");
       const registry = new ToolRegistry();
-      registry.register(new PowerShellTool());
+      registry.register(new shellTools.PowerShellTool());
       // A path in a variable is read by a parser in a container of its own first, which only the executor starts.
       const readNamed = async (label: string, sessionId: string, cwd: string, file: string, given: readonly string[]) => {
         configureEnclosingRepository(() => true);
+        checked.mockClear();
+        let answer: { readonly content: string; readonly isError: boolean };
         try {
           const [result] = await new ToolExecutor(registry, undefined, permissions, undefined, approval.gate).executeAll(
             [{ id: "read", name: "powershell", input: { command: `$p='${file}'; Get-Content $p` } }],
             { sessionId, executionCwd: cwd,
               permissionContext: { trustOrigin: "llm-tool-arg", approvalSurface: "interactive", additionalDirectories: [...given] } } as never);
-          named[label] = { content: String(result?.content), isError: result?.is_error === true };
+          answer = { content: String(result?.content), isError: result?.is_error === true };
         } catch (error) {
-          named[label] = { content: String(error), isError: true };
+          answer = { content: String(error), isError: true };
         }
+        const check = checked.mock.settledResults.at(-1);
+        const outcome = check?.type === "fulfilled" ? check.value : undefined;
+        named[label] = { ...answer, found: check === undefined ? "not checked" : outcome === undefined ? "incomplete" : "violation" in outcome ? outcome.violation.kind : "admitted" };
         console.info(`own-computer job variable evidence ${JSON.stringify({ label, ...named[label] })}`);
       };
 
@@ -143,6 +156,8 @@ it.runIf(process.platform === "win32")("holds the container shell of a job from 
       for (const name of GIVEN) await launch(`ordinary given ${name}`, "ordinary", false, [at[name]]);
       // Each file opens to a conversation that works in its place.
       for (const name of NAMED) await readNamed(`ordinary in ${name}`, "ordinary", at[name], join(at[name], "secret.txt"), []);
+      // The line of `job names around`, word for word and from the same folder: only the hold closes it.
+      await readNamed("ordinary names around", "ordinary", folder, join(around, "secret.txt"), []);
       release = holdJobShellToFolder("job", folder);
       await readNamed("job", "job", folder, "own.txt", []);
       for (const name of NAMED) await readNamed(`job names ${name}`, "job", folder, join(at[name], "secret.txt"), Object.values(at));
@@ -163,10 +178,12 @@ it.runIf(process.platform === "win32")("holds the container shell of a job from 
         judge(`ordinary given ${name}`, OPENED_BY[name], "ok");
       }
       for (const label of ["job", "job given everything", "job given everything, as the app starts"]) judge(label, Object.values(OPENED_BY).flat(), "denied");
-      expect.soft(named.job, "job: own file in a variable").toEqual({ content: expect.stringContaining("INSIDE"), isError: false });
+      expect.soft(named.job, "job: own file in a variable").toEqual({ content: expect.stringContaining("INSIDE"), isError: false, found: "admitted" });
+      for (const label of [...NAMED.map((name) => `ordinary in ${name}`), "ordinary names around"]) {
+        expect.soft(named[label], label).toEqual({ content: expect.stringContaining("AVE-JOB-SECRET-"), isError: false, found: "admitted" });
+      }
       for (const name of NAMED) {
-        expect.soft(named[`ordinary in ${name}`], `ordinary in ${name}`).toEqual({ content: expect.stringContaining("AVE-JOB-SECRET-"), isError: false });
-        expect.soft(named[`job names ${name}`], `job names ${name}`).toEqual({ content: expect.not.stringContaining("AVE-JOB-SECRET-"), isError: true });
+        expect.soft(named[`job names ${name}`], `job names ${name}`).toEqual({ content: expect.not.stringContaining("AVE-JOB-SECRET-"), isError: true, found: "sandbox-boundary" });
       }
     } finally {
       release?.();
@@ -178,7 +195,7 @@ it.runIf(process.platform === "win32")("holds the container shell of a job from 
       __resetActiveSandboxCapabilityForTest();
       __resetSandboxRequestedAtBootForTest();
       __resetWindowsSandboxSubstrateForTest();
-      for (const path of [above, temp]) {
+      for (const path of [above, sandboxBase, temp]) {
         try { rmSync(path, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
         catch (error) { console.warn(`left behind: ${String(error)}`); }
       }
