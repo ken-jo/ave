@@ -711,11 +711,14 @@ type AbsenceRequest =
   | { purpose: "release-retained"; retiring: readonly RetiredPayload[]; settings?: MarketplaceContentSelection }
   | { purpose: "absence" | "inventory" | "prune" | "sweep" | "migration"; retiring?: readonly RetiredPayload[]; settings?: MarketplaceContentSelection; retainedOAuth?: boolean };
 
+/** Files no install can depend on: what an interrupted atomic write leaves (stagedName, writeFileAtomic), and what file managers add. */
+const STRAY_FILE = /^(?:\..+\.\d+\.[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.tmp|.+\.[0-9a-f]{32}\.tmp|\.DS_Store|desktop\.ini|Thumbs\.db)$/u;
+
 function directoryEntries(path: string) {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) return [];
   if (!stat.isDirectory()) throw new Error("Content evidence path is not a directory");
-  return readdirSync(path, { withFileTypes: true });
+  return readdirSync(path, { withFileTypes: true }).filter((entry) => !entry.isFile() || !STRAY_FILE.test(entry.name));
 }
 
 /**
