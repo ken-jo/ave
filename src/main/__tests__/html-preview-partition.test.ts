@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { mcpAppPartitionName, MCP_APP_PARTITION_PREFIX } from "../../shared/mcp-app-partition.js";
 import {
@@ -222,4 +223,11 @@ describe("installMcpAppPartitionPolicy (#885 b1 — lazy per-server partition po
     expect(partitions).toContain(mcpAppPartitionName("srv-y"));
     expect(mcpAppPartitionName("srv-x")).not.toBe(mcpAppPartitionName("srv-y"));
   });
+});
+
+// Read as source: importing the main entry starts the app.
+it("locks a rendered page's guest when it is created, before the rules of the other guests", () => {
+  const source = readFileSync("src/main.ts", "utf-8");
+  const created = source.slice(source.indexOf('app.on("web-contents-created"'));
+  expect(created.slice(0, created.indexOf('contents.on("will-navigate"'))).toContain("if (lockRenderHtmlGuest(contents)) return;");
 });

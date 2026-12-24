@@ -945,11 +945,9 @@ mount and forwards theme and terminal font changes on `ave:dock:theme`. MCP app 
 from the theme already written to `:root` (`appliedTheme` / `appliedRevision`),
 so an app never receives one theme's shell with another theme's tokens. An open
 HTML preview is a snapshot: it keeps the theme it was created with, and the next
-preview uses the current theme. Its LLM HTML runs in an opaque-origin sandboxed
-`iframe srcdoc`, often with scripts disabled. The host cannot restyle that document
-by setting variables on the frame or by reaching into it. Live updates would need
-a message receiver inside the document, which the scripts-disabled path cannot
-run. Reloading the preview would discard the document's state.
+preview uses the current theme. Its LLM HTML runs in a sandboxed `<webview>` guest
+of its own, which the host does not reach into. Reloading the preview would
+discard the document's state.
 
 MCP servers are treated as external tool providers. Their tools are normalized
 into the same registry and are subject to the same permission and audit
