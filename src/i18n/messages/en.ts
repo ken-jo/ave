@@ -930,6 +930,7 @@ export const en = {
   "be_conversationLoop.endedAfterRepeatedRefusals": "I stopped here: the same {name} call was refused {count} times because nobody could approve it. What I did before stands; the refused step is still open and needs a person or a saved rule.",
   "be_conversationLoop.toolRoundLimitExceeded": "(Tool execution round limit exceeded)",
   "be_conversationLoop.toolCallInvalidArguments": "The arguments for this call were not a valid JSON object, so it was not executed. Send the call again with the whole argument object in one piece. What arrived was: {excerpt}",
+  "be_conversationLoop.toolCallCutOff": "Your answer reached the output limit before this call was complete, so it was not executed. Send a shorter call, or split the work into several smaller calls.",
   "be_conversationLoop.nonKeyboardSlashCommandBlocked": "Slash commands from non-keyboard sources are not executed.",
   "be_conversationLoop.cmdNewConversation": "Starting a new conversation.",
   "be_conversationLoop.cmdRememberUsage": "Usage: /remember <content to remember>",
