@@ -2531,7 +2531,6 @@
     "src/ui/renderer/dialogs/__tests__/AgentPluginPromptArgsDialog.test.tsx": 52,
     "src/ui/renderer/dialogs/__tests__/McpPromptArgsDialog.test.tsx": 155,
     "src/ui/renderer/dialogs/__tests__/McpResourceTemplateDialog.test.tsx": 150,
-    "src/ui/renderer/dialogs/__tests__/PluginBackgroundEffectsPrompt.test.tsx": 943,
     "src/ui/renderer/dialogs/__tests__/RecentlyDeniedDialog.test.tsx": 43,
     "src/ui/renderer/hooks/__tests__/browser-preview-scheduler.test.ts": 23,
     "src/ui/renderer/hooks/__tests__/model-card-choices.test.ts": 69,
