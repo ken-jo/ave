@@ -4,9 +4,12 @@ import { connect } from "node:net";
 import { join } from "node:path";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../__tests__/support/committed-ave-home.js";
+import { fakeNgrok } from "../../__tests__/support/fake-ngrok.js";
+import { processIsRunning } from "../../__tests__/support/process-is-running.js";
 import type { SecretStore } from "../../lib/protected-secret-store.js";
 import { addAllowedDirectoryPersist, beginWorkspaceRootRemovalPersist, removeAllowedDirectoryPersist } from "../../permissions/permission-settings-store.js";
 import { aveHome } from "../../shared/ave-home.js";
+import { _startNgrokTunnelForTest, stopNgrokTunnel } from "../ngrok-tunnel.js";
 import { OWN_COMPUTER_UNUSED_LIMIT_MS } from "../own-computer-receiver.js";
 import { createOwnComputerTunnel, type OwnComputerTunnelHost } from "../own-computer-tunnel.js";
 import { TUNNEL_MESSAGE_MAX_BYTES } from "../own-computer-tunnel-messages.js";
@@ -369,12 +372,44 @@ describe("the time the way is open", () => {
     const opening = late.open(1);
     expect(late.state().state).toBe("opening");
     await vi.waitFor(() => expect(finish).toHaveLength(1));
-    const closing = Promise.all([late.close(), late.close()]).then(() => { expect(late.stop).toHaveBeenCalledOnce(); });
+    const closing = Promise.all([late.close(), late.close()]);
     finish[0]?.();
     await closing;
     await expect(opening).resolves.toEqual({ code: "start-failed" });
-    expect(late.stop).toHaveBeenCalledOnce();
+    // Once to end the start, and once more for what came up after that.
+    expect(late.stop).toHaveBeenCalledTimes(2);
     expect(late.state().state).toBe("closed");
+  });
+
+  it("asks for no tunnel when the person gives up before that", async () => {
+    const start = vi.fn<OwnComputerTunnelHost["start"]>(() => new Promise(() => undefined));
+    const early = instance("early", start);
+    const opening = early.open(1);
+    await early.close();
+    await opening;
+    expect(start).not.toHaveBeenCalled();
+    expect(early.state()).toMatchObject({ state: "closed", failure: null });
+  });
+
+  it("ends a start that never answers at once, and ngrok is free for the next opening and for a share", async () => {
+    const silent = await fakeNgrok({ opens: false, startTimeoutMs: 60_000 });
+    const answering = await fakeNgrok();
+    let program = silent.program;
+    const office = instance("office", ({ port }) => _startNgrokTunnelForTest(program, { port, feature: "worker-link" }));
+    office.stop.mockImplementation(() => stopNgrokTunnel("worker-link"));
+    const opening = office.open(1);
+    const { pid } = await vi.waitFor(() => silent.seen(), 15_000);
+    const from = performance.now();
+    await office.close();
+    expect(performance.now() - from).toBeLessThan(5_000);
+    expect(office.state()).toMatchObject({ state: "closed", failure: null });
+    await opening;
+    expect(processIsRunning(pid)).toBe(false);
+    program = answering.program;
+    await expect(office.open(1)).resolves.toBeNull();
+    await office.close();
+    const share = await _startNgrokTunnelForTest(answering.program, { port: 41_234, feature: "artifact-share" });
+    await share.stop();
   });
 
   it("ends when the app quits", async () => {

@@ -119,7 +119,11 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, paire
   const openWay = () => opening || closing || isCloseFailed ? null : way;
 
   const end = async () => {
-    await opening;
+    if (opening) {
+      // A start that hangs would run out its time first. Whether the tunnel is gone is asked again below.
+      await host.stop().catch(() => undefined);
+      await opening;
+    }
     isCloseFailed = way !== null && !await way.close();
     if (!isCloseFailed) way = null;
     closing = null;
@@ -157,6 +161,7 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, paire
     };
     // Before the start: one that fails can leave a tunnel that leads to this port.
     way = opened;
+    if (closing) throw new Error("given-up");
     const tunnel = await host.start({ port: ingress.port });
     const origin = tunnelOrigin(tunnel.publicBaseUrl);
     const ended = () => { if (way === opened) void close(); };
