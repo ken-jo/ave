@@ -7,7 +7,11 @@ export const repositoryMarkers = (bare: boolean): readonly string[] => bare ? ["
 /** Whether this host folder has no repository of its own. A repository above it does not count; anything that cannot be read does. */
 export function hostFolderHoldsNoRepository(folder: string, bare: boolean): boolean {
   return repositoryMarkers(bare).every((name) => {
-    try { lstatSync(join(folder, name)); return false; }
-    catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
+    return hostPathIsAbsent(join(folder, name));
   });
+}
+
+export function hostPathIsAbsent(path: string): boolean {
+  try { lstatSync(path); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
 }

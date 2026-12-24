@@ -1,4 +1,4 @@
-import { hostFolderHoldsNoRepository } from "./new-repository.js";
+import { hostFolderHoldsNoRepository, hostPathIsAbsent } from "./new-repository.js";
 import type { WindowsNativeInvocation } from "./windows-native-invocation.js";
 import { isStageReportFailureTool } from "../shared/workflow-template-types.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
@@ -289,6 +289,8 @@ export interface PermissionCheckContext {
   guestCwd?: string;
   /** What the guest itself showed about the folders in which the command creates a repository. */
   guestHoldsNoRepository?: (folder: string, bare: boolean) => boolean;
+  /** Whether the guest showed that nothing lies at a path the command checks out. */
+  guestPathIsAbsent?: (path: string) => boolean;
   /** Filled by the check: the control folders of new repositories that this one isolated command may create. */
   newRepositories?: { controls: readonly string[] };
   // Host-only bound native execution; JSON and terminal callers cannot issue it.
@@ -422,6 +424,7 @@ export interface ReviewerDispatchResult {
 
 type ReviewerAssessmentResult = Omit<ReviewerDispatchResult, "judge">;
 const CONTAINED_REPOSITORY_CREATION_REASON = "The isolated shell cannot create a git repository (git init or git clone). Resend with executionMode: \"host\" and a justification.";
+const CONTAINED_REPOSITORY_SETTINGS_REASON = "The isolated shell cannot change a git repository's settings (git config, git push -u, renaming or tracking a branch), because it keeps them read-only. Resend with executionMode: \"host\" and a justification.";
 const CONTAINED_CLONE_INTO_FOLDER_REASON = "The isolated shell cannot clone into the working folder itself, because it holds protected names there and the folder is never empty. Clone into a new subfolder, or resend with executionMode: \"host\" and a justification.";
 const REVIEWER_RECONFIGURATION_ERROR = "Permission reviewer reconfiguration did not complete; automatic review is unavailable.";
 
@@ -2386,13 +2389,18 @@ export class PermissionManager {
     const isolationHoldsRepositories = shellExecution.runsSandboxed && (process.platform === "win32" || ruleSubject?.dialect === "powershell");
     const holdsNoRepository = this.modeFor(context) !== "allow" ? undefined : context.guestCwd !== undefined ? context.guestHoldsNoRepository
       : isolationHoldsRepositories ? undefined : hostFolderHoldsNoRepository;
+    // Allow mode does everyday git work in an existing repository without asking (owner decision 2026-12-24). An isolated command cannot write its settings.
+    const heldSettings: string[] = [];
+    const everydayGit = { allowed: this.modeFor(context) === "allow", environment: shellExecution.environmentSnapshot ?? {},
+      settings: brokerGuestRoute || !shellExecution.runsSandboxed, onHeldSettings: (control: string) => { heldSettings.push(control); },
+      absent: brokerGuestRoute ? context.guestPathIsAbsent ?? (() => false) : hostPathIsAbsent };
     // A confirmed broker guest route resolves drive-less operands as guest (Linux) paths. Host routes, and any substrate the live broker does not confirm, keep host semantics and the unchanged floor.
     const shellPaths = !shellInspectionExhausted && command !== undefined && analysisCwd !== undefined && ruleSubject?.dialect === "bash"
-      ? inspectShellPermissionPaths(command, analysisCwd, { dialect: ruleSubject.dialect, environment: shellExecution.environmentSnapshot ?? {}, holdsNoRepository,
+      ? inspectShellPermissionPaths(command, analysisCwd, { dialect: ruleSubject.dialect, environment: shellExecution.environmentSnapshot ?? {}, holdsNoRepository, everydayGit,
           ...(brokerGuestRoute ? { guestPosixPaths: true as const, guestCwd: analysisCwd } : { windowsNativeInvocation: context.windowsNativeInvocation }) }, parsed, cwdBatch?.observeDirectory) : undefined;
     const powerShellPaths = (!shellInspectionExhausted || pathsReadable) && command !== undefined && ruleSubject?.dialect === "powershell" && analysisCwd !== undefined
       ? inspectPowerShellPermissionPaths(containedReadAnalysis ?? parsedPowerShell ?? command, analysisCwd, shellExecution.environmentSnapshot ?? {}, undefined,
-        { inspectHostFiles: !brokerGuestRoute, holdsNoRepository, windowsNativeInvocation: brokerGuestRoute ? undefined : context.windowsNativeInvocation }) : undefined;
+        { inspectHostFiles: !brokerGuestRoute, holdsNoRepository, everydayGit, windowsNativeInvocation: brokerGuestRoute ? undefined : context.windowsNativeInvocation }) : undefined;
     if (context.newRepositories) context.newRepositories.controls = shellExecution.runsSandboxed && shellPaths?.unknownProtectedWrite === undefined ? shellPaths?.newRepositories ?? [] : [];
     const shellAnalysisLimited = context.shellAnalysisLimited === true || floor?.code === "shell-analysis-limit" || shellInspectionExhausted ||
       shellPaths?.unproven?.kind === "analysis-limit" || powerShellPaths?.evidenceLimitExceeded === true;
@@ -2407,6 +2415,10 @@ export class PermissionManager {
     if (process.platform === "linux" && shellExecution.runsSandboxed && !brokerGuestRoute && context.disposableSubstrate === undefined
       && shellPaths?.clonedInto?.some((folder) => folder === analysisCwd || shellExecution.allowedDirectories?.includes(folder))) {
       admissionDenial ??= { code: "contained-host-required", reason: CONTAINED_CLONE_INTO_FOLDER_REASON };
+    }
+    // The isolation keeps the settings of the repositories in its write folders read-only in every mode.
+    if (context.disposableSubstrate === undefined && heldSettings.some((control) => [analysisCwd, ...(shellExecution.allowedDirectories ?? [])].some((folder) => folder !== undefined && isPathAllowed(control, { directories: [folder] })))) {
+      admissionDenial ??= { code: "contained-host-required", reason: CONTAINED_REPOSITORY_SETTINGS_REASON };
     }
     if (unknownProtectedWrite) floor ??= { code: "protected-path", reason: unknownProtectedWrite };
     const hostBoundWriteTargets = shellExecution.environmentSnapshot !== undefined && shellPaths?.resolvedWriteTargetsOnly === true;
