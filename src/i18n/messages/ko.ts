@@ -1089,7 +1089,6 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_executor.answerQuestionChanged": "답한 뒤 질문이 바뀌었습니다. 새 질문을 보려면 다시 실행하세요.",
   "be_executor.approvalGateError": "[승인 오류] 도구 '{name}' — 승인 게이트 내부 오류: {error}",
   "be_executor.approvalDeniedByUser": "[승인 거부] 도구 '{name}' — 사용자가 실행을 거부했습니다. 다시 시도하거나 다른 방법으로 같은 결과를 만들지 말고, 거부되었다고 사용자에게 알린 뒤 답을 기다리세요.",
-  "be_executor.unansweredEarlierInTurn": "이 {name} 호출은 승인할 사람이 없어 이번 턴에서 이미 거부되었습니다. 다시 보내지 말고 다른 방법으로 하거나 무엇이 부족한지 말하세요.",
   "be_executor.approvalDeniedEarlierInTurn": "[승인 거부] 사용자가 이번 턴에서 이 {name} 호출을 이미 거부했습니다. 멈추세요. 다시 시도하거나 다른 방법으로 같은 결과를 만들지 말고, 거부되었다고 사용자에게 알린 뒤 답을 기다리세요.",
   "be_executor.approvalRejectedByHost": "[호스트가 승인 차단] 도구 '{name}'을 실행하지 않았습니다: {reason}",
   "be_executor.approvalHostRejectedReason": "호스트가 승인 요청을 검증하거나 전달할 수 없었습니다. 사용자 거부를 받은 것은 아닙니다.",

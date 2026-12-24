@@ -193,7 +193,7 @@ import {
 // invocation-authorization.ts. The shared initial state and abort terminal
 // live in invocation-context.ts.
 import { createInvocationContext, returnUserAbort } from "./pipeline/invocation-context.js";
-import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn, noteUnansweredInTurn, unansweredEarlierInTurn } from "./pipeline/turn-denials.js";
+import { deniedCallKey, deniedEarlierInTurn, noteDeniedInTurn, noteUnansweredInTurn } from "./pipeline/turn-denials.js";
 import type { RationaleHostRuntime } from "./pipeline/rationale-orchestrator.js";
 import type { RationaleExecutorControlOutcome } from "./pipeline/rationale-pr1-contract.js";
 import {
@@ -720,19 +720,6 @@ async function runToolInvocationAttempt(
       return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: t("be_executor.toolNotFound", { name: toolUse.name }), is_error: true, hostRefused: true, durationMs });
     }
     governedTool = tool.operationPolicy !== undefined;
-    // Refused earlier in this turn because nobody could approve it, and still nobody can: the same answer again, without a new check.
-    const nobodyThere = permissionContext?.headless === true || permissionContext?.approvalSurface === "unavailable"
-      || services.approvalGate?.hasToolApprovalRecipient?.(sessionId) === false;
-    if (boundAction === undefined && nobodyThere && unansweredEarlierInTurn(tool.source, toolUse, executionCwd) > 0) {
-      const durationMs = Date.now() - startTime;
-      const message = t("be_executor.unansweredEarlierInTurn", { name: toolUse.name });
-      emitToolStart(callbacks, toolUse.name, toolUse.input, meta);
-      callbacks?.onToolEnd?.(toolUse.name, message, true, { ...meta, hostDenial: "no-approver", hostDenialReason: "no-approver" }, undefined, durationMs);
-      await auditCurrentToolCall(sessionId, toolUse.name, tool.source, trustFromSource(tool.source), toolUse.input, message, true, startTime,
-        { ...refusal(message, HOST_PROVENANCE), reasonCode: "no-approver" }, Infinity, permissionContext, tool.category, executionCwd);
-      return withHostShellExecutionPlan({ tool_use_id: toolUse.id, content: message, is_error: true, hostRefused: true, refusedBeforeRun: true,
-        unansweredRefusals: noteUnansweredInTurn(tool.source, toolUse, executionCwd), durationMs });
-    }
     let generationAccess: ReturnType<
       InvocationRunnerServices["pluginGenerationAccessProvider"]
     >;

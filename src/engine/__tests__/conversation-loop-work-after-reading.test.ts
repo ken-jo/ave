@@ -247,7 +247,8 @@ describe("work after reading a file", () => {
     expect(requestAndWait).not.toHaveBeenCalled();
   });
 
-  it("answers a repeated refused call without a new check and ends the turn at the third", async () => {
+  it("ends the turn at the third identical refusal while nothing could change in between", async () => {
+    const look = () => call("local_probe");
     const same = () => call("write_probe", { note: "same" });
     const run = async (rounds: StreamEvent[][]) => {
       const loop = makeLoop([call("web_fetch"), READ, ...rounds, END], { approvalSurface: "unavailable" });
@@ -256,18 +257,26 @@ describe("work after reading a file", () => {
       check.mockClear();
       const result = await turn(loop, "update the notes", { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() });
       onTestFinished(() => check.mockRestore());
-      const refused = loop.getHistory().getMessages().filter((row) => row.role === "tool_result").map((row) => String(row.content)).filter((text) => text.includes("Nobody can approve") || text === t("be_executor.unansweredEarlierInTurn", { name: "write_probe" }));
+      const refused = loop.getHistory().getMessages().filter((row) => row.role === "tool_result").map((row) => String(row.content)).filter((text) => text.includes("write_probe") && text.includes("Nobody can approve"));
       return { result, refused, checks: check.mock.calls.filter(([name]) => name === "write_probe").length, last: loop.getHistory().getMessages().at(-1) };
     };
     const ended = await run([same(), same(), same(), same(), same()]);
-    expect(ended.checks).toBe(1);
+    expect(ended.checks).toBe(3);
     expect(ended.refused).toHaveLength(3);
-    expect(ended.refused[1]).toBe(t("be_executor.unansweredEarlierInTurn", { name: "write_probe" }));
     expect(ended.result).toMatchObject({ stopReason: "end_turn", text: t("be_conversationLoop.endedAfterRepeatedRefusals", { name: "write_probe", count: 3 }) });
     expect(ended.last).toMatchObject({ role: "assistant", content: ended.result.text });
     // Another call in between, or other arguments, is not the same call.
     const goesOn = await run([same(), call("write_probe", { note: "other" }), same()]);
     expect(goesOn.result).toMatchObject({ stopReason: "end_turn", text: "done" });
-    expect(goesOn.checks).toBe(2);
+    expect(goesOn.checks).toBe(3);
+    // A read changes nothing; once a file was written, the same call may be decided otherwise and is counted anew.
+    expect((await run([same(), look(), same(), look(), same(), same()])).refused).toHaveLength(3);
+    const hook = () => call("write_file", { path: ".git/hooks/pre-commit", content: "x" });
+    const loop = makeLoop([hook(), hook(), WRITE, hook(), hook(), END], { approvalSurface: "unavailable" });
+    loop.deps.permissionManager?.setMode("allow");
+    const afterChange = await turn(loop, "update the notes", { inputOrigin: "user-keyboard", unattendedAuthority: issueUnattendedTurnAuthority() });
+    expect(await written()).toBe("written");
+    expect(afterChange).toMatchObject({ stopReason: "end_turn", text: "done" });
+    expect(afterChange.toolCalls.filter(({ result }) => result.includes("Nobody can approve"))).toHaveLength(4);
   });
 });

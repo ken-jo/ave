@@ -65,7 +65,7 @@ import { isHostExitAbort } from "./turn-journal.js";
 import { HOST_EXIT_INTERRUPTION } from "../../memory/session-turn-journal.js";
 import { GUIDE_JOINED_MAX_CHARS, mergeGuidanceApprovalReasonPrefixes } from "./guidance-limits.js";
 import { isStagedTurnSource, parseStagedEnvelope } from "../../shared/staged-origins.js";
-import { clearTurnDenials, UNANSWERED_REPEAT_LIMIT } from "../../tools/pipeline/turn-denials.js";
+import { clearTurnDenials, clearUnansweredInTurn, UNANSWERED_REPEAT_LIMIT } from "../../tools/pipeline/turn-denials.js";
 import { t } from "../../i18n/index.js";
 import { createLogger } from "../../lib/logger.js";
 import { MAX_TOOL_CALLS_PER_ROUND } from "../../shared/subagent-policy.js";
@@ -2314,7 +2314,10 @@ export async function queryLoop(
           stopReason: "interrupted",
         });
       }
-      const repeated = toolResults.findIndex((result) => (result.unansweredRefusals ?? 0) >= UNANSWERED_REPEAT_LIMIT);
+      const changedSomething = toolResults.some((result, index) => result.hostRefused !== true
+        && self.deps.toolRegistry.findByName(toolUsesForExecutor[index]?.name ?? "")?.category !== "read");
+      if (changedSomething) clearUnansweredInTurn();
+      const repeated = changedSomething ? -1 : toolResults.findIndex((result) => (result.unansweredRefusals ?? 0) >= UNANSWERED_REPEAT_LIMIT);
       if (repeated >= 0 && self.guidanceQueue.length === 0) {
         decide({ kind: "early_exit", branch: "repeated-refusal", data: { assistantRoundsRun, toolCalls: allToolCalls.length } });
         const text = t("be_conversationLoop.endedAfterRepeatedRefusals", { name: toolUsesForExecutor[repeated]!.name, count: UNANSWERED_REPEAT_LIMIT });

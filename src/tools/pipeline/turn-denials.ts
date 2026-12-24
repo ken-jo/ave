@@ -1,5 +1,5 @@
-/** Calls refused in the current turn: by the user, or because nobody could approve them. A later identical call in the same turn is refused
- * without a new card or check; a new turn, or a message delivered into the running turn, starts empty. */
+/** Calls refused in the current turn. One the user denied is refused again without a new card. One nobody could approve is checked anew each time
+ * and only counted. A new turn, or a message delivered into the running turn, starts empty. */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
@@ -67,14 +67,16 @@ export function clearTurnDenials(): void {
 const unansweredCallKey = (source: string, call: { name: string; input: Record<string, unknown> }, cwd: string): string =>
   `${deniedCallKey({ source, toolName: call.name, input: call.input, pathFields: [], cwd, canonicalTargets: [] })}:${cwd}`;
 
-/** How often this exact call was refused in this turn because nobody could approve it. */
-export function unansweredEarlierInTurn(...call: Parameters<typeof unansweredCallKey>): number {
-  return turnDenials.getStore()?.unanswered.get(unansweredCallKey(...call)) ?? 0;
+/** Record one more refusal of this exact call for want of an approver and return how many there are since something could last change. */
+export function noteUnansweredInTurn(...call: Parameters<typeof unansweredCallKey>): number {
+  const key = unansweredCallKey(...call);
+  const counts = turnDenials.getStore()?.unanswered;
+  const count = (counts?.get(key) ?? 0) + 1;
+  counts?.set(key, count);
+  return count;
 }
 
-/** Record one more such refusal and return how many there are now. */
-export function noteUnansweredInTurn(...call: Parameters<typeof unansweredCallKey>): number {
-  const count = unansweredEarlierInTurn(...call) + 1;
-  turnDenials.getStore()?.unanswered.set(unansweredCallKey(...call), count);
-  return count;
+/** A call that can change something ran, so the next check may decide otherwise: count from the start. */
+export function clearUnansweredInTurn(): void {
+  turnDenials.getStore()?.unanswered.clear();
 }

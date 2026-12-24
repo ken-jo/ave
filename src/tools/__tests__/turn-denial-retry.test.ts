@@ -210,8 +210,7 @@ describe("a write the user denied in this turn", () => {
         const before = await call("write_file", { path, content: "denied\n" }, { headless: true });
         await write(path);
         const after = await call("write_file", { path, content: "denied\n" }, { headless: true });
-        expect(before.content).toContain("Nobody can approve this request");
-        expect(after.content).toBe(t("be_executor.unansweredEarlierInTurn", { name: "write_file" }));
+        expect(after.content).toBe(before.content);
         expect(after.content).not.toBe(retryRefusal);
       });
       expect(requestAndWait).toHaveBeenCalledTimes(1);
