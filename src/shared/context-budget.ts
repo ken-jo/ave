@@ -455,6 +455,9 @@ export function resolveReasoningSupport(params: {
 export interface RouteModelCapabilities extends RouteInputModalities {
   readonly toolCall?: ResolvedToolCallSupport;
   readonly reasoning?: ResolvedReasoningSupport;
+  /** The endpoint's list states that the model answers in a given JSON schema. The catalog does not decide it: it
+   * describes the model, and an endpoint without the schema form refuses the request. */
+  readonly answersInSchema?: true;
 }
 
 export interface RouteContextWindow extends ResolvedContextWindow, RouteModelCapabilities {
@@ -580,6 +583,7 @@ export function resolveContextWindowForRoute(
     ...(inputModalities !== undefined ? { inputModalities } : {}),
     ...(toolCall !== undefined ? { toolCall } : {}),
     ...(reasoning !== undefined ? { reasoning } : {}),
+    ...(entry?.supportedParameters?.includes("structured_outputs") ? { answersInSchema: true as const } : {}),
     imageTokenRoute,
   };
 }

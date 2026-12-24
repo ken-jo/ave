@@ -270,13 +270,31 @@ describe("a chat model as the judge", () => {
     expect(recordModelCallUsage).toHaveBeenCalledTimes(2);
   });
 
+  const inSchema = { supportedParameters: ["response_format", "structured_outputs"] };
+
   it.each([["prose", "It looks easy to me."], ["an unknown option", '{"q0":0.2,"q1":"c7"}'], ["a missing answer", '{"q0":0.2}']])(
-    "never turns %s into an answer", async (_name, content) => {
+    "never turns %s into an answer, with the answer's schema sent or not", async (_name, content) => {
       respond = chatAnswer(content);
-      const { deps, entry } = judge();
-      await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason: "invalid" });
-      expect(recordModelCallUsage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ usage: { inputTokens: 200, outputTokens: 9 } }));
+      for (const listed of [undefined, inSchema]) {
+        const { deps, entry } = judge(listed);
+        await expect(decide(deps, entry, request)).resolves.toEqual({ kind: "failed", reason: "invalid" });
+        expect(recordModelCallUsage).toHaveBeenLastCalledWith(expect.objectContaining({ usage: { inputTokens: 200, outputTokens: 9 } }));
+      }
+      expect(recordModelCallUsage).toHaveBeenCalledTimes(2);
     });
+
+  it("sends the answer's schema only to a model whose provider lists that it takes one", async () => {
+    respond = chatAnswer('{"q0":0.2,"q1":"c1"}');
+    for (const listed of [inSchema, { supportedParameters: ["response_format"] }, undefined]) {
+      const { deps, entry } = judge(listed);
+      await expect(decide(deps, entry, request)).resolves.toMatchObject({ kind: "answers", answers: { size: { choice: "hard" } } });
+    }
+    expect(received.map(({ body }) => body.response_format)).toEqual([
+      { type: "json_schema", json_schema: expect.objectContaining({ strict: true, schema: expect.objectContaining({ required: ["q0", "q1"], additionalProperties: false }) }) },
+      { type: "json_object" },
+      { type: "json_object" },
+    ]);
+  });
 
   it.each<[string, Partial<LlmModelListEntry> | undefined, string | undefined]>([
     ["always reasons", { supportedParameters: ["reasoning"], reasoningCanBeOff: false }, undefined],

@@ -362,7 +362,7 @@ type DecisionEndpoint = ReturnType<OpenAIProvider["decisionModel"]>;
 export type DecisionUsageListener = (usage: { inputTokens?: number; outputTokens?: number }) => void;
 
 /** What the route's model data states about a chat model that is asked as the judge. */
-export type JudgeModelFacts = Pick<RouteModelCapabilities, "reasoning">;
+export type JudgeModelFacts = Pick<RouteModelCapabilities, "reasoning" | "answersInSchema">;
 
 /** The SDK drops the usage of a response it then rejects, so it is read before that check. */
 function reportDecisionUsage(endpoint: DecisionEndpoint, onUsage: DecisionUsageListener): DecisionEndpoint {
@@ -958,7 +958,7 @@ export class VercelUnifiedProvider implements LLMProvider {
       const leavesReasoningOpen = writesNone && facts.reasoning?.canTurnOff !== true;
       // Read below the judge, which drops the usage of an answer it cannot use.
       const judge = wrapLanguageModel({
-        model: this.resolveModel(modelId, responses, () => {}),
+        model: this.resolveModel(modelId, responses, () => {}, undefined, undefined, facts.answersInSchema),
         middleware: {
           transformParams: async ({ params }) => leavesReasoningOpen ? { ...params, reasoning: undefined } : params,
           wrapGenerate: async ({ doGenerate }) => {
@@ -999,6 +999,8 @@ export class VercelUnifiedProvider implements LLMProvider {
     onServedRequest: (servedAddress: string | undefined) => void,
     outputProjection?: NativeOutputProjection,
     onRequestControls?: StreamTurnParams["onRequestControls"],
+    /** Only the judge states it. */
+    answersInSchema = false,
   ) {
     const slot = this.protocolVendor();
     if (this.vendorSlot === "openai-compatible" && !this.providerMetadata && !this.baseUrl) {
@@ -1063,6 +1065,7 @@ export class VercelUnifiedProvider implements LLMProvider {
         // fields below): `stream_options` is part of the OpenAI Chat
         // Completions schema itself, not a server extension.
         includeUsage: true,
+        supportsStructuredOutputs: answersInSchema,
         // Conversation requests stream; one-shot calls have no prefix to reuse and are not marked, as on the Claude slot.
         transformRequestBody: slot === "deepseek" ? (body) => withDeepSeekReasoningHistory(body, modelId)
           : OPENROUTER_MARKED_MODELS.test(modelId) && allowsImplicitModelLimits("openrouter", compatibleBaseUrl)
