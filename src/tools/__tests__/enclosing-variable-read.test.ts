@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -21,6 +21,7 @@ import { holdJobShellToFolder } from "../../permissions/own-computer-job-shell.j
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { __resetActiveSandboxCapabilityForTest, __resetSandboxRequestedAtBootForTest, __resetWindowsSandboxSubstrateForTest,
   getHostShellExecutionPlan, setActiveSandboxCapability, setShellSandboxRequestedAtBoot, setWindowsSandboxSubstrate } from "../../permissions/sandbox-capability.js";
+import * as directoryIdentity from "../../permissions/shell-working-directory-identity.js";
 import { endUnattendedStage, registerUnattendedStage } from "../../permissions/unattended-lane-registry.js";
 import { prepareVerifiedWorkspaceGitProbe } from "../../shared/host-git-executable.js";
 import * as policyHome from "../../shared/policy-home.js";
@@ -237,6 +238,26 @@ describe.runIf(process.platform === "win32")("variable reads in the enclosing re
       const opened = [...parser?.filesystem?.readwritePaths ?? [], ...parser?.filesystem?.readonlyPaths ?? []];
       expect(opened).toContain(issued);
       expect(opened.filter(path => mxc.isWindowsPathAtOrUnder(path, base) && !mxc.isWindowsPathAtOrUnder(path, issued))).toEqual([]);
+      expect(existsSync(issued)).toBe(false);
+    } finally { release(); }
+  });
+
+  it("removes the HOME of a job's parser that ends before its launch takes it", async () => {
+    const capture = directoryIdentity.captureShellWorkingDirectoryIdentity;
+    const issued: string[] = [];
+    vi.spyOn(directoryIdentity, "captureShellWorkingDirectoryIdentity").mockImplementation((path, ...rest) => {
+      if (!basename(path).startsWith("ave-sandbox-home-")) return capture(path, ...rest);
+      expect(existsSync(path)).toBe(true);
+      issued.push(path);
+      return undefined;
+    });
+    const release = holdJobShellToFolder(SESSION, project);
+    try {
+      const read = await run("$p='notes.txt'; Get-Content $p");
+      expect(read).toMatchObject(refused);
+      expect(issued).toHaveLength(1);
+      expect(read.parsers.filter(parser => parser.process.cwd === issued[0])).toEqual([]);
+      expect(issued.filter(path => existsSync(path))).toEqual([]);
     } finally { release(); }
   });
 
