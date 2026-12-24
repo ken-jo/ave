@@ -75,8 +75,6 @@ import type {
 } from "../../shared/native-context-menu.js";
 import type { ModelCatalogIpcResult } from "../../shared/model-catalog/types.js";
 import type {
-  OpenHtmlPreviewWindowPayload,
-  OpenHtmlPreviewWindowResult,
 } from "../../shared/render-html-preview.js";
 import type { SessionTaskItem } from "../../shared/session-tasks.js";
 import type { SessionGoal } from "../../shared/session-goal.js";
@@ -1280,10 +1278,6 @@ export type AvePreloadApi = {
   onNotificationClicked?: (h: (payload: NotificationClickPayload) => void) => () => void;
   notifyClick?: (payload: NotificationClickPayload) => Promise<{ ok: boolean }>;
 
-  // ─── Main-window management ─────────────────────────────────────────────
-  window?: {
-    openHtmlPreview: (payload: OpenHtmlPreviewWindowPayload) => Promise<OpenHtmlPreviewWindowResult>;
-  };
   /**
    * Dev tools bridge — only useful in non-production NODE_ENV. Renderer
    * floating panel uses these to adjust token preflight threshold at

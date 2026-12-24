@@ -1338,18 +1338,12 @@ export const en = {
   "be_pythonRuntime.errProxyRouteLookupFailed": "Python provisioning could not resolve the system proxy route for {host}.",
 
   // be_renderHtml
-  "be_renderHtml.toolDescription": "Opens HTML in a separate window to display it visually to the user. Isolated via an Electron BrowserWindow (separate process) + strict CSP — infinite loops won't freeze the main UI, and all network requests are blocked. Allowed: inline CSS, data: URI images/fonts, inline <script>, on* event handlers, Function/eval, dynamic interaction via <input>/<canvas>/<svg> (e.g. slider-driven chart updates). Not allowed: loading external URLs (script/css/img/font/fetch/WebSocket), accessing the parent document, form submission, top-level navigation, <a> external links, localStorage. Use for results that are hard to express in Markdown — charts, dashboards, interactive demos, tables, diagrams. Libraries must be inlined in full. Design guide: compose the page to match the current Ave app theme colors. Use CSS variables such as hsl(var(--background)), hsl(var(--foreground)), hsl(var(--primary)), hsl(var(--muted)), hsl(var(--border)) for background, text, and accent colors where possible. For cards, charts, and buttons, prioritize clear hierarchy, spacing, and contrast over heavy gradients to match the app's calm, task-oriented UI tone.",
+  "be_renderHtml.toolDescription": "Opens HTML in a side panel tab to display it visually to the user. Isolated via a web view (separate process) + strict CSP — infinite loops won't freeze the main UI, and all network requests are blocked. Allowed: inline CSS, data: URI images/fonts, inline <script>, on* event handlers, Function/eval, dynamic interaction via <input>/<canvas>/<svg> (e.g. slider-driven chart updates). Not allowed: loading external URLs (script/css/img/font/fetch/WebSocket), accessing the parent document, form submission, top-level navigation, <a> external links, localStorage. Use for results that are hard to express in Markdown — charts, dashboards, interactive demos, tables, diagrams. Libraries must be inlined in full. Design guide: compose the page to match the current Ave app theme colors. Use CSS variables such as hsl(var(--background)), hsl(var(--foreground)), hsl(var(--primary)), hsl(var(--muted)), hsl(var(--border)) for background, text, and accent colors where possible. For cards, charts, and buttons, prioritize clear hierarchy, spacing, and contrast over heavy gradients to match the app's calm, task-oriented UI tone.",
   "be_renderHtml.propHtmlDescription": "A complete HTML fragment or <html> document. Inline <script> and on* events are allowed. <iframe>/<object>/<embed>/<meta http-equiv=refresh>, external <script src=...> loads, and <a href=external-URL> are stripped automatically. Match the page colors to the current app theme tokens (--background, --foreground, --primary, --muted, --border, etc.).",
-  "be_renderHtml.propTitleDescription": "Window title for the HTML preview (max 60 chars).",
+  "be_renderHtml.propTitleDescription": "Title of the page, shown on its panel tab (max 60 chars).",
   "be_renderHtml.propHeightDescription": "Preview height in pixels. Default {default}, range {min}–{max}.",
 
   // be_renderHtmlPreview
-  "be_renderHtmlPreview.defaultTitle": "HTML Preview",
-  "be_renderHtmlPreview.warningsPrefix": "Sanitized: ",
-  "be_renderHtmlPreview.networkBlocked": "Network blocked",
-  "be_renderHtmlPreview.jsAllowed": "Allowed",
-  "be_renderHtmlPreview.jsBlocked": "Blocked",
-  "be_renderHtmlPreview.jsNone": "No JavaScript",
 
   // be_rolePresets
   "be_rolePresets.defaultName": "Default",
@@ -1580,7 +1574,6 @@ export const en = {
   "be_tools.webFetchBinaryUnsupported": "The URL returned binary content ({contentType}). web_fetch returns text, HTML, JSON and XML only.",
 
   // be_windowDomain
-  "be_windowDomain.htmlPreviewDefaultTitle": "HTML Preview",
 
   // be_windowTitlebarShell
   "be_windowTitlebarShell.minimize": "Minimize",

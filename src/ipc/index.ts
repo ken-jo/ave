@@ -24,7 +24,7 @@ import type { MainWindow } from "../main/main-window-host.js";
  *   diagnostics   ave:diagnostics:*, ave:logs:tail
  *   permissions   ave:permission:*, ave:permissions:*, ave:approval:respond,
  *                 ave:policy:*
- *   window        window:*, ave:window:open-html-preview
+ *   window        window:*
  *   routines      ave:routines:*
  *   session-tasks  ave:session-tasks:*
  *   app           ave:app:*

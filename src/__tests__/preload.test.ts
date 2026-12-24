@@ -300,19 +300,16 @@ describe("preload — plugin webview asset URLs", () => {
     expect(mockSendSync).toHaveBeenCalledWith(CHANNELS.settings.initialAppearance);
   });
 
-  it("limits the window surface to isolated previews and publishes the approved worlds", async () => {
+  it("limits the window channels and publishes the approved worlds", async () => {
     const api = await loadAveApi();
     expect(mockSendSync).toHaveBeenCalledExactlyOnceWith(CHANNELS.settings.initialAppearance);
     expect(exposed.get("__aveInitialAppearance")).toEqual(DEFAULT_APPEARANCE);
-    const windowApi = api.window as Record<string, unknown>;
-    expect(Object.keys(windowApi)).toEqual(["openHtmlPreview"]);
     expect(Object.keys(CHANNELS.window)).toEqual([
-      "minimize", "toggleMaximize", "close", "maximizedChanged", "fullscreenChanged", "openHtmlPreview",
+      "minimize", "toggleMaximize", "close", "maximizedChanged", "fullscreenChanged",
     ]);
     expect([...exposed.keys()].sort()).toEqual([
       "__aveDevMode", "__aveInitialAppearance", "ave", "aveApi", "aveDrop", "aveHost", "avePlatform", "aveWindow",
     ]);
-    expect(windowApi.openHtmlPreview).toBeTypeOf("function");
     const ave = await loadAveNamespace();
     for (const namespace of ["permission", "approval", "userApproval", "policy", "mcp"]) {
       expect(api).not.toHaveProperty(namespace);
@@ -682,23 +679,6 @@ describe("preload — plugin webview asset URLs", () => {
     mockInvoke.mockResolvedValue({ ok: false, error: "turn-review-stale" });
     await expect(surface.chatGetTurnReview("expected-session")).resolves.toEqual({ ok: false, error: "turn-review-stale" });
     expect(mockInvoke).toHaveBeenLastCalledWith(CHANNELS.chat.getTurnReview, "expected-session", chatGroupId);
-  });
-
-
-  it("bridges render_html previews through the exact window IPC channel", async () => {
-    mockInvoke.mockResolvedValueOnce({ ok: true, windowId: 9 });
-    const api = await loadAveApi();
-    const windowApi = api["window"] as Record<string, unknown>;
-    const payload = {
-      html: "<main>preview</main>",
-      title: "Preview",
-      allowScripts: true,
-    };
-
-    const result = await (windowApi["openHtmlPreview"] as (value: typeof payload) => Promise<unknown>)(payload);
-
-    expect(result).toEqual({ ok: true, windowId: 9 });
-    expect(mockInvoke).toHaveBeenCalledWith("ave:window:open-html-preview", payload);
   });
 
 

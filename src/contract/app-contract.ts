@@ -721,7 +721,6 @@ export const CHANNELS = {
     close: "window:close",
     maximizedChanged: "window:maximizedChanged",
     fullscreenChanged: "window:fullscreenChanged",
-    openHtmlPreview: "ave:window:open-html-preview",
   },
   dev: {
     setPreflightOverride: "ave:dev:setPreflightOverride",

@@ -12,7 +12,7 @@ a sentinel changes both sides in the same change.
 ## Why a sentinel
 
 Most tool results render through the default payload view. A few need a
-dedicated UI (an HTML preview window, a diff card). A namespaced `kind` lets the
+dedicated UI (an HTML page tab, a diff card). A namespaced `kind` lets the
 renderer select that UI without guessing from tool names or field shapes. The
 `ave.` prefix keeps it from colliding with plugin or MCP payloads that use their
 own `kind` fields.
@@ -38,12 +38,14 @@ own `kind` fields.
 
 - `html` is already sanitized and wrapped with a restrictive CSP by the
   producer; `height` is clamped to the tool's bounds.
-- The consumer opens a separate preview window through
-  `window.aveApi.window.openHtmlPreview` in the `ave-render-html` partition.
-  The main process blocks every network scheme in that partition except
-  `data:`, `blob:`, and `about:blank` (`src/main/html-preview-partition.ts`).
-- JavaScript stays off unless the content requires scripts and the user
-  enables the toggle in the preview shell (`src/shared/render-html-preview.ts`).
+- The conversation shows a card; the page itself opens in a side-panel tab
+  (`src/ui/renderer/components/HtmlPageView.tsx`), by itself when it finishes in
+  the visible conversation and from the card's button at any time.
+- The page is a `<webview>` guest of the `ave-render-html` partition with its
+  scripts on. Main attaches only a document that carries the page policy
+  (`src/main/webview-attach.ts`), keeps the guest on it, and refuses every
+  request except `data:`, `blob:`, and `about:`, every permission, pop-up and
+  download (`src/main/html-preview-partition.ts`).
 
 Tests: `src/tools/__tests__/render-html.test.ts`,
 `src/shared/__tests__/render-html-preview.test.ts`,

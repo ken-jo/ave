@@ -67,8 +67,6 @@ import { isMemorySaveResultEvent, type MemorySaveResultEvent } from "../shared/m
 import type { PackageUpdateView } from "../shared/git-marketplace.js";
 import type { ModelCatalogIpcResult } from "../shared/model-catalog/types.js";
 import type {
-  OpenHtmlPreviewWindowPayload,
-  OpenHtmlPreviewWindowResult,
 } from "../shared/render-html-preview.js";
 import type { SessionTaskItem } from "../shared/session-tasks.js";
 import type { SessionGoal } from "../shared/session-goal.js";
@@ -1077,12 +1075,6 @@ export function buildInternalApiSurface() {
   },
   notifyClick: async (payload: NotificationClickPayload) =>
     ipcRenderer.invoke(CHANNELS.notification.clicked, payload),
-
-  window: {
-    /** Open a render_html result in an isolated BrowserWindow. */
-    openHtmlPreview: async (payload: OpenHtmlPreviewWindowPayload) =>
-      ipcRenderer.invoke(CHANNELS.window.openHtmlPreview, payload) as Promise<OpenHtmlPreviewWindowResult>,
-  },
 
   /** Dev tools bridge; only useful in non-production builds. Renderer floating panel uses this to adjust the token
    * preflight threshold at runtime (so compact scenarios can be reproduced without filling the actual model context window). */

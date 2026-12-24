@@ -904,9 +904,6 @@ describe("preload contextBridge world shape lock", () => {
           "updateRoutine": "function",
           "updateSettings": "function",
           "updateWorkBoardItem": "function",
-          "window": [
-            "openHtmlPreview",
-          ],
         },
         "aveDrop": {
           "prepareFileDrop": "function",

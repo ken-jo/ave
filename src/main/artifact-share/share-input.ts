@@ -1,4 +1,4 @@
-import { normalizeThemeTokens, wrapRenderHtmlInlineFrameDocument } from "../../shared/render-html-preview.js";
+import { normalizeThemeTokens, wrapRenderHtmlDocument } from "../../shared/render-html-preview.js";
 import {
   ARTIFACT_SHARE_MINUTES,
   type ArtifactShareContent,
@@ -34,13 +34,13 @@ export interface CheckedShareStart {
 function documentOf(content: ArtifactShareContent): Omit<SharedDocument, "title"> | null {
   if (content.kind === "html" && typeof content.html === "string" && content.html.length <= MAX_CONTENT_CHARS) {
     const allowScripts = content.allowScripts === true;
-    return { allowScripts, html: wrapRenderHtmlInlineFrameDocument(content.html, { allowScripts, themeTokens: normalizeThemeTokens(content.themeTokens) }) };
+    return { allowScripts, html: wrapRenderHtmlDocument(content.html, { allowScripts, themeTokens: normalizeThemeTokens(content.themeTokens) }) };
   }
   if (content.kind === "markdown" && typeof content.html === "string" && content.html.length <= MAX_CONTENT_CHARS) {
-    return { allowScripts: false, html: wrapRenderHtmlInlineFrameDocument(`<head>${MARKDOWN_STYLE}</head><body><main>${content.html}</main></body>`) };
+    return { allowScripts: false, html: wrapRenderHtmlDocument(`<head>${MARKDOWN_STYLE}</head><body><main>${content.html}</main></body>`) };
   }
   if (content.kind === "image" && typeof content.dataUrl === "string" && content.dataUrl.length <= MAX_CONTENT_CHARS && IMAGE_DATA_URL.test(content.dataUrl)) {
-    return { allowScripts: false, html: wrapRenderHtmlInlineFrameDocument(`<head>${IMAGE_STYLE}</head><body><img alt="" src="${content.dataUrl}"></body>`) };
+    return { allowScripts: false, html: wrapRenderHtmlDocument(`<head>${IMAGE_STYLE}</head><body><img alt="" src="${content.dataUrl}"></body>`) };
   }
   return null;
 }
