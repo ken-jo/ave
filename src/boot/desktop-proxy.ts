@@ -20,6 +20,7 @@ export interface LoginRequest { on(event: "login", listener: (auth: AuthInfo, an
 
 export class DesktopProxy {
   private readonly sessions = new Set<ProxySession>();
+  private readonly leftOut = new WeakSet<object>();
   private source: ProxySettingSource | undefined;
   private config: ProxyConfig | undefined;
   private applied: string | undefined;
@@ -37,8 +38,15 @@ export class DesktopProxy {
 
   /** Called for every session as Electron creates it. Electron applies the proxy a moment later: when 16 or more sessions were made at once, some first requests were still tried without it. */
   addSession(session: ProxySession): void {
+    if (this.leftOut.has(session)) return;
     this.sessions.add(session);
     if (this.config) void session.setProxy(this.config).catch((error: unknown) => log.error("a session did not take the proxy setting: %s", errorMessage(error)));
+  }
+
+  /** For a session that sets a proxy of its own afterwards: no setting reaches it from here on. */
+  leaveOut(session: object): void {
+    this.leftOut.add(session);
+    this.sessions.delete(session as ProxySession);
   }
 
   /** Applies the stored setting now and again on every change. Resolves once every session uses it. */

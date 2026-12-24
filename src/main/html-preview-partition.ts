@@ -1,6 +1,7 @@
 // The main-process request gate protects LLM-authored HTML even if renderer CSP is bypassed. Untrusted MCP apps use separate lazy per-server partitions,
 // opened only to origins declared by that server’s resources.
 import { createRequire } from "node:module";
+import type { DesktopProxy } from "../boot/desktop-proxy.js";
 import { createLogger } from "../lib/logger.js";
 import { RENDER_HTML_PARTITION } from "../shared/render-html-preview.js";
 import { mcpAppPartitionName } from "../shared/mcp-app-partition.js";
@@ -122,7 +123,7 @@ export function renderHtmlPartitionClosedOff(): boolean {
 }
 
 /** What a rendered page may do outside its own document: nothing. The per-server MCP app partitions have their own policy above. */
-export async function installHtmlPreviewPartitionBlock(sessionApi: SessionApi = getElectronSession()): Promise<void> {
+export async function installHtmlPreviewPartitionBlock(proxySetting: Pick<DesktopProxy, "leaveOut">, sessionApi: SessionApi = getElectronSession()): Promise<void> {
   closedOff = false;
   const ses = sessionApi.fromPartition(RENDER_HTML_PARTITION);
   installStrictInlineOnly(ses);
@@ -131,6 +132,7 @@ export async function installHtmlPreviewPartitionBlock(sessionApi: SessionApi = 
   ses.setDevicePermissionHandler(() => false);
   ses.on("will-download", (event) => { event.preventDefault(); });
   // Rendered pages have connection settings of their own, whatever proxy is set in Ave.
+  proxySetting.leaveOut(ses);
   try {
     await ses.setProxy({ proxyRules: "http://127.0.0.1:9", proxyBypassRules: "<-loopback>" });
     closedOff = true;

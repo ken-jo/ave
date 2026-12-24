@@ -154,7 +154,7 @@ describe("main window webview attach", () => {
     expect(guest.event.preventDefault).toHaveBeenCalledTimes(1);
   });
 
-  const installPartition = (setProxy: () => Promise<void>) => installHtmlPreviewPartitionBlock({
+  const installPartition = (setProxy: () => Promise<void>) => installHtmlPreviewPartitionBlock({ leaveOut: vi.fn() }, {
     fromPartition: () => ({
       webRequest: { onBeforeRequest: vi.fn() }, setPermissionRequestHandler: vi.fn(), setPermissionCheckHandler: vi.fn(),
       setDevicePermissionHandler: vi.fn(), on: vi.fn(), setProxy,

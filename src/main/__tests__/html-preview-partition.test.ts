@@ -77,7 +77,7 @@ const invokeMcpHandler = (url: string) => invokeRegisteredHandler(mockOnBeforeRe
 describe("installHtmlPreviewPartitionBlock", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    void installHtmlPreviewPartitionBlock(mockSessionApi);
+    void installHtmlPreviewPartitionBlock({ leaveOut: vi.fn() }, mockSessionApi);
   });
 
   it("installs ONLY the strict inline-only gate on ave-render-html (no boot-time mcp-app install)", () => {
