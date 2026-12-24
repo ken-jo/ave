@@ -19,7 +19,7 @@ export function HtmlPreview({ payload, toolUseId, sessionId, justFinished }: {
   useEffect(() => {
     if (!justFinished || openedByItself.current === toolUseId) return;
     openedByItself.current = toolUseId;
-    opener?.openFinished(toolUseId, payload, sessionId);
+    opener?.openFinished?.(toolUseId, payload, sessionId);
   }, [justFinished, opener, payload, sessionId, toolUseId]);
 
   return (

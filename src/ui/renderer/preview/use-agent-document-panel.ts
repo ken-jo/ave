@@ -37,7 +37,7 @@ function typingElsewhere(): boolean {
 }
 
 /** Commit the existing preview tab selection before acknowledging a session-bound document request. */
-export function useAgentDocumentPanel(options: DocumentPanelOptions): PageOpener {
+export function useAgentDocumentPanel(options: DocumentPanelOptions): Required<PageOpener> {
   const current = useRef(options);
   const pendingRef = useRef<PendingDocument | null>(null);
   useLayoutEffect(() => { current.current = options; });
@@ -77,7 +77,7 @@ export function useAgentDocumentPanel(options: DocumentPanelOptions): PageOpener
       && options.targets.some((target) => target.id === pending.targetId)) pending.finish(true);
   }, [options]);
   useEffect(() => () => { pendingRef.current?.finish(false); }, []);
-  return useMemo<PageOpener>(() => {
+  return useMemo<Required<PageOpener>>(() => {
     const show = (sessionId: string, toolUseId: string, payload: RenderHtmlPayload, open: "openPinned" | "openByItself"): void => {
       const { targets, addTarget, workspaceTabs, openPanel } = current.current;
       const page = htmlPageTarget(toolUseId, payload);
