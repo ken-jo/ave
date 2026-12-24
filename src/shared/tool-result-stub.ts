@@ -8,7 +8,7 @@ import {
   TOOL_RESULT_WIRE_MAX_CHARS,
   TOOL_RESULT_WIRE_PREVIEW_CHARS,
 } from "./bounded-tool-output.js";
-import { estimateTokens } from "./token-estimate.js";
+import { budgetTokens } from "./token-estimate.js";
 import { MIN_TOOL_RESULT_TOKENS } from "./tool-result-trim.js";
 import type { ToolOutputArtifactInfo } from "./tool-output-artifact.js";
 
@@ -125,7 +125,7 @@ export function buildToolResultTruncatedStub(
     stub = buildStub();
   }
   while (
-    estimateTokens(JSON.stringify({
+    budgetTokens(JSON.stringify({
       role: "tool_result",
       toolUseId,
       toolName: toolName ?? "",

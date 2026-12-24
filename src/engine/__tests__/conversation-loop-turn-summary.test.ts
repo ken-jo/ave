@@ -1,4 +1,5 @@
 import { captureRoutineRun } from "../routine-run-metrics.js";
+import { tokensFromCount } from "../request-input-projection.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -1558,11 +1559,10 @@ describe("ConversationLoop onTurnSummary", () => {
       lastRoundInputProjection: { totalTokens: number } | null;
       lastContextInputProjectionTokens: number;
     });
-    expect(summary!.tokensIn).toBe(Math.max(
-      0,
-      1_000
-        + lastRoundProjection.lastContextInputProjectionTokens
-        - (lastRoundProjection.lastRoundInputProjection?.totalTokens ?? 0),
+    expect(summary!.tokensIn).toBe(tokensFromCount(
+      1_000,
+      lastRoundProjection.lastRoundInputProjection?.totalTokens ?? 0,
+      lastRoundProjection.lastContextInputProjectionTokens,
     ));
     expect(summary).toMatchObject({ freshInputTokens: 1_000, tokensOut: 230 });
     expect(summary).toMatchObject({ cacheReadTokens: 500, cacheWriteTokens: 100 });
