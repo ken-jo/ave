@@ -86,6 +86,18 @@ describe("the window that shows an opened computer", () => {
     expect(event.preventDefault).toHaveBeenCalledOnce();
   });
 
+  it("lets the other computer's screen neither paste into a page nor press keys in it", async () => {
+    await views().open("p1");
+    const native = { paste: vi.fn(), pasteAndMatchStyle: vi.fn(), sendInputEvent: vi.fn(), insertCSS: vi.fn() };
+    const guest = { ...native };
+    shown()[0]?.page.webContents.emit("did-attach-webview", {}, guest);
+    for (const call of Object.values(guest)) call();
+    expect(native.paste).not.toHaveBeenCalled();
+    expect(native.pasteAndMatchStyle).not.toHaveBeenCalled();
+    expect(native.sendInputEvent).not.toHaveBeenCalled();
+    expect(native.insertCSS).toHaveBeenCalledOnce();
+  });
+
   it("names the computer above its page, in the title and while the page does not load", async () => {
     let answer = () => {};
     loads = () => new Promise((resolve) => { answer = resolve; });

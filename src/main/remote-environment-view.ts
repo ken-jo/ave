@@ -50,6 +50,12 @@ function openViewWindow(name: string, own: Electron.Session): { readonly window:
   page.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     configureRemoteWindowWebviewAttach({ event, webPreferences: webPreferences as Record<string, unknown>, params });
   });
+  // The screen of the other computer can call these on its page's guest, and read the field then: this computer's clipboard, without a press.
+  // The person's own paste goes through none of them.
+  page.webContents.on("did-attach-webview", (_event, guest) => {
+    const nothing = () => undefined;
+    Object.assign(guest, { paste: nothing, pasteAndMatchStyle: nothing, sendInputEvent: nothing });
+  });
   window.contentView.addChildView(page);
   const resize = () => {
     const { width, height } = window.getContentBounds();

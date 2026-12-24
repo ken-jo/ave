@@ -290,7 +290,7 @@ test("one computer works in the other: conversation, card, terminal, a broken li
     "Write the file": { call: ["write_file", { path: outside, content: "written there\n" }], text: "The file is written." },
     "Run Git Bash": { call: ["bash", { command: "uname -s" }], text: "Git Bash has answered." },
     "Give a link": { text: "Read [the page](https://site.example.test/page)." },
-    "Make a page": { call: ["render_html", { title: "Sales page", html: "<h1>Sales of the office</h1>" }], text: "The page is made." },
+    "Make a page": { call: ["render_html", { title: "Sales page", html: "<h1>Sales of the office</h1><input>" }], text: "The page is made." },
     "A long one": { begin: "It begins well.", text: untilCut.value },
   });
   const settings = buildLlmSettings("openai-compatible", MODEL);
@@ -413,6 +413,20 @@ test("one computer works in the other: conversation, card, terminal, a broken li
         return page?.executeJavaScript("document.body.innerText") as Promise<string> | undefined;
       })).toContain("Sales of the office");
       await there.screenshot({ path: testInfo.outputPath("made-page.png") });
+      // That screen cannot have this computer's clipboard put into the page's field, where it could read it.
+      await laptop.app.evaluate(({ clipboard }) => { clipboard.writeText("made-up value"); });
+      expect(await there.evaluate(async () => {
+        const page = document.querySelector("webview") as unknown as Record<"paste" | "pasteAndMatchStyle", () => void> & {
+          focus: () => void; executeJavaScript: (code: string) => Promise<string>; sendInputEvent: (event: object) => Promise<void>;
+        };
+        page.focus();
+        await page.executeJavaScript("document.querySelector('input').focus()");
+        page.paste();
+        page.pasteAndMatchStyle();
+        await page.sendInputEvent({ type: "char", keyCode: "x" });
+        await new Promise((resolve) => { setTimeout(resolve, 500); });
+        return await page.executeJavaScript("document.querySelector('input').value");
+      })).toBe("");
       await staysThere(() => there.getByTestId("share-artifact-private").click());
       await there.getByTestId("chat-side-panel-close").click();
 
