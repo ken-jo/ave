@@ -16,14 +16,14 @@ const intent = { inputOrigin: "user-keyboard", userActivation: true };
 
 it("opens, pairs over and closes the way over ngrok only for a person at this computer", async () => {
   const tunnel = {
-    open: vi.fn(async (time: unknown) => time === 8 ? null : { code: "not-allowed" as const }),
     close: vi.fn(async () => undefined), state: () => ({ state: "closed" }),
     newKey: vi.fn(() => true), dropKey: vi.fn(), noticed: vi.fn(() => true),
   };
+  const openNgrok = vi.fn(async (time: unknown) => time === 8);
   const connect = vi.fn(async () => ({ ok: false, error: "refused" }));
   const contents = Object.assign(new EventEmitter(), { mainFrame: hostFrameEvent().senderFrame, isDestroyed: () => false, send: vi.fn() });
   const window = { isDestroyed: () => false, webContents: contents };
-  registerOwnComputersHandlers({ ownComputers: { tunnel, connect, subscribe: () => undefined }, getMainWindow: () => window, getAppWindows: () => [window] } as never);
+  registerOwnComputersHandlers({ ownComputers: { tunnel, openNgrok, connect, subscribe: () => undefined }, getMainWindow: () => window, getAppWindows: () => [window] } as never);
   testSurface(contents);
   securitySettingsGestures.observe(contents as never);
   const call = async (channel: string, body: object) => handlers.get(channel)?.({ sender: contents, senderFrame: contents.mainFrame }, body);
@@ -34,7 +34,7 @@ it("opens, pairs over and closes the way over ngrok only for a person at this co
 
   await expect(call(channels.openNgrok, { time: 8 })).resolves.toMatchObject({ ok: false });
   await expect(call(channels.connectNgrok, { line: "key host" })).resolves.toMatchObject({ ok: false });
-  expect(tunnel.open).not.toHaveBeenCalled();
+  expect(openNgrok).not.toHaveBeenCalled();
   expect(connect).not.toHaveBeenCalled();
 
   await expect(press(channels.openNgrok, { time: 8 })).resolves.toEqual({ ok: true });

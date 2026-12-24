@@ -29,7 +29,7 @@ import type { TailnetPairedSharingRuntime } from "./tailnet-paired-sharing-runti
 const log = createLogger("own-computers");
 const CHECK_AGAIN_MS = 15_000;
 /** Every question over the tunnel is a request through a person's account at the tunnel service. */
-const TUNNEL_ASK_AGAIN_MS = 10_000;
+const TUNNEL_ASK_AGAIN_MS = { reached: 10_000, unreached: 60_000, refused: 15 * 60_000 } as const;
 
 interface RemoteEnvironmentViews {
   open(pairingId: string): Promise<OwnComputerOpened>;
@@ -47,6 +47,8 @@ export interface OwnComputers {
   cancel(): void;
   /** Who may hand work to this computer; a decision apart from the pairing. */
   readonly work: WorkPermissions;
+  /** False: `ngrok.failure` in the snapshot says why. */
+  openNgrok(time: unknown): Promise<boolean>;
   /** Take a computer's permission away. Over the tunnel that ends its pairing too. */
   endWork(id: string): Promise<boolean>;
   /** Answers what a computer paired over Tailscale asks about jobs. */
@@ -172,7 +174,7 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
       catch (err) { log.error({ err }, "a listener failed after a computer's permission changed"); }
     }
   };
-  const tunnel = tunnelHost === undefined ? null : createOwnComputerTunnel({ host: tunnelHost, secrets, folders: work.projects, changed: tunnelChanged });
+  const tunnel = tunnelHost === undefined ? null : createOwnComputerTunnel({ host: tunnelHost, secrets, folders: work.projects, changed: tunnelChanged, paired: (id) => given.paired(id) });
   if (tunnel !== null) {
     onWorkspaceRootRemoved(tunnelChanged);
     if (hasStoredTunnelPeers()) await tunnel.load();
@@ -191,14 +193,17 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
   const client = createOwnComputerJobClient({
     send: async (id, request) => await (tunnel && overTunnel(id) ? tunnel : tailscale)?.way.send(id, request) ?? null,
   });
-  const given = await openGivenWork({
+  const given: GivenWork = await openGivenWork({
     client: {
       ...client,
       // Once the other side has let go of this computer it only refuses, so a lost answer would be asked for without end.
       leave: async (id) => await client.leave(id) || overTunnel(id)?.state === "refused",
     },
     computers: () => [...records.current().outgoing, ...tunnel?.state().outgoing ?? []],
-    askAgainMs: (id) => overTunnel(id) && TUNNEL_ASK_AGAIN_MS,
+    askAgainMs(id, last) {
+      const computer = overTunnel(id);
+      return computer && TUNNEL_ASK_AGAIN_MS[computer.state === "refused" ? "refused" : last];
+    },
     left: (id) => { if (overTunnel(id)) tunnel?.cut(id); },
     keepConversation, changed,
   });
@@ -228,7 +233,7 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
       if ((tailscale || overNgrok?.outgoing.length) && Date.now() - checkedAt >= CHECK_AGAIN_MS) {
         checkedAt = Date.now();
         const warn = (err: unknown) => log.warn({ err }, "own computers could not be asked");
-        void Promise.resolve(tailscale?.sender.check()).catch(warn).then(given.check).catch(warn);
+        void Promise.resolve(tailscale?.sender.check()).catch(warn).then(() => given.check()).catch(warn);
       }
       const outgoing = [...paired.outgoing, ...overNgrok?.outgoing.map(({ id, name, state }) => ({
         id, name, way: "ngrok" as const, state: state === "refused" ? "ended" as const : state, origin: null,
@@ -261,6 +266,11 @@ export async function createOwnComputers({ authorizer, encryption, jobRunner, ke
     ask: (nodeId) => { void tailscale?.sender.start(nodeId); },
     cancel: () => tailscale?.sender.cancel(),
     endWork: async (id) => tunnel?.state().incoming.some((peer) => peer.id === id) ? tunnel.cut(id) : work.end(id),
+    async openNgrok(time) {
+      if (tunnel === null || await tunnel.open(time) !== null) return false;
+      void given.check(true).catch((err: unknown) => log.warn({ err }, "own computers could not be asked"));
+      return true;
+    },
     async connect(line) {
       const result = await tunnel?.connect(line) ?? "own-computers-rejected";
       if (result !== "paired") return { ok: false, error: result };

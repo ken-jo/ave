@@ -93,12 +93,13 @@ export interface OwnComputerTunnel {
   cut(id: string): boolean;
 }
 
-export function createOwnComputerTunnel({ host, secrets, folders, changed, post = postToTunnel, now = Date.now }: {
+export function createOwnComputerTunnel({ host, secrets, folders, changed, paired, post = postToTunnel, now = Date.now }: {
   readonly host: OwnComputerTunnelHost;
   /** Opened when a person first uses the way, or by `load`. */
   readonly secrets: () => Promise<SecretStore>;
   readonly folders: () => PairedPeer["folders"];
   readonly changed: () => void;
+  readonly paired?: (id: string) => void;
   readonly post?: PostToTunnel;
   readonly now?: () => number;
 }): OwnComputerTunnel {
@@ -106,7 +107,7 @@ export function createOwnComputerTunnel({ host, secrets, folders, changed, post 
   const { computerName } = host;
   let answer: AnswerPeer = async () => ({ status: 404, body: { error: "not-found" } });
   const receiver = createTunnelReceiver({ store, folders, computerName, changed, now, answer: (peer, request) => answer(peer, request) });
-  const sender = createTunnelSender({ store, post, computerName, changed, now });
+  const sender = createTunnelSender({ store, post, computerName, changed, paired, now });
 
   let way: OpenWay | null = null;
   /** The opening in progress; it gives up when a close takes over. */

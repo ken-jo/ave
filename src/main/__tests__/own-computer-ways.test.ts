@@ -35,6 +35,7 @@ const encryption: SecretEncryption = {
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   overTailscale.mockClear();
 });
@@ -81,7 +82,7 @@ async function createOffice() {
 }
 
 /** Paired with the office over Tailscale already, where nobody answers. */
-async function createLaptop(tunnelHost = hostOf("laptop")) {
+async function createLaptop(tunnelHost = hostOf("laptop", async () => ({ publicBaseUrl: "https://laptop.example.test", stopped: new Promise(() => undefined) }))) {
   const desk = crypto.randomUUID();
   const folder = join(aveHome(), "tailnet-sharing");
   mkdirSync(folder, { recursive: true });
@@ -158,6 +159,91 @@ describe("one computer over both ways", () => {
     expect(outgoing.map(({ id }) => id)).toEqual([laptop.desk]);
     expect(workers.map(({ computerId }) => computerId)).toEqual([laptop.desk]);
     expect(office.tunnel.state().incoming).toEqual([]);
+  });
+
+  describe("asks less often over ngrok", () => {
+    const SECOND = 1_000;
+    const MINUTE = 60 * SECOND;
+    const OUTCOMES = [["nobody answers", null, MINUTE], ["the other refuses", 401, 15 * MINUTE]] as const;
+    /** From here on the other computer gives only `status`, or no answer at all. */
+    const answerOnly = (status: number | null) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const answer = overTunnel.getMockImplementation();
+      assert(answer);
+      overTunnel.mockImplementation(async () => status === null ? null : { status, body: Buffer.alloc(0) });
+      return () => { overTunnel.mockImplementation(answer); };
+    };
+    const expectNextAskAfter = async (wait: number) => {
+      for (let round = 0; round < 2; round++) {
+        overTunnel.mockClear();
+        await vi.advanceTimersByTimeAsync(wait - SECOND);
+        expect(overTunnel).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(SECOND);
+        expect(overTunnel).toHaveBeenCalled();
+      }
+    };
+
+    it.each(OUTCOMES)("for a job while %s", async (_when, status, wait) => {
+      const { overNgrok, give } = await connected();
+      answerOnly(status);
+      await expect(give(overNgrok)).resolves.toMatchObject({ job: null, reached: false });
+      await expectNextAskAfter(wait);
+    });
+
+    it.each(OUTCOMES)("for the folders while %s", async (_when, status, wait) => {
+      const { laptop } = await connected();
+      answerOnly(status);
+      const look = async (time: number) => {
+        for (let passed = 0; passed < time; passed += 5 * SECOND) {
+          await vi.advanceTimersByTimeAsync(5 * SECOND);
+          await laptop.snapshot();
+        }
+      };
+      overTunnel.mockClear();
+      await look(MINUTE + 15 * SECOND);
+      expect(overTunnel).toHaveBeenCalled();
+      overTunnel.mockClear();
+      await look(wait - 20 * SECOND);
+      expect(overTunnel).not.toHaveBeenCalled();
+      await look(40 * SECOND);
+      expect(overTunnel).toHaveBeenCalled();
+    });
+
+    it("for a permission given up while nobody answers", async () => {
+      const { laptop, overNgrok } = await connected();
+      const answerAgain = answerOnly(null);
+      await expect(laptop.given.leave(overNgrok)).resolves.toBe(true);
+      await expectNextAskAfter(MINUTE);
+      vi.useRealTimers();
+      answerAgain();
+      await laptop.given.check(true);
+      expect((await laptop.snapshot()).outgoing.map(({ id }) => id)).toEqual([laptop.desk]);
+    });
+
+    it.each(["opens the way here", "pairs again"])("but at once when the person %s", async (act) => {
+      const { office, laptop, overNgrok, give } = await connected();
+      const answerAgain = answerOnly(401);
+      await give(overNgrok);
+      vi.useRealTimers();
+      answerAgain();
+      if (act === "pairs again") await expect(laptop.connect(office.line())).resolves.toEqual({ ok: true });
+      else await expect(laptop.openNgrok(1)).resolves.toBe(true);
+      await vi.waitFor(() => expect(laptop.given.jobs("c1")).toMatchObject([{ job: { phase: "running" }, reached: true }]));
+      expect(office.taken).toHaveLength(1);
+    });
+  });
+
+  it("stays paired anew although an earlier giving up was never heard", async () => {
+    const { office, laptop, overNgrok } = await connected();
+    const answer = overTunnel.getMockImplementation();
+    assert(answer);
+    overTunnel.mockImplementation(async () => null);
+    await expect(laptop.given.leave(overNgrok)).resolves.toBe(true);
+    overTunnel.mockImplementation(answer);
+    await expect(laptop.connect(office.line())).resolves.toEqual({ ok: true });
+    await vi.waitFor(() => expect(laptop.given.workers().map(({ computerId }) => computerId)).toContain(overNgrok));
+    expect((await laptop.snapshot()).outgoing).toContainEqual(expect.objectContaining({ id: overNgrok, state: "connected" }));
+    expect(office.tunnel.state().incoming).toHaveLength(1);
   });
 
   it("is cut off one way only", async () => {
