@@ -125,8 +125,8 @@ export class PreferenceRefreshService {
 }
 
 /**
- * Whether a rewrite of this profile fits the answer limit with room for additions. Models count far more tokens for
- * non-Latin text than `estimateTokens` does, about two per three Korean characters.
+ * Whether a rewrite of this profile fits the answer limit with room for additions. The share is its own, for the answer
+ * limit alone: about two tokens for three characters that are not ASCII.
  */
 function fitsAnswer(profile: string): boolean {
   const wide = profile.match(/\P{ASCII}/gu)?.length ?? 0;

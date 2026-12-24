@@ -847,13 +847,13 @@ function calibratedContextTokens(self: ConversationLoop, estimated: number): num
 }
 
 /**
- * What is held against the threshold: this model's own count where one exists, else the larger of the estimate and a count from before. A
- * provider that counts next to nothing does not keep a full request from being summarized.
+ * What is held against the threshold: this model's own count where a complete one exists, else the larger of the estimate and the count.
  */
 export function requestPressure(self: ConversationLoop, estimated: number): number {
   const counted = calibratedContextTokens(self, estimated);
-  return self.lastContextInputTokens > 0 && self.lastContextInputProjectionTokens > 0
-    ? Math.max(counted, Math.floor(estimated * COUNT_PER_ESTIMATE.min)) : Math.max(estimated, counted);
+  const complete = self.lastContextInputProjectionTokens > 0
+    && self.lastContextInputTokens >= self.lastContextInputProjectionTokens * COUNT_PER_ESTIMATE.min;
+  return complete ? counted : Math.max(estimated, counted);
 }
 
 /**

@@ -1,4 +1,5 @@
 import tokenCounts from "./fixtures/token-counts.json" with { type: "json" };
+import { COUNT_PER_ESTIMATE } from "../request-input-projection.js";
 import { budgetTokens } from "../../shared/token-estimate.js";
 import { describe, it, expect, vi } from "vitest";
 import { ConversationHistory } from "../conversation-history.js";
@@ -148,6 +149,10 @@ describe("estimateTokens — by kind of character", () => {
   it.each(tokenCounts)("lies between two providers' counts: $kind", ({ text, fewest, most }) => {
     expect(estimateTokens(text)).toBeGreaterThan(fewest);
     expect(estimateTokens(text)).toBeLessThan(most);
+    // Neither count may pass for an incomplete one, also in the serialized form that a request is estimated in.
+    const wire = estimateTokens(JSON.stringify({ role: "user", content: text }));
+    expect(fewest / wire).toBeGreaterThan(COUNT_PER_ESTIMATE.min);
+    expect(most / wire).toBeLessThan(COUNT_PER_ESTIMATE.max);
   });
 
   it("counts Latin letters and spaces four to a token, digits and signs higher, and an empty text as one", () => {

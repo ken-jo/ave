@@ -1033,26 +1033,29 @@ describe("round-loop token preflight — a turn that grows its own context", () 
   });
 });
 
-/** Counts like a tokenizer that takes `perHangul` tokens for a Korean syllable, and refuses what is over its window. */
+/** Counts like a tokenizer with its own weights, reports a share of the count (none: no counts), and refuses what is over its window. */
 class MeteredProvider implements LLMProvider {
   readonly vendor = "openai" as const;
   readonly accepted: number[] = [];
   refused = 0;
 
-  constructor(private readonly perHangul: number, private readonly window: number, private readonly reportsCounts: boolean, private readonly toolRounds: number) {}
+  constructor(private readonly options: {
+    window: number; toolRounds: number; perHangul?: number; perOther?: number; reportedShare?: number;
+  }) {}
 
   async *streamTurn(input: StreamTurnParams): AsyncIterable<StreamEvent> {
     const text = JSON.stringify([input.systemPrompt, input.messages.map(({ role, content }) => ({ role, content })), input.tools]);
     const hangul = countHangul(text);
-    const tokens = Math.round(hangul * this.perHangul + (text.length - hangul) * 0.25);
-    if (tokens > this.window) {
+    const tokens = Math.round(hangul * (this.options.perHangul ?? 1) + (text.length - hangul) * (this.options.perOther ?? 0.25));
+    if (tokens > this.options.window) {
       this.refused += 1;
-      yield { type: "error", error: `prompt is too long: ${tokens} tokens > ${this.window} maximum` };
+      yield { type: "error", error: `prompt is too long: ${tokens} tokens > ${this.options.window} maximum` };
       return;
     }
     const round = this.accepted.push(tokens) - 1;
-    const usage = this.reportsCounts ? { usage: { inputTokens: tokens, outputTokens: 10 } } : {};
-    if (round < this.toolRounds) {
+    const share = this.options.reportedShare ?? 1;
+    const usage = share > 0 ? { usage: { inputTokens: Math.round(tokens * share), outputTokens: 10 } } : {};
+    if (round < this.options.toolRounds) {
       yield { type: "tool_call", id: `tu-${round}`, name: "probe", input: { n: round } };
       yield { type: "message_complete", stopReason: "tool_use", ...usage };
       return;
@@ -1062,7 +1065,7 @@ class MeteredProvider implements LLMProvider {
   }
 }
 
-describe("a long Korean turn against a model with its own tokenizer", () => {
+describe("a long turn against a model with its own tokenizer", () => {
   // The threshold and the window stand to each other as they do for a model with 128K.
   const THRESHOLD = 5_000;
   const WINDOW = 8_100;
@@ -1079,7 +1082,7 @@ describe("a long Korean turn against a model with its own tokenizer", () => {
     ["counts many tokens and reports nothing", 1.4, false],
     ["counts few tokens and reports them", 0.7, true],
   ])("summarises before the window is full, and not long before, when the model %s", async (_name, perHangul, reportsCounts) => {
-    const provider = new MeteredProvider(perHangul, WINDOW, reportsCounts, 14);
+    const provider = new MeteredProvider({ perHangul, window: WINDOW, reportedShare: reportsCounts ? 1 : 0, toolRounds: 14 });
     const { loop } = await makeToolLoopSetup(700, 0, "가");
     (loop as unknown as { provider: LLMProvider }).provider = provider;
     const sizesAtSummary: number[] = [];
@@ -1095,5 +1098,39 @@ describe("a long Korean turn against a model with its own tokenizer", () => {
     expect(sizesAtSummary.length).toBeGreaterThan(0);
     // The last request before the summary: with a real count within one result of the threshold.
     if (reportsCounts) expect(sizesAtSummary[0]).toBeGreaterThan(THRESHOLD - 2 * 700 * perHangul);
+  });
+
+  it("does not take a count without the cached tokens for the size of the request", async () => {
+    const provider = new MeteredProvider({ window: 7_000, reportedShare: 0.1, toolRounds: 24 });
+    const { loop } = await makeToolLoopSetup(1_800, 0);
+    (loop as unknown as { provider: LLMProvider }).provider = provider;
+    vi.mocked(compactWithBoundary).mockImplementation(async ({ messages }) => makeSyntheticCompactResult(messages));
+
+    const result = await loop.runTurn("run the probe until you are done", {}, undefined, { ...userKeyboardTurn() });
+
+    expect(provider.refused).toBe(0);
+    expect(result.stopReason).toBe("end_turn");
+    expect(compactWithBoundary).toHaveBeenCalled();
+  });
+
+  it("does not summarise more often for a model that counts more, where a long question must stay", async () => {
+    const summaries = async (perOther: number) => {
+      vi.mocked(compactWithBoundary).mockReset().mockImplementation(async ({ messages }) => {
+        const result = makeSyntheticCompactResult(messages);
+        const question = messages.find((message) => message.role === "user" && message.meta?.compactBoundary !== true);
+        const [boundary, ...recent] = result.newHistory;
+        return { ...result, newHistory: [boundary!, question!, ...recent.filter((message) => message !== question)] };
+      });
+      const { loop } = await makeToolLoopSetup(1_000, 0);
+      (loop as unknown as { provider: LLMProvider }).provider = new MeteredProvider({ window: 100_000, perOther, toolRounds: 14 });
+      await loop.runTurn("weigh the next step ".repeat(1_000), {}, undefined, { ...userKeyboardTurn() });
+      return vi.mocked(compactWithBoundary).mock.calls.length;
+    };
+
+    const usual = await summaries(0.25);
+    expect(usual).toBeGreaterThan(0);
+    expect(usual).toBeLessThan(7);
+    expect(await summaries(0.292)).toBeLessThanOrEqual(usual + 1);
+    expect(await summaries(0.33)).toBeLessThanOrEqual(usual + 1);
   });
 });
