@@ -16,7 +16,6 @@ import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "..
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
 import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { withSharedWindowsPathFacts } from "../shared/windows-boot-path-facts.js";
 import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
@@ -117,7 +116,7 @@ export function validateShellWorkingDirectory(
   if (sensitive) {
     return `Sensitive path: cwd ${cwd} matches ${sensitive}`;
   }
-  const check = withSharedWindowsPathFacts(() => validateSandboxPath(cwd, sandboxRoot, [...extraAllowedDirectories]));
+  const check = validateSandboxPath(cwd, sandboxRoot, [...extraAllowedDirectories]);
   return check.allowed ? null : `Sandbox: ${check.reason}`;
 }
 
@@ -2024,7 +2023,7 @@ function hostBoundPathWord(word: ShellWord, incoming: Readonly<Record<string, st
 
 // One analysis is one locality decision: its operands share drive answers and pin facts; the next analysis reads them again.
 export function findShellPathPolicyViolation(...args: Parameters<typeof findShellPathPolicyViolationInDecision>): ShellPathPolicyViolation | null {
-  return withSharedWindowsPathFacts(() => withLocalityDecision(() => findShellPathPolicyViolationInDecision(...args)));
+  return withLocalityDecision(() => findShellPathPolicyViolationInDecision(...args));
 }
 
 /** Reuse filesystem facts within one synchronous shell path decision. */

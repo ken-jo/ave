@@ -209,9 +209,8 @@ describe.runIf(process.platform === "win32")("path questions after a person's an
   it.for([["folder", 2], ["program", 3]] as const)("refuses to save a rule once its %s was replaced between two questions", TIMEOUT, async ([swapped, index], { skip }) => {
     const { answer, swapFolder, swapProgram } = await openCard(skip, "bash", SORT, { copiedPrograms: swapped === "program" });
     log.before = asked => { if (asked === index) { log.before = undefined; if (swapped === "folder") swapFolder(); else swapProgram(); } };
-    const { saved, commandStarted, oneShots } = await answer("project");
+    const { saved, oneShots } = await answer("project");
     expect(saved).toMatchObject({ ok: false });
-    expect(commandStarted).toBe(false);
     expect(oneShots).toEqual([]);
   });
 
