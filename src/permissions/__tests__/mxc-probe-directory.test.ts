@@ -3,8 +3,8 @@ import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createMxcProbeDirectory, removeMxcProbeDirectory, sweepMxcProbeDirectories } from "../mxc-probe-directory.js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createMxcProbeDirectory, removeMxcProbeDirectory, scheduleMxcProbeDirectorySweep, sweepMxcProbeDirectories } from "../mxc-probe-directory.js";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -36,6 +36,25 @@ describe("container check folders", () => {
     make(`ave-mxc-probe-${process.pid}-aB3dE6`);
     expect(await sweepMxcProbeDirectories(root)).toBe(1);
     expect(readdirSync(root)).toEqual([`ave-mxc-probe-${process.pid}-aB3dE6`]);
+  });
+
+  it("cleans up a few seconds after it was scheduled, not at once", async () => {
+    vi.stubEnv("TEMP", root);
+    vi.stubEnv("TMPDIR", root);
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      const left = make(`ave-mxc-probe-${endedPid}-aB3dE6`);
+      scheduleMxcProbeDirectorySweep();
+      vi.advanceTimersByTime(4_000);
+      expect(vi.getTimerCount()).toBe(1);
+      expect(existsSync(left)).toBe(true);
+      vi.advanceTimersByTime(2_000);
+      vi.useRealTimers();
+      await vi.waitFor(() => expect(existsSync(left)).toBe(false));
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("removes a folder without an owner only after a day", async () => {

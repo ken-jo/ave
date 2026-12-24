@@ -1,6 +1,6 @@
 /** The folder a Windows container check runs in. It lives for one check; the name carries the process that owns it. */
-import { lstatSync, rmdirSync } from "node:fs";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { rmdirSync } from "node:fs";
+import { lstat, mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createLogger } from "../lib/logger.js";
@@ -13,7 +13,8 @@ const PREFIX = "ave-mxc-probe-";
 const NAME = /^ave-mxc-probe-(?:([1-9]\d{0,9})-)?[A-Za-z0-9]{6}$/;
 /** Without an owner only age tells, and a check ends after about a minute. */
 const UNOWNED_MIN_AGE_MS = 24 * 60 * 60 * 1_000;
-const SWEEP_DELAY_MS = 30_000;
+/** Past the busy part of the start, yet early enough that a series of short runs cleans up too. */
+const SWEEP_DELAY_MS = 5_000;
 
 const live = new Set<string>();
 
@@ -32,8 +33,7 @@ export async function createMxcProbeDirectory(): Promise<string> {
 }
 
 export async function removeMxcProbeDirectory(path: string): Promise<void> {
-  // A container that has just ended can hold its working folder for a moment.
-  await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  await rm(path, { recursive: true, force: true });
   live.delete(path);
   if (live.size === 0) process.removeListener("exit", removeLiveAtExit);
 }
@@ -46,7 +46,7 @@ export async function sweepMxcProbeDirectories(root = tmpdir(), now = Date.now()
     if (match === null) continue;
     const path = join(root, name);
     try {
-      const stats = lstatSync(path);
+      const stats = await lstat(path);
       if (!stats.isDirectory()) continue;
       const owner = match[1];
       if (owner === undefined ? now - Math.max(stats.birthtimeMs, stats.mtimeMs) < UNOWNED_MIN_AGE_MS : processAlive(Number(owner))) continue;
@@ -57,7 +57,7 @@ export async function sweepMxcProbeDirectories(root = tmpdir(), now = Date.now()
   return removed;
 }
 
-/** Runs well after the start and never keeps the process alive. */
+/** Runs a few seconds after the sandbox step of the start, without blocking it, and never keeps the process alive. */
 export function scheduleMxcProbeDirectorySweep(): void {
   setTimeout(() => {
     void sweepMxcProbeDirectories().then(
