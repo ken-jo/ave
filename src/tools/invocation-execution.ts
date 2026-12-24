@@ -4,7 +4,7 @@ import type { CommandRoute } from "../shared/agent-observation.js";
 import { logPermissionEvent, permissionLogId } from "../lib/permission-log.js";
 import { isHostRefusal, markHostRefusal } from "./host-refusal.js";
 import { isShellExecutableRefusal, markShellExecutableRefusal } from "./shell-executable-guard.js";
-import { unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
+import { sessionAuthorityWithheld, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
 import type { ToolAuditTerminationReason } from "./executor-contract.js";
@@ -855,6 +855,8 @@ export async function executeAuthorizedToolInvocation(
   };
   const executionContext: ToolExecutionContext = {
     cwd: executionCwd,
+    ...(tool.source === "builtin" && tool.name === "agent_spawn" && invocationPermissionContext.conversationAnswers && !sessionAuthorityWithheld(sessionId)
+      ? { conversationAnswers: invocationPermissionContext.conversationAnswers } : {}),
     ...(canonicalBrowser ? {
       authorizeBrowserSite: async (url: string, lifecycleSignal?: AbortSignal): Promise<void> => {
         const openedCards: ApprovalRequestInput[] = [];

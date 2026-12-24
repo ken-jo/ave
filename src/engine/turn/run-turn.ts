@@ -798,7 +798,9 @@ async function runTurnInSpan(
           onlyFileReadsAddedContent: (current) => onlyFileReadsAddedContent({
             ...current, ...sentBy, tookOtherContent: current.tookOtherContent || resumedOtherContent, startTrustOrigin: toolTrustOrigin, taintReasons: memoryCaptureTaint,
           }),
-          conversationAnswersHold: (current) => conversationAnswersHold({ ...current, ...sentBy }),
+          conversationAnswersHold: (current) => conversationAnswersHold({
+            ...current, ...sentBy, helper: self.deps.helpedConversation !== undefined && options.unattendedAuthority === undefined,
+          }),
           ...(stuckWatch ? { stuckWatch } : {}),
           ...(mayMoveUp(self) ? { leaveEasy: (reason: LeaveReason) => leaveEasy(self, turnUserMessage.meta.messageId, reason, turnSignal) } : {}),
           isMemoryExternalToolResult: () => memoryCaptureTaint.has("external-tool-result"),

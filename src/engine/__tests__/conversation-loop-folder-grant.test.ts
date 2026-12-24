@@ -19,7 +19,11 @@ import { ToolRegistry } from "../../tools/registry.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
 import type { RunTurnOptions } from "../turn/types.js";
 import { ConversationLoop } from "../conversation-loop.js";
-import { makeBasicConversationLoopDeps, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
+import { SubAgentRunner } from "../subagent-runner.js";
+import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
+import { createAgentSpawnTool } from "../../tools/agent-spawn.js";
+import { makeSubagentLoopDeps, patchLoopProvider } from "./support/subagent-loop-fixtures.js";
+import { makeBasicConversationLoopDeps, makeTurnJournalStore, ScriptedTurnProvider } from "./support/conversation-loop-fixtures.js";
 
 // The test folders lie in the temp folder, which is otherwise always allowed and gets no folder card.
 const alwaysAllowed = vi.hoisted(() => ({ folders: [] as string[] }));
@@ -54,7 +58,7 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     answer = "allow-session";
     alwaysAllowed.folders = [];
   });
-  afterEach(async () => { vi.unstubAllEnvs(); __resetSessionStoreForTest(); await cleanupTmpDir(root); });
+  afterEach(async () => { vi.restoreAllMocks(); vi.unstubAllEnvs(); __resetSessionStoreForTest(); await cleanupTmpDir(root); });
 
   function open() {
     const toolRegistry = new ToolRegistry();
@@ -74,7 +78,23 @@ describe("a folder allowed for the conversation by a file write's card", () => {
       await withCodeCheckpoint({ sessionId: loop.sessionId, messageId: randomUUID() }, () => loop.runTurn("save it", undefined, undefined, options));
       return requestAndWait.mock.calls.map(([request]) => request.toolName);
     };
-    return { loop, message, permissionManager };
+    let runner: SubAgentRunner | undefined;
+    toolRegistry.register(createAgentSpawnTool({ getRunner: () => runner, emit: () => undefined }));
+    /** One message whose turn starts a helper that makes these calls; returns the tools a card was shown for. */
+    const helper = async (calls: StreamEvent[][], options?: RunTurnOptions, meanwhile?: () => void): Promise<string[]> => {
+      const provider = new ScriptedTurnProvider([...calls, END]);
+      patchLoopProvider({ vendor: "openai", async *streamTurn() { meanwhile?.(); yield* provider.streamTurn(); } });
+      runner = new SubAgentRunner({
+        parentDeps: makeSubagentLoopDeps(toolRegistry, { permissionManager, approvalGate: { requestAndWait } as never,
+          authorizeProject: () => ({ projectRoot: project, projectName: "project", isDefault: false }) }),
+        toolRegistry,
+        subAgentMemoryManager: { ...makePromptMemorySource({}), load: () => undefined, sessions: { ...makeTurnJournalStore(), saveSession: async () => undefined,
+          saveSessionMetadata: async () => undefined, listSessions: () => [], listSessionsPage: () => [] } } as never,
+      });
+      const cards = await message([call("agent_spawn", { title: "Helper", instructions: "Save it" })], options);
+      return cards.filter((tool) => tool !== "agent_spawn");
+    };
+    return { loop, message, helper, permissionManager };
   }
   const write = (path: string, content: string = randomUUID()) => call("write_file", { path, content });
 
@@ -145,6 +165,26 @@ describe("a folder allowed for the conversation by a file write's card", () => {
     expect(await message([...outside, write(join(project, "p.txt"))])).toEqual(["write_file"]);
     expect(await message([...outside, write(join(shared, ".git", "config"))])).toEqual(["write_file"]);
     expect(await message([...outside, write(join(shared, ".env"))])).toEqual(["write_file"]);
+  });
+
+  it.each(["folder", "file"] as const)("holds for a helper of the conversation too, for an allowed %s, until it is taken away", async (allowed) => {
+    if (allowed === "file") alwaysAllowed.folders = [shared];
+    const { loop, message, helper } = open();
+    const file = join(shared, "a.txt");
+    await message([write(file, "one")]);
+    answer = "allow-once";
+    expect(await helper([call("read_file", { path: file }), write(file, "two"), call("edit_file", { path: file, oldText: "two", newText: "three" })])).toEqual([]);
+    expect(await readFile(file, "utf8")).toBe("three");
+    expect(await helper([write(join(root, "other", "a.txt"))])).toEqual(["write_file"]);
+    expect(await helper([call("delete_file", { path: file })])).toEqual(["delete_file"]);
+    await writeFile(file, "three");
+    // A turn another agent started passes nothing on, and what is taken away while the helper works ends there too.
+    expect(await helper([write(file)], { inputOrigin: "agent-message" })).toContain("write_file");
+    let round = 0;
+    expect(await helper([write(file), write(file)], undefined, () => {
+      round += 1;
+      if (round === 2) { loop.sessionAdditionalDirectories = []; __resetSessionStoreForTest(); }
+    })).toEqual(["write_file"]);
   });
 
   it("needs no review in Auto mode either", async () => {

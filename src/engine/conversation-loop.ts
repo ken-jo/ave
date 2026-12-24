@@ -11,7 +11,7 @@ import { promptCacheLifetimeMs } from "./llm/vercel/prompt-cache.js";
 import { renderTurnContext, type TurnContextItem } from "../prompts/turn-context.js";
 import { ConversationHistory } from "./conversation-history.js";
 import { ToolExecutor } from "../tools/executor.js";
-import type { SessionFolderGrant } from "../tools/executor-contract.js";
+import type { ConversationAnswers, SessionFolderGrant } from "../tools/executor-contract.js";
 import { endShellSession } from "../tools/shell-tools.js";
 import { disposeSessionFileReads } from "../tools/file-read-state.js";
 import { isActiveSandboxFilesystemContainedForPluginEffects } from "../permissions/sandbox-capability.js";
@@ -991,6 +991,18 @@ export class ConversationLoop {
     return this.sessionFolderGrants.filter(({ directory }) => this.sessionAdditionalDirectories.includes(directory));
   }
 
+  /** The answers given in the conversation open now, with those of the conversation this helper works for. */
+  conversationAnswers(): ConversationAnswers {
+    const { sessionId } = this;
+    const { helpedConversation } = this.deps;
+    const whileOpen = <T>(read: () => readonly T[]): readonly T[] => this.sessionId === sessionId ? read() : [];
+    return {
+      sessionIds: () => whileOpen(() => [sessionId, ...(helpedConversation?.sessionIds() ?? [])]),
+      folders: () => whileOpen(() => [...this.getSessionFolderGrants(), ...(helpedConversation?.folders() ?? [])]),
+      directories: () => whileOpen(() => [...this.sessionAdditionalDirectories, ...(helpedConversation?.directories() ?? [])]),
+    };
+  }
+
   addSessionAdditionalDirectory(path: string, work?: string): void {
     this.sessionFolderGrants = [...this.getSessionFolderGrants(), ...(work === undefined ? [] : [{ directory: path, work }])];
     if (!this.sessionAdditionalDirectories.includes(path)) {
@@ -1012,6 +1024,7 @@ export class ConversationLoop {
       ...baseAllowedDirectories(),
       ...(this.deps.getAdditionalDirectories?.() ?? this.deps.additionalDirectories ?? []),
       ...this.sessionAdditionalDirectories,
+      ...(this.deps.helpedConversation?.directories() ?? []),
       ...this.turnAdditionalDirectories,
     ];
   }

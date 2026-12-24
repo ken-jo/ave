@@ -2107,7 +2107,7 @@ export async function queryLoop(
             onTurnDirectoryGrant: (path) => self.addTurnAdditionalDirectory(path),
             onSessionDirectoryGrant: (path, work) => self.addSessionAdditionalDirectory(path, work),
             ...(bounds.conversationAnswersHold?.({ trustOrigin: toolTrustOrigin, approvalReasonPrefix: activeApprovalReasonPrefix, stagedOrigin })
-              ? { getSessionFolderGrants: () => self.getSessionFolderGrants() } : {}),
+              ? { conversationAnswers: self.conversationAnswers() } : {}),
           },
       } satisfies ConversationExecuteOptions;
       const orderedMetaToolHandler: InterceptedMetaToolHandler | undefined =

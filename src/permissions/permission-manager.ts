@@ -271,7 +271,7 @@ export interface PermissionCheckContext {
   // Rule "Work after reading": the turn's only other principal is what its own built-in file reads returned.
   onlyFileReads?: true;
   /** Folders allowed for the conversation, each with the work it was allowed for; present where the person's conversation answers hold. */
-  getSessionFolderGrants?: () => readonly { readonly directory: string; readonly work: string }[];
+  conversationAnswers?: { folders(): readonly { readonly directory: string; readonly work: string }[] };
   exfiltration?: PermissionDecisionRequest["exfiltration"];
   admissionDenial?: PermissionDecisionRequest["admissionDenial"];
   paths?: PermissionDecisionRequest["paths"];
@@ -2081,7 +2081,7 @@ export class PermissionManager {
     context: PermissionCheckContext,
   ): PermissionCheckResult {
     const allowedForConversation = category === "write" && context.fileWritePolicy?.directoryApproved === true
-      && context.getSessionFolderGrants !== undefined && context.trustOrigin !== "agent-message";
+      && context.conversationAnswers !== undefined && context.trustOrigin !== "agent-message";
     const mayLift = (allowedForConversation || context.onlyFileReads && (category === "write" || category === "shell")) && context.floor?.code === "other-principal" && source === "builtin";
     return withLocalityDecision(() => {
       if (mayLift) {
@@ -2101,7 +2101,7 @@ export class PermissionManager {
     const workFolder = context.invocationCwd ?? context.projectRulesCwd;
     if (workFolder === undefined) return false;
     // A command can name any path, so every one it names must be known and lie in the working folders; a write has this fact already.
-    const commandFolders = sessionAuthorityWithheld(context.sessionId) ? [] : (context.getSessionFolderGrants?.() ?? []).filter(({ work }) => work === "command").map(({ directory }) => directory);
+    const commandFolders = sessionAuthorityWithheld(context.sessionId) ? [] : (context.conversationAnswers?.folders() ?? []).filter(({ work }) => work === "command").map(({ directory }) => directory);
     const members = category === "shell" ? [workFolder, ...sanitizeAllowedDirectories([...(context.projectDirectories ?? []), ...commandFolders])].map((root) => createProjectMembership(root)) : [];
     const inWorkFolders = (path: string): boolean => members.some((contains) => contains(path));
     const covered = category === "write" ? request.fileWrite?.directoryApproved === true || request.fileWrite?.insideProject === true && request.fileWrite.checkpointAvailable

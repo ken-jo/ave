@@ -103,8 +103,14 @@ export function onlyFileReadsAddedContent(turn: PersonsTurn & {
  * Whether what the person allowed for the conversation still holds in this turn, whatever files, pages or extensions it read (owner decision
  * 2026-12-24). Not in a turn another agent, a phone or a job started, nor once an agent's message is in it.
  */
-export function conversationAnswersHold(turn: PersonsTurn & { trustOrigin: ToolTrustOrigin }): boolean {
-  return isPersonsTurn(turn) && !isOwnComputerJob(turn.remoteControllerAuthority) && turn.trustOrigin !== "agent-message";
+export function conversationAnswersHold(turn: PersonsTurn & {
+  trustOrigin: ToolTrustOrigin;
+  /** A sub-agent that such a turn started works for the same conversation. */
+  helper: boolean;
+}): boolean {
+  const helps = turn.helper && turn.inputOrigin === "llm-tool-arg" && turn.remoteControllerAuthority === undefined
+    && turn.approvalReasonPrefix === undefined && !isStagedTurnSource(turn.stagedOrigin);
+  return (helps || isPersonsTurn(turn)) && !isOwnComputerJob(turn.remoteControllerAuthority) && turn.trustOrigin !== "agent-message";
 }
 
 interface PersonsTurn {

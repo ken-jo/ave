@@ -98,6 +98,14 @@ export interface ToolExecutorCallbacks {
 /** A folder allowed for the conversation and the work its card was about: "edit" (create and edit files), "command", or another file tool by name. */
 export interface SessionFolderGrant { readonly directory: string; readonly work: string }
 
+/** What the person allowed for one conversation, read live: nothing is left once the conversation ends. A helper works with those of its conversation. */
+export interface ConversationAnswers {
+  /** The sessions whose remembered answers count: the conversation, before it the helper that works for it. */
+  sessionIds(): readonly string[];
+  folders(): readonly SessionFolderGrant[];
+  directories(): readonly string[];
+}
+
 export interface ToolPermissionContext {
   /** The host prepared a request-scoped rationale runtime for this invocation. */
   rationaleAvailable?: boolean;
@@ -159,7 +167,7 @@ export interface ToolPermissionContext {
   /** `work` as in {@link SessionFolderGrant}; absent for a read. */
   onSessionDirectoryGrant?: (approvedDirectory: string, work?: string) => void;
   /** Present where what the person allowed for the conversation holds, also after web or extension content. */
-  getSessionFolderGrants?: () => readonly SessionFolderGrant[];
+  conversationAnswers?: ConversationAnswers;
 }
 
 // Host-private auth lifecycle must never be visible or supplied through plugin permission data.
