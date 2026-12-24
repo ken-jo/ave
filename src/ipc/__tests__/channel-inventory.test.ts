@@ -333,6 +333,7 @@ describe("IPC channel inventory (#1409 wire lock)", () => {
         "ave:alerts:remove-predecessor",
         "ave:alerts:set-kind",
         "ave:alerts:set-os-notifications-enabled",
+        "ave:app:error-report-context",
         "ave:app:info",
         "ave:app:relaunch",
         "ave:approval:pending",

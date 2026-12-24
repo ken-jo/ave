@@ -33,6 +33,7 @@ import * as shellTools from "../../../tools/shell-tools.js";
 import { BashTool, PowerShellTool } from "../../../tools/shell-tools.js";
 import { userPermissionContext } from "../../../tools/__tests__/tool-context-fixture.js";
 
+vi.mock("../../../shared/sync-process.js", async () => (await import("../../../__tests__/support/node-sync-process.js")).nodeSyncProcess());
 vi.mock("node:child_process", async (importOriginal) =>
   (await import("../../../__tests__/support/windows-helper-spawns.js")).countingChildProcess(await importOriginal(), recordLaunch));
 

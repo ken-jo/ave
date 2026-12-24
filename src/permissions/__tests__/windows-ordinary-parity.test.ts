@@ -59,6 +59,7 @@ import {
 } from "../sandbox-capability.js";
 import { type MxcRankedPath, rankMxcFilesystem } from "../mxc-windows.js";
 
+// A console Node: the runner itself is Electron and would open a window if a start slipped past the fixtures.
 const fixtureExecutable = () => realpathSync.native(process.env.AVE_TEST_NODE_EXEC_PATH ?? process.execPath);
 
 const observed = vi.hoisted(() => ({
@@ -268,6 +269,27 @@ vi.mock("node:child_process", async importActual => {
   };
 });
 
+// The fixture stands in for the program the job launcher would create; the lifecycle and admission steps are real.
+vi.mock("../windows-extension-job.js", async importActual => {
+  const actual = await importActual<typeof import("../windows-extension-job.js")>();
+  return { ...actual, startWindowsExtensionJob: async (input: Parameters<typeof actual.startWindowsExtensionJob>[0]) => {
+    if (input.args[0] !== "parity-mcp") return actual.startWindowsExtensionJob(input);
+    if (input.route !== "legacy") throw new Error("Parity servers start on the inherited route");
+    const exit = deferred<{ kind: "verified"; code: number }>();
+    const child = input.attempt.commitCreate({
+      route: input.route, authorize: input.assertCreate,
+      create: () => {
+        const target = makeFixtureTarget("legacy", "parity-mcp");
+        target.once("close", (code: number) => exit.resolve({ kind: "verified", code }));
+        return target;
+      },
+      bindExit: async () => (await exit.promise).kind,
+    });
+    return { pid: child.pid, stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, exit: exit.promise,
+      stop: () => input.attempt.stop(() => { child.kill(); return exit.promise; }) };
+  } };
+});
+
 function makeFixtureTarget(route: "legacy" | "mxc", scenario: string, recordCreate = true) {
       const number = observed.next + 1;
       if (recordCreate) {
@@ -424,8 +446,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
         windowsBuild: null, mxc: { state: "available" }, extensionMxc: { state: "available" } });
       let refusal: unknown;
       const registry = new ToolRegistry();
-      const client = new McpClient({ id: label, transport: "stdio", command: process.execPath, cwd, args: ["parity-mcp"] },
-        governanceWithPolicy(buildPolicy([stdioApproval(label, process.execPath)])), registry, unusedNetworkFetch);
+      const client = new McpClient({ id: label, transport: "stdio", command: fixtureExecutable(), cwd, args: ["parity-mcp"] },
+        governanceWithPolicy(buildPolicy([stdioApproval(label, fixtureExecutable())])), registry, unusedNetworkFetch);
       try {
         setActiveSandboxCapability(windowsProxyOnlyCapability(substrate));
         setWindowsSandboxSubstrate(substrate, mxcShellCapability());
@@ -437,7 +459,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
             await client.connect();
           } else if (caller === "hook") {
             const result = await runOneHookScript({
-              id: label, hookType: "pre", command: [process.execPath, "parity-hook"], hookPath: process.execPath,
+              id: label, hookType: "pre", command: [fixtureExecutable(), "parity-hook"], hookPath: fixtureExecutable(),
               configDir: cwd, source: "config",
               confinement: { kind: "bundled", pluginId: label, generationRoot: cwd, dataDir: cwd },
             }, payload, { cwd });
@@ -481,7 +503,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
 
   it.each(["user-stdio-reconnect", "user-stdio-start-failure"])("%s", async scenario => {
     const root = mkdtempSync(join(tmpdir(), "ave-ordinary-parity-"));
-    const config = { id: "parity", transport: "stdio" as const, command: process.execPath, args: ["parity-mcp"] };
+    const config = { id: "parity", transport: "stdio" as const, command: fixtureExecutable(), args: ["parity-mcp"] };
     const registry = new ToolRegistry();
     const manager = new McpManager(new McpGovernance(join(root, "policy.json")), registry,
       unusedNetworkFetch, join(root, "servers.json"), undefined, undefined,
@@ -505,7 +527,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
 
   it("MXC lost release quarantines only its runtime ID", async () => {
     const registry = new ToolRegistry();
-    const command = process.execPath;
+    const command = fixtureExecutable();
     const current = "parity-mxc-before-release";
     const successor = "parity-mxc-new-runtime";
     const client = (id: string) => new McpClient({ id, transport: "stdio", command, args: ["parity-mcp"] },
@@ -550,7 +572,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
   });
 
   it.each(["missing supervisor", "obstructed supervisor state"] as const)("ordinary MCP MXC reports %s", async scenario => {
-    const command = process.execPath;
+    const command = fixtureExecutable();
     const id = `parity-${scenario.replaceAll(" ", "-")}`;
     const registry = new ToolRegistry();
     const client = new McpClient({ id, transport: "stdio", command, args: ["parity-mcp"] },
@@ -579,7 +601,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
   });
 
   it("ordinary MCP waits for the MXC holder after startup cancellation", async () => {
-    const command = process.execPath;
+    const command = fixtureExecutable();
     const id = "parity-mxc-startup-cancellation";
     const registry = new ToolRegistry();
     const client = new McpClient({ id, transport: "stdio", command, args: ["parity-mcp"] },
@@ -764,7 +786,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
 
   it("user-stdio-deferred-reconnect-MXC", async () => {
     const root = mkdtempSync(join(tmpdir(), "ave-ordinary-parity-"));
-    const config = { id: "parity-deferred", transport: "stdio" as const, command: process.execPath, args: ["parity-mcp"] };
+    const config = { id: "parity-deferred", transport: "stdio" as const, command: fixtureExecutable(), args: ["parity-mcp"] };
     writeFileSync(join(root, "servers.json"), JSON.stringify({ servers: [config] }));
     const registry = new ToolRegistry();
     const manager = new McpManager(new McpGovernance(join(root, "policy.json")), registry, unusedNetworkFetch,
@@ -817,10 +839,10 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
         signal: new AbortController().signal, launchReason: "reload", source: "linked", scope: "profile",
         refreshPolicy: async () => {}, isCurrent: () => true, assertStart: () => {},
         assertReconnect: () => {}, componentDir: () => root,
-        componentLaunchEvidence: () => ({ generation: owner.generationId, commandDefinition: process.execPath,
+        componentLaunchEvidence: () => ({ generation: owner.generationId, commandDefinition: fixtureExecutable(),
           packageHash: "d".repeat(64), assertPackageCurrent: () => {} }),
       },
-    }, { transport: "stdio", command: process.execPath, args: ["parity-mcp"] }, "d".repeat(64));
+    }, { transport: "stdio", command: fixtureExecutable(), args: ["parity-mcp"] }, "d".repeat(64));
     const publish = (stage: string) => observed.events.push(`${stage} ${registry.listAll().map(tool => tool.name).sort().join(",")}`);
     const retry = async (): Promise<boolean> => {
       await manager.reconnectLocalBundledServer(projection, trust, retry);
@@ -867,7 +889,7 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
     const projection = (activationId: string) => prepareBundledMcpProjection({
       pluginId, pluginVersion: "1.0.0", generationId: "a".repeat(64), activationId,
       localId: "fixture", fingerprint: "b".repeat(64),
-    }, { transport: "stdio", command: process.execPath, args: ["parity-mcp"] }, "d".repeat(64));
+    }, { transport: "stdio", command: fixtureExecutable(), args: ["parity-mcp"] }, "d".repeat(64));
     const tools = () => registry.listAll().map(tool => tool.name).sort();
     const activate = async (activationId: string) => {
       const candidate = projection(activationId);
@@ -901,8 +923,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
   it.each(["user-command-hook", "plugin-command-hook"])("%s", async scenario => {
     const root = mkdtempSync(join(tmpdir(), "ave-ordinary-parity-"));
     const hook: RunnableHook = {
-      id: scenario, hookType: "pre", command: [process.execPath, "parity-hook"],
-      configDir: root, hookPath: process.execPath, source: "config",
+      id: scenario, hookType: "pre", command: [fixtureExecutable(), "parity-hook"],
+      configDir: root, hookPath: fixtureExecutable(), source: "config",
       ...(scenario === "plugin-command-hook" ? { pluginOwner: {
         pluginId: "parity", pluginVersion: "1", activationId: "first", generationId: "generation",
         localId: "pre", fingerprint: "fixture",
@@ -927,8 +949,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       };
     };
     const hook: RunnableHook = {
-      id: "plugin-command-hook", hookType: "pre", command: [process.execPath, "parity-hook"],
-      configDir: root, hookPath: process.execPath, source: "config",
+      id: "plugin-command-hook", hookType: "pre", command: [fixtureExecutable(), "parity-hook"],
+      configDir: root, hookPath: fixtureExecutable(), source: "config",
       env: { PARITY_HOOK_ENV: "configured", PLUGIN_ROOT: "configured-root", PLUGIN_DATA: "configured-data" },
       ...(route === "legacy" ? {} : { confinement: { kind: "bundled", pluginId: "parity", generationRoot: root, dataDir: root } }),
       pluginOwner: { pluginId: "parity", pluginVersion: "1", activationId: "first", generationId: "generation",
@@ -954,8 +976,8 @@ describe.runIf(process.platform === "win32")("ordinary Windows trace at b06e6240
       if (fault === "cancel") abort.abort();
     };
     const hook: RunnableHook = {
-      id: "plugin-command-hook", hookType: "pre", command: [process.execPath, "parity-hook"],
-      configDir: root, hookPath: process.execPath, source: "config", timeoutMs: 25,
+      id: "plugin-command-hook", hookType: "pre", command: [fixtureExecutable(), "parity-hook"],
+      configDir: root, hookPath: fixtureExecutable(), source: "config", timeoutMs: 25,
       pluginOwner: { pluginId: "parity", pluginVersion: "1", activationId: "first", generationId: "generation", localId: "pre", fingerprint: "fixture" },
     };
     try {

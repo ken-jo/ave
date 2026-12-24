@@ -348,7 +348,7 @@ export type UserContentPart =
 
 export type GenericMessage =
   | { role: "user"; content: string | UserContentPart[]; meta?: MessageMeta }
-  | { role: "assistant"; content: string; thought?: string; thinkingBlocks?: ThinkingBlock[]; toolCalls?: ToolCallBlock[]; meta?: MessageMeta;
+  | { role: "assistant"; content: string; thought?: string; /** Who wrote `thought`, when that vendor wants it back (see `replayedReasoningContent`). */ thoughtVendor?: LLMVendor; thinkingBlocks?: ThinkingBlock[]; toolCalls?: ToolCallBlock[]; meta?: MessageMeta;
     }
   | { role: "tool_result"; toolUseId: string; toolName?: string; content: string; isError?: boolean; image?: ToolResultImage; meta?: MessageMeta;
     };
@@ -548,6 +548,8 @@ export type StreamEvent =
       /** Separate non-billable subscription telemetry for this provider round. */
       subscriptionUsage?: SubscriptionUsageTelemetry;
       thinkingBlocks?: ThinkingBlock[];
+      /** Set when this vendor wants the response's plain reasoning back with later requests. */
+      thoughtVendor?: LLMVendor;
     }
   | {
       type: "error";

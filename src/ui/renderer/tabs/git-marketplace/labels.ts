@@ -679,6 +679,7 @@ function unreachableText(t: Translate, detail: MarketplaceErrorDetail<"SOURCE_UN
       }
       return unhandled(audience);
     case "tls": return t("gitMarketplace.error.unreachable.tls", { host: detail.host });
+    case "entered-proxy": return t("gitMarketplace.error.unreachable.enteredProxy", { host: detail.host });
     case "proxy": return t("gitMarketplace.error.unreachable.proxy", { host: detail.host, proxy: detail.proxy });
     case "not-found": return notFoundText(t, detail.host, subject);
     case "not-found-ssh":

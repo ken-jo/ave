@@ -83,6 +83,14 @@ A future signed/notarized release requires a separate reviewed workflow and
 positive platform signature/notarization evidence. It must not be enabled by
 adding secrets to this unsigned workflow.
 
+### Reading a stack from a problem report
+
+A report names positions such as `renderer.js:1:1893118`. The tag's `Build Installers` run keeps the matching maps as the workflow artifacts
+`ave-mac-source-maps`, `ave-linux-source-maps` and `ave-win-source-maps` for 90 days, the longest a public repository can keep one. They
+are not in the installers or on the release page. Like every artifact of a public repository, a signed-in reader can download them, so
+they hold file names and positions but no source text. Afterwards, check out the tag and build with `AVE_SOURCE_MAPS=1`; the maps are then
+in `build-evidence/source-maps`.
+
 ## Rehearse a proposed release
 
 Use the **Build Installers** manual workflow on protected `main` in the release

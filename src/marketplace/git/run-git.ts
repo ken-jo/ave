@@ -2,6 +2,7 @@
  * Allow HTTPS/SSH, HTTP only after its source gate, and no remote protocols for local calls; disable file protocol, submodules, hooks, fsmonitor, redirects, filters, and automatic maintenance.
  * Use OS proxy policy; clear credential helpers for stored tokens and cleartext routes without token consent; pin checked DNS answers or run SSH preflight.
  * Enforce timeout, cancellation, and output caps; classify remote failures separately from local command failures. */
+import { enteredProxyInUse, proxyDoorUrl } from "../../main/proxy-door.js";
 import type { ChildProcessByStdio } from "node:child_process";
 import { bindAveHomeAuthority } from "../../shared/ave-home-authority.js";
 import { promises as dns } from "node:dns";
@@ -168,6 +169,8 @@ function unreachableDetail(text: string, host: string): MarketplaceErrorDetail<"
     if (!pattern.test(text)) continue;
     return reason === "offline" ? { reason } : { reason, host };
   }
+  // Git says only that the tunnel was refused; the entered proxy is what the person can correct.
+  if (/connect tunnel failed|from proxy after connect/u.test(text) && enteredProxyInUse()) return { reason: "entered-proxy", host };
   const status = HTTP_STATUS.exec(text);
   return status ? { reason: "http-status", host, status: Number(status[1]) } : undefined;
 }
@@ -205,6 +208,14 @@ function lastLine(text: string): string {
   return lines[lines.length - 1] ?? "";
 }
 
+/** The proxy of one call, over any configured one. An address may hold a token, and other programs can read a command line, so it goes in the
+ * environment. The route already knows the exceptions, so an inherited `NO_PROXY` must not lead round it. "None" stays a flag: git for Windows takes an empty variable for a missing one and stops. */
+function proxyConfig(proxy: string): { flags: string[]; env: Record<string, string> } {
+  return proxy === ""
+    ? { flags: ["-c", "http.proxy="], env: {} }
+    : { flags: [], env: { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.proxy", GIT_CONFIG_VALUE_0: proxy, NO_PROXY: "", no_proxy: "" } };
+}
+
 /** What a repository needs from a runner: running one command. */
 export type GitCommands = Pick<GitRunner, "run">;
 
@@ -231,19 +242,17 @@ export class GitRunner {
     await this.bindingArgs(remote, await this.proxyFor(remote), this.environment(remote));
   }
 
-  /** The `-c` flags every call carries, before the subcommand, under the route the PAC resolver answers now. */
+  /** The `-c` flags every call carries, before the subcommand, without its proxy (see {@link proxyConfig}). */
   async configArgs(remote: GitRemote | undefined): Promise<string[]> {
-    const proxy = await this.proxyFor(remote);
-    return this.configArgsFor(remote, proxy, await this.offersToken(remote));
+    return this.configArgsFor(remote, await this.offersToken(remote));
   }
 
-  /** The `-c` flags for one call under one route: the same `proxy` its binding checked (§18.2.4). */
-  private configArgsFor(remote: GitRemote | undefined, proxy: string, offersToken: boolean): string[] {
+  /** The `-c` flags for one call. */
+  private configArgsFor(remote: GitRemote | undefined, offersToken: boolean): string[] {
     const configArgs = [
       "-c", "protocol.file.allow=never",
       "-c", "submodule.recurse=false",
       "-c", "http.followRedirects=false",
-      "-c", `http.proxy=${proxy}`,
       "-c", "filter.lfs.smudge=",
       "-c", "filter.lfs.process=",
       "-c", "filter.lfs.required=false",
@@ -285,6 +294,9 @@ export class GitRunner {
     const entry = (pac.split(";")[0] ?? "").trim();
     const [kind, endpoint] = entry.split(/\s+/u, 2);
     if (!kind || kind.toUpperCase() === "DIRECT") return "";
+    // Only a proxied call: a direct one keeps its own address check.
+    const door = await proxyDoorUrl();
+    if (door !== undefined) return door;
     // PAC's `SOCKS` is SOCKS4, which git's transport (curl) speaks; the shared mapping leaves it out for subprocesses that do not.
     const kindUpper = kind.toUpperCase();
     const proxy = (kindUpper === "SOCKS" || kindUpper === "SOCKS4") && endpoint ? `socks4://${endpoint}` : proxyUrlFromPacEntry(entry);
@@ -350,12 +362,13 @@ export class GitRunner {
       };
       // One PAC answer per call: the route git is configured with is the route the binding checked.
       const proxy = await this.proxyFor(remote);
-      const config = this.configArgsFor(remote, proxy, offersToken);
+      const config = this.configArgsFor(remote, offersToken);
+      const route = proxyConfig(proxy);
       const binding = remote ? await this.bindingArgs(remote, proxy, env) : [];
-      const argv = [...config, ...binding, ...args];
+      const argv = [...config, ...route.flags, ...binding, ...args];
       const withheld = this.withholdsCredentials(remote);
       bindAveHomeAuthority(this.options.globalConfigPath)();
-      return await this.spawnGit(args[0] ?? "git", argv, env, options, () => ticket?.credentialOffered() ?? false, withheld);
+      return await this.spawnGit(args[0] ?? "git", argv, { ...env, ...route.env }, options, () => ticket?.credentialOffered() ?? false, withheld);
     } finally {
       ticket?.revoke();
     }

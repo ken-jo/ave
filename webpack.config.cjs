@@ -1,5 +1,6 @@
 const path = require("node:path");
 const { EsbuildPlugin } = require("esbuild-loader");
+const { SourceMapDevToolPlugin } = require("webpack");
 
 const isProduction = process.env.NODE_ENV !== "development";
 const rendererMinifier = process.env.AVE_BUILD_MINIFIER ?? "terser";
@@ -7,6 +8,9 @@ if (rendererMinifier !== "terser" && rendererMinifier !== "esbuild") {
   throw new Error("AVE_BUILD_MINIFIER must be terser or esbuild");
 }
 const rootDir = __dirname;
+// Release builds keep the maps that turn a position in a problem report back into a source line. They are written outside dist, so no
+// installer can contain them, and the shipped files do not name them.
+const keepSourceMaps = process.env.AVE_SOURCE_MAPS === "1";
 const distSrcDir = path.resolve(rootDir, "dist/src");
 
 const extensions = [".tsx", ".ts", ".jsx", ".js", ".json"];
@@ -49,7 +53,7 @@ const base = {
   cache: {
     type: "filesystem",
     cacheDirectory: path.resolve(rootDir, ".cache/webpack"),
-    version: rendererMinifier,
+    version: keepSourceMaps ? `${rendererMinifier}-maps` : rendererMinifier,
     buildDependencies: {
       config: [__filename],
       typescript: [path.resolve(rootDir, "tsconfig.json")],
@@ -81,6 +85,12 @@ const base = {
 const renderer = {
   ...base,
   name: "renderer",
+  plugins: [
+    ...base.plugins,
+    ...(keepSourceMaps ? [new SourceMapDevToolPlugin({
+      filename: "../../build-evidence/source-maps/[file].map", append: false, noSources: true, moduleFilenameTemplate: "[resource-path]",
+    })] : []),
+  ],
   target: ["web", "es2022"],
   module: {
     ...base.module,

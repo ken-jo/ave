@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess, type ChildProcessByStdio, type SpawnOptions } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessByStdio, type SpawnOptions } from "node:child_process";
 import { createInterface } from "node:readline";
 import { type Readable, Writable } from "node:stream";
 import { rm } from "node:fs/promises";
@@ -10,6 +10,7 @@ import { errorMessage } from "../shared/error-message.js";
 import { raceWithAbort, sleep } from "../shared/abortable-deadline.js";
 import { runWithCeiling } from "../tools/executor-ceiling.js";
 import { createProcessGroupReaper, type ProcessGroupReaper } from "./process-group-reaper.js";
+import { spawnProcessSync } from "../shared/sync-process.js";
 
 const log = createLogger("ave");
 const PROCESS_TREE_KILL_TIMEOUT_MS = TOOL_TIMEOUT_POLICY.processTreeKillMs;
@@ -1053,10 +1054,7 @@ function forceKillProcessTreeSync(
   if (process.platform === "win32") {
     // One pass only, within the remaining emergency sweep budget.
     const startedAt = Date.now();
-    const result = spawnSync(win32SystemBinary("taskkill"), ["/PID", String(pid), "/T", "/F"], {
-      stdio: "ignore", windowsHide: true, shell: false,
-      timeout: windowsTimeoutMs,
-    });
+    const result = spawnProcessSync(win32SystemBinary("taskkill"), ["/PID", String(pid), "/T", "/F"], { timeout: windowsTimeoutMs });
     if (result.status === 0) return;
     log.warn({
       pid, exitCode: result.status ?? null, signal: result.signal ?? null,

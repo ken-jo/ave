@@ -129,15 +129,15 @@ without blocking status reads (`verifying-installation`):
   The seal is verified over the whole bundle, and both executables must resolve
   directly into the bundle's `Contents/MacOS`, so neither they nor the version
   in the app's `Info.plist` can come from outside the sealed bundle. Ave captures
-  that file and its route before verification. When publishing ready state, Ave
-  checks the private slot route and its access rules asynchronously, then verifies
-  the publisher identity and execution assessment before running the deep seal check.
-  Changes to execution assessment policy or platform trust state are re-evaluated
-  at admission and readiness publication.
-  After seal verification, Ave compares the captured identities synchronously
-  before delivering readiness.
-  The window between the private slot ACL check and seal verification at publication
-  is a known same-user race under the owner precedent “판정 시 해석 + 경쟁은 한계”.
+  that file and its route before verification, and compares the captured identities
+  synchronously after it. This full check takes seconds, so it runs once per run of
+  Ave, at admission (owner decision 21, 2026-12-24), with the seal and the execution
+  assessment side by side: both must pass, and the first refusal ends the other. Publishing ready state and
+  starting a document rely on it while the captured paths are unchanged. A change
+  inside the bundle that leaves those paths alone, or a change of the execution
+  assessment policy, is seen at the next admission. When publishing ready state,
+  Ave checks the private slot route and its access rules asynchronously and then
+  compares the captured identities again.
 - Linux requires root ownership and no group or world write permission on
   each component of the installation and executable paths. The resolved
   executables must remain in the installation's `program` directory. Ave
@@ -152,7 +152,7 @@ including each ancestor directory, symbolic link hop, and resolved target.
 Publication rechecks the private directory routes and their access rules,
 including extended ACLs on macOS. The extension identity comes from the descriptor used to hash
 its bytes before the version probe. An update or replacement triggers a fresh
-admission. A failed macOS seal check during publication or launch revokes the
+admission. A failed macOS publisher check at launch revokes the
 admission, including copies already handed to conversion sessions. A change
 found at launch also invalidates the admission. A failed admission stays failed
 until its inputs or the lifecycle change.
@@ -174,8 +174,8 @@ left by an earlier Ave that installed its own LibreOffice copy are reported as
 absent and removed by the next install or uninstall. Installation channels are
 private app-window main-frame operations and accept no caller-selected path,
 executable, download URL or script. A corrupt receipt is an error, not absence.
-Each launch rechecks the extension bytes against the pin and, on macOS, the
-publisher identity and deep bundle seal. The synchronous check just before spawn covers the recorded anchors (app root, executables,
+Each launch rechecks the extension bytes against the pin and, on macOS, reads the
+publisher named in the signature. The synchronous check just before spawn covers the recorded anchors (app root, executables,
 slot and extension). Same-user in-place changes between that recheck and
 process creation are outside the guarantee on every platform.
 
@@ -250,6 +250,15 @@ is unproven: under a fully permissive profile no spreadsheet construct leaked
 (linked sheet, linked range, external reference, DDE link, WEBSERVICE; every
 Calc link value), so no control exists. The test names that case and skips it
 with this reason.
+When the last preview of a conversation closes, its session
+[waits up to 60 seconds](../../src/main/document-engine-standby.ts) for that
+conversation's next document (owner decision 2026-12-24). At most one session
+waits in the app. It ends early when the conversation or its window closes, when
+another conversation opens a document, and when the app quits; it is never shared
+between conversations. A preview without a conversation ends at once. A failed or
+ended instance, and one whose installation was admitted anew, is replaced before
+the next document.
+
 Headless mode alone is not the macro or network boundary. A conversion may read
 an untrusted parser input; signature verification establishes executable
 provenance, not the safety of that document.
@@ -270,12 +279,13 @@ dialog used as recovery.
 
 Each session's private temporary directory holds an owner record with the
 creating Ave process ID, outside the engine's output tree. If Ave itself
-crashes or is killed, its resident outlives it and the directory keeps its
-read-only input copies and profile. At boot, the engine host removes such a
-directory only when it is a real 0700 directory of this user, carries a valid
-owner record, and its owner is not running. It first ends this user's processes
-that run with that directory's unique profile argument. Unmarked directories,
-live owners, links and other users' entries are left alone.
+crashes or is killed, its resident outlives it, also while it only waits for a
+next document, and the directory keeps its read-only input copies and profile.
+At boot, the engine host removes such a directory only when it is a real 0700
+directory of this user, carries a valid owner record, its owner is not running
+and no process still runs with that directory's unique profile argument. It never
+ends such a process: a scanned process ID does not authorize a signal. Unmarked
+directories, live owners, links and other users' entries are left alone.
 
 ## Host composition
 
