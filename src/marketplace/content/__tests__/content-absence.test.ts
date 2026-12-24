@@ -168,6 +168,13 @@ describe("content inventory loss", () => {
     }
   };
 
+  const oldSnapshot = async () => {
+    const source = join(fixture.root, "marketplaces", "fixture-source");
+    await fs.mkdir(join(source, "snapshots"), { recursive: true });
+    await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
+    for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
+  };
+
   describe("settings startup without a ledger", () => {
     const options = () => ({ userDataPath: fixture.root, encryption: unavailableSecretEncryption, sealLegacyMarketplace: true });
     const packages = () => join(fixture.root, "packages");
@@ -242,12 +249,6 @@ describe("content inventory loss", () => {
     }));
 
     describe("installs into a home with an old snapshot", () => {
-      const oldSnapshot = async () => {
-        const source = join(fixture.root, "marketplaces", "fixture-source");
-        await fs.mkdir(join(source, "snapshots"), { recursive: true });
-        await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
-        for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
-      };
       const instruction = (kind: "skill" | "agent", version: string) => {
         const name = `fixture-${kind}`;
         const text = `---\nname: ${name}\ndescription: Fixture\n---\nVersion ${version}.\n`;
@@ -681,12 +682,6 @@ describe("content inventory loss", () => {
       vendor: { kind: "provider", name: VENDOR, marketplace: { installedProviderIds: [VENDOR] } },
     } as const;
     const writeSettings = (document: Record<string, unknown>) => writeAuthorityFileAtomicAtPath(settingsPath(), JSON.stringify(document));
-    const oldSnapshot = async () => {
-      const source = join(fixture.root, "marketplaces", "fixture-source");
-      await fs.mkdir(join(source, "snapshots"), { recursive: true });
-      await writeAuthorityFileAtomicAtPath(join(source, "state.json"), JSON.stringify({ enabled: true, pinnedCommit: "c".repeat(40) }));
-      for (const commit of ["c", "a"]) await writeAuthorityFileAtomicAtPath(join(source, "snapshots", `${commit.repeat(40)}.json`), "{}");
-    };
     /** What a held start of 0.17.1 leaves, and a settings save after it: the save takes the selection out of the file. */
     const hold = async (key: string, saved: boolean) => {
       await oldSnapshot();
