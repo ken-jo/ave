@@ -166,10 +166,16 @@ describe("App notification history", () => {
     expect(await screen.findByTestId("approval-conversation")).toHaveTextContent("Set up diagram views");
   });
 
-  it("opens the settings of the extension a notice names", async () => {
-    const { api, emitNotificationClicked } = await renderApp();
-    await waitFor(() => expect(api.onNotificationClicked).toHaveBeenCalledTimes(1));
-    await act(async () => emitNotificationClicked({ kind: "system", contextRef: { pluginId: "sample" } }));
+  it("offers a stopped extension's settings from the notice itself", async () => {
+    const user = userEvent.setup();
+    const { api, emitNotificationToast, emitNotificationClicked } = await renderApp();
+    const target = { kind: "system" as const, contextRef: { pluginId: "sample" } };
+    emitNotificationToast({ id: "main:1", createdAt: Date.now(), title: "'Sample'의 작업을 멈췄습니다", body: "알림 표시: 아직 허용하지 않았습니다.", ...target });
+    await user.click(screen.getByTestId("notification-bell"));
+    await user.click(await screen.findByRole("button", { name: /자세히 알아보기|Learn more/ }));
+    expect(api.notifyClick).toHaveBeenCalledExactlyOnceWith(target);
+    // Main restores the window and sends the same payload back.
+    await act(async () => emitNotificationClicked(target));
     expect((await screen.findByRole("tabpanel")).id).toMatch(/plugin-config$/u);
   });
   it("opens recently denied when its notification belongs to a claimed conversation", async () => {
