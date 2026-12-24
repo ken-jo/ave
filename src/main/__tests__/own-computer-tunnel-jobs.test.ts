@@ -14,14 +14,41 @@ import { createOwnComputerTunnel, type OwnComputerTunnelHost } from "../own-comp
 import { TUNNEL_SESSION_LIFETIME_MS } from "../own-computer-tunnel-receiver.js";
 import { createOwnComputers } from "../own-computers.js";
 
-const { hooks, readOwnComputers } = vi.hoisted(() => ({ hooks: [] as Array<() => void>, readOwnComputers: vi.fn(async () => null) }));
+const { hooks, readOwnComputers, writes } = vi.hoisted(() => ({ hooks: [] as Array<() => void>, readOwnComputers: vi.fn(async () => null), writes: new Set<Promise<void>>() }));
 vi.mock("../app-quit.js", () => ({ registerShutdownHook: (_name: string, stop: () => void) => { hooks.push(stop); } }));
 vi.mock("../own-computer-list.js", () => ({ readOwnComputers }));
+vi.mock("../storage/feature-namespace.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../storage/feature-namespace.js")>();
+  return {
+    ...original,
+    openFeatureNamespace: (...args: Parameters<typeof original.openFeatureNamespace>) => {
+      const namespace = original.openFeatureNamespace(...args);
+      const { writeJson } = namespace;
+      return Object.assign(namespace, {
+        writeJson: (name: string, value: unknown) => {
+          const write = writeJson(name, value).finally(() => { writes.delete(write); });
+          writes.add(write);
+          return write;
+        },
+      });
+    },
+  };
+});
+
+/** A write goes to the Ave home of its moment, so one that is left over would land in the next test. One that waits for another starts right after it. */
+async function writesEnded() {
+  do {
+    await Promise.allSettled(writes);
+    await new Promise((resolve) => setImmediate(resolve));
+  } while (writes.size > 0);
+}
 
 const TASK = "Sum up June.";
 /** Host name to loopback port: what a tunnel service does, without its TLS. */
 const routes = new Map<string, number>();
 const cleanups: Array<() => unknown> = [];
+// Before the clean-up below: the last one registered runs first, and it still needs the home.
+setupCommittedAveHome("own-computer-jobs-");
 afterEach(async () => {
   vi.useRealTimers();
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
@@ -29,7 +56,6 @@ afterEach(async () => {
   Object.assign(address, { office: "office.example.test", moves: false });
   hooks.length = 0;
 });
-setupCommittedAveHome("own-computer-jobs-");
 
 /** The office gets another address at each opening once `moves` is set. */
 const address = { office: "office.example.test", moves: false };
@@ -89,7 +115,11 @@ async function createOffice({ authorizer, canRun = true }: { readonly authorizer
   cleanups.push(async () => {
     close();
     await tunnel.close();
+    // A job that was just starting has its run only after this.
+    await writesEnded();
     for (const run of runs) run.end("over");
+    await vi.waitFor(() => expect(runs.filter((run) => run.authority.isCurrent())).toEqual([]));
+    await writesEnded();
   });
   const saved = (id: string) => {
     const file: { jobs: Array<{ id: string; state: string }> } = JSON.parse(readFileSync(join(aveHome(), "tailnet-sharing", "own-computer-jobs.json"), "utf8"));
