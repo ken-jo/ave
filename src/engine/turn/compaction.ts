@@ -848,6 +848,7 @@ function calibratedContextTokens(self: ConversationLoop, estimated: number): num
 
 /**
  * What is held against the threshold: this model's own count where a complete one exists, else the larger of the estimate and the count.
+ * A count is taken as incomplete below half of its estimate; one that leaves out less than that cannot be told from a light count and decides.
  */
 export function requestPressure(self: ConversationLoop, estimated: number): number {
   const counted = calibratedContextTokens(self, estimated);
