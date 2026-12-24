@@ -5,7 +5,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { parseSourceTexts } from "../../../scripts/lib/ts7-ast.mjs";
 import { describe, expect, it } from "vitest";
 import { proofOf } from "../../__tests__/support/standing-answer.js";

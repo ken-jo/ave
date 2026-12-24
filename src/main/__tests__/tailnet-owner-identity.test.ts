@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import * as ts from "typescript/unstable/ast";
+import * as ts from "typescript/ast";
 import { parseSourceTexts } from "../../../scripts/lib/ts7-ast.mjs";
 import { readTailnetOwnerLogin, tailnetOwnerLoginFromStatus } from "../tailnet-owner-identity.js";
 

@@ -6,7 +6,7 @@ import {
   EAGER_TOOL_EXPOSURE_CEILING,
   EAGER_TOOL_EXPOSURE_TOKEN_BUDGET,
 } from "../../shared/tool-exposure-policy.js";
-import { estimateTokens } from "../auto-compact.js";
+import { budgetTokens } from "../../shared/token-estimate.js";
 import { createLogger } from "../../lib/logger.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import type { ConversationLoopDeps, ToolScope } from "./types.js";
@@ -200,7 +200,7 @@ export function shouldDeferToolSchemas(deps: ConversationLoopDeps, activePluginI
     const schemas = deps.toolRegistry
       .getToolSchemas(workspace)
       .filter((entry) => inScope.has(entry.name));
-    const estimatedTokens = estimateTokens(JSON.stringify({ tools: schemas }));
+    const estimatedTokens = budgetTokens(JSON.stringify({ tools: schemas }));
     return estimatedTokens >= EAGER_TOOL_EXPOSURE_TOKEN_BUDGET;
   }
 

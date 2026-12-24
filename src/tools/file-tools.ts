@@ -103,7 +103,7 @@ import { DOCUMENT_PARSE_MESSAGES } from "./preview-document-protocol.js";
 import { RENAME_FILE_LOCK_CODES, transientFsLockDelayMs } from "../lib/transient-fs-lock-retry.js";
 import { openWindowsStagedWrite } from "./windows-staged-write.js";
 import { MIN_TOOL_RESULT_TOKENS, toolOutputTokenBudget } from "../shared/tool-result-trim.js";
-import { estimateTokens } from "../shared/token-estimate.js";
+import { budgetTokens } from "../shared/token-estimate.js";
 import {
   applyPatchChunks,
   parsePatchEnvelope,
@@ -652,7 +652,7 @@ function fitReadWindow(
   // The cap less the room kept for host notes appended after the tool returns.
   outputTokens: number,
 ): { output: string; lineCount: number; linesCut: number } {
-  const over = (text: string): boolean => estimateTokens(text) > outputTokens;
+  const over = (text: string): boolean => budgetTokens(text) > outputTokens;
   const linesCutIn = (count: number, maxChars: number): number =>
     lines.slice(0, count).filter((line) => line.length > maxChars).length;
   const full = renderNumberedRead(path, offset, lines, totalLines, null);

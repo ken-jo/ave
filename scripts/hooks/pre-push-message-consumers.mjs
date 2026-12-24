@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import * as ast from "typescript/unstable/ast";
+import * as ast from "typescript/ast";
 
 const I18N_DIRECTORY = "src/i18n/";
 const KEY_CALL_SIGNATURES = Object.freeze({
