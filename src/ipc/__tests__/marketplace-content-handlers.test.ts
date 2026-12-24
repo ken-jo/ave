@@ -138,12 +138,15 @@ describe("registerMarketplaceContentHandlers", () => {
     });
   });
 
-  it("projects a namespace hold without manufacturing a package row", async () => {
+  it.each([false, true])("projects a namespace hold (beside a named package: %s)", async (named) => {
     registerMarketplaceContentHandlers(installedDeps(), TOKEN, async () => ({
-      ...runtime(port), store: { lifecycle: () => [], hasRecoveryHold: () => true } as unknown as ContentStore,
+      ...runtime(port), store: {
+        lifecycle: () => named ? [{ state: "withheld-ambiguous", target: { kind: "provider", name: "fixture-router", canRepair: false } }] : [],
+        hasRecoveryHold: () => true,
+      } as unknown as ContentStore,
     }));
     await expect(buildInstalledContentApiSurface().installed()).resolves.toEqual({
-      ok: true, content: { ...content, marketplaceRecoveryPackages: [] },
+      ok: true, content: { ...content, marketplaceRecoveryPackages: named ? ["provider:fixture-router"] : [], marketplaceInventoryHeld: true },
     });
   });
 

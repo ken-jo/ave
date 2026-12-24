@@ -707,6 +707,7 @@ describe("content inventory loss", () => {
       const { content, view } = await start();
       expect(view.marketplaceRecoveryPackages).toEqual([key]);
       expect(view.marketplaceRepairPackages).toEqual([key]);
+      expect(view.marketplaceInventoryHeld).toBeUndefined();
       await content.install(other(), {});
       const next = await start();
       expect(next.view.marketplaceRecoveryPackages).toEqual([key]);

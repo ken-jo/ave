@@ -58,9 +58,11 @@ export interface InstalledContentView {
   routineTemplates: AgentPluginRoutineTemplate[];
   broken: BrokenContentView[];
   mcpDiagnostics?: AgentPluginMcpDiagnostic[];
-  /** Package keys awaiting explicit repair. An empty list denotes a marketplace-wide recovery hold. */
+  /** Package keys whose content is withheld. */
   marketplaceRecoveryPackages?: string[];
   marketplaceRepairPackages?: string[];
+  /** The whole inventory is held, and neither a reinstall nor a removal of a named package can settle it. */
+  marketplaceInventoryHeld?: true;
 }
 
 /** Derive CSS family aliases from package names so packages cannot shadow system or sibling fonts. */
@@ -98,5 +100,6 @@ export function parseInstalledContentResult(value: unknown): InstalledContentRes
   const repair = content.marketplaceRepairPackages;
   if (repair !== undefined && (!Array.isArray(repair)
     || !repair.every((key) => isMarketplaceContentKey(key) && recovery?.includes(key)))) return null;
+  if (content.marketplaceInventoryHeld !== undefined && content.marketplaceInventoryHeld !== true) return null;
   return { ok: true, content: content as unknown as InstalledContentView };
 }

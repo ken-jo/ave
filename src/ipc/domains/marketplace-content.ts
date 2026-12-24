@@ -448,11 +448,13 @@ export function registerMarketplaceContentHandlers(
     });
     const recovery = targets.map(({ kind, name }) => `${kind}:${name}`);
     const repair = targets.filter(({ canRepair }) => canRepair).map(({ kind, name }) => `${kind}:${name}`);
+    const hold = runtime.store.hasRecoveryHold();
     return { ok: true, content: {
       ...content,
       mcpDiagnostics: runtime.mcpDiagnostics(),
-      ...(recovery.length || runtime.store.hasRecoveryHold() ? { marketplaceRecoveryPackages: recovery } : {}),
+      ...(recovery.length || hold ? { marketplaceRecoveryPackages: recovery } : {}),
       ...(repair.length ? { marketplaceRepairPackages: repair } : {}),
+      ...(hold && !repair.length ? { marketplaceInventoryHeld: true as const } : {}),
       routineTemplates: [...content.routineTemplates, ...deps.pluginBundleLifecycle.listRoutineTemplates()],
     } };
   });

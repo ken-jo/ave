@@ -90,12 +90,10 @@ export function useInstalledContent(): InstalledContentView {
   return useSyncExternalStore(subscribeInstalledContent, () => current, () => current);
 }
 
-/** "packages" when named packages are withheld; "inventory" when the inventory is held without naming any package. */
+/** "packages" when only named packages are withheld; "inventory" when the whole inventory is held and no named package can settle it. */
 export function useMarketplaceContentRecovery(): "packages" | "inventory" | undefined {
-  return useSyncExternalStore(subscribeInstalledContent, () => {
-    const packages = current.marketplaceRecoveryPackages;
-    return packages === undefined ? undefined : packages.length > 0 ? "packages" : "inventory";
-  }, () => undefined);
+  return useSyncExternalStore(subscribeInstalledContent, () =>
+    current.marketplaceInventoryHeld ? "inventory" : current.marketplaceRecoveryPackages ? "packages" : undefined, () => undefined);
 }
 
 /** @internal test-only reset. */
