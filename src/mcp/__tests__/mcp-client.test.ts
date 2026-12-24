@@ -1206,6 +1206,7 @@ describe("StdioTransport — regression", () => {
         stderr = new PassThrough();
         stdin = {
           writable: true,
+          on: () => undefined,
           write: (_chunk: string) => true,
           end: () => {
             this.stdin.writable = false;
@@ -1274,6 +1275,7 @@ describe("StdioTransport — regression", () => {
         stderr = new PassThrough();
         stdin = {
           writable: true,
+          on: () => undefined,
           write: (_chunk: string) => true,
           end: () => {
             throw new Error("stdin already destroyed");

@@ -205,6 +205,23 @@ describe("PluginMarketplaceService.installGitPlugin", () => {
     expect((await deps.readReceipt("alpha")).committed[0].origin).toBe("assets.example.com");
   });
 
+  it("an unattended update that moves the minimum version and adds its first download host needs review", async () => {
+    await install(plan("1.0.0", { minAppVersion: "0.16.0", authority: authority({ requires: { minAppVersion: "0.16.0" } }) }));
+    const before = await entry();
+    const baseline = await service.getInstalledConsentBaseline("alpha");
+    if (!baseline) throw new Error("expected a saved consent");
+    const seal = vi.spyOn(pluginDependencyStore(), "seal");
+    const next = dependencyPlan();
+    const attempt = service.installGitPlugin(next, {
+      stage: async () => staged(next), assertConsent: requireConsentEqual("alpha", baseline.consent), unattended: true,
+      activatePreparedArtifact: activateAndCommitPreparedPluginForTest,
+    });
+    await expect(attempt).rejects.toBeInstanceOf(UpdateNeedsReviewError);
+    await expect(attempt).rejects.toMatchObject({ delta: [expect.objectContaining({ field: "dependencyOrigin:tool", after: "assets.example.com" })] });
+    expect(seal).not.toHaveBeenCalled();
+    expect(await entry()).toEqual(before);
+  });
+
   async function stageTool() {
     const deps = pluginDependencyStore();
     const { records } = await sealPluginDependencies(dependencyManifest, { originAuthority: "user", fetchArchive: async () => tool });

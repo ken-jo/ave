@@ -221,6 +221,8 @@ export type PluginCardSummary = {
   /** Quarantined until host restart; cannot restart. `grantsRetained`: a quarantined sandbox grant incarnation still
    * holds its folder access, even for folders removed since. */
   lifecycleQuarantined?: { grantsRetained: boolean };
+  /** The previous process did not stop within its limit and was ended. A failed card needs switching off and on. */
+  endedAtStopLimit?: boolean;
   retryStartAvailable?: boolean;
   restarting?: boolean;
   /** Marketplace request slugs that should collapse onto this installed plugin. */

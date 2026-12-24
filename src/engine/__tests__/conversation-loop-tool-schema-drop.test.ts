@@ -84,7 +84,7 @@ function chatCompletionsGpt5Settings(): ReturnType<typeof fakeLlmSettings> {
     [llmModelListCacheKey("openai", settings.vendors.openai.baseUrl)]: {
       vendor: "openai", endpoint: "https://api.openai.com/v1/models", models: [model],
       modelEntries: [{ id: model, supportedParameters: ["tools", "reasoning_effort"] }],
-      fetchedAt: "2026-10-13T00:00:00.000Z",
+      fetchedAt: new Date().toISOString(),
     },
   };
   settings.vendors.openai.enableThinking = true;
@@ -104,7 +104,7 @@ describe("ConversationLoop — the price a turn records (design §6, endpoint re
       [llmModelListCacheKey("openrouter", settings.vendors.openrouter.baseUrl)]: {
         vendor: "openrouter", endpoint: "https://openrouter.ai/api/v1/models", models: [model],
         modelEntries: [{ id: model, pricing: { prompt: "0.0000025", completion: "0.00001", inputCacheRead: "0.00000025" } }],
-        fetchedAt: "2026-10-13T00:00:00.000Z",
+        fetchedAt: new Date().toISOString(),
       },
     };
     const loop = makeLoop(provider, [], settings);

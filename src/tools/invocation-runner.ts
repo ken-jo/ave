@@ -9,7 +9,7 @@ import { unansweredNotice, unansweredRefusal } from "./headless-denial-notice.js
 import { isDirectRuleAsk, isNoApproverDenial, isProjectFileEdit, otherPrincipalFloor, permissionFloorCode } from "../permissions/decision-pipeline.js";
 import { approvalCardRuleVerdict, classifyApprovalRuleVerdict } from "./pipeline/approval-memory-skip.js";
 import { resolveOwnerPluginSandboxRoot } from "../plugins/plugin-storage-layout.js";
-import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
+import { sessionAuthorityWithheld, turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
 import { bindPendingAnswerRequest, openPendingAnswerCard, personAnswerStands, saveStandingAnswerRule, spendStandingAnswer, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
 import { agentBrowserScopeOf, browserApprovalCardFacts, browserExactOriginAdmissionDenial, isBrowserActionTool, userOwnedBrowserScopeOf } from "./browser-tools.js";
 import { userOwnedSurfaceCardFacts, resolveUserOwnedSurfaceApproval as resolveSurfaceApproval } from "./pipeline/user-owned-surface.js";
@@ -2125,6 +2125,8 @@ async function runToolInvocationAttempt(
             admitApprovalAnswer(answer, { requestId: directoryRequestId, toolName: toolUse.name, toolUseId: toolUse.id });
             services.invocationTerminal.selectRationaleDenial(answer, dirLayerResult.reason);
           } }),
+          ...(invocationPermissionContext.conversationAnswers && grantedWork !== undefined
+            ? { answerSessionId: () => invocationPermissionContext.conversationAnswers?.sessionIds().at(-1) } : {}),
           ...((dirLayerResult.forceModal === true)
             ? {
                 allowedChoices: ["allow-once", "deny-once"] as const,
@@ -2475,6 +2477,12 @@ async function runToolInvocationAttempt(
       );
     };
 
+    // What a card of this call is about: creating and editing files is one work, a patch that deletes and any other file tool its own.
+    const patchDeletes = approvalMemory?.kind === "key" && approvalMemory.key.startsWith("apply_patch-delete:");
+    const grantedWork = isCanonicalBashTool(tool) || isCanonicalPowerShellTool(tool) ? "command"
+      : !isCanonicalFileTool(tool) || invocationCategory !== "write" ? undefined
+      : patchDeletes ? "apply_patch-delete" : isProjectFileEdit({ name: tool.name, source }) ? "edit" : tool.name;
+
     // Propagate the user's grant lifetime choice up to the conversation
     // loop. The local `applyApprovedDirectory` only widens the *current*
     // invocation's scope; without these callbacks the grant would not
@@ -2501,7 +2509,9 @@ async function runToolInvocationAttempt(
       // The workspace lifecycle already audited and committed the persistent grant.
       if (scope === "always") return;
       const { onSessionDirectoryGrant, onTurnDirectoryGrant } = invocationPermissionContext;
-      const commit = scope === "session" ? onSessionDirectoryGrant ?? onTurnDirectoryGrant : onTurnDirectoryGrant;
+      const commit = scope === "session" && onSessionDirectoryGrant
+        ? (directory: string) => grantedWork === undefined ? onSessionDirectoryGrant(directory) : onSessionDirectoryGrant(directory, grantedWork)
+        : onTurnDirectoryGrant;
       if (!commit) {
         log.warn(`[permission-scope] ${scope} grant for ${approvedDirectory} will not survive this tool call; no callback is wired`);
       }
@@ -3176,6 +3186,25 @@ async function runToolInvocationAttempt(
       const outOfAllowedTarget = outOfAllowed === null ? null : { ...outOfAllowed,
         realPath: scopeTargets.find((target) => target.filePath === outOfAllowed.filePath)?.runtimePath ?? outOfAllowed.canonicalPath };
       if (!outOfAllowedTarget) {
+        // The person allowed this work in this folder, or to this file, for the conversation; the later checks alone would ask about it again.
+        const answers = invocationPermissionContext.conversationAnswers;
+        if (fileWritePolicy && answers && invocationPermissionContext.headless !== true && !sessionAuthorityWithheld(sessionId, ...answers.sessionIds())) {
+          const granted = answers.folders().filter((grant) => grant.work === grantedWork).map((grant) => grant.directory);
+          fileWritePolicy.directoryApproved = granted.length > 0 && withLocalityDecision(() => {
+            const directories = sanitizeAllowedDirectories(granted);
+            return scopeTargets.every((target) => isPathAllowed(target.canonicalPath, { directories }));
+          });
+          if (grantedWork === "edit" && approvalMemory?.kind === "key") {
+            // An answer is kept under the origin the turn had when it was given; after a file read only a card that may be answered so is.
+            const kept = answers.sessionIds().flatMap((answeredIn) => (["llm-tool-arg", "user-keyboard", "file-content"] as const).map((origin) => ({ answeredIn, origin })));
+            for (const { answeredIn, origin } of kept) {
+              const answer = await lookupUserDecision(tool.name, canonicalStringify(finalInput), source, origin,
+                approvalCacheKeyIdentity(approvalCacheKey, approvalMemory), executionCwd, answeredIn).catch(() => null);
+              if (answer?.decision === "deny") { fileWritePolicy.directoryApproved = false; break; }
+              if (answer?.scope === "session") fileWritePolicy.directoryApproved = true;
+            }
+          }
+        }
         // A read the directory list would have refused leaves no prompt and
         // no grant behind it, so the audit row is the only record that the
         // asymmetry — not a user authorization — is what admitted it.
