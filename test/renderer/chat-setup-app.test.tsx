@@ -28,9 +28,9 @@ describe("what the composer says is missing", () => {
     await waitFor(() => expect(find("composer-provider-withheld-chip")?.textContent).toBe(t("chatView.providerWithheldTitle")));
     expect(box()).toBe(t("chatView.providerWithheldTitle"));
     expect(find("iab-status-model")?.textContent).toBe(t("chatView.providerWithheldTitle"));
-    fireEvent.click(find("composer-provider-withheld-chip")!);
+    fireEvent.click(find("composer-provider-withheld-chip") as HTMLElement);
     await waitFor(() => expect(find("composer-api-key-popover")?.textContent).toContain(t("gitMarketplace.state.withheld")));
-    const check = find("composer-api-key-chip:marketplace")!;
+    const check = find("composer-api-key-chip:marketplace") as HTMLElement;
     expect(check.textContent).toBe(t("chatView.checkInMarketplaceButton"));
     fireEvent.click(check);
     await waitFor(() => expect(find("git-marketplace:installed")?.getAttribute("aria-selected")).toBe("true"));
@@ -44,7 +44,7 @@ describe("what the composer says is missing", () => {
       await waitFor(() => expect(find("composer-model-needed-chip")?.textContent).toBe(t("chatView.modelNeededTitle")));
       expect(box()).toBe(t("composerPlaceholder.modelMissing"));
       expect(find("iab-status-model")?.getAttribute("aria-expanded")).toBe("false");
-      fireEvent.click(find("composer-model-needed-chip")!);
+      fireEvent.click(find("composer-model-needed-chip") as HTMLElement);
       await waitFor(() => expect(find("iab-status-model")?.getAttribute("aria-expanded")).toBe("true"));
     });
 
