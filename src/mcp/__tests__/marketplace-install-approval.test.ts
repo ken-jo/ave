@@ -79,6 +79,8 @@ afterEach(async () => {
 });
 
 const RULES = { maxServersTotal: 10, blockedUrlPatterns: [], allowedUrlPatterns: [], policyRefreshIntervalMs: 1_800_000 };
+const LISTED = { id: "notes", name: "notes", status: "approved", transport: "stdio", allowedCommands: [process.execPath],
+  requiredAuth: "none", tlsRequired: false, allowedCapabilities: ["tools"] };
 async function policyFile(globalRules: object | undefined, servers: object[] = []) {
   await writeFile(join(root, "policy.json"), JSON.stringify({ version: "1.0", defaultPolicy: "deny", servers, ...(globalRules ? { globalRules } : {}) }));
 }
@@ -209,8 +211,7 @@ describe("where a policy file does not say that people may approve servers", () 
   });
 
   it("installs a server the file lists, with or without a press, and records no approval of the person", async () => {
-    await policyFile(RULES, [{ id: "notes", name: "notes", status: "approved", transport: "stdio", allowedCommands: [process.execPath],
-      requiredAuth: "none", tlsRequired: false, allowedCapabilities: ["tools"] }]);
+    await policyFile(RULES, [LISTED]);
     const { installer } = open();
     await expect(installer.install(release("1.0.0"), { switchSource: false })).resolves.toMatchObject({ connectionWarning: null });
     await expect(installer.install(release("2.0.0"), { switchSource: false, press: press(program("2.0.0"), program("1.0.0")) })).resolves.toMatchObject({ connectionWarning: null });
@@ -349,6 +350,12 @@ describe("an update", () => {
     await expect(open().installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ approves: false });
     await policyFile({ ...RULES, allowUserApprovedServers: true });
     await expect(open().installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ approves: true });
+    await policyFile({ ...RULES, allowUserApprovedServers: true }, [LISTED]);
+    const { manager, installer } = open();
+    await expect(installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ approves: false });
+    await installer.install(release("1.0.0"), { switchSource: false, press: press() });
+    expect(stored.size).toBe(0);
+    await expect(trusted(manager)).resolves.toBe(true);
   });
 
   it("approves nothing once a policy file no longer says so", async () => {

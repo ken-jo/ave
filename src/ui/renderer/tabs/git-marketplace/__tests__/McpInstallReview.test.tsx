@@ -114,6 +114,7 @@ describe("the lines of the window", () => {
     expect(consent(changed, { shownBefore: STDIO, inUse: true })).toBe("업데이트하면 바뀐 설정으로 이 서버의 사용을 승인합니다.");
     expect(consent(STDIO, { shownBefore: STDIO, inUse: true })).toBe("");
     expect(consent(STDIO, { shownBefore: STDIO })).toBe("업데이트하면 이 서버의 사용을 승인합니다.");
+    expect(review(changed, { shownBefore: undefined })).toMatchObject({ beforeUnknown: true, approves: false });
     expect(consent(changed, { shownBefore: undefined })).toBe("이전 설정을 알 수 없습니다. 업데이트 후 MCP 설정에서 검토하세요.");
   });
 });
