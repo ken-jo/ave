@@ -2094,6 +2094,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "chatView.noApiKeyDescription": "프로바이더 API 키를 설정하거나, 마켓플레이스에서 키 없이 쓸 수 있는 로컬/라우터 프로바이더를 추가하세요.",
   "chatView.openSettingsButton": "설정 열기",
   "chatView.openMarketplaceButton": "마켓플레이스 열기",
+  "chatView.providerWithheldTitle": "프로바이더를 사용할 수 없음",
+  "chatView.checkInMarketplaceButton": "마켓플레이스에서 확인",
+  "chatView.modelNeededTitle": "모델 선택 필요",
   "chatView.approvalMemoryApplied": "권한 메모리 적용",
   "chatView.approvalScopePersistent": "영구",
   "chatView.approvalScopeGlobal": "모든 곳",
@@ -2211,6 +2214,7 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // composerPlaceholder
   "composerPlaceholder.apiKeyMissing": "API 키를 먼저 설정해 주세요...",
+  "composerPlaceholder.modelMissing": "모델을 먼저 선택해 주세요",
   "composerPlaceholder.responding": "메시지 작성",
   "composerPlaceholder.openingConversation": "새 대화를 여는 중…",
   "composerBusyEnter.steerAction": "진행 중인 응답에 반영",
@@ -3569,6 +3573,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.error.idConflict": "다른 설치가 이미 이 패키지 이름을 쓰고 있습니다(다른 소스, 소스 없는 설치, 또는 설정). 그 설치를 먼저 제거하거나 패키지의 소스를 전환하세요. 어느 쪽인지는 세부 정보 복사로 확인할 수 있습니다.",
   "gitMarketplace.error.requiredByPolicy": "조직이 이 패키지를 필수로 지정해 제거하거나 끌 수 없습니다. 꼭 없애야 한다면 관리자에게 문의하세요.",
   "gitMarketplace.error.policyBlocked": "이 컴퓨터의 MCP 거버넌스 정책이 이 서버를 허용하지 않아 아무것도 설치하지 않았습니다. 관리자에게 문의하세요.",
+  "gitMarketplace.error.signInNotDeleted": "저장된 로그인 정보를 삭제하지 못해 익스텐션을 제거하지 않았습니다. 다시 시도해 보고, 계속되면 '세부 정보 복사'로 문제를 알려 주세요.",
   "gitMarketplace.error.artifactNotPinned": "마켓플레이스가 이 다운로드를 고정하지 않아 건너뛰었습니다. 마켓플레이스 운영자에게 알리세요.",
   "gitMarketplace.error.digestMismatch": "내려받은 파일이 마켓플레이스가 고정한 파일과 달라 그 파일로는 아무것도 설치하지 않았습니다. 나중에 다시 시도하고, 계속되면 마켓플레이스 운영자에게 알리세요.",
   "gitMarketplace.error.manifestMismatch": "패키지 파일과 마켓플레이스 항목이 달라 아무것도 설치하지 않았습니다. 마켓플레이스 운영자에게 알리세요. 차이는 세부 정보 복사로 확인할 수 있습니다.",

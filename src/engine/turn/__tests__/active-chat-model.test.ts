@@ -32,6 +32,7 @@ interface FakeSettingsInput {
   llm?: Partial<LLMSettings>;
   secrets?: Record<string, string>;
   presets?: MarketplaceInstalledProviderPreset[];
+  withheld?: string;
 }
 
 function fakeSettings(input: FakeSettingsInput) {
@@ -44,6 +45,7 @@ function fakeSettings(input: FakeSettingsInput) {
     getAll: vi.fn(() => settings),
     getSecret: vi.fn((key: string) => secrets.get(key) ?? null),
     hasStoredSecret: vi.fn((key: string) => secrets.has(key)),
+    isMarketplaceContentWithheld: vi.fn((_kind: string, name: string) => name === input.withheld),
   } as unknown as SettingsService;
 }
 
@@ -138,6 +140,17 @@ describe("main's active chat model", () => {
       kind: "none",
       reason: "no-connected-provider",
     });
+  });
+
+  it("names the withheld provider before a missing model, and only while that provider is the one selected", async () => {
+    const secrets = { "llm.apiKey.openai": "fixture-key" };
+    const llm = { provider: "openai-compatible", marketplaceProviderPresetId: PRESET.providerId } as const;
+    const reasonOf = async (input: FakeSettingsInput) => resolveMainActiveChatModel(fakeSettings(input));
+    expect(await reasonOf({ llm, secrets, withheld: PRESET.providerId })).toEqual({ kind: "none", reason: "provider-withheld" });
+    expect(await reasonOf({ llm, withheld: PRESET.providerId })).toEqual({ kind: "none", reason: "provider-withheld" });
+    expect(await reasonOf({ llm, secrets, withheld: "another-gateway" })).toEqual({ kind: "none", reason: "no-model-selected" });
+    expect(await reasonOf({ secrets: { "llm.apiKey.claude": "fixture-key" }, withheld: PRESET.providerId }))
+      .toEqual({ kind: "none", reason: "no-model-selected" });
   });
 
   it("exposes the saved subscription model only while its provider is connected", async () => {

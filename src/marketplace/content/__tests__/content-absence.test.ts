@@ -655,7 +655,7 @@ describe("content inventory loss", () => {
           expect(await settings.getSecret(OAUTH_KEY)).toBe("fixture-grant");
           const removal = removeByName(content, "agent-plugin:fixture-kit");
           if (outcome === "goes with") await removal;
-          else await expect(removal).rejects.toThrow("sign-in could not be removed");
+          else await expect(removal).rejects.toMatchObject({ code: "PACKAGE_SIGN_IN_NOT_DELETED" });
           expect(await settings.getSecret(OAUTH_KEY)).toBe(outcome === "goes with" ? null : "fixture-grant");
           expect(existsSync(join(packages(), "agent-plugin", "fixture-kit"))).toBe(outcome !== "goes with");
           if (outcome === "goes with") expect((await recoveryRuntime(settings, packages(), makeManager())).view.marketplaceRestartNeeded).toBe(true);
