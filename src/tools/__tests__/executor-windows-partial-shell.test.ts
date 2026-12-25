@@ -1371,10 +1371,10 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     };
     const gate = new ApprovalGate(testSurface(webContents));
     const executor = new ToolExecutor(registry, undefined, manager, undefined, gate);
-    const run = async (session: string, command: string, extra: { cwd?: string; context?: Parameters<typeof permissionContext>[0] } = {}) => {
+    const run = async (session: string, command: string, extra: { cwd?: string; folder?: string; context?: Parameters<typeof permissionContext>[0] } = {}) => {
       const [result] = await executor.executeAll([{ id: `${session}-${execute.mock.calls.length}-${cards.length}`, name: "bash",
         input: { command, ...(extra.cwd === undefined ? {} : { cwd: extra.cwd }) } }], {
-        sessionId: session, executionCwd: project, permissionContext: permissionContext(extra.context ?? {}),
+        sessionId: session, executionCwd: extra.folder ?? project, permissionContext: permissionContext(extra.context ?? {}),
       });
       return result;
     };
@@ -1408,6 +1408,25 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       await harness.run("in-project", "pwd", { context: { remoteControllerAuthority: remoteConnectionFixture().in("in-project") } });
       expect(harness.execute).toHaveBeenCalledTimes(5);
       expect(existsSync(harness.permissionsFile)).toBe(false);
+    } finally {
+      harness.dispose();
+    }
+  });
+
+  it("treats the default workspace of a conversation without a project as its project folder, and no other folder of the Ave home", async () => {
+    const harness = gitBashHarness();
+    try {
+      const home = join(testRoot, "home");
+      vi.stubEnv("AVE_HOME", home);
+      const [workspace, logs] = [join(home, "workspace"), join(home, "logs")];
+      for (const folder of [workspace, logs]) mkdirSync(folder);
+      for (const command of ["echo 6", "echo 8", "pwd"]) expect((await harness.run("no-project", command, { folder: workspace }))?.is_error, command).toBeUndefined();
+      expect(harness.cards).toHaveLength(0);
+      expect(harness.execute).toHaveBeenCalledTimes(3);
+      const asked = [["echo x > f.txt", workspace], ["curl https://example.com", workspace], ["rm -r output", workspace], ["echo 6", logs], ["echo 6", home]] as const;
+      for (const [command, folder] of asked) expect((await harness.run("no-project", command, { folder }))?.is_error, `${command} in ${folder}`).toBe(true);
+      expect(harness.cards).toHaveLength(asked.length);
+      expect(harness.execute).toHaveBeenCalledTimes(3);
     } finally {
       harness.dispose();
     }

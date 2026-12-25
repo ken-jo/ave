@@ -596,12 +596,13 @@ export interface FloorSessionAuthorization extends ShellAllowRuleSubject {
   readonly kind?: "conversation" | "in-project-read-only";
 }
 
-// Only an issued stage worktree read may use an approved root inside the Ave home.
+// Only an issued stage worktree read may use an approved root inside the Ave home, and the default workspace, which is the project folder of a
+// conversation without a project (owner decision 2026-12-25).
 function insideApprovedRoot(cwd: string, roots: readonly string[], stageWorktreeRead = false): boolean {
   try {
     const key = caseFoldForMatch(canonicalizePathForMatch(cwd));
     const within = (root: string) => { const base = caseFoldForMatch(canonicalizePathForMatch(root)).replace(/\/+$/, ""); return key === base || key.startsWith(`${base}/`); };
-    return (stageWorktreeRead || !within(aveHome())) && roots.some(within);
+    return (stageWorktreeRead || !within(aveHome()) || within(resolve(aveHome(), "workspace"))) && roots.some(within);
   } catch { return false; }
 }
 
