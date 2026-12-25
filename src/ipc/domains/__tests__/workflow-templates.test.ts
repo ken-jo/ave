@@ -222,6 +222,23 @@ it.each([
   });
 });
 
+it("offers the model no stage kind, which the app sets", () => {
+  const tool = proposalRegistry(new WorkflowTemplateStore(join(tmpdir(), "unused-templates.json"))).getVisibleTools().find(entry => entry.name === proposalToolName);
+  const { stages } = (tool?.toJsonSchema() as { properties: { stages: { items: { properties: object } } } }).properties;
+  expect(Object.keys(stages.items.properties)).toEqual(expect.arrayContaining(["id", "inputs", "gate"]));
+  expect(stages.items.properties).not.toHaveProperty("kind");
+});
+
+it("still judges a stage kind that a draft brings", async () => {
+  await withTemplateProposal(async ({ propose }) => {
+    const [first, ...rest] = reportDraft.stages;
+    const refused = await propose({ ...reportDraft, stages: [{ ...first, kind: "plan", gate: { type: "auto", pass: { kind: "stage_ok" } } }, ...rest] });
+    expect(refused).toMatchObject({ isError: true, output: JSON.stringify({ error: "invalid-input", field: "stages.0.kind" }) });
+    const accepted = await propose({ ...reportDraft, stages: [{ ...first, kind: "plan", toolScope: "read", gate: { type: "human" } }, ...rest] });
+    expect(accepted.isError).toBe(false);
+  });
+});
+
 it.each([
   ["stages.0.gate.pass.kind", { ...reportDraft, stages: [{ ...reportDraft.stages[0], gate: { type: "auto", pass: { kind: "unknown" } } }] }],
   ["stages.0.allowSubAgents", { ...reportDraft, stages: [{ ...reportDraft.stages[0], allowSubAgents: undefined }] }],

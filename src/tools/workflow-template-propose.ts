@@ -39,6 +39,33 @@ const stageInputs = z.array(stageId).max(12).refine(inputs => new Set(inputs).si
 
 // The model surface requires every envelope field and stage toggle explicitly.
 // Stored graphs continue to use their existing canonicalization contract.
+const draftStage = z.strictObject({
+  id: stageId,
+  name: nonBlank(40),
+  goal: nonBlank(400),
+  kind: z.literal("plan").optional(),
+  inputs: stageInputs,
+  toolScope: z.enum(["read", "all"]),
+  agentName: nonBlank(128).optional(),
+  allowSubAgents: z.boolean(),
+  gate: z.discriminatedUnion("type", [
+    z.strictObject({ type: z.literal("human") }),
+    z.strictObject({ type: z.literal("auto"), pass: z.strictObject({ kind: z.enum(["stage_ok", "model_verdict"]) }) }),
+  ]),
+  envelope: envelope.optional(),
+  inputFiles: z.array(z.discriminatedUnion("from", [
+    z.strictObject({ from: z.literal("stage"), stageId }),
+    z.strictObject({ from: z.literal("project"), paths: z.array(workspaceGlob).max(64) }),
+  ])).max(64).optional(),
+  outputs: z.array(workspaceGlob).max(32).optional(),
+  requestedOutputs: z.array(z.strictObject({
+    kind: outputKind,
+    toolName: nonBlank(256),
+    owner: z.enum(["host", "server", "plugin"]),
+    ownerId: nonBlank(256),
+  })).max(256).optional(),
+});
+
 const draftSchema = z.strictObject({
   name: nonBlank(60),
   description: z.string().max(8192).optional(),
@@ -46,32 +73,7 @@ const draftSchema = z.strictObject({
     z.strictObject({ kind: z.literal("all") }),
     z.strictObject({ kind: z.literal("project"), projectRoot: nonBlank(2048) }),
   ]),
-  stages: z.array(z.strictObject({
-    id: stageId,
-    name: nonBlank(40),
-    goal: nonBlank(400),
-    kind: z.literal("plan").optional(),
-    inputs: stageInputs,
-    toolScope: z.enum(["read", "all"]),
-    agentName: nonBlank(128).optional(),
-    allowSubAgents: z.boolean(),
-    gate: z.discriminatedUnion("type", [
-      z.strictObject({ type: z.literal("human") }),
-      z.strictObject({ type: z.literal("auto"), pass: z.strictObject({ kind: z.enum(["stage_ok", "model_verdict"]) }) }),
-    ]),
-    envelope: envelope.optional(),
-    inputFiles: z.array(z.discriminatedUnion("from", [
-      z.strictObject({ from: z.literal("stage"), stageId }),
-      z.strictObject({ from: z.literal("project"), paths: z.array(workspaceGlob).max(64) }),
-    ])).max(64).optional(),
-    outputs: z.array(workspaceGlob).max(32).optional(),
-    requestedOutputs: z.array(z.strictObject({
-      kind: outputKind,
-      toolName: nonBlank(256),
-      owner: z.enum(["host", "server", "plugin"]),
-      ownerId: nonBlank(256),
-    })).max(256).optional(),
-  })).min(1).max(12),
+  stages: z.array(draftStage).min(1).max(12),
   edges: z.array(z.strictObject({ from: stageId, to: stageId })).max(132),
   setupCommands: z.array(nonBlank(8192)).max(256).optional(),
 });
@@ -99,6 +101,8 @@ export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore):
     jsonSchema: z.toJSONSchema(draftSchema, {
       override: ({ zodSchema, jsonSchema }) => {
         if (zodSchema === stageInputs) jsonSchema.description = t("be_workflowTemplates.stageInputsDescription");
+        // The app sets a stage's kind from the graph; a draft that brings one is still checked.
+        if (zodSchema === draftStage) delete jsonSchema.properties?.kind;
       },
     }),
     execute: async (raw, ctx) => {
