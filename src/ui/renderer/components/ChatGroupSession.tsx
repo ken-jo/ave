@@ -603,6 +603,7 @@ export function ChatGroupSession({
     () => Boolean(currentSessionId) && !isInputLocked() && currentSessionId === currentSessionIdRef.current && !isSessionChangePending(currentSessionId),
     [currentSessionId, isSessionChangePending, isInputLocked],
   );
+  const onChooseModel = useCallback(() => { requestModelPicker(currentSessionId); }, [currentSessionId]);
   const { handleAsk: sendMessage } = useSendMessage({
     api, t, streaming, currentSessionId, currentSessionIdRef, canSend, checkApiKey: env.checkApiKey, composeOutgoing,
     appendUserEntry, dropUserEntry, resetStreamAccumulators,
@@ -615,7 +616,7 @@ export function ChatGroupSession({
     activeChatModel: chatEnv.activeChatModel,
     settingsReady: env.settingsLoaded,
     subscriptionRuntimePolicy: chatEnv.subscriptionRuntimePolicy,
-    onOpenSettings: env.onOpenSettings, setQuestion, handleAskRef,
+    onOpenSettings: env.onOpenSettings, onChooseModel, setQuestion, handleAskRef,
   });
   // A send empties the composer before main answers, and a refused one puts the draft back: what the attachments hold in
   // main is given back only once the send has settled without them returning.
@@ -1276,7 +1277,7 @@ export function ChatGroupSession({
     publishSideChatSurface: setSideChatSurface,
     hasApiKey: chatEnv.effectiveLlmReady, settingsLoaded: env.settingsLoaded,
     activeChatModel: chatEnv.activeChatModel,
-    onChooseModel: () => { requestModelPicker(currentSessionId); },
+    onChooseModel,
     onOpenSettings: env.onOpenSettings,
     onOpenMemory: env.onOpenMemory,
     onOpenRoutine: env.onOpenRoutine,
@@ -1307,7 +1308,7 @@ export function ChatGroupSession({
     llmImageTokenRoute: chatEnv.llmImageTokenRoute,
   }), [
     entries, streaming, editBusy,
-    question, composerDraft, currentSessionId, hidden, env, chatEnv, search, memoryFix, dismissMemoryFix, composerFocusRequest,
+    question, composerDraft, currentSessionId, hidden, env, chatEnv, onChooseModel, search, memoryFix, dismissMemoryFix, composerFocusRequest,
     contextOverflowPct, usedTokens, contextBudget, effectiveBudget,
     tpmLimit, tpmPct, isTpmOverflow,
     attachments, setAttachments, costEstimate, costBadgeClass,

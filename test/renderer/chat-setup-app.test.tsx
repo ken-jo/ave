@@ -12,10 +12,15 @@ type Missing = Extract<ActiveChatModel, { kind: "none" }>["reason"];
 
 async function openWindow(reason: Missing, hasApiKey = false) {
   const settings = { ...fakeAppSettings(), activeChatModel: { kind: "none" as const, reason } };
-  const app = await renderApp({ getSettings: async () => settings, hasApiKey });
+  const app = await renderApp({ settings, hasApiKey });
   const find = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
-  const box = () => (app.container.querySelector("textarea") as HTMLTextAreaElement).placeholder;
-  return { ...app, find, box };
+  const field = () => app.container.querySelector("textarea") as HTMLTextAreaElement;
+  const box = () => field().placeholder;
+  const enter = (text: string) => {
+    fireEvent.change(field(), { target: { value: text } });
+    fireEvent.keyDown(field(), { key: "Enter", code: "Enter" });
+  };
+  return { ...app, find, field, box, enter };
 }
 
 describe("what the composer says is missing", () => {
@@ -46,6 +51,24 @@ describe("what the composer says is missing", () => {
       expect(find("iab-status-model")?.getAttribute("aria-expanded")).toBe("false");
       fireEvent.click(find("composer-model-needed-chip") as HTMLElement);
       await waitFor(() => expect(find("iab-status-model")?.getAttribute("aria-expanded")).toBe("true"));
+    });
+
+  it.each([["has no key", false], ["has a key", true]])(
+    "Enter leads where the chip leads and keeps the text when the provider %s", async (_label, hasApiKey) => {
+      const model = await openWindow("no-model-selected", hasApiKey);
+      await waitFor(() => expect(model.find("composer-model-needed-chip")).not.toBeNull());
+      model.enter("Keep this.");
+      await waitFor(() => expect(model.find("iab-status-model")?.getAttribute("aria-expanded")).toBe("true"));
+      expect(model.field().value).toBe("Keep this.");
+      expect(model.api.chatSend).not.toHaveBeenCalled();
+      model.unmount();
+
+      const withheld = await openWindow("provider-withheld", hasApiKey);
+      await waitFor(() => expect(withheld.find("composer-provider-withheld-chip")).not.toBeNull());
+      withheld.enter("Keep this too.");
+      await waitFor(() => expect(withheld.find("git-marketplace:installed")?.getAttribute("aria-selected")).toBe("true"));
+      expect(withheld.field().value).toBe("Keep this too.");
+      expect(withheld.api.chatSend).not.toHaveBeenCalled();
     });
 
   it("asks for a key where a key is what is missing", async () => {

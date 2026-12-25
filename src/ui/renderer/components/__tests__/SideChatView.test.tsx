@@ -443,6 +443,20 @@ describe("SideChatView — New button gating during streaming", () => {
     expect(onChooseModel).toHaveBeenCalledOnce();
   });
 
+  it.each([["has no key", false], ["has a key", true]])(
+    "opens the model list on Enter, sends nothing and keeps the text when the selected provider %s", async (_label, hasApiKey) => {
+      const { api, spies } = makeApi();
+      const onChooseModel = vi.fn();
+      renderView(api, { hasApiKey, activeChatModel: { kind: "none", reason: "no-model-selected" }, onChooseModel });
+
+      const { textarea } = sideComposer();
+      fireEvent.change(textarea, { target: { value: "Keep this." } });
+      fireEvent.keyDown(textarea, { key: "Enter" });
+      await waitFor(() => expect(onChooseModel).toHaveBeenCalledOnce());
+      expect(spies.send).not.toHaveBeenCalled();
+      expect(textarea.value).toBe("Keep this.");
+    });
+
   it("explains why a text-only model blocks Send until the image is removed", async () => {
     const { api } = makeApi();
     const llmModel = "text-model";

@@ -14,9 +14,8 @@ import { NoticeLiveRegion, NoticeToast, StatusBar, type StatusBarProps } from ".
 import { Composer, ComposerFrame, type ComposerHandle } from "./Composer.js";
 import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
-import type { ChatSetup } from "../utils/chat-setup.js";
+import { enterOpensSetup, openChatSetup, type ChatSetup } from "../utils/chat-setup.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
-import { requestInstalledPackages } from "../tabs/git-marketplace/update-review-request.js";
 import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
 import type { RefusedConversationDraft } from "../state/refused-conversation-drafts.js";
 import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
@@ -530,6 +529,8 @@ export function ChatComposerDock({
           inlinePlugins={plugins}
           onSelectPlugin={onSelectPlugin}
           disabled={composerInputDisabled}
+          {...(enterOpensSetup(setup) && !sessionChangePending && viewMode === null && !runtimeUnavailable && !runtimePending
+            ? { onEnterWhileDisabled: () => { openChatSetup(setup, { onChooseModel, onOpenSettings }); } } : {})}
           covered={pendingApprovals.length > 0}
           textareaDisabled={sessionChangePending && !departurePending && !currentSessionId && !acceptsPendingDraft}
           readOnly={composerReadOnly}
@@ -685,7 +686,7 @@ export function ComposerApiKeyChip({
         type="button"
         data-testid="composer-model-needed-chip"
         className={chipClass}
-        onClick={() => { if (onChooseModel) onChooseModel(); else onOpenSettings("llm"); }}
+        onClick={() => { openChatSetup(setup, { onChooseModel, onOpenSettings }); }}
       >
         <Brain className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
         {t("chatView.modelNeededTitle")}
@@ -735,8 +736,8 @@ export function ComposerApiKeyChip({
           type="button"
           data-testid="composer-api-key-chip:marketplace"
           onClick={() => {
-            if (withheld) requestInstalledPackages("provider");
-            onOpenSettings("marketplace");
+            if (withheld) openChatSetup(setup, { onOpenSettings });
+            else onOpenSettings("marketplace");
           }}
           className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-body-sm text-secondary-foreground transition-colors hover:bg-muted"
         >

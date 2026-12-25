@@ -24,7 +24,7 @@ import type { ComposerSendOptions } from "../hooks/use-send-message.js";
 import { useAttachmentPicker } from "../hooks/use-attachment-picker.js";
 import { useAttachmentReclaim } from "../hooks/use-attachment-reclaim.js";
 import { useSessionComposerDraft } from "../hooks/use-composer-draft.js";
-import { chatSetup } from "../utils/chat-setup.js";
+import { chatSetup, enterOpensSetup, openChatSetup } from "../utils/chat-setup.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
 import { composeOutgoing } from "../utils/compose.js";
 import { collectPromptHistory } from "../utils/prompt-history.js";
@@ -445,6 +445,11 @@ function SideChatSession({
         opts?.onRefused?.();
         return Promise.resolve();
       }
+      if (runtime && enterOpensSetup(setup)) {
+        openChatSetup(setup, runtime);
+        opts?.onRefused?.();
+        return Promise.resolve();
+      }
       const origin = {
         ...(originSessionId ? { originSessionId } : {}),
         ...(boundKind !== undefined && boundTabId !== undefined ? { surface: {
@@ -467,7 +472,7 @@ function SideChatSession({
         ...origin,
       }));
     },
-    [send, attachments, originSessionId, boundKind, boundTabId, browserSlotEmpty, onSessionsChanged, setDraft, setAttachments, isComposerSessionCurrent],
+    [send, runtime, setup, attachments, originSessionId, boundKind, boundTabId, browserSlotEmpty, onSessionsChanged, setDraft, setAttachments, isComposerSessionCurrent],
   );
 
   // Composer refusals are about this side chat, so they are drawn in its own status row, as the main chat draws its own.
@@ -719,6 +724,8 @@ function SideChatSession({
             inlinePlugins={NO_INLINE_PLUGINS}
             onSelectPlugin={NOOP_SELECT_PLUGIN}
             disabled={composerInputDisabled}
+            {...(runtime && enterOpensSetup(setup) && attachmentInputsReady && !runtimeUnavailable
+              ? { onEnterWhileDisabled: () => { openChatSetup(setup, runtime); } } : {})}
             covered={approvalHead !== null}
             sendDisabled={composerSendDisabled}
             onWarning={showComposerWarning}
