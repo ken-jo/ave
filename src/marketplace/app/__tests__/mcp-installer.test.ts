@@ -43,13 +43,13 @@ class FakeManager {
   async getConfigs() {
     return [...this.configs.values()];
   }
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave: () => Promise<void> }) {
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void> }) {
     if (this.failNextAdd) {
       this.failNextAdd = false;
       throw new Error("connect refused");
     }
     if (this.configs.has(config.id) && !transaction?.replaceExisting) throw new Error(`${config.id} exists`);
-    await transaction?.afterSave();
+    await transaction?.afterSave?.();
     this.configs.set(config.id, config);
     const warning = this.disconnectedNextAdd;
     this.disconnectedNextAdd = null;
@@ -210,7 +210,7 @@ describe("McpInstaller", () => {
     const held = new Promise<void>((resolve) => { release = resolve; });
     const started = new Promise<void>((resolve) => { entered = resolve; });
     vi.spyOn(manager, "addConfig").mockImplementationOnce(async (_config, transaction) => {
-      await transaction?.afterSave(); entered(); await held; return { connected: true };
+      await transaction?.afterSave?.(); entered(); await held; return { connected: true };
     });
     const pending = installer.install(resolved("1.0.0"), { switchSource: false });
     try {
