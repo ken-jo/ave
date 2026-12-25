@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getLocale, setLocale } from "../../i18n/index.js";
 import { estimateTokens } from "../../shared/token-estimate.js";
 import { onDemandLineLimit } from "../../shared/tool-exposure-policy.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { createToolSearchTool } from "../../tools/tool-search.js";
 import { fitSourceLines } from "../source-lines.js";
 import { SystemPromptBuilder } from "../system-prompt-builder.js";
 import { makePromptMemorySource, viewContextText } from "./test-helpers.js";
@@ -49,6 +51,20 @@ function index(tools: Record<string, number>, skills: number): string {
 }
 
 describe("the index of tools and skills", () => {
+  it.each([
+    ["en", "Before you say that something is not possible or not visible, or answer in plain text what the person asked for as a document, chart or page, look here."],
+    ["ko", "할 수 없다거나 보이지 않는다고 말하기 전에, 또 문서·차트·페이지로 부탁받은 것을 글로만 답하기 전에 여기를 먼저 보세요."],
+  ] as const)("says when to look, above the lines and in the lookup itself (%s)", (locale, sentence) => {
+    const before = getLocale();
+    setLocale(locale);
+    try {
+      expect(index({ tickets: 1 }, 0)).toContain(sentence);
+      expect(createToolSearchTool().description).toContain(sentence);
+    } finally {
+      setLocale(before);
+    }
+  });
+
   it("describes everything while it fits", () => {
     const text = index({ tickets: 20 }, 20);
     expect(text).toContain("- **tickets_19**: Does the thing");
