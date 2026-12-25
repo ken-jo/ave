@@ -1670,6 +1670,33 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
     }
   });
 
+  it.each([
+    { row: "the allowed command runs", command: "sort -r", homeVerified: true, asks: false },
+    { row: "another command asks", command: "sort -f", homeVerified: true, asks: true },
+    { row: "pwd asks", command: "pwd", homeVerified: true, asks: true },
+    { row: "the allowed command asks without verified home privacy", command: "sort -r", homeVerified: false, asks: true },
+  ])("after web content in a conversation that allowed a command: $row", async ({ command, homeVerified, asks }) => {
+    const harness = gitBashHarness();
+    try {
+      harness.setAnswer("conversation");
+      expect((await harness.run("web", "sort -r"))?.is_error).toBeUndefined();
+      expect(harness.saves).toEqual([expect.objectContaining({ ok: true, scope: "session" })]);
+      expect(harness.cards).toHaveLength(1);
+
+      harness.setAnswer("deny");
+      if (!homeVerified) setAveHomePrivacyAtBoot({ enforcement: "none", home: join(testRoot, "home"), category: "read-back-failed", reason: "fixture" });
+      // What the engine hands over once the turn read a page: the content origin, and answers that hold more than file reads.
+      const result = await harness.run("web", command, { context: { trustOrigin: "file-content", conversationAnswers: {
+        onlyFileReads: false, sessionIds: () => ["web"], folders: () => [], directories: () => [], allowFolder: () => { throw new Error("No folder is asked for"); },
+      } } });
+      expect(result?.is_error).toBe(asks ? true : undefined);
+      expect(harness.cards).toHaveLength(asks ? 2 : 1);
+      expect(harness.execute).toHaveBeenCalledTimes(asks ? 1 : 2);
+    } finally {
+      harness.dispose();
+    }
+  });
+
   it.skipIf(ORIGINAL_PLATFORM !== "win32")("offers the conversation allow on a compound card only when every part passes the floors", async () => {
     const harness = gitBashHarness();
     try {
