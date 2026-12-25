@@ -60,8 +60,8 @@ function withForwardedCallsAsWritten(messages: GenericMessage[]): GenericMessage
   if (forwarded.size === 0) return messages;
   return messages.map((row) => {
     if (row.role === "assistant" && row.toolCalls?.some((call) => forwarded.has(call.id))) {
-      return { ...row, toolCalls: row.toolCalls.map(({ via, ...call }) => via === CALL_TOOL_NAME
-        ? { ...call, name: CALL_TOOL_NAME, input: { name: call.name, arguments: call.input } } : call) };
+      return { ...row, toolCalls: row.toolCalls.map(({ via, viaInput, ...call }) => via === CALL_TOOL_NAME
+        ? { ...call, name: CALL_TOOL_NAME, input: viaInput ?? { name: call.name, arguments: call.input } } : call) };
     }
     return row.role === "tool_result" && forwarded.has(row.toolUseId) ? { ...row, toolName: CALL_TOOL_NAME } : row;
   });

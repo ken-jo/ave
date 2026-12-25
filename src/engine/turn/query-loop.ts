@@ -49,7 +49,7 @@ import type {
 } from "../../tools/executor.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
-import { forwardCalls, handleToolSearch, looksUpOwnTools, type OfferedTools } from "./on-demand-tools.js";
+import { forwardCalls, handleToolSearch, looksUpExtension, type OfferedTools } from "./on-demand-tools.js";
 import { admitApprovalAnswer, approvalFailureKind, type ApprovalFailureKind, type ApprovalRequestInput } from "../../permissions/approval-gate.js";
 import { approvalFailureOutcome } from "../../tools/pipeline/approval-outcome.js";
 import { collectActiveRuntimeRoundStream, type ActiveRuntimeStreamGuard } from "./stream-collector.js";
@@ -1734,6 +1734,8 @@ export async function queryLoop(
         allToolCalls.push({ name: tc.name, input: tc.input, result: content });
         refusedToolCalls += 1;
         toolErrorsRun += 1;
+        // The model's own mistake, as when the named tool refuses its input.
+        if (tc.via !== undefined) bounds.stuckWatch?.toolResults([tc], [{ is_error: true }]);
         decide({ kind: "tool_call.not_passed_on", branch: tc.via === undefined ? "name" : "arguments", data: { round: roundIndex, tool: tc.name } });
       }
 
@@ -2756,8 +2758,8 @@ export async function gateCrossAgentInterceptedMetaTools(
   const approved: ToolUseBlock[] = [];
   const denied: InterceptedMetaGateResult["denied"] = [];
   for (const toolUse of toolUses) {
-    // Ave's own tools were never asked about; a lookup that can bring an extension's text is.
-    if (toolUse.name !== REQUEST_PLUGIN_TOOL && (toolUse.name !== TOOL_SEARCH_TOOL || looksUpOwnTools(toolUse, offered))) {
+    // A lookup is asked about only when it would bring the text of an extension or MCP server.
+    if (toolUse.name !== REQUEST_PLUGIN_TOOL && !(toolUse.name === TOOL_SEARCH_TOOL && looksUpExtension(toolUse, offered))) {
       approved.push(toolUse);
       continue;
     }

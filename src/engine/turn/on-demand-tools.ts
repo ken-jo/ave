@@ -113,11 +113,10 @@ export function matchCatalog<T extends SearchedEntry>(query: string, catalog: re
     .map((candidate) => candidate.entry);
 }
 
-/** Whether a lookup would answer with tools of Ave alone, not with the text of an extension or MCP server. */
-export function looksUpOwnTools(use: ToolUseBlock, offered: OfferedTools): boolean {
+/** Whether a lookup would answer with the text of an extension or MCP server. */
+export function looksUpExtension(use: ToolUseBlock, offered: OfferedTools): boolean {
   const query = (use.input as { query?: unknown })?.query;
-  const found = typeof query === "string" ? matchCatalog(query, offered.heldBack) : [];
-  return found.length > 0 && found.every((entry) => entry.source === "builtin");
+  return typeof query === "string" && matchCatalog(query, offered.heldBack).some((entry) => entry.source !== "builtin");
 }
 
 interface ToolSearchOutcome {
@@ -214,7 +213,9 @@ export function forwardCalls(calls: readonly ToolCallBlock[], offered: OfferedTo
         return call;
       }
       const input = passedArguments(call.input.arguments);
-      const errors = input === undefined ? [t("be_callTool.argumentsNotAnObject")] : definition ? inputErrors(definition, input) : [];
+      const beside = call.input.arguments === undefined ? Object.keys(call.input).filter((key) => key !== "name") : [];
+      const errors = beside.length > 0 ? [t("be_callTool.argumentsBesideName", { fields: beside.slice(0, MAX_INPUT_ERRORS).join("`, `") })]
+        : input === undefined ? [t("be_callTool.argumentsNotAnObject")] : definition ? inputErrors(definition, input) : [];
       if (errors.length > 0) {
         const inView = given.has(name) || definitionInView(name, messages);
         given.add(name);
@@ -225,7 +226,8 @@ export function forwardCalls(calls: readonly ToolCallBlock[], offered: OfferedTo
             : []),
         ].join("\n"));
       }
-      return { ...call, name, input: input ?? {}, via: CALL_TOOL_NAME };
+      const asUsual = call.input.name === name && isRecord(call.input.arguments) && Object.keys(call.input).length === 2;
+      return { ...call, name, input: input ?? {}, via: CALL_TOOL_NAME, ...(asUsual ? {} : { viaInput: call.input }) };
     }),
   };
 }

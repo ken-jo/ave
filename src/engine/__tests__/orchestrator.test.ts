@@ -24,7 +24,9 @@ import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { type TurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { createDynamicTool } from "../../tools/base.js";
+import { createCallTool } from "../../tools/call-tool.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { createToolSearchTool } from "../../tools/tool-search.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import { PARENT_ALL_TOOL_SCOPE, SubAgentRunner, type SubAgentSpawnInput } from "../subagent-runner.js";
 import { createProvider } from "../llm/provider-factory.js";
@@ -786,6 +788,22 @@ describe("a conversation on the easy model moves up, once", () => {
     await vi.waitFor(() => { expect(loop.modelPick?.raised).toMatchObject({ reason: "tools-failed", model: HARD }); });
     await send(loop, "Go on.");
     expect(models.at(-1)).toBe(HARD);
+  });
+
+  it("after three calls through call_tool whose arguments did not fit", async () => {
+    const { loop, script, toolRegistry } = await started();
+    toolRegistry.register(createToolSearchTool());
+    toolRegistry.register(createCallTool());
+    toolRegistry.register(createDynamicTool({
+      name: "rare_item", description: "Reads a rare item.", source: "builtin", category: "read", isReadOnly: () => true, onDemand: { when: "rare", searchWords: "rare" },
+      jsonSchema: { type: "object", required: ["id"], properties: { id: { type: "string" } } }, execute: async () => ({ output: "ok", isError: false }),
+    }));
+    for (const id of [1, 2, 3]) script.push([
+      { type: "tool_call", id: `rare-${id}`, name: "call_tool", input: { name: "rare_item", arguments: { id } } },
+      { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 40, outputTokens: 4 } },
+    ]);
+    await send(loop, "Look.");
+    await vi.waitFor(() => { expect(loop.modelPick?.raised).toMatchObject({ reason: "tools-failed", model: HARD }); });
   });
 
   it("after the same input failed again, but not after different failures with a success between", async () => {

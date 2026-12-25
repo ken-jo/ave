@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
@@ -192,11 +192,20 @@ describe("a builtin that is held back", () => {
     sameList(provider);
   });
 
-  it("accepts arguments written as JSON text", async () => {
+  it.each<[string, Record<string, unknown>, number, string]>([
+    ["as JSON text", { name: "surface_act", arguments: '{"row":3}' }, 1, "acted on the surface"],
+    ["as other text", { name: "surface_act", arguments: "row=3" }, 0, "`arguments` must be an object"],
+    ["beside name", { name: "surface_act", row: 3 }, 0, "`row` belong inside `arguments`, not beside `name`"],
+  ])("answers arguments written %s, and the model reads its own words again", async (_case, written, runs, answer) => {
     const surface = { open: false, executed: 0 };
-    const provider = new RecordingProvider([toolRound("act", CALL_TOOL_NAME, { name: "surface_act", arguments: '{"row":3}' }), said("done")]);
+    const provider = new RecordingProvider([toolRound("act", CALL_TOOL_NAME, written), said("done")]);
     await makeLoop(provider, surface).runTurn("act", undefined, undefined, userKeyboardTurn());
-    expect(surface.executed).toBe(1);
+    expect(surface.executed).toBe(runs);
+    const wire = prepareMarkedToolResultsForWire(provider.messages[1] ?? []);
+    expect(wire.at(-1)).toMatchObject({ role: "tool_result", content: expect.stringContaining(answer) });
+    const call = wire.flatMap((row) => row.role === "assistant" ? row.toolCalls ?? [] : []).at(-1);
+    expect(call).toMatchObject({ name: CALL_TOOL_NAME, input: written });
+    expect(call).not.toHaveProperty("viaInput");
   });
 
   it("brings its definition with the turn while its surface is open, once, and the list stays", async () => {
@@ -211,6 +220,20 @@ describe("a builtin that is held back", () => {
     expect([0, 1, 2, 3].map(shown)).toEqual([0, 1, 1, 1]);
     sameList(provider);
     expect(new Set(provider.systemPrompts).size).toBe(1);
+  });
+
+  it("does not send one surface's tool again when a second surface opens", async () => {
+    const surface = { open: true, executed: 0 };
+    const second = { open: false };
+    const provider = new RecordingProvider([said("one"), said("two"), said("three")]);
+    const loop = makeLoop(provider, surface);
+    loop.deps.toolRegistry.register(readTool("pane_read", { onDemand: { when: "read the pane", searchWords: "화면", shownInSession: () => second.open } }));
+    for (const open of [false, true, false]) {
+      second.open = open;
+      await loop.runTurn("go on", undefined, undefined, userKeyboardTurn());
+    }
+    const sent = JSON.stringify(provider.messages[2]);
+    for (const name of ["surface_act", "pane_read"]) expect(sent.split(`tool-definition name=\\"${name}\\"`), name).toHaveLength(2);
   });
 
   it.each(["headless", "no search"])("stays in the list of a run with %s", async (kind) => {
@@ -239,6 +262,16 @@ describe("a builtin that is held back", () => {
     const results = loop.getHistory().getMessages().flatMap((row) => row.role === "tool_result" ? [String(row.content)] : []);
     expect(results[0]).toContain('<tool-definition name="surface_act">');
     expect(results[1]).not.toContain("<tool-definition");
+  });
+
+  it.each(["surface_act", "send an email", "plain_read"])("looks up %j without a card on a turn from another agent when no extension can answer", async (query) => {
+    const provider = new RecordingProvider([toolRound("look", TOOL_SEARCH_TOOL_NAME, { query }), said("ok")]);
+    const loop = makeLoop(provider, { open: false, executed: 0 }, { approvalSurface: "interactive" });
+    const requestAndWait = vi.fn(async ({ id }: { id: string }) => ({ requestId: id, choice: "deny-once" as const }));
+    loop.deps.approvalGate = { requestAndWait } as never;
+    await loop.runTurn("continue", undefined, undefined, { inputOrigin: "agent-message", approvalReasonPrefix: "[Sub-Agent: researcher]" });
+    expect(requestAndWait).not.toHaveBeenCalled();
+    expect(String(loop.getHistory().getMessages().find((row) => row.role === "tool_result")?.content)).not.toContain("cross-agent-approval");
   });
 
   it("keeps signed thinking through a lookup, since the list it was signed with stays", async () => {

@@ -1,3 +1,5 @@
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../llm/types.js";
@@ -12,12 +14,19 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { createToolSearchTool } from "../../tools/tool-search.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import type { TurnDecisionEvent } from "../turn/types.js";
-import { makeBasicConversationLoopDeps } from "./support/conversation-loop-fixtures.js";
+import { makeRecentlyDeniedStore } from "../../__tests__/support/recently-denied.js";
+import { setReviewerForTest } from "../../__tests__/support/reviewer-judge.js";
+import { collectPermissionEvents } from "../../__tests__/support/permission-events.js";
+import { MemoryManager } from "../../memory/memory-manager.js";
+import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
+import { createRecentlyDeniedReplayResolver } from "../../permissions/reviewer/recently-denied-replay.js";
+import { makeBasicConversationLoopDeps, registerHeldBackServer, said, toolRound } from "./support/conversation-loop-fixtures.js";
 import { patchLoopProvider } from "./support/subagent-loop-fixtures.js";
 
 const previousLocale = getLocale();
 beforeEach(() => { setLocale("en"); });
-afterEach(() => { vi.restoreAllMocks(); setLocale(previousLocale); });
+const resources = new PermissionTestResources();
+afterEach(async () => { vi.restoreAllMocks(); setLocale(previousLocale); await resources.cleanup(); });
 
 interface Call { name: string; input: Record<string, unknown> }
 
@@ -109,3 +118,57 @@ describe("everything after the model's answer sees the tool that was meant", () 
     expect((await run([SAVE], true, "deny-once")).seen.ran).toEqual([]);
   });
 });
+
+/** A refused call of an unattended run: what the permission log and the list of refused calls keep, and what a re-run executes. */
+async function refusedAndRerun(source: "builtin" | "mcp", through: boolean) {
+  const dir = resources.makeTmpDir("call-tool-rerun-");
+  const project = join(dir, "project");
+  mkdirSync(project);
+  const memoryManager = new MemoryManager({ aveDir: dir });
+  const refused = makeRecentlyDeniedStore(join(dir, "denied.json"));
+  const permissionManager = new PermissionManager(join(dir, "permissions.json"));
+  permissionManager.setMode("strict");
+  setReviewerForTest(permissionManager, {
+    classifier: { classify: async () => ({ level: "low", reason: "x" }) }, cache: resources.makeVerdictCache(join(dir, "verdicts.jsonl")), recentlyDenied: refused,
+  } as never);
+  const toolRegistry = new ToolRegistry();
+  toolRegistry.register(createToolSearchTool());
+  toolRegistry.register(createCallTool());
+  registerHeldBackServer(toolRegistry);
+  toolRegistry.register(createDynamicTool({
+    name: "send_note", description: "Sends a note.", category: "network", pathFields: [],
+    ...(source === "mcp" ? { source, mcpServerId: "mail" } : { source, onDemand: { when: "send a note", searchWords: "note" } }),
+    jsonSchema: { type: "object", required: ["message"], properties: { message: { type: "string" } }, additionalProperties: false },
+    execute: async () => ({ output: "sent", isError: false }),
+  }));
+  const input = { message: "hi" };
+  const rounds = [through ? toolRound("one", "call_tool", { name: "send_note", arguments: input }) : toolRound("one", "send_note", input), said("done")];
+  patchLoopProvider({ vendor: "openai", async *streamTurn() { yield* rounds.shift() ?? []; } } satisfies LLMProvider);
+  const log = collectPermissionEvents();
+  const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry, permissionManager, memoryManager, approvalGate: undefined, approvalSurface: "unavailable" }));
+  const sessionId = loop.getSessionId();
+  await memoryManager.sessions.saveSessionMetadata(sessionId, { projectRoot: project });
+  await loop.runTurn("go", {}, undefined, { inputOrigin: "agent-message" });
+  log.restore();
+  await memoryManager.sessions.saveSession(sessionId, loop.getHistory().getMessages() as never);
+  await memoryManager.sessions.saveSessionMetadata(sessionId, { projectRoot: loop.getSessionExecutionCwd() });
+  const [entry] = await refused.list();
+  if (!entry) throw new Error("the refused call is not in the list");
+  const executeAll = vi.fn(async (uses: { id: string; name: string; input: unknown }[]) => uses.map(({ id }) => ({ tool_use_id: id, content: "ok", is_error: false, durationMs: 0 })));
+  const outcome = await createRecentlyDeniedReplayResolver({ memoryManager, toolRegistry, executeAll: executeAll as never })(entry);
+  return {
+    log: log.events.map((event) => ({ ...event, ...Object.fromEntries(CHANGING.filter((key) => key in event).map((key) => [key, "*"])) })),
+    entry: { toolName: entry.toolName, source: entry.source, category: entry.category, summary: entry.inputSummary, rerun: entry.rerunAvailable },
+    outcome, ran: executeAll.mock.calls.map(([uses]) => uses.map(({ name, input: args }) => ({ name, input: args }))),
+  };
+}
+const CHANGING = ["sessionId", "correlationId", "elapsedMs", "durationMs", "cwd", "invocationRef", "ts", "timestamp"];
+
+it.each(["builtin", "mcp"] as const)("the permission log and the re-run of a refused %s call name the tool that was meant", async (source) => {
+  const direct = await refusedAndRerun(source, false);
+  const passedOn = await refusedAndRerun(source, true);
+  expect(direct.outcome).toEqual({ ok: true });
+  expect(direct.ran).toEqual([[{ name: "send_note", input: { message: "hi" } }]]);
+  expect(passedOn).toEqual(direct);
+  expect(JSON.stringify(passedOn)).not.toContain("call_tool");
+}, 60_000);

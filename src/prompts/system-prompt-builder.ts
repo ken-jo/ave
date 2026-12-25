@@ -210,7 +210,7 @@ export class SystemPromptBuilder {
     keyed("mcpServerGuidance", this.renderMcpServerGuidance());
     keyed("appContext", this.renderAppContext());
     keyed("browserPane", this.renderBrowserPane());
-    keyed("shownTools", this.renderShownTools());
+    for (const [key, text] of this.shownToolItems()) keyed(key, text);
     keyed("toolCatalog", this.renderToolCatalog());
     keyed("pluginCatalog", this.renderPluginCatalog());
     for (const [key, text] of this.renderResidentMemory()) keyed(key, text);
@@ -384,10 +384,16 @@ export class SystemPromptBuilder {
     ].join("\n");
   }
 
-  /** The tools for a surface that is open in the window, so that its first use needs no lookup. */
-  private renderShownTools(): string {
+  /** The tools for a surface that is open in the window, so that its first use needs no lookup. One item each: opening a
+   * second surface does not send the first one's tools again. */
+  private shownToolItems(): [key: string, text: string][] {
     const shown = this.toolScope ? this.deps.toolRegistry.getShownDefinitions(this.toolScope) : [];
-    return shown.length === 0 ? "" : [t("be_systemPromptBuilder.shownToolsIntro"), renderToolDefinitions(shown)].join("\n");
+    const given = new Set<string>();
+    return shown.map((entry) => {
+      const guidance = (entry.guidance?.() ?? []).filter((text) => !given.has(text));
+      for (const text of guidance) given.add(text);
+      return [`shownTool:${entry.name}`, [t("be_systemPromptBuilder.shownToolIntro"), renderToolDefinitions([{ ...entry, guidance: () => guidance }])].join("\n")];
+    });
   }
 
   private renderPluginCatalog(): string {
