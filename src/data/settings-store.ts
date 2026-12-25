@@ -1190,12 +1190,9 @@ export class SettingsService {
     const source = this.settingsSource?.bytes;
     const selection = this.getSavedMarketplaceContentSelection();
     if (!this.managedMarketplace || !isAveHomeConfigurationOwner() || !source || selection.status !== "verified"
-      || this.contentRepair.size > 0 || this.settingsRecovery || this.pendingMarketplaceContent || this.loadedMarker
-      || this.withheldSecretKeys.size > 0 || this.restoringSecretKeys.size > 0 || this.invalidatingSecretKeys.size > 0
       || !this.settingsRecoverySourceMatches(source)) return [];
-    const { hold, states, absentInventory, settingsRevisions } = ContentLedger.settingsSnapshot(marketplaceLedgerPath(), selection, this);
-    if (hold || absentInventory !== undefined
-      || !states.every((state) => state.state === "settled" ? !state.pendingRollback : state.state === "removed")) return [];
+    const { states, settingsRevisions } = ContentLedger.settingsSnapshot(marketplaceLedgerPath(), selection, this);
+    if (!states.every((state) => state.state === "settled" ? !state.pendingRollback : state.state === "removed")) return [];
     const replaced = replacedProviderKeys(settingsRevisions, selection.selections);
     if (replaced.length === 0) return [];
     try {

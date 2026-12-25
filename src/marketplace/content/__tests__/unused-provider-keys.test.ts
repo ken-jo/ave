@@ -218,6 +218,18 @@ describe("stored keys of removed marketplace providers", () => {
     expect(await next.settings.getSecret(KEY)).toBe("made-up-key");
   });
 
+  it("keeps the key for older settings put back while the app runs", async () => {
+    const app = await start();
+    const key = await installWithKey(app);
+    const older = readFileSync(settingsFile);
+    await installWithKey(app, MOVED_PRESET, "2.0.0", "moved-made-up-key");
+    writeFileSync(settingsFile, older);
+
+    await app.settings.deleteUnusedProviderKeys();
+
+    expect(storedNames()).toContain(key);
+  });
+
   it("leaves providers with similar ids alone", async () => {
     const app = await start();
     await installWithKey(app);
