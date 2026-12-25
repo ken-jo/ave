@@ -22,6 +22,41 @@ type EnBlock =
   | { kind: "list"; items: EnItem[] };
 
 const EN: Record<string, EnBlock[]> = {
+  "v0.17.3": [
+    {
+      kind: "h3",
+      text: "A fix for the selected model provider"
+    },
+    {
+      kind: "list",
+      items: [
+        {
+          title: "Ave no longer switches to a provider you did not choose",
+          points: [
+            "When a model provider from the marketplace was removed, or Ave withheld it, OpenAI was selected without telling you.",
+            "If you had stored an OpenAI API key and chosen an OpenAI model before, later messages, together with the earlier conversation, could go to OpenAI. Even without a new message, automatic memory capture could send parts of the earlier conversation to OpenAI.",
+            "Now no other provider takes its place, and no message is sent until you choose one.",
+            "After removing a provider, choose a model in Settings, Model."
+          ]
+        },
+        {
+          title: "Please check the selected model once",
+          points: [
+            "If you ever removed a marketplace provider, or saw the notice “Some marketplace content was withheld”, make sure the model shown under the chat is the one you chose.",
+            "Ave cannot recognise a switch that has already happened, so the update leaves it as it is."
+          ]
+        },
+        {
+          title: "If document search fails, update the extension",
+          points: ["Local Indexer installed before 0.16.0 can answer “Host request failed.” Update it in Marketplace; your indexed documents stay as they are."]
+        },
+        {
+          title: "Deny rules also apply to commands run through `bash -c`",
+          points: ["You do not need to change your rules."]
+        }
+      ]
+    }
+  ],
   "v0.17.2": [
     {
       kind: "h3",

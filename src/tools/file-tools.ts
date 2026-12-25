@@ -1095,6 +1095,10 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
     return true;
   }
 
+  constructor(private readonly now?: () => number) {
+    super();
+  }
+
   protected async executeTyped(
     input: z.infer<typeof ListFilesInputSchema>,
     ctx: ToolExecutionContext,
@@ -1116,13 +1120,14 @@ export class ListFilesTool extends FileTool<typeof ListFilesInputSchema> {
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
 
-    const listed = await listEntries(root, input.depth, input.limit, ctx.fileTargetSeal);
+    const listed = await listEntries(root, input.depth, input.limit, ctx.fileTargetSeal, { signal: ctx.abortSignal, now: this.now });
     if (!listed.ok) return listed.error;
     return {
       output: renderListFilesText({
         root,
         entries: listed.value.entries,
         truncated: listed.value.truncated,
+        stoppedAt: listed.value.stoppedAt,
         skippedUnreadable: listed.value.skippedUnreadable,
         includeMtime: input.includeMtime,
       }),
@@ -1150,6 +1155,10 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
     return true;
   }
 
+  constructor(private readonly now?: () => number) {
+    super();
+  }
+
   protected async executeTyped(
     input: z.infer<typeof GlobFilesInputSchema>,
     ctx: ToolExecutionContext,
@@ -1171,7 +1180,7 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
     const blocked = this.ensureAllowed(root, ctx, "read");
     if (blocked) return blocked;
 
-    const listed = await collectFiles(root, { pattern: input.pattern, limit: input.limit + 1 }, ctx.fileTargetSeal);
+    const listed = await collectFiles(root, { pattern: input.pattern, limit: input.limit + 1 }, ctx.fileTargetSeal, { signal: ctx.abortSignal, now: this.now });
     if (!listed.ok) return listed.error;
     const matches = listed.value.files.slice(0, input.limit);
     return {
@@ -1180,6 +1189,7 @@ export class GlobFilesTool extends FileTool<typeof GlobFilesInputSchema> {
         pattern: input.pattern,
         relativePaths: matches.map((entry) => entry.relativePath),
         truncated: listed.value.truncated,
+        stoppedAt: listed.value.stoppedAt,
         skippedUnreadable: listed.value.truncated
           ? { ...listed.value.skippedUnreadable, scope: "scanned portion only" }
           : listed.value.skippedUnreadable,
@@ -2140,7 +2150,8 @@ async function listEntries(
   depth: number,
   limit: number,
   seal?: TargetSeal,
-): Promise<Result<{ entries: ListedEntry[]; truncated: boolean; skippedUnreadable: SkippedUnreadable }>> {
+  stop?: WalkStop,
+): Promise<Result<{ entries: ListedEntry[]; truncated: boolean; stoppedAt?: string; skippedUnreadable: SkippedUnreadable }>> {
   try {
     seal?.verify();
     const rootStat = await stat(root);
@@ -2148,12 +2159,12 @@ async function listEntries(
       return { ok: false, error: toolError(`list_files requires a directory: ${root}`) };
     }
     const entries: ListedEntry[] = [];
-    const state = newWalkState();
+    const state = newWalkState(undefined, stop);
     const secretRoot = process.platform === "win32" ? undefined : sensitiveFilePattern(root) !== null;
     await walk(root, root, depth, limit, entries, { filesOnly: false, secretRoot, skip: createStageWorkspacesSkip(root), seal }, state);
     seal?.verify();
     const truncated = entries.length >= limit || state.truncated;
-    return { ok: true, value: { entries, truncated, skippedUnreadable: state.skipped } };
+    return { ok: true, value: { entries, truncated, stoppedAt: state.stoppedAt, skippedUnreadable: state.skipped } };
   } catch (err) {
     return { ok: false, error: toolError(`list_files failed: ${(err as Error).message}`) };
   }
@@ -2163,7 +2174,8 @@ export async function collectFiles(
   root: string,
   request: { pattern: string; limit: number },
   seal?: TargetSeal,
-): Promise<Result<{ base: string; files: ListedEntry[]; truncated: boolean; skippedUnreadable: SkippedUnreadable }>> {
+  stop?: WalkStop,
+): Promise<Result<{ base: string; files: ListedEntry[]; truncated: boolean; stoppedAt?: string; skippedUnreadable: SkippedUnreadable }>> {
   const { limit } = request;
   const glob = globToRegExp(request.pattern);
   try {
@@ -2171,7 +2183,7 @@ export async function collectFiles(
     const rootStat = await stat(root);
     seal?.verify();
     const files: ListedEntry[] = [];
-    const state = newWalkState();
+    const state = newWalkState(undefined, stop);
     if (state.withDrive(() => admissionDeniedFilePattern(root))) {
       return { ok: true, value: { base: root, files, truncated: false, skippedUnreadable: state.skipped } };
     }
@@ -2193,7 +2205,7 @@ export async function collectFiles(
     seal?.verify();
     // A file root is relative to its parent even when the pattern excludes the file.
     const base = rootStat.isFile() ? dirname(root) : root;
-    return { ok: true, value: { base, files, truncated: files.length >= limit || state.truncated, skippedUnreadable: state.skipped } };
+    return { ok: true, value: { base, files, truncated: files.length >= limit || state.truncated, stoppedAt: state.stoppedAt, skippedUnreadable: state.skipped } };
   } catch (err) {
     return { ok: false, error: toolError(`file search failed: ${(err as Error).message}`) };
   }
@@ -2206,16 +2218,39 @@ interface SkippedUnreadable {
   paths: string[];
 }
 
+interface WalkStop {
+  signal?: AbortSignal;
+  now?: () => number;
+}
+
 interface WalkState {
   withDrive: ReturnType<typeof createWindowsDriveOperation>;
   visited: number;
   scannedFiles: number;
   truncated: boolean;
   skipped: SkippedUnreadable;
+  signal?: AbortSignal;
+  outOfTime: () => boolean;
+  /** The folder the walk was in when its time was up, root-relative. */
+  stoppedAt?: string;
 }
 
-function newWalkState(withDrive = createWindowsDriveOperation()): WalkState {
-  return { withDrive, visited: 0, scannedFiles: 0, truncated: false, skipped: { count: 0, paths: [] } };
+function newWalkState(withDrive = createWindowsDriveOperation(), { signal, now = () => performance.now() }: WalkStop = {}): WalkState {
+  const start = now();
+  return {
+    withDrive, visited: 0, scannedFiles: 0, truncated: false, skipped: { count: 0, paths: [] }, signal,
+    outOfTime: () => now() - start >= TOOL_TIMEOUT_POLICY.fileWalkMs,
+  };
+}
+
+/** Asked before each folder read and each chunk: throws once the call was stopped, and ends the walk with what it has when its time is up. */
+function walkEnds(root: string, current: string, state: WalkState): boolean {
+  state.signal?.throwIfAborted();
+  if (state.truncated) return true;
+  if (!state.outOfTime()) return false;
+  state.truncated = true;
+  state.stoppedAt = normalizeRelativePath(relative(root, current)) || ".";
+  return true;
 }
 
 /**
@@ -2299,7 +2334,7 @@ async function walk(
   opts: { filesOnly: boolean; glob?: RegExp; secretRoot: boolean | undefined; skip: (path: string) => boolean; seal?: TargetSeal },
   state: WalkState,
 ): Promise<void> {
-  if (output.length >= limit || remainingDepth < 1 || state.truncated) return;
+  if (output.length >= limit || remainingDepth < 1 || walkEnds(root, current, state)) return;
   let dirents: Dirent[];
   try {
     opts.seal?.verify();
@@ -2318,7 +2353,8 @@ async function walk(
   const enters = (dirent: Dirent) => dirent.isDirectory() && remainingDepth > 1 && !DEFAULT_SKIP_DIRS.has(dirent.name);
   let start = 0;
   while (start < dirents.length) {
-    if (opts.glob && (output.length >= limit || state.truncated)) return;
+    if (opts.glob && output.length >= limit) return;
+    if (walkEnds(root, current, state)) return;
     // A chunk ends at the first folder the walk enters, so a verdict is never used after that walk's awaits.
     const limitEnd = Math.min(dirents.length, start + WALK_JUDGE_CHUNK);
     // Bound the batch by possible matches. Only readable files passing both judgments count below.
@@ -2338,6 +2374,7 @@ async function walk(
       ? undefined
       : stat(path).then(value => ({ value }), (error: unknown) => ({ error }))));
     // Judged again after the stats' await: what is listed carries a verdict no await separates from its use.
+    state.signal?.throwIfAborted();
     opts.seal?.verify();
     const passedOver = judge(paths);
     for (const [offset, full] of paths.entries()) {
