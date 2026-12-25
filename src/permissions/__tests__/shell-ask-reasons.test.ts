@@ -44,6 +44,9 @@ describe("what a shell card says about why it asks", () => {
     ["bash", "echo x > .git/config", ".git/config"],
     ["powershell", "Remove-Item .git/hooks/pre-commit", ".git/hooks"],
     ["bash", "rm .npmrc", ".npmrc"],
+    ["bash", "git config core.hooksPath hooks", ".git/config"],
+    ["powershell", "git config core.hooksPath hooks", ".git/config"],
+    ["bash", "rm *.txt .npmrc", ".npmrc"],
   ] as const)("names the protected place of %s %s", (dialect, command, name) => {
     expect(fieldsFor(dialect, command)).toMatchObject({ reasonCode: "protected-path", shellReasons: [{ code: "protected-path", name }] });
   });

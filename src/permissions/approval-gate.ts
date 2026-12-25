@@ -184,7 +184,7 @@ function shellAskReasons(request: ShellReasonFacts): ShellAskReason[] {
     if (floor?.code !== "protected-path") continue;
     const entry = request.pathFacts?.protectedEntry;
     if (floor.reason === POWERSHELL_DRIVE_REMOVAL_REASON) reasons.push({ code: "drive-removal" });
-    else if (entry !== undefined && floor.reason === entry) named("protected-path", protectedPlace(entry, request.paths));
+    else if (entry !== undefined) named("protected-path", protectedPlace(entry, request.paths));
     else reasons.push({ code: "uncertain-target" });
   }
   if (request.secretRead) named("secret-read", secretFile(request));
