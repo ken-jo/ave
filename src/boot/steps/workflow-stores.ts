@@ -42,6 +42,7 @@ import { createRootSessionResolver } from "../../permissions/root-session-resolv
 import { setApprovalConversationRootResolver } from "../../permissions/user-approval-store.js";
 import { resolveConversationTitle } from "../../shared/conversation-title.js";
 import { t } from "../../i18n/index.js";
+import { browserCodeIsolationGuidance } from "../conversation.js";
 import { defaultWorkspaceProject } from "../../main/project-root-authorization.js";
 import { removeRoutineWithRuns } from "../../main/routines-store.js";
 import { createRoutineChatResolver, createRoutineProjectRootResolver, findSessionLiveLoop } from "./session-live-loop.js";
@@ -252,6 +253,7 @@ export async function setupWorkflowStores(
             requestTabOp: desktopBrowserTabOp(browserTabRegistry),
             // Only a main chat view opens agent tabs; the side and pane chats act in their attached page.
             opensAgentTabs: (hostSessionId: string) => ctx.findLoopBySessionId(hostSessionId) !== undefined,
+            isolationGuidance: browserCodeIsolationGuidance,
             // Load page actions lazily outside the initial bundle.
             loadActions: async () => {
               const { createBrowserPageActions } = await import("../../main/browser/browser-actions.js");

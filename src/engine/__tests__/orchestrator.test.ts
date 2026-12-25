@@ -24,7 +24,9 @@ import { systemSubagentRouteIdentity } from "../../shared/system-subagent-model.
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { type TurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { createDynamicTool } from "../../tools/base.js";
+import { createCallTool } from "../../tools/call-tool.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { createToolSearchTool } from "../../tools/tool-search.js";
 import { ConversationLoop } from "../conversation-loop.js";
 import { PARENT_ALL_TOOL_SCOPE, SubAgentRunner, type SubAgentSpawnInput } from "../subagent-runner.js";
 import { createProvider } from "../llm/provider-factory.js";
@@ -786,6 +788,28 @@ describe("a conversation on the easy model moves up, once", () => {
     await vi.waitFor(() => { expect(loop.modelPick?.raised).toMatchObject({ reason: "tools-failed", model: HARD }); });
     await send(loop, "Go on.");
     expect(models.at(-1)).toBe(HARD);
+  });
+
+  it.each<[string, Record<string, unknown>[], string | undefined]>([
+    ["three times with arguments that do not fit", [1, 2, 3].map((id) => ({ name: "rare_item", arguments: { id } })), "tools-failed"],
+    ["twice with the same field beside name", [{ name: "rare_item", id: "a" }, { name: "rare_item", id: "a" }], "same-input-failed"],
+    ["twice with other values beside name", [{ name: "rare_item", id: "a" }, { name: "rare_item", id: "b" }], undefined],
+    ["three times with a name that no tool has", [1, 2, 3].map((id) => ({ name: "no_such_thing", arguments: { id } })), undefined],
+  ])("decides the same way about call_tool used %s", async (_case, inputs, reason) => {
+    const { loop, script, toolRegistry } = await started();
+    toolRegistry.register(createToolSearchTool());
+    toolRegistry.register(createCallTool());
+    toolRegistry.register(createDynamicTool({
+      name: "rare_item", description: "Reads a rare item.", source: "builtin", category: "read", isReadOnly: () => true, onDemand: { when: "rare", searchWords: "rare" },
+      jsonSchema: { type: "object", required: ["id"], properties: { id: { type: "string" } } }, execute: async () => ({ output: "id must be text", isError: true }),
+    }));
+    for (const [index, input] of inputs.entries()) script.push([
+      { type: "tool_call", id: `rare-${index}`, name: "call_tool", input },
+      { type: "message_complete", stopReason: "tool_use", usage: { inputTokens: 40, outputTokens: 4 } },
+    ]);
+    await send(loop, "Look.");
+    if (reason === undefined) expect(loop.modelPick?.raised).toBeUndefined();
+    else await vi.waitFor(() => { expect(loop.modelPick?.raised).toMatchObject({ reason, model: HARD }); });
   });
 
   it("after the same input failed again, but not after different failures with a success between", async () => {

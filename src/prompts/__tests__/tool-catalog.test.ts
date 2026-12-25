@@ -54,7 +54,7 @@ describe("SystemPromptBuilder — tool catalog (Tool-Level Deferral)", () => {
     const builder = makeBuilder(seedRegistry());
     const toolScope = ({
       activePluginIds: new Set(["com.example.meeting"]),
-      activeToolNames: new Set(["meeting_start"]),
+      loadedToolNames: new Set(["meeting_start"]),
       includeBuiltins: true,
       includeMcp: false,
       includeEgress: true,
@@ -113,7 +113,7 @@ describe("SystemPromptBuilder — tool catalog (Tool-Level Deferral)", () => {
     const builder = makeBuilder(seedRegistry());
     const toolScope = ({
       activePluginIds: new Set(["com.example.meeting"]),
-      activeToolNames: new Set(["meeting_start", "meeting_stop"]),
+      loadedToolNames: new Set(["meeting_start", "meeting_stop"]),
       includeBuiltins: true,
       includeMcp: false,
       includeEgress: true,

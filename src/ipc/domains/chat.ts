@@ -132,7 +132,7 @@ import type { ConversationSurfaceRuntime } from "../../engine/conversation-surfa
 import type { ConversationCommandPort } from "../../main/conversation-command-port.js";
 import { MAIN_CHAT_GROUP_ID } from "../../contract/app-contract.js";
 import type { ConversationLoop, RunTurnOptions } from "../../engine/conversation-loop.js";
-import { hasOnlyKeys } from "../../shared/is-record.js";
+import { hasOnlyKeys, isRecord } from "../../shared/is-record.js";
 import { broadcastToAppWindows } from "../window-fanout.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { activeModelCatalog } from "../../shared/model-catalog/active.js";
@@ -260,7 +260,7 @@ function isValidToolCallBlock(call: unknown): boolean {
   if (!call || typeof call !== "object" || Array.isArray(call)) return false;
   const c = call as Record<string, unknown>;
   // Accept exported registry origin only after validating every value.
-  if (!hasOnlyKeys(c, ["id", "name", "input", "source", "category", "pluginId", "mcpServerId"])) {
+  if (!hasOnlyKeys(c, ["id", "name", "input", "source", "category", "pluginId", "mcpServerId", "via", "viaInput"])) {
     return false;
   }
   return (
@@ -272,7 +272,9 @@ function isValidToolCallBlock(call: unknown): boolean {
     isValidOptionalMember(c.source, IMPORTABLE_TOOL_SOURCES) &&
     isValidOptionalMember(c.category, IMPORTABLE_TOOL_CATEGORIES) &&
     isValidOptionalString(c.pluginId) &&
-    isValidOptionalString(c.mcpServerId)
+    isValidOptionalString(c.mcpServerId) &&
+    (c.via === undefined || c.via === "call_tool") &&
+    (c.viaInput === undefined || isRecord(c.viaInput))
   );
 }
 
@@ -327,7 +329,10 @@ function normalizeImportedMessage(message: GenericMessage): GenericMessage | nul
         role: "assistant",
         content: message.content,
         ...(message.thought !== undefined ? { thought: message.thought } : {}),
-        ...(message.toolCalls !== undefined ? { toolCalls: message.toolCalls } : {}),
+        ...(message.toolCalls !== undefined ? {
+          // A file from elsewhere could carry text in viaInput that only the provider would see; the call is rebuilt from `input`.
+          toolCalls: message.toolCalls.map(({ viaInput: _written, ...call }) => call),
+        } : {}),
       };
     case "tool_result":
       return {

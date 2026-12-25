@@ -4481,22 +4481,22 @@ describe("browser model tools wait for a browser surface", () => {
     }).modelTools;
   }
 
-  it("defers browser_search and browser_execute until the window shows a browser tab or pane", () => {
+  it("holds browser_search and browser_execute back, and shows them while the window has a browser tab or pane", () => {
     const state: { tabs: number; pane?: "browser" | "terminal" } = { tabs: 0 };
     const tools = modelTools(state);
     expect(tools.map((tool) => tool.name).sort()).toEqual([BROWSER_TOOL.execute, BROWSER_TOOL.search].sort());
-    const deferred = (sessionId: string) => tools.map((tool) => tool.deferredInSession?.(sessionId));
-    expect(deferred("host")).toEqual([true, true]);
+    const shown = (sessionId: string) => tools.map((tool) => tool.onDemand?.shownInSession?.(sessionId));
+    expect(shown("host")).toEqual([false, false]);
     // No window at all: nothing to act on yet.
-    expect(deferred("headless")).toEqual([true, true]);
+    expect(shown("headless")).toEqual([false, false]);
     state.pane = "terminal";
-    expect(deferred("host")).toEqual([true, true]);
+    expect(shown("host")).toEqual([false, false]);
     state.pane = "browser";
-    expect(deferred("host")).toEqual([false, false]);
+    expect(shown("host")).toEqual([true, true]);
     state.pane = undefined;
     state.tabs = 1;
-    expect(deferred("host")).toEqual([false, false]);
+    expect(shown("host")).toEqual([true, true]);
     // A sub-agent sees its origin's window.
-    expect(deferred("child")).toEqual([false, false]);
+    expect(shown("child")).toEqual([true, true]);
   });
 });

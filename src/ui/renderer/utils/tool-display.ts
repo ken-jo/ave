@@ -38,6 +38,7 @@ const TOOL_DISPLAY_KEYS: Record<string, string> = {
   bash_output: "toolDisplay.bashOutput",
   bash_kill: "toolDisplay.bashKill",
   tool_search: "toolDisplay.toolSearch",
+  call_tool: "toolDisplay.callTool",
   request_plugin: "toolDisplay.requestPlugin",
   read_tool_result_chunk: "toolDisplay.readToolResultChunk",
 

@@ -33,6 +33,10 @@ function noChange(detail: string) {
 export function createSessionGoalTool(store: SessionGoalStore): Tool {
   return createDynamicTool({
     name: "session_goal",
+    onDemand: {
+      when: t("be_onDemand.session_goal"),
+      searchWords: "goal until keep going continue finish target achieve 목표 까지 계속 끝까지 끝내지 멈추지 달성",
+    },
     description: t("be_sessionGoal.toolDescription"),
     source: "builtin",
     // Read-category session bookkeeping has no external or cross-session effect; goal completion must not wait behind an approval modal.

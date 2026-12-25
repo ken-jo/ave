@@ -234,7 +234,7 @@ describe("ToolExecutor — Windows partial shell Plan B", () => {
       const registry = new ToolRegistry();
       registry.registerBatch([new BashTool(), new PowerShellTool()]);
       const schemas = rebuildToolSchemas(registry, {
-        activePluginIds: new Set(), activeToolNames: new Set(), forcedToolNames: new Set(),
+        activePluginIds: new Set(), holdBuiltins: false,
         includeBuiltins: true, includeMcp: false, includeEgress: false, deferral: false,
       });
       const bash = schemas.find((tool) => tool.name === "bash");

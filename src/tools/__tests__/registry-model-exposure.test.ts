@@ -129,7 +129,7 @@ describe("registry — an app-only tool is NOT exposed to the model (both arms, 
   it("keeps app-only tools out of the DEFERRED catalog too — a tool the model may not see is not a candidate it may promote", () => {
     const registry = loadedRegistry();
     // App-only tools must also be absent from the deferred search catalogue.
-    const deferredScope = { ...FULL_SCOPE, deferral: true, activeToolNames: [] as string[] };
+    const deferredScope = { ...FULL_SCOPE, deferral: true };
     const catalog = registry.getToolCatalogForScope(deferredScope).map((e) => e.name);
 
     expect(catalog).not.toContain("meeting_ui_list_rows");
@@ -138,14 +138,14 @@ describe("registry — an app-only tool is NOT exposed to the model (both arms, 
     expect(catalog).toEqual(expect.arrayContaining(["meeting_start", "meeting_toggle", "mcp_gh_query"]));
   });
 
-  it("cannot be forced into exposure by naming the tool in activeToolNames", () => {
+  it("cannot be forced into exposure by naming the tool in loadedToolNames", () => {
     const registry = loadedRegistry();
-    // Promotion by activeToolNames cannot bypass the model-visibility filter.
+    // A fixed list cannot bypass the model-visibility filter.
     const names = registry
       .getToolSchemasForScope({
         ...FULL_SCOPE,
         deferral: true,
-        activeToolNames: ["meeting_ui_list_rows", "meeting_auth_status", "mcp_gh_gh_ui_rows", "meeting_start"],
+        loadedToolNames: new Set(["meeting_ui_list_rows", "meeting_auth_status", "mcp_gh_gh_ui_rows", "meeting_start"]),
       })
       .map((s) => s.name);
 

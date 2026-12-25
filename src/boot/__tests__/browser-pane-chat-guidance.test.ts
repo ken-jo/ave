@@ -9,7 +9,7 @@ import { createBrowserToolSurface } from "../../tools/browser-tools.js";
 import { CODE_SANDBOX_LIMITS as BROWSER_CODE_LIMITS } from "../../main/browser/browser-code-sandbox-protocol.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { BROWSER_READ_RESULT_TOKENS } from "../../shared/tool-result-trim.js";
-import { createConversationLoop, createSideChatConversationLoop, createSystemPromptBuilder } from "../conversation.js";
+import { browserCodeIsolationGuidance, createConversationLoop, createSideChatConversationLoop, createSystemPromptBuilder } from "../conversation.js";
 
 const holder = vi.hoisted(() => ({ reason: undefined as string | undefined }));
 vi.mock("../../main/browser/browser-code-holder-admission.js", () => ({ browserCodeHolderUnavailableReason: () => holder.reason }));
@@ -20,7 +20,7 @@ const OTHER = { kind: "browser", tabId: "browser:other" } as const;
 const BOUND_URL = "https://bound.example/page";
 const OTHER_URL = "https://other.example/page";
 const SCOPE: ToolScope = {
-  activePluginIds: new Set(), activeToolNames: new Set(), forcedToolNames: new Set(),
+  activePluginIds: new Set(), holdBuiltins: false,
   includeBuiltins: true, includeEgress: true, includeMcp: true, deferral: false,
 };
 
@@ -44,6 +44,7 @@ function createLoop(windowId?: number, onNavigate?: (tool: NonNullable<ReturnTyp
     windowIdForHostedSession: () => WINDOW_ID,
     liveOriginSessionId: () => undefined,
     opensAgentTabs: () => false,
+    isolationGuidance: browserCodeIsolationGuidance,
     requestTabOp: async () => ({ ok: false, error: "aborted" }),
     loadActions: async () => ({ prepare: async () => {} }) as never,
   });
