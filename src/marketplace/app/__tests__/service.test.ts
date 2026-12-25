@@ -84,7 +84,7 @@ class FakeManager {
   }
   policyFileRefuses() { return true; }
   serverLimitReached() { return null; }
-  async reviewInstall() { return { isolation: "off" as const, approves: true, inUse: false }; }
+  async reviewInstall() { return { isolation: "off" as const, approves: true, needsReview: false, inUse: false }; }
   async matchesInstallRecord() { return true; }
   async getConfigs() {
     return [...this.configs.values()];
@@ -1569,7 +1569,7 @@ describe("MarketplaceService", () => {
         privateNetworks: false,
         usesDataDir: true,
       },
-      before: null, beforeUnknown: false, changed: false, changesOnly: false, isolation: "off", approves: true,
+      before: null, beforeUnknown: false, changed: false, changesOnly: false, isolation: "off", approves: true, needsReview: false,
     });
     expect(plan.runsCode).toBe(true);
     await service.executeInstall(plan.planId);
@@ -1706,7 +1706,7 @@ describe("MarketplaceService", () => {
     const preview = await service.previewDirectMcp({
       serverJson: JSON.stringify({ name: "io.example/weather", version: "0.3.0", remotes: [{ type: "streamable-http", url: "https://weather.example/mcp" }] }),
     });
-    expect(preview).toMatchObject({ name: "weather", version: "0.3.0", review: { next: { transport: "http", url: "https://weather.example/mcp" }, isolation: "off", approves: true }, options: { packages: 0, remotes: 1 } });
+    expect(preview).toMatchObject({ name: "weather", version: "0.3.0", review: { next: { transport: "http", url: "https://weather.example/mcp" }, isolation: "off", approves: true, needsReview: false }, options: { packages: 0, remotes: 1 } });
     await expect(service.executeInstall(preview.planId)).resolves.toEqual({ key: { sourceId: null, kind: "mcp", name: "weather" }, version: null, action: { action: "install" }, rungs: [], connectionWarning: null });
     expect((await service.catalog({ installedOnly: true })).entries).toEqual([
       expect.objectContaining({ key: { sourceId: null, kind: "mcp", name: "weather" }, sourceOrigin: null, sourceLabel: null, state: { state: "unbound", version: null }, runsCode: true }),

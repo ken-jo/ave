@@ -37,7 +37,7 @@ const changes: Array<[string, McpRuntimeSpec, McpRuntimeSpec]> = [
 ];
 
 const review = (next: McpRuntimeSpec, state: Partial<McpServerReview> = {}) =>
-  mcpInstallReviewView(next, { shownBefore: null, isolation: "off", approves: true, inUse: false, ...state });
+  mcpInstallReviewView(next, { shownBefore: null, isolation: "off", approves: true, needsReview: false, inUse: false, ...state });
 function shown(next: McpRuntimeSpec, state: Partial<McpServerReview> = {}, update = false): string {
   const view = review(next, state);
   const { container } = render(<><McpRunSentence review={view} update={update} /><McpInstallReview review={view} /><McpConsentLine review={view} update={update} /></>);
@@ -68,8 +68,8 @@ describe("what the press approves", () => {
 
 describe("the lines of the window", () => {
   it("quotes an argument where its border is unclear and spells out characters nobody can see", () => {
-    const text = shown({ transport: "stdio", command: "C:\\Program Files\\run.exe", args: ["--label", "my project", "", "a\u200bb", "\u202etxt", "plain\\path"] });
-    expect(text).toContain('"C:\\\\Program Files\\\\run.exe" --label "my project" "" "a\\u{200b}b" "\\u{202e}txt" plain\\path');
+    const text = shown({ transport: "stdio", command: "C:\\Program Files\\run.exe", args: ["--label", "my project", "", "a\u200bb", "\u202etxt", "c\u2800d", "plain\\path"] });
+    expect(text).toContain('"C:\\\\Program Files\\\\run.exe" --label "my project" "" "a\\u{200b}b" "\\u{202e}txt" "c\\u{2800}d" plain\\path');
   });
 
   it("leaves out what has nothing to say", () => {
@@ -77,12 +77,37 @@ describe("the lines of the window", () => {
     expect(screen.getByTestId("git-marketplace:mcp-runtime").textContent).toBe("실행할 명령npx");
   });
 
-  it("shows only the changed lines of a server in use, with the new pieces marked", () => {
+  it("shows only the changed parts of a server in use, each one whole and with the new pieces marked", () => {
     const old: McpRuntimeSpec = { ...STDIO, env: { LOG_LEVEL: "info", REGION: "eu" } };
     render(<McpInstallReview review={review({ ...old, env: { LOG_LEVEL: "debug", REGION: "eu" } }, { shownBefore: old, inUse: true })} />);
     const window = screen.getByTestId("git-marketplace:mcp-runtime");
-    expect(window.textContent).toBe('고정 환경 변수이전LOG_LEVEL="info"이후LOG_LEVEL="debug"');
+    expect(window.textContent).toBe('고정 환경 변수이전LOG_LEVEL="info"REGION="eu"이후LOG_LEVEL="debug"REGION="eu"');
     expect([...window.querySelectorAll("strong")].map((piece) => piece.textContent)).toEqual(['LOG_LEVEL="info"', 'LOG_LEVEL="debug"']);
+  });
+
+  it.each([
+    ["a moved argument", ["--allow", "read", "--deny", "write"], ["--allow", "write", "--deny", "read"], ["read", "write"], ["write", "read"]],
+    ["a repeated argument", ["-v", "run"], ["-v", "run", "-v"], [], ["-v"]],
+    ["a new argument before old ones", ["-y", "run"], ["-y", "--new", "run"], [], ["--new"]],
+  ])("marks %s", (_change, before, after, marksBefore, marksAfter) => {
+    const run = (args: string[]): McpRuntimeSpec => ({ transport: "stdio", command: "npx", args });
+    render(<McpInstallReview review={review(run(after), { shownBefore: run(before), inUse: true })} />);
+    const marks = [...screen.getByTestId("git-marketplace:mcp:command").querySelectorAll("code")]
+      .map((side) => [...side.querySelectorAll("strong")].map((piece) => piece.textContent));
+    expect(marks).toEqual([marksBefore, marksAfter]);
+  });
+
+  it("says that a side has nothing only when it has nothing", () => {
+    const env = (value: Record<string, string>): McpRuntimeSpec => ({ transport: "stdio", command: "npx", env: value });
+    const between = (one: McpRuntimeSpec, other: McpRuntimeSpec) => {
+      render(<McpInstallReview review={review(other, { shownBefore: one, inUse: true })} />);
+      const text = screen.getByTestId("git-marketplace:mcp:env").textContent;
+      cleanup();
+      return text;
+    };
+    expect(between(env({ A: "1" }), env({ A: "1", B: "2" }))).toBe('이전A="1"이후A="1"B="2"');
+    expect(between(env({ A: "1", B: "2" }), env({ A: "1" }))).toBe('이전A="1"B="2"이후A="1"');
+    expect(between(env({}), env({ A: "1" }))).toBe('이전없음이후A="1"');
   });
 
   it("shows the unchanged lines too when the installed server was never approved", () => {
@@ -114,7 +139,14 @@ describe("the lines of the window", () => {
     expect(consent(changed, { shownBefore: STDIO, inUse: true })).toBe("업데이트하면 바뀐 설정으로 이 서버의 사용을 승인합니다.");
     expect(consent(STDIO, { shownBefore: STDIO, inUse: true })).toBe("");
     expect(consent(STDIO, { shownBefore: STDIO })).toBe("업데이트하면 이 서버의 사용을 승인합니다.");
-    expect(review(changed, { shownBefore: undefined })).toMatchObject({ beforeUnknown: true, approves: false });
+    expect(review(changed, { shownBefore: undefined })).toMatchObject({ beforeUnknown: true, approves: false, needsReview: true });
     expect(consent(changed, { shownBefore: undefined })).toBe("이전 설정을 알 수 없습니다. 업데이트 후 MCP 설정에서 검토하세요.");
+    const listed = { approves: false, inUse: true };
+    expect(consent(changed, { ...listed, shownBefore: undefined })).toBe("이전 설정을 알 수 없습니다.");
+    expect(consent(changed, { ...listed, shownBefore: STDIO })).toBe("");
+    const off = { approves: false, needsReview: true, inUse: true };
+    expect(consent(changed, { ...off, shownBefore: STDIO })).toBe("업데이트 후 MCP 설정에서 검토하세요.");
+    expect(consent(changed, { ...off, shownBefore: undefined })).toBe("이전 설정을 알 수 없습니다. 업데이트 후 MCP 설정에서 검토하세요.");
+    expect(consent(STDIO, { ...off, shownBefore: STDIO })).toBe("");
   });
 });

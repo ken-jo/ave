@@ -40,7 +40,7 @@ class FakeManager {
   }
   policyFileRefuses() { return true; }
   serverLimitReached() { return null; }
-  async reviewInstall() { return { isolation: "off" as const, approves: true, inUse: false }; }
+  async reviewInstall() { return { isolation: "off" as const, approves: true, needsReview: false, inUse: false }; }
   async matchesInstallRecord() { return true; }
   async getConfigs() {
     return [...this.configs.values()];

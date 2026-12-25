@@ -14,7 +14,7 @@ import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-hom
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { McpInstaller } from "../../marketplace/app/mcp-installer.js";
-import type { McpInstallPress } from "../../marketplace/app/ports.js";
+import type { McpInstallPress, McpServerReview } from "../../marketplace/app/ports.js";
 import type { ResolvedMcpServer } from "../../marketplace/resolve/mcp.js";
 import { __resetSandboxRequestedAtBootForTest, setPluginWorkerConfinementRequestedAtBoot } from "../../permissions/sandbox-capability.js";
 import { PluginArtifactStore } from "../../plugins/plugin-artifact-store.js";
@@ -22,10 +22,14 @@ import type { McpRuntimeSpec } from "../../plugins/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { McpGovernance } from "../mcp-governance.js";
 import { McpManager } from "../mcp-manager.js";
-import type { McpServerConfig } from "../types.js";
+import type { McpLaunchRoute, McpServerConfig } from "../types.js";
 import { userServerApproval, userServerFingerprint } from "../user-server-trust.js";
 
-const { started, asked } = vi.hoisted(() => ({ started: [] as McpServerConfig[], asked: [] as unknown[] }));
+const { started, asked, host } = vi.hoisted(() => ({ started: [] as McpServerConfig[], asked: [] as unknown[], host: { route: undefined as McpLaunchRoute | undefined } }));
+vi.mock("../stdio-route.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../stdio-route.js")>();
+  return { ...actual, stdioRoute: (...args: Parameters<typeof actual.stdioRoute>) => host.route ?? actual.stdioRoute(...args) };
+});
 vi.mock("../mcp-client.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../mcp-client.js")>();
   class ProgramClient {
@@ -59,6 +63,7 @@ let server: Server | undefined;
 
 beforeEach(async () => {
   stored.clear();
+  host.route = undefined;
   asked.length = 0;
   started.length = 0;
   root = await mkdtemp(join(tmpdir(), "ave-mcp-install-"));
@@ -346,14 +351,21 @@ describe("an update", () => {
   it("tells the window what is installed, whether it is in use and whether the press approves", async () => {
     const first = open();
     await expect(first.installer.review("notes", program("1.0.0"), "fixture")).resolves
-      .toEqual({ shownBefore: null, isolation: "off", approves: true, inUse: false });
+      .toEqual({ shownBefore: null, isolation: "off", approves: true, needsReview: false, inUse: false });
     const { manager, installer } = await installed();
     const ask = () => installer.review("notes", program("2.0.0"), "fixture");
-    await expect(ask()).resolves.toEqual({ shownBefore: program("1.0.0"), isolation: "off", approves: true, inUse: true });
+    await expect(ask()).resolves.toEqual({ shownBefore: program("1.0.0"), isolation: "off", approves: true, needsReview: false, inUse: true });
     await choose(manager, "off");
-    await expect(ask()).resolves.toMatchObject({ isolation: "off", approves: false });
+    await expect(ask()).resolves.toMatchObject({ isolation: "off", approves: false, needsReview: true });
     await expect(installer.review("notes", program("2.0.0"), "other")).resolves.toMatchObject({ approves: true });
-    await expect(installer.review("notes", { transport: "http", url: PUBLIC_URL }, "fixture")).resolves.toMatchObject({ isolation: null });
+    await expect(installer.review("notes", { transport: "http", url: PUBLIC_URL }, "fixture")).resolves.toMatchObject({ isolation: null, approves: true, needsReview: false });
+  });
+
+  it.each<[McpLaunchRoute, McpServerReview["isolation"]]>([
+    ["unconfined", "off"], ["contained", "on"], ["checking", "on"], ["approval", "asks"], ["denied", "blocked"], ["restart", "blocked"],
+  ])("names the isolation of a start by the route %s: %s", async (route, isolation) => {
+    host.route = route;
+    await expect(open().installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ isolation });
   });
 
   it("promises no approval where a policy file decides", async () => {
@@ -363,7 +375,7 @@ describe("an update", () => {
     await expect(open().installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ approves: true });
     await policyFile({ ...RULES, allowUserApprovedServers: true }, [LISTED]);
     const { manager, installer } = open();
-    await expect(installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ approves: false });
+    await expect(installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ approves: false, needsReview: false });
     await installer.install(release("1.0.0"), { switchSource: false, press: press() });
     expect(stored.size).toBe(0);
     await expect(trusted(manager)).resolves.toBe(true);
@@ -429,6 +441,19 @@ describe("a server at an address", () => {
     await expect(installer.installUnbound("notes", { transport: "http", url: PUBLIC_URL }, press({ transport: "http", url: PUBLIC_URL }))).resolves.toEqual({ connectionWarning: null });
     expect(methods).toContain("tools/list");
     await expect(trusted(manager)).resolves.toBe(true);
+    await manager.killSwitch("notes");
+  });
+
+  it("is announced and approved in place of a program whose isolation is off", async () => {
+    const { route } = await ownServer();
+    const { manager, installer } = open(route);
+    await installer.install(release("1.0.0"), { switchSource: false, press: press() });
+    await choose(manager, "off");
+    const address: McpRuntimeSpec = { transport: "http", url: PUBLIC_URL };
+    const { shownBefore, approves } = await installer.review("notes", address, "fixture");
+    await installer.install(release("2.0.0", address), { switchSource: false, press: press(address, shownBefore) });
+    await expect(trusted(manager)).resolves.toBe(true);
+    expect(approves).toBe(true);
     await manager.killSwitch("notes");
   });
 

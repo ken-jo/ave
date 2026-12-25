@@ -114,7 +114,7 @@ export interface ContentInstallerPort {
   uninstall(kind: PackageKind, name: string, options?: { removeData: boolean; expectedSelection?: LedgerEntry; validateRemoval?: () => void }): Promise<void>;
 }
 
-export interface McpServerReview extends Pick<McpInstallReviewView, "isolation" | "approves"> {
+export interface McpServerReview extends Pick<McpInstallReviewView, "isolation" | "approves" | "needsReview"> {
   /** The installed definition: null when there is none, undefined when it is not the recorded one. */
   shownBefore: McpRuntimeSpec | null | undefined;
   /** The installed definition may start already. */

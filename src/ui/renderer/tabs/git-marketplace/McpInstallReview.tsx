@@ -9,7 +9,7 @@ type Translate = ReturnType<typeof useTranslation>["t"];
 type Lines = string[][];
 
 /** Characters that draw nothing or reorder the text around them. */
-const UNSEEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?! )\p{Zs}/gu;
+const UNSEEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/gu;
 const visible = (text: string): string => text.replace(UNSEEN, (char) => `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}`);
 const quoted = (text: string): string => visible(JSON.stringify(text));
 const word = (text: string): string => text === "" || /[\s"'`]/u.test(text) || visible(text) !== text ? quoted(text) : text;
@@ -32,16 +32,24 @@ function describe(runtime: McpRuntimeView, t: Translate): Array<{ id: string; ti
   ];
 }
 
+/** Whether a token is new to its side or stands elsewhere among the tokens both sides have. */
+function changedTokens(lines: Lines, other: Lines): boolean[] {
+  const own = new Set(lines.flat()), known = new Set(other.flat());
+  const shared = other.flat().filter((token) => own.has(token));
+  let place = 0;
+  return lines.flat().map((token) => !known.has(token) || shared[place++] !== token);
+}
+
 function Code({ lines, other }: { lines: Lines; other?: Lines }) {
   const { t } = useTranslation();
-  const known = other && new Set(other.flat());
+  const changed = other && changedTokens(lines, other);
   return (
     <code className="block break-all rounded-md bg-muted px-2 py-1.5 font-mono text-micro">
       {lines.length === 0 && t("gitMarketplace.mcp.nothing")}
-      {lines.map((line) => (
+      {lines.map((line, row) => (
         <span key={line.join(" ")} className="block">
           {line.map((token, index) => (
-            <Fragment key={line.slice(0, index + 1).join(" ")}>{index > 0 && " "}{known && !known.has(token) ? <strong className="font-semibold">{token}</strong> : token}</Fragment>
+            <Fragment key={line.slice(0, index + 1).join(" ")}>{index > 0 && " "}{changed?.[lines.slice(0, row).flat().length + index] ? <strong className="font-semibold">{token}</strong> : token}</Fragment>
           ))}
         </span>
       ))}
@@ -70,14 +78,11 @@ export function McpInstallReview({ review }: { review: McpInstallReviewView }) {
     const oldLines = old?.lines ?? [];
     const same = JSON.stringify(oldLines) === JSON.stringify(lines);
     if (before && !same) {
-      const has = (list: Lines, line: string[]) => list.some((item) => JSON.stringify(item) === JSON.stringify(line));
-      const only = (list: Lines, other: Lines) => review.changesOnly && id === "env" ? list.filter((line) => !has(other, line)) : list;
-      const from = only(oldLines, lines), to = only(lines, oldLines);
       return [(
         <ReviewSection key={id} title={title}>
           <div className="grid grid-cols-[auto_1fr] items-baseline gap-x-2 gap-y-1" data-testid={`git-marketplace:mcp:${id}`}>
-            <span className="text-micro text-muted-foreground">{t("gitMarketplace.mcp.before")}</span><Code lines={from} other={to} />
-            <span className="text-micro text-muted-foreground">{t("gitMarketplace.mcp.after")}</span><Code lines={to} other={from} />
+            <span className="text-micro text-muted-foreground">{t("gitMarketplace.mcp.before")}</span><Code lines={oldLines} other={lines} />
+            <span className="text-micro text-muted-foreground">{t("gitMarketplace.mcp.after")}</span><Code lines={lines} other={oldLines} />
           </div>
         </ReviewSection>
       )];
@@ -104,11 +109,14 @@ export function McpInstallReview({ review }: { review: McpInstallReviewView }) {
 /** Stands directly over the buttons. */
 export function McpConsentLine({ review, update }: { review: McpInstallReviewView; update: boolean }) {
   const { t } = useTranslation();
-  const key = review.beforeUnknown ? "gitMarketplace.mcp.beforeUnknown"
-    : !review.approves || review.changesOnly && !review.changed ? null
-      : !update ? "gitMarketplace.mcp.installApproves"
-        : review.changed ? "gitMarketplace.mcp.updateApproves" : "gitMarketplace.mcp.updateApprovesSame";
-  return key && (
-    <p className="border-t border-border/(--opacity-medium) pt-3 text-body-sm font-medium [word-break:keep-all]" data-testid="git-marketplace:mcp-consent">{t(key)}</p>
+  const keepsApproval = review.changesOnly && !review.changed;
+  const text = [
+    review.beforeUnknown && t("gitMarketplace.mcp.beforeUnknown"),
+    review.needsReview && !keepsApproval && t("gitMarketplace.mcp.reviewLater"),
+    review.approves && !keepsApproval && t(!update ? "gitMarketplace.mcp.installApproves"
+      : review.changed ? "gitMarketplace.mcp.updateApproves" : "gitMarketplace.mcp.updateApprovesSame"),
+  ].filter(Boolean).join(" ");
+  return text && (
+    <p className="border-t border-border/(--opacity-medium) pt-3 text-body-sm font-medium [word-break:keep-all]" data-testid="git-marketplace:mcp-consent">{text}</p>
   );
 }
