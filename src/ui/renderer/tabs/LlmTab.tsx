@@ -1635,7 +1635,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const activeModelDiscoveryPolicy = selectedMarketplaceProviderPreset?.modelDiscoveryPolicy;
   const activeProviderRequiresApiKey = selectedMarketplaceProviderPreset
     ? selectedMarketplaceProviderPreset.requiresApiKey !== false
-    : !(isLLMVendor(vendor) && canUseLlmVendorWithoutApiKey(vendor, {
+    : (vendor === "openai-compatible" && Boolean(marketplaceProviderPresetId)) || !(isLLMVendor(vendor) && canUseLlmVendorWithoutApiKey(vendor, {
       baseUrl: activeModelListBaseUrl,
     }));
   const activeModelListKey = llmModelListCacheKey(

@@ -1036,6 +1036,21 @@ describe("LlmTab provider cards", () => {
     expect(await chooserModelIds()).toContain(model);
   });
 
+  it("shows no card for a selected preset that is not installed, and lets another model be chosen", async () => {
+    const model = "lab/listed-model";
+    const { api } = profileApi({ vendors: { openrouter: { model }, "openai-compatible": { baseUrl: "http://127.0.0.1:4000/v1" } } }, {
+      hasApiKey: storedKeysFor("openrouter"),
+      listLlmModels: vi.fn(() => new Promise<LlmModelListResult>(() => {})),
+    });
+    const { hooks } = await renderTab(api, { vendor: "openai-compatible", model: "", baseUrl: "http://127.0.0.1:4000/v1", hasKey: false, marketplaceProviderPresetId: "gone-router" });
+    await waitFor(() => expect(screen.getByTestId(TEST_IDS.llmModelSelect))
+      .toHaveTextContent(t("llmTab.modelPlaceholderPickConnected")));
+    expect(document.querySelector("[data-connection-row*=gone-router]")).toBeNull();
+    expect(await chooserModelIds()).toContain(model);
+    fireEvent.click(chooserOption(model));
+    expect(hooks.selectApiVendorModel).toHaveBeenCalledWith("openrouter", model);
+  });
+
   it("opens the full model list when a deep link asks for the chooser", async () => {
     const model = "lab/listed-model";
     const { api } = profileApi({ vendors: { openrouter: { model } } }, {
