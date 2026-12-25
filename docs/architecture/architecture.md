@@ -2175,6 +2175,13 @@ memory store never copies conversation text. The origin comes from host
 metadata only, never from model or renderer input, and a direct save from the
 memory UI has none.
 
+### Owner decisions on memory
+
+Changing these two sentences needs an owner decision. They came word for word from the [permission decision tree](permission-decision-tree.md) on 2026-12-25 and change no permission decision.
+
+- **Memory after external content (owner decision 2026-12-21):** a turn that took in any MCP or plugin tool result, a web search, web fetch or browser tool result, or another tool result Ave marks as external content cannot write or delete memory (`memory_write`, `memory_delete`) and gets no automatic memory capture, as Codex `memories.disable_on_external_context` does; the refusal names that reason and that the user can ask in a fresh turn. This only narrows the memory tools: every tool call's permission decision, the turn's trust origin and skill-memory evidence are unchanged.
+- **Memory note provenance (owner decision 2026-12-21):** a note in the user's `memories/` store enters prompts, or `memory_search` and `memory_read` results, only when its bytes match the digest Ave recorded in the Ave home trust manifest when it wrote them. A note without a matching digest is held out and listed, never deleted, grants nothing and does not make Ave home trust pending. Notes from before the digest existed are re-admitted once, at the first attended session with no pending Ave home review, only when Ave's own change history vouches for them.
+
 ## Insights
 
 Insights is the default home for calendar-based activity review:
@@ -3168,7 +3175,7 @@ Key boundaries:
   the user's message in the conversation that showed the card, through the
   ordinary send path; the composer's draft stays as it is. A sentence that
   cannot be sent leaves the card unanswered, and one that reads as a slash command
-  is not offered. Nothing is sent without that press,
+  is not offered. Switching the extension off or removing it takes its card back without an answer. Nothing is sent without that press,
   and undeclared or unusable extensions produce no proposal. The host validates both halves of the path against the tabs and
   sections its build ships and rejects the manifest otherwise;
 - no package locks or privileges itself. The manifest's retired
