@@ -150,6 +150,8 @@ describe("file path policy with shared lookups", () => {
   it("answers as with live lookups for links, protected folders, secret files and missing names", () => {
     const open = [at("a"), at("a", "one.ts"), at("b", "deep", "four.ts"), at("to-inside"), at("to-inside", "deep", "two.ts"),
       at("to-outside", "plain.ts"), at("dangling"), at("dangling", "x.ts"), at("loop-a"), at("loop-a", "x.ts"),
+      // Nothing is there to read; a write through such a link is refused by the sandbox path check.
+      at("to-missing-protected"), at("to-missing-protected", "x.ts"),
       at("b", "up", "a", "one.ts"), at("never", "made.ts"), join(home, "sessions", "s1.jsonl"),
       parse(root).root, join(parse(root).root, "no-such-folder", "x.ts")];
     const closed = [at(".env"), at("keys", "id_rsa"), at(".ssh"), at(".ssh", "id_ed25519"), at("to-protected"),
@@ -158,7 +160,6 @@ describe("file path policy with shared lookups", () => {
     const answers = sameAnswers([...open, ...closed]);
     expect(open.filter(path => refused(answers[path]))).toEqual([]);
     expect(closed.filter(path => !refused(answers[path]))).toEqual([]);
-    sameAnswers([at("to-missing-protected"), at("to-missing-protected", "x.ts")]);
   });
 
   it("answers as with live lookups when the runtime root does not exist", () => {
@@ -169,9 +170,11 @@ describe("file path policy with shared lookups", () => {
 
   it("answers as with live lookups for a folder that cannot be resolved", () => {
     probe.denied.add(at("b"));
+    probe.asked.length = 0;
     const open = [at("b"), at("b", "three.ts"), at("b", "deep", "four.ts"), at("b", "missing.ts"), at("a", "one.ts")];
     const closed = [at("b", ".env"), at("b", ".ssh", "id_rsa")];
     const answers = sameAnswers([...open, ...closed]);
+    expect(probe.asked).toContain(`realpath ${at("b")}`);
     expect(open.filter(path => refused(answers[path]))).toEqual([]);
     expect(closed.filter(path => !refused(answers[path]))).toEqual([]);
   });
