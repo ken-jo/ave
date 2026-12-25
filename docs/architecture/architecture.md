@@ -1455,9 +1455,10 @@ on. The prefix breaks only at these known points, each one deliberate:
   count down.
 - **The tool set changes:** the tool list is the first block of the request, and
   it is rebuilt when an extension or server is activated, switched or connected
-  below the exposure ceiling, or crosses it, when a question about the built-in
-  tools resets the active extensions, when a terminal is bound to the chat, when
-  a turn runs with nobody there, or when the provider refused a tool schema. Looking a tool up does not: `tool_search` answers with
+  below the token limit for extension tools, or takes them past it (once in a
+  conversation), when a question about the built-in tools resets the active
+  extensions, when a terminal is bound to the chat, when a turn runs with nobody
+  there, or when the provider refused a tool schema. Looking a tool up does not: `tool_search` answers with
   the definition as an ordinary result, and `call_tool` passes the call on. The
   loop turns `call_tool` into the call of the named tool right after the model's
   answer, so permission, cards, hooks, records and the chat see that tool alone;

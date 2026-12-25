@@ -1,9 +1,8 @@
-/** Count only active-plugin and in-scope MCP tools; builtins and meta tools are always eager. Defer large surfaces to bound repeated schema cost without imposing discovery rounds on ordinary turns. */
-
-/** At the ceiling, defer eligible tools; below it, expose full schemas without discovery round trips. */
-export const EAGER_TOOL_EXPOSURE_CEILING = 200;
-
-/** Bound estimated schema tokens as well as count: a few large schemas can exceed the request budget. Measure the same serialized eligible payload used by request projection. */
-export const EAGER_TOOL_EXPOSURE_TOKEN_BUDGET = 48000;
+/**
+ * How much text of installed extensions and servers a request carries before their tools are held back, in tokens of
+ * `estimateTokens`, the measure a request is sized with. Below it their definitions stand in the tool list, which spares the
+ * lookup; from it on each tool has a line. Builtins have their own rule (`Tool.onDemand`).
+ */
+export const EXTENSION_TOOL_TOKEN_LIMIT = 8_000;
 
 export const MAX_TOOL_SEARCH_PER_TURN = 4;

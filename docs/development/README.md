@@ -54,25 +54,19 @@ Other development references in this directory: build and bundle budgets
 
 ### Decision
 
-Ave uses a **budget-based hybrid loading policy**. Plugin activation makes a
-plugin's tools eligible for model exposure; the exposure mode depends on the
-estimated token cost of exposing them eagerly:
+Everything installed and switched on has a line; its full text comes when it is
+asked for. Plugin activation makes a plugin's tools eligible. There is one
+exception, `EXTENSION_TOOL_TOKEN_LIMIT` (8,000 tokens):
 
-- Below the eager budget: expose active plugin/MCP tool schemas eagerly. This
-  avoids extra `tool_search` discovery rounds, which were measured to dominate
-  TPM cost in #1176 — for a small surface, eager is *cheaper* than paying the
-  per-round discovery tax.
-- At or above the budget: switch to tool-level deferral. The model sees a
-  compact catalog, looks a tool up with `tool_search` and calls it through
-  `call_tool`. The tool list itself never changes by a lookup.
+- While the definitions of all eligible plugin and MCP tools together are under
+  the limit, they stand in the tool list. For a small surface that is cheaper
+  than the lookup, and a tool in the list cannot be missed.
+- From the limit on, all of them are held back. The model sees a line each,
+  looks a tool up with `tool_search` and calls it through `call_tool`. A lookup
+  never changes the tool list.
 
-The budget is measured in **tokens**, not raw tool count. The MCP "Tools Tax"
-(eager schema injection, ~10k–60k tokens/turn in multi-server deployments) is a
-token cost, so a few very large schemas can exceed the budget while many tiny
-schemas do not. `EAGER_TOOL_EXPOSURE_CEILING` (200) is retained as a cheap count
-pre-filter — a hard upper bound that trips deferral without estimating — but the
-authoritative gate is the estimated eager tool-schema token total against
-`EAGER_TOOL_EXPOSURE_TOKEN_BUDGET` (see §7).
+The limit counts tokens, not tools: a few large definitions cost more than many
+small ones. It uses `estimateTokens`, the measure a request is sized with (see §7).
 
 The canonical loading model is:
 
@@ -80,9 +74,9 @@ The canonical loading model is:
    execution, permission, audit, deny rules, deprecation, auth/config/UI, and
    diagnostics use one source of truth. User-inactive plugins are not removed
    from this execution registry.
-2. **Loaded eager**: when the eligible active-plugin/MCP tool count is below the
-   ceiling, all in-scope active tool schemas are sent to the provider.
-3. **Catalogued/deferred**: when the eligible count reaches the ceiling, active
+2. **Loaded eager**: while the eligible plugin/MCP definitions are under the
+   limit, all in-scope active tool schemas are sent to the provider.
+3. **Catalogued/deferred**: from the limit on, active
    plugin/MCP tools not yet loaded are listed as compact `{name, description}`
    candidates in the turn context (written again only when the catalog changes,
    so the system prompt keeps its bytes for the conversation).
@@ -140,16 +134,11 @@ unconditional caused the indexer workflow to spend many additional rounds on
 limit. The eager path for the same active plugin surface finished in far fewer
 rounds and avoided the TPM spike.
 
-Current plugin manifest sizes explain why the common case should stay eager and
-why a high ceiling is still needed for future large surfaces:
-
-| Plugin | Tools |
-| --- | ---: |
-| `hub` | 43 |
-| `mail` | 30 |
-| `meeting` | 29 |
-| `portal` | 29 |
-| `local-indexer` | 19 |
+That was before `call_tool`: a lookup then rebuilt the tool list, and with it the
+whole prompt was written to the cache again. Now it is one more request that
+reads the cache. Measured offline on 2026-12-25 over 1, 10 and 30 turns, holding
+back was cheaper in every case from about 9,600 tokens of definitions on, and
+dearer at about 3,200 only when five different tools were used.
 
 ### Policy
 
@@ -167,17 +156,17 @@ registered_tools >= (loaded_schema_tools + catalog_tools)
 
 The provider-visible view must come from the registry. In eager mode,
 `catalog_tools` is normally empty and `loaded_schema_tools` contains the active
-tool surface below the ceiling. In deferred mode, `loaded_schema_tools` is the
+tool surface under the limit. In deferred mode, `loaded_schema_tools` is the
 selected subset and `catalog_tools` carries compact discovery hints.
 
 #### 2. Plugin Activation Means Catalog Scope
 
 `request_plugin` activates a plugin into the current scope. After activation the
-loop recomputes the eligible active-plugin/MCP tool count:
+loop counts the eligible plugin/MCP definitions again:
 
-- If the count remains below the ceiling, the activation result should say the
+- If they stay under the limit, the activation result should say the
   plugin tools are loaded and can be called directly.
-- If the count reaches the ceiling, the activation result should say the plugin
+- If they reach it, the activation result should say the plugin
   tools are found with `tool_search` and called through `call_tool`.
 
 #### 3. Loaded Schemas Are Selected Tools
@@ -186,8 +175,8 @@ Tools may enter `tools[]` only through one of these paths:
 
 - Builtin/meta tools without `onDemand`, such as `request_plugin`,
   `tool_search` and `call_tool`.
-- Eager full-schema exposure for all active plugin/MCP tools when the eager
-  token budget (and the count pre-filter) is not exceeded.
+- Eager full-schema exposure for all active plugin/MCP tools under the
+  token limit.
 - Explicit sub-agent/routine/headless allowlists.
 
 `call_tool` reaches the tools this scope offers and nothing else: `ToolRegistry`
@@ -234,20 +223,18 @@ shrink the active tool schema set.
 
 #### 7. Budget-Based Deferral Gate
 
-There is no `experimental.toolDeferral` runtime flag. Deferral trips when
-**either** bound is exceeded:
+There is no runtime flag and no setting. The tools are held back when
 
 ```text
-eligibleActivePluginAndMcpToolCount  >= EAGER_TOOL_EXPOSURE_CEILING       // cheap count pre-filter
-OR estimatedEagerToolSchemaTokens    >= EAGER_TOOL_EXPOSURE_TOKEN_BUDGET   // authoritative token gate
+sum of estimateTokens(definition) over the eligible plugin/MCP tools >= EXTENSION_TOOL_TOKEN_LIMIT
 ```
 
-The token estimate sums a per-tool schema-token estimate over the eligible eager
-set (the same schemas §6 projection records). The count pre-filter is a hard
-upper bound so a pathological catalog can never be exposed eagerly even when
-token estimation is unavailable; the token gate is what actually protects TPM,
-because a few large schemas cost more than many small ones. Both are pure
-functions of the eligible set — no runtime flag, no settings branch.
+- A conversation that holds them back goes on doing so, also when a server
+  leaves. So its tool list changes at most once for this reason: when something
+  that is installed, activated or connected takes it past the limit. A new or a
+  resumed conversation decides again.
+- A run that lacks `tool_search` or `call_tool`, or an unattended stage, keeps
+  every eligible tool in the list, because it could not reach the others.
 
 Required invariants:
 

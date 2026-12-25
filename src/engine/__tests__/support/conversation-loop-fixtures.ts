@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { testSurface } from "../../../__tests__/support/approval-surface.js";
 import { createDynamicTool } from "../../../tools/base.js";
+import { createCallTool } from "../../../tools/call-tool.js";
 import { ToolRegistry } from "../../../tools/registry.js";
-import { EAGER_TOOL_EXPOSURE_CEILING } from "../../../shared/tool-exposure-policy.js";
 import { fakeLlmSettings } from "../../../shared/__tests__/fake-llm-settings.js";
 import type { ConversationLoopDeps } from "../../conversation-loop.js";
 import type { LLMProvider, StreamEvent } from "../../llm/types.js";
@@ -90,9 +90,13 @@ export function said(text: string): StreamEvent[] {
   return [{ type: "text_delta", text }, { type: "message_complete", stopReason: "end_turn" }];
 }
 
+/** So many tools, however small, that an extension or server is held back. */
+export const ENOUGH_TO_HOLD_BACK = 400;
+
 /** A server with so many tools that they are held back; a search for "ledger" finds them. */
 export function registerHeldBackServer(registry: ToolRegistry): void {
-  for (let index = 0; index < EAGER_TOOL_EXPOSURE_CEILING; index++) {
+  registry.register(createCallTool());
+  for (let index = 0; index < ENOUGH_TO_HOLD_BACK; index++) {
     registry.register(createDynamicTool({
       name: `ledger_lookup_${index}`, description: "Reads one ledger row.", source: "mcp", mcpServerId: "ledger", category: "read", isReadOnly: () => true,
       jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "row", isError: false }),

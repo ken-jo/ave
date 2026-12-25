@@ -128,6 +128,7 @@ function applyFreshSessionState(
   self.sessionPluginExpansions = 0;
   self.sessionActivatedPluginIds.clear();
   self.lastTurnScope = null;
+  self.extensionToolsHeldBack = false;
   self.compactNum = 0;
   self.toolResultClearArmedAbove = 0;
   self.cutOffCompaction = undefined;
@@ -435,6 +436,7 @@ async function loadHeldSession(
     self.sessionPluginExpansions = 0;
     self.sessionActivatedPluginIds.clear();
     self.lastTurnScope = null;
+    self.extensionToolsHeldBack = false;
     self.turnAdditionalDirectories = [];
     self.toolResultClearArmedAbove = 0;
     self.cutOffCompaction = undefined;

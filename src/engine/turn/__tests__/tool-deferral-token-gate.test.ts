@@ -1,82 +1,61 @@
-// Schema token pressure triggers deferral independently of count so a few huge tools cannot exhaust TPM.
-import { describe, it, expect } from "vitest";
-
+import { describe, expect, it } from "vitest";
 import { shouldDeferToolSchemas } from "../tool-scope.js";
-import {
-  EAGER_TOOL_EXPOSURE_CEILING,
-  EAGER_TOOL_EXPOSURE_TOKEN_BUDGET,
-} from "../../../shared/tool-exposure-policy.js";
+import { EXTENSION_TOOL_TOKEN_LIMIT } from "../../../shared/tool-exposure-policy.js";
+import { estimateTokens } from "../../../shared/token-estimate.js";
+import { turnExtensionPolicyContext } from "../../../shared/turn-extension-policy.js";
+import { createCallTool } from "../../../tools/call-tool.js";
+import { createDynamicTool } from "../../../tools/base.js";
+import { ToolRegistry } from "../../../tools/registry.js";
+import { createToolSearchTool } from "../../../tools/tool-search.js";
 import type { ConversationLoopDeps } from "../types.js";
 
-function makeDeps(
-  tools: Array<{ name: string; pluginId: string; schemaChars: number }>,
-): ConversationLoopDeps {
-  const modelVisible = tools.map((t) => ({
-    name: t.name,
-    source: "plugin" as const,
-    pluginId: t.pluginId,
-  }));
-  const schemas = tools.map((t) => ({
-    name: t.name,
-    description: "d",
-    input_schema: {
-      type: "object",
-      properties: { p: { type: "string", description: "x".repeat(t.schemaChars) } },
-    },
-    source: "plugin" as const,
-  }));
-  return {
-    headless: false,
-    toolRegistry: {
-      getModelVisibleTools: () => modelVisible,
-      getToolSchemas: () => schemas,
-    },
-  } as unknown as ConversationLoopDeps;
-}
-
-describe("budget-based deferral gate", () => {
-  it("keeps the common surface eager (below both count and token budget)", () => {
-    const deps = makeDeps(
-      Array.from({ length: 43 }, (_, i) => ({ name: `t${i}`, pluginId: "p", schemaChars: 120 })),
-    );
-    expect(shouldDeferToolSchemas(deps, new Set(["p"]))).toBe(false);
-  });
-
-  it("defers when the count reaches the ceiling (cheap pre-filter)", () => {
-    const deps = makeDeps(
-      Array.from({ length: EAGER_TOOL_EXPOSURE_CEILING }, (_, i) => ({
-        name: `t${i}`,
-        pluginId: "p",
-        schemaChars: 1,
-      })),
-    );
-    expect(shouldDeferToolSchemas(deps, new Set(["p"]))).toBe(true);
-  });
-
-  it("defers when a few large schemas exceed the token budget (count under ceiling)", () => {
-    const tools = Array.from({ length: 20 }, (_, i) => ({
-      name: `t${i}`,
-      pluginId: "p",
-      schemaChars: 12000,
+/** `count` extension tools of about `tokens` tokens each. */
+function makeDeps(count: number, tokens: number, opts: { letter?: string; lookup?: boolean } = {}): ConversationLoopDeps {
+  const toolRegistry = new ToolRegistry();
+  if (opts.lookup !== false) {
+    toolRegistry.register(createToolSearchTool());
+    toolRegistry.register(createCallTool());
+  }
+  const letter = opts.letter ?? "x";
+  for (let index = 0; index < count; index++) {
+    const definition = (text: string) => ({ name: `tool_${String(index).padStart(4, "0")}`, description: text, input_schema: { type: "object", properties: {} } });
+    const room = tokens - estimateTokens(JSON.stringify(definition("")));
+    const { name, description, input_schema } = definition(letter.repeat(Math.floor((room * 4) / (letter === "가" ? 4 : 1))));
+    toolRegistry.register(createDynamicTool({
+      name, description, source: "plugin", pluginId: "p", category: "read", isReadOnly: () => true, jsonSchema: input_schema, execute: async () => ({ output: "", isError: false }),
     }));
-    expect(tools.length).toBeLessThan(EAGER_TOOL_EXPOSURE_CEILING);
-    const deps = makeDeps(tools);
-    expect(shouldDeferToolSchemas(deps, new Set(["p"]))).toBe(true);
+  }
+  return { headless: false, toolRegistry } as unknown as ConversationLoopDeps;
+}
+const held = (deps: ConversationLoopDeps, active = ["p"], already?: boolean) => shouldDeferToolSchemas(deps, new Set(active), undefined, already);
+
+describe("the limit for the tools of extensions and servers", () => {
+  it.each([
+    ["few large ones under it", 10, EXTENSION_TOOL_TOKEN_LIMIT / 10 - 10, false],
+    ["few large ones over it", 10, EXTENSION_TOOL_TOKEN_LIMIT / 10 + 10, true],
+    ["many small ones under it", 180, 40, false],
+    ["many small ones over it", 220, 40, true],
+  ])("counts all their definitions together, not how many they are: %s", (_case, count, tokens, expected) => {
+    expect(held(makeDeps(count, tokens))).toBe(expected);
   });
 
-  it("only counts in-scope plugin schemas toward the token budget", () => {
-    const deps = makeDeps(
-      Array.from({ length: 20 }, (_, i) => ({ name: `t${i}`, pluginId: "other", schemaChars: 12000 })),
-    );
-    expect(shouldDeferToolSchemas(deps, new Set(["p"]))).toBe(false);
+  it("counts Korean text as a request does", () => {
+    expect(held(makeDeps(10, EXTENSION_TOOL_TOKEN_LIMIT / 10 + 10, { letter: "가" }))).toBe(true);
+    expect(held(makeDeps(10, EXTENSION_TOOL_TOKEN_LIMIT / 10 - 10, { letter: "가" }))).toBe(false);
   });
 
-  it("returns false for an empty scope", () => {
-    expect(shouldDeferToolSchemas(makeDeps([]), new Set())).toBe(false);
+  it("counts only what is in scope", () => {
+    expect(held(makeDeps(40, 1_000), ["another"])).toBe(false);
+    expect(held(makeDeps(0, 0))).toBe(false);
   });
 
-  it("sanity: the token budget is above the common surface and below the count-ceiling worst case", () => {
-    expect(EAGER_TOOL_EXPOSURE_TOKEN_BUDGET).toBeGreaterThan(13_000);
-    expect(EAGER_TOOL_EXPOSURE_TOKEN_BUDGET).toBeGreaterThan(0);
+  it("stays as it was decided for the conversation when less is left", () => {
+    expect(held(makeDeps(1, 50), ["p"], true)).toBe(true);
+  });
+
+  it("holds nothing back in a run that could not look it up", () => {
+    expect(held(makeDeps(40, 1_000, { lookup: false }), ["p"], true)).toBe(false);
+    const deps = makeDeps(40, 1_000);
+    expect(turnExtensionPolicyContext.run({ unattendedStage: { runKey: "r", stageId: "s" } } as never, () => held(deps))).toBe(false);
   });
 });

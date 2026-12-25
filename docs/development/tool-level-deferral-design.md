@@ -33,33 +33,31 @@
 allowed/forced and enabled predicates, then counts model-visible plugin/MCP
 Tools.
 
-### Below `EAGER_TOOL_EXPOSURE_CEILING`
+### Under `EXTENSION_TOOL_TOKEN_LIMIT`
 
-All eligible Tool schemas are sent eagerly:
+The definitions of all eligible Tools stand in the tool list: active plugin
+Tools, in-scope MCP Tools, and builtins without `onDemand`. No discovery round
+is needed.
 
-- active plugin Tools;
-- in-scope MCP Tools for non-headless turns;
-- builtins and meta Tools.
+### From `EXTENSION_TOOL_TOKEN_LIMIT` on
 
-The deferred catalog is empty and the model needs no discovery round.
+The limit counts the tokens of all eligible plugin/MCP definitions together and
+is inclusive:
 
-### At or above `EAGER_TOOL_EXPOSURE_CEILING`
+- builtins and meta Tools stay as they were;
+- Tool names a fixed list forces stay in the tool list when still in scope;
+- all other eligible plugin/MCP Tools have a line in the catalog;
+- `tool_search` answers with a definition and `call_tool` passes the call on.
+  Neither changes the tool list.
 
-Deferral is inclusive (`eligible >= ceiling`):
-
-- builtins/meta Tools remain eager;
-- carried or explicitly forced Tool names remain eager when still in scope;
-- all other eligible plugin/MCP Tools enter the catalog;
-- `tool_search` promotes selected names for the next model round.
-
-There is no implicit natural-language preload. The first deferred round may
-therefore expose only `tool_search` plus builtins.
+A conversation that holds its extension Tools back keeps doing so. A run that
+lacks `tool_search` or `call_tool` holds nothing back.
 
 ## State transitions
 
 - A successful `request_plugin` activation adds the plugin to the session scope.
 - A user-selected plugin prompt adds its plugin to the current turn only. It is
-  excluded from carried plugin scope and carried Tool names, so the next turn
+  excluded from carried plugin scope, so the next turn
   starts without it. A `request_plugin` for the same plugin in that turn
   promotes it to ordinary carried scope.
 - Tool names promoted by `tool_search` carry forward only while their owner
@@ -68,7 +66,7 @@ therefore expose only `tool_search` plus builtins.
 - Builtin-inventory questions reset plugin/tool carry-forward so the answer
   cannot be contaminated by a prior plugin turn.
 - Headless turns exclude MCP Tools and still honor the same plugin-enabled and
-  ceiling rules.
+  limit rules.
 
 ## Security invariants
 
@@ -91,6 +89,6 @@ Primary tests:
 - `src/ipc/handlers/__tests__/chat-plugin-prompt-scope.test.ts`
 - `src/plugins/runtime/__tests__/tool-visibility-invariant.test.ts`
 
-They cover eager exposure, the inclusive ceiling, promotion, carry-forward,
+They cover eager exposure, the inclusive limit, lookup, carry-forward,
 disable pruning, app-only exclusion, headless MCP isolation, and turn-only
 plugin-prompt scope.

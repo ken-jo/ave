@@ -4,11 +4,11 @@ import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnInput,
 } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
+import { createCallTool } from "../../tools/call-tool.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
-import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
-import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
+import { makeTurnJournalStore, ENOUGH_TO_HOLD_BACK } from "./support/conversation-loop-fixtures.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
@@ -52,6 +52,7 @@ function makeLoop(opts: {
     execute: async () => ({ output: "unreachable", isError: false }),
   }),
   );
+  toolRegistry.register(createCallTool());
   toolRegistry.register(createDynamicTool({
     name: TOOL_SEARCH_TOOL_NAME,
     description: "도구 검색",
@@ -169,7 +170,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
     });
     expect(result.text).toBe("활성화 완료");
     expect(provider.observedToolNames[0]).not.toContain("meeting_start");
-    // Below the eager ceiling, activation exposes the full suite without tool_search.
+    // Under the limit, activation exposes the full suite without tool_search.
     expect(provider.observedToolNames[1]).toContain("meeting_start");
     const messages = loop.getHistory().getMessages();
     const toolResult = messages.find((m) => m.role === "tool_result") as
@@ -295,7 +296,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
     expect(toolResult?.content).toContain("(없음)");
   });
 
-  it("counts extension candidates separately from deferred builtins after crossing the exposure ceiling", async () => {
+  it("counts extension candidates separately from deferred builtins after passing the limit", async () => {
     const provider = new RecordingProvider([
       [
         {
@@ -312,7 +313,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
       ],
     ]);
     const extraPluginTools = Array.from(
-      { length: EAGER_TOOL_EXPOSURE_CEILING },
+      { length: ENOUGH_TO_HOLD_BACK },
       (_, index) => ({
         pluginId: "heavy-plugin",
         name: `heavy_tool_${index}`,
@@ -350,7 +351,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
     expect(toolResult?.content).not.toContain("모두 로드됨");
   });
 
-  it("counts only policy-visible tools when deciding the eager exposure ceiling", async () => {
+  it("counts only policy-visible tools against the limit for extension tools", async () => {
     const provider = new RecordingProvider([
       [
         {
@@ -367,7 +368,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
       ],
     ]);
     const extraPluginTools = Array.from(
-      { length: EAGER_TOOL_EXPOSURE_CEILING },
+      { length: ENOUGH_TO_HOLD_BACK },
       (_, index) => ({
         pluginId: "heavy-plugin",
         name: `heavy_tool_${index}`,
@@ -377,15 +378,15 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
       provider,
       availablePluginIds: ["heavy-plugin"],
       extraPluginTools,
-      deniedToolPatterns: ["heavy_tool_199"],
+      deniedToolPatterns: ["heavy_tool_[1-9][0-9]*"],
     });
 
     await loop.runTurn("heavy", undefined, undefined, {
       ...userKeyboardTurn(),
     });
 
-    expect(provider.observedToolNames[1]).toContain("heavy_tool_198");
-    expect(provider.observedToolNames[1]).not.toContain("heavy_tool_199");
+    expect(provider.observedToolNames[1]).toContain("heavy_tool_9");
+    expect(provider.observedToolNames[1]).not.toContain("heavy_tool_10");
     const messages = loop.getHistory().getMessages();
     const toolResult = messages.find((m) => m.role === "tool_result") as
       | { content: string; isError?: boolean }

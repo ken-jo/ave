@@ -95,7 +95,7 @@ export interface ToolOfferScope {
   includeBuiltins: boolean;
   includeMcp: boolean;
   includeEgress: boolean;
-  /** At or above the exposure ceiling extension and MCP tools are held back; absent means they are. */
+  /** From the token limit on extension and MCP tools are held back; absent means they are. */
   deferral?: boolean;
   /** Builtins with {@link Tool.onDemand} are held back. */
   holdBuiltins?: boolean;
@@ -149,7 +149,7 @@ function assertToolGovernanceShape(tool: Tool): void {
   if (external && hasDynamicCategory) {
     throw new Error(`External tool '${tool.name}' cannot declare categoryForInput`);
   }
-  // Plugin and external tools are held back by the exposure ceiling alone.
+  // Plugin and external tools are held back by the token limit alone.
   if (external && tool.onDemand !== undefined) {
     throw new Error(`External tool '${tool.name}' cannot declare onDemand`);
   }

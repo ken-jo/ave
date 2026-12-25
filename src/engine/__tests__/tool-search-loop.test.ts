@@ -7,11 +7,10 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
 import { createCallTool } from "../../tools/call-tool.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
-import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import type { ScheduleRunRecord } from "../../shared/routines-types.js";
 import type { TurnDecisionEvent } from "../turn/types.js";
-import { makeTurnJournalStore } from "./support/conversation-loop-fixtures.js";
+import { makeTurnJournalStore, ENOUGH_TO_HOLD_BACK } from "./support/conversation-loop-fixtures.js";
 import { endTurnScript } from "./conversation-loop-test-helpers.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 
@@ -141,6 +140,10 @@ describe("ConversationLoop — eager active-plugin tool exposure (#1176)", () =>
       ],
     ]);
     const loop = makeLoop({ provider });
+    loop.deps.toolRegistry.register(createDynamicTool({
+      name: "large_builtin", description: "x ".repeat(40_000), source: "builtin", category: "read", isReadOnly: () => true,
+      jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: "", isError: false }),
+    }));
     const result = await loop.runTurn("회의 정리해줘", undefined, undefined, {
       ...userKeyboardTurn(),
     });
@@ -215,10 +218,9 @@ describe("ConversationLoop — active/inactive plugin gating (#1176)", () => {
   });
 });
 
-describe("ConversationLoop — deferral ceiling (#1176)", () => {
-  it("falls back to deferral at/above the eligible-tool ceiling", async () => {
-    // Exclude MCP in headless mode to make the plugin-only ceiling count exact.
-    const extra = EAGER_TOOL_EXPOSURE_CEILING;
+describe("ConversationLoop — the limit for extension tools", () => {
+  it("holds the tools of a large extension back", async () => {
+    const extra = ENOUGH_TO_HOLD_BACK;
     const provider = new RecordingProvider([
       [
         {
@@ -276,7 +278,7 @@ describe("ConversationLoop — deferral ceiling (#1176)", () => {
       },
     };
     const loop = makeLoop({
-      provider, extraMeetingTools: EAGER_TOOL_EXPOSURE_CEILING, headless: true,
+      provider, extraMeetingTools: ENOUGH_TO_HOLD_BACK, headless: true,
       listScheduleRunRecords: () => records,
     });
 
@@ -307,7 +309,7 @@ describe("ConversationLoop — deferral ceiling (#1176)", () => {
     ]);
     const loop = makeLoop({
       provider,
-      extraMeetingTools: EAGER_TOOL_EXPOSURE_CEILING,
+      extraMeetingTools: ENOUGH_TO_HOLD_BACK,
       headless: true,
     });
     const decisions: TurnDecisionEvent[] = [];
@@ -323,9 +325,8 @@ describe("ConversationLoop — deferral ceiling (#1176)", () => {
     }));
   });
 
-  it("does NOT count builtins toward the ceiling (eager just below it)", async () => {
-    // Builtins do not count toward the eager ceiling.
-    const extra = EAGER_TOOL_EXPOSURE_CEILING - 3;
+  it("keeps the tools of a small extension in the list, however large the builtins are", async () => {
+    const extra = 3;
     const provider = new RecordingProvider([
       [
         { type: "tool_call", id: "tu-1", name: "meeting_stop", input: {} },
@@ -355,24 +356,6 @@ describe("ConversationLoop — deferral ceiling (#1176)", () => {
         (m) => m.role === "tool_result" && m.toolName === TOOL_SEARCH_TOOL_NAME,
       );
     expect(searchCalls).toHaveLength(0);
-  });
-
-  it("treats exactly the ceiling as the deferral boundary", async () => {
-    // Deferral begins inclusively at the ceiling.
-    const extra = EAGER_TOOL_EXPOSURE_CEILING - 2;
-    const provider = new RecordingProvider(endTurnScript("ok"));
-    const loop = makeLoop({
-      provider,
-      extraMeetingTools: extra,
-      headless: true,
-    });
-    await loop.runTurn("회의 정리해줘", undefined, undefined, {
-      ...userKeyboardTurn(),
-    });
-
-    expect(provider.observedToolNames[0]).not.toContain("meeting_start");
-    expect(provider.observedToolNames[0]).not.toContain("meeting_stop");
-    expect(provider.observedToolNames[0]).toContain(TOOL_SEARCH_TOOL_NAME);
   });
 });
 

@@ -9,12 +9,11 @@ import { PermissionManager } from "../../permissions/permission-manager.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
 import { SystemPromptBuilder } from "../../prompts/system-prompt-builder.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
-import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
 import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
-import { makeTurnJournalStore, said, toolRound } from "./support/conversation-loop-fixtures.js";
+import { makeTurnJournalStore, said, toolRound, ENOUGH_TO_HOLD_BACK } from "./support/conversation-loop-fixtures.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
 
 /** Records every request's tools exactly as the provider receives them: names and serialized bytes. */
@@ -91,7 +90,7 @@ function makeLoop(provider: LLMProvider, surface: Surface, opts: {
     systemPromptBuilder: new SystemPromptBuilder({ toolRegistry, memoryManager: makePromptMemorySource() }),
     toolRegistry,
     permissionManager: new PermissionManager(),
-    memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession: () => {}, listSessions: () => [] } },
+    memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession: async () => {}, listSessions: () => [] } },
     headless: opts.headless,
     approvalSurface: opts.approvalSurface,
   } as unknown as ConstructorParameters<typeof ConversationLoop>[0]);
@@ -251,6 +250,28 @@ describe("a builtin that is held back", () => {
     for (const name of ["surface_act", "pane_read"]) expect(sent.split(`tool-definition name=\\"${name}\\"`), name).toHaveLength(2);
   });
 
+  it("changes the list once when a server passes the limit, and keeps it when the server leaves", async () => {
+    const provider = new RecordingProvider([said("one"), said("two"), said("three"), said("four")]);
+    const loop = makeLoop(provider, { open: false, executed: 0 });
+    const { toolRegistry } = loop.deps;
+    const connect = (count: number) => {
+      toolRegistry.unregisterByMcp("almanac");
+      for (let i = 0; i < count; i++) toolRegistry.register(readTool(`almanac_${i}`, { source: "mcp", mcpServerId: "almanac" }));
+    };
+    connect(2);
+    const go = () => loop.runTurn("go on", undefined, undefined, userKeyboardTurn());
+    await go();
+    connect(ENOUGH_TO_HOLD_BACK);
+    await go();
+    connect(2);
+    await go();
+    const names = () => provider.requests.map((request) => request.names.filter((name) => name.startsWith("almanac")).length);
+    expect(names()).toEqual([2, 0, 0]);
+    await loop.newConversation();
+    await go();
+    expect(names()).toEqual([2, 0, 0, 2]);
+  });
+
   it.each(["headless", "no search"])("stays in the list of a run with %s", async (kind) => {
     const provider = new RecordingProvider([said("ok")]);
     await makeLoop(provider, { open: false, executed: 0 }, kind === "headless" ? { headless: true } : { withSearch: false })
@@ -272,7 +293,7 @@ describe("a builtin that is held back", () => {
       toolRound("own", TOOL_SEARCH_TOOL_NAME, { query: "surface_act" }), toolRound("theirs", TOOL_SEARCH_TOOL_NAME, { query: "almanac" }), said("ok"),
     ]);
     const loop = makeLoop(provider, { open: false, executed: 0 });
-    for (let i = 0; i < EAGER_TOOL_EXPOSURE_CEILING; i++) loop.deps.toolRegistry.register(readTool(i === 0 ? "almanac" : `lookup_${i}`, { source: "mcp", mcpServerId: "lookup" }));
+    for (let i = 0; i < ENOUGH_TO_HOLD_BACK; i++) loop.deps.toolRegistry.register(readTool(i === 0 ? "almanac" : `lookup_${i}`, { source: "mcp", mcpServerId: "lookup" }));
     await loop.runTurn("continue", undefined, undefined, { inputOrigin: "agent-message", approvalReasonPrefix: "[Sub-Agent: sender]" });
     const results = loop.getHistory().getMessages().flatMap((row) => row.role === "tool_result" ? [String(row.content)] : []);
     expect(results[0]).toContain('<tool-definition name="surface_act">');
@@ -292,7 +313,7 @@ describe("a builtin that is held back", () => {
   it("asks on a turn from another agent when one of Ave's own tools and a server's tool both match", async () => {
     const provider = new RecordingProvider([toolRound("look", TOOL_SEARCH_TOOL_NAME, { query: "surface" }), said("ok")]);
     const loop = makeLoop(provider, { open: false, executed: 0 }, { approvalSurface: "interactive" });
-    for (let i = 0; i < EAGER_TOOL_EXPOSURE_CEILING; i++) loop.deps.toolRegistry.register(readTool(i === 0 ? "surface_server" : `lookup_${i}`, { source: "mcp", mcpServerId: "lookup" }));
+    for (let i = 0; i < ENOUGH_TO_HOLD_BACK; i++) loop.deps.toolRegistry.register(readTool(i === 0 ? "surface_server" : `lookup_${i}`, { source: "mcp", mcpServerId: "lookup" }));
     const requestAndWait = answeringRequestAndWait(async ({ id }: { id: string }) => ({ requestId: id, choice: "allow-once" as const }));
     loop.deps.approvalGate = { requestAndWait } as never;
     await loop.runTurn("continue", undefined, undefined, { inputOrigin: "agent-message", approvalReasonPrefix: "[Sub-Agent: researcher]" });
