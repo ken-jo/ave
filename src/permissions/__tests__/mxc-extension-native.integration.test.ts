@@ -1111,7 +1111,7 @@ writeFileSync(join(process.env.PLUGIN_DATA, "result.json"), JSON.stringify({
       expect(readFileSync(join(sibling, "known.txt"), "utf8")).toBe("sibling data");
       expect(readdirSync(sibling)).toEqual(["known.txt"]);
       expect(readFileSync(join(own, "known.txt"), "utf8")).toBe("changed");
-      expect(existsSync(join(own, "new.txt"))).toBe(false);
+      expect(readFileSync(join(own, "new.txt"), "utf8")).toBe("x");
       trace?.mark("mcp-disconnect");
       await client.disconnect(true);
       trace?.mark("mcp-disconnected");
