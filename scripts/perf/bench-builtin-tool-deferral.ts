@@ -12,8 +12,8 @@
  *
  * Per state it resolves the turn's scope with `resolveToolScope` and builds the request's tool list with
  * `rebuildToolSchemas`, exactly as a turn does, then reports the loaded builtin count, the bytes of
- * `JSON.stringify({ tools })` and its estimated tokens, and the deferred-catalog lines the turn-context gains for any
- * deferred builtin (`- **name**: description`, as the catalog renders). Schema text never leaves the process: only sizes
+ * `JSON.stringify({ tools })` and its estimated tokens, and the lines the system prompt has instead for the builtins that
+ * are held back. Schema text never leaves the process: only sizes
  * and names are printed. The numbers are deterministic; there is nothing to time.
  */
 import { mkdirSync, rmSync } from "node:fs";
@@ -119,14 +119,14 @@ const rows: Row[] = [];
 for (const { name, state } of STATES) {
   Object.assign(surfaces, state);
   const scope = resolveToolScope("hello", { toolRegistry: registry } as Parameters<typeof resolveToolScope>[1], {
-    lastTurnScope: null, lastTurnToolNames: null, sessionActivatedPluginIds: new Set(), sessionToolSearches: 0,
+    lastTurnScope: null, sessionActivatedPluginIds: new Set(),
   }, new Set(), undefined, SESSION);
   const tools = rebuildToolSchemas(registry, scope);
   const wire = JSON.stringify({ tools: tools.map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })) });
   const catalog = registry.getToolCatalogForScope(scope).filter((entry) => entry.source === "builtin");
-  const catalogText = catalog.map((entry) => `- **${entry.name}**: ${entry.description}`).join("\n");
-  // Source 5 holds the browser guidance and the sources of loaded extension tools; it is absent when neither applies.
-  const promptToolSection = builder.getSourceSizeBreakdown(scope).sources.find((source) => source.id === 5);
+  const catalogText = catalog.map((entry) => `- ${entry.name}: ${entry.description}`).join("\n");
+  // Source 5 holds the loaded tools' own guidance and the sources of loaded extension tools, 5.1 the tools on demand.
+  const promptToolSections = builder.getSourceSizeBreakdown(scope).sources.filter((source) => source.id === 5 || source.id === 5.1);
   rows.push({
     state: name,
     loadedTools: tools.length,
@@ -134,8 +134,8 @@ for (const { name, state } of STATES) {
     toolTokens: estimateTokens(wire),
     deferredBuiltins: catalog.map((entry) => entry.name),
     catalogTokens: catalogText.length === 0 ? 0 : estimateTokens(catalogText),
-    promptToolSectionChars: promptToolSection?.chars ?? 0,
-    promptToolSectionTokens: promptToolSection?.estTokens ?? 0,
+    promptToolSectionChars: promptToolSections.reduce((sum, source) => sum + source.chars, 0),
+    promptToolSectionTokens: promptToolSections.reduce((sum, source) => sum + source.estTokens, 0),
   });
 }
 rmSync(scratch, { recursive: true, force: true });

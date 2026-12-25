@@ -2,6 +2,7 @@
 
 export type FenceTag =
   | "app-message"
+  | "tool-definition"
   | "imported-from-proactive"
   | "mcp-app-context"
   | "ave-mcp-server-guidance"

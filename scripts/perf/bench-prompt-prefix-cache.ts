@@ -4,7 +4,10 @@
  * breakpoints ask for fares against the gap between turns.
  * Run: bun scripts/perf/bench-prompt-prefix-cache.ts [--json]
  *
- * Works unchanged on the base and the head. It drives the real ConversationLoop and SystemPromptBuilder with a recording
+ * A second case, `extensions`, connects two MCP servers with 110 tools each, above the exposure ceiling, and uses three of
+ * those tools over the same 10 turns: looked up once, called through call_tool. It reports how often the tool list changed.
+ *
+ * It drives the real ConversationLoop and SystemPromptBuilder with a recording
  * provider through 10 turns of two tool rounds and an answer. Three events change host context between turns: the browser
  * pane goes from no pane to a live tab at turn 3, a memory write changes the memory index and overview at turn 5, and an
  * MCP app slot update changes the app context at turn 7. Each recorded request is replayed through the real Claude API
@@ -39,6 +42,8 @@ const { VercelUnifiedProvider } = await import("../../src/engine/llm/vercel/adap
 const { noRetirementEvidence } = await import("../../src/engine/llm/model-wire-gate.js");
 const { ToolRegistry } = await import("../../src/tools/registry.js");
 const { createDynamicTool } = await import("../../src/tools/base.js");
+const { createCallTool } = await import("../../src/tools/call-tool.js");
+const { createToolSearchTool } = await import("../../src/tools/tool-search.js");
 const { PermissionManager } = await import("../../src/permissions/permission-manager.js");
 const { SessionRepository } = await import("../../src/memory/session-repository.js");
 const { SystemPromptBuilder } = await import("../../src/prompts/system-prompt-builder.js");
@@ -58,6 +63,12 @@ const TOOL_ROUNDS = Number(process.argv.find((arg) => arg.startsWith("--tool-rou
 if (!Number.isInteger(TOOL_ROUNDS) || TOOL_ROUNDS < 0) throw new Error("bench: --tool-rounds must be a non-negative integer");
 // Filler builtins bring the tools array near the measured floor of a real session (about 14K tokens).
 const FILLER_TOOLS = 36;
+const EXTENSION_SERVERS = ["tracker", "wiki"];
+const EXTENSION_TOOLS_EACH = 110;
+/** Per turn, the calls of the extension case; "probe" is the builtin, every other name an extension tool. */
+const EXTENSION_PLAN = [
+  ["tracker_op_1"], ["tracker_op_1"], ["probe"], ["wiki_op_2"], ["wiki_op_2", "probe"], ["tracker_op_1"], ["probe"], ["probe"], ["wiki_op_2", "tracker_op_1"], ["probe"],
+];
 const PANE_TURN = 3;
 const MEMORY_TURN = 5;
 const APP_TURN = 7;
@@ -143,8 +154,22 @@ class RecordingProvider {
   }
 }
 
-function registry() {
+function registry(extensions: boolean) {
   const tools = new ToolRegistry();
+  tools.register(createToolSearchTool());
+  tools.register(createCallTool());
+  for (const server of extensions ? EXTENSION_SERVERS : []) {
+    for (let index = 0; index < EXTENSION_TOOLS_EACH; index++) {
+      tools.register(createDynamicTool({
+        name: `${server}_op_${index}`, source: "mcp", mcpServerId: server, category: "read", isReadOnly: () => true,
+        description: `Operation ${index} of the ${server} server: reads or changes one kind of record and returns it.`,
+        jsonSchema: { type: "object", properties: Object.fromEntries(Array.from({ length: 5 }, (_, field) => [`field_${field}`, {
+          type: "string", description: `Field ${field} of operation ${index}: a value it reads and checks.`,
+        }])) },
+        execute: async () => ({ output: '{"ok":true}', isError: false }),
+      }));
+    }
+  }
   tools.register(createDynamicTool({
     name: "probe", description: "Read a fixed probe of the workspace.", source: "builtin", category: "read", isReadOnly: () => true,
     jsonSchema: { type: "object", properties: {} }, execute: async () => ({ output: probeOutput(host.turn, host.round), isError: false }),
@@ -179,6 +204,7 @@ const memory = (repository: InstanceType<typeof SessionRepository>) => ({
   getMemoryIndex: memoryIndex,
   getUserPreferences: () => "",
   listMemoryEntries: () => [],
+  prepareMemoryQuery: async () => undefined,
   getMemoryContext: () => "",
 });
 
@@ -334,18 +360,17 @@ function timesFor(requests: Recorded[], gaps: number[]): number[] {
   });
 }
 
-async function runSession(extendedTtl: boolean): Promise<{ requests: Recorded[]; turnMs: number[] }> {
+async function runSession(extendedTtl: boolean, plan: string[][] | null = null): Promise<{ requests: Recorded[]; turnMs: number[] }> {
   const dir = mkdtempSync(join(scratch, "session-"));
   mkdirSync(join(dir, "sessions"), { recursive: true });
   const repository = new SessionRepository({ aveDir: dir });
   const provider = new RecordingProvider();
-  const tools = registry();
+  const tools = registry(plan !== null);
   const builder = new SystemPromptBuilder({
     memoryManager: memory(repository) as never, toolRegistry: tools,
     getAvailableSkills: () => skills as never,
     getAppModelContext: () => appContext(),
     getBrowserPaneGuidance: () => paneGuidance(),
-    getBrowserCodeIsolationGuidance: () => "",
   });
   const permissionManager = new PermissionManager(join(dir, "permissions.json"));
   permissionManager.setMode("allow");
@@ -362,11 +387,21 @@ async function runSession(extendedTtl: boolean): Promise<{ requests: Recorded[];
   (loop as unknown as { provider: unknown }).provider = new FallbackProvider(provider as never, [], () => "");
   await loop.resetAndResume(SESSION_ID);
   const turnMs: number[] = [];
+  const lookedUp = new Set<string>();
   for (let turn = 0; turn < TURNS; turn++) {
     host.turn = turn;
     host.round = 0;
-    for (let round = 0; round < TOOL_ROUNDS; round++) {
-      provider.script.push([{ type: "tool_call", id: `toolu_probe_${turn}_${round}`, name: "probe", input: {} }, { type: "message_complete", stopReason: "tool_use" }]);
+    const call = (name: string, input: Record<string, unknown>) => provider.script.push([
+      { type: "tool_call", id: `toolu_${turn}_${provider.script.length}`, name, input }, { type: "message_complete", stopReason: "tool_use" },
+    ]);
+    for (const name of plan ? must(plan[turn], "plan turn") : Array<string>(TOOL_ROUNDS).fill("probe")) {
+      if (name === "probe") {
+        call("probe", {});
+        continue;
+      }
+      if (!lookedUp.has(name)) call("tool_search", { query: name });
+      lookedUp.add(name);
+      call("call_tool", { name, arguments: { field_0: "a", field_1: "b" } });
     }
     provider.script.push([{ type: "text_delta", text: `Turn ${turn}: the probe shows ${turn * 3 + 1} handles in use.` }, { type: "message_complete", stopReason: "end_turn" }]);
     const text = `Check the workspace probe and the dashboard, pass ${turn}.`;
@@ -374,6 +409,7 @@ async function runSession(extendedTtl: boolean): Promise<{ requests: Recorded[];
     const start = performance.now();
     await loop.runTurn(text, {}, undefined, { inputOrigin: "user-keyboard", userKeyboardIntent: intent } as never);
     turnMs.push(performance.now() - start);
+    if (provider.script.length > 0) throw new Error(`turn ${turn} left ${provider.script.length} scripted rounds`);
   }
   rmSync(dir, { recursive: true, force: true });
   return { requests: provider.requests, turnMs };
@@ -383,6 +419,21 @@ const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   return sorted[Math.floor(sorted.length / 2)] ?? Number.NaN;
+}
+
+/** The extension case at one minute between turns, with the lifetimes the code asks for. */
+async function measureExtensions() {
+  const { requests } = await runSession(false, EXTENSION_PLAN);
+  const wire = await Promise.all(requests.map(async (request) => ({ blocks: await wireBlocks(request), round: request.round })));
+  const listOf = (index: number) => sha(JSON.stringify(must(requests[index], "request").tools ?? []));
+  const { input, read, write } = simulate(wire, timesFor(requests, Array<number>(TURNS - 1).fill(60_000)));
+  return {
+    extensionTools: EXTENSION_SERVERS.length * EXTENSION_TOOLS_EACH,
+    requests: requests.length,
+    toolListChanges: requests.filter((_, index) => index > 0 && listOf(index) !== listOf(index - 1)).length,
+    firstRequestTokens: must(wire[0], "request").blocks.reduce((sum, block) => sum + block.tokens, 0),
+    input, read, write,
+  };
 }
 
 async function measureArm(extendedTtl: boolean) {
@@ -439,6 +490,7 @@ try {
       mixedGaps: "55% 0.5-5 min uniform, 35% 5-60 min log-uniform, 10% 60-180 min uniform",
     },
     arms,
+    extensions: await measureExtensions(),
   };
   if (process.argv.includes("--json")) console.log(JSON.stringify(report));
   else console.log(JSON.stringify(report, null, 2));
