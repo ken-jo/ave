@@ -1366,11 +1366,11 @@ export class SettingsService {
     return key === "marketplace" ? withInstalledStateMutation(persist) : persist();
   }
 
-  /** Observes writes after they reach disk. Callbacks must not block the writer. */
   getDamagedCopy(): string | undefined {
     return this.damagedCopy;
   }
 
+  /** Observes writes after they reach disk. Callbacks must not block the writer. */
   onChanged(key: keyof AppSettings | "marketplaceContentRecoveryRequired", listener: () => void): () => void {
     let listeners = this.changeListeners.get(key);
     if (!listeners) this.changeListeners.set(key, (listeners = new Set()));
