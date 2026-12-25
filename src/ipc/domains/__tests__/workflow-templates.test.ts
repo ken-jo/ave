@@ -18,6 +18,7 @@ import { registerRoutineHandlers } from "../routines.js";
 import { WorkflowTemplateStore } from "../../../main/workflow-template-store.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import { createCallTool } from "../../../tools/call-tool.js";
+import { toolInputErrors } from "../../../tools/input-schema.js";
 import { createToolSearchTool } from "../../../tools/tool-search.js";
 import { createWorkflowTemplateProposeTool } from "../../../tools/workflow-template-propose.js";
 import { ConversationLoop } from "../../../engine/conversation-loop.js";
@@ -748,9 +749,8 @@ it("takes a field that the schema leaves out through call_tool as on a direct ca
     registry.register(createToolSearchTool());
     registry.register(createCallTool());
     const tool = createWorkflowTemplateProposeTool(store);
-    const schema = structuredClone(tool.toJsonSchema()) as { properties: { scope: unknown } };
-    schema.properties.scope = { type: "object", properties: { kind: { enum: ["all", "project"] } }, required: ["kind"], additionalProperties: false };
-    registry.register({ ...tool, toJsonSchema: () => schema });
+    expect(toolInputErrors(tool.toJsonSchema(), draft)).not.toEqual([]);
+    registry.register(tool);
     const rounds = [toolRound("look", "tool_search", { query: proposalToolName }),
       through ? toolRound("draft", "call_tool", { name: proposalToolName, arguments: draft }) : toolRound("draft", proposalToolName, draft), said("done")];
     patchLoopProvider({ vendor: "openai", async *streamTurn() { yield* rounds.shift() ?? []; } });
