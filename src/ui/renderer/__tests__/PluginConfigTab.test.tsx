@@ -1291,7 +1291,7 @@ describe("PluginConfigTab — auth UI", () => {
       const toggle = await screen.findByTestId("plugin-config:enabled-toggle:meeting");
       expect(toggle).toBeDisabled();
       expect(toggle).toHaveAttribute("aria-busy", "true");
-      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent("중지 중… 진행 중인 호출이 끝날 때까지 기다리고 있습니다.");
+      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent(/^중지 중…$/);
       expect(screen.queryByText(/unconfirmed; retry/)).toBeNull();
       fireEvent.click(toggle);
       expect(setPluginEnabled).not.toHaveBeenCalled();
@@ -1329,7 +1329,7 @@ describe("PluginConfigTab — auth UI", () => {
     const expectStopping = () => {
       expect(screen.getByTestId("plugin-config:enabled-toggle:meeting")).toBeDisabled();
       expect(screen.getByTestId("plugin-config:enabled-toggle:meeting")).toHaveAttribute("aria-busy", "true");
-      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent("중지 중… 진행 중인 호출이 끝날 때까지 기다리고 있습니다.");
+      expect(screen.getByTestId("plugin-config:stopping:meeting")).toHaveTextContent(/^중지 중…$/);
     };
     expectStopping();
     vi.useFakeTimers();

@@ -1345,6 +1345,7 @@ describe("agent_spawn tool", () => {
         return await spawnPromise;
       },
       deliverToParent,
+      reportsOnlyFileReads: () => false,
       listRunStatuses: (originSessionId: string) => (originSessionId === "session-x" ? [run] : []),
       getRunStatus: (id: string, originSessionId: string) =>
         id === spawnId && originSessionId === "session-x" ? run : null,
@@ -1721,6 +1722,7 @@ describe("agent_status and agent_interrupt tools", () => {
     };
     const tool = createAgentStatusTool({
       getRunner: () => ({
+        reportsOnlyFileReads: () => false,
         listRunStatuses: (originSessionId: string) => originSessionId === "session-x" ? [fakeRun] : [],
         getRunStatus: (id: string, originSessionId: string) =>
           id === "spawn-1" && originSessionId === "session-x" ? fakeRun : null,
@@ -1751,6 +1753,7 @@ describe("agent_status and agent_interrupt tools", () => {
       id === "spawn-1" && originSessionId === "session-a" ? fakeRun : null);
     const tool = createAgentStatusTool({
       getRunner: () => ({
+        reportsOnlyFileReads: () => false,
         listRunStatuses: listSpy,
         getRunStatus: getSpy,
       }) as never,
@@ -1777,6 +1780,7 @@ describe("agent_status and agent_interrupt tools", () => {
     // Process-local run lists can be empty after restart while persisted children remain.
     const tool = createAgentStatusTool({
       getRunner: () => ({
+        reportsOnlyFileReads: () => false,
         listRunStatuses: () => [],
         listPersistedSpawnsForOrigin: (originSessionId: string) =>
           originSessionId === "session-x"
@@ -1797,6 +1801,7 @@ describe("agent_status and agent_interrupt tools", () => {
   it("agent_status stays silent when there is nothing restored to point at", async () => {
     const tool = createAgentStatusTool({
       getRunner: () => ({
+        reportsOnlyFileReads: () => false,
         listRunStatuses: () => [],
         listPersistedSpawnsForOrigin: () => [],
       }) as never,

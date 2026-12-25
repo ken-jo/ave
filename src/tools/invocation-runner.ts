@@ -108,7 +108,8 @@ import {
 } from "../permissions/approval-persistence-guard.js";
 import { isRationaleEligible, RationaleHumanApprovalDeniedError } from "./pipeline/rationale-control.js";
 import { admitApprovalAnswer, answeredApprovalProvenance, approvalReasonFields, approvalTargetFor, approvalTargetAbsence, HOST_PROVENANCE, isAnsweredApprovalDenial, isHostApprovalCancelledDecision, isHostApprovalRejectedDecision, provenanceTrustOrigin, RULE_PROVENANCE, type ApprovalDecision, type DecisionProvenance } from "../permissions/approval-gate.js";
-import { answeredPermission, approvalFailureOutcome as getApprovalFailureOutcome, hostRefusalOfApproval, hostShutdownDenial, isSelectedRefusal, refusal, userAbortRefusal } from "./pipeline/approval-outcome.js";
+import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
+import { answeredPermission, approvalFailureOutcome as getApprovalFailureOutcome, extensionSwitchedOffRefusal, hostRefusalOfApproval, hostShutdownDenial, isSelectedRefusal, refusal, userAbortRefusal } from "./pipeline/approval-outcome.js";
 import {
   buildPermissionEvaluationContext,
   type PermissionEvaluationContext,
@@ -511,7 +512,7 @@ async function runToolInvocationAttempt(
       earlierOutsideContent,
       supportsA2AParentDelivery,
       approvalReasonPrefix,
-      abortSignal,
+      abortSignal: callerAbortSignal,
       a2aCausalContext,
       toolResultChunkReader,
       checkToolResult,
@@ -521,6 +522,7 @@ async function runToolInvocationAttempt(
       executionCwd: requestedExecutionCwd,
       pluginAuthLifecycle,
     } = opts;
+    let abortSignal = callerAbortSignal;
     const permissionContext = providedPermissionContext && services.approvalGate === undefined
       ? { ...providedPermissionContext, approvalSurface: "unavailable" as const }
       : providedPermissionContext;
@@ -700,7 +702,7 @@ async function runToolInvocationAttempt(
       const selectedRefusal = isSelectedRefusal(selected) ? selected : undefined;
       const denial = selectedRefusal
         ?? (cause === "host-shutdown" ? hostShutdownDenial()
-          : cause === "user-abort" ? userAbortRefusal()
+          : cause === "user-abort" ? isExtensionSwitchedOffAbort(abortSignal?.reason) ? extensionSwitchedOffRefusal() : userAbortRefusal()
           : refusal(detail, HOST_PROVENANCE));
       const kind: TerminalDenyKind = selectedRefusal?.reasonCode === "approval-cancelled" || (selectedRefusal === undefined && cause !== "error") ? "cancelled" : "denied";
       const hostSource = resolvedTool?.source ?? "builtin";
@@ -740,6 +742,8 @@ async function runToolInvocationAttempt(
           tool.pluginGeneration.pluginId,
           tool.pluginGeneration.generationId,
         );
+        // A card the call leaves behind, the one of its rationale included, ends with it.
+        if (generationLease.switchedOff) abortSignal = services.invocationTerminal.bindAbortSignal(generationLease.switchedOff);
       } catch (error) {
         const durationMs = Date.now() - startTime;
         const reason = `Plugin generation admission denied: ${
@@ -3560,6 +3564,7 @@ async function runToolInvocationAttempt(
       a2aCausalContext,
       toolResultChunkReader,
       checkToolResult,
+      turnAbortSignal: callerAbortSignal,
       toolResultTokenCap,
       toolOutputCaptureFactory,
       executionCwd,

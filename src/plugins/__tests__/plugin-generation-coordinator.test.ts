@@ -1,9 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   PluginGenerationCoordinator,
   type ActivePluginGeneration,
 } from "../plugin-generation-coordinator.js";
 import { CommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
+import { isExtensionSwitchedOffAbort } from "../../shared/extension-switched-off-abort.js";
 import { classifyApplyError } from "../../marketplace/updates/apply.js";
 
 interface GenerationState {
@@ -57,6 +58,77 @@ async function publishReady<TState>(
 }
 
 describe("PluginGenerationCoordinator", () => {
+  describe("a person's switch-off with a call still open", () => {
+    afterEach(() => { vi.useRealTimers(); });
+
+    async function withOpenCall(id = "g1") {
+      const coordinator = new PluginGenerationCoordinator<GenerationState>();
+      await publishReady(coordinator, generation(id));
+      return { coordinator, lease: await coordinator.acquire("bundle-host-test") };
+    }
+
+    it("retires after 1 s from the switch-off and tells every open call at that moment", async () => {
+      vi.useFakeTimers();
+      const { coordinator, lease } = await withOpenCall();
+      const second = await coordinator.acquireExact("bundle-host-test", "g1");
+      const retire = vi.fn(async () => undefined);
+      const off = await coordinator.commit(undefined, async () => undefined, retire, "bundle-host-test", undefined, 1_000);
+      await vi.advanceTimersByTimeAsync(999);
+      expect([lease.switchedOff?.aborted, second.switchedOff?.aborted]).toEqual([false, false]);
+      expect(retire).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect([lease.switchedOff?.aborted, second.switchedOff?.aborted]).toEqual([true, true]);
+      expect(isExtensionSwitchedOffAbort(lease.switchedOff?.reason)).toBe(true);
+      await off.retired;
+      expect(retire).toHaveBeenCalledOnce();
+    });
+
+    it("does not wait out the second when the last call ends sooner", async () => {
+      vi.useFakeTimers();
+      const { coordinator, lease } = await withOpenCall();
+      const retire = vi.fn(async () => undefined);
+      await coordinator.commit(undefined, async () => undefined, retire, "bundle-host-test", undefined, 1_000);
+      lease.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(retire).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("waits for the call as long as it takes in every other transition", async () => {
+      vi.useFakeTimers();
+      const { coordinator, lease } = await withOpenCall();
+      const retire = vi.fn(async () => undefined);
+      await coordinator.commit(generation("g2"), async () => undefined, retire);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(lease.switchedOff?.aborted).toBe(false);
+      expect(retire).not.toHaveBeenCalled();
+      lease.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(retire).toHaveBeenCalledOnce();
+    });
+
+    it("keeps a new start under the same id apart from the calls of the old one", async () => {
+      vi.useFakeTimers();
+      const { coordinator, lease: old } = await withOpenCall();
+      const off = await coordinator.commit(undefined, async () => undefined, async () => undefined, "bundle-host-test", undefined, 1_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await off.retired;
+      await publishReady(coordinator, generation("g1"));
+      const fresh = await coordinator.acquireExact("bundle-host-test", "g1");
+      expect(old.switchedOff?.aborted).toBe(true);
+      expect(fresh.switchedOff?.aborted).toBe(false);
+
+      const retire = vi.fn(async () => undefined);
+      await coordinator.commit(generation("g2"), async () => undefined, retire);
+      old.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(retire).not.toHaveBeenCalled();
+      fresh.release();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(retire).toHaveBeenCalledOnce();
+    });
+  });
+
   it("publishes only after durable commit and preserves predecessor on failure", async () => {
     const coordinator = new PluginGenerationCoordinator<{ label: string }>();
     await publishReady(coordinator, generation("g1"));

@@ -115,6 +115,7 @@ export async function runStreamedTurn(
     subAgentReport?: { title?: string };
     hostInjectionId?: string;
     approvalReasonPrefix?: string;
+    reportsOnlyFileReads?: true;
     /** Host-owned remote-controller authority, never parsed from chat input. */
     remoteControllerAuthority?: RemoteControllerAuthority;
     /** Host-issued unattended lane for a windowless one-shot turn; never from chat input. */
@@ -439,6 +440,7 @@ export async function runStreamedTurn(
       ...(options.approvalReasonPrefix
         ? { approvalReasonPrefix: options.approvalReasonPrefix }
         : {}),
+      ...(options.reportsOnlyFileReads ? { reportsOnlyFileReads: true as const } : {}),
       ...(options.remoteControllerAuthority
         ? { remoteControllerAuthority: options.remoteControllerAuthority }
         : {}),

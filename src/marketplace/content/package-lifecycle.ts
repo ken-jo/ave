@@ -14,6 +14,8 @@ export interface RepairTarget<Kind extends string = LedgerEntry["kind"]> {
   kind: Kind;
   name: string;
   canRepair: boolean;
+  /** The ledger is missing: the person may remove these files by name, nothing else. */
+  canRemove?: true;
   version?: string;
 }
 

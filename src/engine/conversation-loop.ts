@@ -124,6 +124,8 @@ export interface GuidanceQueueEntry {
   approvalReasonPrefix?: string;
   /** Host-owned hop context for a message-triggered receiver turn. */
   a2aCausalContext?: A2AAgentCausalContext;
+  /** The host knows that this child report comes from a helper of this conversation that took in nothing but files. */
+  onlyFileReads?: true;
   // Host-owned display provenance is independent of permission provenance and report titles.
   source?: import("./turn/types.js").GuidanceInjectionSource;
   displayText?: string;
@@ -139,7 +141,7 @@ export interface SessionTransitionLease {
 }
 type GuidanceDisposition = Pick<
   GuidanceQueueEntry,
-  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "source" | "displayText" | "steering"
+  "onInjected" | "onDropped" | "approvalReasonPrefix" | "a2aCausalContext" | "onlyFileReads" | "source" | "displayText" | "steering"
 >;
 
 function providerBuildErrorKind(error: unknown): string {

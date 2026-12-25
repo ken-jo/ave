@@ -1,4 +1,4 @@
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -83,10 +83,11 @@ describe("content absence across observers", () => {
         await expect(openRetained()).rejects.toThrow();
         expect(live.content.hasRecoveryHold()).toBe(true);
       }
+      const removable = key !== undefined && !existsSync(ledger);
       const reopened = await recoveryRuntime(config, packages, manager);
       expect(reopened.view.marketplaceRecoveryPackages).toEqual(key ? [key] : []);
       expect(reopened.view.marketplaceRepairPackages).toBeUndefined();
-      expect(reopened.view.marketplaceInventoryHeld).toBe(true);
+      expect(reopened.view.marketplaceInventoryHeld).toBe(removable ? undefined : true);
       expect(reopened.content.hasVerifiedInventory()).toBe(false);
       expect(reopened.content.hasRecoveryHold()).toBe(true);
       expect(await reopened.content.sweep()).toEqual([]);
@@ -97,7 +98,7 @@ describe("content absence across observers", () => {
         const required = { ...EMPTY_MARKETPLACE_POLICY, requiredInstalls: [
           { kind: "agent-plugin" as const, name: AGENT_NAME, source: SOURCE_ID },
         ] };
-        await expect(reopened.content.uninstall("agent-plugin", AGENT_NAME, required)).rejects.toThrow("recovery");
+        await expect(reopened.content.uninstall("agent-plugin", AGENT_NAME, required)).rejects.toThrow(removable ? "required by policy" : "recovery");
       }
       const selected = await contentLedgerOrigins(ledger, selections)();
       const readRules = vi.fn(async () => []);
