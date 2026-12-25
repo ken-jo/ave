@@ -5,6 +5,7 @@ import type { LLMProvider, StreamEvent, StreamTurnParams,
 } from "../llm/types.js";
 import { ToolRegistry } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
+import { createCallTool } from "../../tools/call-tool.js";
 import { TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
@@ -62,6 +63,7 @@ function makeLoop(opts: {
       execute: async () => ({ output: "unreachable", isError: false }),
     }),
   );
+  toolRegistry.register(createCallTool());
   toolRegistry.register(
     readonlyPluginTool("meeting_start", "com.example.meeting"),
   );
@@ -228,7 +230,7 @@ describe("ConversationLoop — deferral ceiling (#1176)", () => {
         { type: "message_complete", stopReason: "tool_use" },
       ],
       [
-        { type: "tool_call", id: "tu-2", name: "meeting_stop", input: {} },
+        { type: "tool_call", id: "tu-2", name: "call_tool", input: { name: "meeting_stop", arguments: {} } },
         { type: "message_complete", stopReason: "tool_use" },
       ],
       [
@@ -249,7 +251,8 @@ describe("ConversationLoop — deferral ceiling (#1176)", () => {
     expect(provider.observedToolNames[0]).not.toContain("meeting_start");
     expect(provider.observedToolNames[0]).not.toContain("meeting_stop");
     expect(provider.observedToolNames[0]).toContain(TOOL_SEARCH_TOOL_NAME);
-    expect(provider.observedToolNames[1]).toContain("meeting_stop");
+    expect(result.toolCalls.at(-1)).toMatchObject({ name: "meeting_stop", input: {} });
+    expect(provider.observedToolNames[1]).toEqual(provider.observedToolNames[0]);
   });
 
   it("includes a schedule result recorded during the final tool round in the cap finalizer", async () => {
@@ -286,7 +289,7 @@ describe("ConversationLoop — deferral ceiling (#1176)", () => {
     expect(requests[1]?.tools).toBeUndefined();
   });
 
-  it("reports the promotion as a loop decision so the round it bought is attributable", async () => {
+  it("reports the lookup as a loop decision so the round it bought is attributable", async () => {
     const provider = new RecordingProvider([
       [
         {
@@ -315,7 +318,7 @@ describe("ConversationLoop — deferral ceiling (#1176)", () => {
 
     expect(decisions).toContainEqual(expect.objectContaining({
       kind: "tool_search",
-      branch: "promoted",
+      branch: "found",
       data: expect.objectContaining({ requested: 1 }),
     }));
   });

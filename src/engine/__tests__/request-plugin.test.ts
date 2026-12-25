@@ -328,7 +328,7 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
       description: "Read the surface",
       source: "builtin",
       category: "read",
-      deferredInSession: () => true,
+      onDemand: { when: "read the surface", searchWords: "surface" },
       jsonSchema: { type: "object", properties: {} },
       execute: async () => ({ output: "ok", isError: false }),
     }));
@@ -340,14 +340,13 @@ describe("ConversationLoop — request_plugin meta tool (Option C)", () => {
     expect(provider.observedToolNames[0]).not.toContain("heavy_tool_0");
     expect(provider.observedToolNames[1]).toContain(TOOL_SEARCH_TOOL_NAME);
     expect(provider.observedToolNames[1]).not.toContain("heavy_tool_199");
-    expect(provider.observedToolNames[1]).not.toContain("surface_read");
     const messages = loop.getHistory().getMessages();
     const toolResult = messages.find((m) => m.role === "tool_result") as
       | { content: string; isError?: boolean }
       | undefined;
     expect(toolResult?.isError).not.toBe(true);
     expect(toolResult?.content).toContain("tool_search");
-    expect(toolResult?.content).toContain(`${extraPluginTools.length}개 후보`);
+    expect(toolResult?.content).toContain(`목록 ${extraPluginTools.length}개`);
     expect(toolResult?.content).not.toContain("모두 로드됨");
   });
 

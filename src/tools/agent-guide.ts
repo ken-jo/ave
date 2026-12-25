@@ -21,6 +21,10 @@ function resultError(reason: string, extra?: Record<string, string>): {
 export function createAgentGuideTool(deps: AgentGuideToolDeps): Tool {
   return createDynamicTool({
     name: "agent_guide",
+    onDemand: {
+      when: t("be_onDemand.agent_guide"),
+      searchWords: "helper sub-agent correct redirect tell instruct change message 도우미 에이전트 수정 전달 지시 바꿔",
+    },
     description: "Send a directive to a sub-agent YOU started — change its direction or tell it to stop. A running sub-agent receives it at its next round boundary; a suspended one receives it when you resume it with agent_spawn(resumeId).",
     source: "builtin",
     category: "meta",

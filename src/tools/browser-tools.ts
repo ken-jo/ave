@@ -43,7 +43,8 @@ import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import { t } from "../i18n/index.js";
 import { issueUserOwnedBrowserScope } from "../permissions/user-owned-browser-scope.js";
 import type { ApprovalRequestInput } from "../permissions/approval-gate.js";
-import { browserCodeLimits, browserCodeMethodReference } from "./browser-code-catalog.js";
+import { BROWSER_HUMAN_VERIFICATION_GUIDANCE } from "../shared/browser-challenge.js";
+import { browserCodeLimits, browserCodeMethodReference, browserWorkflowGuidance } from "./browser-code-catalog.js";
 
 /** What the tools need of the main-side tab registry. */
 interface BrowserTabsAccess<G extends BrowserGuest = BrowserGuest> {
@@ -166,6 +167,8 @@ export interface BrowserToolDeps<G extends BrowserGuest = BrowserGuest> extends 
   readonly loadActions: () => Promise<BrowserActionPort<G>>;
   /** False for a hosted conversation no renderer opens agent tabs for (side and pane chats); they act in their attached page. */
   readonly opensAgentTabs: (hostSessionId: string) => boolean;
+  /** Non-empty when browser_execute scripts run without OS confinement on this host; the model is told so. */
+  readonly isolationGuidance?: () => string;
 }
 
 /** Keys `browser_press_key` accepts (mirrors browser-actions.ts PRESSABLE_KEYS). */
@@ -441,11 +444,11 @@ export function createBrowserToolSurface<G extends BrowserGuest>(deps: BrowserTo
     description: t("be_browserTools.modifiersDescription"),
   };
   const common = { source: "builtin" as const, arbitraryEgress: true } as const;
-  // The model tools wait in the deferred catalogue until the conversation's window shows a browser tab or pane.
-  const deferredInSession = (sessionId: string): boolean => {
+  const pageGuidance = (): string[] => [BROWSER_HUMAN_VERIFICATION_GUIDANCE, browserWorkflowGuidance()];
+  const shownInSession = (sessionId: string): boolean => {
     const scope = resolveSessionWindow(sessionId, deps);
-    return !scope || (deps.tabs.listTabs(scope.windowId).length === 0
-      && deps.tabs.conversationSurface(scope.windowId, scope.hostSessionId)?.kind !== "browser");
+    return scope !== null && (deps.tabs.listTabs(scope.windowId).length > 0
+      || deps.tabs.conversationSurface(scope.windowId, scope.hostSessionId)?.kind === "browser");
   };
   const pageAction = {
     category: "write" as const,
@@ -659,7 +662,8 @@ export function createBrowserToolSurface<G extends BrowserGuest>(deps: BrowserTo
     createDynamicTool({
       ...common,
       name: BROWSER_TOOL.search,
-      deferredInSession,
+      guidance: pageGuidance,
+      onDemand: { when: t("be_browserTools.searchWhen"), searchWords: "browser code method reference 브라우저 코드 방법", shownInSession },
       description: t("be_browserTools.searchDescription"),
       category: "read",
       isReadOnly: () => true,
@@ -672,7 +676,12 @@ export function createBrowserToolSurface<G extends BrowserGuest>(deps: BrowserTo
     createDynamicTool({
       ...common,
       name: BROWSER_TOOL.execute,
-      deferredInSession,
+      guidance: () => [...pageGuidance(), ...[deps.isolationGuidance?.() ?? ""].filter(Boolean)],
+      onDemand: {
+        when: t("be_browserTools.executeWhen"),
+        searchWords: "browser open page website tab click type fill form screenshot scroll 브라우저 사이트 웹페이지 열기 클릭 입력 화면 캡처",
+        shownInSession,
+      },
       description: `${t("be_browserTools.executeDescription", browserCodeLimits())}\n${browserCodeMethodReference()}`,
       category: "read",
       isReadOnly: () => true,

@@ -1,4 +1,4 @@
-// Plugin scope controls catalogue eligibility; activeToolNames controls loaded plugin and external schemas.
+// Plugin scope controls catalogue eligibility; loadedToolNames controls loaded plugin and external schemas.
 import { describe, it, expect } from "vitest";
 
 import { ToolRegistry } from "../registry.js";
@@ -144,11 +144,11 @@ describe("ToolRegistry.getToolSchemasForScope — Phase 1 Lazy Tool Scoping", ()
     expect(names).not.toContain("web_fetch");
   });
 
-  it("plugin schemas load individually by activeToolNames", () => {
+  it("plugin schemas load individually by loadedToolNames", () => {
     const r = seed();
     const schemas = r.getToolSchemasForScope({
       activePluginIds: new Set(["com.example.meeting", "com.example.email"]),
-      activeToolNames: new Set(["meeting_stop", "email_list"]),
+      loadedToolNames: new Set(["meeting_stop", "email_list"]),
       includeBuiltins: true,
       includeMcp: false,
       includeEgress: true,
@@ -166,7 +166,7 @@ describe("ToolRegistry.getToolSchemasForScope — Phase 1 Lazy Tool Scoping", ()
     const r = seed();
     const schemas = r.getToolSchemasForScope({
       activePluginIds: new Set(["com.example.meeting"]),
-      activeToolNames: new Set(["meeting_stop", "mcp_fetch"]),
+      loadedToolNames: new Set(["meeting_stop", "mcp_fetch"]),
       includeBuiltins: true,
       includeMcp: true,
       includeEgress: true,
@@ -188,11 +188,11 @@ describe("ToolRegistry.getToolSchemasForScope — Phase 1 Lazy Tool Scoping", ()
     });
   });
 
-  it("includeMcp=true still requires activeToolNames for MCP schemas", () => {
+  it("includeMcp=true still requires loadedToolNames for MCP schemas", () => {
     const r = seed();
     const withMcp = r.getToolSchemasForScope({
       activePluginIds: new Set<string>(),
-      activeToolNames: new Set(["mcp_fetch"]),
+      loadedToolNames: new Set(["mcp_fetch"]),
       includeBuiltins: true,
       includeMcp: true,
       includeEgress: true,
@@ -212,7 +212,7 @@ describe("ToolRegistry.getToolSchemasForScope — Phase 1 Lazy Tool Scoping", ()
     const r = seed();
     const schemas = r.getToolSchemasForScope({
       activePluginIds: new Set(["com.example.meeting"]),
-      activeToolNames: new Set(["meeting_start"]),
+      loadedToolNames: new Set(["meeting_start"]),
       includeBuiltins: false,
       includeMcp: false,
       includeEgress: true,
@@ -225,7 +225,7 @@ describe("ToolRegistry.getToolSchemasForScope — Phase 1 Lazy Tool Scoping", ()
     const r = seed();
     const schemas = r.getToolSchemasForScope({
       activePluginIds: ["com.example.email"],
-      activeToolNames: ["email_list"],
+      loadedToolNames: new Set(["email_list"]),
       includeBuiltins: false,
       includeMcp: false,
       includeEgress: true,
@@ -265,11 +265,11 @@ describe("ToolRegistry — Tool-Level Deferral", () => {
     expect(schemas.map((s) => s.name)).toContain("tool_search");
   });
 
-  it("plugin tools load individually by activeToolNames", () => {
+  it("plugin tools load individually by loadedToolNames", () => {
     const r = seedWithToolSearch();
     const schemas = r.getToolSchemasForScope({
       activePluginIds: new Set(["com.example.meeting"]),
-      activeToolNames: new Set(["meeting_start"]),
+      loadedToolNames: new Set(["meeting_start"]),
       includeBuiltins: true,
       includeMcp: true,
       includeEgress: true,
@@ -279,11 +279,11 @@ describe("ToolRegistry — Tool-Level Deferral", () => {
     expect(names).toEqual(["bash", "meeting_start", "tool_search", "web_search"]);
   });
 
-  it("plugin tool not in activeToolNames stays deferred", () => {
+  it("plugin tool not in loadedToolNames stays deferred", () => {
     const r = seedWithToolSearch();
     const schemas = r.getToolSchemasForScope({
       activePluginIds: new Set(["com.example.meeting"]),
-      activeToolNames: new Set<string>(),
+      loadedToolNames: new Set<string>(),
       includeBuiltins: true,
       includeMcp: true,
       includeEgress: true,
@@ -293,11 +293,11 @@ describe("ToolRegistry — Tool-Level Deferral", () => {
     expect(schemas.map((s) => s.name)).not.toContain("meeting_stop");
   });
 
-  it("activeToolNames cannot expose a plugin outside activePluginIds", () => {
+  it("loadedToolNames cannot expose a plugin outside activePluginIds", () => {
     const r = seedWithToolSearch();
     const schemas = r.getToolSchemasForScope({
       activePluginIds: new Set<string>(),
-      activeToolNames: new Set(["meeting_start"]),
+      loadedToolNames: new Set(["meeting_start"]),
       includeBuiltins: true,
       includeMcp: false,
       includeEgress: true,
@@ -311,8 +311,9 @@ describe("ToolRegistry.getToolCatalogForScope", () => {
   it("lists in-scope plugin/mcp tools that are NOT loaded", () => {
     const r = seed();
     const catalog = r.getToolCatalogForScope({
+      includeBuiltins: true, includeEgress: true,
       activePluginIds: new Set(["com.example.meeting"]),
-      activeToolNames: new Set(["meeting_start"]),
+      loadedToolNames: new Set(["meeting_start"]),
       includeMcp: true,
     });
     const names = catalog.map((c) => c.name).sort();
@@ -322,8 +323,9 @@ describe("ToolRegistry.getToolCatalogForScope", () => {
   it("catalog entries preserve plugin/MCP provenance metadata", () => {
     const r = seed();
     const catalog = r.getToolCatalogForScope({
+      includeBuiltins: true, includeEgress: true,
       activePluginIds: new Set(["com.example.meeting"]),
-      activeToolNames: new Set<string>(),
+      loadedToolNames: new Set<string>(),
       includeMcp: true,
     });
 
@@ -340,8 +342,9 @@ describe("ToolRegistry.getToolCatalogForScope", () => {
   it("excludes loaded tools (no duplication with the loaded path)", () => {
     const r = seed();
     const catalog = r.getToolCatalogForScope({
+      includeBuiltins: true, includeEgress: true,
       activePluginIds: new Set(["com.example.meeting"]),
-      activeToolNames: new Set(["meeting_start", "meeting_stop"]),
+      loadedToolNames: new Set(["meeting_start", "meeting_stop"]),
       includeMcp: false,
     });
     expect(catalog.map((c) => c.name)).not.toContain("meeting_start");
@@ -352,8 +355,9 @@ describe("ToolRegistry.getToolCatalogForScope", () => {
   it("never includes builtins in the catalog", () => {
     const r = seed();
     const catalog = r.getToolCatalogForScope({
+      includeBuiltins: true, includeEgress: true,
       activePluginIds: new Set<string>(),
-      activeToolNames: new Set<string>(),
+      loadedToolNames: new Set<string>(),
       includeMcp: true,
     });
     expect(catalog.map((c) => c.name)).not.toContain("bash");
@@ -364,8 +368,9 @@ describe("ToolRegistry.getToolCatalogForScope", () => {
     const r = seed();
     r.setDenyRules([{ pattern: "meeting_stop" }]);
     const catalog = r.getToolCatalogForScope({
+      includeBuiltins: true, includeEgress: true,
       activePluginIds: new Set(["com.example.meeting"]),
-      activeToolNames: new Set<string>(),
+      loadedToolNames: new Set<string>(),
       includeMcp: false,
     });
     expect(catalog.map((c) => c.name)).not.toContain("meeting_stop");
@@ -374,7 +379,7 @@ describe("ToolRegistry.getToolCatalogForScope", () => {
 });
 
 describe("ToolRegistry — eager exposure (deferral=false, #1176)", () => {
-  it("loads the whole active plugin suite without per-tool activeToolNames", () => {
+  it("loads the whole active plugin suite without per-tool loadedToolNames", () => {
     const r = seed();
     const schemas = r.getToolSchemasForScope({
       activePluginIds: new Set(["com.example.meeting"]),
@@ -416,6 +421,7 @@ describe("ToolRegistry — eager exposure (deferral=false, #1176)", () => {
   it("returns an empty catalog in eager mode (nothing left to discover)", () => {
     const r = seed();
     const catalog = r.getToolCatalogForScope({
+      includeBuiltins: true, includeEgress: true,
       activePluginIds: new Set(["com.example.meeting"]),
       includeMcp: true,
       deferral: false,

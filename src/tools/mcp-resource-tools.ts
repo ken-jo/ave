@@ -54,6 +54,10 @@ export type McpResourceAccessResolver = () => McpResourceToolDeps | undefined;
 export function createMcpResourceListTool(getAccess: McpResourceAccessResolver): Tool {
   return createDynamicTool({
     name: "mcp_resource_list",
+    onDemand: {
+      when: t("be_onDemand.mcp_resource_list"),
+      searchWords: "resource document record list connected server available offer 리소스 자료 문서 목록 연결된 서버 노션 드라이브",
+    },
     description: t("be_mcpResourceTools.listDescription"),
     source: "builtin",
     // includeMcp controls model exposure for these server-data builtins; execution still requires normal permission gates.
@@ -213,6 +217,10 @@ export function createMcpResourceListTool(getAccess: McpResourceAccessResolver):
 export function createMcpResourceReadTool(getAccess: McpResourceAccessResolver): Tool {
   const tool = createDynamicTool({
     name: "mcp_resource_read",
+    onDemand: {
+      when: t("be_onDemand.mcp_resource_read"),
+      searchWords: "resource document record read connected server uri 리소스 자료 문서 내용 읽어 연결된 서버",
+    },
     description: t("be_mcpResourceTools.readDescription"),
     source: "builtin",
     // Server content must honor includeMcp restrictions in headless loops.

@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { ScriptHookManager } from "../../hooks/script-hook-manager.js";
 import { PermissionTestResources } from "../../permissions/__tests__/test-resources.js";
+import * as approvalGate from "../../permissions/approval-gate.js";
 import { ApprovalGate, answeredApprovalProvenance, answeredRecordForAction, type ApprovalDecision, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { JudgeContractError } from "../../permissions/judge/judge-contract.js";
 import { DEFAULT_JUDGE_SETTINGS } from "../../permissions/judge/judge-settings.js";
@@ -419,6 +420,25 @@ describe("executor automated approval pause", () => {
     const denied = rows.filter((row) => row.toolUseId === "deny-late-card" && row.decision === "deny");
     expect(denied).toEqual([expect.objectContaining({ trustOrigin: "user-keyboard" })]);
     expect(JSON.stringify(denied)).not.toContain("host-shutdown");
+  });
+
+  it("asks for no shell reason on the late card of a file tool", async () => {
+    const f = await subject();
+    const registry = new ToolRegistry();
+    registry.register(makeWriteProbeTool(vi.fn(async () => "wrote")));
+    const held = heldHandlerFinalizers("late-file-card", 1);
+    const { gate, cards, cardsReached, deny } = manualGate();
+    const fields = vi.spyOn(approvalGate, "approvalReasonFields");
+    const pending = new ToolExecutor(registry, undefined, f.manager, undefined, gate).executeAll(
+      [{ id: "late-file-card", name: "write_probe", input: { path: join(f.root, "held.txt") } }],
+      { sessionId: SESSION_ID, executionCwd: f.root, permissionContext: userPermissionContext({ additionalDirectories: [f.root] }) });
+    await held.waits[0].reached;
+    await f.pause();
+    held.waits[0].release();
+    await cardsReached(1, pending);
+    expect(fields).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ shell: false }));
+    deny(cards[0]);
+    await pending;
   });
 
   it("records a plugin-emitted write approved on a late desk card as the desk's", async () => {

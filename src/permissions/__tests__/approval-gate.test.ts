@@ -172,6 +172,17 @@ describe("ApprovalGate", () => {
     expect(fields).toEqual(worded ? { reasonCode: "sandbox-unavailable" } : {});
   });
 
+  // The sandbox floor asks in place of the one it hides; the card still gets the hidden one and a secret read.
+  it("sends what the sandbox floor hides on a shell card", () => {
+    const pipelineRequest = {
+      floor: { code: "sandbox-unavailable" as const, reason: t("shellExecution.gitBashHostApproval") },
+      competingFloor: { code: "protected-path" as const, reason: "The target is not known." }, secretRead: true,
+    };
+    const result = { reasonCode: "sandbox-unavailable", pipelineRequest };
+    expect(approvalReasonFields(result, { fileTarget: false, shell: true })).toEqual({ shellReasons: [{ code: "uncertain-target" }, { code: "secret-read" }] });
+    expect(approvalReasonFields(result, { fileTarget: false })).toEqual({});
+  });
+
   // Every code the decision pipeline can put on an ordinary card reaches the renderer, which words it; a user-owned surface's codes go to that card.
   const pipelineSource = readFileSync("src/permissions/decision-pipeline.ts", "utf8");
   const pipelineCardCodes = [...new Set([
@@ -179,9 +190,9 @@ describe("ApprovalGate", () => {
     ...[...pipelineSource.matchAll(/(?:askHuman|applyMode)\(request, "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
     ...[...pipelineSource.matchAll(/outcome: "ask", reasonCode: "([a-z-]+)"/gu)].map((match) => match[1] ?? ""),
   ])].filter((code) => !code.startsWith("user-owned-surface-"));
-  it.each(pipelineCardCodes.filter((code) => !["protected-path", "project-escape", "secret-read", "file-write"].includes(code)))(
+  it.each(pipelineCardCodes.filter((code) => code !== "file-write"))(
     "sends the %s reason code to the renderer on a shell card", (reasonCode) => {
-      const fields = approvalReasonFields({ reasonCode }, { fileTarget: false });
+      const fields = approvalReasonFields({ reasonCode }, { fileTarget: false, shell: true });
       expect(fields).toEqual({ reasonCode });
       const wc = makeMockWebContents();
       const gate = new ApprovalGate(testSurface(wc), undefined, 1_000);
@@ -2162,6 +2173,13 @@ describe("a conversation shown on a paired computer", () => {
   }
   const answerer = (decision: ApprovalDecision, requestId: string) => admitApprovalAnswer(decision, { requestId, toolName: "agent_spawn", toolUseId: undefined })?.answerer;
   const settled = (contents: ReturnType<typeof makeMockWebContents>) => contents.send.mock.calls.filter(([channel]) => channel === IPC_APPROVAL_SETTLED).length;
+
+  it("shows a shell card's reasons there", async () => {
+    const { laptop, gate } = setup();
+    const shellReasons = [{ code: "secret-read", names: ["/work/project/.env"] }] as const;
+    void gate.requestAndWait(makeRequest({ id: "reasons-afar", sessionId, toolName: "bash", reasonCode: "secret-read", shellReasons })).catch(() => undefined);
+    expect(sentApprovalCards<ApprovalRequest>(laptop).at(-1)).toMatchObject({ reasonCode: "secret-read", shellReasons });
+  });
 
   it("asks there and not at the desk, also for a tab of the person, and records who answered", async () => {
     const { desk, laptop, gate, answer, office, away } = setup();

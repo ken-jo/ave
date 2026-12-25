@@ -13,6 +13,11 @@ describe("approvalCardRuleVerdict", () => {
     expect(approvalCardRuleVerdict(low, true, floor).level).toBe("high");
     expect(approvalCardRuleVerdict({ level: "high", reason: "x" }, true, floor)).toEqual({ level: "high", reason: "x" });
   });
+  it.each([["protected-path", "high"], ["critical-delete", "high"], ["project-escape", "medium"], ["other-principal", "medium"]] as const)(
+    "grades a missing-isolation card by the %s floor it hides: %s", (hidden, level) => {
+      expect(approvalCardRuleVerdict(low, true, "sandbox-unavailable", hidden).level).toBe(level);
+      expect(approvalCardRuleVerdict(low, false, "sandbox-unavailable", hidden).level).toBe("low");
+    });
   it("accepts only a known floor code", () => {
     // @ts-expect-error a misspelled or renamed floor code is a compile error, not a silent medium
     expect(approvalCardRuleVerdict(low, true, "protected-paths").level).toBe("medium");

@@ -82,11 +82,20 @@ export interface Tool {
   readonly availableInWorkspace?: (workspace?: string) => boolean;
   /** Offered to the model only in a conversation for which this returns true, checked on every request; absent means every conversation. */
   readonly offeredInSession?: (sessionId: string) => boolean;
+  /** Builtins only. Host texts on how to use the tool; they go wherever the definition goes, once for tools that share one. */
+  readonly guidance?: () => readonly string[];
   /**
-   * Builtins only. True when the conversation's window lacks the surface this tool works on: the turn starts with its
-   * schema withheld and its name in the deferred catalogue, and tool_search loads it. Read once per turn, at turn start.
+   * Builtins only. The tool stays out of the tool list: the prompt has one line for it, tool_search returns its definition,
+   * and call_tool calls it.
    */
-  readonly deferredInSession?: (sessionId: string) => boolean;
+  readonly onDemand?: {
+    /** When to use it, in the words of the person who asks. */
+    readonly when: string;
+    /** More words for tool_search, Korean and English in both app languages. Never sent to the model. */
+    readonly searchWords: string;
+    /** True while the window shows the surface the tool works on: the turn context then holds the definition, without a lookup. */
+    readonly shownInSession?: (sessionId: string) => boolean;
+  };
   readonly name: string;
   readonly description: string;
   readonly source: ToolSource;
@@ -322,8 +331,10 @@ export interface DynamicToolSpec {
   approvalMemoryScope?: Tool["approvalMemoryScope"];
   /** See {@link Tool.offeredInSession}. */
   offeredInSession?: Tool["offeredInSession"];
-  /** See {@link Tool.deferredInSession}. */
-  deferredInSession?: Tool["deferredInSession"];
+  /** See {@link Tool.guidance}. */
+  guidance?: Tool["guidance"];
+  /** See {@link Tool.onDemand}. */
+  onDemand?: Tool["onDemand"];
   /** Raw JSON Schema; used when no Zod schema is available (plugin/MCP). */
   jsonSchema: object;
   execute: (
@@ -371,7 +382,8 @@ export function createDynamicTool(spec: DynamicToolSpec): Tool {
       ? {}
       : { approvalMemoryScope: spec.approvalMemoryScope }),
     ...(spec.offeredInSession === undefined ? {} : { offeredInSession: spec.offeredInSession }),
-    ...(spec.deferredInSession === undefined ? {} : { deferredInSession: spec.deferredInSession }),
+    ...(spec.guidance === undefined ? {} : { guidance: spec.guidance }),
+    ...(spec.onDemand === undefined ? {} : { onDemand: spec.onDemand }),
     toJsonSchema: () => spec.jsonSchema,
     isReadOnly: spec.isReadOnly ?? ((): boolean => false),
     execute: spec.execute,

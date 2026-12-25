@@ -1,3 +1,4 @@
+import { t } from "../i18n/index.js";
 import { createDynamicTool, toolSessionId, type Tool, type ToolExecutionContext, type ToolExecutionResult } from "./base.js";
 import type { MemoryManager, NoteEntry } from "../memory/memory-manager.js";
 import { memoryUseStoreForSessionId, type MemoryUsageRecorder, type MemoryUseVia } from "../memory/memory-usage-log.js";
@@ -204,6 +205,10 @@ function createMemoryReadTool(deps: MemoryRecallToolDeps): Tool {
 function createMemoryDeleteTool(deps: MemoryRecallToolDeps): Tool {
   return createDynamicTool({
     name: "memory_delete",
+    onDemand: {
+      when: t("be_onDemand.memory_delete"),
+      searchWords: "forget delete remove erase memory remembered 기억 잊어 지워 삭제",
+    },
     description:
       "Delete one long-term memory by the id memory_search returned, when the user asks you to forget it or it is " +
       "wrong and should not be kept. The user sees a notice and can undo it. To correct a memory instead, use " +

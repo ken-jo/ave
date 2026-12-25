@@ -4483,6 +4483,11 @@ export class PowerShellTool extends ZodTool<typeof PowerShellToolInputSchema> {
   }
 
   readonly name = "powershell";
+  /** On Windows it is the everyday shell and stays in the list. */
+  readonly onDemand: Tool["onDemand"] = process.platform === "win32" ? undefined : {
+    when: t("be_onDemand.powershell"),
+    searchWords: "pwsh ps1 cmdlet script 파워셸 파워쉘 스크립트",
+  };
   readonly unattendedEffect = "safe";
   private readonly baseDescription = "Run a non-interactive PowerShell command in the local repository under the host's permission checks. " +
     "Prefer the dedicated tools when one fits: grep_files, glob_files or list_files to search and list, read_file " +
