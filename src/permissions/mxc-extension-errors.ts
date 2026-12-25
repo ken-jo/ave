@@ -9,6 +9,9 @@ export class MxcProcessContractError extends Error {
   }
 }
 
+/** A descendant's declared grants nest with its live parent's: the same declaration is refused every time. */
+export class MxcDescendantNestingError extends MxcProcessContractError {}
+
 export class MxcBootstrapRefusedError extends MxcProcessContractError {
   readonly code = "bootstrap-refused";
   constructor(readonly win32Status: number) {

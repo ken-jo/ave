@@ -38,7 +38,7 @@ import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { assertHostProgramNotRelative, resolveHostProgram } from "../shared/host-program-path.js";
 import { assertMxcDescendantOutsideParent, type MxcConfinedChildSpawn } from "./confined-child.js";
 import { assertConfiguredLauncherEnvironment } from "./launcher-environment.js";
-import { DependencySealMismatchError, ManagedPythonUnverifiedError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
+import { DependencySealMismatchError, ManagedPythonUnverifiedError, MxcDescendantNestingError, MxcProcessCleanupError, MxcProcessContractError } from "./mxc-extension-errors.js";
 import type { PluginManifestFields, PluginWorkerSpec } from "../plugins/public-contract.js";
 import type { PosixDependencyWorker, WindowsDependencyWorker } from "./sealed-dependency-worker.js";
 import { selectManagedPythonWorker, type ManagedPythonBinding } from "./managed-python-worker.js";
@@ -103,6 +103,16 @@ export class WorkerAlreadyRunningError extends Error {
   constructor(pluginId: string, workerId: string) {
     super(`[worker-spawn] worker ${pluginId}/${workerId} is already running or stopping`);
     this.name = "WorkerAlreadyRunningError";
+  }
+}
+
+/** This worker cannot be launched in this form: its request is refused at every start. `reason` stays on the host. */
+export class WorkerNotLaunchableError extends Error {
+  readonly code = "worker-not-launchable";
+
+  constructor(readonly reason: string, message = reason) {
+    super(message);
+    this.name = "WorkerNotLaunchableError";
   }
 }
 
@@ -254,8 +264,67 @@ export function delegateWindowsWorker<T>(holder: MxcConfinedChildSpawn | undefin
 
 const posixWorkerDependency = new AsyncLocalStorage<PosixDependencyWorker>();
 
+/** Hold a worker's request to what every route refuses at each start, with a container or without. */
+function assertWorkerRequestLaunchable(plugin: string, worker: string, spec: PluginWorkerSpec): void {
+  if (typeof spec.control !== "string" || !WORKER_CONTROLS.has(spec.control)) {
+    throw new Error(
+      `[worker-spawn] worker ${plugin}/${worker} declares control '${String(spec.control)}'; `
+        + "expected \"stdio-control-v1\" or \"output-only-v1\"",
+    );
+  }
+  // Windows environment names are case-insensitive, so any spelling of the name is the host's.
+  const namesStateDir = (key: string): boolean =>
+    process.platform === "win32" ? key.toUpperCase() === WORKER_STATE_DIR_ENV : key === WORKER_STATE_DIR_ENV;
+  if (spec.env !== undefined && Object.keys(spec.env).some(namesStateDir)) {
+    throw new Error(`[worker-spawn] worker ${plugin}/${worker} may not set ${WORKER_STATE_DIR_ENV}; the host names the state directory`);
+  }
+  if (typeof spec.command === "string") assertHostProgramNotRelative(spec.command);
+  assertConfiguredLauncherEnvironment(definedEnv(spec.env));
+}
+
+/** Hold a worker's declared grants to the plugin's own roots and beside its live parent's writable ones. */
+function assertWorkerGrantsLaunchable(plugin: string, worker: string, parent: MxcConfinedChildSpawn,
+  spec: Pick<PluginWorkerSpec, "allowReadPaths" | "allowWritePaths">): void {
+  const label = `[worker-spawn] worker:${plugin}:${worker}`;
+  const read = spec.allowReadPaths ?? [];
+  const write = spec.allowWritePaths ?? [];
+  // Nothing inside another plugin's storage, nothing at or above a plugin root.
+  const beyond = pluginGrantPathsBeyondOwnRoots(plugin, [...read, ...write]);
+  if (beyond.length > 0) {
+    throw new WorkerNotLaunchableError(`${label}: refusing a container grant beyond the plugin's own roots: ${[...new Set(beyond)].join(", ")}`);
+  }
+  // Sibling roots: nothing declared inside the parent's writable roots (its data directory included), nothing above them.
+  try {
+    assertMxcDescendantOutsideParent(parent, { read, write });
+  } catch (error) {
+    const message = `${label}: refusing a container grant that nests with its plugin's container process: ${errorMessage(error)}`;
+    throw error instanceof MxcDescendantNestingError ? new WorkerNotLaunchableError(message) : new Error(message, { cause: error });
+  }
+}
+
+/** Refuse before any question what the launch would refuse after it. Anything not known yet is left to the launch, which checks again. */
+function refuseUnlaunchableWorker(pluginId: string, spec: PluginWorkerSpec): void {
+  const plugin = safeSegment(pluginId, "pluginId");
+  const worker = safeSegment(spec.workerId, "workerId");
+  try {
+    assertWorkerRequestLaunchable(plugin, worker, spec);
+  } catch (error) {
+    throw new WorkerNotLaunchableError(errorMessage(error));
+  }
+  if (!isMxcExtensionBackendSelected()) return;
+  const parent = liveMxcPluginChildHolder(pluginId);
+  const bound = process.platform === "win32" ? windowsWorkerParent.getStore() : undefined;
+  if (parent === undefined || (bound !== undefined && bound.holder !== parent)) return;
+  try {
+    assertWorkerGrantsLaunchable(plugin, worker, parent, spec);
+  } catch (error) {
+    if (error instanceof WorkerNotLaunchableError) throw error;
+  }
+}
+
 export async function withWorkerCommand<T>(pluginId: string, manifest: Pick<PluginManifestFields, "runtimeDependencies" | "requires">, spec: PluginWorkerSpec,
   start: (resolved: PluginWorkerSpec & { command: string }) => Promise<T>): Promise<T> {
+  refuseUnlaunchableWorker(pluginId, spec);
   const command = spec.command;
   if (typeof command === "string") return start({ ...spec, command });
   const { resolveDependencyCommand } = await import("./sealed-dependency-worker.js");
@@ -319,21 +388,9 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
   }
   const safePlugin = safeSegment(spec.pluginId, "pluginId");
   const safeWorker = safeSegment(spec.workerId, "workerId");
-  if (typeof spec.control !== "string" || !WORKER_CONTROLS.has(spec.control)) {
-    throw new Error(
-      `[worker-spawn] worker ${safePlugin}/${safeWorker} declares control '${String(spec.control)}'; `
-        + "expected \"stdio-control-v1\" or \"output-only-v1\"",
-    );
-  }
+  assertWorkerRequestLaunchable(safePlugin, safeWorker, spec);
   const control = spec.control;
-  // Windows environment names are case-insensitive, so any spelling of the name is the host's.
-  const namesStateDir = (key: string): boolean =>
-    process.platform === "win32" ? key.toUpperCase() === WORKER_STATE_DIR_ENV : key === WORKER_STATE_DIR_ENV;
-  if (spec.env !== undefined && Object.keys(spec.env).some(namesStateDir)) {
-    throw new Error(`[worker-spawn] worker ${safePlugin}/${safeWorker} may not set ${WORKER_STATE_DIR_ENV}; the host names the state directory`);
-  }
   const label = `worker:${safePlugin}:${safeWorker}`;
-  assertHostProgramNotRelative(spec.command);
   const args = [...(spec.args ?? [])];
   let parent: MxcConfinedChildSpawn | undefined;
   if (contained) {
@@ -344,23 +401,13 @@ export async function spawnWorker(spec: SpawnWorkerSpec): Promise<SpawnedWorker>
       if (managedPython) throw new ManagedPythonUnverifiedError();
       throw new Error(`[worker-spawn] ${label}: refusing a container worker whose plugin has no live container process`);
     }
-    // The holder's ownership roots repeat the worker's declared grants, so, before anything is created, the host holds the declaration to the
-    // plugin's own install and cache here: nothing inside another plugin's storage, nothing at or above a plugin root.
-    const beyond = pluginGrantPathsBeyondOwnRoots(safePlugin, [...(spec.allowReadPaths ?? []), ...(spec.allowWritePaths ?? [])]);
-    if (beyond.length > 0) {
-      throw new Error(`[worker-spawn] ${label}: refusing a container grant beyond the plugin's own roots: ${[...new Set(beyond)].join(", ")}`);
-    }
-    // Sibling roots: nothing declared inside the parent's writable roots (its data directory included), nothing above them.
-    try {
-      assertMxcDescendantOutsideParent(parent, { read: spec.allowReadPaths ?? [], write: spec.allowWritePaths ?? [] });
-    } catch (error) {
-      throw new Error(`[worker-spawn] ${label}: refusing a container grant that nests with its plugin's container process: ${errorMessage(error)}`, { cause: error });
-    }
+    // The holder's ownership roots repeat the worker's declared grants, so the host holds the declaration to its limits before
+    // anything is created.
+    assertWorkerGrantsLaunchable(safePlugin, safeWorker, parent, spec);
   }
 
   // Secret-stripped base env (Least Privilege), shared with other child process spawners so Windows runtime variables stay complete without forwarding provider/API-key secrets.
   const configuredEnv = definedEnv(spec.env);
-  assertConfiguredLauncherEnvironment(configuredEnv);
   const baseEnv: NodeJS.ProcessEnv = buildSafeChildEnv(configuredEnv);
   const stateDir = spec.stateDirectory === true ? await prepareWorkerStateDirectory(safePlugin, safeWorker) : undefined;
   if (stateDir !== undefined) baseEnv[WORKER_STATE_DIR_ENV] = stateDir;
@@ -516,7 +563,7 @@ async function spawnContainedWorker(
 const PRE_HELLO_STDERR_BYTES = 16 * 1024;
 const PRE_HELLO_DETAIL_BYTES = 4 * 1024;
 
-function sanitizeWorkerDiagnostic(text: string): string {
+export function sanitizeWorkerDiagnostic(text: string): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: drop untrusted terminal controls before redaction.
   const plain = stripVTControlCharacters(text).replace(/\r\n/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, "");
   return redactHomePathsInText(maskSensitiveData(scrubDiagnosticSecrets(plain), { pii: true }).masked).trim();

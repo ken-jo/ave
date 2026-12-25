@@ -537,6 +537,7 @@ export const HOST_API_WIRE_ERROR_CODES = [
   "plugin-directory-read-refused",
   "worker-control-failed",
   "worker-already-running",
+  "worker-not-launchable",
   "oauth-device-human-required",
   "oauth-device-encrypted-storage-unavailable",
   "oauth-device-denied",
@@ -1070,7 +1071,8 @@ export const HOSTAPI_PATH_CONTRACTS = {
     result: "handle",
     lifetime: "child-disposable",
     errors: ["effect-boundary-denied", "worker-transport-unsupported", "dependency-launch-unsupported", "dependency-seal-mismatch",
-      "managed-python-unverified", "plugin-directory-read-refused", "worker-control-failed", "worker-already-running"],
+      "managed-python-unverified", "plugin-directory-read-refused", "worker-control-failed", "worker-already-running",
+      "worker-not-launchable"],
   },
   openExternalUrl: {
     params: ["url"],

@@ -44,6 +44,7 @@ import { assertMxcWatchedRowsCurrent, claimMxcWatchedRows, deferWatchedReceipt, 
 import { assertMxcExtensionSupervisorPreflight, spawnMxcExtensionProcess, type OwnedMxcExtensionProcess } from "./mxc-extension-process.js";
 import { assertMxcNoWritableDenyAncestorExposure, inspectMxcProtectedNameLimitation } from "./mxc-ranked-holder-filesystem.js";
 import {
+  MxcDescendantNestingError,
   MxcExternalImageLimitationError,
   MxcImagePathUnverifiedError,
   MxcExtensionReadinessRefusedError,
@@ -227,7 +228,7 @@ export function assertMxcDescendantOutsideParent(parent: MxcConfinedChildSpawn, 
     }))];
     const declared: LiveHolderFootprint = { writable: forms(grants.write), paths: forms([...grants.read, ...grants.write]), privateDirectories: [], command: [] };
     const refusal = writableContains(binding.footprint, declared) ?? writableContains(declared, binding.footprint);
-    if (refusal !== undefined) throw new MxcProcessContractError(refusal);
+    if (refusal !== undefined) throw new MxcDescendantNestingError(refusal);
   });
 }
 const admittedNativeHolderIdentities = new WeakSet<object>();

@@ -31,6 +31,8 @@ import { SettingsService } from "../../../data/settings-store.js";
 import { PluginRuntime } from "../../../plugins/runtime.js";
 import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtime.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
+import { WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
+import { getLocale, setLocale } from "../../../i18n/index.js";
 import { assertManagedPythonBootstrap, selectManagedPythonWorker } from "../../../permissions/managed-python-worker.js";
 import { prepareManagedPythonBootstrap } from "../../../permissions/managed-python-bootstrap-publish.js";
 import { SHELL_FLOOR_INPUT_LIMIT } from "../../../permissions/rules/shell-floor-policy.js";
@@ -1092,6 +1094,36 @@ describe("HostApi incarnation authority", () => {
     expect(await call(manifest, manifestSha256)).toMatchObject({ ok: true, exposure: "lease" });
     // A manifest not read from a document matches no pin, not even one taken over its projection.
     expect(await call(unread, projectionSha256)).toMatchObject({ ok: false, reason: "not-whitelisted" });
+  });
+
+  it("says where to check for an update for a worker that cannot be launched", async () => {
+    runtimeTestState.spawnWorker.mockRejectedValue(new WorkerNotLaunchableError("nested grant"));
+    const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-worker-refused-")));
+    const requestAndWait = vi.fn();
+    const permissionManager = new PermissionManager(join(root, "permissions.json"));
+    permissionManager.setMode("allow");
+    const createHostApi = await initAndGetFactory(
+      makeSettingsService(new Map()), vi.fn() as unknown as typeof fetch, { requestAndWait }, { permissionManager });
+    const api = createHostApi("plugin-a", { id: "plugin-a", name: "Sample", config: {} } as never, pluginDataDirIn(root),
+      { registerDisposer: () => {}, trackOperation: <T>(operation: Promise<T>) => operation, isActive: () => true, isLifecycleHookActive: () => false },
+      "plugin-a");
+    const toolCall = { headless: false, approvalSurface: "interactive", sessionId: "tool-session", toolName: "sample" } as const;
+    const refusal = (env?: Record<string, string>) => runWithEffectGateContext(toolCall, () =>
+      api.spawnWorker({ workerId: "w", command: "node", control: "output-only-v1", ...(env ? { env } : {}) } as never))
+      .then(() => undefined, (error: unknown) => error);
+    const plain = "This version of 'Sample' cannot start its helper program in this version of Ave. Check for an update in Settings → Marketplace.";
+    const locale = getLocale();
+    setLocale("en");
+    onTestFinished(() => { setLocale(locale); });
+
+    await expect(refusal()).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: "nested grant" });
+
+    runtimeTestState.spawnWorker.mockClear();
+    permissionManager.setMode("strict");
+    requestAndWait.mockClear();
+    await expect(refusal({ PATH: "inherited", SYSTEMROOT: "inherited" })).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: expect.stringContaining("reserved") });
+    expect(requestAndWait).not.toHaveBeenCalled();
+    expect(runtimeTestState.spawnWorker).not.toHaveBeenCalled();
   });
 
   it("asks the tool call's own session for a worker nothing confines, and leaves one outside a tool call waiting", async () => {
