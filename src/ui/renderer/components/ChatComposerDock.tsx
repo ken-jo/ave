@@ -1,5 +1,6 @@
 import { chatSurface } from "./chat-surface.js";
 import type React from "react";
+import { useRef, useState } from "react";
 import { Brain, CircleAlert, KeyRound, ShieldQuestion, Store } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { imageInputRecoveryMessage } from "../../../shared/model-capability-settings.js";
@@ -674,6 +675,14 @@ export function ComposerApiKeyChip({
   subscriptionPendingProvider,
 }: ComposerApiKeyChipProps) {
   const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const leaving = useRef(false);
+  /** The page these buttons open hides the chip, so the popover closes first and focus does not go back to the chip. */
+  const leave = (go: () => void) => {
+    leaving.current = true;
+    setOpen(false);
+    go();
+  };
   const subscriptionUnavailable = subscriptionRuntimePolicy
     ? subscriptionRuntimePolicy.chatUnavailable
     : subscriptionUnavailableProvider !== undefined;
@@ -702,7 +711,7 @@ export function ComposerApiKeyChip({
     : t(withheld ? "chatView.providerWithheldTitle" : "chatView.noApiKeyTitle");
 
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={(next) => { leaving.current = false; setOpen(next); }}>
       <PopoverTrigger asChild>
         <button
           type="button"
@@ -718,6 +727,7 @@ export function ComposerApiKeyChip({
         side="bottom"
         sideOffset={6}
         className="w-[17rem] p-1"
+        onCloseAutoFocus={(event) => { if (leaving.current) event.preventDefault(); }}
         data-testid="composer-api-key-popover"
       >
         <p className="px-2 pb-1 pt-1.5 text-dense leading-snug text-muted-foreground">
@@ -726,7 +736,7 @@ export function ComposerApiKeyChip({
         {withheld ? null : <button
           type="button"
           data-testid="composer-api-key-chip:settings"
-          onClick={() => onOpenSettings("llm")}
+          onClick={() => { leave(() => { onOpenSettings("llm"); }); }}
           className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-body-sm text-secondary-foreground transition-colors hover:bg-muted"
         >
           <KeyRound className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
@@ -736,8 +746,7 @@ export function ComposerApiKeyChip({
           type="button"
           data-testid="composer-api-key-chip:marketplace"
           onClick={() => {
-            if (withheld) openChatSetup(setup, { onOpenSettings });
-            else onOpenSettings("marketplace");
+            leave(() => { if (withheld) openChatSetup(setup, { onOpenSettings }); else onOpenSettings("marketplace"); });
           }}
           className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-body-sm text-secondary-foreground transition-colors hover:bg-muted"
         >

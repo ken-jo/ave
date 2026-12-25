@@ -443,6 +443,17 @@ describe("SideChatView — New button gating during streaming", () => {
     expect(onChooseModel).toHaveBeenCalledOnce();
   });
 
+  it("closes the chip's popover before it opens Marketplace", async () => {
+    const { api } = makeApi();
+    const onOpenSettings = vi.fn();
+    renderView(api, { hasApiKey: false, activeChatModel: { kind: "none", reason: "provider-withheld" }, onOpenSettings });
+
+    fireEvent.click(sideComposer().view.getByTestId("composer-provider-withheld-chip"));
+    fireEvent.click(await screen.findByTestId("composer-api-key-chip:marketplace"));
+    expect(onOpenSettings).toHaveBeenCalledWith("marketplace");
+    await waitFor(() => expect(screen.queryByTestId("composer-api-key-popover")).toBeNull());
+  });
+
   it.each([["has no key", false], ["has a key", true]])(
     "opens the model list on Enter, sends nothing and keeps the text when the selected provider %s", async (_label, hasApiKey) => {
       const { api, spies } = makeApi();

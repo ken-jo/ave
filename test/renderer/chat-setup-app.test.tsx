@@ -71,6 +71,23 @@ describe("what the composer says is missing", () => {
       expect(withheld.api.chatSend).not.toHaveBeenCalled();
     });
 
+  it.each([
+    ["provider-withheld", "composer-provider-withheld-chip", "composer-api-key-chip:marketplace"],
+    ["no-connected-provider", "composer-api-key-chip", "composer-api-key-chip:marketplace"],
+    ["no-connected-provider", "composer-api-key-chip", "composer-api-key-chip:settings"],
+  ] as const)("closes the chip's popover before it leaves (%s, %s, %s)", async (reason, chip, button) => {
+    const { find } = await openWindow(reason);
+    await waitFor(() => expect(find(chip)).not.toBeNull());
+    const trigger = find(chip) as HTMLElement;
+    fireEvent.click(trigger);
+    await waitFor(() => expect(find(button)).not.toBeNull());
+    const pressed = find(button) as HTMLElement;
+    pressed.focus();
+    fireEvent.click(pressed);
+    await waitFor(() => expect(find("composer-api-key-popover")).toBeNull());
+    expect(document.activeElement).not.toBe(trigger);
+  });
+
   it("asks for a key where a key is what is missing", async () => {
     const { find, box } = await openWindow("no-connected-provider");
     await waitFor(() => expect(find("composer-api-key-chip")?.textContent).toBe(t("chatView.noApiKeyTitle")));
