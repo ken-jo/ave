@@ -1121,7 +1121,7 @@ describe("HostApi incarnation authority", () => {
     runtimeTestState.spawnWorker.mockClear();
     permissionManager.setMode("strict");
     requestAndWait.mockClear();
-    await expect(refusal({ Path: "inherited", SYSTEMROOT: "inherited" })).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: expect.stringContaining("reserved") });
+    await expect(refusal({ PATH: "inherited", SYSTEMROOT: "inherited" })).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: expect.stringContaining("reserved") });
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(runtimeTestState.spawnWorker).not.toHaveBeenCalled();
   });
