@@ -122,6 +122,8 @@ export async function initSandboxGate(ctx: BootContext, startupSignal?: AbortSig
       markSandboxHomesUnavailable();
     }
     void sweepWindowsSandboxHomes();
+    const { scheduleMxcProbeDirectorySweep } = await import("../../permissions/mxc-probe-directory.js");
+    scheduleMxcProbeDirectorySweep();
   }
   setAveHomePrivacyRefusalReporter((message) => {
     log.warn(message);
