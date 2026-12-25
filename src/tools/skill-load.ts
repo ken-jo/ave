@@ -15,6 +15,7 @@ import { markHostRefusal } from "./host-refusal.js";
 import { turnExtensionPolicyContext, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { mcpSkillSelector, parseMcpSkillSelector } from "../shared/mcp-skill-selector.js";
 import { errorMessage } from "../shared/error-message.js";
+import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
 import { createLogger } from "../lib/logger.js";
 import { bindSkillMemoryInvocation } from "../memory/skill-memory-service.js";
 import { hashSkillMaterial } from "../main/skill-approvals-store.js";
@@ -53,6 +54,7 @@ export interface SkillLoadToolDeps {
     owner: { pluginId: string; localId: string },
   ) => Promise<{
     generation: import("../plugins/plugin-generation-coordinator.js").ActivePluginGeneration;
+    switchedOff?: AbortSignal;
     release(): void;
   }>;
 }
@@ -85,11 +87,12 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
       const remoteControllerAuthority = turnExtensionPolicyContext.getStore()?.remoteControllerAuthority;
       const remoteControllerOrigin = remoteControllerOriginOf(remoteControllerAuthority);
       const sessionId = typeof ctx.metadata?.sessionId === "string" ? ctx.metadata.sessionId : "";
-      const { abortSignal } = ctx;
+      let { abortSignal } = ctx;
       const invocationCurrent = () => !abortSignal?.aborted && isRemoteControllerBoundToSession(remoteControllerAuthority, sessionId);
       const refreshController = () => refreshRemoteControllerBoundToSession(remoteControllerAuthority, sessionId);
       const interrupted = () => ({ output: JSON.stringify({
-        error: abortSignal?.aborted ? "Skill load was cancelled" : "Remote controller authority was revoked or is not bound to this session",
+        error: isExtensionSwitchedOffAbort(abortSignal?.reason) ? t("be_executor.extensionSwitchedOffBeforeRun")
+          : abortSignal?.aborted ? "Skill load was cancelled" : "Remote controller authority was revoked or is not bound to this session",
       }), isError: true });
       if (!invocationCurrent() || !await refreshController() || !invocationCurrent()) return interrupted();
       const a = (rawInput ?? {}) as Record<string, unknown>;
@@ -137,6 +140,9 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
             localId: selectorMatch.localId,
           })
         : undefined;
+      if (generationLease?.switchedOff) {
+        abortSignal = abortSignal ? AbortSignal.any([abortSignal, generationLease.switchedOff]) : generationLease.switchedOff;
+      }
       let skill: LoadedSkill | null;
       try {
         skill = generationLease
@@ -180,6 +186,7 @@ export function createSkillLoadTool(deps: SkillLoadToolDeps): Tool {
           source: "builtin",
           createdAt: Date.now(),
         });
+        if (isExtensionSwitchedOffAbort(abortSignal?.reason)) return interrupted();
         let admitted: AnsweredRecord | undefined;
         try {
           admitted = admitApprovalAnswer(decision, { requestId, toolName: "skill_load", toolUseId: undefined });
