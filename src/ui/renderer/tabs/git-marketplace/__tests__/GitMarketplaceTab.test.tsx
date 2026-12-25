@@ -17,8 +17,9 @@ function renderTab(fake: ReturnType<typeof fakeMarketplace>, overrides: Paramete
   Object.assign(api, { gitMarketplace: fake.market, gitRuntime: fake.gitRuntime });
   const onOpenMcpSettings = vi.fn();
   const onOpenPluginSettings = vi.fn();
-  render(<GitMarketplaceTab api={api as unknown as AveApi} onOpenMcpSettings={onOpenMcpSettings} onOpenPluginSettings={onOpenPluginSettings} />);
-  return { api, onOpenMcpSettings, onOpenPluginSettings };
+  const onOpenModelSettings = vi.fn();
+  render(<GitMarketplaceTab api={api as unknown as AveApi} onOpenMcpSettings={onOpenMcpSettings} onOpenPluginSettings={onOpenPluginSettings} onOpenModelSettings={onOpenModelSettings} />);
+  return { api, onOpenMcpSettings, onOpenPluginSettings, onOpenModelSettings };
 }
 
 const official = source({ id: "ave-official", origin: "official", label: "Ave Official", canRemove: false, canDisable: false });
@@ -80,11 +81,69 @@ describe("GitMarketplaceTab browse", () => {
     try {
       const sheet = await renderPackageSheet(fake, `git-marketplace:card:team:${kind}:fixture-package`);
       const reinstall = await within(sheet).findByTestId("git-marketplace:plan");
-      expect(within(sheet).queryByTestId("git-marketplace:uninstall")).toBeNull();
       expect(reinstall).toHaveTextContent("다시 설치");
       fireEvent.click(reinstall);
       await waitFor(() => expect(fake.market.planInstall).toHaveBeenCalledWith(item.key));
       expect(fake.market.planUpdate).not.toHaveBeenCalled();
+    } finally {
+      act(() => resetInstalledContentForTests());
+    }
+  });
+
+  it.each([false, true])("uninstalls a withheld package from the sheet of the first list, unless it is required (%s)", async (required) => {
+    const item = entry("team", "provider", "fixture-router", { state: { state: "unavailable" }, required });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(item) });
+    applyInstalledContent({ fonts: [], routineTemplates: [], broken: [], marketplaceRecoveryPackages: ["provider:fixture-router"], marketplaceRepairPackages: ["provider:fixture-router"] });
+    try {
+      renderTab(fake);
+      const card = await screen.findByTestId("git-marketplace:card:team:provider:fixture-router");
+      // The key matters where Reinstall is.
+      expect(within(card).getByTestId("git-marketplace:card:unavailable")).toHaveTextContent("설치 상태를 확인할 수 없어 사용하지 않습니다.");
+      fireEvent.click(within(card).getByRole("button", { name: /fixture-router/ }));
+      const sheet = await screen.findByTestId("git-marketplace:sheet");
+      await within(sheet).findByTestId("git-marketplace:plan");
+      if (required) {
+        expect(within(sheet).queryByTestId("git-marketplace:uninstall")).toBeNull();
+        return;
+      }
+      fireEvent.click(within(sheet).getByTestId("git-marketplace:uninstall"));
+      // It is on record without a source.
+      await waitFor(() => expect(fake.market.uninstall).toHaveBeenCalledWith({ ...item.key, sourceId: null }));
+    } finally {
+      act(() => resetInstalledContentForTests());
+    }
+  });
+
+  it.each([
+    ["a marketplace provider", "fixture-router", "repair", true],
+    ["a provider Ave has built in", "openai", "repair", false],
+    ["an ordinary reinstall", "fixture-router", "reinstall", false],
+  ] as const)("says after a reinstall that the key has to be entered, and leads there: %s", async (_case, name, direction, keyAgain) => {
+    const item = entry("team", "provider", name, { state: { state: "unavailable" } });
+    const action = { action: "replace", direction, from: null } as const;
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    fake.market.packageDetail.mockResolvedValue({ ok: true, value: detail(item) });
+    fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(item, { action }) });
+    fake.market.executeInstall.mockResolvedValue({ ok: true, value: { key: item.key, version: "1.0.0", action, rungs: [], connectionWarning: null } });
+    applyInstalledContent({ fonts: [], routineTemplates: [], broken: [], marketplaceRecoveryPackages: [`provider:${name}`], marketplaceRepairPackages: [`provider:${name}`] });
+    try {
+      const { onOpenModelSettings } = renderTab(fake);
+      fireEvent.click(within(await screen.findByTestId(`git-marketplace:card:team:provider:${name}`)).getByTestId("git-marketplace:card:state"));
+      const sheet = await screen.findByTestId("git-marketplace:sheet");
+      fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
+      const confirm = await within(sheet).findByTestId("git-marketplace:confirm");
+      expect(confirm).toHaveTextContent("다시 설치");
+      fireEvent.click(confirm);
+      const done = await within(sheet).findByTestId("git-marketplace:done");
+      expect(within(done).queryByText("API 키를 쓰는 프로바이더라면 키를 다시 입력하세요.") !== null).toBe(keyAgain);
+      const open = within(sheet).queryByRole("button", { name: "모델 설정 열기" });
+      expect(open !== null).toBe(keyAgain);
+      if (open) {
+        fireEvent.click(open);
+        expect(onOpenModelSettings).toHaveBeenCalledOnce();
+        await waitFor(() => expect(screen.queryByTestId("git-marketplace:sheet")).toBeNull());
+      }
     } finally {
       act(() => resetInstalledContentForTests());
     }
@@ -118,7 +177,7 @@ describe("GitMarketplaceTab browse", () => {
 
   it.each([
     ["a source offers it", "provider", "fixture-router", "team", ["다시 설치", "제거"], true],
-    ["no source offers it", "provider", "fixture-router", undefined, ["제거"], true],
+    ["no source offers it", "provider", "fixture-router", undefined, ["제거"], false],
     ["it is a provider Ave has built in", "provider", "openai", "team", ["다시 설치", "제거"], false],
     ["it is a skill", "skill", "review", "team", ["다시 설치", "제거"], false],
     ["the organization requires it", "skill", "review", "team", ["다시 설치"], false, true],
@@ -135,7 +194,9 @@ describe("GitMarketplaceTab browse", () => {
       const card = await screen.findByTestId(`git-marketplace:card:unbound:${kind}:${name}`);
       const actions = within(card).queryAllByRole("button").filter((button) => !(button as HTMLButtonElement).disabled);
       expect(actions.map((button) => button.textContent)).toEqual(buttons);
-      expect(within(card).queryByText("API 키를 쓰는 제공자는 다시 설치한 뒤 키를 다시 입력해야 합니다.") !== null).toBe(keyAgain);
+      expect(within(card).getByText("사용할 수 없음")).toBeInTheDocument();
+      expect(within(card).getByTestId("git-marketplace:card:unavailable")).toHaveTextContent(keyAgain
+        ? "API 키를 쓰는 프로바이더는 다시 설치한 뒤 키를 다시 입력해야 합니다." : "설치 상태를 확인할 수 없어 사용하지 않습니다.");
       if (reinstallSourceId) {
         fireEvent.click(within(card).getByRole("button", { name: "다시 설치" }));
         await waitFor(() => expect(fake.market.packageDetail).toHaveBeenCalledWith({ sourceId: "team", kind, name }));
