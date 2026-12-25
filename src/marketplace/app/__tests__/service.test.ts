@@ -1585,13 +1585,16 @@ describe("MarketplaceService", () => {
     };
 
     it.each(["required", "default"] as const)("carries no press for a %s install at boot", async (kind) => {
-      await addMarket(market().url);
+      const managed = { ...notes, source: "corp" };
       await service.close();
-      await build(policyLoad(kind === "required" ? { requiredInstalls: [notes] } : {}));
+      await build(policyLoad({
+        additional: [{ transport: "git", id: "corp", url: normalizeSourceUrl(market().url), auth: { kind: "none" } }],
+        ...(kind === "required" ? { requiredInstalls: [managed] } : {}),
+      }));
       await service.refresh();
       const applied = await AppliedDefaults.open(join(root, "packages", "default-installs.json"));
-      const { report } = await service.applyBootInstalls(kind === "default" ? [notes] : [], applied);
-      expect(report).toMatchObject({ installed: [notes], failed: [] });
+      const { report } = await service.applyBootInstalls(kind === "default" ? [managed] : [], applied);
+      expect(report).toMatchObject({ installed: [managed], failed: [] });
       withoutPress();
     });
 
