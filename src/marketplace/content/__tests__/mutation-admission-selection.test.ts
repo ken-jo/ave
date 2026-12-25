@@ -34,10 +34,10 @@ const { ContentLedger } = ledgerModule;
 
 const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getSecrets", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
-  "loadedMainLayout", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
+  "loadedMainLayout", "getDamagedCopy", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
 const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys", "deleteUnusedProviderKeys",
   "replaceLlm", "setPluginConfig", "deletePluginConfig", "setSecret", "deleteSecret", "deletePluginSecrets"];
-const SETTINGS_INTERNALS = ["changeListeners", "savedSkillMemoryGeneration", "notifySavedChange", "providerConfigRevision", "secretGenerations", "observedSecretFingerprint",
+const SETTINGS_INTERNALS = ["changeListeners", "damagedCopy", "savedSkillMemoryGeneration", "notifySavedChange", "providerConfigRevision", "secretGenerations", "observedSecretFingerprint",
   "observedSecretMutation", "secretMutationRegressed", "leaseStateListeners", "readSecretFingerprint", "identityFingerprint",
   "notifyLeaseState", "providerConfigChanged", "secretStateChanged", "secretStatesChanged", "settingsPath", "secretsPath",
   "secretStore", "settings", "saved", "unsaved", "saving", "withheldSecretKeys", "restoringSecretKeys", "invalidatingSecretKeys",
