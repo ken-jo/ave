@@ -289,8 +289,11 @@ describe("stored keys of removed marketplace providers", () => {
     const staged = stagedProvider();
     const mend = () => repair === "remove" ? remove(held.content)
       : held.content.install(staged, { switchSource: true, repair: true, assertConsent: () => {} });
-    await expect(mend()).rejects.toThrow("recovery");
-    renameSync(join(packages, "provider"), join(fixture.fixtureRoot, "retained-provider"));
+    // A removal takes the left-over files with it. A reinstall waits until they are gone.
+    if (repair === "reinstall") {
+      await expect(mend()).rejects.toThrow("recovery");
+      renameSync(join(packages, "provider"), join(fixture.fixtureRoot, "retained-provider"));
+    }
 
     await mend();
     const next = await start();
