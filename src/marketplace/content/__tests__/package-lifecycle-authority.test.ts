@@ -131,3 +131,23 @@ it("withholds repair controls when the purported repair source cannot supply pro
     await cleanupTmpDir(root);
   }
 });
+
+it("names the pause as the reason, except for a held name that can be repaired or removed first", async () => {
+  const root = await mkdtemp(join(tmpdir(), "review-paused-install-"));
+  vi.stubEnv("AVE_HOME", root);
+  try {
+    const key = "messaging-connection:held-chat";
+    const store = await ContentStore.open({
+      root: join(root, "packages"),
+      settingsSelections: () => ({ status: "unavailable", repair: new Map([[key, null]]), repairProof: (asked) => asked === key ? "proof" : undefined }),
+      activation: createContentActivation({ settingsService: {} } as IpcDeps),
+    });
+    expect(store.hasRecoveryHold()).toBe(true);
+    const refusal = (name: string) => store.install(stagedMessaging("1.0.0", "a", name)).then(() => undefined, (error: unknown) => error);
+    expect(await refusal("other-chat")).toMatchObject({ code: "PACKAGE_ID_CONFLICT", detail: { reason: "installs-paused" } });
+    expect(await refusal("held-chat")).toMatchObject({ code: "PACKAGE_ID_CONFLICT", detail: undefined });
+  } finally {
+    vi.unstubAllEnvs();
+    await cleanupTmpDir(root);
+  }
+});

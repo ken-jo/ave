@@ -400,11 +400,13 @@ export class ContentStore {
       }
       const state = this.ledger.lifecycle(plan.kind, plan.name);
       const repairing = state.state === "repairing" || state.state === "withheld-ambiguous";
-      if ((repairing && (!options.repair || !state.target.canRepair || options.adopt))
+      // A held name that can be repaired or removed is the person's first step, also during a pause.
+      const paused = this.hasRecoveryHold() && !(repairing && state.target.canRepair);
+      if (paused || (repairing && (!options.repair || !state.target.canRepair || options.adopt))
         || state.state === "replacing" || state.state === "settled" && state.pendingRollback) {
-        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery requires an admitted repair");
+        throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery requires an admitted repair",
+          paused ? { detail: { reason: "installs-paused" } } : undefined);
       }
-      if (this.hasRecoveryHold() && !repairing) throw new Error("Marketplace content inventory unavailable");
       const admission = await this.settingsAdmission(plan.kind, plan.name, options.repair === true);
       const validateSettingsSelection = admission?.validate;
       const previous = this.ledger.get(plan.kind, plan.name) ?? null;
@@ -494,11 +496,8 @@ export class ContentStore {
         await this.ledger.collectLeftover(entry);
         return { action, entry };
       } catch (error) {
-        // A refused repair keeps its intent, so that the next attempt or start can finish it.
-        const discarded = admission && !admission.repairBasis && await this.ledger.discardRefusedRevision(entry).catch((error: unknown) => {
-          log.warn({ err: errorMessage(error) }, "Refused settings revision retained");
-          return false;
-        });
+        // A refused repair keeps its intent, so that the next attempt can finish it.
+        const discarded = admission && !admission.repairBasis && await this.#discardRefused(entry);
         const retained = discarded && !this.ledger.selectionDurable
           || this.ledger.list(entry.kind, undefined, "retained").some((row) => row.origin.installId === installId);
         if (!retained) {
@@ -506,6 +505,13 @@ export class ContentStore {
         }
         throw error;
       }
+    });
+  }
+
+  async #discardRefused(entry: LedgerEntry): Promise<boolean> {
+    return this.ledger.discardRefusedRevision(entry).catch((error: unknown) => {
+      log.warn({ err: errorMessage(error) }, "Refused settings revision retained");
+      return false;
     });
   }
 
@@ -629,12 +635,18 @@ export class ContentStore {
         };
         await this.ledger.stageSettingsRevision(removal, validateSettingsSelection, admission?.repairBasis);
       }
-      const activation = await this.options.activation.deactivate(target, loaded && "content" in loaded ? loaded.content : null,
-        entry ? this.packageDir(entry) : undefined, select,
-        removal ? () => { validateSettingsSelection?.(removal); validateRemoval?.(); } : undefined, removal);
-      if (this.ledger.lifecycle(kind, name).state !== "removed") {
-        if (validateSettingsSelection) throw new Error("Content removal selection missing");
-        await select?.();
+      let activation: Awaited<ReturnType<typeof this.options.activation.deactivate>>;
+      try {
+        activation = await this.options.activation.deactivate(target, loaded && "content" in loaded ? loaded.content : null,
+          entry ? this.packageDir(entry) : undefined, select,
+          removal ? () => { validateSettingsSelection?.(removal); validateRemoval?.(); } : undefined, removal);
+        if (this.ledger.lifecycle(kind, name).state !== "removed") {
+          if (validateSettingsSelection) throw new Error("Content removal selection missing");
+          await select?.();
+        }
+      } catch (error) {
+        if (removal && !admission?.repairBasis) await this.#discardRefused(removal);
+        throw error;
       }
       if (!entry || admission || !this.ledger.selectionDurable) return target;
       if (activation) this.removeWhenRetired(entry, activation.retired);
