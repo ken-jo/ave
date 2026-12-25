@@ -140,10 +140,11 @@ function isBoilerplateApprovalReason(value: string): boolean {
 
 /** One line per thing a shell command does that made the host ask. Up to three names, each escaped and cut; a file in the working directory is shown from there. */
 function shellAskReasonText(
-  { code, names }: NonNullable<ApprovalRequest["shellReasons"]>[number], cwd: string | undefined, translate: typeof t,
+  { code, names, more }: NonNullable<ApprovalRequest["shellReasons"]>[number], cwd: string | undefined, translate: typeof t,
 ): string {
+  const whole = (value = "") => revealHiddenCharacters(value, { lineBreaks: true });
   const listed = (name: (value: string) => string = (value) => value) => names === undefined ? undefined
-    : [...names.slice(0, 3).map((value) => middleTruncate(revealHiddenCharacters(name(value), { lineBreaks: true }))), ...(names.length > 3 ? ["…"] : [])].join(", ");
+    : [...names.map((value) => middleTruncate(revealHiddenCharacters(name(value), { lineBreaks: true }))), ...(more ? ["…"] : [])].join(", ");
   switch (code) {
     case "secret-read": {
       const file = listed((name) => fromWorkingDirectory(displayHostPath(name), displayHostPath(cwd ?? "").replace(/[\\/]+$/u, "")));
@@ -154,8 +155,10 @@ function shellAskReasonText(
       const target = listed();
       return target === undefined ? translate("toolApprovalDialog.reasonUncertainTarget") : translate("toolApprovalDialog.reasonUncertainTargetNamed", { target });
     }
-    // The host's sentence says more than an approved text (where a new repository goes), so it stands uncut.
-    case "host-sentence": return revealHiddenCharacters(names?.join(" ") ?? "", { lineBreaks: true });
+    // Where a new repository goes is shown uncut.
+    case "repository-clone": return translate("toolApprovalDialog.reasonRepositoryClone", { source: whole(names?.[0]), folder: whole(names?.[1]) });
+    case "repository-create": return translate("toolApprovalDialog.reasonRepositoryCreate", { folder: whole(names?.[0]) });
+    case "critical-delete": return translate("toolApprovalDialog.reasonCriticalDelete", { path: whole(displayHostPath(names?.[0] ?? "")) });
     case "drive-removal": return translate("toolApprovalDialog.reasonDriveRemoval");
     case "project-escape": return translate("toolApprovalDialog.reasonProjectEscapeShell");
   }

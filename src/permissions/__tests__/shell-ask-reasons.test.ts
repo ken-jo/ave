@@ -1,5 +1,5 @@
 import "../../__tests__/support/trusted-powershell.js";
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,7 +27,7 @@ afterEach(() => {
 function fieldsFor(dialect: ShellRuleDialect, command: string, runsSandboxed = true) {
   const result = checkShellPermission(manager, cwd, "11111111-1111-4111-8111-111111111111", command, dialect, runsSandboxed, false);
   expect(result.decision).toBe("ask");
-  return approvalReasonFields(result, { fileTarget: false, shell: true });
+  return approvalReasonFields(result, { fileTarget: false, shell: true, commandText: { command, powerShell: dialect === "powershell" } });
 }
 
 describe("what a shell card says about why it asks", () => {
@@ -72,17 +72,42 @@ describe("what a shell card says about why it asks", () => {
   });
 
   it.each([
-    ["git clone https://x.y/z", "Clones https://x.y/z into", ["z"]],
-    ["cd x && git clone https://x.y/z", "Clones https://x.y/z into", ["x", "z"]],
-    ["git init sub", "Creates a git repository (.git) at", ["sub"]],
-  ])("keeps the host's sentence with the destination of %s", (command, start, folder) => {
-    expect(fieldsFor("bash", command, false)).toMatchObject({ reasonCode: "protected-path",
-      shellReasons: [{ code: "host-sentence", names: [expect.stringContaining(`${start} ${join(cwd, ...folder)}`)] }] });
+    ["git clone https://x.y/z", ["z"], []],
+    ["cd x && git clone https://x.y/z", ["x", "z"], []],
+    ["git clone https://x.y/z && rm .npmrc", ["z"], [".npmrc"]],
+    ["git clone https://x.y/z && rm -rf .git", ["z"], [".git"]],
+    ["git clone --bare https://x.y/z && rm .npmrc", ["z.git"], [".npmrc"]],
+  ])("names the source and the folder of %s", (command, folder, places) => {
+    expect(fieldsFor("bash", command, false)).toEqual({ reasonCode: "protected-path", shellReasons: [
+      { code: "repository-clone", names: ["https://x.y/z", join(cwd, ...folder)] }, ...(places.length > 0 ? [{ code: "protected-path", names: places }] : [])] });
   });
 
-  it("names another protected place beside a new repository", () => {
-    expect(fieldsFor("bash", "git clone https://x.y/z && rm .npmrc", false).shellReasons)
-      .toEqual([expect.objectContaining({ code: "host-sentence" }), { code: "protected-path", names: [".git", ".npmrc"] }]);
+  it.each([
+    ["git init sub", []],
+    ["git init sub && rm -rf .git/hooks", [".git/hooks"]],
+  ])("names the folder of %s", (command, places) => {
+    expect(fieldsFor("bash", command, false)).toEqual({ reasonCode: "protected-path", shellReasons: [
+      { code: "repository-create", names: [join(cwd, "sub")] }, ...(places.length > 0 ? [{ code: "protected-path", names: places }] : [])] });
+  });
+
+  // A pattern is judged under a name with `_` for each wildcard.
+  it.each([
+    ["bash", "rm .vscode/*", [".vscode"]],
+    ["powershell", "Remove-Item .vscode/*", [".vscode"]],
+    ["bash", "rm .vscode/* _", [".vscode"]],
+    ["bash", "rm .vscode/a_b", [".vscode/a_b"]],
+    ["bash", "rm '.vscode/a_b'", [".vscode/a_b"]],
+    ["bash", String.raw`rm .vscode/a\_b`, [".vscode/a_b"]],
+    ["bash", "cd .vscode && rm a_b", [".vscode/a_b"]],
+    ["powershell", "Remove-Item '.vscode/a_b'", [".vscode/a_b"]],
+  ] as const)("names only what %s %s writes", (dialect, command, names) => {
+    mkdirSync(join(cwd, ".vscode"));
+    expect(fieldsFor(dialect, command).shellReasons?.find(({ code }) => code === "protected-path")?.names).toEqual(names);
+  });
+
+  it.each([["bash", "cat .env.*"], ["powershell", "Get-Content .env.*"]] as const)("names the files that %s %s finds, and says that there can be others", (dialect, command) => {
+    writeFileSync(join(cwd, ".env.local"), "");
+    expect(fieldsFor(dialect, command).shellReasons).toEqual([{ code: "secret-read", names: [expect.stringMatching(/[\\/]\.env\.local$/u)], more: true }]);
   });
 
   it("says that Remove-PSDrive can remove a drive", () => {

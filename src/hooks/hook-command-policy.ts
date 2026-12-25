@@ -131,7 +131,7 @@ export function createHookCommandAuthorizer(deps: {
       approval = await deps.approvalGate.requestAndWait(bindPendingAnswerRequest({
         id, category: "tool", toolName: "bash", toolCategory: "shell",
         args: { ...args, hook: hook.id, event: payload.hookType }, reason: result.reason,
-        ...approvalReasonFields(result, { fileTarget: false, shell: true }),
+        ...approvalReasonFields(result, { fileTarget: false, shell: true, commandText: args }),
         source: "builtin", createdAt: Date.now(), sessionId: payload.sessionId, trustOrigin: payload.trustOrigin,
         evaluationContext, ownerUnattended: turnPolicy?.ownerUnattended, abortSignal,
         remoteControllerAuthority, remoteControllerOrigin: remoteControllerOriginOf(remoteControllerAuthority),

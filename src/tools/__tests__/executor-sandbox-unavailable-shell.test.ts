@@ -179,6 +179,7 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
       pipelineRequest: expect.objectContaining({ competingFloor: expect.objectContaining({ code: hidden }) }) }));
     expect(cards()).toHaveLength(1);
     expect.soft(cards()[0]?.ruleVerdict?.level).toBe(level);
+    expect.soft(cards()[0]?.shellReasons).toEqual([{ code: hidden, ...(hidden === "project-escape" ? {} : { names: [expect.stringMatching(/\S/u)] }) }]);
     expect(cards()[0]).toMatchObject({ allowedChoices: ["allow-once", "deny-once"], requireExplicit: true, exactRecordAllowed: false });
   });
 

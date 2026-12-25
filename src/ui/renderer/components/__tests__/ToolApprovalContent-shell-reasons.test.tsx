@@ -25,7 +25,7 @@ describe("shell card reasons", () => {
     ["protected-path", { code: "uncertain-target" }, "reasonUncertainTarget", {}],
     ["protected-path", { code: "uncertain-target", names: ['"$X"'] }, "reasonUncertainTargetNamed", { target: '"$X"' }],
     ["protected-path", { code: "protected-path", names: [".vscode/a", ".git/hooks"] }, "reasonProtectedPath", { entry: ".vscode/a, .git/hooks" }],
-    ["secret-read", { code: "secret-read", names: ["/work/project/.env", "/work/project/a/.env", "/home/me/.ssh/id_rsa", "/work/project/b/.env"] },
+    ["secret-read", { code: "secret-read", names: ["/work/project/.env", "/work/project/a/.env", "/home/me/.ssh/id_rsa"], more: true },
       "reasonSecretReadFile", { file: ".env, a/.env, /home/me/.ssh/id_rsa, …" }],
     ["secret-read", { code: "secret-read", names: ["/work/Project/.env"] }, "reasonSecretReadFile", { file: "/work/Project/.env" }],
     ["protected-path", { code: "drive-removal" }, "reasonDriveRemoval", {}],
@@ -43,14 +43,10 @@ describe("shell card reasons", () => {
     expect(shown()).toBe(t("toolApprovalDialog.reasonSecretReadFile", { file: "config\\.env" }));
   });
 
-  it.each([
-    "Clones https://x.y/z into /work/project/z (creates its .git)",
-    `Clones https://x.y/z into /work/project/${"deep/".repeat(20)}x/z (creates its .git)`,
-    "Creates a git repository (.git) at /work/project/sub",
-  ])("shows where a new repository goes: %s", (sentence) => {
-    const shellReasons = [{ code: "host-sentence" as const, names: [sentence] }];
-    renderApproval(shellRequest({ reasonCode: "protected-path", reason: sentence, shellReasons }), vi.fn());
-    expect(shown()).toBe(sentence);
+  it("shows the whole folder of a new repository", () => {
+    const folder = `/work/project/${"deep/".repeat(20)}x/z`;
+    renderApproval(shellRequest({ reasonCode: "protected-path", shellReasons: [{ code: "repository-clone", names: ["https://x.y/z", folder] }] }), vi.fn());
+    expect(shown()).toBe(t("toolApprovalDialog.reasonRepositoryClone", { source: "https://x.y/z", folder }));
     expect(others()).toEqual([]);
   });
 
@@ -59,6 +55,12 @@ describe("shell card reasons", () => {
       shellReasons: [{ code: "uncertain-target" }] }), vi.fn());
     expect(screen.getByTestId("tool-approval-card")).toHaveTextContent(t("shellExecution.gitBashHostApproval"));
     expect(others()).toEqual([t("toolApprovalDialog.reasonUncertainTarget")]);
+  });
+
+  it("adds the critical folder that a command without isolation deletes", () => {
+    renderApproval(shellRequest({ toolName: "powershell", args: { command: "Remove-Item .." }, reason: t("shellExecution.gitBashHostApproval"),
+      reasonCode: "sandbox-unavailable", shellReasons: [{ code: "critical-delete", names: ["/work"] }] }), vi.fn());
+    expect(others()).toEqual([t("toolApprovalDialog.reasonCriticalDelete", { path: "/work" })]);
   });
 
   it("offers the same buttons at medium and at high", () => {

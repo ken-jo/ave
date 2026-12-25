@@ -74,6 +74,7 @@ import type { FloorSessionGrant } from "./permission-manager.js";
 import { isWindowsNetworkOrDevicePath } from "../shared/windows-path-spelling.js";
 import { posix, resolve as pathResolve, win32 } from "node:path";
 import { caseFoldForMatch, createSensitivePathMatcher, foldCanonicalPathSeparators, protectedControlEntryFor } from "./sensitive-paths.js";
+import { type CommandText, writtenInCommand } from "./command-path-words.js";
 import { POWERSHELL_DRIVE_REMOVAL_REASON } from "./rules/powershell-exfiltration.js";
 import { CLONES_REPOSITORY, CREATES_REPOSITORY, MUTATES_REPOSITORY_SETTINGS, POSSIBLY_PROTECTED_WRITE, UNRESOLVED_WRITE } from "../tools/shell-path-policy.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
@@ -145,32 +146,44 @@ const WORDED_ASK_REASON_CODES = ["shell-approval", "network-approval", "external
 // The stages that also ask for a shell command; `shellReasons` says what they found.
 const SHELL_REASON_CODES = ["protected-path", "project-escape", "secret-read"] as const;
 
-/** Why a shell command asks. `names` are the files or places, when known; `host-sentence` carries the host's own sentence. */
+/** Why a shell command asks. `names` are the files or places, when known: at most three, and `more` when there are others.
+ * A new repository has its folder as the last name, after the source of a clone. */
 export interface ShellAskReason {
-  readonly code: "secret-read" | "protected-path" | "uncertain-target" | "host-sentence" | "drive-removal" | "project-escape";
+  readonly code: "secret-read" | "protected-path" | "uncertain-target" | "repository-clone" | "repository-create" | "drive-removal" | "critical-delete" | "project-escape";
   readonly names?: readonly string[];
+  readonly more?: true;
 }
 
 type ShellReasonFacts = Pick<PermissionDecisionRequest, "pathFacts" | "floor" | "competingFloor" | "secretRead" | "paths">;
 
-// The places inside protected entries that the command writes (`.git/hooks`), or the entry when no path spells it.
-function protectedPlaces({ paths, pathFacts }: ShellReasonFacts): string[] {
+// The decision judges a file pattern under a name with `_` for each wildcard, which no file has to have; a name with `_` counts only when the command writes it.
+type NameTest = (path: string) => boolean;
+const realName = (written: NameTest): NameTest => (path) => !(path.split(/[\\/]+/u).filter(Boolean).at(-1)?.includes("_") ?? false) || written(path);
+
+const comparable = (path: string): string => path.replace(/[\\/]+/gu, "/");
+
+// The places inside protected entries that the command writes (`.git/hooks`), or the entry when no path spells it. A new repository's own control folder is no such place.
+function protectedPlaces({ paths, pathFacts }: ShellReasonFacts, real: NameTest, newRepository: string | undefined): string[] {
   const known = pathFacts?.protectedEntry;
   if (known === undefined) return [];
-  const places = new Map<string, string>();
+  const entries = new Set<string>();
+  const places = new Set<string>();
   for (const path of paths ?? []) {
     if (path.effect !== "write") continue;
     for (const spelling of [path.lexical, path.canonical]) {
       const entry = protectedControlEntryFor(spelling, (value) => value, { inspectHostFiles: false });
       if (entry === undefined) continue;
+      entries.add(entry);
       const parts = entry.split("/");
-      const segments = spelling.split(/[\\/]+/u).filter(Boolean);
+      const segments = spelling.split(/[\\/]+/u);
       const at = segments.findIndex((_, index) => parts.every((part, offset) => segments[index + offset]?.toLowerCase() === part));
-      places.set(at < 0 ? entry : segments.slice(at, at + parts.length + 1).join("/"), entry);
+      if (at >= 0 && newRepository !== undefined && segments.slice(0, at).join("/") === comparable(newRepository)) break;
+      const end = at + parts.length + 1;
+      places.add(at < 0 ? entry : segments.slice(at, real(segments.slice(0, end).join("/")) ? end : end - 1).filter(Boolean).join("/"));
       break;
     }
   }
-  return [...([...places.values()].includes(known) ? [] : [known]), ...places.keys()];
+  return [...(entries.has(known) ? [] : [known]), ...places];
 }
 
 // Matches names only and opens nothing: the decision already judged these paths. No name when none spells what the decision found.
@@ -179,33 +192,42 @@ function secretFiles({ paths, pathFacts }: ShellReasonFacts): string[] {
   const found = (paths ?? []).filter((path) => path.effect === "read")
     .map((path) => ({ file: path.lexical, patterns: [matches(path.lexical), matches(path.canonical)].filter((pattern) => pattern !== null) }))
     .filter(({ patterns }) => patterns.length > 0);
-  return found.some(({ patterns }) => patterns.some((pattern) => pattern === pathFacts?.secretPattern)) ? found.map(({ file }) => file) : [];
+  return found.some(({ patterns }) => patterns.some((pattern) => pattern === pathFacts?.secretPattern)) ? [...new Set(found.map(({ file }) => file))] : [];
 }
 
-// What a protected-path floor says beyond the places: a drive, the host's sentence with a new repository's destination, or a target it could not resolve.
+// What a protected-path floor says beyond the places: a drive, a new repository with its folder, or a target it could not resolve.
 function floorReason(reason: string, placeKnown: boolean): ShellAskReason | undefined {
   if (reason === POWERSHELL_DRIVE_REMOVAL_REASON) return { code: "drive-removal" };
-  if (reason.startsWith(CLONES_REPOSITORY) || reason.startsWith(CREATES_REPOSITORY)) return { code: "host-sentence", names: [reason] };
+  const clone = reason.startsWith(CLONES_REPOSITORY) ? /^(.+) into (.+) \(creates its \.git\)$/su.exec(reason.slice(CLONES_REPOSITORY.length)) : null;
+  if (clone) return { code: "repository-clone", names: clone.slice(1) };
+  if (reason.startsWith(CREATES_REPOSITORY)) return { code: "repository-create", names: [reason.slice(CREATES_REPOSITORY.length)] };
   if (placeKnown && reason.startsWith(MUTATES_REPOSITORY_SETTINGS)) return undefined;
   const prefix = [POSSIBLY_PROTECTED_WRITE, UNRESOLVED_WRITE].find((start) => reason.startsWith(start));
   return { code: "uncertain-target", ...(prefix === undefined ? {} : { names: [reason.slice(prefix.length)] }) };
 }
 
-// The floor that asked comes first, then one it hides, then a secret read. The card shows three names; a fourth tells it that there are more.
-function shellAskReasons(request: ShellReasonFacts): ShellAskReason[] {
+// The floor that asked comes first, then one it hides, then a secret read. The card already words a critical delete that asks by itself.
+function shellAskReasons(request: ShellReasonFacts, written: NameTest): ShellAskReason[] {
   const reasons: ShellAskReason[] = [];
-  const add = ({ code, names = [] }: ShellAskReason) =>
-    reasons.push(names.length === 0 ? { code } : { code, names: [...new Set(names)].slice(0, 4).map((name) => maskSensitiveData(name).masked) });
+  const add = (code: ShellAskReason["code"], names: readonly string[] = [], more = false) =>
+    reasons.push(names.length === 0 ? { code }
+      : { code, names: names.slice(0, 3).map((name) => maskSensitiveData(name).masked), ...(more || names.length > 3 ? { more: true as const } : {}) });
+  const real = realName(written);
+  if (request.competingFloor?.code === "critical-delete") add("critical-delete", [request.competingFloor.reason]);
   for (const floor of [request.floor, request.competingFloor]) {
-    if (floor?.code === "project-escape") add({ code: "project-escape" });
+    if (floor?.code === "project-escape") add("project-escape");
     if (floor?.code !== "protected-path") continue;
-    const places = protectedPlaces(request);
-    const said = floor.reason === request.pathFacts?.protectedEntry ? undefined : floorReason(floor.reason, places.length > 0);
-    if (said) add(said);
-    // The sentence already names the control folder of the repository that it creates.
-    if (places.length > (said?.code === "host-sentence" ? 1 : 0)) add({ code: "protected-path", names: places });
+    const said = floor.reason === request.pathFacts?.protectedEntry ? undefined : floorReason(floor.reason, request.pathFacts?.protectedEntry !== undefined);
+    if (said) add(said.code, said.names);
+    const newRepository = said?.code === "repository-clone" || said?.code === "repository-create" ? said.names?.at(-1) : undefined;
+    const places = protectedPlaces(request, real, newRepository);
+    if (places.length > 0) add("protected-path", places);
   }
-  if (request.secretRead) add({ code: "secret-read", names: secretFiles(request) });
+  if (request.secretRead) {
+    const files = secretFiles(request);
+    const names = files.filter(real);
+    add("secret-read", names, names.length < files.length);
+  }
   return reasons;
 }
 
@@ -214,13 +236,15 @@ export function approvalReasonFields(
   result: { readonly reasonCode?: string; readonly pipelineRequest?: Pick<PermissionDecisionRequest, "shellAnalysisLimited"> & ShellReasonFacts },
   card: {
     readonly fileTarget: boolean; readonly shell?: boolean; readonly folderCard?: true;
+    /** The shell command, read only to choose the names on the card. */
+    readonly commandText?: CommandText;
     /** The card states its own external-content provenance (a host-terminal card after external content), so the other-principal code would repeat it. */
     readonly externalContentNote?: boolean;
     /** A user-owned surface review fallback: the ordinary card draws it with the host's reason, as the gate forwards no code for it. */
     readonly surfaceReviewFallback?: boolean;
   },
 ): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellReasons" | "shellAnalysisLimited"> {
-  const shellReasons = card.shell && result.pipelineRequest ? shellAskReasons(result.pipelineRequest) : [];
+  const shellReasons = card.shell && result.pipelineRequest ? shellAskReasons(result.pipelineRequest, writtenInCommand(card.commandText ?? {})) : [];
   const displayFacts = {
     ...(shellReasons.length === 0 ? {} : { shellReasons }),
     ...(result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),

@@ -2159,7 +2159,7 @@ async function runToolInvocationAttempt(
           createdAt: Date.now(),
           target: approvalTargetFor(outOfAllowedTarget.filePath, outOfAllowedTarget.realPath),
           ...approvalTargetAbsence(toolUse.name, source, { filePath: outOfAllowedTarget.filePath }, executionCwd),
-          ...approvalReasonFields(dirLayerResult, { fileTarget: invocationCategory !== "shell", shell: invocationCategory === "shell", folderCard: true }),
+          ...approvalReasonFields(dirLayerResult, { fileTarget: invocationCategory !== "shell", shell: invocationCategory === "shell", commandText: { command: finalInput.command, powerShell: isCanonicalPowerShellTool(tool) }, folderCard: true }),
           ownerUnattended: invocationPermissionContext.ownerUnattended,
           ...(dirLayerResult.forceModal === true ? { forceExplicit: true as const } : {}),
           sensitivePathPattern: requestSensitivePathPattern,
