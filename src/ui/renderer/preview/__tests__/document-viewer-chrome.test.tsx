@@ -10,7 +10,7 @@ import { en } from "../../../../i18n/messages/en.js";
 import { ko } from "../../../../i18n/messages/ko.js";
 
 const renderDiagram = vi.hoisted(() => vi.fn(async () => ({ svg: '<svg xmlns="http://www.w3.org/2000/svg"><text>Flow</text></svg>' })));
-vi.mock("mermaid", () => ({ default: { initialize: vi.fn(), render: renderDiagram } }));
+vi.mock("mermaid", () => ({ default: { initialize: vi.fn(), registerPlugins: vi.fn(async () => {}), render: renderDiagram } }));
 
 const SESSION = "text-agent-session";
 const TARGET = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
