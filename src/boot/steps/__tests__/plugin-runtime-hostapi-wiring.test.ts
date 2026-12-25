@@ -33,7 +33,6 @@ import { startPreparedRuntime } from "../../../plugins/__tests__/prepared-runtim
 import { PermissionManager } from "../../../permissions/permission-manager.js";
 import { WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
 import { getLocale, setLocale } from "../../../i18n/index.js";
-import { recordOfferedUpdates } from "../../../marketplace/app/offered-updates.js";
 import { assertManagedPythonBootstrap, selectManagedPythonWorker } from "../../../permissions/managed-python-worker.js";
 import { prepareManagedPythonBootstrap } from "../../../permissions/managed-python-bootstrap-publish.js";
 import { SHELL_FLOOR_INPUT_LIMIT } from "../../../permissions/rules/shell-floor-policy.js";
@@ -1097,7 +1096,7 @@ describe("HostApi incarnation authority", () => {
     expect(await call(unread, projectionSha256)).toMatchObject({ ok: false, reason: "not-whitelisted" });
   });
 
-  it("names the extension for a worker that cannot be launched, and an update only while one is offered", async () => {
+  it("says that the extension has to be updated for a worker that cannot be launched", async () => {
     runtimeTestState.spawnWorker.mockRejectedValue(new WorkerNotLaunchableError("nested grant"));
     const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-worker-refused-")));
     const requestAndWait = vi.fn();
@@ -1112,22 +1111,17 @@ describe("HostApi incarnation authority", () => {
     const refusal = (env?: Record<string, string>) => runWithEffectGateContext(toolCall, () =>
       api.spawnWorker({ workerId: "w", command: "node", control: "output-only-v1", ...(env ? { env } : {}) } as never))
       .then(() => undefined, (error: unknown) => error);
-    const key = { kind: "plugin", name: "plugin-a", sourceId: "example-source" } as const;
-    const plain = "This version of 'Sample' cannot start its helper program in this version of Ave.";
+    const plain = "This version of 'Sample' cannot start its helper program in this version of Ave. The extension has to be updated.";
     const locale = getLocale();
     setLocale("en");
-    onTestFinished(() => { recordOfferedUpdates([]); setLocale(locale); });
+    onTestFinished(() => { setLocale(locale); });
 
     await expect(refusal()).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: "nested grant" });
-    recordOfferedUpdates([{ key, state: "manual" }]);
-    await expect(refusal()).resolves.toMatchObject({ message: `${plain} Update the extension in Settings → Marketplace.` });
-    recordOfferedUpdates([{ key, state: "applied" }, { key: { ...key, name: "plugin-b" }, state: "manual" }]);
-    await expect(refusal()).resolves.toMatchObject({ message: plain });
 
     runtimeTestState.spawnWorker.mockClear();
     permissionManager.setMode("strict");
     requestAndWait.mockClear();
-    await expect(refusal({ PATH: "inherited" })).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: expect.stringContaining("reserved") });
+    await expect(refusal({ Path: "inherited", SYSTEMROOT: "inherited" })).resolves.toMatchObject({ code: "worker-not-launchable", message: plain, reason: expect.stringContaining("reserved") });
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(runtimeTestState.spawnWorker).not.toHaveBeenCalled();
   });

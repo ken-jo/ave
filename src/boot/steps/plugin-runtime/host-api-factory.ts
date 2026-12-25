@@ -60,7 +60,6 @@ import { canonicalJSON } from "../../../plugins/secret-access/canonical-json.js"
 import { effectivePluginConfig } from "../../../plugins/effective-config.js";
 import { shouldRestartAfterPluginConfigWrite } from "../../../plugins/config-restart-policy.js";
 import { KeyedMutex } from "../../../marketplace/app/keyed-mutex.js";
-import { isExtensionUpdateOffered } from "../../../marketplace/app/offered-updates.js";
 import {
   emitPluginConfigChange,
   subscribePluginConfigChange,
@@ -1286,9 +1285,8 @@ export function createHostApiFactory(
             return await withWorkerCommand(pluginId, manifest, spec, launchWorker);
           } catch (error) {
             if (!(error instanceof WorkerNotLaunchableError)) throw error;
-            throw new WorkerNotLaunchableError(error.reason, t(isExtensionUpdateOffered(pluginId)
-              ? "be_mxcExtensionErrors.workerNotLaunchableUpdate" : "be_mxcExtensionErrors.workerNotLaunchable",
-            { name: resolvePluginDisplayName(pluginId, manifest.name) }));
+            throw new WorkerNotLaunchableError(error.reason, t("be_mxcExtensionErrors.workerNotLaunchable",
+              { name: resolvePluginDisplayName(pluginId, manifest.name) }));
           }
         },
       }, async (key, nestedLifecycleMutation) => {

@@ -1268,8 +1268,7 @@ export const en = {
 
   // be_mxcExtensionErrors
   "be_mxcExtensionErrors.managedPythonUnverified": "Ave could not verify managed Python. Worker startup was refused.",
-  "be_mxcExtensionErrors.workerNotLaunchable": "This version of '{name}' cannot start its helper program in this version of Ave.",
-  "be_mxcExtensionErrors.workerNotLaunchableUpdate": "This version of '{name}' cannot start its helper program in this version of Ave. Update the extension in Settings → Marketplace.",
+  "be_mxcExtensionErrors.workerNotLaunchable": "This version of '{name}' cannot start its helper program in this version of Ave. The extension has to be updated.",
   "be_mxcExtensionErrors.workerTransportUnsupported": "This extension's worker uses a connection a Windows extension container cannot carry: workers need stdio control v1. Update the extension ({code})",
   "be_mxcExtensionErrors.nativeEntryRequired": "This process type has not been updated for extension containers yet, so it was not started ({code})",
   "be_mxcExtensionErrors.readinessRefused": "No extension backend has admitted this start, so it was refused; it does not run unconfined ({code})",

@@ -29,8 +29,8 @@ const SHELL_PARAMETER_NAMES = new Set([
 class LauncherEnvironmentError extends Error {
   readonly code = "launcher-environment-refused";
 
-  constructor(name: string, reason: string) {
-    super(`Environment variable ${JSON.stringify(name)} ${reason}`);
+  constructor(readonly variable: string, reason: string, message = `Environment variable ${JSON.stringify(variable)} ${reason}`) {
+    super(message);
     this.name = "LauncherEnvironmentError";
   }
 }
@@ -63,19 +63,35 @@ export function assertContainedHolderEnvironment(env: Readonly<Record<string, st
   for (const [name, value] of Object.entries(env)) assertTargetOperand(name, value, name);
 }
 
-export function assertConfiguredLauncherEnvironment(env: NodeJS.ProcessEnv): void {
+function assertConfiguredVariable(name: string, value: string): void {
   const windows = process.platform === "win32";
+  const folded = windows ? name.toUpperCase() : name;
+  assertTargetOperand(name, value, folded);
+  if (folded === "PATH") {
+    throw new LauncherEnvironmentError(name, "is reserved for launcher program lookup");
+  }
+  if (windows && WINDOWS_LAUNCHER_ROOT_KEYS.has(folded)) {
+    throw new LauncherEnvironmentError(name, "is reserved for the launcher's system directory");
+  }
+}
+
+/** Refuses the configured part of a launch's environment, naming every variable at fault and no value. */
+export function assertConfiguredLauncherEnvironment(env: NodeJS.ProcessEnv): void {
+  const refused: LauncherEnvironmentError[] = [];
   for (const [name, value] of Object.entries(env)) {
     if (value === undefined) continue;
-    const folded = windows ? name.toUpperCase() : name;
-    assertTargetOperand(name, value, folded);
-    if (folded === "PATH") {
-      throw new LauncherEnvironmentError(name, "is reserved for launcher program lookup");
-    }
-    if (windows && WINDOWS_LAUNCHER_ROOT_KEYS.has(folded)) {
-      throw new LauncherEnvironmentError(name, "is reserved for the launcher's system directory");
+    try {
+      assertConfiguredVariable(name, value);
+    } catch (error) {
+      if (!(error instanceof LauncherEnvironmentError)) throw error;
+      refused.push(error);
     }
   }
+  const [first] = refused;
+  if (first === undefined) return;
+  if (refused.length === 1) throw first;
+  const names = refused.map(({ variable }) => JSON.stringify(variable)).join(", ");
+  throw new LauncherEnvironmentError(first.variable, "", `Environment variables ${names} are reserved for the launcher or not valid`);
 }
 
 // The wrapper's outer `/bin/bash -c` runs on the host. With stdin on a socket (a Node "pipe") and SHLVL below 2 after its own

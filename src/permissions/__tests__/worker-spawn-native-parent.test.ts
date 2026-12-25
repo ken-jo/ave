@@ -258,12 +258,14 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
       SYSTEMROOT: "C:\\Windows", NODE_ENV: "production", PYTHONDONTWRITEBYTECODE: "1" };
     const { PATH: _path, ...withoutPath } = inherited;
     const { SYSTEMROOT: _root, ...accepted } = withoutPath;
+    const current = { PYTHONDONTWRITEBYTECODE: "1", HF_HUB_DISABLE_TELEMETRY: "1", AVE_INDEX_ALLOWED_ROOTS: "C:\\fixture" };
 
     it.each([
-      ["PATH", inherited, true, "\"PATH\" is reserved"],
+      ["PATH and SYSTEMROOT", inherited, true, "\"PATH\", \"SYSTEMROOT\" are reserved"],
       ["SYSTEMROOT", withoutPath, true, "\"SYSTEMROOT\" is reserved"],
       ["the data folder", accepted, true, "inside another live holder's writable root"],
       ["nothing", accepted, false, undefined],
+      ["nothing in its current form", current, false, undefined],
     ] as const)("refuses an older extension's request over %s", async (_name, env, writesData, reason) => {
       state.realAdmission = true;
       const child = await startPluginChild();

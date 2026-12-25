@@ -597,9 +597,6 @@ describe("git marketplace IPC boundary", () => {
     const checked = await invokeFileIpcHandler(handlers, channels.updatesCheck) as { ok: true; value: { running: boolean; discovery: { result: string }; packages: unknown[] } };
     expect(checked).toMatchObject({ ok: true, value: { running: false, discovery: { result: "ok" }, packages: [{ key: { name: "meeting" }, state: "manual" }] } });
     expect(service.discover).toHaveBeenCalledTimes(2);
-    // A refused worker names this update as the remedy.
-    const { isExtensionUpdateOffered } = await import("../../../marketplace/app/offered-updates.js");
-    expect([isExtensionUpdateOffered("meeting"), isExtensionUpdateOffered("notes")]).toEqual([true, false]);
     expect(JSON.parse(readFileSync(join(home, "marketplaces", "updates.json"), "utf8"))).toMatchObject({ version: 1, discovery: { result: "ok" } });
 
     for (const channel of [channels.updatesStatus, channels.updatesCheck]) {

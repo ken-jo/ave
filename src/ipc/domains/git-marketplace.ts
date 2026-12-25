@@ -18,7 +18,6 @@ import { createMarketplaceLogger } from "../../marketplace/log.js";
 import { getBootInstallNotice, getMarketplaceLifetime, setBootInstallNotice, takePendingGitMarketplaceLink } from "../../main/app-state.js";
 import { isPortablePluginName } from "../../shared/portable-plugin-name.js";
 import { queryDosDevice } from "../../main/windows-path-kind-launcher.js";
-import { recordOfferedUpdates } from "../../marketplace/app/offered-updates.js";
 import { marketplaceEvents, startMarketplaceBackground, whileRunning, type MarketplaceBackground } from "../../marketplace/app/background.js";
 import { revocationRegistry } from "../../plugins/revocation/revocation-registry.js";
 import type { RevocationFeed } from "../../marketplace/app/revocations.js";
@@ -905,10 +904,7 @@ export function registerGitMarketplaceHandlers(
         publishStatus: gated((status) => announce(deps, "bootstrap", status)),
         publishNotice: gated((notice) => announce(deps, "bootInstalls", notice)),
         publishUpdates: gated((updates) => announce(deps, "updates", updates)),
-        publishUpdateStatus: gated((status) => {
-          recordOfferedUpdates(status.packages);
-          announce(deps, "updateStatus", status);
-        }),
+        publishUpdateStatus: gated((status) => announce(deps, "updateStatus", status)),
         history: updateHistoryStore(join(home, "marketplaces", UPDATE_HISTORY_FILE)),
         onResume: (listener) => {
           power.on("resume", listener);

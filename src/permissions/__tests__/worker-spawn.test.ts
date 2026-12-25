@@ -55,6 +55,7 @@ import { __resetManagedChildProcessesForTest, assertProcessGroupReaperAvailable,
 
 // Module imports AFTER the mocks.
 import { __resetActiveWrappedWorkersForTest, runWithWindowsMxcWorkerParent, spawnWorker, type SpawnWorkerSpec, withWorkerCommand, WORKER_STATE_DIR_ENV } from "../worker-spawn.js";
+import { isMxcExtensionBackendSelected } from "../../sandbox/wrap-bundled-command.js";
 import { aveHome } from "../../shared/ave-home.js";
 import {
   resolveReviewerSandboxCapability,
@@ -294,7 +295,7 @@ describe("spawnWorker — launcher environment", () => {
     }
   });
 
-  it.each([["linux", "PATH"], ["win32", "PATH"], ["win32", "SYSTEMROOT"]] as const)("refuses on %s a request that names %s before the question", async (platform, name) => {
+  it.each([["linux", "PATH"], ["win32", "PATH"], ["win32", "Path"], ["win32", "SYSTEMROOT"], ["win32", "SystemRoot"]] as const)("refuses on %s a request that names %s before the question", async (platform, name) => {
     setProcessPlatform(platform);
     const { pluginId, ...request } = workerOptions({ env: { [name]: "inert-fixture" } });
     const launch = vi.fn();
@@ -304,6 +305,27 @@ describe("spawnWorker — launcher environment", () => {
     expect(launch).not.toHaveBeenCalled();
     await expect(spawnWorker({ ...request, pluginId })).rejects.toThrow(`"${name}" is reserved`);
     expect(spawnMock).not.toHaveBeenCalled();
+  });
+
+  it("names every variable at fault before the question, and no value", async () => {
+    setProcessPlatform("win32");
+    expect(isMxcExtensionBackendSelected()).toBe(false);
+    const { pluginId, ...request } = workerOptions({ env: { Path: "inert-fixture", TEMP: "inert-fixture", SYSTEMROOT: "inert-fixture" } });
+    const launch = vi.fn();
+    await expect(withWorkerCommand(pluginId, {}, request, launch)).rejects.toMatchObject({
+      code: "worker-not-launchable",
+      reason: 'Environment variables "Path", "SYSTEMROOT" are reserved for the launcher or not valid',
+    });
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("lets a request without the launcher's own variables through unchanged", async () => {
+    setProcessPlatform("win32");
+    const env = { PYTHONDONTWRITEBYTECODE: "1", HF_HUB_DISABLE_TELEMETRY: "1", AVE_INDEX_ALLOWED_ROOTS: "C:\\fixture" };
+    const { pluginId, ...request } = workerOptions({ env });
+    const launch = vi.fn(async () => "asked");
+    await expect(withWorkerCommand(pluginId, {}, request, launch as never)).resolves.toBe("asked");
+    expect(launch).toHaveBeenCalledWith(expect.objectContaining({ env }));
   });
 
   it.each(["Path", "systemroot", "WinDir", "systemdrive"])("reserves the Windows launcher key %s regardless of case", async name => {
