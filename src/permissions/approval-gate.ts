@@ -335,6 +335,8 @@ export interface ApprovalRequest {
   trustOrigin?: string;
   // OS-level execution sandbox SOT, surfaced to the approval dock so the user can see whether the tool will run under the OS sandbox (macOS Seatbelt / Linux bwrap) or with no isolation. Captured at request build time by the executor (and by ApprovalGate for non-tool approvals) from detectSandboxCapability; immutable thereafter. Typed as the canonical SandboxCapability (not a structural mirror) to keep the `platform: NodeJS.Platform` enum tight. Mirror declarations in the renderer type SHOULD use the same shape.
   sandboxCapability?: SandboxCapability;
+  // Display-only: the MCP server behind this call runs isolated right now. No grading reads it.
+  mcpServerIsolated?: true;
   // Renderer-safe, allowlist-only execution substrate snapshot for a host shell action. It intentionally contains no command, CWD, directory scope, approval binding, permit, nonce, or HMAC material.
   executionPlan?: HostShellExecutionPlanAuditProjection;
   readonly commandRoute?: CommandRoute;
