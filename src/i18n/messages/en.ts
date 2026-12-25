@@ -1563,6 +1563,7 @@ export const en = {
   "be_callTool.argumentsBesideName": "`{fields}` belong inside `arguments`, not beside `name`",
   "be_callTool.argumentsNotAnObject": "`arguments` must be an object",
   "be_callTool.argumentsDoNotFit": "{name} did not run, because its arguments do not fit: {errors}.",
+  "be_callTool.argumentsAgainstDefinition": "These arguments do not fit the definition earlier in this conversation: {errors}.",
   "be_callTool.definitionAbove": "Its definition stands earlier in this conversation.",
   "be_browserTools.executeWhen": "open and operate web pages in the browser: click, type, read, take a screenshot",
   "be_browserTools.searchWhen": "find how a browser_execute method is used",

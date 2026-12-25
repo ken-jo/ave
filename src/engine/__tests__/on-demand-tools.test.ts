@@ -12,6 +12,7 @@ import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js"
 import { EAGER_TOOL_EXPOSURE_CEILING } from "../../shared/tool-exposure-policy.js";
 import { turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { fakeLlmSettings } from "../../shared/__tests__/fake-llm-settings.js";
+import { answeringRequestAndWait } from "../../__tests__/support/answering-approval-gate.js";
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { makeTurnJournalStore, said, toolRound } from "./support/conversation-loop-fixtures.js";
 import { prepareMarkedToolResultsForWire } from "../wire-serialize.js";
@@ -69,7 +70,8 @@ function makeLoop(provider: LLMProvider, surface: Surface, opts: {
   toolRegistry.register(readTool("surface_act", {
     onDemand: { when: "act on the surface", searchWords: "화면 조작", shownInSession: () => surface.open },
     jsonSchema: { type: "object", required: ["row"], properties: { row: { type: "integer" } }, additionalProperties: false },
-    execute: async () => {
+    execute: async (input) => {
+      if (!Number.isInteger((input as { row?: unknown }).row)) return { output: "the row is not a number", isError: true };
       surface.executed += 1;
       return { output: "acted on the surface", isError: false };
     },
@@ -174,22 +176,35 @@ describe("a builtin that is held back", () => {
     sameList(provider);
   });
 
-  it("names the wrong field and brings the definition once, not each time", async () => {
+  it("brings the definition for a guess, and leaves the judgement to the tool once the model has read it", async () => {
     const surface = { open: false, executed: 0 };
     const provider = new RecordingProvider([
-      callOnDemand("one", "surface_act", { line: 3 }), callOnDemand("two", "surface_act", { row: "3" }), callOnDemand("three", "surface_act", { row: 3 }), said("done"),
+      callOnDemand("guess", "surface_act", { row: 1, line: 3 }), callOnDemand("fails", "surface_act", { row: "3" }), callOnDemand("runs", "surface_act", { row: 3, line: 3 }), said("done"),
     ]);
     const loop = makeLoop(provider, surface);
     await loop.runTurn("act", undefined, undefined, userKeyboardTurn());
     const results = loop.getHistory().getMessages().flatMap((row) => row.role === "tool_result" ? [row] : []);
     expect(results.map((row) => [row.toolName, row.isError === true])).toEqual([["surface_act", true], ["surface_act", true], ["surface_act", false]]);
-    expect(results[0]?.content).toContain("`row` is required");
+    expect(results[0]?.content).toContain("surface_act did not run");
     expect(results[0]?.content).toContain("`line` is not a field");
     expect(results[0]?.content).toContain('<tool-definition name="surface_act">');
-    expect(results[1]?.content).toContain("`row` must be integer");
-    expect(results[1]?.content).not.toContain("<tool-definition");
+    expect(results[1]?.content).toMatch(/^the row is not a number\n\n.*`row` must be integer\.$/);
+    expect(results[2]?.content).toContain("acted on the surface");
+    expect(results[2]?.content).not.toContain("do not fit");
     expect(surface.executed).toBe(1);
     sameList(provider);
+  });
+
+  it("refuses every guess of one round, and lets a call go on whose definition came with the open surface", async () => {
+    const wrong = (id: string) => callOnDemand(id, "surface_act", { row: 1, line: 3 });
+    for (const open of [false, true]) {
+      const surface = { open, executed: 0 };
+      const loop = makeLoop(new RecordingProvider([[...wrong("one").slice(0, 1), ...wrong("two")], said("done")]), surface);
+      await loop.runTurn("act", undefined, undefined, userKeyboardTurn());
+      expect(surface.executed).toBe(open ? 2 : 0);
+      const text = JSON.stringify(loop.getHistory().getMessages().filter((row) => row.role === "tool_result"));
+      expect(text.split("<tool-definition name").length - 1).toBe(open ? 0 : 1);
+    }
   });
 
   it.each<[string, Record<string, unknown>, number, string]>([
@@ -272,6 +287,18 @@ describe("a builtin that is held back", () => {
     await loop.runTurn("continue", undefined, undefined, { inputOrigin: "agent-message", approvalReasonPrefix: "[Sub-Agent: researcher]" });
     expect(requestAndWait).not.toHaveBeenCalled();
     expect(String(loop.getHistory().getMessages().find((row) => row.role === "tool_result")?.content)).not.toContain("cross-agent-approval");
+  });
+
+  it("asks on a turn from another agent when one of Ave's own tools and a server's tool both match", async () => {
+    const provider = new RecordingProvider([toolRound("look", TOOL_SEARCH_TOOL_NAME, { query: "surface" }), said("ok")]);
+    const loop = makeLoop(provider, { open: false, executed: 0 }, { approvalSurface: "interactive" });
+    for (let i = 0; i < EAGER_TOOL_EXPOSURE_CEILING; i++) loop.deps.toolRegistry.register(readTool(i === 0 ? "surface_server" : `lookup_${i}`, { source: "mcp", mcpServerId: "lookup" }));
+    const requestAndWait = answeringRequestAndWait(async ({ id }: { id: string }) => ({ requestId: id, choice: "allow-once" as const }));
+    loop.deps.approvalGate = { requestAndWait } as never;
+    await loop.runTurn("continue", undefined, undefined, { inputOrigin: "agent-message", approvalReasonPrefix: "[Sub-Agent: researcher]" });
+    expect(requestAndWait).toHaveBeenCalledOnce();
+    const answer = String(loop.getHistory().getMessages().find((row) => row.role === "tool_result")?.content);
+    for (const name of ["surface_act", "surface_server"]) expect(answer).toContain(name);
   });
 
   it("keeps signed thinking through a lookup, since the list it was signed with stays", async () => {

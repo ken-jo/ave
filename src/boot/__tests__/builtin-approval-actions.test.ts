@@ -4,6 +4,8 @@ import { bootstrapCoreServices } from "../services.js";
 import { SubAgentRunner, exactToolScope } from "../../engine/subagent-runner.js";
 import { makeSubagentLoopDeps, patchLoopProvider } from "../../engine/__tests__/support/subagent-loop-fixtures.js";
 import { workBoardOriginSessionId } from "../../shared/work-board-types.js";
+import { makeBasicConversationLoopDeps, said, toolRound } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { isUnattendedReadTool } from "../../tools/base.js";
 import { tmpdir } from "node:os";
@@ -49,12 +51,13 @@ async function registeredBuiltins() {
     userDataPath: tmpdir(), systemLocale: "en", isPackaged: false, followProxySetting: async (_source: unknown) => undefined,
   } as unknown as Parameters<typeof bootstrapCoreServices>[1]);
   const available = {};
+  const noWindow = { liveOriginSessionId: () => undefined, windowIdForHostedSession: () => null };
   registerBuiltinTools(registry, settingsService, {
     networkFetch: unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,
     getAskUserQuestionGate: () => undefined, getSubAgentRunner: () => undefined, emitAgentSpawn: vi.fn(),
     routinesStore: available, routineScheduleDeps: available, sessionTasksStore: available, sessionGoalStore: available,
     workflowTemplateStore: available,
-    agentProfileStore: available, terminalRead: available, terminalRun: available, browser: available,
+    agentProfileStore: available, terminalRead: noWindow, terminalRun: noWindow, browser: noWindow,
     getAgentSendRuntime: () => undefined, skillStore: available, emitSkillLoad: vi.fn(),
     skillOverlay: available, skillApprovalsStore: available, approvalGate: available,
     getMcpResourceAccess: () => undefined,
@@ -217,4 +220,28 @@ describe("builtins on demand", () => {
       expect(input).toEqual({ command: "Get-Date" });
     }
   });
+
+  // Stubbed services end most calls early; what a tool says up to there must be the same on both ways.
+  it("answers odd arguments through call_tool as a direct call does, once the definition was looked up", async () => {
+    const registry = await registeredBuiltins();
+    const { ConversationLoop } = await import("../../engine/conversation-loop.js");
+    const answers = async (name: string, inputs: Record<string, unknown>[], through: boolean) => {
+      const rounds = [toolRound("look", "tool_search", { query: name }),
+        ...inputs.map((input, index) => through ? toolRound(`odd-${index}`, "call_tool", { name, arguments: input }) : toolRound(`odd-${index}`, name, input)), said("done")];
+      patchLoopProvider({ vendor: "openai", async *streamTurn() { yield* rounds.shift() ?? []; } });
+      const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registry }));
+      await loop.runTurn("go", {}, undefined, userKeyboardTurn());
+      return loop.getHistory().getMessages().flatMap((row) => row.role === "tool_result" && row.toolUseId !== "look" ? [[row.isError === true, row.content]] : []);
+    };
+    for (const name of HELD) {
+      const schema = registry.findByName(name)?.toJsonSchema() as { properties?: Record<string, { type?: string }>; required?: string[] };
+      const usual = Object.fromEntries((schema.required ?? []).map((field) => [field, schema.properties?.[field]?.type === "array" ? [] : "x"]));
+      const inputs: Record<string, unknown>[] = [{ ...usual, notAField: 1 }, {}, ...Object.keys(schema.properties ?? {}).slice(0, 4).map((field) => ({ ...usual, [field]: null }))];
+      const direct = await answers(name, inputs, false);
+      const through = await answers(name, inputs, true);
+      expect(direct, name).toHaveLength(inputs.length);
+      const asDirect = through.map(([isError, content]) => [isError, String(content).replace(/\n\nThese arguments do not fit the definition earlier in this conversation: .*\.$/s, "")]);
+      expect(asDirect, name).toEqual(direct);
+    }
+  }, 120_000);
 });

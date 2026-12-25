@@ -329,7 +329,10 @@ function normalizeImportedMessage(message: GenericMessage): GenericMessage | nul
         role: "assistant",
         content: message.content,
         ...(message.thought !== undefined ? { thought: message.thought } : {}),
-        ...(message.toolCalls !== undefined ? { toolCalls: message.toolCalls } : {}),
+        ...(message.toolCalls !== undefined ? {
+          // A file from elsewhere could carry text in viaInput that only the provider would see; the call is rebuilt from `input`.
+          toolCalls: message.toolCalls.map(({ viaInput: _written, ...call }) => call),
+        } : {}),
       };
     case "tool_result":
       return {

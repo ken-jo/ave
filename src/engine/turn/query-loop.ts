@@ -1459,7 +1459,7 @@ export async function queryLoop(
 
       const { text: streamText, thought: thoughtContent, thinkingBlocks: roundThinkingBlocks, thoughtVendor, toolCalls: writtenToolCalls, stopReason } = stream;
       // From here on every reader sees the tool that was meant, never the one that passes the call on.
-      const { calls: pendingToolCalls, refusals: callRefusals } = forwardCalls(writtenToolCalls, offeredTools(), self.history.getMessages());
+      const { calls: pendingToolCalls, refusals: callRefusals, misfits } = forwardCalls(writtenToolCalls, offeredTools(), self.history.getMessages());
       recordSubscriptionRoundTelemetry(
         self, subscriptionUsage, subscriptionRuntime, stream, stopReason === "end_turn",
       );
@@ -1734,8 +1734,8 @@ export async function queryLoop(
         allToolCalls.push({ name: tc.name, input: tc.input, result: content });
         refusedToolCalls += 1;
         toolErrorsRun += 1;
-        // The model's own mistake, as when the named tool refuses its input.
-        if (tc.via !== undefined) bounds.stuckWatch?.toolResults([tc], [{ is_error: true }]);
+        // The model's own mistake. A call that goes on is counted by its own result.
+        if (tc.via !== undefined) bounds.stuckWatch?.toolResults([{ name: tc.name, input: tc.viaInput ?? tc.input }], [{ is_error: true }]);
         decide({ kind: "tool_call.not_passed_on", branch: tc.via === undefined ? "name" : "arguments", data: { round: roundIndex, tool: tc.name } });
       }
 
@@ -1971,11 +1971,13 @@ export async function queryLoop(
         const meta = directoryInstructions
           ? { ...withPointer, directoryInstructions: directoryInstructions.attached }
           : withPointer;
+        const misfit = tr.is_error === true && tr.refusedBeforeRun !== true ? misfits.get(tr.tool_use_id) : undefined;
+        const content = misfit === undefined ? tr.content : `${tr.content}\n\n${misfit}`;
         noteFirstBrowserResult(toolUse?.name, self.history.appendToolResult({
           role: "tool_result",
           toolUseId: tr.tool_use_id,
           toolName: toolUse?.name,
-          content: directoryInstructions ? `${tr.content}\n\n${directoryInstructions.text}` : tr.content,
+          content: directoryInstructions ? `${content}\n\n${directoryInstructions.text}` : content,
           ...(tr.is_error && { isError: true }),
           ...("image" in tr && tr.image ? { image: tr.image } : {}),
           ...(meta ? { meta } : {}),

@@ -26,10 +26,12 @@ export interface OfferedTools {
   definition: (name: string) => ToolSchemaEntry | undefined;
 }
 
-/** True when an earlier result still sends this definition; a summary or a cleared result takes it away. */
+/** True when an earlier result or turn context still sends this definition; a summary or a cleared result takes it away. */
 function definitionInView(name: string, messages: readonly GenericMessage[]): boolean {
-  return messages.some((row) => row.role === "tool_result" && toolResultContentReachesWire(row.meta)
-    && (row.toolName === TOOL_SEARCH_TOOL_NAME || row.isError === true) && row.content.includes(definitionStart(name)));
+  const start = definitionStart(name);
+  return messages.some((row) => row.meta?.hostParts?.some((part) => part.includes(start))
+    || row.role === "tool_result" && toolResultContentReachesWire(row.meta)
+      && (row.toolName === TOOL_SEARCH_TOOL_NAME || row.isError === true) && row.content.includes(start));
 }
 
 /** They stand in any sentence, and begin or sit in many tool names ("me" in "memory_delete"). */
@@ -182,6 +184,8 @@ export interface ForwardedCalls {
   calls: ToolCallBlock[];
   /** Why a call_tool cannot run, by call id. */
   refusals: ReadonlyMap<string, string>;
+  /** What does not fit the definition, by the id of a call that runs all the same; the model reads it if the call fails. */
+  misfits: ReadonlyMap<string, string>;
 }
 
 /**
@@ -190,12 +194,14 @@ export interface ForwardedCalls {
  */
 export function forwardCalls(calls: readonly ToolCallBlock[], offered: OfferedTools, messages: readonly GenericMessage[]): ForwardedCalls {
   const refusals = new Map<string, string>();
+  const misfits = new Map<string, string>();
   // A run that was not shown call_tool refuses it like any other tool it was not shown.
   const loaded = new Set(offered.loaded.map((tool) => tool.name));
-  if (!loaded.has(CALL_TOOL_NAME)) return { calls: [...calls], refusals };
+  if (!loaded.has(CALL_TOOL_NAME)) return { calls: [...calls], refusals, misfits };
   const given = new Set<string>();
   return {
     refusals,
+    misfits,
     calls: calls.map((call) => {
       if (call.name !== CALL_TOOL_NAME || call.invalidInput) return call;
       const name = typeof call.input.name === "string" ? call.input.name.trim() : "";
@@ -214,10 +220,15 @@ export function forwardCalls(calls: readonly ToolCallBlock[], offered: OfferedTo
       }
       const input = passedArguments(call.input.arguments);
       const beside = call.input.arguments === undefined ? Object.keys(call.input).filter((key) => key !== "name") : [];
-      const errors = beside.length > 0 ? [t("be_callTool.argumentsBesideName", { fields: beside.slice(0, MAX_INPUT_ERRORS).join("`, `") })]
-        : input === undefined ? [t("be_callTool.argumentsNotAnObject")] : definition ? inputErrors(definition, input) : [];
-      if (errors.length > 0) {
-        const inView = given.has(name) || definitionInView(name, messages);
+      const misplaced = beside.length > 0 ? t("be_callTool.argumentsBesideName", { fields: beside.slice(0, MAX_INPUT_ERRORS).join("`, `") })
+        : input === undefined ? t("be_callTool.argumentsNotAnObject") : undefined;
+      const errors = misplaced !== undefined ? [misplaced] : definition && input ? inputErrors(definition, input) : [];
+      const read = errors.length > 0 && definitionInView(name, messages);
+      if (read && misplaced === undefined) {
+        // The model has read the definition: the tool judges the call, as on a direct one. Without it, the arguments are a guess.
+        misfits.set(call.id, t("be_callTool.argumentsAgainstDefinition", { errors: errors.slice(0, MAX_INPUT_ERRORS).join("; ") }));
+      } else if (errors.length > 0) {
+        const inView = read || given.has(name);
         given.add(name);
         refusals.set(call.id, [
           t("be_callTool.argumentsDoNotFit", { name, errors: errors.slice(0, MAX_INPUT_ERRORS).join("; ") }),

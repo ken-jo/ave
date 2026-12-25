@@ -1565,6 +1565,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_callTool.argumentsBesideName": "`{fields}`은(는) `name` 옆이 아니라 `arguments` 안에 넣어야 합니다",
   "be_callTool.argumentsNotAnObject": "`arguments`는 객체여야 합니다",
   "be_callTool.argumentsDoNotFit": "인자가 맞지 않아 {name} 도구를 실행하지 않았습니다: {errors}.",
+  "be_callTool.argumentsAgainstDefinition": "이 인자는 대화 앞부분의 정의와 맞지 않습니다: {errors}.",
   "be_callTool.definitionAbove": "정의는 이 대화의 앞부분에 있습니다.",
   "be_browserTools.executeWhen": "브라우저에서 웹페이지 열고 조작하기: 클릭, 입력, 읽기, 화면 캡처",
   "be_browserTools.searchWhen": "browser_execute 메서드 사용법 찾기",
