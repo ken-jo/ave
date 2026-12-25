@@ -437,7 +437,7 @@ export interface McpInstallerDeps {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
     getConfigPath(): string;
     /** Saves the config, then connects; a failed connection keeps the config and says why. */
-    addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both"; approve?: (saved: McpServerConfig) => void }): Promise<{ connected: boolean; warning?: string }>;
+    addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both"; approve?: (saved: McpServerConfig) => void; requested?: boolean }): Promise<{ connected: boolean; warning?: string }>;
     /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
     removeConfig(id: string, recorded?: McpServerConfig): Promise<boolean | undefined>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
@@ -561,7 +561,7 @@ export class McpInstaller implements McpInstallerPort {
     const next = this.configFor(record);
     const keepIsolation = keptIsolation(previous, record);
     if (process.platform === "win32") {
-      const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, keepIsolation, afterSave, approve });
+      const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, keepIsolation, afterSave, approve, requested: approve !== undefined });
       return { warning: added.connected ? null : added.warning ?? "the server did not connect", restore: async () => {} };
     }
     const isolation = previous ? await this.deps.manager.removeConfig(previous.name, this.configFor(previous)) : undefined;
@@ -570,7 +570,7 @@ export class McpInstaller implements McpInstallerPort {
     };
     try {
       const added = await this.deps.manager.addConfig(
-        keepIsolation === "both" || keepIsolation === "on" && isolation ? withIsolationChoice(next, isolation) : next, { approve });
+        keepIsolation === "both" || keepIsolation === "on" && isolation ? withIsolationChoice(next, isolation) : next, { approve, requested: approve !== undefined });
       return { warning: added.connected ? null : added.warning ?? "the server did not connect", restore };
     } catch (error) {
       await restore();
@@ -617,6 +617,7 @@ export class McpInstaller implements McpInstallerPort {
           keepIsolation: keptIsolation(previous, record),
           packageRevision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(config, revision) },
           approve: approve && ((saved) => approve(saved, payload)),
+          requested: approve !== undefined,
         });
         return result.connected ? null : result.warning ?? "the server did not connect";
       };

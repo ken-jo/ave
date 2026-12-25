@@ -25,14 +25,14 @@ import { McpManager } from "../mcp-manager.js";
 import type { McpServerConfig } from "../types.js";
 import { userServerFingerprint } from "../user-server-trust.js";
 
-const { started } = vi.hoisted(() => ({ started: [] as McpServerConfig[] }));
+const { started, asked } = vi.hoisted(() => ({ started: [] as McpServerConfig[], asked: [] as unknown[] }));
 vi.mock("../mcp-client.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../mcp-client.js")>();
   class ProgramClient {
     private status = "disconnected";
     readonly isStdio = true;
     constructor(private readonly config: McpServerConfig) {}
-    async connect() { this.status = "connected"; started.push(this.config); }
+    async connect(_session?: unknown, options?: { requested?: boolean }) { this.status = "connected"; started.push(this.config); asked.push(options?.requested); }
     async disconnect() { this.status = "disconnected"; }
     setPublicationTargets() {}
     getState() { return { id: this.config.id, status: this.status, registeredTools: [] }; }
@@ -59,6 +59,7 @@ let server: Server | undefined;
 
 beforeEach(async () => {
   stored.clear();
+  asked.length = 0;
   started.length = 0;
   root = await mkdtemp(join(tmpdir(), "ave-mcp-install-"));
   if (process.platform === "win32") ({ home, close } = bootWindowsHomeDriftFixture(root));
@@ -138,6 +139,17 @@ describe("where the organization leaves the choice to the person", () => {
     await expect(trusted(manager)).resolves.toBe(true);
   });
 
+  it("gives a pressed install, update and paste the longer start of a person's request, and a start of Ave's own none", async () => {
+    const { installer } = open();
+    await installer.install(release("1.0.0"), { switchSource: false, press: press() });
+    await installer.install(release("2.0.0"), { switchSource: false, press: press(program("2.0.0"), program("1.0.0")) });
+    await installer.uninstall("notes", { removeData: true });
+    await installer.installUnbound("notes", program("1.0.0"), press());
+    expect(asked).toEqual([true, true, true]);
+    await open().manager.connectAll();
+    expect(asked.at(-1)).toBe(false);
+  });
+
   it("installs nothing that no press stands behind", async () => {
     const { installer } = open();
     expect(() => installer.admit("notes", program("1.0.0"))).toThrow(expect.objectContaining(refused("press-required")));
@@ -205,6 +217,7 @@ describe("where a policy file does not say that people may approve servers", () 
     const [saved] = await savedServers();
     if (!saved) throw new Error("Expected a saved server");
     expect([...stored.values()]).not.toContain(userServerFingerprint(saved));
+    expect(asked).toEqual([false, true]);
   });
 });
 
@@ -229,6 +242,7 @@ describe("a package that brings its own program", () => {
       expect([...stored.values()]).toContain(userServerFingerprint(saved));
       await expect(trusted(manager)).resolves.toBe(true);
     }
+    expect(asked).toEqual([true, true]);
     await expect(open().manager.connectAll()).resolves.toMatchObject({ connected: ["notes"] });
   });
 
