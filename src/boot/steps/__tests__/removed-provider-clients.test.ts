@@ -183,7 +183,7 @@ it("a finished turn's automatic memory note goes to no other provider after a re
   const restarted = await start(new SettingsService({ userDataPath: dir, encryption: repairTestEncryption }));
   restarted.finishTurn("I like green tea.");
   await restarted.capture.runOnIdle();
-  // Skill lessons are the memory work that waits on disk and is reviewed again after a start.
+  // Skill lessons are the memory work that waits on disk, so a start can review what an earlier run left.
   await expect(restarted.reviewer.review("skill-improvement", "{}")).rejects.toThrow();
   expect(sent).toEqual([]);
 });
