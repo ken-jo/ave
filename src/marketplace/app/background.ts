@@ -19,6 +19,7 @@ import {
   type UpdateStatusView,
 } from "../../shared/git-marketplace.js";
 import { isSkippedPackageUpdate, packageUpdateSkipKey, readSkippedPluginUpdates } from "../../shared/skipped-plugin-updates.js";
+import { PluginUpdateHeldError } from "../../plugins/plugin-update-held-error.js";
 import { isMarketplaceError, scrubMarketplaceErrorDetail } from "../errors.js";
 import { ApplyQueue, type ApplyItem, type ApplyOutcome } from "../updates/apply.js";
 import { classifyUpdate, requiresPackage, resolvePackageSwitch, resolveSourceSwitch, type AutoUpdateSettings, type UpdateClassification } from "../updates/eligibility.js";
@@ -91,6 +92,12 @@ function failureView(record: PackageUpdateRecord & { lastError: UpdateFailureRec
 
 interface QueuedUpdate extends ApplyItem {
   candidate: UpdateCandidate;
+}
+
+/** A running call or a slow worker start passes by itself and nothing was interrupted, so the refusal uses up no attempt. */
+function stillWorking(error: unknown): boolean {
+  const held = isMarketplaceError(error) ? error.cause : undefined;
+  return held instanceof PluginUpdateHeldError && held.reason !== "folder" && !held.stoppedWorker;
 }
 
 /** Unexpected pre-commit failures use unavailable; marketplace refusals retain their code and detail. */
@@ -219,6 +226,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
   /** Null until classification has read the policy and sources. */
   let context: AutoUpdateContext | null = null;
   const pendingApprovals = new Map<string, NonNullable<Extract<AppliedState, { state: "approval-pending" }>["pendingApproval"]>>();
+  /** Installed updates whose extension still starts. */
+  const starting = new Set<string>();
   /** Null until the first discovery finishes. */
   let reached: ReadonlySet<string> | null = null;
   /** Only reached sources are classified; other offers retain stale prior state. */
@@ -354,6 +363,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       listed.add(id);
     }
     for (const [id, record] of Object.entries(history.packages)) {
+      // Whether an extension that still starts needs the person is not known yet.
+      if (starting.has(id) && record.state !== "applied") continue;
       if (APPLIED_STATES.has(record.state) && !listed.has(id)) next.push(appliedView(id, record));
     }
     shown = next;
@@ -521,8 +532,36 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     return run;
   };
 
-  /** Recheck installed version and approval/runtime state; null if that version is gone. */
-  const settleApplied = async (id: string, record: PackageUpdateRecord): Promise<PackageUpdateRecord | null> => {
+  /** Settle an applied update once more when the start of its extension has ended. */
+  const settleStarted = async (id: string, ended: Promise<void>): Promise<void> => {
+    try {
+      await gate.work(() => ended);
+      // A running check writes the records it read before.
+      await gate.work(() => applying);
+      const record = history.packages[id];
+      const settled = record && APPLIED_STATES.has(record.state) ? await settleApplied(id, record, true) : null;
+      // It starts once more, and that start is waited for.
+      if (record && settled === record) return;
+      await commit(() => {
+        starting.delete(id);
+        // Another version of this package has its own record.
+        if (!record || !APPLIED_STATES.has(record.state) || history.packages[id]?.to !== record.to) return;
+        if (settled) history.packages[id] = settled;
+        else delete history.packages[id];
+      });
+      classifyShown();
+      publish();
+    } catch (error) {
+      starting.delete(id);
+      if (!(error instanceof SchedulerStopped)) log.warn(`marketplace could not read whether ${id} runs: ${errorMessage(error)}`);
+    }
+  };
+
+  /**
+   * Recheck installed version and approval/runtime state; null if that version is gone. While the extension starts, the
+   * record stays as it is: a quit or a failed start must still find what was stored.
+   */
+  const settleApplied = async (id: string, record: PackageUpdateRecord, startEnded = false): Promise<PackageUpdateRecord | null> => {
     const service = await gate.work(() => input.service());
     const settled = await gate.work(() => service.appliedState(parseUpdateRecordKey(id), record.to));
     if (!settled) {
@@ -531,7 +570,36 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
     }
     if (settled.state === "approval-pending" && settled.pendingApproval) pendingApprovals.set(id, settled.pendingApproval);
     else pendingApprovals.delete(id);
-    return { ...record, state: settled.state };
+    if (settled.state !== "starting") return { ...record, state: settled.state };
+    if (startEnded || !starting.has(id)) {
+      starting.add(id);
+      void settleStarted(id, settled.ended);
+    }
+    return record;
+  };
+
+  /** What an earlier start recorded about running says nothing about this one; sources are not needed to read it. */
+  const settleRecorded = async (): Promise<void> => {
+    const recorded = Object.entries(history.packages).filter(([, record]) => record.state === "applied-not-running");
+    const settled: { id: string; record: PackageUpdateRecord; next: PackageUpdateRecord | null }[] = [];
+    for (const [id, record] of recorded) {
+      try {
+        const next = await settleApplied(id, record);
+        if (next !== record) settled.push({ id, record, next });
+      } catch (error) {
+        if (error instanceof SchedulerStopped) throw error;
+        log.warn(`marketplace could not read whether ${id} runs: ${errorMessage(error)}`);
+      }
+    }
+    if (settled.length === 0) return;
+    await commit(() => {
+      for (const { id, record, next } of settled) {
+        // Written anew while the others were read.
+        if (history.packages[id] !== record) continue;
+        if (next) history.packages[id] = next;
+        else delete history.packages[id];
+      }
+    });
   };
 
   const runApplyCheck = async (): Promise<void> => {
@@ -630,8 +698,8 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
         await recheck();
         return;
       case "failed":
-        record = { ...base, state: "failed", attempts: attempts + 1, lastError: failureRecord(outcome.error, iso(now())) };
-        log.warn(`marketplace update of ${item.id} to ${candidate.to} failed (attempt ${attempts + 1}): ${errorMessage(outcome.error)}`);
+        record = { ...base, state: "failed", attempts: attempts + (stillWorking(outcome.error) ? 0 : 1), lastError: failureRecord(outcome.error, iso(now())) };
+        log.warn(`marketplace update of ${item.id} to ${candidate.to} failed (${record.attempts} attempts counted): ${errorMessage(outcome.error)}`);
         break;
       case "needs-review":
         // Consent deferral counts as neither a failure nor an attempt.
@@ -645,15 +713,17 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
       history.packages[item.id] = record;
     });
     if (APPLIED_STATES.has(record.state)) {
-      if (record.state === "approval-pending") {
+      if (record.state !== "applied") {
         try {
           const settledRecord = await settleApplied(item.id, record);
           if (settledRecord) await commit(() => {
             history.packages[item.id] = settledRecord;
           });
+          // Until its start has ended, an installed update is not announced as one that waits for a restart.
+          if (settledRecord && record.state === "applied-not-running") record = settledRecord === record ? { ...record, state: "applied" } : settledRecord;
         } catch (error) {
           if (error instanceof SchedulerStopped) return;
-          log.warn(`marketplace could not read the approvals of ${item.id}: ${errorMessage(error)}`);
+          log.warn(`marketplace could not read the state of ${item.id}: ${errorMessage(error)}`);
         }
       }
       announce(candidate, record.state as AutoUpdatedView["state"]);
@@ -745,6 +815,7 @@ export function startMarketplaceBackground(input: MarketplaceBackgroundInput): M
         const service = await gate.work(() => input.service());
         // Enforce persisted revocations before waiting for the network.
         await gate.work(() => service.enforceRevocations(gate.signal));
+        if (applyAtBoot) await settleRecorded();
         const discovered = discover();
         // The boot's apply check joins this discovery instead of starting another.
         if (applyAtBoot) applied = applyCheck();

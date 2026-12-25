@@ -45,6 +45,7 @@ import { withPluginInstallLock } from "../../plugins/install-lifecycle.js";
 import { readPayloadFiles } from "../../plugins/contribution-approval-digest.js";
 import { DEFAULT_MARKETPLACE_ARTIFACT_LIMITS } from "../../plugins/marketplace-artifact-limits.js";
 import { PluginArtifactStore } from "../../plugins/plugin-artifact-store.js";
+import { backgroundEffectSubject } from "../../plugins/plugin-background-effects.js";
 import { resolveUpdateCheckEnabled } from "../../plugins/update-detector.js";
 import { getAveAppVersion } from "../../shared/app-version.js";
 import { scrubDiagnosticSecrets } from "../../shared/dlp.js";
@@ -148,6 +149,8 @@ export function pluginInstaller(deps: IpcDeps, gated: ReturnType<typeof whileRun
       recordDigest: item.recordDigest,
     })),
     running: (name) => bundles().getActive(name) !== undefined,
+    switchedOff: (name) => !deps.pluginRuntime.isPluginEnabled(name),
+    pendingStart: (name) => deps.pluginRuntime.pendingPluginStart(name),
     backgroundWork: async (name, staged) => {
       const store = deps.pluginBackgroundEffects;
       const subject = await store?.currentSubject(name);
@@ -170,14 +173,18 @@ export function pluginInstaller(deps: IpcDeps, gated: ReturnType<typeof whileRun
           ...(options.signal ? { signal: options.signal } : {}),
           ...(options.assertConsent ? { assertConsent: options.assertConsent } : {}),
           ...(options.unattended ? { unattended: true } : {}),
+          ...(options.requiredByPolicy ? { requiredByPolicy: true } : {}),
           ...(options.reviewedDependencies ? { reviewedDependencies: options.reviewedDependencies } : {}),
-          activatePreparedArtifact: (prepared) => pluginRuntime.activatePreparedArtifact<string>(prepared),
+          activatePreparedArtifact: (prepared) => pluginRuntime.activatePreparedArtifact<string>({
+            ...prepared,
+            afterSwitchedOffCommit: () => deps.pluginBackgroundEffects?.moveTo(backgroundEffectSubject(prepared.manifest, prepared.registryEntry, true)),
+          }),
         });
         const install = () => backgroundConsent !== undefined && deps.pluginBackgroundEffects
           ? deps.pluginBackgroundEffects.withInstallConsent(pluginId, backgroundConsent, installPackage)
           : installPackage();
         const result = consents.length > 0 ? await bundles().withComponentConsents(pluginId, consents, install) : await install();
-        if (!pluginRuntime.listPluginIds().includes(result.pluginId)) {
+        if (!pluginRuntime.listPluginIds().includes(result.pluginId) && pluginRuntime.isPluginEnabled(result.pluginId)) {
           throw new Error(`atomic git install committed without active runtime: ${result.pluginId}`);
         }
         gated(() => {

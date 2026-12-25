@@ -16,7 +16,7 @@ import { resolveDependencies } from "../dependency-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
 import { raceWithTimeout } from "../../shared/abortable-deadline.js";
 import type { ValidateFunction } from "ajv";
-import { readPluginRegistry, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
+import { readPluginRegistry, repeatLockedRegistrySave, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
 import { isTrustedRegistryManifestPath } from "../registry-manifest-trust.js";
 import { createLogger } from "../../lib/logger.js";
 import { isDevModeUnlocked } from "../../boot/dev-flags.js";
@@ -29,6 +29,7 @@ import {
   type PluginRung,
 } from "../plugin-install-receipt.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { type PluginDeploymentGuard, assertDisableAllowed } from "../deployment-guard.js";
 import { pluginArtifactGenerationId } from "../plugin-artifact-identity.js";
@@ -49,7 +50,7 @@ import {
 } from "../process-entry.js";
 import { revocationRegistry } from "../revocation/revocation-registry.js";
 import { isPluginRuntimeDetachedOperationError, PluginRuntimeDetachedOperationError } from "./detached-operation.js";
-import { isCommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
+import { CommittedPluginGenerationPublicationError, isCommittedPluginGenerationPublicationError } from "../committed-generation-publication-error.js";
 import { ensurePluginDataDir, resolvePluginDataDir, resolveEntryPath, buildPluginContext, resolveRealEntryPath } from "./sandbox.js";
 import { buildMethodMap, declaredAppVisibleToolMethods } from "./plugin-loader.js";
 import { withPluginInstallLock, hasExclusivePluginLifecycleMutation, isPluginInstallLockHeld, withAllPluginInstallLocks, withResolvedPluginInstallLocks } from "../install-lifecycle.js";
@@ -64,7 +65,7 @@ import { assertPluginDirectoryReadBoundary, probeExtensionStart } from "../../pe
 import { backgroundEffectSubject } from "../plugin-background-effects.js";
 import { PluginDirectoryReadGrantError, type PluginDirectoryReadGrantPrincipal } from "../../permissions/plugin-directory-read-grant-types.js";
 import { readAveHomeInputSync } from "../../shared/ave-home-trust.js";
-import { capturePluginSandboxGrant, type ChosenSandboxGrant, createOutOfProcessPluginFactory, getMxcPluginRetirement, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs, wasEndedAtStopLimit } from "../isolation/out-of-process-plugin.js";
+import { capturePluginSandboxGrant, type ChosenSandboxGrant, connectionHostProtocol, createOutOfProcessPluginFactory, getMxcPluginRetirement, isPluginSandboxGrantCovered, PluginSandboxGrantError, pluginFactoryDeadlineMs, pluginStopBudgetMs, wasEndedAtStopLimit } from "../isolation/out-of-process-plugin.js";
 import { PluginChildTerminationUnverifiedError } from "../isolation/plugin-child-transport.js";
 import { bindPluginInstanceIntegrity, readPluginInstanceIntegrity, recordPluginFactoryIntegrity } from "../runtime-integrity-evidence.js";
 import { assertLocalExtensionStart, type LocalExtensionStartBinding } from "../plugin-contribution-trust.js";
@@ -82,6 +83,8 @@ import { runWithCeiling } from "../../tools/executor-ceiling.js";
 import { checkRuntimeAdmission } from "./runtime-admission.js";
 import type { FloatingDockErrorCode, ResolvedFloatingSurface } from "../../main/floating-dock.js";
 import type { InvocationOrigin } from "./origin-chain.js";
+import { PluginWorkerStarts } from "./worker-starts.js";
+import { PluginUpdateHeldError } from "../plugin-update-held-error.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 
@@ -207,6 +210,10 @@ interface PreparedArtifactRuntimeActivationInput<T> {
     PluginRegistryTrust
   >;
   approvedPluginAccess?: PluginAccessSpec;
+  /** The person switched this install off: commit the new version without starting it. */
+  switchedOff?: boolean;
+  /** Follow-up of a switched-off commit; its failure leaves the committed version in place. */
+  afterSwitchedOffCommit?(): void;
   durableCommit(): Promise<T>;
 }
 
@@ -220,6 +227,8 @@ export interface PluginHostApiIncarnation {
   registerDisposer(dispose: () => void): void;
   trackOperation<T>(operation: Promise<T>): Promise<T>;
   runConfigWrite?<T>(persist: () => Promise<T>): Promise<T>;
+  /** Start a worker that an update can hold back or end. */
+  runWorkerStart?: PluginWorkerStarts["run"];
   isActive(): boolean;
   isLifecycleHookActive(): boolean;
   /**
@@ -248,6 +257,8 @@ export interface PluginRuntimeOptions {
   ) => PluginHostApi;
   deploymentGuard?: PluginDeploymentGuard;
   installReceiptCacheRoot?: string;
+  /** The system this host runs on. */
+  platform?: NodeJS.Platform;
   auditLog?: (level: "info" | "warn" | "error", message: string, data?: unknown) => void;
   onMalformedCredentialSelector?: (pluginId: string) => void;
   /** Teardown callbacks must be idempotent because failed startup can invoke them after an earlier stop. */
@@ -1392,6 +1403,7 @@ abstract class PluginRuntimeState {
   ) => PluginHostApi;
   protected readonly deploymentGuard?: PluginDeploymentGuard;
   protected readonly installReceiptCacheRoot?: string;
+  protected readonly platform: NodeJS.Platform;
   protected readonly auditLog?: (level: "info" | "warn" | "error", message: string, data?: unknown) => void;
   protected readonly onMalformedCredentialSelector?: (pluginId: string) => void;
   protected readonly onDisable?: (pluginId: string) => void;
@@ -1592,6 +1604,9 @@ abstract class PluginRuntimeState {
   protected readonly confinedRestartClaims = new Map<string, string | null>();
   protected readonly configLockWaitControllers = new Map<string, AbortController>();
   private readonly configWritesByScope = new WeakMap<PluginLifecycleHookScope, PluginConfigWrites>();
+  /** Runs work that must wait for the locks of the operation that asks for it, not join them. */
+  protected readonly outsideOperations = AsyncLocalStorage.snapshot();
+  private readonly workerStartsByScope = new WeakMap<PluginLifecycleHookScope, PluginWorkerStarts>();
   protected readonly sandboxSettlementsByFactory = new WeakMap<RuntimePluginFactory, Promise<SandboxEnvelopeSettlement>>();
   protected wildcardConfigRevision = 0;
   private nextConfigRevision = 0;
@@ -1616,6 +1631,10 @@ abstract class PluginRuntimeState {
 
   protected configWritesFor(plugin: LoadedPlugin) {
     return plugin.lifecycleHookScope && this.configWritesByScope.get(plugin.lifecycleHookScope);
+  }
+
+  protected workerStartsFor(plugin: LoadedPlugin) {
+    return plugin.lifecycleHookScope && this.workerStartsByScope.get(plugin.lifecycleHookScope);
   }
 
   protected appliedConfigFor(plugin: LoadedPlugin | undefined) {
@@ -1852,6 +1871,7 @@ abstract class PluginRuntimeState {
     this.configStore = new ConfigOverrideStore(options.configOverrides ?? {});
     this.createHostApi = options.createHostApi;
     this.deploymentGuard = options.deploymentGuard;
+    this.platform = options.platform ?? process.platform;
     this.installReceiptCacheRoot = options.installReceiptCacheRoot
       ? resolve(options.installReceiptCacheRoot)
       : undefined;
@@ -2015,6 +2035,8 @@ abstract class PluginRuntimeState {
     const lifecycleHookScope: PluginLifecycleHookScope = { active: true, depth: 0 };
     const configWrites: PluginConfigWrites = { pending: new Set() };
     this.configWritesByScope.set(lifecycleHookScope, configWrites);
+    const workerStarts = new PluginWorkerStarts();
+    this.workerStartsByScope.set(lifecycleHookScope, workerStarts);
     let pending = true;
     let deactivate!: () => void;
     const forgetPending = () => {
@@ -2072,6 +2094,7 @@ abstract class PluginRuntimeState {
         void Promise.prototype.then.call(write, forget, forget);
         return write;
       },
+      runWorkerStart: (start) => workerStarts.run(start),
       isActive: () => active,
       isLifecycleHookActive: () =>
         lifecycleHookScope.active && lifecycleHookScope.depth > 0,
@@ -2181,6 +2204,23 @@ abstract class PluginRuntimeState {
       if (ownerId === pluginId) this.knownToolOwners.delete(toolName);
     }
     this.rememberToolOwners(pluginId, manifest);
+  }
+
+  /** Metadata only: the card and the switch need it, and nothing is admitted to run. */
+  protected rememberSwitchedOffPlugin(
+    manifest: PluginManifest,
+    installId: string | undefined,
+    approvedPluginAccess: PluginAccessSpec | undefined,
+  ): void {
+    const pluginId = manifest.id;
+    this.rememberPluginInstallAlias(pluginId, installId);
+    this.rememberPluginManifest(pluginId, manifest, approvedPluginAccess);
+    this.inactivePluginIds.add(pluginId);
+    this.disabledPluginIds.add(pluginId);
+    this.failedPluginIds.delete(pluginId);
+    this.failedPluginStubs.delete(pluginId);
+    this.loadFailureInfo.delete(pluginId);
+    this.lastAttemptRefusal.delete(pluginId);
   }
 
   protected rememberPluginInstallAlias(pluginId: string, alias: string | undefined): void {
@@ -3574,7 +3614,7 @@ abstract class PluginRuntimePublicationState extends PluginRuntimeState {
         this.lastAttemptRefusal.delete(pluginId);
         this.confinedRestartClaims.delete(pluginId);
         this.disabledPluginIds.delete(pluginId);
-        if (runtime.localCapture) this.inactivePluginIds.delete(pluginId);
+        this.inactivePluginIds.delete(pluginId);
         // Retain the live auth bridge; erase mutable state only for the exact predecessor generation.
         if (predecessorAuthKey !== undefined) {
           this.pluginAccountHashes.delete(predecessorAuthKey);
@@ -5003,7 +5043,48 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
   async activatePreparedArtifact<T>(
     input: PreparedArtifactRuntimeActivationInput<T>,
   ): Promise<CommittedPluginGeneration<T>> {
-    return this.activateArtifact(input);
+    return input.switchedOff ? this.commitSwitchedOffArtifact(input) : this.activateArtifact(input);
+  }
+
+  /** None of the new version's code runs here: its start, and what that needs, belong to the switch-on. */
+  private async commitSwitchedOffArtifact<T>(
+    input: PreparedArtifactRuntimeActivationInput<T>,
+  ): Promise<CommittedPluginGeneration<T>> {
+    const manifestDocument: unknown = JSON.parse(await readFile(resolve(input.pluginRoot, "plugin.json"), "utf8"));
+    const manifest = flattenAgentPluginsManifest(manifestDocument);
+    recordManifestDocument(manifest, manifestDocument);
+    if (manifest.id !== input.manifest.id || manifest.version !== input.manifest.version) {
+      throw new Error(`prepared artifact manifest identity changed for '${input.manifest.id}'`);
+    }
+    return this.withPreparedInstallIdentity(manifest.id, input.installId, async (installId) => {
+      this.assertPluginLifecycleAvailable(manifest.id);
+      const running = this.plugins.get(manifest.id);
+      if (running) {
+        throw new Error(running.localCapture
+          ? "Stop using the local build before changing the installed extension"
+          : `cannot update a switched-off plugin while a generation is active: ${manifest.id}`);
+      }
+      this.validatePreparedRegistryEntry(manifest, input.registryEntry, manifestDocument);
+      connectionHostProtocol(manifest);
+      const staged = await verifyInstallReceiptRaw(input.receiptRaw, installId, input.pluginRoot);
+      if (!staged.ok) {
+        throw new Error(`prepared artifact '${manifest.id}' receipt does not verify against its payload: ${staged.reason}`);
+      }
+      const result = await input.durableCommit();
+      const settled = Promise.resolve();
+      const committed = Object.freeze({ result, retirement: settled, completion: settled, retirementDeferred: false });
+      try {
+        this.rememberSwitchedOffPlugin(manifest, installId, input.approvedPluginAccess);
+        input.afterSwitchedOffCommit?.();
+        this.onRuntimeUpdated?.(manifest.id);
+      } catch (error) {
+        // The new files, receipt and registry entry are in place: nothing may be rolled back under them.
+        throw new CommittedPluginGenerationPublicationError(manifest.id, undefined, error, {
+          retired: settled, markDispatchReady: () => settled, markDispatchUnavailable: () => undefined,
+        }, committed);
+      }
+      return committed;
+    });
   }
 
   async activateLocalArtifact(input: LocalArtifactRuntimeActivationInput): Promise<CommittedPluginGeneration<void>> {
@@ -5079,6 +5160,48 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
       }
       await lifecycle.deactivate(pluginId);
     }));
+  }
+
+  /**
+   * On Windows a worker outside a container can hold the installed folder, so the old version's workers end before it moves.
+   * The old version itself keeps running until the new one is published; a refusal after its workers were stopped restarts it.
+   */
+  private async withWorkersEndedForUpdate<T>(pluginId: string, replace: () => Promise<T>): Promise<T> {
+    if (this.platform !== "win32") return replace();
+    const lifecycle = this.requireGenerationLifecycle("extension update");
+    const incumbent = this.plugins.get(pluginId);
+    const starts = incumbent && !this.usesNativeHolder(incumbent.confinement) ? this.workerStartsFor(incumbent) : undefined;
+    const generationId = lifecycle.getActive(pluginId)?.generationId;
+    // A call of the extension itself cannot wait for its own end.
+    if (!incumbent || !starts || !generationId || lifecycle.currentAdmissionGenerationId?.(pluginId)) return replace();
+    let resumeCalls: (() => void) | undefined;
+    let releaseStarts: ((refusal?: Error) => void) | undefined;
+    try {
+      if (!starts.idle) {
+        const calls = lifecycle.pauseRestartAdmission(pluginId, generationId, this.pluginRestartingError());
+        resumeCalls = calls.resume;
+        await raceWithTimeout(calls.drained, TOOL_TIMEOUT_POLICY.pluginRetirementDrainMs, () => new PluginUpdateHeldError("call"));
+      }
+      releaseStarts = starts.hold();
+      await starts.end(HOST_API_OPERATION_DRAIN_TIMEOUT_MS);
+      return await replace();
+    } finally {
+      const replaced = lifecycle.getActive(pluginId)?.generationId !== generationId;
+      releaseStarts?.(replaced ? this.pluginRestartingError() : undefined);
+      resumeCalls?.();
+      if (starts.stoppedAny && !replaced) {
+        // A worker start that waited goes on first, so that the restart does not cut it off.
+        void nextTurn().then(() => starts.settled()).then(() => this.bringWorkersBack(pluginId, incumbent))
+          .catch((error: unknown) => log.error(`${pluginId} restart after a refused update failed: ${errorMessage(error)}`));
+      }
+    }
+  }
+
+  /** An extension may start its workers only at its own start, so the kept version starts once more, after the refused update let go. */
+  private async bringWorkersBack(pluginId: string, incumbent: LoadedPlugin): Promise<void> {
+    if (this.plugins.get(pluginId) !== incumbent) return;
+    const result = await this.outsideOperations(() => this.restartPlugin(pluginId, { skipPreparation: true }));
+    if (result === "failed") log.error(`${pluginId} did not start again after a refused update`);
   }
 
   private async activateArtifact<T>(
@@ -5339,7 +5462,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
         let result: Awaited<ReturnType<typeof generationLifecycle.replaceRuntimeWithCommit<T>>>;
         let displacedRetirement: Promise<void>;
         try {
-          result = await generationLifecycle.replaceRuntimeWithCommit(
+          const replace = () => generationLifecycle.replaceRuntimeWithCommit(
             projection,
             input.receiptRaw,
             input.durableCommit,
@@ -5380,6 +5503,7 @@ abstract class PluginRuntimeCapabilityLifecycle extends PluginRuntimePublication
               commit();
             }),
           );
+          result = await (local || restoring ? replace() : this.withWorkersEndedForUpdate(manifest.id, replace));
           if (!local) this.configStore.setPrepared(manifest.id, candidateConfigOverride);
 
           // Clear blocked retry state only after durable commit and pointer publication; failed commits leave it retryable.
@@ -5821,18 +5945,7 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     }
     if (!plan.enabled) {
       pluginId = resources.pluginId = outcome.manifest.id;
-      this.rememberPluginInstallAlias(pluginId, plan.pluginIdHint);
-      this.rememberPluginManifest(
-        pluginId,
-        outcome.manifest,
-        outcome.approvedPluginAccess,
-      );
-      this.inactivePluginIds.add(pluginId);
-      this.disabledPluginIds.add(pluginId);
-      this.failedPluginIds.delete(pluginId);
-      this.failedPluginStubs.delete(pluginId);
-      this.loadFailureInfo.delete(pluginId);
-      this.lastAttemptRefusal.delete(pluginId);
+      this.rememberSwitchedOffPlugin(outcome.manifest, plan.pluginIdHint, outcome.approvedPluginAccess);
       logPluginLifecycle(
         "debug",
         { pluginId, phase: PluginPhase.LOAD_OK, reason: "inactive_pointer" },
@@ -6096,6 +6209,14 @@ abstract class PluginRuntimeLifecycle extends PluginRuntimeCapabilityLifecycle {
     const readiness = this.capabilityBlockedReadiness.get(canonicalPluginId);
     if (readiness) return readiness.promise;
     return super.waitForPluginReady(canonicalPluginId);
+  }
+
+  /** The start still in progress, settled when it ends, whatever its result; null when there is none. */
+  pendingPluginStart(pluginId: string): Promise<void> | null {
+    const canonicalId = this.resolveKnownPluginId(pluginId);
+    const ready = this.capabilityBlockedReadiness.get(canonicalId)?.promise
+      ?? (this.preparation.isPreparing(canonicalId) ? this.preparation.waitForReady(canonicalId) : null);
+    return ready ? ready.catch(() => undefined) : null;
   }
 
   protected async startLoadedPluginAtBoot(
@@ -7933,6 +8054,16 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
     });
   }
 
+  /**
+   * Save a kept switch-on that did not take place as off. Nobody repeats this save, so one locked registry file must not
+   * leave it on for the next start of Ave. The caller holds the install lock, which a new switch-on waits for. Quitting keeps it on.
+   */
+  private saveKeptEnableAsOff(pluginId: string): Promise<void> {
+    return repeatLockedRegistrySave(async () => {
+      if (!this.isShuttingDown()) await this.savePluginEnabled(this.getPluginInstallClaim(pluginId) ?? null, false);
+    });
+  }
+
   private async changePluginEnabled(
     pluginId: string, enabled: boolean, retirementOnly = false, kept?: { readonly enable: boolean },
   ): Promise<void> {
@@ -8199,7 +8330,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
               });
             } catch (error) {
               // The switch shows off after a refused start, so a start of Ave must not bring it back on. Quitting is no refusal.
-              if (savedOn && !persisted && !this.isShuttingDown()) await this.savePluginEnabled(installClaim, false);
+              if (savedOn && !persisted) await this.saveKeptEnableAsOff(canonicalPluginId);
               throw error;
             }
             this.inactivePluginIds.delete(canonicalPluginId);
@@ -8252,7 +8383,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
         await withPluginInstallLock(canonicalPluginId, async () => {
           if (!awaited.enable || this.isShuttingDown()) return;
           awaited.enable = false;
-          await this.savePluginEnabled(this.getPluginInstallClaim(canonicalPluginId) ?? null, false);
+          await this.saveKeptEnableAsOff(canonicalPluginId);
         });
         throw error;
       }).finally(() => {
