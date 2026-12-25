@@ -93,6 +93,8 @@ import {
   createShellPathCanonicalizer,
   findResolvedShellPathViolation,
   findShellPathPolicyViolation,
+  isGitSshRepository,
+  isNetworkUrlOperand,
   nativeArchiveWriteTargets,
   type FolderListings,
   protectedFilesFound,
@@ -4456,19 +4458,6 @@ function namesProviderPaths(name: string): boolean {
   return FILESYSTEM_COMMANDS.has(name) || bindsPowerShellProviderPaths(name);
 }
 
-const NETWORK_URL_OPERAND = /^(?:https?|wss?|ftps?):\/\/[^/\\?#\s]/i;
-
-const DOS_DEVICE_SEGMENT = /^(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(?:\..*)?$/i;
-
-// A network URL operand, left to the egress proxy, skips the path checks. Any command may still open it as a Win32 path
-// (`curl -o`, `tar -xf`): `cwd\https:\host\...`, which cannot be opened through its `scheme:` component unless a segment
-// collapses it. So a backslash, a segment Win32 collapses (all dots, or ending in a dot or space: `x./..` climbs too) and a
-// DOS device name keep the operand path-checked.
-function isNetworkUrlOperand(value: string): boolean {
-  if (!NETWORK_URL_OPERAND.test(value) || value.includes("\\")) return false;
-  return value.slice(value.indexOf("//") + 2).split(/[/?#]/).every((segment) => !/[. ]$/.test(segment) && !DOS_DEVICE_SEGMENT.test(segment));
-}
-
 const canonicalPowerShellTools = new WeakSet<object>();
 
 export function isCanonicalPowerShellTool(tool: unknown): tool is Tool & PowerShellTool {
@@ -5350,7 +5339,8 @@ function checkPowerShellAstPaths(
       return { kind: "dynamic-path", reason: "PowerShell New-Item link target is unresolved", candidate: command.text };
     }
     // The native archive grammar owns the archive programs' output options; pwsh passes each element as one argument.
-    const archive = nativeArchiveWriteTargets([command.name ?? "", ...command.arguments.slice(1).map(nativeArgumentWord)]);
+    const nativeWords = [command.name ?? "", ...command.arguments.slice(1).map(nativeArgumentWord)];
+    const archive = nativeArchiveWriteTargets(nativeWords);
     if (archive?.unresolved) return { kind: "dynamic-path", reason: `PowerShell ${archive.unresolved}`, candidate: command.text };
     for (const target of archive?.targets ?? []) {
       const violation = inspect({ kind: "literal", text: target, value: target }, "write"); if (violation) return violation;
@@ -5371,6 +5361,7 @@ function checkPowerShellAstPaths(
     for (let index = 1; index < command.arguments.length; index += 1) {
       if (nativeRoles?.nonPathIndices.includes(index)) continue;
       if (itemName?.indices.includes(index)) continue;
+      if (process.platform === "win32" && isGitSshRepository(nativeWords, index)) continue;
       const argument = command.arguments[index]!;
       if (argument.kind === "parameter" && argument.name.toLowerCase() === "literalpath" && FILESYSTEM_COMMANDS.has(name)) {
         const target = argument.argument ?? command.arguments[++index];

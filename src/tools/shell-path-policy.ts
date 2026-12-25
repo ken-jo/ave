@@ -1550,6 +1550,52 @@ const HARMLESS_GIT_OPTIONS = new Set(["--no-pager", "-P", "--no-optional-locks",
 // Variables through which git runs a program or reads other settings. The author's are none.
 const GIT_PROGRAM_VARIABLE = /^(?:GIT_(?!(?:(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)|TERMINAL_PROMPT|MERGE_AUTOEDIT)$)\w+|EDITOR|VISUAL|PAGER|SSH_ASKPASS|HOME|XDG_CONFIG_HOME)$/u;
 
+const NETWORK_URL_OPERAND = /^(?:https?|wss?|ftps?|ssh|git|git\+https|git\+ssh):\/\/(?!(?:[^/\\?#@]*@)?-)[^/\\?#\s]/i;
+const DOS_DEVICE_SEGMENT = /^(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)(?:\..*)?$/i;
+
+// Win32 collapses a segment of dots or one that ends in a dot or a space (`x./..` climbs too), and opens a device by its name.
+function keepsItsSegments(path: string): boolean {
+  return !path.includes("\\") && path.split(/[/?#]/).every((segment) => !/[. ]$/.test(segment) && !DOS_DEVICE_SEGMENT.test(segment));
+}
+
+// A network URL operand, left to the egress proxy, skips the path checks. Any command may still open it as a Win32 path
+// (`curl -o`, `tar -xf`): `cwd\https:\host\...`, which cannot be opened through its `scheme:` component unless a segment collapses it.
+export function isNetworkUrlOperand(value: string): boolean {
+  return NETWORK_URL_OPERAND.test(value) && keepsItsSegments(value.slice(value.indexOf("//") + 2));
+}
+
+const withGitFlags = (table: GitOptionTable, flags: readonly string[], short: GitOptionTable["short"]): GitOptionTable =>
+  ({ values: table.values, flags: [...table.flags, ...flags], short: { ...table.short, ...short } });
+// Commands whose first operand is another repository.
+const GIT_REMOTE_COMMANDS: Readonly<Record<string, GitOptionTable>> = {
+  clone: GIT_CLONE_OPTIONS,
+  fetch: withGitFlags(EVERYDAY_GIT.fetch!, ["force", "prune"], { f: "force", p: "prune" }),
+  pull: withGitFlags(EVERYDAY_GIT.pull!, ["force", "prune", "rebase"], { f: "force", p: "prune", r: "rebase" }),
+  push: withGitFlags(EVERYDAY_GIT.push!, ["force", "force-with-lease", "delete", "mirror", "prune"], { f: "force", d: "delete" }),
+  "ls-remote": { values: ["sort"], flags: ["heads", "branches", "tags", "refs", "quiet", "exit-code", "symref"], short: { h: "heads", b: "branches", t: "tags", q: "quiet" } },
+};
+// The same after the remote's name.
+const GIT_REMOTE_SUBCOMMANDS: Readonly<Record<string, GitOptionTable>> = {
+  add: { values: ["track", "master"], flags: ["fetch", "tags", "no-tags", "mirror"], short: { t: "track", m: "master", f: "fetch" } },
+  "set-url": { values: [], flags: ["push", "add"], short: {} },
+};
+const SSH_REPOSITORY = /^[\w.][\w.-]*@[a-z0-9][a-z0-9.-]*:([\w./~-]+)$/i;
+
+/** Whether `argv[index]` is a repository on another computer (`user@host:path`) where git reads one. Anywhere else the spelling can name a file stream. */
+export function isGitSshRepository(argv: readonly (string | undefined)[], index: number): boolean {
+  const path = SSH_REPOSITORY.exec(argv[index] ?? "")?.[1];
+  if (path === undefined || !keepsItsSegments(path) || !/^git(?:\.exe)?$/i.test(stripCommandPath(argv[0] ?? ""))) return false;
+  let start = 1;
+  while (argv[start] === "-C" || argv[start] === "-c" || HARMLESS_GIT_OPTIONS.has(argv[start] ?? "")) start += /^-c$/i.test(argv[start]!) ? 2 : 1;
+  const remote = argv[start] === "remote";
+  const table = remote ? GIT_REMOTE_SUBCOMMANDS[argv[start + 1] ?? ""] : GIT_REMOTE_COMMANDS[argv[start] ?? ""];
+  if (table === undefined) return false;
+  const first = start + (remote ? 2 : 1);
+  // The word is replaced by one no command holds, which shows whether git takes it as that operand.
+  const args = argv.slice(first).map((word, at) => at === index - first ? "\0" : word);
+  return parseGitOptions(args, table)?.operands[remote ? 1 : 0] === "\0";
+}
+
 /** Whether the command gave such a variable another value than the one it started with. */
 function setsGitProgramVariable(environment: EverydayGitFacts["environment"], started: EverydayGitFacts["environment"]): boolean {
   const nameOf = (name: string): string => process.platform === "win32" ? name.toUpperCase() : name;
@@ -2692,6 +2738,10 @@ function findShellPathPolicyViolationInDecision(
           const argument=knownArgv[index]!;
           if (evidence && argv[index] === undefined) continue;
           if(projectedSlots.nonPathIndices.has(index))continue;
+          // On Windows the address of another computer would read as a file stream. A program that reads or writes files keeps it as a path.
+          if (!evidence && process.platform === "win32" && (verb === "git" || effect === "write" && !["cp", "install", "rsync"].includes(verb))
+            && (isNetworkUrlOperand(argument) || isGitSshRepository(argv, index))
+            && !isUnknownWriteTarget(verb, index, argv, knownArgv, projectedSlots, words[index])) continue;
           // A URL in an opaque command is data; a proven output slot still names a filesystem target.
           if (evidence && !["curl", "wget"].includes(verb) && /^[a-z][a-z0-9+.-]*:\/\//iu.test(argument)
             && !isUnknownWriteTarget(verb, index, argv, knownArgv, projectedSlots, words[index])) continue;
