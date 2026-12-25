@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { createServer, type ServerResponse } from "node:http";
-import { expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import { browserCallText, modelToolCall } from "./browser-execute-call.js";
 import { buildLlmSettings, launchSeededElectron, settleSurfaceGuides, setWindowSize, teardownSeededElectron } from "./seeded-electron.js";
 import { browserHostIdentity, browserTargetId, inspectBrowserTarget } from "./browser-native-target.js";
 import { admitFixturePlugins } from "./admit-fixture-plugins.js";
+import { watchWindowsQuit } from "./windows-quit-watch.js";
 import { SUGGESTIONS_SESSION_ID } from "../../../src/shared/suggestions-session.js";
 
 export async function launchUiLayerFixture(width: number, options: {
@@ -249,6 +250,9 @@ export async function launchUiLayerFixture(width: number, options: {
       },
       close: async () => {
         completeHeldResponses();
+        // Temporary, until 2027-01-22: see windows-quit-watch.ts.
+        const app = ctx?.app;
+        if (app) watchWindowsQuit(() => app.process(), test.info().outputPath("quit-watch.txt"));
         if (ctx) await teardownSeededElectron(ctx);
         const closed = new Promise<void>(resolve => server.close(() => resolve()));
         server.closeAllConnections();
