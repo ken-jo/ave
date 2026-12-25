@@ -62,7 +62,7 @@ import { MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED } from ".
 import { assertServerCurrent, bindConfigRevision, normalizedServers } from "./server-config.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { isMcpServerWrapped } from "../permissions/sandbox-capability.js";
-import { userServerApproval, userServerFingerprint, userServerTrustSecretId, validMcpRoute, withIsolationChoice } from "./user-server-trust.js";
+import { userServerApproval, userServerFingerprint, userServerTrustSecretId, validMcpRoute, removedIsolationChoice, withIsolationChoice } from "./user-server-trust.js";
 import {
   deferExtensionStart, dropExtensionStart, isExtensionStartConsentRequired, mcpStdioStartIdentity, mcpStdioStartKey, type PendingExtensionStart,
 } from "../permissions/extension-start-consent.js";
@@ -2701,7 +2701,7 @@ export class McpManager {
     return this.governance.validateServer(config);
   }
 
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: boolean }): Promise<McpConfigMutationResult> {
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both" }): Promise<McpConfigMutationResult> {
     // IPC type casts do not validate runtime payloads.
     if (!config?.id || typeof config.id !== "string") {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.invalidServerId")}`);
@@ -2753,8 +2753,12 @@ export class McpManager {
           throw new Error(`[mcp-manager] ${t("be_mcpManager.serverIdAlreadyExists", { id: normalizedId })}`);
         }
         if (!exists && transaction?.replaceExisting) throw new Error("The previous MCP configuration is missing");
-        if (transaction?.keepIsolation) {
-          normalizedConfig = withIsolationChoice(normalizedConfig, previous?.sandboxEnabled);
+        if (transaction?.keepIsolation && previous) {
+          const selection = usesWindowsMcpSelection(this.configPath) ? await readMcpSelection(this.configPath) : undefined;
+          const recorded = selection !== undefined && Object.hasOwn(selection.packages, normalizedId)
+            && selectedMcpPackageMatchesLaunch(selection, previous);
+          const keepsOff = transaction.keepIsolation === "both" && recorded;
+          normalizedConfig = withIsolationChoice(normalizedConfig, previous.sandboxEnabled || keepsOff ? previous.sandboxEnabled : undefined);
           if (packageUpdate) {
             const { revision } = packageUpdate;
             packageUpdate = { id: normalizedId, revision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(normalizedConfig, revision) } };
@@ -2972,8 +2976,8 @@ export class McpManager {
   }
 
   /** Remove from the effective list, including legacy-backup entries, and write a new primary if needed. */
-  /** Resolves to the removed server's isolation choice. */
-  async removeConfig(serverId: string): Promise<boolean | undefined> {
+  /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
+  async removeConfig(serverId: string, recorded?: McpServerConfig): Promise<boolean | undefined> {
     this.assertConfigRecoverable();
     const previousRetirement = this.oauthRetirements.get(serverId) ?? 0;
     const retirement = previousRetirement + 1;
@@ -2996,7 +3000,7 @@ export class McpManager {
       const remove = async () => {
         const existing = await this.loadConfigForWrite();
         const removedConfig = existing.find((config) => config.id === serverId);
-        isolation = removedConfig?.sandboxEnabled;
+        isolation = removedConfig && removedIsolationChoice(removedConfig, recorded);
         const removedTrust = removedConfig ? await this.readUserServerTrust(removedConfig) : null;
         // Resolve credentials before rewriting config; invalid OAuth endpoints have no stored key.
         removedKey = removedConfig?.transport === "http" && removedConfig.auth === "oauth"

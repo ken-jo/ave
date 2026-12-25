@@ -437,9 +437,9 @@ export interface McpInstallerDeps {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
     getConfigPath(): string;
     /** Saves the config, then connects; a failed connection keeps the config and says why. */
-    addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: boolean }): Promise<{ connected: boolean; warning?: string }>;
-    /** Resolves to the removed server's isolation choice. */
-    removeConfig(id: string): Promise<boolean | undefined>;
+    addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both" }): Promise<{ connected: boolean; warning?: string }>;
+    /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
+    removeConfig(id: string, recorded?: McpServerConfig): Promise<boolean | undefined>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
     validateConfig(config: McpServerConfig): ValidationResult;
   };
@@ -447,9 +447,10 @@ export interface McpInstallerDeps {
   now?: () => Date;
 }
 
-/** The same name from another source is another package: the person's choices for the old one do not reach it. */
-function samePackage(previous: McpRecord | null, next: McpRecord): boolean {
-  return previous !== null && previous.origin?.sourceId === next.origin?.sourceId;
+/** The same name from another source is another package and gets no choice; without a source only the stricter one is safe. */
+function keptIsolation(previous: McpRecord | null, next: McpRecord): "on" | "both" | undefined {
+  if (!previous || previous.origin?.sourceId !== next.origin?.sourceId) return undefined;
+  return next.origin ? "both" : "on";
 }
 
 /** Zip entries whose mode carries an execute bit: the artifact store writes files without their mode. */
@@ -537,17 +538,18 @@ export class McpInstaller implements McpInstallerPort {
     afterSave: () => Promise<void>,
   ): Promise<{ warning: string | null; restore: () => Promise<void> }> {
     const next = this.configFor(record);
-    const keepIsolation = samePackage(previous, record);
+    const keepIsolation = keptIsolation(previous, record);
     if (process.platform === "win32") {
       const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, keepIsolation, afterSave });
       return { warning: added.connected ? null : added.warning ?? "the server did not connect", restore: async () => {} };
     }
-    const isolation = previous ? await this.deps.manager.removeConfig(previous.name) : undefined;
+    const isolation = previous ? await this.deps.manager.removeConfig(previous.name, this.configFor(previous)) : undefined;
     const restore = async () => {
       if (previous) await this.deps.manager.addConfig(withIsolationChoice(this.configFor(previous), isolation));
     };
     try {
-      const added = await this.deps.manager.addConfig(keepIsolation ? withIsolationChoice(next, isolation) : next);
+      const added = await this.deps.manager.addConfig(
+        keepIsolation === "both" || keepIsolation === "on" && isolation ? withIsolationChoice(next, isolation) : next);
       return { warning: added.connected ? null : added.warning ?? "the server did not connect", restore };
     } catch (error) {
       await restore();
@@ -579,7 +581,7 @@ export class McpInstaller implements McpInstallerPort {
         const revision = { record, payload };
         const result = await this.deps.manager.addConfig(config, {
           replaceExisting: previous !== null,
-          keepIsolation: samePackage(previous, record),
+          keepIsolation: keptIsolation(previous, record),
           packageRevision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(config, revision) },
         });
         return result.connected ? null : result.warning ?? "the server did not connect";
@@ -693,7 +695,7 @@ export class McpInstaller implements McpInstallerPort {
       const records = await readRecords(this.deps.recordsPath, this.configPath);
       const current = records.find((record) => record.name === name);
       if (!current) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `MCP server ${name} was not installed from the marketplace`);
-      const isolation = await this.deps.manager.removeConfig(name);
+      const isolation = await this.deps.manager.removeConfig(name, this.configFor(current));
       if (usesWindowsMcpSelection(this.configPath)) {
         const dataDir = this.dataDir(name);
         if (options.removeData) {

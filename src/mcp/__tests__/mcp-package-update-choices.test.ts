@@ -8,6 +8,7 @@ import { useConfigurationOwner as registerConfigurationOwner } from "../../__tes
 import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
 import { bootWindowsHomeDriftFixture } from "../../__tests__/support/windows-home-drift.js";
 import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
+import { writeAuthorityFileAtomicAtPath } from "../../main/storage/feature-namespace.js";
 import { McpInstaller } from "../../marketplace/app/mcp-installer.js";
 import type { ResolvedMcpServer } from "../../marketplace/resolve/mcp.js";
 import { __resetSandboxRequestedAtBootForTest, setPluginWorkerConfinementRequestedAtBoot } from "../../permissions/sandbox-capability.js";
@@ -150,4 +151,23 @@ it.each(["another source", "an uninstall and a new install"])("does not hand the
   else await installer.uninstall("notes", { removeData: false });
   await installer.install(next, { switchSource: true });
   expect(await savedServer()).not.toHaveProperty("sandboxEnabled");
+});
+
+it.each(choices)("hands a pasted server's isolation %s to the next paste of its name only when it is On", async (choice, saved) => {
+  const { manager, installer } = open();
+  await installer.installUnbound("notes", { transport: "stdio", command: process.execPath, args: ["first.js"] });
+  await choose(manager, choice);
+  await installer.installUnbound("notes", { transport: "stdio", command: process.execPath, args: ["second.js"] });
+  expect((await savedServer()).sandboxEnabled).toBe(saved || undefined);
+});
+
+it.each(choices)("hands isolation %s of a definition the package did not write to its update only when it is On", async (_choice, saved) => {
+  const { installer } = open();
+  await installer.install(release("1.0.0", "a"), { switchSource: false });
+  const path = join(home, "mcp", "servers.json");
+  const file = JSON.parse(await readFile(path, "utf8"));
+  file.servers[0] = { ...file.servers[0], args: ["another-program.js"], sandboxEnabled: saved };
+  await writeAuthorityFileAtomicAtPath(path, JSON.stringify(file));
+  await open().installer.install(release("2.0.0", "b"), { switchSource: false });
+  expect((await savedServer()).sandboxEnabled).toBe(saved || undefined);
 });

@@ -49,3 +49,10 @@ export function userServerApproval(config: McpServerConfig): McpServerApproval {
 export function withIsolationChoice(config: McpServerConfig, choice: boolean | undefined): McpServerConfig {
   return config.transport === "stdio" && choice !== undefined ? { ...config, sandboxEnabled: choice } : config;
 }
+
+/** Off was given to one program; a definition the install record did not write may name another. On is safe for any. */
+export function removedIsolationChoice(removed: McpServerConfig, recorded: McpServerConfig | undefined): boolean | undefined {
+  if (removed.sandboxEnabled !== false) return removed.sandboxEnabled;
+  const { sandboxEnabled: _off, ...definition } = removed;
+  return recorded && userServerFingerprint(definition) === userServerFingerprint(recorded) ? false : undefined;
+}
