@@ -49,7 +49,7 @@ import { withLocalityDecision } from "../../shared/local-path-io.js";
 import { isGrantPathWithin, outermostContainingRoots } from "../../permissions/os-sandbox.js";
 import { DependencyLaunchUnsupportedError, DependencySealMismatchError, ManagedPythonUnverifiedError, WorkerTransportUnsupportedError } from "../../permissions/mxc-extension-errors.js";
 import { WorkerControlFailedError } from "../../permissions/worker-stdio-control.js";
-import { WorkerAlreadyRunningError } from "../../permissions/worker-spawn.js";
+import { sanitizeWorkerDiagnostic, WorkerAlreadyRunningError } from "../../permissions/worker-spawn.js";
 import {
   HOSTAPI_PATH_CONTRACTS,
   HOST_PROTOCOL_NOTIFICATIONS,
@@ -1632,6 +1632,11 @@ export class HostApiDispatcher {
 
   private errorReply(id: JsonRpcRequestId, error: unknown, path?: HostApiPath): HostApiReply {
     const classified = classifyHostApiError(error);
+    // Only a worker launch: other host failures can name a person's files, addresses or tokens.
+    if (path === "spawnWorker" && classified.code === "host-internal") {
+      const cause = sanitizeWorkerDiagnostic(errorMessage(error)).replace(/\s+/gu, " ").slice(0, 300);
+      log.warn(`[host-api-dispatcher] worker launch failed: ${cause}`);
+    }
     const refusal = error instanceof HostApiBoundaryError ? error.detail?.reason : undefined;
     const reason = INVOCATION_REFUSALS.has(refusal) ? refusal as HostApiBudgetAudit["reason"] : undefined;
     this.budgets.deny(path ?? "<unknown>", classified.code,

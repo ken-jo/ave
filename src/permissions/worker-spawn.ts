@@ -516,7 +516,7 @@ async function spawnContainedWorker(
 const PRE_HELLO_STDERR_BYTES = 16 * 1024;
 const PRE_HELLO_DETAIL_BYTES = 4 * 1024;
 
-function sanitizeWorkerDiagnostic(text: string): string {
+export function sanitizeWorkerDiagnostic(text: string): string {
   // biome-ignore lint/suspicious/noControlCharactersInRegex: drop untrusted terminal controls before redaction.
   const plain = stripVTControlCharacters(text).replace(/\r\n/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, "");
   return redactHomePathsInText(maskSensitiveData(scrubDiagnosticSecrets(plain), { pii: true }).masked).trim();

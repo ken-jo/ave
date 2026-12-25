@@ -6,10 +6,21 @@ vi.mock("../../../shared/windows-path-facts.js", async original => (await import
 vi.mock("../../../shared/windows-configuration-handles.js", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationHandles(await original()));
 vi.mock("node:fs", async original => (await import("../../../__tests__/support/simulated-win32-drive.js")).simulatedConfigurationFs(await original()));
 
+const logged = vi.hoisted(() => ({ warnings: [] as string[] }));
+vi.mock("../../../lib/logger.js", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../../../lib/logger.js")>();
+  return {
+    ...original,
+    createLogger: (module: string) => module !== "host-api-dispatcher" ? original.createLogger(module)
+      : { ...original.createLogger(module), warn: (message: string) => { logged.warnings.push(message); } },
+  };
+});
 /** Exercise service marshalling through real child and host components, including bytes that cannot survive UTF-8. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { queryDriveIdentity } from "../../../shared/windows-drive-locality.js";
 import { setProcessPlatform } from "../../../__tests__/support/process-platform.js";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { registerWorkerOutputFlow, type WorkerOutputFlow } from "../../../permissions/worker-flow.js";
 import { frameMessage } from "../../../mcp/stdio-framing.js";
@@ -1117,6 +1128,28 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
     expect(worker.stopped()).toBe(1);
     expect(harness.host.openSubscriptionCount).toBe(0);
     expect(harness.child.openSubscriptionCount).toBe(0);
+  });
+
+  it("logs why a worker launch failed on the host only, as one redacted line", async () => {
+    const secret = "sk-abcdefghijklmnopqrstuvwxyz0123456789";
+    const failure = `refusing a container grant\r\n\u001b[31mat ${join(homedir(), "Notes")} ${secret} ${"x ".repeat(400)}`;
+    const harness = await createServiceHarness({
+      spawnWorker: async () => { throw new Error(failure); },
+      hostFetch: async () => { throw new Error("private address"); },
+    });
+    logged.warnings.length = 0;
+
+    await expect(harness.child.hostApi.spawnWorker?.({ workerId: "w", control: "output-only-v1", command: "true" }))
+      .rejects.toMatchObject({ code: "host-internal", message: "Host request failed." });
+    await expect(harness.child.hostApi.hostFetch?.("https://example.com/")).rejects.toMatchObject({ code: "host-internal" });
+
+    expect(logged.warnings).toHaveLength(1);
+    const line = logged.warnings.join("");
+    expect(line).toContain("worker launch failed: refusing a container grant at ");
+    expect(line).not.toMatch(/\p{Cc}/u);
+    expect(line).not.toContain(homedir());
+    expect(line).not.toContain(secret);
+    expect(line.length).toBeLessThan(360);
   });
 
   it("drops unlistened live output after handoff without changing exit status", async () => {
