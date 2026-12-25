@@ -59,6 +59,17 @@ export interface SubscriptionUsageTelemetry {
   readonly contextWindow?: number;
 }
 
+/**
+ * The provider's own count of the whole input of one request, cached tokens included. It says how full the context is, and is kept apart
+ * from usage: a runtime that Ave ends at a tool call has stated the input by then, but not the output.
+ */
+export interface SubscriptionContextReport {
+  /** The model that answered. */
+  readonly model: string;
+  readonly inputTokens: number;
+  readonly contextWindow?: number;
+}
+
 const SUBSCRIPTION_USAGE_TELEMETRY_KEYS = new Set([
   "provider",
   "model",

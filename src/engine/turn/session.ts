@@ -133,6 +133,7 @@ function applyFreshSessionState(
   self.compactNum = 0;
   self.toolResultClearArmedAbove = 0;
   self.cutOffCompaction = undefined;
+  self.ineffectiveCompaction = undefined;
   self.rememberCachedChatRequest(undefined);
   self.lastCompactionTurn = undefined;
   self.promptCacheWarmUntil = undefined;
@@ -442,6 +443,7 @@ async function loadHeldSession(
     self.turnAdditionalDirectories = [];
     self.toolResultClearArmedAbove = 0;
     self.cutOffCompaction = undefined;
+    self.ineffectiveCompaction = undefined;
     self.rememberCachedChatRequest(undefined);
     self.lastCompactionTurn = undefined;
     self.promptCacheWarmUntil = undefined;

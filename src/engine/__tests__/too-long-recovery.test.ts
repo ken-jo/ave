@@ -231,3 +231,32 @@ describe("a request the provider refuses as too long", () => {
     expect(events).toEqual(["started", "shortened"]);
   });
 });
+
+describe("a fixed part over the threshold", () => {
+  // The instructions alone are about 85,000 tokens; gpt-4o shortens at 78,400.
+  const FIXED = "rule ".repeat(68_000);
+  const systemPromptBuilder = { build: () => FIXED, setActiveRolePrompt: vi.fn() } as unknown as ConversationLoopDeps["systemPromptBuilder"];
+
+  it("is shortened once, and again only after the conversation grew by a quarter of the threshold", async () => {
+    const provider = new SizeLimitedProvider(Number.POSITIVE_INFINITY);
+    const { loop, run, events } = await setup(provider, { deps: { systemPromptBuilder } });
+    for (let turn = 0; turn < 5; turn += 1) expect((await run()).stopReason).toBe("end_turn");
+    expect(events).toEqual(["started", "shortened"]);
+
+    loop.getHistory().append({ role: "assistant", content: "text ".repeat(16_000) });
+    await run();
+    expect(events.filter((event) => event === "started")).toHaveLength(2);
+    expect(provider.requests).toHaveLength(6);
+  });
+
+  it("is still shortened when the provider refuses it while it is held", async () => {
+    const provider = new SizeLimitedProvider(Number.POSITIVE_INFINITY);
+    const { run, events } = await setup(provider, { deps: { systemPromptBuilder } });
+    await run();
+    await run();
+    expect(events).toEqual(["started", "shortened"]);
+    vi.spyOn(provider, "streamTurn").mockImplementationOnce(async function* () { yield TOO_LONG; });
+    await run();
+    expect(events.filter((event) => event === "started")).toHaveLength(2);
+  });
+});

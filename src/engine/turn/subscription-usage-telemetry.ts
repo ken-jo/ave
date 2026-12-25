@@ -10,7 +10,7 @@ import type { StreamCollectResult } from "./stream-collector.js";
 
 type CompletedSubscriptionRound = Pick<
   Extract<StreamCollectResult, { kind: "ok" }>,
-  "text" | "thought" | "thinkingBlocks" | "toolCalls" | "subscriptionUsage"
+  "text" | "thought" | "thinkingBlocks" | "toolCalls" | "subscriptionUsage" | "subscriptionContext"
 >;
 
 export interface SubscriptionUsageCollector {
@@ -22,14 +22,14 @@ export interface SubscriptionUsageCollector {
   readonly values: SubscriptionUsageTelemetry[];
 }
 
-// Only terminal subscription provider reports may calibrate these context fields.
+// Only a provider's own count may calibrate these context fields.
 export interface SubscriptionContextTelemetryTarget {
   readonly lastRoundInputProjection: { readonly totalTokens: number } | null;
   lastRoundProviderInputTokens: number;
   lastContextInputTokens: number;
   lastContextInputProjectionTokens: number;
   lastReportedSubscriptionContextWindow: {
-    readonly provider: "codex";
+    readonly provider: SubscriptionChatRuntimeSelection["provider"];
     readonly model: string;
     readonly contextWindow: number;
   } | null;
@@ -91,7 +91,10 @@ export function createSubscriptionUsageCollector(): SubscriptionUsageCollector {
   };
 }
 
-// Reset the baseline each stream; only terminal provider reports calibrate context, not local telemetry.
+/**
+ * Records usage, and takes the provider's count of the context: from a runtime's context report on any round, or from Codex usage on the
+ * last one. A local estimate never calibrates.
+ */
 export function recordSubscriptionRoundTelemetry(
   target: SubscriptionContextTelemetryTarget,
   collector: SubscriptionUsageCollector,
@@ -104,21 +107,19 @@ export function recordSubscriptionRoundTelemetry(
     stream,
     target.lastRoundInputProjection?.totalTokens ?? 0,
   );
-  if (
-    !isTerminal
-    || usage?.provider !== "codex"
-    || usage.source !== "provider-reported"
-  ) return;
+  const context = stream.subscriptionContext
+    ?? (isTerminal && usage?.provider === "codex" && usage.source === "provider-reported" ? usage : undefined);
+  if (!runtime || !context || context.inputTokens <= 0) return;
 
-  target.lastRoundProviderInputTokens = usage.inputTokens;
-  target.lastContextInputTokens = usage.inputTokens;
+  target.lastRoundProviderInputTokens = context.inputTokens;
+  target.lastContextInputTokens = context.inputTokens;
   target.lastContextInputProjectionTokens =
     target.lastRoundInputProjection?.totalTokens ?? 0;
-  if (usage.contextWindow !== undefined) {
+  if (context.contextWindow !== undefined) {
     target.lastReportedSubscriptionContextWindow = {
-      provider: "codex",
-      model: usage.model,
-      contextWindow: usage.contextWindow,
+      provider: runtime.provider,
+      model: context.model,
+      contextWindow: context.contextWindow,
     };
   }
 }

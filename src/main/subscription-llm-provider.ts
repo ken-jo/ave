@@ -608,6 +608,7 @@ export class SubscriptionLlmProvider implements LLMProvider {
             type: "message_complete",
             stopReason: event.stopReason,
             ...(subscriptionUsage ? { subscriptionUsage } : {}),
+            ...(event.subscriptionContext ? { subscriptionContext: event.subscriptionContext } : {}),
           };
           continue;
         }

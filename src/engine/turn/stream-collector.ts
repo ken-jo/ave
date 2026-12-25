@@ -13,6 +13,7 @@ import { isValidToolUseId } from "../../shared/tool-use-id.js";
 import type { LLMSettings } from "../../data/settings-store.js";
 import {
   normalizeSubscriptionUsageTelemetry,
+  type SubscriptionContextReport,
   type SubscriptionUsageTelemetry,
 } from "../../shared/subscription-runtime.js";
 import { providerMatchesActiveChatRuntime } from "./provider.js";
@@ -78,6 +79,7 @@ export type StreamCollectResult =
       stopReason: "end_turn" | "tool_use" | "max_tokens";
       usage?: TokenUsage;
       subscriptionUsage?: SubscriptionUsageTelemetry;
+      subscriptionContext?: SubscriptionContextReport;
     }
 
   | { kind: "interrupted"; text: string }
@@ -146,6 +148,7 @@ export async function collectRoundStream(
   let stopReason: "end_turn" | "tool_use" | "max_tokens" = "end_turn";
   let usage: TokenUsage | undefined;
   let subscriptionUsage: SubscriptionUsageTelemetry | undefined;
+  let subscriptionContext: SubscriptionContextReport | undefined;
   let sawMessageComplete = false;
 
   const wireMessages = prepareMarkedToolResultsForWire(messages);
@@ -241,6 +244,7 @@ export async function collectRoundStream(
           }
           thoughtVendor = event.thoughtVendor;
           if (event.usage) usage = event.usage;
+          subscriptionContext = event.subscriptionContext;
           if (event.subscriptionUsage) {
             subscriptionUsage = normalizeSubscriptionUsageTelemetry(event.subscriptionUsage);
           }
@@ -373,5 +377,6 @@ export async function collectRoundStream(
     stopReason,
     usage,
     ...(subscriptionUsage ? { subscriptionUsage } : {}),
+    ...(subscriptionContext ? { subscriptionContext } : {}),
   };
 }

@@ -50,6 +50,7 @@ import { createDlpSafeUuid } from "../shared/dlp-safe-id.js";
 import { createStepTracer, type ConversationTracer } from "./telemetry/tracing.js";
 import { t } from "../i18n/index.js";
 import { resolveContextWindowForRoute } from "../shared/context-budget.js";
+import type { SubscriptionChatRuntimeSelection } from "../shared/subscription-runtime.js";
 import { compactionModelSelection } from "../shared/compaction-model.js";
 import { conversationLlmSettings, conversationModelOverride, llmSettingsForRoute } from "./conversation-route.js";
 import type { ModelPick } from "../shared/orchestrator.js";
@@ -239,9 +240,9 @@ export class ConversationLoop {
   cumulativeUsage: TokenUsage = { inputTokens: 0, outputTokens: 0 };
 
   lastRoundProviderInputTokens = 0;
-  /** Latest exact Codex context window, kept only for the matching runtime model. */
+  /** Latest context window a subscription runtime stated, used only for the runtime and model it names. */
   lastReportedSubscriptionContextWindow: {
-    readonly provider: "codex";
+    readonly provider: SubscriptionChatRuntimeSelection["provider"];
     readonly model: string;
     readonly contextWindow: number;
   } | null = null;
@@ -277,6 +278,8 @@ export class ConversationLoop {
   toolResultClearArmedAbove = 0;
   /** After an automatic summary that was cut off with nothing to keep: the summarizer, and the request size to try it again at. */
   cutOffCompaction: { summarizer: string; armedAbove: number } | undefined;
+  /** After an automatic shortening that left the request over the threshold: the route, and the estimate to shorten again at. */
+  ineffectiveCompaction: { identity: string; armedAbove: number } | undefined;
   /** The last chat request the provider reported serving or writing from its prompt cache (see CachedChatRequest). Set
    * through rememberCachedChatRequest, which lets it go once the cache it proves has lapsed. */
   lastCachedChatRequest: CachedChatRequest | undefined;

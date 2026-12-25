@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { TextDecoder } from "node:util";
 import type { StreamEvent, ToolSchema } from "../engine/llm/types.js";
 import { JsonLineReader } from "../lib/json-line-reader.js";
-import { CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID, type ClaudeCodeSubscriptionErrorCode } from "../shared/claude-code-subscription.js";
+import { CLAUDE_CODE_MAX_PROMPT_BYTES, CLAUDE_CODE_SUBSCRIPTION_PROVIDER_ID, type ClaudeCodeSubscriptionErrorCode } from "../shared/claude-code-subscription.js";
 import { TOOL_TIMEOUT_POLICY } from "../shared/tool-timeout-policy.js";
 import {
   ClaudeCodeSubscriptionError,
@@ -19,7 +19,6 @@ import {
 } from "./claude-code-subscription-client.js";
 import {
   CLAUDE_CODE_MAX_OUTPUT_BYTES,
-  CLAUDE_CODE_MAX_PROMPT_BYTES,
   CLAUDE_CODE_MCP_SERVER_NAME,
   claudeCodePrintArgs,
   ClaudeCodeStream,
@@ -152,6 +151,9 @@ export class ClaudeCodeConversationRuntime {
       assertActive();
       const toolNames = claudeCodeMcpToolNames(bridge.tools);
       const stream = new ClaudeCodeStream(toolNames, this.options.onPlanUsage);
+      const completed = (stopReason: "tool_use" | "end_turn" | "max_tokens"): StreamEvent => ({
+        type: "message_complete", stopReason, ...(stream.context ? { subscriptionContext: stream.context } : {}),
+      });
       bridge.setHandler((call) => {
         if (!stream.initialized || toolBoundary || failure || ended || this.stopped || signal?.aborted) throw operationFailed();
         stream.acceptHostCall();
@@ -159,7 +161,7 @@ export class ClaudeCodeConversationRuntime {
         boundaryTask = setImmediate(() => {
           if (failure || ended || this.stopped || signal?.aborted) return;
           push({ type: "tool_call", id: call.id, name: call.name, input: call.input });
-          push({ type: "message_complete", stopReason: "tool_use" });
+          push(completed("tool_use"));
           if (failure) return;
           ended = true;
           queue.finish();
@@ -245,7 +247,7 @@ export class ClaudeCodeConversationRuntime {
           }
           if (toolBoundary) return;
           stream.assertComplete();
-          push({ type: "message_complete", stopReason: stream.stopReason });
+          push(completed(stream.stopReason));
           ended = true;
           queue.finish();
         } catch (error) { fail(error instanceof ClaudeCodeSubscriptionError ? error : streamFailure(error)); }
