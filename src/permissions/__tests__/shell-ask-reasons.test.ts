@@ -1,0 +1,69 @@
+import "../../__tests__/support/trusted-powershell.js";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { checkShellPermission } from "../../__tests__/support/permission-lane.js";
+import type { ShellRuleDialect } from "../../shared/permissions-events.js";
+import { approvalReasonFields } from "../approval-gate.js";
+import { PermissionManager } from "../permission-manager.js";
+
+let cwd: string;
+let manager: PermissionManager;
+beforeEach(() => {
+  cwd = realpathSync(mkdtempSync(join(tmpdir(), "shell-ask-reasons-")));
+  vi.stubEnv("AVE_HOME", join(cwd, "state"));
+  manager = new PermissionManager(join(cwd, "permissions.json"));
+  manager.setMode("strict");
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  rmSync(cwd, { recursive: true, force: true });
+});
+
+function fieldsFor(dialect: ShellRuleDialect, command: string) {
+  const result = checkShellPermission(manager, cwd, "11111111-1111-4111-8111-111111111111", command, dialect, true, false);
+  expect(result.decision).toBe("ask");
+  return approvalReasonFields(result, { fileTarget: false, shell: true });
+}
+
+describe("what a shell card says about why it asks", () => {
+  it.each([["bash", "cat .env"], ["powershell", "Get-Content .env"]] as const)("names the secret file of %s %s", (dialect, command) => {
+    const fields = fieldsFor(dialect, command);
+    expect(fields).toMatchObject({ reasonCode: "secret-read", shellReasons: [{ code: "secret-read", name: expect.stringMatching(/[\\/]\.env$/u) }] });
+    // The risk level reads `reasonDetail.secretPattern`; the reason must not change it.
+    expect(fields.reasonDetail).toBeUndefined();
+  });
+
+  it("names the secret file, not an ordinary one read beside it", () => {
+    expect(fieldsFor("bash", "cat notes.txt .env").shellReasons).toEqual([{ code: "secret-read", name: expect.stringMatching(/[\\/]\.env$/u) }]);
+  });
+
+  it.each([
+    ["bash", "rm .git/hooks/pre-commit", ".git/hooks"],
+    ["bash", "echo x > .git/config", ".git/config"],
+    ["powershell", "Remove-Item .git/hooks/pre-commit", ".git/hooks"],
+    ["bash", "rm .npmrc", ".npmrc"],
+  ] as const)("names the protected place of %s %s", (dialect, command, name) => {
+    expect(fieldsFor(dialect, command)).toMatchObject({ reasonCode: "protected-path", shellReasons: [{ code: "protected-path", name }] });
+  });
+
+  it.each([["bash", "rm *.txt"], ["powershell", "Remove-Item *.txt"]] as const)("says that the target of %s %s is not certain", (dialect, command) => {
+    expect(fieldsFor(dialect, command)).toMatchObject({ reasonCode: "protected-path", shellReasons: [{ code: "uncertain-target" }] });
+  });
+
+  it("says that Remove-PSDrive can remove a drive", () => {
+    expect(fieldsFor("powershell", "Remove-PSDrive Z").shellReasons).toEqual([{ code: "drive-removal" }]);
+  });
+
+  it("says that a command leaves the project folder, also on its folder card", () => {
+    const result = { reasonCode: "project-escape", pipelineRequest: { floor: { code: "project-escape" as const, reason: "The shell target escapes the project boundary." } } };
+    for (const folderCard of [undefined, true] as const) {
+      expect(approvalReasonFields(result, { fileTarget: false, shell: true, folderCard })).toEqual({ reasonCode: "project-escape", shellReasons: [{ code: "project-escape" }] });
+    }
+  });
+
+  it("adds no reason to a command that asks for none of these", () => {
+    expect(fieldsFor("bash", "npm test")).not.toHaveProperty("shellReasons");
+  });
+});

@@ -73,7 +73,8 @@ import type { FloorSessionGrant } from "./permission-manager.js";
 
 import { isWindowsNetworkOrDevicePath } from "../shared/windows-path-spelling.js";
 import { posix, resolve as pathResolve, win32 } from "node:path";
-import { caseFoldForMatch, foldCanonicalPathSeparators } from "./sensitive-paths.js";
+import { caseFoldForMatch, createSensitivePathMatcher, foldCanonicalPathSeparators } from "./sensitive-paths.js";
+import { POWERSHELL_DRIVE_REMOVAL_REASON } from "./rules/powershell-exfiltration.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
 import { admitLocalRoute, isLocalityFailure, judgeOrRefuse, localFs, rethrowLocalityFailure, withLocalityDecision } from "../shared/local-path-io.js";
 import { captureShellWorkingDirectoryIdentity, matchesShellWorkingDirectoryIdentity, type ShellWorkingDirectoryIdentity } from "./shell-working-directory-identity.js";
@@ -140,18 +141,70 @@ const APPROVAL_REASON_CODES = ["protected-path", "project-escape", "secret-read"
 const WORDED_ASK_REASON_CODES = ["shell-approval", "network-approval", "external-tool", "exfiltration-guardrail", "manual-rerun", "automation-paused",
   "review-required", "reviewer-human-required", "rule-analysis-ask", "rule-ask", "sandbox-unavailable", "critical-delete", "destination-rule-ask"] as const;
 
+// The stages that also ask for a shell command; `shellReasons` says what they found.
+const SHELL_REASON_CODES = ["protected-path", "project-escape", "secret-read"] as const;
+
+/** Why a shell command asks. `name` is the file or place, when one is known. */
+export interface ShellAskReason {
+  readonly code: "secret-read" | "protected-path" | "uncertain-target" | "drive-removal" | "project-escape";
+  readonly name?: string;
+}
+
+type ShellReasonFacts = Pick<PermissionDecisionRequest, "pathFacts" | "floor" | "competingFloor" | "secretRead" | "paths">;
+
+// The place inside a protected entry that the command writes (`.git/hooks`), or the entry when no path spells it.
+function protectedPlace(entry: string, paths: ShellReasonFacts["paths"]): string {
+  const parts = entry.split("/");
+  for (const path of paths ?? []) {
+    if (path.effect !== "write") continue;
+    for (const spelling of [path.lexical, path.canonical]) {
+      const segments = spelling.split(/[\\/]+/u).filter(Boolean);
+      const at = segments.findIndex((_, index) => parts.every((part, offset) => segments[index + offset]?.toLowerCase() === part));
+      if (at >= 0) return segments.slice(at, at + parts.length + 1).join("/");
+    }
+  }
+  return entry;
+}
+
+// Matches names only and opens nothing: the decision already judged these paths.
+function secretFile(request: ShellReasonFacts): string | undefined {
+  const pattern = request.pathFacts?.secretPattern;
+  if (pattern === undefined) return undefined;
+  const matches = createSensitivePathMatcher("read", undefined, (path) => path, { inspectKeyMaterial: false });
+  return request.paths?.find((path) => path.effect === "read" && (matches(path.lexical) === pattern || matches(path.canonical) === pattern))?.lexical;
+}
+
+// The floor that asked comes first, then one it hides, then a secret read.
+function shellAskReasons(request: ShellReasonFacts): ShellAskReason[] {
+  const reasons: ShellAskReason[] = [];
+  const named = (code: ShellAskReason["code"], name: string | undefined) =>
+    reasons.push(name === undefined ? { code } : { code, name: maskSensitiveData(name).masked });
+  for (const floor of [request.floor, request.competingFloor]) {
+    if (floor?.code === "project-escape") reasons.push({ code: "project-escape" });
+    if (floor?.code !== "protected-path") continue;
+    const entry = request.pathFacts?.protectedEntry;
+    if (floor.reason === POWERSHELL_DRIVE_REMOVAL_REASON) reasons.push({ code: "drive-removal" });
+    else if (entry !== undefined && floor.reason === entry) named("protected-path", protectedPlace(entry, request.paths));
+    else reasons.push({ code: "uncertain-target" });
+  }
+  if (request.secretRead) named("secret-read", secretFile(request));
+  return reasons;
+}
+
 // File reasons use a target. The analysis-limit reason applies to the entire shell command.
 export function approvalReasonFields(
-  result: { readonly reasonCode?: string; readonly pipelineRequest?: Pick<PermissionDecisionRequest, "pathFacts" | "shellAnalysisLimited" | "floor"> },
+  result: { readonly reasonCode?: string; readonly pipelineRequest?: Pick<PermissionDecisionRequest, "shellAnalysisLimited"> & ShellReasonFacts },
   card: {
-    readonly fileTarget: boolean; readonly folderCard?: true;
+    readonly fileTarget: boolean; readonly shell?: boolean; readonly folderCard?: true;
     /** The card states its own external-content provenance (a host-terminal card after external content), so the other-principal code would repeat it. */
     readonly externalContentNote?: boolean;
     /** A user-owned surface review fallback: the ordinary card draws it with the host's reason, as the gate forwards no code for it. */
     readonly surfaceReviewFallback?: boolean;
   },
-): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellAnalysisLimited"> {
+): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellReasons" | "shellAnalysisLimited"> {
+  const shellReasons = card.shell && result.pipelineRequest ? shellAskReasons(result.pipelineRequest) : [];
   const displayFacts = {
+    ...(shellReasons.length === 0 ? {} : { shellReasons }),
     ...(result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),
   };
   if (result.reasonCode === "shell-analysis-limit") return { ...displayFacts, reasonCode: result.reasonCode };
@@ -163,7 +216,7 @@ export function approvalReasonFields(
   const worded = card.folderCard === undefined && card.surfaceReviewFallback !== true && !specificSandbox
     ? WORDED_ASK_REASON_CODES.find((code) => code === result.reasonCode) : undefined;
   if (!card.fileTarget) {
-    const code = worded ?? otherPrincipal;
+    const code = worded ?? otherPrincipal ?? (card.shell ? SHELL_REASON_CODES.find((entry) => entry === result.reasonCode) : undefined);
     return code === undefined ? displayFacts : { ...displayFacts, reasonCode: code, ...deletedRootDetail(code, result) };
   }
   const reasonCode = APPROVAL_REASON_CODES.find((code) => code === result.reasonCode
@@ -344,6 +397,8 @@ export interface ApprovalRequest {
   target?: ApprovalRequestTarget;
   // Display-only: the protected entry (a list name such as `.git`, or `application-home` / `runtime-settings-file`) and the secret pattern the path evidence matched.
   reasonDetail?: { protectedEntry?: string; secretPattern?: string; deletedRoot?: string };
+  // Display-only, on a shell card: what the command does that made the host ask. Never read for the decision or the risk level.
+  shellReasons?: readonly ShellAskReason[];
   // Sensitive-pattern metadata is diagnostic only; requestAndWait owns the authoritative hard block before any dock.
   sensitivePathPattern?: string | null;
   // Cache key for approval record/lookup symmetry. Propagated from executor's approvalCacheKeyFor result so the renderer can record and look up entries using the same key that dispatchReviewer uses. Without this field the renderer receives undefined and the record key mismatches the lookup key → approval cache hit rate 0% for tools like routine_schedule / bash / fs_write.

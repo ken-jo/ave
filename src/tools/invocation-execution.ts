@@ -1345,7 +1345,7 @@ export async function executeAuthorizedToolInvocation(
       ownerUnattended: invocationPermissionContext.ownerUnattended === true,
       ...(approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) ? { target: approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode) } : {}),
           ...approvalTargetAbsence(toolUse.name, source, approvalRequestTarget(targetFilePath, linkedTargets, permissionResult.reasonCode), executionCwd),
-      ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell",
+      ...approvalReasonFields(permissionResult, { fileTarget: targetFilePath !== undefined && invocationCategory !== "shell", shell: invocationCategory === "shell",
         externalContentNote: hostTerminalFacts.hostTerminal?.afterExternalContent === true,
             surfaceReviewFallback: userOwnedSurfaceCardFacts(permissionResult).userOwnedSurfaceReviewFallback === true }),
       sensitivePathPattern, evaluationContext,
@@ -1396,7 +1396,7 @@ export async function executeAuthorizedToolInvocation(
       userOwnedSurface: undefined, userOwnedSurfaceReviewFallback: undefined, reasonCode: undefined,
       ...browserApprovalCardFacts(tool, approvalMemory),
       reason: approvalReasonPrefix ? `${approvalReasonPrefix} ${permissionResult.reason}` : permissionResult.reason,
-      ...approvalReasonFields(permissionResult, { fileTarget: false, externalContentNote: lateHostTerminalFacts.hostTerminal?.afterExternalContent === true,
+      ...approvalReasonFields(permissionResult, { fileTarget: false, shell: true, externalContentNote: lateHostTerminalFacts.hostTerminal?.afterExternalContent === true,
         surfaceReviewFallback: lateSurfaceFacts.userOwnedSurfaceReviewFallback === true }),
       ...(permissionResult.forceModal ? {
         forceExplicit: true as const, allowedChoices: ["allow-once", "deny-once"] as const, durableApprovalRecordAllowed: false,

@@ -926,16 +926,6 @@ export function duplicatedSourceId(failure: GitMarketplaceFailure): string | nul
   return parseMarketplaceErrorDetail(failure.code, failure.detail)?.existingId ?? null;
 }
 
-/** A long path cut in the middle, keeping its start (the volume or share) and its end (the folder's own name):
- * `/Users/example/…/team/market`. The full path belongs in the tooltip beside it. */
-export function middleTruncate(text: string, max: number = 48): string {
-  const chars = [...text];
-  if (chars.length <= max) return text;
-  const tail = Math.ceil((max - 1) * 0.6);
-  const head = max - 1 - tail;
-  return `${chars.slice(0, head).join("")}…${chars.slice(chars.length - tail).join("")}`;
-}
-
 /** The first seven hex digits of a commit, or of a folder's revision without its `local-` prefix (§18.4.3). */
 export function shortSha(commit: string): string {
   return commit.replace(/^local-/u, "").slice(0, 7);
