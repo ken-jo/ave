@@ -8723,6 +8723,8 @@ export const en = {
   "mcpTab.access.deniedSites": "Denied sites",
   "mcpTab.access.folders": "Write folders",
   "mcpTab.invalidAccess": "Check the site names and existing absolute folder paths, then review the server again.",
+  "mcpTab.accessAveHome": "Ave's data folder and the folders above it can't be allowed as write folders, because they hold settings, sign-ins and other servers' data. Choose a folder elsewhere.",
+  "mcpTab.accessFolderMissing": "One of the write folders does not exist. Check the path or create the folder first.",
   "mcpTab.tooManyGitStores": "A write folder's Git repository has too many linked worktrees or submodules to check. Remove those you no longer need or choose another folder, then review the server again.",
   "mcpTab.launcherUnavailable": "Install Node and npm together before starting this server.",
   "mcpTab.trustReviewTitle": "Review server trust",

@@ -8725,6 +8725,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "mcpTab.access.deniedSites": "차단 사이트",
   "mcpTab.access.folders": "쓰기 폴더",
   "mcpTab.invalidAccess": "사이트 이름과 기존 폴더의 절대 경로를 확인한 뒤 다시 검토하세요.",
+  "mcpTab.accessAveHome": "Ave 데이터 폴더와 그 상위 폴더는 쓰기 폴더로 허용할 수 없습니다. 설정, 로그인 정보, 다른 서버의 데이터가 들어 있기 때문입니다. 그 밖의 폴더를 선택하세요.",
+  "mcpTab.accessFolderMissing": "입력한 쓰기 폴더 중에 존재하지 않는 폴더가 있습니다. 경로를 확인하거나 폴더를 먼저 만드세요.",
   "mcpTab.tooManyGitStores": "쓰기 폴더의 Git 저장소에 연결된 워크트리나 서브모듈이 너무 많아 확인할 수 없습니다. 더 이상 쓰지 않는 것을 제거하거나 다른 폴더를 고른 뒤 서버를 다시 검토하세요.",
   "mcpTab.launcherUnavailable": "서버를 시작하려면 Node와 npm을 함께 설치하세요.",
   "mcpTab.trustReviewTitle": "서버 신뢰 검토",

@@ -8,9 +8,9 @@ import { makeMcpTrustManager } from "../../__tests__/support/mcp-trust.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { realpathSync, promises as fileSystem } from "node:fs";
-import { openMcpAccess, readMcpAccess } from "../stdio-access.js";
+import { openMcpAccess, prepareMcpAccess, readMcpAccess } from "../stdio-access.js";
 import { userServerApproval, userServerFingerprint, userServerTrustSecretId } from "../user-server-trust.js";
 import { bundledCredentialKey } from "../bundled-credential.js";
 import type { McpServerConfig } from "../types.js";
@@ -710,4 +710,21 @@ it("keeps a private profile through a host-route change and removal while pinnin
   await approve((await owner.getManagementState()).servers[server.id]);
   expect(readMcpAccess(stored.get(trustKey) ?? null)?.key).not.toBe(receipt.key);
   expect(await readFile(cacheFile, "utf8")).toBe("keep");
+});
+
+it("names the reason a write folder is refused", async () => {
+  const base = realpathSync.native(root);
+  const home = join(base, "ave-home");
+  const inside = join(home, "mcp-data", "notes");
+  await mkdir(inside, { recursive: true });
+  await mkdir(join(base, "work"));
+  vi.stubEnv("AVE_HOME", home);
+  try {
+    const review = (folder: string) => prepareMcpAccess({ sites: [], deniedSites: [], folders: [folder] }, "trust", "definition", "");
+    for (const folder of [inside, home, base]) expect(() => review(folder)).toThrow("mcp-access-ave-home:");
+    expect(() => review(join(base, "absent"))).toThrow("mcp-access-folder-missing:");
+    expect(() => review(parse(base).root)).toThrow("invalid-mcp-access:");
+    expect(() => review("relative")).toThrow("invalid-mcp-access:");
+    expect(review(join(base, "work")).scope.folders).toEqual([join(base, "work")]);
+  } finally { vi.unstubAllEnvs(); }
 });

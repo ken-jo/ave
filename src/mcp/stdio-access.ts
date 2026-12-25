@@ -6,6 +6,8 @@ import { openFeatureNamespace } from "../main/storage/feature-namespace.js";
 import { canonicalEgressHost, egressDestinationNetwork } from "../permissions/egress-grants.js";
 import { aveHome } from "../shared/ave-home.js";
 import { isPathWithin } from "../plugins/plugin-storage-containment.js";
+import { MCP_ACCESS_AVE_HOME, MCP_ACCESS_FOLDER_MISSING } from "../shared/mcp-error-code.js";
+import { isMissingPathError } from "../lib/atomic-file.js";
 import { routeLocality } from "../shared/local-path-io.js";
 import { withWindowsRuntimePathFacts } from "../shared/windows-boot-path-facts.js";
 import { sha256Hex } from "../lib/hex-digest-equal.js";
@@ -43,12 +45,23 @@ function directoryPin(path: string): string {
   return sha256Hex(rows.join("/"));
 }
 
+function existingPath(path: string): string {
+  try { return realpathSync.native(path); }
+  catch (cause) {
+    if (!isMissingPathError(cause)) throw cause;
+    throw new Error(`${MCP_ACCESS_FOLDER_MISSING}: A write folder does not exist`, { cause });
+  }
+}
+
 function folderPath(path: string): string {
   if (!isAbsolute(path) || routeLocality(path) !== "local") throw invalid();
   const candidate = resolve(path);
-  const physical = realpathSync.native(candidate);
+  const physical = existingPath(candidate);
   const home = realpathSync.native(aveHome());
-  if (candidate !== physical || physical === parse(physical).root || isPathWithin(home, physical) || isPathWithin(physical, home)) throw invalid();
+  if (candidate !== physical || physical === parse(physical).root) throw invalid();
+  if (isPathWithin(home, physical) || isPathWithin(physical, home)) {
+    throw new Error(`${MCP_ACCESS_AVE_HOME}: The Ave data folder and the folders above it cannot be write folders`);
+  }
   return physical;
 }
 
