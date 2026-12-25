@@ -27,7 +27,7 @@ import type { SourceOrigin } from "../sources/registry.js";
 import type { OriginReader } from "../sources/retained.js";
 import { isSourcePin } from "../sources/source-tree.js";
 import type { InstalledRecord, McpInstallerPort, McpInstallPress } from "./ports.js";
-import { withIsolationChoice } from "../../mcp/user-server-trust.js";
+import { userServerFingerprint, withIsolationChoice } from "../../mcp/user-server-trust.js";
 import { mcpConsent } from "../updates/consent.js";
 import { parseConsentFingerprint, type ConsentFingerprint } from "../updates/consent-record.js";
 import { isRecord } from "../../shared/is-record.js";
@@ -437,7 +437,7 @@ export interface McpInstallerDeps {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
     getConfigPath(): string;
     /** Saves the config, then connects; a failed connection keeps the config and says why. */
-    addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both"; approve?: () => void }): Promise<{ connected: boolean; warning?: string }>;
+    addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both"; approve?: (saved: McpServerConfig) => void }): Promise<{ connected: boolean; warning?: string }>;
     /** Resolves to the removed server's isolation choice; Off only while its definition is the `recorded` one. */
     removeConfig(id: string, recorded?: McpServerConfig): Promise<boolean | undefined>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
@@ -472,6 +472,9 @@ async function exists(path: string): Promise<boolean> {
     throw error;
   }
 }
+
+/** `payload`: the folder a package's files were extracted to. */
+type McpApproval = (saved: McpServerConfig, payload?: string) => void;
 
 export class McpInstaller implements McpInstallerPort {
   private queue: Promise<unknown> = Promise.resolve();
@@ -550,7 +553,7 @@ export class McpInstaller implements McpInstallerPort {
     previous: McpRecord | null,
     record: McpRecord,
     afterSave: () => Promise<void>,
-    approve: (() => void) | undefined,
+    approve: McpApproval | undefined,
   ): Promise<{ warning: string | null; restore: () => Promise<void> }> {
     const next = this.configFor(record);
     const keepIsolation = keptIsolation(previous, record);
@@ -558,7 +561,6 @@ export class McpInstaller implements McpInstallerPort {
       const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, keepIsolation, afterSave, approve });
       return { warning: added.connected ? null : added.warning ?? "the server did not connect", restore: async () => {} };
     }
-    approve?.();
     const isolation = previous ? await this.deps.manager.removeConfig(previous.name, this.configFor(previous)) : undefined;
     const restore = async () => {
       if (previous) await this.deps.manager.addConfig(withIsolationChoice(this.configFor(previous), isolation));
@@ -575,12 +577,15 @@ export class McpInstaller implements McpInstallerPort {
 
   private async apply(records: McpRecord[], previous: McpRecord | null, record: McpRecord, zipBuffer: Buffer | null, press?: McpInstallPress): Promise<string | null> {
     assertAveHomeAcceptsInstalls();
-    this.admit(record.name, record.runtime, press?.stands());
+    this.admit(record.name, record.runtime, press !== undefined);
+    const outdated = () => new MarketplaceError("PLAN_EXPIRED", `${record.name} is no longer what the person approved`, { detail: { reason: "package-changed" } });
+    if (press && !isDeepStrictEqual(record.runtime, press.definition)) throw outdated();
     // The press covers only a change the window showed against what is really installed.
     const before = press && await this.runtimeOf(previous);
-    const approve = press && before !== undefined && isDeepStrictEqual(before, press.shownBefore) ? () => {
-      if (!press.stands()) {
-        throw new MarketplaceError("PACKAGE_POLICY_BLOCKED", `the press that approves ${record.name} no longer stands`, { detail: { reason: "press-required" } });
+    const approve: McpApproval | undefined = press && before !== undefined && isDeepStrictEqual(before, press.shownBefore) ? (saved, payload) => {
+      const { sandboxEnabled: _isolation, ...definition } = saved;
+      if (userServerFingerprint(definition) !== userServerFingerprint(this.configFor({ name: record.name, runtime: press.definition }, payload))) {
+        throw outdated();
       }
     } : undefined;
     const dataDir = this.dataDir(record.name);
@@ -597,7 +602,7 @@ export class McpInstaller implements McpInstallerPort {
     }
   }
 
-  private async register(records: McpRecord[], previous: McpRecord | null, record: McpRecord, zipBuffer: Buffer | null, approve: (() => void) | undefined): Promise<string | null> {
+  private async register(records: McpRecord[], previous: McpRecord | null, record: McpRecord, zipBuffer: Buffer | null, approve: McpApproval | undefined): Promise<string | null> {
     if (usesWindowsMcpSelection(this.configPath)) {
       const publish = async (payload?: string) => {
         const config = this.configFor(record, payload);
@@ -606,7 +611,7 @@ export class McpInstaller implements McpInstallerPort {
           replaceExisting: previous !== null,
           keepIsolation: keptIsolation(previous, record),
           packageRevision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(config, revision) },
-          approve,
+          approve: approve && ((saved) => approve(saved, payload)),
         });
         return result.connected ? null : result.warning ?? "the server did not connect";
       };

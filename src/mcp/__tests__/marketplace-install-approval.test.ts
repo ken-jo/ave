@@ -100,7 +100,8 @@ function release(version: string, runtime = program(version)): ResolvedMcpServer
     from: "descriptor", runtime, packageFiles: null,
   };
 }
-const press = (shownBefore: McpInstallPress["shownBefore"] = null): McpInstallPress => ({ stands: () => true, shownBefore });
+const press = (definition: McpRuntimeSpec = program("1.0.0"), shownBefore: McpInstallPress["shownBefore"] = null): McpInstallPress => ({ definition, shownBefore });
+const outdated = { code: "PLAN_EXPIRED", detail: { reason: "package-changed" } };
 const refused = (reason: string) => ({ code: "PACKAGE_POLICY_BLOCKED", detail: { reason } });
 
 const savedServers = async (): Promise<McpServerConfig[]> =>
@@ -143,21 +144,33 @@ describe("where the organization leaves the choice to the person", () => {
     expect(started).toEqual([]);
   });
 
-  it("installs nothing when the press ends before the approval is saved", async () => {
+  it.each([
+    ["arguments", program("2.0.0")],
+    ["environment", { ...program("1.0.0"), env: { NOTES_MODE: "other" } } as McpRuntimeSpec],
+  ] as const)("installs and approves nothing when the %s changed after the press", async (_what, definition) => {
     const { installer } = open();
-    const stands = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
-    await expect(installer.install(release("1.0.0"), { switchSource: false, press: { stands, shownBefore: null } }))
-      .rejects.toMatchObject(refused("press-required"));
+    await expect(installer.install(release("1.0.0"), { switchSource: false, press: press(definition) })).rejects.toMatchObject(outdated);
+    await expect(installer.installUnbound("notes", program("1.0.0"), press(definition))).rejects.toMatchObject(outdated);
     await expect(savedServers()).resolves.toEqual([]);
     expect(started).toEqual([]);
     expect([...stored.keys()].filter((key) => key.includes("trust"))).toEqual([]);
+  });
+
+  it("asks the approval about the definition that is being saved", async () => {
+    const { manager } = open();
+    const saved: McpServerConfig = { id: "notes", transport: "stdio", command: process.execPath, args: ["notes.js"] };
+    const approve = vi.fn(() => { throw new Error("another definition"); });
+    await expect(manager.addConfig(saved, { approve })).rejects.toThrow("another definition");
+    expect(approve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: process.execPath, args: ["notes.js"] }));
+    await expect(savedServers()).resolves.toEqual([]);
+    expect(started).toEqual([]);
   });
 
   it("still refuses a definition that breaks Ave's own rules, without naming an organization", async () => {
     const { installer } = open();
     const runtime: McpRuntimeSpec = { transport: "http", url: "https://notes.ngrok.io/mcp" };
     expect(() => installer.admit("notes", runtime, true)).toThrow(expect.objectContaining(refused("server-rules")));
-    await expect(installer.installUnbound("notes", runtime, press())).rejects.toMatchObject(refused("server-rules"));
+    await expect(installer.installUnbound("notes", runtime, press(runtime))).rejects.toMatchObject(refused("server-rules"));
   });
 });
 
@@ -185,7 +198,7 @@ describe("where a policy file does not say that people may approve servers", () 
       requiredAuth: "none", tlsRequired: false, allowedCapabilities: ["tools"] }]);
     const { installer } = open();
     await expect(installer.install(release("1.0.0"), { switchSource: false })).resolves.toMatchObject({ connectionWarning: null });
-    await expect(installer.install(release("2.0.0"), { switchSource: false, press: press(program("1.0.0")) })).resolves.toMatchObject({ connectionWarning: null });
+    await expect(installer.install(release("2.0.0"), { switchSource: false, press: press(program("2.0.0"), program("1.0.0")) })).resolves.toMatchObject({ connectionWarning: null });
     expect([...stored].filter(([key, value]) => key.includes("trust") && value)).toEqual([]);
   });
 });
@@ -197,7 +210,7 @@ describe("an update", () => {
     return opened;
   }
   const update = async (installer: McpInstaller) =>
-    installer.install(release("2.0.0"), { switchSource: false, press: press(await installer.installedRuntime("notes")) });
+    installer.install(release("2.0.0"), { switchSource: false, press: press(program("2.0.0"), await installer.installedRuntime("notes")) });
 
   it("approves the new definition when the window showed the installed one beside it", async () => {
     const { manager, installer } = await installed();
@@ -209,7 +222,7 @@ describe("an update", () => {
   it("approves nothing when the window showed another old definition", async () => {
     const { manager, installer } = await installed();
     started.length = 0;
-    await installer.install(release("2.0.0"), { switchSource: false, press: press(program("0.9.0")) });
+    await installer.install(release("2.0.0"), { switchSource: false, press: press(program("2.0.0"), program("0.9.0")) });
     await expect(trusted(manager)).resolves.toBe(false);
     expect(started).toEqual([]);
   });
@@ -236,13 +249,14 @@ describe("an update", () => {
     expect(started).toEqual([]);
   });
 
-  it("changes nothing when the press ends before the approval is saved", async () => {
-    const { installer } = await installed();
-    const stands = vi.fn().mockReturnValueOnce(true).mockReturnValue(false);
-    await expect(installer.install(release("2.0.0"), { switchSource: false, press: { stands, shownBefore: program("1.0.0") } }))
-      .rejects.toMatchObject(refused("press-required"));
+  it("changes nothing when the definition changed after the press", async () => {
+    const { manager, installer } = await installed();
+    started.length = 0;
+    await expect(installer.install(release("2.0.0"), { switchSource: false, press: press(program("3.0.0"), program("1.0.0")) })).rejects.toMatchObject(outdated);
     expect((await installer.list())[0]).toMatchObject({ version: "1.0.0" });
     await expect(savedServers()).resolves.toMatchObject([{ args: ["notes.js", "1.0.0"] }]);
+    await expect(trusted(manager)).resolves.toBe(true);
+    expect(started).toEqual([]);
   });
 
   it("approves nothing once a policy file no longer says so", async () => {
@@ -250,7 +264,7 @@ describe("an update", () => {
     await policyFile(RULES);
     governance.reloadPolicy();
     started.length = 0;
-    await installer.install(release("2.0.0"), { switchSource: false, press: press(program("1.0.0")) });
+    await installer.install(release("2.0.0"), { switchSource: false, press: press(program("2.0.0"), program("1.0.0")) });
     await expect(trusted(manager)).resolves.toBe(false);
     expect(started).toEqual([]);
   });
@@ -302,7 +316,7 @@ describe("a server at an address", () => {
   it("connects after one press and offers its tools", async () => {
     const { route, methods } = await ownServer();
     const { manager, installer } = open(route);
-    await expect(installer.installUnbound("notes", { transport: "http", url: PUBLIC_URL }, press())).resolves.toEqual({ connectionWarning: null });
+    await expect(installer.installUnbound("notes", { transport: "http", url: PUBLIC_URL }, press({ transport: "http", url: PUBLIC_URL }))).resolves.toEqual({ connectionWarning: null });
     expect(methods).toContain("tools/list");
     await expect(trusted(manager)).resolves.toBe(true);
     await manager.killSwitch("notes");
@@ -314,7 +328,7 @@ describe("a server at an address", () => {
     await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
     const { installer } = open(fetch);
-    const outcome = await installer.installUnbound("notes", { transport: "http", url: `https://127.0.0.1:${port}/mcp` }, press())
+    const outcome = await installer.installUnbound("notes", { transport: "http", url: `https://127.0.0.1:${port}/mcp` }, press({ transport: "http", url: `https://127.0.0.1:${port}/mcp` }))
       .catch((error: Error) => error);
     expect(outcome).not.toEqual({ connectionWarning: null });
     expect(reached).not.toHaveBeenCalled();

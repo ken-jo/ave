@@ -2720,8 +2720,8 @@ export class McpManager {
   }
 
   async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; requested?: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: "on" | "both";
-    /** Approves the saved definition as Settings does; throws once the person's press no longer stands. */
-    approve?: () => void }): Promise<McpConfigMutationResult> {
+    /** Approves the definition being saved as Settings does; throws when the person did not approve that one. */
+    approve?: (saved: McpServerConfig) => void }): Promise<McpConfigMutationResult> {
     // IPC type casts do not validate runtime payloads.
     if (!config?.id || typeof config.id !== "string") {
       throw new Error(`[mcp-manager] ${t("be_mcpManager.invalidServerId")}`);
@@ -2787,7 +2787,7 @@ export class McpManager {
         }
         // Off is given to one reviewed program, in Settings only.
         if (requiresTrust && transaction?.approve && normalizedConfig.sandboxEnabled !== false && this.governance.leavesInstallsToUser()) {
-          transaction.approve();
+          transaction.approve(normalizedConfig);
           trust = userServerFingerprint(normalizedConfig);
         }
         const updated = exists

@@ -38,7 +38,7 @@ import { SourceSyncer } from "../../sources/sync.js";
 import { McpInstaller } from "../mcp-installer.js";
 import { createPluginRetirementPort } from "../../../plugins/retired-config.js";
 import type { RetiredPluginConfigRecord } from "../../../shared/alerts-types.js";
-import { contentInstallRecords, type InstalledRecord, type InstallerPorts, type PluginInstallerPort, type TokenStore } from "../ports.js";
+import { contentInstallRecords, type InstalledRecord, type InstallerPorts, type McpInstallerPort, type PluginInstallerPort, type TokenStore } from "../ports.js";
 import type { RevocationFeed } from "../revocations.js";
 import { MarketplaceService } from "../service.js";
 import { hasMarketplaceInstallInFlight } from "../install-lifecycle.js";
@@ -85,7 +85,12 @@ class FakeManager {
   async getConfigs() {
     return [...this.configs.values()];
   }
-  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void> }) {
+  approved: string[] = [];
+  async addConfig(config: McpServerConfig, transaction?: { replaceExisting?: boolean; afterSave?: () => Promise<void>; approve?: (saved: McpServerConfig) => void }) {
+    if (transaction?.approve) {
+      transaction.approve(config);
+      this.approved.push(config.id);
+    }
     await transaction?.afterSave?.();
     this.configs.set(config.id, config);
     return { connected: true };
@@ -1566,6 +1571,64 @@ describe("MarketplaceService", () => {
       keptDataDir: join(root, "mcp-data", "notes"),
     });
     expect(manager.configs.has("notes")).toBe(false);
+  });
+
+  describe("a pressed MCP install", () => {
+    const shown = ["-y", "@acme/notes@2.0.0", "--db", "$DATA_DIR/notes.db"];
+    async function planned() {
+      const { url, repo } = market();
+      await addMarket(url);
+      const plan = await service.planInstall({ sourceId: "acme-tools", kind: "mcp", name: "notes" });
+      expect(plan.mcp?.args).toEqual(shown);
+      return { plan, repo };
+    }
+    /** Starts the pressed install and stops it between the press and the save. */
+    async function heldAfterThePress(planId: string) {
+      let arrive = () => {}, resume = () => {};
+      const reached = new Promise<void>((resolve) => { arrive = resolve; });
+      const gate = new Promise<void>((resolve) => { resume = resolve; });
+      feedHold = { at: feedCalls + 1, wait: async () => { arrive(); await gate; } };
+      const running = service.executeInstall(planId, [], true, undefined, true);
+      running.catch(() => {});
+      await reached;
+      return { running, resume };
+    }
+
+    it("approves what the window showed when a newer commit arrives in between", async () => {
+      const { plan, repo } = await planned();
+      const { running, resume } = await heldAfterThePress(plan.planId);
+      repo.commit({ "mcp/notes/ave-package.json": descriptor("mcp", "notes", "3.0.0", { server: { transport: "stdio", command: "npx", args: ["-y", "@acme/notes@3.0.0"] } }) }, "newer");
+      resume();
+      await running;
+      expect(manager.configs.get("notes")?.args).toContain("@acme/notes@2.0.0");
+      expect(manager.approved).toEqual(["notes"]);
+      await expect(service.executeInstall(plan.planId, [], true, undefined, true)).rejects.toMatchObject({ code: "PLAN_EXPIRED" });
+    });
+
+    it("installs and approves nothing when the plan's definition changes in between", async () => {
+      const { plan } = await planned();
+      const { mcp } = (service as unknown as { options: { installers: { mcp: McpInstallerPort } } }).options.installers;
+      const install = mcp.install.bind(mcp);
+      vi.spyOn(mcp, "install").mockImplementationOnce((resolved, options) =>
+        install({ ...resolved, runtime: { transport: "stdio", command: "npx", args: ["-y", "@acme/notes@3.0.0"] } }, options));
+      await expect(service.executeInstall(plan.planId, [], true, undefined, true))
+        .rejects.toMatchObject({ code: "PLAN_EXPIRED", detail: { reason: "package-changed" } });
+      expect(manager.configs.size).toBe(0);
+      expect(manager.approved).toEqual([]);
+    });
+
+    it("leaves nothing behind when the execution ends before the save", async () => {
+      const { plan } = await planned();
+      const { running, resume } = await heldAfterThePress(plan.planId);
+      feedFails = true;
+      resume();
+      await expect(running).rejects.toThrow("revocation registry unwritable");
+      feedFails = false;
+      expect(manager.configs.size).toBe(0);
+      expect(manager.approved).toEqual([]);
+      expect(existsSync(join(root, "mcp-data", "notes"))).toBe(false);
+      await expect(service.executeInstall(plan.planId, [], true, undefined, true)).rejects.toMatchObject({ code: "PLAN_EXPIRED" });
+    });
   });
 
   it("refuses to plan an MCP server the governance policy does not allow", async () => {

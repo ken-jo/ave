@@ -806,13 +806,13 @@ export function registerGitMarketplaceHandlers(
   const executeInstall = serviceRequest(channels.installExecute, async (service, [planId, consents, shownBackgroundWork, gesture]) => {
     const operation = { channel: channels.installExecute, payload: { planId, consents, shownBackgroundWork } };
     const decision = gesture as SecuritySettingsDecision | undefined;
-    // Spent once, here; only a server the person approves by installing it needs the press.
-    const press = decision && !(securitySettingsGestures.redeemSurface(decision, operation) instanceof Error)
-      ? () => securitySettingsGestures.stands(decision, operation) : undefined;
+    // Spent once, here, as the execution starts; from then on it belongs to this execution.
+    const pressed = decision !== undefined && !(securitySettingsGestures.redeemSurface(decision, operation) instanceof Error)
+      && securitySettingsGestures.stands(decision, operation);
     if (shownBackgroundWork !== undefined && !(typeof shownBackgroundWork === "string" && SHA256.test(shownBackgroundWork))) {
       throw new InvalidRequest("the shown background work is not a sha256");
     }
-    const result = await service.executeInstall(text(planId, "planId", 64), componentConsents(consents), true, shownBackgroundWork, press);
+    const result = await service.executeInstall(text(planId, "planId", 64), componentConsents(consents), true, shownBackgroundWork, pressed);
     // Skip the version left by manual rollback so the next apply check cannot undo it.
     if (result.action.action === "replace" && result.action.direction === "downgrade" && result.action.from !== null) {
       await skipVersion(deps, result.key, result.action.from);

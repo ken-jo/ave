@@ -240,30 +240,65 @@ describe("the press on Install", () => {
     return {
       click: () => sender.emit("before-mouse-event", {}, { type: "mouseUp" }),
       leave: () => { focused = false; },
+      executeInstall,
       press: async (planId: string, intent: unknown = { inputOrigin: "user-keyboard", userActivation: true }) => {
         await expect(install({ sender, senderFrame: mainFrame }, planId, [], undefined, intent)).resolves.toMatchObject({ ok: true });
-        return executeInstall.mock.lastCall?.[4] as (() => boolean) | undefined;
+        return executeInstall.mock.lastCall?.[4];
       },
     };
   }
 
-  it("counts once, and only while the window stays in front", async () => {
+  it("counts for the one execution it started, however long that takes", async () => {
+    const window = await installWindow();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      let resume = () => {};
+      const gate = new Promise<void>((resolve) => { resume = resolve; });
+      const answer = window.executeInstall.getMockImplementation();
+      window.executeInstall.mockImplementationOnce(async (...args) => {
+        await gate;
+        if (!answer) throw new Error("Missing answer");
+        return answer(...args);
+      });
+      window.click();
+      const running = window.press("p1");
+      await vi.waitFor(() => expect(window.executeInstall).toHaveBeenCalledOnce());
+      window.click();
+      window.leave();
+      now.mockReturnValue(1_060_000);
+      resume();
+      await expect(running).resolves.toBe(true);
+      await expect(window.press("p2")).resolves.toBe(false);
+    } finally { now.mockRestore(); }
+  });
+
+  it("cannot be spent twice", async () => {
     const window = await installWindow();
     window.click();
-    const stands = await window.press("p1");
-    expect(stands?.()).toBe(true);
-    await expect(window.press("p2")).resolves.toBeUndefined();
-    window.leave();
-    expect(stands?.()).toBe(false);
+    await expect(window.press("p1")).resolves.toBe(true);
+    await expect(window.press("p2")).resolves.toBe(false);
+  });
+
+  it("does not count once the window is left or five seconds pass before the start", async () => {
+    const window = await installWindow();
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      window.click();
+      now.mockReturnValue(1_005_001);
+      await expect(window.press("p1")).resolves.toBe(false);
+      window.click();
+      window.leave();
+      await expect(window.press("p2")).resolves.toBe(false);
+    } finally { now.mockRestore(); }
   });
 
   it("does not count without a click or without the page's own word for it", async () => {
     const window = await installWindow();
-    await expect(window.press("p1")).resolves.toBeUndefined();
+    await expect(window.press("p1")).resolves.toBe(false);
     window.click();
-    await expect(window.press("p2", null)).resolves.toBeUndefined();
+    await expect(window.press("p2", null)).resolves.toBe(false);
     window.click();
-    await expect(window.press("p3", { inputOrigin: "user-keyboard", userActivation: false })).resolves.toBeUndefined();
+    await expect(window.press("p3", { inputOrigin: "user-keyboard", userActivation: false })).resolves.toBe(false);
   });
 });
 
@@ -739,7 +774,7 @@ describe("git marketplace IPC boundary", () => {
     await setup({ executeInstall });
     const consents = [{ kind: "extension", component: "mcpServer", localId: "notes", approvalDigest: "d".repeat(64) }, { kind: "extension", component: "hook", localId: "audit", approvalDigest: null }];
     await expect(invokeFileIpcHandler(handlers, channels.installExecute, "p1", consents)).resolves.toMatchObject({ ok: true });
-    expect(executeInstall).toHaveBeenLastCalledWith("p1", consents, true, undefined, undefined);
+    expect(executeInstall).toHaveBeenLastCalledWith("p1", consents, true, undefined, false);
     for (const bad of [
       [{ kind: "extension", component: "process", localId: "x", approvalDigest: null }],
       [{ kind: "extension", component: "hook", localId: "x", approvalDigest: "not-a-digest" }],
@@ -903,7 +938,7 @@ describe("git marketplace IPC boundary", () => {
     await setup({ executeInstall });
     const shown = "c".repeat(64);
     await expect(invokeFileIpcHandler(handlers, channels.installExecute, "p1", [], shown)).resolves.toMatchObject({ ok: true });
-    expect(executeInstall).toHaveBeenLastCalledWith("p1", [], true, shown, undefined);
+    expect(executeInstall).toHaveBeenLastCalledWith("p1", [], true, shown, false);
     for (const bad of [true, "yes", { reviewSha256: shown }]) {
       await expect(invokeFileIpcHandler(handlers, channels.installExecute, "p1", [], bad)).resolves.toMatchObject({ ok: false, code: "invalid-request" });
     }
@@ -986,7 +1021,7 @@ describe("git marketplace IPC boundary", () => {
     const consents = [{ name: "notes", digest: "a".repeat(64) }];
     await expect(invokeFileIpcHandler(handlers, channels.installExecute, "p1", consents))
       .resolves.toEqual({ ok: true, value: installed });
-    expect(executeInstall).toHaveBeenLastCalledWith("p1", consents, true, undefined, undefined);
+    expect(executeInstall).toHaveBeenLastCalledWith("p1", consents, true, undefined, false);
     await invokeFileIpcHandler(handlers, channels.installExecute, "p2");
     expect(executeInstall).toHaveBeenLastCalledWith("p2", [], true, undefined, undefined);
   });

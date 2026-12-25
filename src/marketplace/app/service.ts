@@ -174,6 +174,12 @@ function heldTarget(held: HeldPlan): InstallTarget {
   }
 }
 
+/** Binds the press to the definition the plan holds as the execution starts. */
+function mcpPress(held: HeldPlan): McpInstallPress | undefined {
+  if (held.kind !== "mcp" && held.kind !== "mcp-unbound") return undefined;
+  return structuredClone({ definition: held.kind === "mcp" ? held.resolved.runtime : held.runtime, shownBefore: held.shownBefore });
+}
+
 type InstallTarget = Omit<BoundInstall, "sourceId"> & { sourceId: string | null };
 
 /** Reviewed and required installs record the current app version; automatic updates retain the baseline. */
@@ -190,8 +196,8 @@ interface InstallReview {
   assertConsent?: (consent: ConsentFingerprint) => void;
   /** The update scheduler applies this without the user. */
   unattended?: true;
-  /** The person's press, asked again while it is acted on. */
-  press?: () => boolean;
+  /** A person's press started this execution. */
+  pressed?: true;
   /** The background work review the page showed before the person pressed Install or Update. */
   shownBackgroundWork?: string;
 }
@@ -1818,13 +1824,13 @@ export class MarketplaceService implements RetirementEntryLookup {
     componentConsents: readonly ComponentConsent[] = [],
     reviewedAuthority = false,
     shownBackgroundWork?: string,
-    press?: () => boolean,
+    pressed = false,
   ): Promise<InstallResultView> {
     return this.executeInstallWithReview(planId, componentConsents, {
       reviewedAppVersion: reviewedAuthority ? getAveAppVersion() : null,
       ...(reviewedAuthority ? { explicit: true } : {}),
       ...(shownBackgroundWork === undefined ? {} : { shownBackgroundWork }),
-      ...(press ? { press } : {}),
+      ...(pressed ? { pressed } : {}),
     });
   }
 
@@ -1836,14 +1842,15 @@ export class MarketplaceService implements RetirementEntryLookup {
   private async executeInstallNow(planId: string, componentConsents: readonly ComponentConsent[], review: InstallReview): Promise<InstallResultView> {
     const held = this.plans.take(planId);
     const target = heldTarget(held);
+    const press = review.pressed ? mcpPress(held) : undefined;
     try {
-      return await this.withPackage(target.kind, target.name, () => this.executeHeld(planId, held, componentConsents, review));
+      return await this.withPackage(target.kind, target.name, () => this.executeHeld(planId, held, componentConsents, review, press));
     } finally {
       if (held.folder) await discardMarketplaceScratch(held.folder.dir);
     }
   }
 
-  private async executeHeld(planId: string, held: HeldPlan, componentConsents: readonly ComponentConsent[], review: InstallReview): Promise<InstallResultView> {
+  private async executeHeld(planId: string, held: HeldPlan, componentConsents: readonly ComponentConsent[], review: InstallReview, press?: McpInstallPress): Promise<InstallResultView> {
     // A changed policy requires a new review.
     if (held.policyDigest !== this.options.policy.digest) {
       throw new MarketplaceError("PLAN_EXPIRED", `plan ${planId} was made under another marketplace policy`, { detail: { reason: "policy-changed" } });
@@ -1870,7 +1877,7 @@ export class MarketplaceService implements RetirementEntryLookup {
       if (agent.length > 0 && (held.kind !== "content" || held.plan.kind !== "agent-plugin")) {
         throw new Error("component consent applies only to an agent plugin install");
       }
-      return await this.runInstall(planId, held, agent as Array<Exclude<ComponentConsent, ExtensionComponentConsent>>, extension, review);
+      return await this.runInstall(planId, held, agent as Array<Exclude<ComponentConsent, ExtensionComponentConsent>>, extension, review, press);
     } finally {
       await this.refeedAfter(`${target.kind} ${target.name} install`);
     }
@@ -1928,6 +1935,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     componentConsents: ReadonlyArray<Exclude<ComponentConsent, ExtensionComponentConsent>>,
     extensionConsents: readonly ExtensionComponentConsent[],
     review: InstallReview,
+    press: McpInstallPress | undefined,
   ): Promise<InstallResultView> {
     this.progress(planId, "resolving");
     let result: InstallResultView;
@@ -1989,13 +1997,12 @@ export class MarketplaceService implements RetirementEntryLookup {
       this.progress(planId, "installing");
       const outcome = await this.options.installers.mcp.install(held.resolved, {
         switchSource: held.switchSource,
-        ...(review.press ? { press: { stands: review.press, shownBefore: held.shownBefore } } : {}),
+        ...(press ? { press } : {}),
       });
       result = { key: { sourceId: plan.sourceId, kind: "mcp", name: plan.name }, version: plan.version, action: installActionView(outcome.action), rungs: [], connectionWarning: outcome.connectionWarning };
     } else {
       this.progress(planId, "installing");
-      const { connectionWarning } = await this.options.installers.mcp.installUnbound(held.name, held.runtime,
-        review.press && { stands: review.press, shownBefore: held.shownBefore });
+      const { connectionWarning } = await this.options.installers.mcp.installUnbound(held.name, held.runtime, press);
       result = { key: { sourceId: null, kind: "mcp", name: held.name }, version: null, action: { action: "install" }, rungs: [], connectionWarning };
     }
     this.catalogChanged();

@@ -114,10 +114,11 @@ export interface ContentInstallerPort {
   uninstall(kind: PackageKind, name: string, options?: { removeData: boolean; expectedSelection?: LedgerEntry; validateRemoval?: () => void }): Promise<void>;
 }
 
-/** A person's press on Install or Update, and what the window showed as the server's earlier definition. */
+/** A person's press on Install or Update, spent when the execution started. It belongs to that execution, however long it takes. */
 export interface McpInstallPress {
-  /** Asked again when the approval is saved. */
-  stands(): boolean;
+  /** What the pressed plan installs; nothing else is approved. */
+  definition: McpRuntimeSpec;
+  /** What the window showed as the server's earlier definition. */
   /** Null: no earlier server. Undefined: the window could not show it, so nothing is approved. */
   shownBefore: McpRuntimeSpec | null | undefined;
 }
