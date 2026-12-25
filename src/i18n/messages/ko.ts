@@ -1270,6 +1270,8 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // be_mxcExtensionErrors
   "be_mxcExtensionErrors.managedPythonUnverified": "Ave가 관리형 Python을 검증할 수 없어 워커 시작을 거부했습니다.",
+  "be_mxcExtensionErrors.workerNotLaunchable": "이 버전의 '{name}' 익스텐션은 현재 Ave에서 보조 프로그램을 시작할 수 없습니다.",
+  "be_mxcExtensionErrors.workerNotLaunchableUpdate": "이 버전의 '{name}' 익스텐션은 현재 Ave에서 보조 프로그램을 시작할 수 없습니다. 설정 → 마켓플레이스에서 익스텐션을 업데이트하세요.",
   "be_mxcExtensionErrors.workerTransportUnsupported": "이 익스텐션의 워커는 Windows 익스텐션 컨테이너가 지원하지 않는 연결 방식을 씁니다. 워커에는 stdio control v1 이 필요하니 익스텐션을 업데이트하세요({code})",
   "be_mxcExtensionErrors.nativeEntryRequired": "이 프로세스 유형은 아직 익스텐션 컨테이너용으로 갱신되지 않아 시작하지 않았습니다({code})",
   "be_mxcExtensionErrors.readinessRefused": "허용된 익스텐션 백엔드가 없어 이 시작을 거부했습니다. 격리 없이 실행되지 않습니다({code})",

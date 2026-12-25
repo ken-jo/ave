@@ -54,7 +54,7 @@ vi.mock("node:child_process", async (importOriginal) => ({
 import { __resetManagedChildProcessesForTest, assertProcessGroupReaperAvailable, forceKillManagedChildProcesses } from "../../main/managed-child-processes.js";
 
 // Module imports AFTER the mocks.
-import { __resetActiveWrappedWorkersForTest, runWithWindowsMxcWorkerParent, spawnWorker, type SpawnWorkerSpec, WORKER_STATE_DIR_ENV } from "../worker-spawn.js";
+import { __resetActiveWrappedWorkersForTest, runWithWindowsMxcWorkerParent, spawnWorker, type SpawnWorkerSpec, withWorkerCommand, WORKER_STATE_DIR_ENV } from "../worker-spawn.js";
 import { aveHome } from "../../shared/ave-home.js";
 import {
   resolveReviewerSandboxCapability,
@@ -292,6 +292,18 @@ describe("spawnWorker — launcher environment", () => {
     } finally {
       child.emit("exit", 0, null);
     }
+  });
+
+  it.each([["linux", "PATH"], ["win32", "PATH"], ["win32", "SYSTEMROOT"]] as const)("refuses on %s a request that names %s before the question", async (platform, name) => {
+    setProcessPlatform(platform);
+    const { pluginId, ...request } = workerOptions({ env: { [name]: "inert-fixture" } });
+    const launch = vi.fn();
+    await expect(withWorkerCommand(pluginId, {}, request, launch)).rejects.toMatchObject({
+      code: "worker-not-launchable", reason: expect.stringContaining(`"${name}" is reserved`),
+    });
+    expect(launch).not.toHaveBeenCalled();
+    await expect(spawnWorker({ ...request, pluginId })).rejects.toThrow(`"${name}" is reserved`);
+    expect(spawnMock).not.toHaveBeenCalled();
   });
 
   it.each(["Path", "systemroot", "WinDir", "systemdrive"])("reserves the Windows launcher key %s regardless of case", async name => {

@@ -36,7 +36,7 @@ import type {
   WorkerControlRequestHandler,
 } from "../../types.js";
 import { WorkerControlError } from "../../public-contract.js";
-import { delegateWindowsWorker, withWorkerCommand, WorkerAlreadyRunningError } from "../../../permissions/worker-spawn.js";
+import { delegateWindowsWorker, withWorkerCommand, WorkerAlreadyRunningError, WorkerNotLaunchableError } from "../../../permissions/worker-spawn.js";
 import type { MxcConfinedChildSpawn } from "../../../permissions/confined-child.js";
 import { PluginDeviceAuth } from "../../../main/plugin-device-auth.js";
 import { SecretEncryptionUnavailableError } from "../../../data/secret-document-store.js";
@@ -1128,6 +1128,18 @@ describe("spawnWorker crosses as an id, never as a live handle", () => {
     expect(worker.stopped()).toBe(1);
     expect(harness.host.openSubscriptionCount).toBe(0);
     expect(harness.child.openSubscriptionCount).toBe(0);
+  });
+
+  it("sends the user's sentence for a worker that cannot be launched and keeps the reason in the host log", async () => {
+    const sentence = "This version of 'Sample' cannot start its helper program.";
+    const harness = await createServiceHarness({ spawnWorker: async () => { throw new WorkerNotLaunchableError("nested grant", sentence); } });
+    logged.warnings.length = 0;
+
+    const failure = await harness.child.hostApi.spawnWorker?.({ workerId: "w", control: "output-only-v1", command: "true" })
+      .then(() => undefined, (error: unknown) => error);
+    expect(failure).toMatchObject({ code: "worker-not-launchable", message: sentence });
+    expect(JSON.stringify(failure)).not.toContain("nested grant");
+    expect(logged.warnings).toEqual(["[host-api-dispatcher] worker launch failed: nested grant"]);
   });
 
   it("logs why a worker launch failed on the host only, as one redacted line", async () => {

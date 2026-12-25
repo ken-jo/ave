@@ -86,7 +86,7 @@ const { aveHome } = await import("../../shared/ave-home.js");
 const { removeSuiteMxcStagingParent, suiteMxcStagingParent } = await import("../../__tests__/support/mxc-staging-parent.js");
 afterAll(removeSuiteMxcStagingParent);
 const { buildSafeChildEnv } = await import("../../tools/safe-env.js");
-const { __resetActiveWrappedWorkersForTest, spawnWorker } = await import("../worker-spawn.js");
+const { __resetActiveWrappedWorkersForTest, runWithWindowsMxcWorkerParent, spawnWorker, withWorkerCommand, WorkerNotLaunchableError } = await import("../worker-spawn.js");
 
 const PLUGIN = "example-plugin";
 const bootstrapRoot = (): string => join(aveHome(), "..", "native-parent-bootstrap");
@@ -206,6 +206,107 @@ describe.skipIf(process.platform !== "win32")("contained worker under a real plu
     await exited;
   });
 
+
+  describe("the check before the question", () => {
+    afterEach(() => { rmSync(join(pluginRoot(), "workers"), { recursive: true, force: true }); });
+
+    // What an indexing extension declares: its interpreter, its script and the script's folder, with a state directory of its own.
+    const request = (extra: { allowWritePaths?: string[]; env?: Record<string, string> } = {}) => {
+      const folder = join(pluginRoot(), "gen", "worker");
+      const script = join(folder, "worker.py");
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(script, "fixture");
+      return { workerId: "indexer", command: process.execPath, args: [script], control: "output-only-v1" as const, stateDirectory: true,
+        allowReadPaths: [process.execPath, script, folder], ...extra };
+    };
+    // `launch` stands behind the permission gate and the start question.
+    const ask = (spec: ReturnType<typeof request>) => {
+      const launch = vi.fn(async (resolved: typeof spec & { command: string }) => spawnWorker({ ...resolved, pluginId: PLUGIN }));
+      const parent = liveMxcPluginChildHolder(PLUGIN);
+      return { launch, started: runWithWindowsMxcWorkerParent(parent, () => withWorkerCommand(PLUGIN, {}, spec, launch as never)) as Promise<unknown> };
+    };
+
+    it("refuses a worker that writes its extension's data folder, whose fixed denies lie inside it", async () => {
+      state.realAdmission = true;
+      const child = await startPluginChild();
+      const { launch, started } = ask(request({ allowWritePaths: [dataDir()] }));
+      await expect(started).rejects.toBeInstanceOf(WorkerNotLaunchableError);
+      await expect(started).rejects.toMatchObject({ code: "worker-not-launchable", reason: expect.stringContaining("inside another live holder's writable root") });
+      expect(launch).not.toHaveBeenCalled();
+      expect(state.natives).toHaveLength(1);
+      child.link.terminate("stop");
+      await child.waitForExit();
+    });
+
+    // An older indexing extension copies these host variables and asks for its data folder; each refusal hides the next.
+    const inherited = { PATH: "C:\\inherited", USERPROFILE: "C:\\inherited", TEMP: "C:\\inherited", TMP: "C:\\inherited",
+      SYSTEMROOT: "C:\\Windows", NODE_ENV: "production", PYTHONDONTWRITEBYTECODE: "1" };
+    const { PATH: _path, ...withoutPath } = inherited;
+    const { SYSTEMROOT: _root, ...accepted } = withoutPath;
+
+    it.each([
+      ["PATH", inherited, true, "\"PATH\" is reserved"],
+      ["SYSTEMROOT", withoutPath, true, "\"SYSTEMROOT\" is reserved"],
+      ["the data folder", accepted, true, "inside another live holder's writable root"],
+      ["nothing", accepted, false, undefined],
+    ] as const)("refuses an older extension's request over %s", async (_name, env, writesData, reason) => {
+      state.realAdmission = true;
+      const child = await startPluginChild();
+      const spec = request({ env, ...(writesData ? { allowWritePaths: [dataDir()] } : {}) });
+      const { launch, started } = ask(spec);
+      if (reason === undefined) {
+        await started;
+        expect(state.natives).toHaveLength(2);
+      } else {
+        await expect(started).rejects.toMatchObject({ code: "worker-not-launchable", reason: expect.stringContaining(reason) });
+        expect(launch).not.toHaveBeenCalled();
+        // The launch itself refuses the same request for the same reason.
+        await expect(runWithWindowsMxcWorkerParent(liveMxcPluginChildHolder(PLUGIN), () => spawnWorker({ ...spec, pluginId: PLUGIN })))
+          .rejects.toThrow(reason);
+        expect(state.natives).toHaveLength(1);
+      }
+      child.link.terminate("stop");
+      await child.waitForExit();
+    });
+
+    it("lets a worker without a write folder through to the question and the start", async () => {
+      state.realAdmission = true;
+      const child = await startPluginChild();
+      const { launch, started } = ask(request());
+      await started;
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(state.natives).toHaveLength(2);
+      child.link.terminate("stop");
+      await child.waitForExit();
+    });
+
+    it("refuses a folder of another extension", async () => {
+      const child = await startPluginChild();
+      const foreign = join(resolvePluginPaths().pluginsRoot, "other-plugin", "data");
+      const { launch, started } = ask(request({ allowWritePaths: [foreign] }));
+      await expect(started).rejects.toMatchObject({ code: "worker-not-launchable", reason: expect.stringContaining("beyond the plugin's own roots") });
+      expect(launch).not.toHaveBeenCalled();
+      child.link.terminate("stop");
+      await child.waitForExit();
+    });
+
+    it("leaves to the launch what it cannot know yet", async () => {
+      const nested = request({ allowWritePaths: [join(dataDir(), "cache")] });
+      // No parent has started; one starts while the question is open.
+      const early = vi.fn(async () => "asked");
+      await expect(withWorkerCommand(PLUGIN, {}, nested, early as never)).resolves.toBe("asked");
+
+      const child = await startPluginChild();
+      const parent = liveMxcPluginChildHolder(PLUGIN);
+      // The call belongs to an incarnation that is no longer the live one.
+      await expect(runWithWindowsMxcWorkerParent(undefined, () => withWorkerCommand(PLUGIN, {}, nested, early as never))).resolves.toBe("asked");
+      expect(early).toHaveBeenCalledTimes(2);
+      // The check at the start still refuses the same declaration.
+      await expect(runWithWindowsMxcWorkerParent(parent, () => spawnWorker({ ...nested, pluginId: PLUGIN }))).rejects.toBeInstanceOf(WorkerNotLaunchableError);
+      child.link.terminate("stop");
+      await child.waitForExit();
+    });
+  });
 
   it("refuses the plugin child before it can delegate a data root containing a read deny", async () => {
     const denied = join(dataDir(), "cache", "private.txt");
