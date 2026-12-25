@@ -121,6 +121,20 @@ describe("GitMarketplaceTab browse", () => {
     expect(fake.market.uninstall).toHaveBeenCalledTimes(2);
   });
 
+  it("says why a plugin whose stored sign-in cannot be deleted stays, with its details to copy", async () => {
+    const item = entry(null, "agent-plugin", "fixture-kit", { state: { state: "unavailable" }, removeAllowed: true });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    fake.market.uninstall.mockResolvedValue({ ok: false, code: "PACKAGE_SIGN_IN_NOT_DELETED", message: "agent plugin sign-in could not be removed" });
+    renderTab(fake);
+    fireEvent.click(screen.getByTestId("git-marketplace:installed"));
+    const card = await screen.findByTestId("git-marketplace:card:unbound:agent-plugin:fixture-kit");
+    fireEvent.click(within(card).getByRole("button", { name: "제거" }));
+    const problem = await screen.findByTestId("git-marketplace:error");
+    expect(problem).toHaveTextContent("저장된 로그인 정보를 삭제하지 못해 플러그인을 제거하지 않았습니다.");
+    expect(within(problem).getByRole("button", { name: "세부 정보 복사" })).toBeInTheDocument();
+    expect(within(problem).getByTestId("error-report-button")).toBeInTheDocument();
+  });
+
   it.each([false, true])("uninstalls a withheld package from the sheet of the first list, unless it is required (%s)", async (required) => {
     const item = entry("team", "provider", "fixture-router", { state: { state: "unavailable" }, required });
     const fake = fakeMarketplace({ sources: [team], entries: [item] });

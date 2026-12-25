@@ -311,6 +311,14 @@ describe("failure sentences by source kind and token state (design §18.8)", () 
     }
   });
 
+  it("says that a plugin stays because its stored sign-in could not be deleted", () => {
+    const { en: english, ko: korean } = render({ code: "PACKAGE_SIGN_IN_NOT_DELETED", message: MESSAGE }, OTHER_SUBJECT);
+    expect(english).toBe("The plugin's stored sign-in could not be deleted, so the plugin was not removed. Try again; if it persists, use Copy details to report it.");
+    expect(korean).toBe("저장된 로그인 정보를 삭제하지 못해 플러그인을 제거하지 않았습니다. 다시 시도해 보고, 계속되면 '세부 정보 복사'로 문제를 알려 주세요.");
+    expect(english).toContain(en("gitMarketplace.action.copyDetails"));
+    expect(korean).toContain(`'${ko("gitMarketplace.action.copyDetails")}'`);
+  });
+
   it("has every sentence key it can read in both catalogs, translated", () => {
     const keys = new Set<string>();
     for (const [, subject] of SUBJECTS) {
