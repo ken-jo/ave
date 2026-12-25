@@ -1493,7 +1493,6 @@ export async function executeAuthorizedToolInvocation(
     }
   };
 
-  let handlerStarted = false;
   const attemptHandler = async (signal: AbortSignal): Promise<Awaited<ReturnType<Tool["execute"]>>> => {
     terminalWriteRefused = false;
     terminalReapproval = undefined;
@@ -1572,7 +1571,6 @@ export async function executeAuthorizedToolInvocation(
                       context.onBrowserActionActing?.();
                     };
                   }
-                  handlerStarted = true;
                   return tool.execute(finalInput, ctx);
                 },
                 preparedShellInvocation ? preparedShellCommand(preparedShellInvocation).homePath : undefined, signal);
@@ -1774,7 +1772,7 @@ export async function executeAuthorizedToolInvocation(
             seconds: String(Math.round(effectiveCeilingMs / 1000)),
           })
         : outcome.reason === "user-abort"
-          ? switchedOff ? t(handlerStarted ? "be_executor.extensionSwitchedOff" : "be_executor.extensionSwitchedOffBeforeRun")
+          ? switchedOff ? t(handlerAdmissionBlocked ? "be_executor.extensionSwitchedOffBeforeRun" : "be_executor.extensionSwitchedOff")
             : approvalCancellationContent ?? t("be_executor.toolExecutionCancelled")
           : outcome.error.message || t("be_executor.toolExecutionUnknownError");
     if (cancellationSettlement) {
