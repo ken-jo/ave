@@ -77,7 +77,9 @@ class FakeManager {
 
   configs = new Map<string, McpServerConfig>();
   blocked = new Set<string>();
-  validateConfig(config: McpServerConfig) {
+  pressed: boolean[] = [];
+  validateConfig(config: McpServerConfig, pressed = false) {
+    this.pressed.push(pressed);
     return this.blocked.has(config.id) ? { valid: false as const, reason: `Unapproved server: '${config.id}'`, layer: 1 } : { valid: true as const };
   }
   hasPolicyFile() { return true; }
@@ -1571,6 +1573,53 @@ describe("MarketplaceService", () => {
       keptDataDir: join(root, "mcp-data", "notes"),
     });
     expect(manager.configs.has("notes")).toBe(false);
+  });
+
+  describe("an MCP install without a person", () => {
+    const notes = { kind: "mcp" as const, name: "notes", source: "acme-tools" };
+    const withoutPress = () => {
+      expect(manager.configs.has("notes")).toBe(true);
+      expect(manager.pressed).toContain(false);
+      expect(manager.pressed).not.toContain(true);
+      expect(manager.approved).toEqual([]);
+    };
+
+    it.each(["required", "default"] as const)("carries no press for a %s install at boot", async (kind) => {
+      await addMarket(market().url);
+      await service.close();
+      await build(policyLoad(kind === "required" ? { requiredInstalls: [notes] } : {}));
+      await service.refresh();
+      const applied = await AppliedDefaults.open(join(root, "packages", "default-installs.json"));
+      const { report } = await service.applyBootInstalls(kind === "default" ? [notes] : [], applied);
+      expect(report).toMatchObject({ installed: [notes], failed: [] });
+      withoutPress();
+    });
+
+    it.each(["required", "chosen"] as const)("carries no press for the automatic update of a %s server", async (kind) => {
+      const { url, repo } = market();
+      await addMarket(url);
+      const key = { sourceId: "acme-tools", kind: "mcp" as const, name: "notes" };
+      await service.executeInstall((await service.planInstall(key)).planId, [], true);
+      if (kind === "required") {
+        await service.close();
+        const { configs } = manager;
+        await build(policyLoad({ requiredInstalls: [notes] }));
+        manager.configs = configs;
+      }
+      repo.commit({ "mcp/notes/ave-package.json": descriptor("mcp", "notes", "2.1.0", { server: { transport: "stdio", command: "npx", args: ["-y", "@acme/notes@2.0.0", "--db", "$DATA_DIR/notes.db"] } }) }, "newer");
+      await service.refresh();
+      manager.pressed = [];
+      await expect(service.applyUpdate({ key, from: "2.0.0", to: "2.1.0", switchSource: false }, () => true)).resolves.toEqual({ state: "applied" });
+      withoutPress();
+    });
+
+    it("takes a missing answer about the press for none", async () => {
+      await addMarket(market().url);
+      const plan = await service.planInstall({ sourceId: "acme-tools", kind: "mcp", name: "notes" });
+      manager.pressed = [];
+      await service.executeInstall(plan.planId);
+      withoutPress();
+    });
   });
 
   describe("a pressed MCP install", () => {
