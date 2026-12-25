@@ -3,7 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as Ajv2020Module from "ajv/dist/2020.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { useConfigurationOwner } from "../../__tests__/support/configuration-owner.js";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { t } from "../../i18n/index.js";
@@ -11,9 +10,8 @@ import { defaultWorkspaceProject } from "../../main/project-root-authorization.j
 import { WorkflowTemplateStore } from "../../main/workflow-template-store.js";
 import { writePermissionSettings } from "../../permissions/permission-settings-store.js";
 import { ensureAveHomePrivate } from "../../shared/ave-home.js";
+import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
 import { createWorkflowTemplateProposeTool } from "../workflow-template-propose.js";
-
-useConfigurationOwner();
 
 let root: string;
 let store: WorkflowTemplateStore;
@@ -29,11 +27,13 @@ beforeEach(async () => {
   const home = join(root, ".ave");
   ensureAveHomePrivate(home);
   vi.stubEnv("AVE_HOME", home);
+  setAveHomeConfigurationOwner({ hasSingleInstanceLock: () => true });
   await writePermissionSettings({ additionalDirectories: [folder("this-project"), folder("other-project")] });
   store = new WorkflowTemplateStore(join(root, "templates.json"));
 });
 
 afterEach(async () => {
+  setAveHomeConfigurationOwner(undefined);
   vi.unstubAllEnvs();
   await cleanupTmpDir(root);
 });
@@ -50,7 +50,7 @@ async function propose(scope: object, cwd: string) {
 }
 
 it("asks the model for the kind of scope only", () => {
-  const schema = createWorkflowTemplateProposeTool(store).toJsonSchema();
+  const schema = createWorkflowTemplateProposeTool(store).toJsonSchema() as object;
   expect(new Ajv2020Module.Ajv2020({ strict: false }).compile(schema)(draft({ kind: "project" }))).toBe(true);
   expect(JSON.stringify(schema)).not.toContain("projectRoot");
 });
