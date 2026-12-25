@@ -302,9 +302,9 @@ export function GitMarketplaceTab({ api, initialKind = null, onOpenMcpSettings, 
       if (request.kind === "package") {
         setSheet({ key: request.key, mode: "update" });
       } else {
-        // Every installed package, whatever the list was filtered to, so no update is hidden.
+        // Every installed package the request names, whatever the list was filtered to, so none of them is hidden.
         setSheet(null);
-        setKind(null);
+        setKind(request.packageKind ?? null);
         setSourceId(null);
         setQuery("");
         setInstalledOnly(true);

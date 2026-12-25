@@ -74,6 +74,10 @@ export function useInputStatusRow(api: AveApi, sessionId?: string | null, conver
         setVendorModel(t("modelPicker.choose"));
         return;
       }
+      if (active.kind === "none" && active.reason === "provider-withheld") {
+        setVendorModel(t("chatView.providerWithheldTitle"));
+        return;
+      }
       if (active.kind === "subscription") {
         setVendorModel(planModelLabel(active.provider, active.model));
         return;

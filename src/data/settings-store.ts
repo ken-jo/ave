@@ -1334,6 +1334,13 @@ export class SettingsService {
     };
   }
 
+  /** Whether a package that is still installed is hidden because its files could not be verified. A removed one is not. */
+  isMarketplaceContentWithheld(kind: "provider" | "messaging-connection", name: string): boolean {
+    if (!this.managedMarketplace) return false;
+    return ContentLedger.settingsSnapshot(marketplaceLedgerPath(), this.getSavedMarketplaceContentSelection(), this).states
+      .some((entry) => entry.state !== "settled" && entry.state !== "removed" && entry.target.kind === kind && entry.target.name === name);
+  }
+
   get<K extends keyof AppSettings>(key: K): AppSettings[K] {
     return structuredClone(key === "marketplace" ? this.visibleMarketplace(this.settings.marketplace) as AppSettings[K] : this.settings[key]);
   }

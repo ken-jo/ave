@@ -65,6 +65,7 @@ import type { AveApi } from "../types.js";
 import type { Attachment } from "../types/attachments.js";
 import type { McpPromptEntry } from "./slash-picker-data.js";
 import type { LLMVendor } from "../../../shared/llm-vendor-defaults.js";
+import { requestModelPicker } from "../utils/model-picker-request.js";
 import type { SubscriptionRuntimeUiPolicy } from "../utils/subscription-runtime-ui-policy.js";
 import type { ChatEntry } from "../../../lib/chat-stream-state.js";
 import type { ProcessingDisplayLevel } from "../../../shared/processing-display-level.js";
@@ -1274,6 +1275,8 @@ export function ChatGroupSession({
     question, appSource: composerDraft.appSource, draftIdentity: composerDraft, setQuestion, chatEndRef, currentSessionId, hidden,
     publishSideChatSurface: setSideChatSurface,
     hasApiKey: chatEnv.effectiveLlmReady, settingsLoaded: env.settingsLoaded,
+    activeChatModel: chatEnv.activeChatModel,
+    onChooseModel: () => { requestModelPicker(currentSessionId); },
     onOpenSettings: env.onOpenSettings,
     onOpenMemory: env.onOpenMemory,
     onOpenRoutine: env.onOpenRoutine,

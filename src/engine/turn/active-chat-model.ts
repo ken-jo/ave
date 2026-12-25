@@ -13,7 +13,7 @@ import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-pac
 import type { SubscriptionRuntimeId } from "../../shared/subscription-runtime.js";
 import { secretKeyFor } from "../llm/provider-factory.js";
 
-export type ActiveChatModelSettingsReader = Pick<SettingsService, "get" | "hasStoredSecret">;
+export type ActiveChatModelSettingsReader = Pick<SettingsService, "get" | "hasStoredSecret" | "isMarketplaceContentWithheld">;
 export type SubscriptionConnectionReader = (provider: SubscriptionRuntimeId) => Promise<boolean>;
 
 /** Check credential presence without decrypting on settings broadcasts. */
@@ -79,8 +79,10 @@ export async function resolveMainActiveChatModel(
   const active = resolveActiveChatModel(llm, subscription
     ? await isSubscriptionConnected?.(subscription) === true
     : await activeApiRouteConnected(settingsService, env));
+  if (active.kind !== "none" || active.reason !== "no-connected-provider") return active;
+  // Every surface shows this one answer. The withheld provider comes first: it is why the chosen model is gone.
+  const presetId = !subscription && llm.provider === "openai-compatible" ? llm.marketplaceProviderPresetId : undefined;
+  if (presetId && settingsService.isMarketplaceContentWithheld("provider", presetId)) return { kind: "none", reason: "provider-withheld" };
   // Another connected provider needs a model choice, not a key; which model is the user's to say.
-  return active.kind === "none" && active.reason === "no-connected-provider" && await hasConnectedProvider(settingsService, subscription)
-    ? { kind: "none", reason: "no-model-selected" }
-    : active;
+  return await hasConnectedProvider(settingsService, subscription) ? { kind: "none", reason: "no-model-selected" } : active;
 }

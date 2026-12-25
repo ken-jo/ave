@@ -432,6 +432,17 @@ describe("SideChatView — New button gating during streaming", () => {
     expect(onOpenSettings).toHaveBeenCalledWith("llm");
   });
 
+  it("asks for a model and opens the model list instead of asking for a key", () => {
+    const { api } = makeApi();
+    const onChooseModel = vi.fn();
+    renderView(api, { hasApiKey: false, activeChatModel: { kind: "none", reason: "no-model-selected" }, onChooseModel });
+
+    const { textarea, view } = sideComposer();
+    expect(textarea.placeholder).toBe(t("composerPlaceholder.modelMissing"));
+    fireEvent.click(view.getByTestId("composer-model-needed-chip"));
+    expect(onChooseModel).toHaveBeenCalledOnce();
+  });
+
   it("explains why a text-only model blocks Send until the image is removed", async () => {
     const { api } = makeApi();
     const llmModel = "text-model";

@@ -2082,6 +2082,9 @@ export const ko: Record<MessageCatalogKey, string> = {
   "chatView.noApiKeyDescription": "프로바이더 API 키를 설정하거나, 마켓플레이스에서 키 없이 쓸 수 있는 로컬/라우터 프로바이더를 추가하세요.",
   "chatView.openSettingsButton": "설정 열기",
   "chatView.openMarketplaceButton": "마켓플레이스 열기",
+  "chatView.providerWithheldTitle": "프로바이더를 사용할 수 없음",
+  "chatView.checkInMarketplaceButton": "마켓플레이스에서 확인",
+  "chatView.modelNeededTitle": "모델 선택 필요",
   "chatView.approvalMemoryApplied": "권한 메모리 적용",
   "chatView.approvalScopePersistent": "영구",
   "chatView.approvalScopeGlobal": "모든 곳",
@@ -2199,6 +2202,7 @@ export const ko: Record<MessageCatalogKey, string> = {
 
   // composerPlaceholder
   "composerPlaceholder.apiKeyMissing": "API 키를 먼저 설정해 주세요...",
+  "composerPlaceholder.modelMissing": "모델을 먼저 선택해 주세요",
   "composerPlaceholder.responding": "메시지 작성",
   "composerPlaceholder.openingConversation": "새 대화를 여는 중…",
   "composerBusyEnter.steerAction": "진행 중인 응답에 반영",

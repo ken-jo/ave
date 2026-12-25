@@ -1,6 +1,6 @@
 import { chatSurface } from "./chat-surface.js";
 import type React from "react";
-import { KeyRound, ShieldQuestion, Store } from "lucide-react";
+import { Brain, CircleAlert, KeyRound, ShieldQuestion, Store } from "lucide-react";
 import { useTranslation } from "../../../i18n/react.js";
 import { imageInputRecoveryMessage } from "../../../shared/model-capability-settings.js";
 import { Popover, PopoverContent, PopoverTrigger } from "../../../components/ui/popover.js";
@@ -14,7 +14,9 @@ import { NoticeLiveRegion, NoticeToast, StatusBar, type StatusBarProps } from ".
 import { Composer, ComposerFrame, type ComposerHandle } from "./Composer.js";
 import { ComposerSandboxRow, ComposerShellTasksHelp, ComposerStatusRow, InputActionBar } from "./InputActionBar.js";
 import { QuestionOverlay } from "./QuestionOverlay.js";
+import type { ChatSetup } from "../utils/chat-setup.js";
 import { computeComposerPlaceholder } from "../utils/composer-placeholder.js";
+import { requestInstalledPackages } from "../tabs/git-marketplace/update-review-request.js";
 import { attachmentSlotsFull, type Attachment } from "../types/attachments.js";
 import type { RefusedConversationDraft } from "../state/refused-conversation-drafts.js";
 import type { MessageQueueItem, MessageQueueView } from "../state/message-queue-store.js";
@@ -93,6 +95,8 @@ export interface ChatComposerDockProps {
   plugins: PluginEntry[];
   onSelectPlugin: (viewKey: string) => void;
   hasApiKey: boolean | null;
+  setup: ChatSetup | null;
+  onChooseModel?: (() => void) | undefined;
   /** Opens the settings window on a tab. Used by the no-key chip. */
   onOpenSettings: (tab?: string) => void;
   viewMode: ViewModeState | null;
@@ -319,6 +323,8 @@ export function ChatComposerDock({
   plugins,
   onSelectPlugin,
   hasApiKey,
+  setup,
+  onChooseModel,
   onOpenSettings,
   viewMode,
   streaming,
@@ -458,7 +464,7 @@ export function ChatComposerDock({
             the dock's overflow handling cannot clip the composer edge. */}
         {/* The column clips (`overflow-x-hidden` makes its y `auto`), so the frame keeps its focus outline's reach
             (2px plus a 2px offset) inside it on every side: `mx-3` and `mb-2` at the sides and bottom, `pt-1` on top. */}
-        <div className={`relative mx-3 mb-2 ${hasApiKey === false || (emptyConversation && onNewChatForProject) ? "pt-9" : "pt-1"}`}>
+        <div className={`relative mx-3 mb-2 ${setup !== null || (emptyConversation && onNewChatForProject) ? "pt-9" : "pt-1"}`}>
           {/* Empty-state project selector — attached directly above the
               composer card, in the reserved strip it shares with the no-key
               chip. Offered only while the conversation is empty: a project is
@@ -483,15 +489,16 @@ export function ChatComposerDock({
               project selector occupies. Absolutely positioned + popover-based,
               so it adds no layout height (it replaced a transcript card that
               did claim height).
-              `hasApiKey` here is App's `effectiveLlmReady`, which already ORs in
-              `llmReadyWithoutApiKey` — a keyless-ready session never shows it,
-              and `null` (probe unresolved) stays silent. */}
-          {hasApiKey === false ? (
+              `chatSetup` stays silent for a keyless-ready session and while the
+              probe is unresolved. */}
+          {setup !== null ? (
             <div
               className="absolute right-0 top-0 z-20"
               data-testid="composer-api-key-chip-slot"
             >
               <ComposerApiKeyChip
+                setup={setup}
+                onChooseModel={onChooseModel}
                 onOpenSettings={onOpenSettings}
                 subscriptionRuntimePolicy={subscriptionRuntimePolicy}
                 subscriptionUnavailableProvider={subscriptionUnavailableProvider}
@@ -534,7 +541,7 @@ export function ChatComposerDock({
           onImageAttachmentUnavailable={onImageAttachmentUnavailable}
           onImageAttachmentLimitExceeded={onImageAttachmentLimitExceeded}
           placeholder={departurePending && composerReadOnly ? t("composerPlaceholder.openingConversation") : givesWork ? t("givenWork.placeholder") : computeComposerPlaceholder({
-            hasApiKey,
+            setup,
             streaming,
             suggestedReplies,
             subscriptionUnavailable: runtimeUnavailable,
@@ -583,7 +590,7 @@ export function ChatComposerDock({
             ? "runtime-pending"
             : (!imagesEnabled && !filesEnabled)
             ? "subscription-unsupported"
-            : hasApiKey === false ? "no-api-key" : "limit"}
+            : hasApiKey === false && setup !== null ? setup : "limit"}
           attachDisabledSubscriptionProvider={
             runtimeImageAttachmentProvider ?? runtimeFileAttachmentProvider
           }
@@ -648,15 +655,18 @@ function WaitsAtComputer() {
 }
 
 interface ComposerApiKeyChipProps {
+  setup: ChatSetup;
+  onChooseModel?: (() => void) | undefined;
   subscriptionPendingProvider?: string;
   subscriptionRuntimePolicy?: SubscriptionRuntimeUiPolicy;
   onOpenSettings: (tab?: string) => void;
   subscriptionUnavailableProvider?: string;
 }
 
-/** Show credential setup only for resolved false readiness; keyless-ready and pending-probe states must not flash a login
- * prompt. */
+/** Names what is missing before a message can be sent (`chatSetup`) and leads to where it is set right. */
 export function ComposerApiKeyChip({
+  setup,
+  onChooseModel,
   onOpenSettings,
   subscriptionUnavailableProvider,
   subscriptionRuntimePolicy,
@@ -668,21 +678,37 @@ export function ComposerApiKeyChip({
     : subscriptionUnavailableProvider !== undefined;
   const subscriptionPending = subscriptionRuntimePolicy ? subscriptionRuntimePolicy.chatPending : subscriptionPendingProvider !== undefined;
   const subscriptionIssue = subscriptionUnavailable || subscriptionPending;
+  const chipClass = "inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-secondary px-2.5 py-1 text-dense text-secondary-foreground transition-colors hover:bg-muted";
+  if (setup === "model" && !subscriptionIssue) {
+    return (
+      <button
+        type="button"
+        data-testid="composer-model-needed-chip"
+        className={chipClass}
+        onClick={() => { if (onChooseModel) onChooseModel(); else onOpenSettings("llm"); }}
+      >
+        <Brain className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+        {t("chatView.modelNeededTitle")}
+      </button>
+    );
+  }
+  const withheld = setup === "provider-withheld" && !subscriptionIssue;
+  const ChipIcon = withheld ? CircleAlert : KeyRound;
   const title = subscriptionPending
     ? t("subscriptionProvidersSection.statusChecking")
     : subscriptionUnavailable
     ? t("formatIpcError.subscriptionChatUnavailable")
-    : t("chatView.noApiKeyTitle");
+    : t(withheld ? "chatView.providerWithheldTitle" : "chatView.noApiKeyTitle");
 
   return (
     <Popover>
       <PopoverTrigger asChild>
         <button
           type="button"
-          data-testid={subscriptionIssue ? "composer-subscription-runtime-chip" : "composer-api-key-chip"}
-          className="inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-secondary px-2.5 py-1 text-dense text-secondary-foreground transition-colors hover:bg-muted"
+          data-testid={subscriptionIssue ? "composer-subscription-runtime-chip" : withheld ? "composer-provider-withheld-chip" : "composer-api-key-chip"}
+          className={chipClass}
         >
-          <KeyRound className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <ChipIcon className="h-3 w-3 shrink-0 text-muted-foreground" aria-hidden="true" />
           {title}
         </button>
       </PopoverTrigger>
@@ -694,9 +720,9 @@ export function ComposerApiKeyChip({
         data-testid="composer-api-key-popover"
       >
         <p className="px-2 pb-1 pt-1.5 text-dense leading-snug text-muted-foreground">
-          {subscriptionIssue ? title : t("chatView.noApiKeyDescription")}
+          {subscriptionIssue ? title : t(withheld ? "gitMarketplace.state.withheld" : "chatView.noApiKeyDescription")}
         </p>
-        <button
+        {withheld ? null : <button
           type="button"
           data-testid="composer-api-key-chip:settings"
           onClick={() => onOpenSettings("llm")}
@@ -704,15 +730,18 @@ export function ComposerApiKeyChip({
         >
           <KeyRound className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           {t("chatView.openSettingsButton")}
-        </button>
+        </button>}
         {!subscriptionIssue ? <button
           type="button"
           data-testid="composer-api-key-chip:marketplace"
-          onClick={() => onOpenSettings("marketplace")}
+          onClick={() => {
+            if (withheld) requestInstalledPackages("provider");
+            onOpenSettings("marketplace");
+          }}
           className="flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-body-sm text-secondary-foreground transition-colors hover:bg-muted"
         >
           <Store className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          {t("chatView.openMarketplaceButton")}
+          {t(withheld ? "chatView.checkInMarketplaceButton" : "chatView.openMarketplaceButton")}
         </button> : null}
       </PopoverContent>
     </Popover>

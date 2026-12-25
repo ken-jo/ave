@@ -2080,6 +2080,9 @@ export const en = {
   "chatView.noApiKeyDescription": "Set a provider API key, or add a keyless local/router provider from Marketplace.",
   "chatView.openSettingsButton": "Open Settings",
   "chatView.openMarketplaceButton": "Open Marketplace",
+  "chatView.providerWithheldTitle": "Provider unavailable",
+  "chatView.checkInMarketplaceButton": "Check in Marketplace",
+  "chatView.modelNeededTitle": "Model needed",
   "chatView.approvalMemoryApplied": "Permission memory applied",
   "chatView.approvalScopePersistent": "persistent",
   "chatView.approvalScopeGlobal": "everywhere",
@@ -2197,6 +2200,7 @@ export const en = {
 
   // composerPlaceholder
   "composerPlaceholder.apiKeyMissing": "Please set up your API key first...",
+  "composerPlaceholder.modelMissing": "Choose a model first",
   "composerPlaceholder.responding": "Write a message",
   "composerPlaceholder.openingConversation": "Opening a new conversation…",
   "composerBusyEnter.steerAction": "Steer the running response",
