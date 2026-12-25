@@ -7,7 +7,7 @@ import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import * as fileAccess from "../file-access-policy.js";
 
 const { refuse } = vi.hoisted(() => ({ refuse: new Map<string, { op: "readdir" | "stat"; code: string }>() }));
-const calls = vi.hoisted(() => ({ readdir: 0, stat: 0 }));
+const calls = vi.hoisted(() => ({ readdir: 0, stat: 0, onReaddir: undefined as (() => void | Promise<void>) | undefined }));
 const flatTree = vi.hoisted(() => new Map<string, ReturnType<typeof sparseEntries>>());
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -22,6 +22,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     readdir: (async (path: Parameters<typeof actual.readdir>[0], ...rest: unknown[]) => {
       fail(path, "readdir");
+      await calls.onReaddir?.();
       const entries = flatTree.get(String(path));
       if (entries) return entries;
       return (actual.readdir as (...args: unknown[]) => unknown)(path, ...rest);
@@ -34,6 +35,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
+import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
+import { runWithCeiling } from "../executor-ceiling.js";
 import { collectFiles, GlobFilesTool, ListFilesTool } from "../file-tools.js";
 
 let base: string;
@@ -253,5 +256,62 @@ describe("glob_files across directories", () => {
     expect(calls.readdir).toBe(1 + Math.ceil((limit + 1) / 50));
     expect(calls.stat).toBe(1 + limit + 1);
     expect(header).toContain('skippedUnreadable={"count":0,"paths":[],"scope":"scanned portion only"}');
+  });
+
+  const tools = [
+    ["glob_files", (now?: () => number) => new GlobFilesTool(now), { pattern: "**/*.ts", limit: 1_000 }, "Matches"],
+    ["list_files", (now?: () => number) => new ListFilesTool(now), { path: ".", depth: 3, limit: 1_000 }, "Entries"],
+  ] as const;
+  const context = (abortSignal?: AbortSignal) => ({ cwd: root, extraAllowedDirectories: [], metadata: {}, abortSignal });
+  // The root and two of the six folders are read before `act` runs.
+  const onThirdRead = (act: () => void) => {
+    calls.readdir = 0;
+    calls.onReaddir = () => { if (calls.readdir === 3) act(); };
+  };
+
+  afterEach(() => { calls.onReaddir = undefined; });
+
+  it.each(tools)("%s reads no further folder once the call was stopped", async (_name, tool, input) => {
+    const stop = new AbortController();
+    onThirdRead(() => stop.abort());
+    const result = await tool().execute(input, context(stop.signal));
+    expect(result.isError).toBe(true);
+    expect(calls.readdir).toBe(3);
+  });
+
+  it.each(tools)("%s reads no further folder after the ceiling ended the call", async (_name, tool, input) => {
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let ended: Promise<unknown> | undefined;
+    calls.readdir = 0;
+    calls.onReaddir = () => held;
+    const outcome = await runWithCeiling(signal => ended = tool().execute(input, context(signal)), 1, undefined, "walk");
+    expect(outcome.ok).toBe(false);
+    release();
+    await ended;
+    expect(calls.readdir).toBe(1);
+  });
+
+  it.each(tools)("%s keeps what it found when its time is up", async (_name, tool, input, what) => {
+    let time = 0;
+    onThirdRead(() => { time = TOOL_TIMEOUT_POLICY.fileWalkMs; });
+    const result = await tool(() => time).execute(input, context());
+    expect(result.isError).toBe(false);
+    expect(calls.readdir).toBe(3);
+    const [header, ...lines] = result.output.split("\n");
+    const files = lines.map(line => line.split("\t")[0]).filter(path => path?.endsWith(".ts"));
+    expect(files).toEqual(full.slice(0, 50));
+    expect(header.split("\t")).toContain("truncated");
+    expect(header).toContain(`Stopped after ${TOOL_TIMEOUT_POLICY.fileWalkMs / 1_000} s in folder dir-1. ${what} so far: ${lines.length}. `
+      + "Later folders were not checked; look in a narrower folder.");
+  });
+
+  it.each(tools)("%s answers in full just below its time", async (_name, tool, input) => {
+    let time = 0;
+    onThirdRead(() => { time = TOOL_TIMEOUT_POLICY.fileWalkMs - 1; });
+    const result = await tool(() => time).execute(input, context());
+    const [header, ...lines] = result.output.split("\n");
+    expect(header).not.toContain("truncated");
+    expect(lines.filter(line => /\.ts(\t|$)/.test(line))).toHaveLength(300);
   });
 });
