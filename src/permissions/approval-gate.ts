@@ -74,7 +74,7 @@ import type { FloorSessionGrant } from "./permission-manager.js";
 import { isWindowsNetworkOrDevicePath } from "../shared/windows-path-spelling.js";
 import { posix, resolve as pathResolve, win32 } from "node:path";
 import { caseFoldForMatch, createSensitivePathMatcher, foldCanonicalPathSeparators, protectedControlEntryFor } from "./sensitive-paths.js";
-import { type CommandText, writtenInCommand } from "./command-path-words.js";
+import { type CommandText, commandPatternNames } from "./command-pattern-names.js";
 import { POWERSHELL_DRIVE_REMOVAL_REASON } from "./rules/powershell-exfiltration.js";
 import { CLONES_REPOSITORY, CREATES_REPOSITORY, MUTATES_REPOSITORY_SETTINGS, POSSIBLY_PROTECTED_WRITE, UNRESOLVED_WRITE } from "../tools/shell-path-policy.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
@@ -156,9 +156,9 @@ export interface ShellAskReason {
 
 type ShellReasonFacts = Pick<PermissionDecisionRequest, "pathFacts" | "floor" | "competingFloor" | "secretRead" | "paths">;
 
-// The decision judges a file pattern under a name with `_` for each wildcard, which no file has to have; a name with `_` counts only when the command writes it.
+// The decision judges a file pattern under a stand-in name, which no file has to have.
 type NameTest = (path: string) => boolean;
-const realName = (written: NameTest): NameTest => (path) => !(path.split(/[\\/]+/u).filter(Boolean).at(-1)?.includes("_") ?? false) || written(path);
+const realName = (patternNames: ReadonlySet<string>): NameTest => (path) => !patternNames.has(path.split(/[\\/]+/u).filter(Boolean).at(-1)?.toLowerCase() ?? "");
 
 const comparable = (path: string): string => path.replace(/[\\/]+/gu, "/");
 
@@ -207,12 +207,12 @@ function floorReason(reason: string, placeKnown: boolean): ShellAskReason | unde
 }
 
 // The floor that asked comes first, then one it hides, then a secret read. The card already words a critical delete that asks by itself.
-function shellAskReasons(request: ShellReasonFacts, written: NameTest): ShellAskReason[] {
+function shellAskReasons(request: ShellReasonFacts, commandText: CommandText = {}): ShellAskReason[] {
   const reasons: ShellAskReason[] = [];
   const add = (code: ShellAskReason["code"], names: readonly string[] = [], more = false) =>
     reasons.push(names.length === 0 ? { code }
       : { code, names: names.slice(0, 3).map((name) => maskSensitiveData(name).masked), ...(more || names.length > 3 ? { more: true as const } : {}) });
-  const real = realName(written);
+  const real = realName(commandPatternNames(commandText));
   if (request.competingFloor?.code === "critical-delete") add("critical-delete", [request.competingFloor.reason]);
   for (const floor of [request.floor, request.competingFloor]) {
     if (floor?.code === "project-escape") add("project-escape");
@@ -244,7 +244,7 @@ export function approvalReasonFields(
     readonly surfaceReviewFallback?: boolean;
   },
 ): Pick<ApprovalRequest, "reasonCode" | "reasonDetail" | "shellReasons" | "shellAnalysisLimited"> {
-  const shellReasons = card.shell && result.pipelineRequest ? shellAskReasons(result.pipelineRequest, writtenInCommand(card.commandText ?? {})) : [];
+  const shellReasons = card.shell && result.pipelineRequest ? shellAskReasons(result.pipelineRequest, card.commandText) : [];
   const displayFacts = {
     ...(shellReasons.length === 0 ? {} : { shellReasons }),
     ...(result.pipelineRequest?.shellAnalysisLimited ? { shellAnalysisLimited: true as const } : {}),

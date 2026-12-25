@@ -7540,7 +7540,7 @@ export const en = {
   "toolApprovalDialog.reasonUncertainTarget": "The target cannot be confirmed in advance and may be a protected path.",
   "toolApprovalDialog.reasonUncertainTargetNamed": "The target cannot be confirmed in advance and may be a protected path: {target}",
   "toolApprovalDialog.reasonRepositoryClone": "Clones {source} into {folder} (creates its .git)",
-  "toolApprovalDialog.reasonRepositoryCreate": "Creates a git repository (.git) at {folder}",
+  "toolApprovalDialog.reasonRepositoryCreate": "Creates a Git repository (.git) at {folder}",
   "toolApprovalDialog.reasonProjectEscapeShell": "A path in this command leaves the project folder.",
   "toolApprovalDialog.reasonDriveRemoval": "This can remove a connected drive, so it needs your approval every time.",
   "toolApprovalDialog.reasonFileWrite": "This file change needs your approval.",

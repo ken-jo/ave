@@ -1,5 +1,5 @@
 import "../../__tests__/support/trusted-powershell.js";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -94,24 +94,39 @@ describe("what a shell card says about why it asks", () => {
       { code: "repository-create", names: [join(cwd, "sub")] }, ...(places.length > 0 ? [{ code: "protected-path", names: places }] : [])] });
   });
 
-  // A pattern is judged under a name with `_` for each wildcard.
+  // A pattern is judged under a stand-in name (`.vscode/_`), which must not look like a file.
   it.each([
     ["bash", "rm .vscode/*", [".vscode"]],
     ["powershell", "Remove-Item .vscode/*", [".vscode"]],
     ["bash", "rm .vscode/* _", [".vscode"]],
+    ["bash", "rm .vscode/a*", [".vscode"]],
+    ["bash", "rm link/*", [".vscode"]],
+    ["bash", "sh -c 'rm .vscode/* && ls'", [".vscode"]],
+    ["bash", "rm link/a_b", [".vscode/a_b"]],
+    ["powershell", "Remove-Item .npmrc, .vscode/a*", [".npmrc", ".vscode"]],
     ["bash", "rm .vscode/a_b", [".vscode/a_b"]],
     ["bash", "rm '.vscode/a_b'", [".vscode/a_b"]],
     ["bash", String.raw`rm .vscode/a\_b`, [".vscode/a_b"]],
     ["bash", "cd .vscode && rm a_b", [".vscode/a_b"]],
     ["powershell", "Remove-Item '.vscode/a_b'", [".vscode/a_b"]],
-  ] as const)("names only what %s %s writes", (dialect, command, names) => {
+  ] as const)("names no stand-in and keeps every real name for %s %s", (dialect, command, names) => {
     mkdirSync(join(cwd, ".vscode"));
+    // A real file can have the stand-in name.
+    writeFileSync(join(cwd, ".vscode", "a_"), "");
+    symlinkSync(join(cwd, ".vscode"), join(cwd, "link"), "junction");
     expect(fieldsFor(dialect, command).shellReasons?.find(({ code }) => code === "protected-path")?.names).toEqual(names);
   });
 
   it.each([["bash", "cat .env.*"], ["powershell", "Get-Content .env.*"]] as const)("names the files that %s %s finds, and says that there can be others", (dialect, command) => {
     writeFileSync(join(cwd, ".env.local"), "");
     expect(fieldsFor(dialect, command).shellReasons).toEqual([{ code: "secret-read", names: [expect.stringMatching(/[\\/]\.env\.local$/u)], more: true }]);
+  });
+
+  it.each([["bash", "cat keys/id_*"], ["powershell", "Get-Content keys/id_*"]] as const)("names the keys that %s %s finds", (dialect, command) => {
+    mkdirSync(join(cwd, "keys"));
+    for (const name of ["id_rsa", "id_ed25519"]) writeFileSync(join(cwd, "keys", name), "");
+    expect(fieldsFor(dialect, command).shellReasons).toEqual([{ code: "secret-read",
+      names: [expect.stringMatching(/[\\/]id_ed25519$/u), expect.stringMatching(/[\\/]id_rsa$/u)] }]);
   });
 
   it("says that Remove-PSDrive can remove a drive", () => {
