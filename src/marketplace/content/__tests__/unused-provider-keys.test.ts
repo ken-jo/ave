@@ -218,6 +218,37 @@ describe("stored keys of removed marketplace providers", () => {
     expect(await next.settings.getSecret(KEY)).toBe("made-up-key");
   });
 
+  it("leaves providers with similar ids alone", async () => {
+    const app = await start();
+    await installWithKey(app);
+    const similar: string[] = [];
+    for (const providerId of ["fixture", "fixture-router-eu", "my-fixture-router"]) {
+      similar.push(await installWithKey(app, { ...OTHER_PRESET, providerId }));
+    }
+
+    await remove(app.content);
+    expect(storedNames()).toEqual([...similar].sort());
+    await start();
+
+    expect(storedNames()).toEqual([...similar].sort());
+  });
+
+  it("keeps the plain key of a provider adopted from earlier settings until it is removed", async () => {
+    const earlier = new SettingsService(options());
+    await earlier.installMarketplaceProviderPreset(PROVIDER_PRESET);
+    await earlier.setSecret(KEY, "made-up-key");
+    const app = await start();
+    await app.content.install(stagedProvider(), { adopt: true });
+    expect(app.settings.getSaved("marketplace").contentProviderKeyRevisions).toBeUndefined();
+
+    const next = await start();
+
+    expect(storedNames()).toEqual([KEY]);
+    expect(await next.settings.getSecret(KEY)).toBe("made-up-key");
+    await remove(next.content);
+    expect(storedNames()).toEqual([]);
+  });
+
   it.skipIf(process.platform === "win32").each([true, false])("keeps a key stored before installs had their own until its provider is removed (updated first: %s)", async (updates) => {
     const earlier = new SettingsService(options());
     const store = await ContentStore.open({
