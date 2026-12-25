@@ -203,6 +203,10 @@ function activeLlmIdentity(
       provider === "openai-compatible"
         ? (llm.marketplaceProviderPresetId ?? null)
         : null,
+    // The id outlives a removal, so what is installed under it counts too.
+    marketplaceProviderPreset: provider === "openai-compatible"
+      ? installedProviderPresets?.find(({ providerId }) => providerId === llm.marketplaceProviderPresetId) ?? null
+      : null,
     model: block?.model ?? null,
     baseUrl: block?.baseUrl ?? null,
     wire: block?.wire ?? null,
@@ -221,11 +225,12 @@ function chatLoops({ conversationLoop, sideChatConversationLoop, paneChatLoops }
   return [conversationLoop, sideChatConversationLoop, ...(paneChatLoops?.all() ?? [])].filter((loop) => loop !== undefined);
 }
 
-/** Keep main and side-chat provider instances on the same persisted settings. */
-async function refreshChatRuntimeProviders(deps: ChatLoopDeps): Promise<void> {
+/** Keep the provider instances of every open chat, chat groups included, on the same persisted settings. */
+async function refreshChatRuntimeProviders(deps: ChatLoopDeps & Pick<IpcDeps, "listChatGroupLoops">): Promise<void> {
   // Refresh each binding even if another one fails. ConversationLoop clears its provider before
   // rebuilding, so this leaves no stale API-key transport live under a subscription selection.
-  const results = await Promise.allSettled(chatLoops(deps).map(async (loop) => {
+  const loops = new Set([...chatLoops(deps), ...(deps.listChatGroupLoops?.() ?? [])]);
+  const results = await Promise.allSettled([...loops].map(async (loop) => {
     try {
       await loop.refreshProvider();
     } catch (error) {

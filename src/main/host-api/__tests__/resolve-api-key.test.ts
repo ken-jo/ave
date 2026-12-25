@@ -354,6 +354,27 @@ describe("resolveApiKey — Tier-4 vendor mismatch", () => {
     expect(result.ok).toBe(false);
   });
 
+  it.each([undefined, "openai"] as const)("gives no other provider's key while the selected preset is not installed (asked for: %s)", async (vendor) => {
+    const manifest = manifestFor(GRANTED, ["llm.apiKey.openai"]);
+    const settingsService = makeSettingsService({
+      provider: "openai-compatible",
+      marketplaceProviderPresetId: "future-router",
+      installedProviderPresetIds: [],
+      secrets: { "llm.apiKey.openai": "openai-secret" },
+    });
+
+    const result = await resolveApiKey({ purpose: "llm", ...(vendor ? { vendor } : {}) }, {
+      pluginId: GRANTED,
+      manifest,
+      manifestSha256: manifestSha(manifest),
+      settingsService: settingsService as never,
+      ...officialGrant(manifestSha(manifest)),
+    });
+
+    expect(result).toEqual({ ok: false, reason: vendor ? "vendor-mismatch" : "not-whitelisted" });
+    expect(settingsService.getSecret).not.toHaveBeenCalledWith("llm.apiKey.openai");
+  });
+
   it("names the Tier-2 deny `not-allowlisted`, the same token `getSecret` audits", async () => {
     // Audit manifest misses as not-allowlisted while preserving the public not-whitelisted result contract.
     const manifest = manifestFor("p", []);

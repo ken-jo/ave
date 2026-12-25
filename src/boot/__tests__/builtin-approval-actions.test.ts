@@ -8,6 +8,7 @@ import { makeBasicConversationLoopDeps, said, toolRound } from "../../engine/__t
 import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { isUnattendedReadTool } from "../../tools/base.js";
+import { lintToolInputSchema } from "../../plugins/tool-schema-lint.js";
 import { tmpdir } from "node:os";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { BUILTIN_APPROVAL_ACTIONS } from "../../ui/renderer/components/permissions/builtin-approval-action.js";
@@ -71,6 +72,15 @@ function request(toolName: string, args: Record<string, unknown> = {}): Approval
   return { id: "action", category: "tool", kind: "tool", toolName, source: "builtin", toolCategory: "write", args,
     reason: "Explicit approval", createdAt: 0, requireExplicit: true, allowedChoices: ["allow-once", "deny-once"] };
 }
+
+describe("builtin tool schemas", () => {
+  // Some providers refuse the whole request over one malformed schema, even when that tool is never used.
+  it("pass the lint that plugin tools must pass", async () => {
+    const tools = (await registeredBuiltins()).listAll();
+    expect(tools.length).toBeGreaterThan(40);
+    expect(tools.flatMap(tool => lintToolInputSchema(tool.toJsonSchema()).map(violation => `${tool.name} ${violation.pointer} ${violation.rule}`))).toEqual([]);
+  });
+});
 
 describe("builtin approval action coverage", () => {
   it.each(["en", "ko"] as const)("summarizes every tool registered by core and workflow boot in %s", async (locale) => {
