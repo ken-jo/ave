@@ -404,7 +404,7 @@ Persisted history references: [resolver](../../src/permissions/reviewer/recently
 
 The normal merge of origin/main `7e26a6df5` includes terminal work #308 and was committed and pushed in `8e3ad3521`. The original 97 baseline mappings are preserved; these 13 records identify additional bounded regions rather than a disjoint function or branch count.
 
-Physical user PTY typing remains O. Agent `terminal_run` remains an agent tool call: central admission, deny rules, genuine forced floors, ask rules and the shared user-owned-surface choice precede exact native recipient, turn, cwd, lease and PTY effect checks. The owner-approved replacement policy is in [resolved conflicts 2 and 7](../architecture/permission-decision-tree.md#resolved-conflicts-with-existing-invariants-lead-decision-2026-10-30-from-inventory-review). Browser and terminal share one choice within an exact conversation, with no persistence or child inheritance (owner decision 2026-11-02).
+Physical user PTY typing remains O. Agent `terminal_run` remains an agent tool call: central admission, deny rules, genuine forced floors, ask rules and the shared user-owned-surface choice precede exact native recipient, turn, cwd, lease and PTY effect checks. The owner-approved replacement policy is in [the shared surface choice](../architecture/permission-decision-tree.md#shared-surface-choice). Browser and terminal share one choice within an exact conversation, with no persistence or child inheritance (owner decision 2026-11-02).
 
 | ID | Current source anchor | Disposition and retained authority | Test reference |
 | --- | --- | --- | --- |

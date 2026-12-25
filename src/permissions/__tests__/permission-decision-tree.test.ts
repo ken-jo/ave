@@ -18,8 +18,8 @@ const ANSWERS = [
   ["PowerShell statement using provider-qualified variable notation", "deny", "same", "same"],
   ["verified ordinary host read", "allow without a card", "allow before review", "already allowed"],
   ["literal `pwd` or `echo` in the project root, or PowerShell `pwd`/`Get-Location`/`echo`/`Write-Output` on a pinned startup", "allow without a card", "same", "already allowed"],
-  ["shell command allowed for this conversation (same text, dialect, physical cwd and route)", "allow without a card", "same", "same"],
-  ["host shell (sandbox off, or isolation turned off for this conversation) / explicit host request on a host whose backend is ready", "ask (prefix rule savable)", "reviewer", "allow (unless 질문†)"],
+  ["shell command allowed for this conversation (same text, dialect, physical cwd and route, on broker routes also the workload instance and guest cwd)", "allow without a card", "same", "same"],
+  ["host shell (sandbox off, or isolation turned off for this conversation on macOS and Linux) / explicit host request on a host whose backend is ready", "ask (prefix rule savable)", "reviewer", "allow (unless 질문†)"],
   ["builtin browser in agent-opened tab", "tool use allow; new origin asks (this site / any site)", "same", "same"],
   ["network / web fetch", "ask", "reviewer", "allow"],
   ["MCP readOnlyHint (server or plugin)", "allow", "allow", "allow"],
@@ -52,6 +52,10 @@ it("keeps the headless and floor rules behind the table", () => {
   expect(row("PowerShell statement using provider-qualified variable notation")).toContain("A standalone Remove-PSDrive (rdr) takes the protected-path floor");
   expect(row("Independent local stdio MCP start")).toContain("No explicit host route for remote, headless or scheduled starts.");
   expect(row("unattended template stage")).toContain("An all-read-only version has envelope-bound local reads only, plus the host run-failure report tool.");
+  expect(row("verified ordinary host read")).toContain("an attended host shell command");
+  for (const action of ["verified ordinary host read", "literal `pwd` or `echo`", "shell command allowed for this conversation"]) {
+    expect(row(action)).toContain("with verified Ave home privacy at boot");
+  }
   expect(row("W2 ")).toContain("owner decision 2026-12-07");
   expect(row("W3 ")).toContain("owner decision 2026-12-07");
   expect(lines).toContain('  KU -->|"호스트 실패 보고 (자기 단계 종료만)"| ALLOW');
