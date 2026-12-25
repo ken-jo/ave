@@ -223,7 +223,7 @@ export function App() {
     if (marketplaceRecovery) {
       statusUpsertToast("marketplace-content-recovery", {
         severity: "warning",
-        message: t(marketplaceRecovery === "packages" ? "gitMarketplace.contentRecovery" : "gitMarketplace.contentInventoryHeld"),
+        message: t(marketplaceRecovery === "restart" ? "gitMarketplace.contentRestart" : marketplaceRecovery === "packages" ? "gitMarketplace.contentRecovery" : "gitMarketplace.contentInventoryHeld"),
       });
     } else notificationHistory.clear("marketplace-content-recovery");
   }, [marketplaceRecovery, notificationHistory, statusUpsertToast, t]);

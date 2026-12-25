@@ -796,15 +796,15 @@ function unaccountedSourceEvidence(root: string, inventoryEstablished: boolean, 
   return false;
 }
 
-/** The installed versions below `kind/name`, or none when anything else lies there. */
-function installedVersions(root: string, relative: string): string[] {
+/** The installed versions below `kind/name`, or undefined when anything else lies there. */
+function installedVersions(root: string, relative: string): string[] | undefined {
   const versions = directoryEntries(join(root, relative)).filter(({ name }) => name !== LEFTOVER_MARK).flatMap((item) => {
     if (!item.isDirectory()) return [undefined];
     if (item.name !== ".installs") return [SAFE_LEGACY_VERSION.test(item.name) ? item.name : undefined];
     return directoryEntries(join(root, relative, item.name)).map((install) =>
       install.isDirectory() && INSTALL_ID.test(install.name) ? `.installs/${install.name}` : undefined);
   });
-  return versions.every((version) => version !== undefined) ? versions.map((version) => `${relative}/${version}`) : [];
+  return versions.every((version) => version !== undefined) ? versions.map((version) => `${relative}/${version}`) : undefined;
 }
 
 /** Packages, as `kind/name`, whose files lie beside a readable ledger that does not speak of them. */
@@ -812,7 +812,22 @@ function leftoverPackages(root: string, known: readonly string[], established: b
   return new Set(LEFTOVER_KINDS.flatMap((kind) => directoryEntries(join(root, kind))
     .filter(({ name }) => isPackageName(name)).map(({ name }) => `${kind}/${name}`)
     .filter((relative) => !known.some((path) => path.startsWith(`${relative}/`))
-      && (!established || lstatSync(join(root, relative, LEFTOVER_MARK), { throwIfNoEntry: false })?.isDirectory()) && installedVersions(root, relative).length > 0)));
+      && (!established || lstatSync(join(root, relative, LEFTOVER_MARK), { throwIfNoEntry: false })?.isDirectory()) && !!installedVersions(root, relative)?.length)));
+}
+
+/** While no ledger lies at `path`: the keys of package folders that hold installs and nothing else. An empty one is a removal cut short. */
+function unlistedPackages(path: string): Set<string> {
+  const root = dirname(path);
+  return new Set(CONTENT_KINDS.filter((kind) => kind !== "language").flatMap((kind) => {
+    try {
+      if (lstatSync(path, { throwIfNoEntry: false })) return [];
+      return directoryEntries(join(root, kind)).filter((entry) => entry.isDirectory() && isMarketplaceContentKey(ledgerKey(kind, entry.name))
+        && installedVersions(root, `${kind}/${entry.name}`)).map(({ name }) => ledgerKey(kind, name));
+    } catch (error) {
+      log.warn({ err: error, kind }, "Unlisted packages unavailable");
+      return [];
+    }
+  }));
 }
 
 /** Account for durable content evidence before claiming an inventory or deleting anything. */
@@ -1100,6 +1115,7 @@ export class ContentLedger {
   #verifiedPendingPredecessor?: LedgerEntry;
   #lostInventory = false;
   #payloadKeys: string[] = [];
+  #unlisted = new Set<string>();
   /** Read once: later, files of a package just removed wait there for their last user. */
   #leftovers: Set<string> | undefined;
   #selectionDurable = process.platform !== "win32";
@@ -1136,6 +1152,7 @@ export class ContentLedger {
   private applyInventoryProof(proof: ReturnType<typeof proveContentAbsence>): void {
     this.#lostInventory = !proof.complete && (proof.missing || proof.synthesized);
     this.#payloadKeys = this.#lostInventory ? retainedPayloadKeys(dirname(this.path)) : [];
+    this.#unlisted = this.#lostInventory && this.missing ? unlistedPackages(this.path) : new Set();
     if (proof.complete && proof.leftovers) this.#leftovers ??= new Set(proof.leftovers);
   }
 
@@ -1159,6 +1176,13 @@ export class ContentLedger {
       && isDeepStrictEqual(current.retainedEntries, this.retainedEntries)
       && isDeepStrictEqual(current.settingsRepairs, this.settingsRepairs)
       && current.#selectionPublication === this.#selectionPublication;
+  }
+
+  /** The files are gone, but the settings service keeps its pause for this run. */
+  get restartEndsPause(): boolean {
+    const settings = this.selections?.();
+    return this.missing && !this.pendingReview && !this.lostInventory
+      && settings?.status === "unavailable" && settings.retainedPayload === true && !settings.repair?.size;
   }
 
   hasRecoveryHold(settings = this.selections?.()): boolean {
@@ -1250,6 +1274,7 @@ export class ContentLedger {
     const target: RepairTarget = {
       kind, name, version: journal?.previous?.version ?? row?.version,
       canRepair: !this.pendingReview && (owned ? settings?.repairProof?.(key) !== undefined : kind === "agent-plugin" && !!journal),
+      ...(this.#unlisted.has(key) ? { canRemove: true } : {}),
     };
     const removed = owned && this.settingsRevisions.findLast((entry) => ledgerKey(entry.kind, entry.name) === key)?.settingsBinding?.removed;
     const unavailable = this.pendingReview || this.lostInventory || (owned && !removed && (settings?.status === "unavailable" && !held
@@ -1273,7 +1298,7 @@ export class ContentLedger {
   }
 
   states(settings = this.selections?.()): PackageLifecycle[] {
-    const keys = new Set([...this.#payloadKeys, ...this.entries.keys(), ...[...this.settingsRevisions, ...this.retainedEntries, ...this.#unsyncedEntries].map((entry) => ledgerKey(entry.kind, entry.name))]);
+    const keys = new Set([...this.#payloadKeys, ...this.#unlisted, ...this.entries.keys(), ...[...this.settingsRevisions, ...this.retainedEntries, ...this.#unsyncedEntries].map((entry) => ledgerKey(entry.kind, entry.name))]);
     if (settings?.status === "verified") {
       for (const key of Object.keys(settings.selections)) keys.add(key);
       for (const key of settings.declaredKeys ?? []) keys.add(key);
@@ -1297,6 +1322,7 @@ export class ContentLedger {
   async removeLeftover(kind: ContentKind, name: string): Promise<void> {
     const relative = `${kind}/${name}`;
     const proof = await proveRemoval({ kind: "tree", path: join(dirname(this.path), relative) }, () => {
+      if (this.lostInventory) return unlistedPackages(this.path).has(ledgerKey(kind, name));
       const current = proveContentAbsence(this.path, { purpose: "inventory", settings: this.selections?.() });
       return !this.hasRecoveryHold() && current.complete && current.leftovers?.has(relative) === true;
     });
@@ -1313,7 +1339,7 @@ export class ContentLedger {
     const check = (version: string) => !this.hasRecoveryHold()
       && !this.list(entry.kind, undefined, "retained").some((row) => payloadPath(row) === version);
     try {
-      for (const version of installedVersions(root, relative).filter(check)) {
+      for (const version of (installedVersions(root, relative) ?? []).filter(check)) {
         await removeRetiredPayloads(root, [{ relative: version, digest: entry.origin.contentSha256 }], () => check(version));
       }
       const mark = await proveRemoval({ kind: "empty-directory", path: join(root, relative, LEFTOVER_MARK) }, () => true);
