@@ -3168,7 +3168,7 @@ Key boundaries:
   the user's message in the conversation that showed the card, through the
   ordinary send path; the composer's draft stays as it is. A sentence that
   cannot be sent leaves the card unanswered, and one that reads as a slash command
-  is not offered. Nothing is sent without that press,
+  is not offered. Switching the extension off or removing it takes its card back without an answer. Nothing is sent without that press,
   and undeclared or unusable extensions produce no proposal. The host validates both halves of the path against the tabs and
   sections its build ships and rejects the manifest otherwise;
 - no package locks or privileges itself. The manifest's retired

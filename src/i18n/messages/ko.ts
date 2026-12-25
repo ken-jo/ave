@@ -4144,7 +4144,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "pluginDirectoryRead.unauthorized-frame": "Ave 창에서 익스텐션 설정을 여세요.",
   "mainDialog.marketplacePickFolderTitle": "마켓플레이스나 패키지 폴더 선택",
   "mainDialog.pluginDisableNotPermitted": "이 익스텐션은 조직에서 관리하므로 비활성화할 수 없습니다.",
-  "mainDialog.pluginEnableDeferred": "익스텐션이 아직 종료되는 중입니다. 이전 프로세스가 끝나는 즉시 Ave가 이 익스텐션을 켭니다.",
+  "mainDialog.pluginEnableDeferred": "익스텐션이 아직 종료되는 중입니다. 이전 프로세스가 끝나면 다시 켭니다. 계속 꺼져 있으면 다시 켜 보세요.",
   "appCommandCard.archiveConversation": "대화 {target}을(를) 보관할까요?",
   "appCommandCard.deleteConversation": "대화 {target}을(를) 삭제할까요?",
   "appCommandCard.deleteConversations": "{target} 등 대화 {count}개를 삭제할까요?",
