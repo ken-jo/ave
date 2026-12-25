@@ -807,6 +807,13 @@ export const en = {
   "be_bashAstValidator.curlPipeSh": "curl|sh pattern",
   "be_bashAstValidator.sudoEscalation": "Privilege escalation attempt",
   "be_bashAstValidator.evalUntrusted": "Dangerous use of eval",
+  "be_bashAstValidator.formCase": "a `case` statement",
+  "be_bashAstValidator.formCountingFor": "a C-style loop, `for ((…))`",
+  "be_bashAstValidator.formSelect": "a `select` menu",
+  "be_bashAstValidator.formDeclaration": "a variable declaration such as `local`, `declare` or `typeset`",
+  "be_bashAstValidator.formArithmetic": "arithmetic as a command, `((…))` or `let`",
+  "be_bashAstValidator.formCompoundInput": "input or a special redirect on a whole loop or block, such as `done < file`",
+  "be_bashAstValidator.formOther": "a shell form it does not know ({type})",
 
   // be_boot
   "be_boot.upgradeMarkersPlural": "~/.ave reference {count} files",
@@ -1044,6 +1051,8 @@ export const en = {
   "be_executor.toolUnavailable": "[Unavailable] Tool '{name}' cannot run here right now: {error}. The arguments are fine; calling again with them fails the same way until this changes.",
   "be_executor.toolUnavailableAudit": "tool unavailable",
   "be_executor.toolExecutionCancelled": "Tool execution was cancelled.",
+  "be_executor.extensionSwitchedOff": "The extension was switched off, so this call was stopped. Part of its work may already be done.",
+  "be_executor.extensionSwitchedOffBeforeRun": "The extension was switched off, so this call did not run.",
   "be_executor.toolExecutionUnknownError": "Unknown tool execution error",
   "be_executor.toolCeilingExceeded": "Tool '{name}' was stopped by the Ave host after {seconds}s — this is the host execution ceiling, not the tool's own timeout. The result is unknown: the call may have finished its work just before it was cut off, so check the current state before assuming it did not. Repeating the call unchanged will hit the same ceiling. If this tool takes its own timeout argument, retry with a larger one; otherwise split the work into smaller steps.",
   "be_executor.permBlockCwdRoot": "[Permission blocked] Tool '{name}' ({source}) — execution cwd is filesystem root.",
@@ -1060,6 +1069,7 @@ export const en = {
   "be_executor.approvalGateMissingLayer1": "[Approval gate not connected — Layer 1] Tool '{name}' ({source}) — path is outside allowed directories but blocked because approval gate is unavailable.",
   "be_executor.shellPathPolicyBlock": "[Shell path policy blocked] Tool '{name}' — {reason}",
   "be_executor.bashAstBlock": "[Bash AST blocked] {reason} (pattern: {patternId})",
+  "be_executor.bashAstUnknownForm": "[Bash AST blocked] Ave cannot read this shell form: {form}. (pattern: {patternId}) Rule: bash-ast/{patternId}. Running the same command again will not help. The form is the reason, not the task. Write the same work without it, for example as separate commands. Each command is checked as usual and can still be refused.",
   "be_executor.permBlockPluginOutOfScope": "[Permission blocked] Extension tool '{name}' — pluginId={pluginId} is outside the current execution scope.",
   "be_executor.sensitivePathBlock": "[Sensitive path blocked] Tool '{name}' ({source}) — {filePath} matches {pattern}",
   "be_executor.denialJudgedOperand": "Judged operand: {operand} (rule: {rule}).",
@@ -1350,8 +1360,8 @@ export const en = {
   "be_pythonRuntime.errProxyRouteLookupFailed": "Python provisioning could not resolve the system proxy route for {host}.",
 
   // be_renderHtml
-  "be_renderHtml.toolDescription": "Opens HTML in a side panel tab to display it visually to the user. Isolated via a web view (separate process) + strict CSP — infinite loops won't freeze the main UI, and all network requests are blocked. Allowed: inline CSS, data: URI images/fonts, inline <script>, on* event handlers, Function/eval, dynamic interaction via <input>/<canvas>/<svg> (e.g. slider-driven chart updates). Not allowed: loading external URLs (script/css/img/font/fetch/WebSocket), accessing the parent document, form submission, top-level navigation, <a> external links, localStorage. Use for results that are hard to express in Markdown — charts, dashboards, interactive demos, tables, diagrams. Libraries must be inlined in full. Design guide: compose the page to match the current Ave app theme colors. Use CSS variables such as hsl(var(--background)), hsl(var(--foreground)), hsl(var(--primary)), hsl(var(--muted)), hsl(var(--border)) for background, text, and accent colors where possible. For cards, charts, and buttons, prioritize clear hierarchy, spacing, and contrast over heavy gradients to match the app's calm, task-oriented UI tone.",
-  "be_renderHtml.propHtmlDescription": "A complete HTML fragment or <html> document. Inline <script> and on* events are allowed. <iframe>/<object>/<embed>/<meta http-equiv=refresh>, external <script src=...> loads, and <a href=external-URL> are stripped automatically. Match the page colors to the current app theme tokens (--background, --foreground, --primary, --muted, --border, etc.).",
+  "be_renderHtml.toolDescription": "Opens HTML in a side panel tab to display it visually to the user. Isolated via a web view (separate process) + strict CSP — infinite loops won't freeze the main UI. Allowed: inline CSS, data: URI images/fonts, inline <script>, on* event handlers, Function/eval, dynamic interaction via <input>/<canvas>/<svg> (e.g. slider-driven chart updates). Not allowed: any network request or external URL (script/css/img/font/fetch/WebSocket), accessing the parent document, form submission, top-level navigation, localStorage. Use for results that are hard to express in Markdown — charts, dashboards, interactive demos, tables, diagrams. Libraries must be inlined in full. Design guide: match the current Ave app theme colors with CSS variables such as hsl(var(--background)), hsl(var(--foreground)), hsl(var(--primary)), hsl(var(--muted)), hsl(var(--border)) for background, text, and accent colors where possible. For cards, charts, and buttons, prioritize clear hierarchy, spacing, and contrast over heavy gradients to match the app's calm, task-oriented UI tone.",
+  "be_renderHtml.propHtmlDescription": "A complete HTML fragment or <html> document. <iframe>/<object>/<embed>/<meta http-equiv=refresh>, external <script src=...> loads, and <a href=external-URL> are stripped automatically.",
   "be_renderHtml.propTitleDescription": "Title of the page, shown on its panel tab (max 60 chars).",
 
   // be_rolePresets
@@ -1364,7 +1374,8 @@ export const en = {
   // be_routineSchedule
   "be_routineSchedule.orphanTemplateRemove": "This template schedule has no active attachment. Delete it from the Schedule panel.",
   "be_routineSchedule.templateSourceDescription": "Optional attribution. When the user creates a routine from an installed plugin template, set agent-plugin:<package>:<templateId>. Use suggestion:<extensionId>:<intent> only when the system prompt instructs it. Otherwise leave unset.",
-  "be_workflowTemplates.proposeToolDescription": "Draft a reusable workflow template when the user describes one in natural language. Convert work into stages with distinct goals, edges from prerequisites to dependents, and inputs from earlier stages. Independent stages can run in parallel. Daily report: gather sources → summarize → human review → delivery as a requested output. Shorts: research topics → script and generate assets in parallel → assemble → human review → publish as a requested output. Put outward effects in requestedOutputs on human-gated stages. Automatic gates use stage_ok for successful completion or model_verdict for a qualitative judgment. Explicitly set allowSubAgents and every field of any envelope, using empty lists for unused capabilities. Leave network, tools, mcpGenerationTools, and pluginGenerationTools empty. The owner fills in these fields at confirmation. Declare only the paths and setup commands the workflow needs. Setup commands go in setupCommands and in the commands list of each all-tools stage that has an envelope. Omit optional capabilities when they are unnecessary. Return a proposal for desktop confirmation. Describe your assumptions and tell the user where to review it. The tool cannot save, run, or schedule the workflow. Create and run is a separate user action after confirmation. If human-confirmation-unavailable is returned, do not retry in this session.",
+  "be_workflowTemplates.stageInputsDescription": "Ids of the earlier stages, linked through edges, whose results this stage uses; never prose, and an empty list when there are none.",
+  "be_workflowTemplates.proposeToolDescription": "Draft a reusable workflow template when the user describes one in natural language. Convert work into stages with distinct goals, edges from prerequisites to dependents, and inputs from earlier stages. Independent stages can run in parallel. Daily report: gather sources → summarize → human review → delivery as a requested output. Shorts: research topics → script and generate assets in parallel → assemble → human review → publish as a requested output. Put outward effects in requestedOutputs on human-gated stages. Automatic gates use stage_ok for successful completion or model_verdict for a qualitative judgment. Use empty lists for the unused capabilities of an envelope. Leave network, tools, mcpGenerationTools, and pluginGenerationTools empty. The owner fills in these fields at confirmation. Declare only the paths and setup commands the workflow needs. Setup commands go in setupCommands and in the commands list of each all-tools stage that has an envelope. Omit optional capabilities when they are unnecessary. Return a proposal for desktop confirmation. Describe your assumptions and tell the user where to review it. The tool cannot save, run, or schedule the workflow. Create and run is a separate user action after confirmation. If human-confirmation-unavailable is returned, do not retry in this session.",
   "be_routineSchedule.toolDescription": "Registers a routine (automatic self-trigger) that fires at the scheduled time. It does not read calendars or events: a request to check a calendar, today's schedule, or a meeting is not a routine registration. execution='llm-session' starts an LLM conversation at the specified time; 'notification-only' sends an OS notification only. Repeat modes: none/daily/weekly/monthly/interval/cron. If only a date is provided for schedule.at (YYYY-MM-DD), the default time is 09:00 in the host's local time zone. Example: daily 9 AM report → execution:'llm-session', schedule:{at:'YYYY-MM-DDT09:00:00', repeat:{kind:'daily'}}, prePrompt:'Write today\\'s daily report'",
   "be_routineSchedule.executionDescription": "Execution mode. llm-session=start LLM conversation, notification-only=notification only",
   "be_routineSchedule.scheduleDescription": "Schedule settings. at: ISO 8601 or YYYY-MM-DD. repeat.kind: none|daily|weekly|monthly|interval|cron. cron type requires only repeat.expression (5-field cron).",
@@ -5365,7 +5376,6 @@ export const en = {
   "pluginConfigTab.statusUnauthed": "Unauthenticated",
   "pluginConfigTab.activeLabel": "Active",
   "pluginConfigTab.inactiveLabel": "Inactive",
-  "pluginConfigTab.stopping": "Stopping… Waiting for in-flight calls to finish.",
   "pluginConfigTab.toggleAriaLabel": "Toggle {name} active/inactive",
   "pluginConfigTab.notRunnable": "Not runnable",
   "pluginConfigTab.uninstallButton": "Remove",

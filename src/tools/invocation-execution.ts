@@ -7,6 +7,7 @@ import { isShellExecutableRefusal, markShellExecutableRefusal } from "./shell-ex
 import { sessionAuthorityWithheld, unattendedApprovalDenial } from "../shared/turn-extension-policy.js";
 import { appendToolInvocationAudit, trackDetachedToolInvocation } from "./invocation-ledger.js";
 import { isHostExitAbort } from "../shared/host-exit-abort.js";
+import { isExtensionSwitchedOffAbort } from "../shared/extension-switched-off-abort.js";
 import type { ToolAuditTerminationReason } from "./executor-contract.js";
 import { HEADLESS_HOST_RULE_REASON_CODE, HEADLESS_HOST_RULE_REQUIRED_CODE, otherPrincipalFloor, permissionFloorCode, RULE_ASK_NO_APPROVER_CODE } from "../permissions/decision-pipeline.js";
 import { type AnswerEpochs, answerEpochsOf, onlyMemoryRulesChangedSince, bindPendingAnswerRequest, openPendingAnswerCard, pendingQuestionStillAsked, personAnswerStands, saveStandingAnswerRule, standingAnswerFor, toolUseAction, type StandingAnswer, type StandingAnswerUse } from "../permissions/pending-answer-policy.js";
@@ -255,6 +256,8 @@ export interface ExecutionStageContext {
   a2aCausalContext: A2AAgentCausalContext | undefined;
   toolResultChunkReader: ExecuteOptions["toolResultChunkReader"];
   checkToolResult: ExecuteOptions["checkToolResult"];
+  /** Without the switch-off of the called extension: a result that is back is still checked to the end. */
+  turnAbortSignal: AbortSignal | undefined;
   toolResultTokenCap: ExecuteOptions["toolResultTokenCap"];
   toolOutputCaptureFactory?: ExecuteOptions["toolOutputCaptureFactory"];
   executionCwd: string;
@@ -331,6 +334,7 @@ export async function executeAuthorizedToolInvocation(
     a2aCausalContext,
     toolResultChunkReader,
     checkToolResult,
+    turnAbortSignal,
     toolResultTokenCap: requestedToolResultTokenCap,
     toolOutputCaptureFactory,
     executionCwd,
@@ -1695,7 +1699,9 @@ export async function executeAuthorizedToolInvocation(
     });
     indeterminateSettlementTracked = true;
   }
-  const effectPermissionRefusal = effectApprovalRefusal === undefined ? undefined
+  const switchedOff = !outcome.ok && outcome.reason === "user-abort" && isExtensionSwitchedOffAbort(abortSignal?.reason);
+  // The switch-off also withdraws a card of the running call; that is no refusal of its own.
+  const effectPermissionRefusal = effectApprovalRefusal === undefined || switchedOff && effectApprovalRefusal.kind === "host-refused" ? undefined
     : effectApprovalRefusal.kind === "denied" ? refusal(effectApprovalRefusal.fresh.reason, RULE_PROVENANCE)
     : refusal(effectApprovalRefusal.reason, effectApprovalRefusal.kind === "person-denied" ? effectApprovalRefusal.provenance : HOST_PROVENANCE);
   if (effectNoApprover && effectApprovalRefusal?.kind !== "person-denied") {
@@ -1771,7 +1777,8 @@ export async function executeAuthorizedToolInvocation(
             seconds: String(Math.round(effectiveCeilingMs / 1000)),
           })
         : outcome.reason === "user-abort"
-          ? approvalCancellationContent ?? t("be_executor.toolExecutionCancelled")
+          ? switchedOff ? t(handlerAdmissionBlocked ? "be_executor.extensionSwitchedOffBeforeRun" : "be_executor.extensionSwitchedOff")
+            : approvalCancellationContent ?? t("be_executor.toolExecutionCancelled")
           : outcome.error.message || t("be_executor.toolExecutionUnknownError");
     if (cancellationSettlement) {
       // Only the settled output/error is diagnostic text. In particular, a
@@ -1960,7 +1967,7 @@ export async function executeAuthorizedToolInvocation(
 
   // The safety filter reads what the tool brought back before hooks, history and the model do. It decides nothing about the call.
   const isToolText = settledToolDetail !== undefined || (!isRefusalText && interruptionReason === undefined);
-  const checked = isToolText ? await checkToolResult?.({ name: toolUse.name, input: finalInput, content, tokenCap: resultTokenCap, signal: abortSignal }) : undefined;
+  const checked = isToolText ? await checkToolResult?.({ name: toolUse.name, input: finalInput, content, tokenCap: resultTokenCap, signal: turnAbortSignal }) : undefined;
   if (checked) {
     meta.safetyFilter = checked.mark;
     if (checked.content !== undefined) {

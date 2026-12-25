@@ -58,7 +58,8 @@ export interface ShellExecutionInspector {
   command(event: ShellCommandEvent): void;
 }
 export class ShellExecutionError extends Error {
-  constructor(message: string, readonly operand?: string) { super(message); }
+  /** `form`: the reader does not know this shell form. That alone is why it refused. */
+  constructor(message: string, readonly operand?: string, readonly form?: string) { super(message); }
 }
 
 // A drive-letter path on a local volume: device, share and mapped-drive spellings are not.
@@ -828,7 +829,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     if (depth > SHELL_ANALYSIS_LIMITS.depth) decline("execution analysis depth exceeded");
     try {
     switch (node.kind) {
-      case "unsupported": decline(node.reason);
+      case "unsupported": throw new ShellExecutionError(node.reason, undefined, node.form);
       case "command": return inspectCommand(node, state, depth, context);
       case "redirected": {
         markRedirectEffects(node.redirects);

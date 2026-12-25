@@ -763,6 +763,90 @@ it("revokes an issued plugin operation grant instead of delivering it after the 
   ]);
 });
 
+it("closes a waiting plugin operation grant card when the person switches the extension off", async () => {
+  vi.resetModules();
+  await import("../../../__tests__/vitest-approval-presentation.js");
+  const { setupPluginToolExecutor } = await import("../plugin-tool-executor.js");
+  const { ApprovalGate, IPC_APPROVAL_SETTLED } = await import("../../../permissions/approval-gate.js");
+  const { PluginGenerationCoordinator } = await import("../../../plugins/plugin-generation-coordinator.js");
+  const hostSurfaces = await import("../../../main/approval-surfaces.js");
+  const coordinator = new PluginGenerationCoordinator<{ runtime: { manifest: { version: string } } }>();
+  await (await coordinator.commit({
+    pluginId, pluginVersion: "2.0.0", artifactGenerationId: "c".repeat(64), generationId: activeGenerationId,
+    manifestSha256: "1".repeat(64), receiptSha256: "a".repeat(64), contributions: [], state: { runtime: { manifest: { version: "2.0.0" } } },
+  }, async () => undefined)).markDispatchReady();
+  const ctx = makeContext();
+  const capture = collectPermissionEvents();
+  onTestFinished(capture.restore);
+  const surface = makeMockWebContents();
+  const sent = (channel: string) => surface.send.mock.calls.filter(([name]) => name === channel).map(([, body]) => body);
+  mocks.issueInspectedPluginOperationGrant.mockClear();
+  mocks.resolvePluginOperationAccount.mockReturnValue({ accountScopeHash: "account-scope", accountHash: "account" });
+  Object.assign(ctx, {
+    toolRegistry: { findByName: () => ({ category: "write" }) },
+    approvalGate: new ApprovalGate(testSurface(surface, hostSurfaces)),
+    pluginBundleLifecycle: coordinator,
+  });
+  Object.assign(ctx.pluginRuntime, { getPluginAuthOperationAccount: () => undefined });
+  await setupPluginToolExecutor(ctx);
+  if (!ctx.requestPluginOperationGrant) throw new Error("Plugin grant handler missing");
+  const result = Promise.allSettled([ctx.requestPluginOperationGrant({
+    pluginId, toolName: "update_record", input: {}, appSessionId: "grant-window",
+  })]);
+  await vi.waitFor(() => expect(sent(IPC_APPROVAL_REQUEST)).toHaveLength(1));
+  await coordinator.commit(undefined, async () => undefined, undefined, pluginId, undefined, 20);
+
+  await vi.waitFor(() => expect(sent(IPC_APPROVAL_SETTLED)).toEqual([
+    expect.objectContaining({ requestId: sent(IPC_APPROVAL_REQUEST)[0].id }),
+  ]));
+  expect(await result).toMatchObject([{
+    status: "rejected", reason: expect.objectContaining({ message: expect.stringContaining("operation grant denied (approval request cancelled)") }),
+  }]);
+  expect(mocks.issueInspectedPluginOperationGrant).not.toHaveBeenCalled();
+  expect(capture.events.filter(({ event }) => event === "plugin_operation_decision")).toEqual([
+    expect.objectContaining({ decision: "deny", trustOrigin: "unknown", operationOutcome: "denied" }),
+  ]);
+});
+
+it("revokes a plugin operation grant that was issued as the extension was switched off", async () => {
+  vi.resetModules();
+  const { setupPluginToolExecutor } = await import("../plugin-tool-executor.js");
+  const { ExtensionSwitchedOffAbortError } = await import("../../../shared/extension-switched-off-abort.js");
+  const ctx = makeContext();
+  const switchedOff = new AbortController();
+  const rows: Record<string, unknown>[] = [];
+  const sink = watchPermissionEvents((event) => {
+    if (event.event !== "plugin_operation_decision") return;
+    rows.push(event);
+    if (event.operationOutcome === "issued") switchedOff.abort(new ExtensionSwitchedOffAbortError());
+  });
+  onTestFinished(() => sink.mockRestore());
+  const { gate, answer } = await answeringGate("allow-once");
+  void answer();
+  mocks.revokePluginOperationSession.mockClear();
+  mocks.resolvePluginOperationAccount.mockReturnValue({ accountScopeHash: "account-scope", accountHash: "account" });
+  Object.assign(ctx, {
+    toolRegistry: { findByName: () => ({ category: "write" }) },
+    approvalGate: gate,
+    pluginBundleLifecycle: {
+      acquire: async () => ({
+        generation: { generationId: activeGenerationId, state: { runtime: { manifest: { version: "2.0.0" } } } },
+        switchedOff: switchedOff.signal,
+        release: vi.fn(),
+      }),
+      runWithLease: async (_lease: unknown, run: () => Promise<unknown>) => run(),
+    },
+  });
+  Object.assign(ctx.pluginRuntime, { getPluginAuthOperationAccount: () => undefined });
+  await setupPluginToolExecutor(ctx);
+  if (!ctx.requestPluginOperationGrant) throw new Error("Plugin grant handler missing");
+  await expect(ctx.requestPluginOperationGrant({
+    pluginId, toolName: "update_record", input: {}, appSessionId: "grant-window",
+  })).rejects.toThrow("operation grant cancelled by the extension's switch-off");
+  expect(mocks.revokePluginOperationSession).toHaveBeenCalledWith("grant-window");
+  expect(rows.map(({ operationOutcome }) => operationOutcome)).toEqual(["issued", "denied"]);
+});
+
 it.each(["request", "action", "tool-use", "recordless", "matching"] as const)("requires the plugin operation's own one-time answer (%s)", async (binding) => {
   vi.resetModules();
   const { setupPluginToolExecutor } = await import("../plugin-tool-executor.js");

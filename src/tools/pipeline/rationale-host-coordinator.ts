@@ -268,6 +268,7 @@ export interface CreateRationaleSealedResumeInput {
 interface ApprovalMetadata {
   readonly recordTerminalDenial?: (reason: string, stopped?: boolean) => Promise<void>;
   readonly hasSettledHumanDenial?: () => boolean;
+  readonly switchedOffResult?: () => string | undefined;
   readonly requestHumanApproval?: (input: { requestId: string; abortSignal?: AbortSignal }) => Promise<ApprovalDecision>;
   readonly sandboxCapability: SandboxCapability;
 }
@@ -646,6 +647,7 @@ export class RationaleHostCoordinator implements RationaleHostRuntime, Rationale
         requestHumanApproval: candidate.requestHumanApproval,
         recordTerminalDenial: candidate.recordTerminalDenial,
         hasSettledHumanDenial: candidate.hasSettledHumanDenial,
+        switchedOffResult: candidate.switchedOffResult,
         sandboxCapability: candidate.sandboxCapability,
       },
       snapshot: requested,
@@ -1185,6 +1187,7 @@ export class RationaleHostCoordinator implements RationaleHostRuntime, Rationale
     const hostCancelled = decision !== null && cancelled;
     const cancellationDetail = hostCancelled && decision.rememberPattern !== undefined
       ? approvalFailureOutcome(decision, context.control.sealedAction.toolName) : null;
+    const switchedOffResult = cancelled && !cancellationDetail ? context.approval.switchedOffResult?.() : undefined;
     const hostReason = approvalOutcome === "unavailable" ? NO_APPROVER_MESSAGE : "approval rejected by host";
     const terminal = timedOut
       ? this.#ticketStore.modalTimeout(expectation, decidedAt)
@@ -1214,6 +1217,7 @@ export class RationaleHostCoordinator implements RationaleHostRuntime, Rationale
       outcome: timedOut ? "timed-out" : cancelled ? "cancelled" : "denied",
       approvalOutcome,
       ...(cancellationDetail ? { reason: cancellationDetail.content } : {}),
+      ...(switchedOffResult === undefined ? {} : { reason: switchedOffResult }),
       ...(hostReason === NO_APPROVER_MESSAGE || (!timedOut && !denied && !cancelled) ? { reason: hostReason } : {}),
       ticket: terminal.ticket,
       projection,
