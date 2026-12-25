@@ -46,7 +46,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   }) as typeof actual.readdir };
 });
 
-import { admitLocalPath, localFs, withLiveLookups, withLocalityDecision, withSharedLookups } from "../../shared/local-path-io.js";
+import { getRuntimeSensitiveKeyPaths, allowKeyMaterialInspection } from "../../permissions/sensitive-paths.js";
+import { admitLocalPath, admitLocalRoute, localFs, withLiveLookups, withLocalityDecision, withSharedLookups } from "../../shared/local-path-io.js";
 import { createFilePathPolicy, createStageWorkspacesSkip } from "../file-access-policy.js";
 import { GlobFilesTool, GrepFilesTool, ListFilesTool } from "../file-tools.js";
 
@@ -78,6 +79,7 @@ function buildTree(): void {
   link(join(outside, ".ssh"), at("to-protected"));
   link(home, at("to-home"));
   link(at("never-made"), at("dangling"));
+  link(join(outside, ".ssh", "never-made"), at("to-missing-protected"));
   link(at("loop-b"), at("loop-a"));
   link(at("loop-a"), at("loop-b"));
   link(root, at("b", "up"));
@@ -156,6 +158,7 @@ describe("file path policy with shared lookups", () => {
     const answers = sameAnswers([...open, ...closed]);
     expect(open.filter(path => refused(answers[path]))).toEqual([]);
     expect(closed.filter(path => !refused(answers[path]))).toEqual([]);
+    sameAnswers([at("to-missing-protected"), at("to-missing-protected", "x.ts")]);
   });
 
   it("answers as with live lookups when the runtime root does not exist", () => {
@@ -166,7 +169,11 @@ describe("file path policy with shared lookups", () => {
 
   it("answers as with live lookups for a folder that cannot be resolved", () => {
     probe.denied.add(at("b"));
-    sameAnswers([at("b"), at("b", "three.ts"), at("b", "deep", "four.ts"), at("b", "missing.ts"), at("a", "one.ts")]);
+    const open = [at("b"), at("b", "three.ts"), at("b", "deep", "four.ts"), at("b", "missing.ts"), at("a", "one.ts")];
+    const closed = [at("b", ".env"), at("b", ".ssh", "id_rsa")];
+    const answers = sameAnswers([...open, ...closed]);
+    expect(open.filter(path => refused(answers[path]))).toEqual([]);
+    expect(closed.filter(path => !refused(answers[path]))).toEqual([]);
   });
 
   it.skipIf(!windows)("answers as with live lookups for other spellings of a Windows path", () => {
@@ -215,6 +222,41 @@ it("keeps shared answers inside one decision and off lookups that have to be liv
     });
   });
   expect(withSharedLookups(there)).toBe(true);
+});
+
+it.skipIf(!windows)("reads key material on a live walk of its path", () => {
+  // Off Windows no walk precedes the opening of the file.
+  probe.shared = true;
+  const pem = at("certs", "ca.pem");
+  file(pem);
+  const revoke = allowKeyMaterialInspection((path) => path.endsWith("/certs/ca.pem"));
+  try {
+    const policy = createFilePathPolicy("read");
+    withLocalityDecision(() => {
+      expect(policy.sensitive(pem)).toBeNull();
+      probe.links.set(at("certs"), String.raw`\\files.example\share`);
+      expect(policy.sensitive(pem)).not.toBeNull();
+    });
+  } finally {
+    revoke();
+  }
+});
+
+it("resolves the configured key file live, as its place is kept for the process", () => {
+  probe.shared = true;
+  file(at("key-dir", "k"));
+  file(join(outside, "key-dir", "k"));
+  vi.stubEnv("AVE_SECRET_KEY_FILE", at("key-dir", "k"));
+  try {
+    withSharedLookups(() => {
+      localFs.realpathNative(admitLocalRoute(at("key-dir", "k")).verdict);
+      renameSync(at("key-dir"), at("key-dir-before"));
+      link(join(outside, "key-dir"), at("key-dir"));
+      expect(getRuntimeSensitiveKeyPaths()).toContain(join(outside, "key-dir", "k"));
+    });
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
 
 describe("file search with shared lookups", () => {
