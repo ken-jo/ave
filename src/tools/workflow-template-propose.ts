@@ -78,6 +78,25 @@ const draftSchema = z.strictObject({
   setupCommands: z.array(nonBlank(8192)).max(256).optional(),
 });
 
+/**
+ * The schema as the model sees it; draftSchema stays the only judge of a draft. Out of the copy go the pattern of each string, sizes no
+ * first draft reaches and the item shape of lists that must be empty. A draft that breaks one of those is refused with the field's name.
+ */
+function modelSchema(): object {
+  return z.toJSONSchema(draftSchema, {
+    override: ({ zodSchema, jsonSchema }) => {
+      if (zodSchema === stageInputs) jsonSchema.description = t("be_workflowTemplates.stageInputsDescription");
+      // The app sets a stage's kind from the graph; a draft that brings one is still checked.
+      if (zodSchema === draftStage) delete jsonSchema.properties?.kind;
+      delete jsonSchema.pattern;
+      if (jsonSchema.maxItems === 0) jsonSchema.items = { type: "string" }; // OpenAI and Gemini refuse a request with an array that has no items
+      else if ((jsonSchema.maxItems ?? 0) > 12) delete jsonSchema.maxItems;
+      if ((jsonSchema.maxLength ?? 0) > 400) delete jsonSchema.maxLength;
+      if (jsonSchema.maximum === Number.MAX_SAFE_INTEGER) delete jsonSchema.maximum;
+    },
+  });
+}
+
 /** A refused draft: the field and, for a stage's inputs, what the field takes. */
 function refusal(error: string, field: string, refusals?: readonly string[]): { isError: true; output: string } {
   const expected = /^stages\.\d+\.inputs(?:\.|$)/.test(field) ? t("be_workflowTemplates.stageInputsDescription") : undefined;
@@ -98,13 +117,7 @@ export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore):
       return turn?.headless !== true && turn?.ownerUnattended !== true;
     },
     isReadOnly: () => true,
-    jsonSchema: z.toJSONSchema(draftSchema, {
-      override: ({ zodSchema, jsonSchema }) => {
-        if (zodSchema === stageInputs) jsonSchema.description = t("be_workflowTemplates.stageInputsDescription");
-        // The app sets a stage's kind from the graph; a draft that brings one is still checked.
-        if (zodSchema === draftStage) delete jsonSchema.properties?.kind;
-      },
-    }),
+    jsonSchema: modelSchema(),
     execute: async (raw, ctx) => {
       const sessionId = toolSessionId(ctx);
       if (!sessionId || ctx.headless !== false || currentEffectGateContext()?.permissionContext?.ownerUnattended) {

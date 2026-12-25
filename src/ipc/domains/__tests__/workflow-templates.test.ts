@@ -4,6 +4,7 @@ import { emptyStageEnvelope } from "../../../work-board/workflow/__tests__/stage
 import { trackPermissionEvents } from "../../../__tests__/support/permission-events.js";
 import { captureWorkBoardTestGesture, invokeWithWorkBoardTestKey, pressWorkBoardTestKey, workBoardTestSender } from "../../../__tests__/support/work-board-ipc.js";
 import { beforeEach, expect, it, vi } from "vitest";
+import * as Ajv2020Module from "ajv/dist/2020.js";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -135,6 +136,65 @@ it("registers a host-owned template proposal tool with a valid tool name", () =>
   expect(isValidToolName(proposalToolName)).toBe(true);
   expect(tool).toMatchObject({ name: proposalToolName, source: "builtin" });
   expect(tool?.pluginId).toBeUndefined();
+});
+
+interface ModelSchema { properties: Record<string, ModelSchema>; items: ModelSchema; required: string[]; maxLength?: number; maxItems?: number }
+
+// Every form the tool description names: parallel stages, both automatic gates, an outward effect behind a human gate,
+// an envelope whose owner fields stay empty, and a setup command repeated in the commands of the all-tools stage.
+const shortsDraft = {
+  name: "Shorts",
+  description: "Publish one short video a day",
+  scope: { kind: "all" },
+  stages: [
+    { id: "research", name: "Research topics", goal: "Find one topic", inputs: [], toolScope: "read", allowSubAgents: false, gate: { type: "auto", pass: { kind: "stage_ok" } } },
+    { id: "script", name: "Script", goal: "Write the script", inputs: ["research"], toolScope: "read", allowSubAgents: false, gate: { type: "auto", pass: { kind: "model_verdict" } } },
+    { id: "assets", name: "Assets", goal: "Generate the assets", inputs: ["research"], toolScope: "all", allowSubAgents: true, gate: { type: "auto", pass: { kind: "stage_ok" } },
+      outputs: ["assets/**"], envelope: { ...reportEnvelope, writePaths: ["assets/**"] } },
+    { id: "assemble", name: "Assemble", goal: "Assemble the video", inputs: ["script", "assets"], toolScope: "read", allowSubAgents: false, gate: { type: "auto", pass: { kind: "stage_ok" } },
+      inputFiles: [{ from: "stage", stageId: "assets" }] },
+    { id: "publish", name: "Review and publish", goal: "Publish after the user agrees", inputs: ["assemble"], toolScope: "read", allowSubAgents: false, gate: { type: "human" },
+      requestedOutputs: [{ kind: "publish-post", toolName: "publish_video", owner: "plugin", ownerId: "com.example.video" }] },
+  ],
+  edges: [{ from: "research", to: "script" }, { from: "research", to: "assets" }, { from: "script", to: "assemble" }, { from: "assets", to: "assemble" }, { from: "assemble", to: "publish" }],
+  setupCommands: reportEnvelope.commands,
+};
+
+it("shows the model a short schema that still names every field, choice and limit a first proposal can hit", async () => {
+  await withTemplateProposal(async ({ propose }) => {
+    const registry = proposalRegistry(new WorkflowTemplateStore(join(tmpdir(), "unused-templates.json")));
+    const schema = registry.getVisibleTools().find(entry => entry.name === proposalToolName)?.toJsonSchema() as ModelSchema;
+    const text = JSON.stringify(schema);
+    expect(text).not.toContain("pattern");
+    expect(text.length).toBeLessThan(4_600);
+    const stage = schema.properties.stages.items; const envelope = stage.properties.envelope;
+    expect(schema.required).toEqual(["name", "scope", "stages", "edges"]);
+    expect(stage.required).toEqual(["id", "name", "goal", "inputs", "toolScope", "allowSubAgents", "gate"]);
+    expect(envelope.required).toEqual(Object.keys(envelope.properties));
+    for (const field of ["tools", "network", "mcpGenerationTools", "pluginGenerationTools"]) expect(envelope.properties[field], field).toEqual({ type: "array", maxItems: 0, items: { type: "string" } });
+    expect([schema.properties.name.maxLength, stage.properties.name.maxLength, stage.properties.goal.maxLength, schema.properties.stages.maxItems]).toEqual([60, 40, 400, 12]);
+    const accepts = new Ajv2020Module.Ajv2020({ strict: false }).compile(schema);
+    for (const draft of [reportDraft, reportWithEnvelope, shortsDraft]) {
+      expect(accepts(draft), draft.name).toBe(true);
+      expect((await propose(draft)).isError, draft.name).toBe(false);
+    }
+  });
+});
+
+it("still refuses at run time what the short schema no longer spells out, and names the field", async () => {
+  await withTemplateProposal(async ({ propose }) => {
+    const withStage = (change: object) => ({ ...reportDraft, stages: [{ ...reportDraft.stages[0], ...change }, reportDraft.stages[1]] });
+    for (const [draft, field] of [
+      [{ ...reportDraft, name: "  " }, "name"],
+      [withStage({ name: "\t" }), "stages.0.name"],
+      [{ ...reportDraft, description: "x".repeat(8193) }, "description"],
+      [withStage({ inputFiles: Array.from({ length: 65 }, () => ({ from: "project", paths: ["notes/**"] })) }), "stages.0.inputFiles"],
+      [withStage({ outputs: Array.from({ length: 33 }, (_, i) => `out-${i}`) }), "stages.0.outputs"],
+    ] as const) {
+      const result = await propose(draft);
+      expect([result.isError, JSON.parse(result.output)]).toEqual([true, { error: "invalid-input", field }]);
+    }
+  });
 });
 
 it("holds a valid draft with the graph hash and saves nothing before confirmation", async () => {
