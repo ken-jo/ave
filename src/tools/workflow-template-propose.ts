@@ -4,7 +4,7 @@ import { resolveAuthorizedWorkspaceProject } from "../main/project-root-authoriz
 import type { WorkflowTemplateStore } from "../main/workflow-template-store.js";
 import { currentEffectGateContext } from "../permissions/effect-enforcement.js";
 import { turnExtensionPolicyContext } from "../shared/turn-extension-policy.js";
-import { WORKFLOW_TEMPLATE_PROPOSE_TOOL } from "../shared/workflow-template-types.js";
+import { WORKFLOW_TEMPLATE_PROPOSE_TOOL, type TemplateScope } from "../shared/workflow-template-types.js";
 import { isStageId, isWorkspaceGlob, WorkflowTemplateError } from "../work-board/template-graph.js";
 import { createDynamicTool, toolErrorResult, toolSessionId, type Tool } from "./base.js";
 
@@ -66,12 +66,14 @@ const draftStage = z.strictObject({
   })).max(256).optional(),
 });
 
+const projectScope = z.strictObject({ kind: z.literal("project"), projectRoot: nonBlank(2048).optional() });
+
 const draftSchema = z.strictObject({
   name: nonBlank(60),
   description: z.string().max(8192).optional(),
   scope: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("all") }),
-    z.strictObject({ kind: z.literal("project"), projectRoot: nonBlank(2048) }),
+    projectScope,
   ]),
   stages: z.array(draftStage).min(1).max(12),
   edges: z.array(z.strictObject({ from: stageId, to: stageId })).max(132),
@@ -88,6 +90,8 @@ function modelSchema(): object {
       if (zodSchema === stageInputs) jsonSchema.description = t("be_workflowTemplates.stageInputsDescription");
       // The app sets a stage's kind from the graph; a draft that brings one is still checked.
       if (zodSchema === draftStage) delete jsonSchema.properties?.kind;
+      // The conversation's project is filled in: a model behind a subscription knows only its runtime's private folder.
+      if (zodSchema === projectScope) delete jsonSchema.properties?.projectRoot;
       delete jsonSchema.pattern;
       if (jsonSchema.maxItems === 0) jsonSchema.items = { type: "string" }; // OpenAI and Gemini refuse a request with an array that has no items
       else if ((jsonSchema.maxItems ?? 0) > 12) delete jsonSchema.maxItems;
@@ -97,10 +101,10 @@ function modelSchema(): object {
   });
 }
 
-/** A refused draft: the field and, for a stage's inputs, what the field takes. */
-function refusal(error: string, field: string, refusals?: readonly string[]): { isError: true; output: string } {
-  const expected = /^stages\.\d+\.inputs(?:\.|$)/.test(field) ? t("be_workflowTemplates.stageInputsDescription") : undefined;
-  return { isError: true, output: JSON.stringify({ error, field, expected, refusals }) };
+/** A refused draft: the field and, where the model can act on it, what the field takes. */
+function refusal(error: string, field: string, refusals?: readonly string[], expected?: string): { isError: true; output: string } {
+  const takes = expected ?? (/^stages\.\d+\.inputs(?:\.|$)/.test(field) ? t("be_workflowTemplates.stageInputsDescription") : undefined);
+  return { isError: true, output: JSON.stringify({ error, field, expected: takes, refusals }) };
 }
 
 export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore): Tool {
@@ -133,16 +137,22 @@ export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore):
         return { isError: true, output: JSON.stringify({ error: "too-many-entries", field: "draft" }) };
       }
       try {
-        const draft = parsed.data;
-        if (draft.scope.kind === "project") {
-          const resolved = resolveAuthorizedWorkspaceProject(draft.scope.projectRoot);
-          if (!resolved.authorized || !resolved.project) {
-            return { isError: true, output: JSON.stringify({ error: "scope-not-authorised", field: "scope.projectRoot" }) };
+        const { scope: asked, ...rest } = parsed.data;
+        let scope: TemplateScope;
+        if (asked.kind === "project") {
+          const root = asked.projectRoot ?? ctx.cwd;
+          // An empty root would resolve to the default workspace.
+          const project = root.trim() ? resolveAuthorizedWorkspaceProject(root).project : null;
+          if (!project) {
+            return refusal("scope-not-authorised", "scope.projectRoot", undefined,
+              asked.projectRoot === undefined ? undefined : t("be_workflowTemplates.projectRootExpected"));
           }
-          draft.scope = { kind: "project", projectRoot: resolved.project.projectRoot };
+          scope = { kind: "project", projectRoot: project.projectRoot };
+        } else {
+          scope = asked;
         }
-        const { id, graphHash } = store.propose(sessionId, draft);
-        return { isError: false, output: JSON.stringify({ status: "pending-confirmation", proposalId: id, graphHash }) };
+        const { id, graphHash } = store.propose(sessionId, { ...rest, scope });
+        return { isError: false, output: JSON.stringify({ status: "pending-confirmation", proposalId: id, graphHash, scope }) };
       } catch (error) {
         if (!(error instanceof WorkflowTemplateError)) throw error;
         return refusal(error.code, error.field ?? "draft", error.refusals);
