@@ -211,8 +211,9 @@ function shellAskReasons(request: ShellReasonFacts, commandText: CommandText = {
   const add = (code: ShellAskReason["code"], names: readonly string[] = [], more = false) =>
     reasons.push(names.length === 0 ? { code }
       : { code, names: names.slice(0, 3).map((name) => maskSensitiveData(name).masked), ...(more || names.length > 3 ? { more: true as const } : {}) });
-  const isPatternName = patternNameTest(commandText);
-  const real: NameTest = (path) => !isPatternName(comparable(path));
+  // Reading a long command takes time, so only a name to check starts it.
+  let isPatternName: NameTest | undefined;
+  const real: NameTest = (path) => !(isPatternName ??= patternNameTest(commandText))(comparable(path));
   if (request.competingFloor?.code === "critical-delete") add("critical-delete", [request.competingFloor.reason]);
   for (const floor of [request.floor, request.competingFloor]) {
     if (floor?.code === "project-escape") add("project-escape");
