@@ -208,12 +208,15 @@ function floorReason(reason: string, placeKnown: boolean): ShellAskReason | unde
 // The floor that asked comes first, then one it hides, then a secret read. The card already words a critical delete that asks by itself.
 function shellAskReasons(request: ShellReasonFacts, commandText: CommandText = {}): ShellAskReason[] {
   const reasons: ShellAskReason[] = [];
-  const add = (code: ShellAskReason["code"], names: readonly string[] = [], more = false) =>
+  const add = (code: ShellAskReason["code"], names: readonly string[] = []) =>
     reasons.push(names.length === 0 ? { code }
-      : { code, names: names.slice(0, 3).map((name) => maskSensitiveData(name).masked), ...(more || names.length > 3 ? { more: true as const } : {}) });
+      : { code, names: names.slice(0, 3).map((name) => maskSensitiveData(name).masked), ...(names.length > 3 ? { more: true as const } : {}) });
   // Reading a long command takes time, so only a name to check starts it.
   let isPatternName: NameTest | undefined;
-  const real: NameTest = (path) => !(isPatternName ??= patternNameTest(commandText))(comparable(path));
+  const real: NameTest = (path) => {
+    isPatternName ??= patternNameTest(commandText);
+    return !isPatternName(comparable(path));
+  };
   if (request.competingFloor?.code === "critical-delete") add("critical-delete", [request.competingFloor.reason]);
   for (const floor of [request.floor, request.competingFloor]) {
     if (floor?.code === "project-escape") add("project-escape");
@@ -224,11 +227,7 @@ function shellAskReasons(request: ShellReasonFacts, commandText: CommandText = {
     const places = protectedPlaces(request, real, own && comparable(`${said?.names?.at(-1)}/${own}`));
     if (places.length > 0) add("protected-path", places);
   }
-  if (request.secretRead) {
-    const files = secretFiles(request);
-    const names = files.filter(real);
-    add("secret-read", names, names.length < files.length);
-  }
+  if (request.secretRead) add("secret-read", secretFiles(request).filter(real));
   return reasons;
 }
 

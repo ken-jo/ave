@@ -119,9 +119,9 @@ describe("what a shell card says about why it asks", () => {
     expect(fieldsFor(dialect, command).shellReasons?.find(({ code }) => code === "protected-path")?.names).toEqual(names);
   });
 
-  it.each([["bash", "cat .env.*"], ["powershell", "Get-Content .env.*"]] as const)("names the files that %s %s finds, and says that there can be others", (dialect, command) => {
+  it.each([["bash", "cat .env.*"], ["powershell", "Get-Content .env.*"]] as const)("names the files that %s %s finds, and no others", (dialect, command) => {
     writeFileSync(join(cwd, ".env.local"), "");
-    expect(fieldsFor(dialect, command).shellReasons).toEqual([{ code: "secret-read", names: [expect.stringMatching(/[\\/]\.env\.local$/u)], more: true }]);
+    expect(fieldsFor(dialect, command).shellReasons).toEqual([{ code: "secret-read", names: [expect.stringMatching(/[\\/]\.env\.local$/u)] }]);
   });
 
   it.each([["bash", "cat keys/id_*"], ["powershell", "Get-Content keys/id_*"]] as const)("names the keys that %s %s finds", (dialect, command) => {
