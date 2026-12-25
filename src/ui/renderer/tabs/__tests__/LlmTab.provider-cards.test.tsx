@@ -1051,6 +1051,20 @@ describe("LlmTab provider cards", () => {
     expect(hooks.selectApiVendorModel).toHaveBeenCalledWith("openrouter", model);
   });
 
+  it("asks the person's own keyless endpoint nothing for a withheld preset whose key is still stored", async () => {
+    const own = "http://127.0.0.1:4000/v1";
+    const model = "lab/listed-model";
+    const { api } = profileApi({ vendors: { openrouter: { model }, "openai-compatible": { baseUrl: own, model: "gone/model" } } }, {
+      hasApiKey: storedKeysFor("openrouter"),
+      listLlmModels: vi.fn(async ({ vendor }: { vendor: string }) => ({
+        ok: true as const, endpoint: "", source: "openai-compatible" as const, models: vendor === "openai-compatible" ? ["gone/model"] : [model],
+      })),
+    });
+    await renderTab(api, { vendor: "openai-compatible", model: "gone/model", baseUrl: own, hasKey: true, marketplaceProviderPresetId: "gone-router" });
+    expect(await chooserModelIds()).toEqual([model]);
+    expect(vi.mocked(api.listLlmModels).mock.calls.filter(([request]) => JSON.stringify(request).includes(own))).toEqual([]);
+  });
+
   it("opens the full model list when a deep link asks for the chooser", async () => {
     const model = "lab/listed-model";
     const { api } = profileApi({ vendors: { openrouter: { model } } }, {
