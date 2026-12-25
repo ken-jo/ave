@@ -238,12 +238,14 @@ describe("McpInstaller", () => {
   });
 
   it.each([["with its own files", { files: serverZip("#!/bin/sh\n") }], ["started by npx", {}]])(
-    "names the data folder of an installed package %s, and of no other server", async (_kind, options) => {
+    "names the folders of an installed package %s, and of no other server", async (_kind, options) => {
       await installer.install(resolved("1.0.0", options), { switchSource: false });
       const config = manager.configs.get("notes");
       if (!config) throw new Error("not installed");
       const data = join(home, "mcp-data", "notes");
-      await expect(installedMcpFolders(home, config)).resolves.toMatchObject({ data });
+      // Windows hands on the program folder with the verified package.
+      const program = "files" in options && process.platform !== "win32" ? { program: join(home, "mcp", "notes") } : {};
+      await expect(installedMcpFolders(home, config)).resolves.toEqual({ data, ...program });
       // Added by hand: under another name, then under the package's name while its record is still there, then after its removal.
       await expect(installedMcpFolders(home, { ...config, id: "mine" })).resolves.toBeUndefined();
       await expect(installedMcpFolders(home, { id: "notes", transport: "stdio", command: "node", args: ["mine.js"] })).resolves.toBeUndefined();

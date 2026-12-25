@@ -131,7 +131,7 @@ export async function openMcpAccess(receipt: McpAccessReceipt, onBlocked: (host:
 }
 
 /** A link would hand the server whatever it leads to. Windows holds the folder and checks its identity at the start instead. */
-function assertOwnFolder(path: string): void {
+export function assertOwnFolder(path: string): void {
   if (process.platform === "win32") return;
   const home = aveHome();
   if (realpathSync.native(path) !== join(realpathSync.native(home), relative(home, path))) {

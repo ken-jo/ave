@@ -1114,16 +1114,39 @@ describe("MCP transport selection", () => {
     }
   });
 
-  it.each([["darwin", "fs"], ["darwin", ""], ["linux", "fs"], ["linux", ""]] as const)(
-    "says why an isolated package does not start when its data folder is reached through a link on %s (mcp-data/%s)", async (platform, linked) => {
+  it.each(["darwin", "linux"] as const)("lets an isolated package read its own program folder and write nothing there on %s", async platform => {
+    setProcessPlatform(platform);
+    const home = mkdtempSync(join(realpathSync.native(tmpdir()), "ave-mcp-program-"));
+    vi.stubEnv("AVE_HOME", home);
+    const program = join(home, "mcp", "fs");
+    const sandboxRoot = join(program, "sandbox");
+    const data = join(home, "mcp-data", "fs");
+    for (const path of [sandboxRoot, join(home, "mcp", "bob-server")]) mkdirSync(path, { recursive: true });
+    state.holderSpawn.mockResolvedValue(containedServer(LEGACY_HANDSHAKE).holder);
+    const mcp = client({ sandboxRoot }, undefined, undefined, { ownerApprovedMcp: true, folders: { data, program } });
+    try {
+      await mcp.connect();
+      expect(state.holderSpawn.mock.calls[0]?.[0]).toMatchObject({
+        allowRead: [program], ownedReadRoots: [program], allowWrite: [sandboxRoot, data],
+      });
+    } finally {
+      await mcp.disconnect();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each((["darwin", "linux"] as const).flatMap(platform =>
+    ["mcp-data/fs", "mcp-data", "mcp/fs", "mcp"].map(linked => [platform, linked] as const)))(
+    "says why an isolated package does not start on %s when %s is a link", async (platform, linked) => {
       setProcessPlatform(platform);
       const home = mkdtempSync(join(realpathSync.native(tmpdir()), "ave-mcp-data-"));
       vi.stubEnv("AVE_HOME", home);
       const outside = join(home, "outside");
       mkdirSync(join(outside, "fs"), { recursive: true });
-      if (linked) mkdirSync(join(home, "mcp-data"));
-      symlinkSync(outside, join(home, "mcp-data", linked), "junction");
-      const mcp = client({}, undefined, undefined, { ownerApprovedMcp: true, folders: { data: join(home, "mcp-data", "fs") } });
+      for (const folder of ["mcp-data", "mcp"]) if (folder !== linked) mkdirSync(join(home, folder, ...(linked.startsWith(`${folder}/`) ? [] : ["fs"])), { recursive: true });
+      symlinkSync(outside, join(home, linked), "junction");
+      const mcp = client({}, undefined, undefined, { ownerApprovedMcp: true, folders: { data: join(home, "mcp-data", "fs"), program: join(home, "mcp", "fs") } });
       try {
         await expect(mcp.connect()).rejects.toThrow(/mcp-folder-linked: .*reached through a link/);
         expect(state.holderSpawn).not.toHaveBeenCalled();

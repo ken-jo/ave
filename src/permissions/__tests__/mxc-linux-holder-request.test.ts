@@ -85,6 +85,18 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     for (const path of [parent, neighbour]) expect(grants.readonly).not.toContain(path);
   });
 
+  it("opens a package's program folder for reading only, apart from the sandbox folder in it, and no neighbour's", async () => {
+    const programs = join(home, ".ave", "mcp");
+    const own = join(programs, "own");
+    const sandbox = join(own, "sandbox");
+    const neighbour = join(programs, "neighbour");
+    for (const path of [join(own, "server"), sandbox, neighbour]) mkdirSync(path, { recursive: true });
+    const { grants } = await grantsFor({ allowRead: [own], allowWrite: [sandbox] });
+    expect(grants.readonly).toContain(own);
+    expect(grants.readwrite).toEqual([sandbox]);
+    for (const path of [programs, neighbour]) expect(grants.readonly).not.toContain(path);
+  });
+
   it("still denies a sensitive read, a protected-name write and the Ave home when the caller passes no rows", async () => {
     const { grants } = await grantsFor({ allowWrite: [work] });
     expect(grants.denied).toEqual(expect.arrayContaining([join(home, ".ssh"), join(home, ".ave"), join(home, ".aws"), runtimeParent]));

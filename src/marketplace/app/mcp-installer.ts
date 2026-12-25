@@ -403,6 +403,8 @@ export async function verifyInstalledMcpFiles(
 export interface InstalledMcpFolders {
   /** The package's own `$DATA_DIR`. */
   readonly data: string;
+  /** Its verified program files on macOS and Linux. Windows starts them from {@link VerifiedMcpPackage}. */
+  readonly program?: string;
 }
 
 /** The folders of a server the marketplace installed. The install record must describe the very start in `config`: a server added
@@ -417,9 +419,10 @@ export async function installedMcpFolders(home: string, config: McpServerConfig,
   const record = parseRecords(input.bytes.toString("utf8"), recordsPath).find(({ name }) => name === config.id);
   if (!record) return;
   const dataDir = join(home, "mcp-data", record.name);
-  const installed = mcpRuntimeConfig(record.name, record.runtime, { installDir: join(home, "mcp", record.name), dataDir, nodePath: hostExecutable() });
+  const installDir = join(home, "mcp", record.name);
+  const installed = mcpRuntimeConfig(record.name, record.runtime, { installDir, dataDir, nodePath: hostExecutable() });
   return installed.transport === "stdio" && isDeepStrictEqual([config.command, config.args ?? []], [installed.command, installed.args ?? []])
-    ? { data: dataDir } : undefined;
+    ? { data: dataDir, ...(record.hasFiles && process.platform !== "win32" ? { program: installDir } : {}) } : undefined;
 }
 
 async function assertSelectedTree(serverId: string, installDir: string, expected: string | null | undefined): Promise<void> {

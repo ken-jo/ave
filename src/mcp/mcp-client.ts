@@ -1,5 +1,5 @@
 import { proxyDoorEnvironment } from "../main/proxy-door.js";
-import { prepareMcpDataFolder, type McpStdioAccess } from "./stdio-access.js";
+import { assertOwnFolder, prepareMcpDataFolder, type McpStdioAccess } from "./stdio-access.js";
 import type { InstalledMcpFolders, VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { validMcpRoute } from "./user-server-trust.js";
@@ -2250,11 +2250,12 @@ class StdioTransport implements McpTransport {
     const ownerApprovedMcp = process.platform === "win32" && this.stdioAccess?.ownerApprovedMcp === true;
     const launch = ownerApprovedMcp ? resolveWindowsNpx(spawnCommand, baseEnv) : spawnCommand;
     const script = "script" in launch && typeof launch.script === "string" ? launch.script : undefined;
-    const data = this.stdioAccess?.folders?.data;
+    const { data, program } = this.stdioAccess?.folders ?? {};
     if (data) await prepareMcpDataFolder(data);
+    if (program) assertOwnFolder(program);
     const allowWrite = [...(access?.scope.folders ?? []), ...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
       ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : []), ...(data ? [data] : [])];
-    const payloadRoot = this.config.bundledPayloadRoot ?? (process.platform === "win32" ? this.config.marketplacePayloadRoot : undefined);
+    const payloadRoot = this.config.bundledPayloadRoot ?? (process.platform === "win32" ? this.config.marketplacePayloadRoot : program);
     const payload = payloadRoot ? [payloadRoot] : [];
     return await spawnMxcBundledHolder({
       label,
