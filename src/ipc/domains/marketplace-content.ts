@@ -384,6 +384,7 @@ export async function loadInstalledContent(deps: IpcDeps, assetToken: string, ro
     prepareProjection: (content) => preparePassiveContent(deps, service.prepare(content)),
     settingsSelections: () => deps.settingsService.getSavedMarketplaceContentSelection(),
     hasRetainedInventory: () => deps.mcpManager.hasRetainedAgentPluginOAuth(),
+    revokeAgentPluginOAuth: (name) => deps.mcpManager.revokeAgentPluginOAuth(name),
   });
   const swept = await store.sweep();
   if (swept.length > 0) log.info({ count: swept.length }, "removed install directories no installed package names");
@@ -441,12 +442,12 @@ export function registerMarketplaceContentHandlers(
     const content = runtime.service.installed();
     const targets = runtime.store.lifecycle().flatMap((state) => {
       if (state.state === "settled" || state.state === "removed") return [];
-      const { kind, name, canRepair } = state.target;
+      const { kind, name, canRepair, canRemove } = state.target;
       if (kind === "language") {
         log.warn({ kind }, "Payload retained without a supported recovery identity");
         return [];
       }
-      return [{ kind, name, canRepair }];
+      return [{ kind, name, canRepair, canRemove }];
     });
     const recovery = targets.map(({ kind, name }) => `${kind}:${name}`);
     const repair = targets.filter(({ canRepair }) => canRepair).map(({ kind, name }) => `${kind}:${name}`);
@@ -456,7 +457,8 @@ export function registerMarketplaceContentHandlers(
       mcpDiagnostics: runtime.mcpDiagnostics(),
       ...(recovery.length || hold ? { marketplaceRecoveryPackages: recovery } : {}),
       ...(repair.length ? { marketplaceRepairPackages: repair } : {}),
-      ...(hold && !repair.length ? { marketplaceInventoryHeld: true as const } : {}),
+      ...(hold && !repair.length && !targets.some(({ canRemove }) => canRemove) ? { marketplaceInventoryHeld: true as const } : {}),
+      ...(runtime.store.restartEndsPause() ? { marketplaceRestartNeeded: true as const } : {}),
       routineTemplates: [...content.routineTemplates, ...deps.pluginBundleLifecycle.listRoutineTemplates()],
     } };
   });

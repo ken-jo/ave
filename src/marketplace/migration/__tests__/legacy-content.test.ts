@@ -37,9 +37,9 @@ describe("legacy content activation", () => {
     expect(await run()).toEqual({ adopted: [], failed: [] });
   });
 
-  it("tries an adoption again after a pause of content installs", async () => {
+  it.each(["installs-paused", "restart-ends-pause"] as const)("tries an adoption again after a pause of content installs (%s)", async (reason) => {
     const { run, adopt } = harness({ providers: ["openrouter"] });
-    adopt.mockRejectedValue(new MarketplaceError("PACKAGE_ID_CONFLICT", "paused", { detail: { reason: "installs-paused" } }));
+    adopt.mockRejectedValue(new MarketplaceError("PACKAGE_ID_CONFLICT", "paused", { detail: { reason } }));
     expect((await run()).failed).toEqual([{ key: { source: "ave", kind: "provider", name: "openrouter" }, message: "paused" }]);
   });
 

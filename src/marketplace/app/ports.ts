@@ -17,6 +17,7 @@ export interface InstalledRecord extends InstalledPackage {
   /** Management evidence from an unresolved replacement journal. */
   held?: true;
   repairAllowed?: true;
+  removeAllowed?: true;
   /** Held by a pause of every content install, not by this package alone. */
   installsPaused?: true;
   installId?: string;
@@ -39,9 +40,9 @@ export function contentInstallRecords(store: ContentStore): InstalledRecord[] {
   return store.lifecycle().flatMap((state): InstalledRecord[] => {
     if (state.state === "settled") return state.generation ? [contentInstallRecord(state.generation)] : [];
     if (state.state === "removed") return [];
-    const { kind, name, canRepair } = state.target;
+    const { kind, name, canRepair, canRemove } = state.target;
     return [{ kind, name, version: null, sourceId: null, originCommit: null, held: true,
-      ...(canRepair ? { repairAllowed: true } : paused ? { installsPaused: true } : {}) }];
+      ...(canRepair ? { repairAllowed: true } : paused ? { installsPaused: true } : {}), ...(canRemove ? { removeAllowed: true } : {}) }];
   });
 }
 

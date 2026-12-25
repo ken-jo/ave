@@ -294,8 +294,10 @@ describe("installed content mutation admission", () => {
       }
       const keys = layout === "UUID install" ? ["provider:fixture-router"] : [];
       const first = await reopenRecovery(options, packages);
-      expect(first.view.marketplaceRecoveryPackages).toEqual(keys);
-      expect(contentInstallRecords(first.content)).toHaveLength(keys.length);
+      // An empty folder holds too, so the person can remove it by name.
+      const listed = layout === "junction" ? [] : ["provider:fixture-router"];
+      expect(first.view.marketplaceRecoveryPackages).toEqual(listed);
+      expect(contentInstallRecords(first.content)).toHaveLength(listed.length);
       expect(ledgerModule.absentLedgerInventory(join(packages, "ledger.json"))).toBe(true);
       await first.settings.patch({});
       expect(JSON.parse(readFileSync(settingsFilePath(fixture.root), "utf8")).marketplaceContentRecoveryRequired)

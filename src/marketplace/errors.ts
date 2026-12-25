@@ -202,6 +202,7 @@ export const MARKETPLACE_ERROR_DETAIL_FIELDS = {
   /** Without a detail the name is in use; a pause refuses every name and is what has to end first. */
   PACKAGE_ID_CONFLICT: {
     "installs-paused": {},
+    "restart-ends-pause": {},
   },
 } as const satisfies Partial<Record<MarketplaceErrorCode, Record<string, Record<string, DetailFieldKind>>>>;
 
