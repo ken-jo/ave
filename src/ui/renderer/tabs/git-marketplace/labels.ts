@@ -609,6 +609,7 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
       switch (detail.reason) {
         case "organization-policy": return t("gitMarketplace.error.policyBlocked.organization");
         case "server-rules": return t("gitMarketplace.error.policyBlocked.rules");
+        case "server-limit": return t("gitMarketplace.error.policyBlocked.limit", { max: detail.max });
         case "press-required": return t("gitMarketplace.error.policyBlocked.press");
       }
       return unhandled(detail);

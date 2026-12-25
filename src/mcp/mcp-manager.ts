@@ -2722,6 +2722,10 @@ export class McpManager {
     };
   }
 
+  serverLimitReached(config: McpServerConfig): number | null {
+    return this.governance.serverLimitReached(config);
+  }
+
   policyFileRefuses(config: McpServerConfig): boolean {
     return this.governance.policyFileRefuses(config);
   }

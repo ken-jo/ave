@@ -23,7 +23,7 @@ import { ToolRegistry } from "../../tools/registry.js";
 import { McpGovernance } from "../mcp-governance.js";
 import { McpManager } from "../mcp-manager.js";
 import type { McpServerConfig } from "../types.js";
-import { userServerFingerprint } from "../user-server-trust.js";
+import { userServerApproval, userServerFingerprint } from "../user-server-trust.js";
 
 const { started, asked } = vi.hoisted(() => ({ started: [] as McpServerConfig[], asked: [] as unknown[] }));
 vi.mock("../mcp-client.js", async (importOriginal) => {
@@ -230,6 +230,17 @@ describe("who refused, where a policy file leaves servers to the person", () => 
   ])("says %s for %s", async (reason, _what, rules, runtime) => {
     await policyFile({ ...RULES, allowUserApprovedServers: true, ...rules });
     expect(() => open().installer.admit("notes", runtime, true)).toThrow(expect.objectContaining(refused(reason)));
+  });
+
+  it.each([["without a policy file", false, 10], ["with the limit of a policy file", true, 2]] as const)("names the server limit %s", async (_where, file, max) => {
+    if (file) await policyFile({ ...RULES, allowUserApprovedServers: true, maxServersTotal: max });
+    const { governance, installer } = open();
+    for (let index = 0; index < max; index += 1) {
+      governance.registerRuntimeApproval(userServerApproval({ id: `other-${index}`, transport: "stdio", command: process.execPath }));
+    }
+    expect(() => installer.admit("notes", program("1.0.0"), true)).toThrow(expect.objectContaining({ code: "PACKAGE_POLICY_BLOCKED", detail: { reason: "server-limit", max } }));
+    expect(() => installer.admit("other-0", program("2.0.0"), true)).not.toThrow();
+    expect(() => installer.admit("notes", { transport: "http", url: "http://notes.example.com/mcp" }, true)).toThrow(expect.objectContaining(refused("server-rules")));
   });
 
   it("names the organization for any server a file does not leave to the person", async () => {

@@ -208,6 +208,7 @@ export const MARKETPLACE_ERROR_DETAIL_FIELDS = {
   PACKAGE_POLICY_BLOCKED: {
     "organization-policy": {},
     "server-rules": {},
+    "server-limit": { max: "number" },
     /** Nobody's press on Install stands behind the request. */
     "press-required": {},
   },

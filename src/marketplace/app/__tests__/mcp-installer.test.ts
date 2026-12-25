@@ -39,6 +39,7 @@ class FakeManager {
     return this.blocked.has(config.id) ? { valid: false as const, reason: `Unapproved server: '${config.id}'`, layer: 1 } : { valid: true as const };
   }
   policyFileRefuses() { return true; }
+  serverLimitReached() { return null; }
   async reviewInstall() { return { isolation: "off" as const, approves: true, inUse: false }; }
   async matchesInstallRecord() { return true; }
   async getConfigs() {

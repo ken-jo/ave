@@ -3598,6 +3598,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "gitMarketplace.error.policyBlocked": "이 컴퓨터에는 이 서버를 설치할 수 없습니다.",
   "gitMarketplace.error.policyBlocked.organization": "조직의 정책 파일이 이 서버를 허용하지 않아 설치하지 않았습니다. 관리자에게 문의하세요.",
   "gitMarketplace.error.policyBlocked.rules": "이 서버의 설정이 Ave의 안전 규칙에 맞지 않아 설치하지 않았습니다.",
+  "gitMarketplace.error.policyBlocked.limit": "MCP 서버는 {max}개까지 설치할 수 있습니다. 쓰지 않는 서버를 제거한 뒤 다시 설치하세요.",
   "gitMarketplace.error.policyBlocked.press": "설치를 누른 것을 확인하지 못해 이 서버를 설치하지 않았습니다. 다시 열어 설치를 눌러 주세요.",
   "gitMarketplace.error.signInNotDeleted": "저장된 로그인 정보를 삭제하지 못해 익스텐션을 제거하지 않았습니다. 다시 시도해 보고, 계속되면 '세부 정보 복사'로 문제를 알려 주세요.",
   "gitMarketplace.error.artifactNotPinned": "마켓플레이스가 이 다운로드를 고정하지 않아 건너뛰었습니다. 마켓플레이스 운영자에게 알리세요.",

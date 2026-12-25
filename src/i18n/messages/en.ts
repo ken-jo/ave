@@ -3596,6 +3596,7 @@ export const en = {
   "gitMarketplace.error.policyBlocked": "This server cannot be installed on this computer.",
   "gitMarketplace.error.policyBlocked.organization": "Your organization's policy file does not allow this server, so it was not installed. Ask your administrator.",
   "gitMarketplace.error.policyBlocked.rules": "This server's settings do not meet Ave's safety rules, so it was not installed.",
+  "gitMarketplace.error.policyBlocked.limit": "You can install up to {max} MCP servers. Remove one you no longer use, then install again.",
   "gitMarketplace.error.policyBlocked.press": "Ave could not confirm that you pressed Install, so this server was not installed. Open it again and press Install.",
   "gitMarketplace.error.signInNotDeleted": "The extension's stored sign-in could not be deleted, so the extension was not removed. Try again; if it persists, use Copy details to report it.",
   "gitMarketplace.error.artifactNotPinned": "The marketplace did not pin this download, so it was skipped. Tell the marketplace's owner.",

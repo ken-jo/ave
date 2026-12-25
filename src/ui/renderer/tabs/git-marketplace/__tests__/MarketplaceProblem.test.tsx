@@ -61,6 +61,13 @@ describe("MarketplaceProblem", () => {
       expect(/조직|관리자/u.test(problem.textContent ?? "")).toBe(organization);
     });
 
+  it("says how many MCP servers fit and what to do, without naming an organization", () => {
+    render(<MarketplaceProblem testId="problem" subject={ENTRY_SUBJECT}
+      failure={{ code: "PACKAGE_POLICY_BLOCKED", message: "MCP server notes may not be installed", detail: { reason: "server-limit", max: 10 } }} />);
+    expect(screen.getByTestId("problem")).not.toHaveAttribute("data-tone", "policy");
+    expect(screen.getByTestId("problem")).toHaveTextContent("MCP 서버는 10개까지 설치할 수 있습니다. 쓰지 않는 서버를 제거한 뒤 다시 설치하세요.");
+  });
+
   it("asks before a warning's risk, and answers Continue or Cancel", () => {
     const onContinue = vi.fn();
     const onCancel = vi.fn();

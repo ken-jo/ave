@@ -363,6 +363,15 @@ export class McpGovernance {
     return new McpGovernance(this.policyPath, { policy: { ...DEFAULT_POLICY, globalRules }, policyStatus: "absent", runtimeApprovals: new Map() }).validateUserConfig(config).valid;
   }
 
+  /** For a refused definition: the server limit, when only that stands in the way. */
+  serverLimitReached(config: McpServerConfig): number | null {
+    const { maxServersTotal } = this.policy.globalRules;
+    const policy = { ...this.policy, globalRules: { ...this.policy.globalRules, maxServersTotal: Number.POSITIVE_INFINITY } };
+    const unlimited = new McpGovernance(this.policyPath, { policy, policyStatus: this.policyStatus, runtimeApprovals: new Map(this.runtimeApprovals) });
+    const decision = this.leavesInstallsToUser() ? unlimited.validateUserConfig(config) : unlimited.validateServer(config);
+    return decision.valid ? maxServersTotal : null;
+  }
+
   /** Saving never publishes an approval; policy and transport checks still apply before any write. */
   validateUserConfig(config: McpServerConfig): ValidationResult {
     const isStringRecord = (value: unknown): boolean => value !== null && typeof value === "object" && !Array.isArray(value)

@@ -444,6 +444,7 @@ export interface McpInstallerDeps {
     validateConfig(config: McpServerConfig, pressed?: boolean): ValidationResult;
     /** How the definition would start and whether a press approves it, with the isolation choice that is kept. */
     reviewInstall(config: McpServerConfig, keepIsolation: "on" | "both" | undefined): Promise<Omit<McpServerReview, "shownBefore">>;
+    serverLimitReached(config: McpServerConfig): number | null;
     policyFileRefuses(config: McpServerConfig): boolean;
     matchesInstallRecord(recorded: McpServerConfig): Promise<boolean>;
   };
@@ -537,8 +538,11 @@ export class McpInstaller implements McpInstallerPort {
     const { manager } = this.deps;
     const decision = manager.validateConfig(config, pressed);
     if (!decision.valid) {
-      const reason = !pressed && manager.validateConfig(config, true).valid ? "press-required" : manager.policyFileRefuses(config) ? "organization-policy" : "server-rules";
-      throw new MarketplaceError("PACKAGE_POLICY_BLOCKED", `MCP server ${name} may not be installed (layer ${decision.layer}): ${decision.reason}`, { detail: { reason } });
+      const pressMissing = !pressed && manager.validateConfig(config, true).valid;
+      const max = pressMissing ? null : manager.serverLimitReached(config);
+      const detail = max !== null ? { reason: "server-limit" as const, max }
+        : { reason: pressMissing ? "press-required" as const : manager.policyFileRefuses(config) ? "organization-policy" as const : "server-rules" as const };
+      throw new MarketplaceError("PACKAGE_POLICY_BLOCKED", `MCP server ${name} may not be installed (layer ${decision.layer}): ${decision.reason}`, { detail });
     }
   }
 
