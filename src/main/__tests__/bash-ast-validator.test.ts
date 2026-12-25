@@ -305,3 +305,62 @@ describe("BashAstValidator — cd fallback", () => {
     }
   });
 });
+
+describe("BashAstValidator — a form that the reader does not know", () => {
+  const unknownForm = (command: string) => new BashAstValidator().validate("bash", makeInput(command)).unknownForm;
+
+  // One command for each kind of command in the parser's grammar. A kind that the reader starts or stops to know shows here.
+  it.each<[string, RegExp | undefined]>([
+    ["echo a", undefined],
+    ["{ echo a; }", undefined],
+    ["( echo a )", undefined],
+    ["echo a && echo b || echo c", undefined],
+    ["echo a | cat", undefined],
+    ["echo a |& cat", undefined],
+    ["if true; then echo a; fi", undefined],
+    ["while false; do echo a; done", undefined],
+    ["until true; do echo a; done", undefined],
+    ["for i in a b; do echo $i; done", undefined],
+    ["f() { echo a; }; f", undefined],
+    ["function f { echo a; }; f", undefined],
+    ["[[ -n a ]]", undefined],
+    ["export A=1", undefined],
+    ["time echo a", undefined],
+    ["case a in a) echo a ;; esac", /^`case` 문$/],
+    ["for ((i = 0; i < 2; i++)); do echo a; done", /^C 방식 반복문 `for \(\(…\)\)`$/],
+    ["f() { local a=1; echo a; }; f", /`local`/],
+    ["select x in a b; do echo a; done", /^`select` 메뉴$/],
+    ["declare a=1", /`declare`/],
+    ["typeset a=1", /`declare`/],
+    ["((1 + 1))", /산술식/],
+    ["let a=1", /산술식/],
+    ["{ echo a; } < list.txt", /`done < file`/],
+    ["coproc cat", /^알 수 없는 셸 문법\(CoprocClause\)$/],
+    ["while read -r a; do echo a; done < list.txt", /`done < file`/],
+    ["sh -c '[[ -n a ]]'", /\(TestClause\)/],
+    ["sh -c 'function f { echo a; }'", /\(FuncDecl\)/],
+    ["sh -c 'echo a |& cat'", /\(BinaryCmd\)/],
+  ])("%s", (command, words) => {
+    const form = unknownForm(command);
+    if (words) assert.match(form ?? "read", words);
+    else assert.equal(form, undefined);
+  });
+
+  it.each([
+    ["a rule", "rm -rf /; select x in a; do echo a; done"],
+    ["an unresolved command", "$(echo rm) a"],
+    ["trap", "trap 'echo a' EXIT"],
+    ["eval", "eval 'echo a'"],
+    ["a parser error", "echo 'a"],
+    ["a limit", `${"(".repeat(400)}echo a${")".repeat(400)}`],
+  ])("is not the reason when %s refuses", (_reason, command) => {
+    const result = new BashAstValidator().validate("bash", makeInput(command));
+    assert.equal(result.decision, "deny");
+    assert.equal(result.unknownForm, undefined);
+  });
+
+  it("changes neither the decision nor the reason", () => {
+    const { decision, patternId, reason } = new BashAstValidator().validate("bash", makeInput("let a=1"));
+    assert.deepEqual({ decision, patternId, reason }, { decision: "deny", patternId: "shell-analysis", reason: "Unsupported shell syntax: LetClause" });
+  });
+});

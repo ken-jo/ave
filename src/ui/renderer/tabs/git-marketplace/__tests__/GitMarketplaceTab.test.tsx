@@ -160,6 +160,30 @@ describe("GitMarketplaceTab browse", () => {
     }
   });
 
+  it.each([
+    ["was never installed", "mcp", [], false],
+    ["was never installed while another one is withheld", "mcp", ["skill:fixture-package", "mcp:other"], false],
+    ["is installed and withheld, with no reinstall to offer", "skill", ["skill:fixture-package"], true],
+  ] as const)("says that an installation could not be verified only where there is one: the package %s", async (_case, kind, withheld, said) => {
+    const sentence = "설치 상태를 확인할 수 없어 사용하지 않습니다.";
+    const item = entry("team", kind, "fixture-package", { state: { state: "unavailable" } });
+    const fake = fakeMarketplace({ sources: [team], entries: [item] });
+    fake.market.packageDetail.mockResolvedValue({ ok: true, value: { ...detail(item), versions: [] } });
+    applyInstalledContent({ fonts: [], routineTemplates: [], broken: [], ...(withheld.length ? { marketplaceRecoveryPackages: [...withheld] } : {}) });
+    try {
+      renderTab(fake);
+      const card = await screen.findByTestId(`git-marketplace:card:team:${kind}:fixture-package`);
+      expect(within(card).getByText("사용할 수 없음")).toBeInTheDocument();
+      expect(within(card).queryByText(sentence) !== null).toBe(said);
+      fireEvent.click(within(card).getByTestId("git-marketplace:card:state"));
+      const sheet = await screen.findByTestId("git-marketplace:sheet");
+      expect(await within(sheet).findByText("사용할 수 없음")).toBeInTheDocument();
+      expect(within(sheet).queryByText(sentence)).toBeNull();
+    } finally {
+      act(() => resetInstalledContentForTests());
+    }
+  });
+
   it("shows a held package as unavailable without mutation controls in its sheet", async () => {
     const item = entry("team", "agent-plugin", "fixture-package", { state: { state: "unavailable" } });
     const fake = fakeMarketplace({ sources: [team], entries: [item] });
