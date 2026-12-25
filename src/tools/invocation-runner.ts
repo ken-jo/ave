@@ -2117,7 +2117,7 @@ async function runToolInvocationAttempt(
               context: invocationPermissionContext,
               sandboxAttestation: { ...(ownerPluginSandboxRoot ? { ownerPluginSandboxRoot } : {}) },
               mcpServerId: tool.mcpServerId, workerId: tool.workerId, pluginId: tool.pluginId, hostShellExecutionPlan,
-            }).verdict, dirLayerResult.forceModal === true, permissionFloorCode(dirLayerResult.reasonCode))
+            }).verdict, dirLayerResult.forceModal === true, permissionFloorCode(dirLayerResult.reasonCode), dirLayerResult.pipelineRequest?.competingFloor?.code)
           : undefined;
         const approvalRequest = {
           ...(commandRoute === undefined ? {} : { commandRoute }),

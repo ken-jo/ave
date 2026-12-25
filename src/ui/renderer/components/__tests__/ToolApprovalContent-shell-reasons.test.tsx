@@ -45,6 +45,17 @@ describe("shell card reasons", () => {
     expect(others()).toEqual([t("toolApprovalDialog.reasonUncertainTarget")]);
   });
 
+  it("offers the same buttons at medium and at high", () => {
+    const buttons = (level: "medium" | "high") => {
+      const view = renderApproval(shellRequest({ args: { command: "rm .git/hooks/*" }, allowedChoices: ["allow-once", "deny-once"], exactRecordAllowed: false,
+        ruleVerdict: { level, reason: "shell requires runtime evaluation" } }), vi.fn());
+      const labels = screen.getAllByRole("button").map((button) => button.textContent);
+      view.unmount();
+      return labels;
+    };
+    expect(buttons("high")).toEqual(buttons("medium"));
+  });
+
   it("cuts a long name and keeps its end", () => {
     renderApproval(shellRequest({ reasonCode: "secret-read", shellReasons: [{ code: "secret-read", name: `/work/project/${"a".repeat(300)}/.env` }] }), vi.fn());
     expect(shown()).toMatch(/a…a+\/\.env$/u);

@@ -959,7 +959,7 @@ export async function authorizeToolInvocation(
           ? classifyCurrentRule() : undefined;
         // A forced card is graded for display only: it carries the verdict, never a rule basis.
         const forcedCardVerdict = permissionResult.reviewer?.verdict === undefined && permissionResult.forceModal === true && !isDirectRuleAsk(permissionResult.reasonCode) && !permissionResult.pipelineRequest?.userOwnedSurface
-          ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionFloorCode(permissionResult.reasonCode)) : undefined;
+          ? approvalCardRuleVerdict(classifyCurrentRule().verdict, true, permissionFloorCode(permissionResult.reasonCode), permissionResult.pipelineRequest?.competingFloor?.code) : undefined;
         const { conversationAnswers: answers, approvalMemory } = invocationPermissionContext;
         const editsFiles = isProjectFileEdit(tool) && approvalMemory?.kind === "key" && !approvalMemory.key.startsWith("apply_patch-delete:");
         const fileAnswerOffered = editsFiles && permissionResult.pipelineRequest?.conversationOffered === true && !isDirectRuleAsk(permissionResult.reasonCode);

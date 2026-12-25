@@ -165,6 +165,23 @@ describe.each(PLATFORMS)("host shells when the requested sandbox is unavailable 
       expect(result[0]?.is_error).toBe(true);
     });
 
+  // Simulated Windows needs real Windows paths here: a target outside the project gets the folder card there.
+  it.skipIf(platform === "win32" && ORIGINAL_PLATFORM !== "win32").each([
+    { command: "Remove-Item .git/hooks/pre-commit", hidden: "protected-path", level: "high" },
+    { command: "Remove-Item ..", hidden: "critical-delete", level: "high" },
+    { command: "Remove-Item ../outside.txt", hidden: "project-escape", level: "medium" },
+  ])("grades the PowerShell card of $command by its hidden $hidden floor and leaves its choices alone", async ({ command, hidden, level }) => {
+    const pm = manager("auto", []);
+    const check = vi.spyOn(pm, "checkDetailed");
+    const { gate, cards } = cardGate("deny-once");
+    await run(DIALECTS[1], "graded", command)(pm, gate, probe(DIALECTS[1].create, vi.fn()));
+    expect(check).toHaveReturnedWith(expect.objectContaining({ decision: "ask", forceModal: true, reasonCode: "sandbox-unavailable",
+      pipelineRequest: expect.objectContaining({ competingFloor: expect.objectContaining({ code: hidden }) }) }));
+    expect(cards()).toHaveLength(1);
+    expect.soft(cards()[0]?.ruleVerdict?.level).toBe(level);
+    expect(cards()[0]).toMatchObject({ allowedChoices: ["allow-once", "deny-once"], requireExplicit: true, exactRecordAllowed: false });
+  });
+
   it.each(bypasses)("a headless $dialect.toolName with $label is denied with no approver", async ({ dialect, mode, rules }) => {
     const execute = vi.fn();
     const registry = probe(dialect.create, execute);
