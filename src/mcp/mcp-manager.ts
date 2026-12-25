@@ -2705,6 +2705,23 @@ export class McpManager {
     return pressed && this.governance.leavesInstallsToUser() ? this.governance.validateUserConfig(config) : this.governance.validateServer(config);
   }
 
+  async reviewInstall(config: McpServerConfig, keepIsolation: "on" | "both" | undefined): Promise<{
+    isolation: "off" | "on" | "asks" | "blocked" | null; approves: boolean; inUse: boolean;
+  }> {
+    const saved = (await this.loadFromConfig()).find(({ id }) => id === config.id);
+    const kept = keepIsolation === "both" || keepIsolation === "on" && saved?.sandboxEnabled ? saved?.sandboxEnabled : undefined;
+    const route = config.transport === "stdio" ? stdioRoute(kept, true) : null;
+    const approval = this.governance.getApproval(config.id);
+    const listed = approval !== undefined && approval.userConfigFingerprint === undefined;
+    return {
+      // Until the check is done, the server starts isolated or asks; it never starts isolated less than shown.
+      isolation: route === null ? null : route === "unconfined" ? "off" : route === "approval" ? "asks"
+        : route === "contained" || route === "checking" ? "on" : "blocked",
+      approves: !listed && kept !== false && this.governance.leavesInstallsToUser(),
+      inUse: saved !== undefined && (await this.getManagementState()).servers[config.id]?.trusted === true,
+    };
+  }
+
   policyFileRefuses(config: McpServerConfig): boolean {
     return this.governance.policyFileRefuses(config);
   }

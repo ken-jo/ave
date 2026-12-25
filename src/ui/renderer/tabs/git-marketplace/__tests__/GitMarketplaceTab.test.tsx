@@ -8,7 +8,7 @@ import type { AveApi } from "../../../types.js";
 import { GitMarketplaceTab } from "../GitMarketplaceTab.js";
 import { PackageSheet } from "../PackageSheet.js";
 import { applyInstalledContent, resetInstalledContentForTests } from "../../../installed-content.js";
-import type { GitMarketplaceApi } from "../../../../../shared/git-marketplace.js";
+import type { GitMarketplaceApi, McpRuntimeView } from "../../../../../shared/git-marketplace.js";
 import { requestUpdateReview } from "../update-review-request.js";
 import { COMMIT_A, COMMIT_B, detail, entry, fakeMarketplace, folderSource, installPlan, marketplacePreview, source, updateStatus } from "./fixtures.js";
 
@@ -772,6 +772,35 @@ describe("GitMarketplaceTab package sheet", () => {
     fireEvent.click(await within(sheet).findByTestId("git-marketplace:plan"));
     await within(sheet).findByTestId("git-marketplace:review");
     expect(within(sheet).getByText("파일 접근: write: config.workspace — Store project data")).toBeInTheDocument();
+  });
+
+  it("shows what an MCP server runs and approves, for an install and beside the old settings for an update", async () => {
+    const runtime = (version: string): McpRuntimeView => ({ transport: "stdio", command: "npx", args: ["-y", `notes@${version}`], url: null,
+      env: [{ name: "LOG_LEVEL", value: "info" }], signIn: { kind: "none", keyName: null, settings: [] }, privateNetworks: false, usesDataDir: false });
+    const fresh = entry("team", "mcp", "notes"), old = entry("team", "mcp", "files", { state: { state: "update", from: "1.0.0", to: "1.1.0" } });
+    const fake = fakeMarketplace({ sources: [team], entries: [fresh, old] });
+    fake.market.planInstall.mockResolvedValue({ ok: true, value: installPlan(fresh, { mcp: {
+      next: runtime("1.0.0"), before: null, beforeUnknown: false, changed: false, changesOnly: false, isolation: "off", approves: true } }) });
+    fake.market.planUpdate.mockResolvedValue({ ok: true, value: {
+      ...installPlan(old, { version: "1.1.0", action: { action: "replace", direction: "upgrade", from: "1.0.0" }, versionCommit: COMMIT_B, mcp: {
+        next: runtime("1.1.0"), before: runtime("1.0.0"), beforeUnknown: false, changed: true, changesOnly: true, isolation: "on", approves: true } }),
+      from: "1.0.0", commitRange: { from: COMMIT_A, to: COMMIT_B }, authorityDelta: null, historyRewritten: null, needsConfirmation: true,
+      consentDelta: [], codeFreeChange: false, reviewComponents: [],
+    } });
+    const install = await renderPackageSheet(fake, "git-marketplace:card:team:mcp:notes");
+    fireEvent.click(await within(install).findByTestId("git-marketplace:plan"));
+    const review = await within(install).findByTestId("git-marketplace:review");
+    expect(review.children[1]).toHaveTextContent("이 컴퓨터에서 프로그램을 격리하지 않고 실행합니다.");
+    expect(review).toHaveTextContent('npx -y notes@1.0.0고정 환경 변수LOG_LEVEL="info"');
+    expect(review.lastElementChild).toHaveTextContent("설치하면 이 서버의 사용을 승인합니다.");
+    cleanup();
+
+    const update = await renderPackageSheet(fake, "git-marketplace:card:team:mcp:files");
+    const changes = await within(update).findByTestId("git-marketplace:review");
+    expect(changes.children[1]).toHaveTextContent("이 컴퓨터에서 프로그램을 격리해서 실행합니다.");
+    expect(changes).toHaveTextContent("이전npx -y notes@1.0.0이후npx -y notes@1.1.0");
+    expect(changes).not.toHaveTextContent("LOG_LEVEL");
+    expect(changes.lastElementChild).toHaveTextContent("업데이트하면 바뀐 설정으로 이 서버의 사용을 승인합니다.");
   });
 
   it("opens an update on its plan and asks to trust rewritten history", async () => {

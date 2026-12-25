@@ -23,7 +23,7 @@ import type {
   InstallPlanView,
   InstallProgressView,
   InstallResultView,
-  McpRuntimeView,
+  McpInstallReviewView,
   ComponentConsent,
   PackageDetailView,
   PackageKeyView,
@@ -106,6 +106,7 @@ import { revocationFeed, type BoundInstall, type RevocationFeed } from "./revoca
 import { OperationLock } from "./operation-lock.js";
 import { withMarketplaceInstall } from "./install-lifecycle.js";
 import { KeyedMutex, type MutexLease } from "./keyed-mutex.js";
+import { mcpInstallReviewView } from "./mcp-review.js";
 import { Tickets } from "./tickets.js";
 import { contentInstallRecord, type ComponentApprovalState, type InstallerPorts, type InstalledRecord, type McpInstallPress, type TokenStore } from "./ports.js";
 import {
@@ -384,23 +385,6 @@ function keyOf(kind: PackageKind, name: string): string {
 
 function sourceLabel(source: ResolvedSource, snapshot: SourceSnapshot | null): string {
   return source.label ?? snapshot?.marketplace.displayName ?? source.id;
-}
-
-function mcpRuntimeView(runtime: McpRuntimeSpec): McpRuntimeView {
-  if (runtime.transport === "http") {
-    return {
-      transport: "http",
-      command: null,
-      args: [],
-      url: runtime.url,
-      env: runtime.auth === "api-key" && runtime.apiKeyHeader ? [{ name: runtime.apiKeyHeader, secret: true, required: true }] : [],
-      usesDataDir: false,
-    };
-  }
-  const env = Object.keys(runtime.env ?? {}).map((name) => ({ name, secret: false, required: false }));
-  if (runtime.apiKeyEnv) env.push({ name: runtime.apiKeyEnv, secret: true, required: true });
-  const text = [runtime.command, ...(runtime.args ?? []), ...Object.values(runtime.env ?? {})].join("\n");
-  return { transport: "stdio", command: runtime.command, args: [...(runtime.args ?? [])], url: null, env, usesDataDir: /\$DATA_DIR(?![A-Za-z0-9_])/u.test(text) };
 }
 
 /** The prefix of a quarantined source's handle; `ave-` ids are reserved, so it names no added source. */
@@ -1622,7 +1606,7 @@ export class MarketplaceService implements RetirementEntryLookup {
     const policyDigest = this.options.policy.digest;
     const captured = folder?.captured ?? null;
     let held: HeldPlan;
-    let mcp: McpRuntimeView | null = null;
+    let mcp: McpInstallReviewView | null = null;
     let rungs: InstallPlanView["rungs"] = [];
     if (row.kind === "plugin") {
       const plan = planPluginVersion(row, version);
@@ -1633,9 +1617,9 @@ export class MarketplaceService implements RetirementEntryLookup {
       const resolve = (access: RepositoryAccess) => resolveMcpPackage(plan, { ...access, limits: this.options.mcpLimits, workRoot: this.options.workRoot });
       const resolved = captured?.kind === "legacy" ? await resolve(captured.access) : await this.repositoryAccess(row.sourceId, resolve);
       this.options.installers.mcp.admit(row.name, resolved.runtime, forPress);
-      const shownBefore = await this.options.installers.mcp.installedRuntime(row.name);
-      held = { kind: "mcp", resolved, switchSource, policyDigest, folder: captured, installed: installIdentity(installed), shownBefore };
-      mcp = mcpRuntimeView(resolved.runtime);
+      const review = await this.options.installers.mcp.review(row.name, resolved.runtime, row.sourceId);
+      held = { kind: "mcp", resolved, switchSource, policyDigest, folder: captured, installed: installIdentity(installed), shownBefore: review.shownBefore };
+      mcp = mcpInstallReviewView(resolved.runtime, review);
     } else {
       held = { kind: "content", plan: base as ContentPlan, switchSource, adopt, policyDigest, folder: captured, installed: installIdentity(installed) };
     }
@@ -2114,14 +2098,14 @@ export class MarketplaceService implements RetirementEntryLookup {
     const runtime = runtimeFromServerJson(document, request.select);
     assertMcpRuntimePinned(name, runtime);
     this.options.installers.mcp.admit(name, runtime, true);
-    const shownBefore = await this.options.installers.mcp.installedRuntime(name);
-    const ticket = this.plans.issue({ kind: "mcp-unbound", name, runtime, shownBefore, policyDigest: this.options.policy.digest, folder: null }, `unbound:mcp:${name}`);
+    const review = await this.options.installers.mcp.review(name, runtime, null);
+    const ticket = this.plans.issue({ kind: "mcp-unbound", name, runtime, shownBefore: review.shownBefore, policyDigest: this.options.policy.digest, folder: null }, `unbound:mcp:${name}`);
     return {
       planId: ticket.id,
       expiresAt: ticket.expiresAt,
       name,
       version: record.version,
-      runtime: mcpRuntimeView(runtime),
+      review: mcpInstallReviewView(runtime, review),
       options: {
         packages: Array.isArray(record.packages) ? record.packages.length : 0,
         remotes: Array.isArray(record.remotes) ? record.remotes.length : 0,

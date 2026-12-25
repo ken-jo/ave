@@ -83,6 +83,7 @@ class FakeManager {
     return this.blocked.has(config.id) ? { valid: false as const, reason: `Unapproved server: '${config.id}'`, layer: 1 } : { valid: true as const };
   }
   policyFileRefuses() { return true; }
+  async reviewInstall() { return { isolation: "off" as const, approves: true, inUse: false }; }
   async matchesInstallRecord() { return true; }
   async getConfigs() {
     return [...this.configs.values()];
@@ -1557,12 +1558,17 @@ describe("MarketplaceService", () => {
     await addMarket(url);
     const plan = await service.planInstall({ sourceId: "acme-tools", kind: "mcp", name: "notes" });
     expect(plan.mcp).toEqual({
-      transport: "stdio",
-      command: "npx",
-      args: ["-y", "@acme/notes@2.0.0", "--db", "$DATA_DIR/notes.db"],
-      url: null,
-      env: [],
-      usesDataDir: true,
+      next: {
+        transport: "stdio",
+        command: "npx",
+        args: ["-y", "@acme/notes@2.0.0", "--db", "$DATA_DIR/notes.db"],
+        url: null,
+        env: [],
+        signIn: { kind: "none", keyName: null, settings: [] },
+        privateNetworks: false,
+        usesDataDir: true,
+      },
+      before: null, beforeUnknown: false, changed: false, changesOnly: false, isolation: "off", approves: true,
     });
     expect(plan.runsCode).toBe(true);
     await service.executeInstall(plan.planId);
@@ -1631,7 +1637,7 @@ describe("MarketplaceService", () => {
       const { url, repo } = market();
       await addMarket(url);
       const plan = await service.planInstall({ sourceId: "acme-tools", kind: "mcp", name: "notes" });
-      expect(plan.mcp?.args).toEqual(shown);
+      expect(plan.mcp?.next.args).toEqual(shown);
       return { plan, repo };
     }
     /** Starts the pressed install and stops it between the press and the save. */
@@ -1699,7 +1705,7 @@ describe("MarketplaceService", () => {
     const preview = await service.previewDirectMcp({
       serverJson: JSON.stringify({ name: "io.example/weather", version: "0.3.0", remotes: [{ type: "streamable-http", url: "https://weather.example/mcp" }] }),
     });
-    expect(preview).toMatchObject({ name: "weather", version: "0.3.0", runtime: { transport: "http", url: "https://weather.example/mcp" }, options: { packages: 0, remotes: 1 } });
+    expect(preview).toMatchObject({ name: "weather", version: "0.3.0", review: { next: { transport: "http", url: "https://weather.example/mcp" }, isolation: "off", approves: true }, options: { packages: 0, remotes: 1 } });
     await expect(service.executeInstall(preview.planId)).resolves.toEqual({ key: { sourceId: null, kind: "mcp", name: "weather" }, version: null, action: { action: "install" }, rungs: [], connectionWarning: null });
     expect((await service.catalog({ installedOnly: true })).entries).toEqual([
       expect.objectContaining({ key: { sourceId: null, kind: "mcp", name: "weather" }, sourceOrigin: null, sourceLabel: null, state: { state: "unbound", version: null }, runsCode: true }),

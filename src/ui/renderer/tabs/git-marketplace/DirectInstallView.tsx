@@ -9,7 +9,7 @@ import type { DirectMcpPreviewView, GitMarketplaceFailure } from "../../../../sh
 import type { AveApi } from "../../types.js";
 import { ENTRY_SUBJECT, importActionLabel, importFailureText } from "./labels.js";
 import { MarketplaceProblem } from "./MarketplaceProblem.js";
-import { McpRuntimeSummary } from "./McpRuntimeSummary.js";
+import { McpConsentLine, McpInstallReview, McpRunSentence } from "./McpInstallReview.js";
 import { SELECTED_ROW_RAISE } from "../../components/sidebar/SelectionPlate.js";
 
 type Mode = "git" | "mcp" | "server-json" | "import";
@@ -146,7 +146,8 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
               <p>
                 <span className="font-medium">{preview.name}</span> <span className="font-mono text-micro">{preview.version}</span>
               </p>
-              <McpRuntimeSummary runtime={preview.runtime} />
+              <McpRunSentence review={preview.review} update={false} />
+              <McpInstallReview review={preview.review} />
               {preview.options.packages + preview.options.remotes > 1 && (
                 <div className="flex flex-wrap items-center gap-1.5 text-micro">
                   <span className="text-muted-foreground">{t("gitMarketplace.direct.otherOptions", { packages: preview.options.packages, remotes: preview.options.remotes })}</span>
@@ -163,6 +164,7 @@ export function DirectInstallView({ api, onGitAddress, onOpenMcpSettings, onInst
                 </div>
               )}
               <p className="text-micro text-muted-foreground">{t("gitMarketplace.direct.unbound")}</p>
+              <McpConsentLine review={preview.review} update={false} />
               <Button size="sm" disabled={busy} onClick={() => void connect()} data-testid="git-marketplace:direct:connect">
                 {t("gitMarketplace.direct.connect")}
               </Button>

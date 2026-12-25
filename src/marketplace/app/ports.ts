@@ -1,5 +1,5 @@
 import type { PluginConfigRetention } from "../../plugins/retired-config.js";
-import type { ComponentConsent, ExtensionComponentConsent, ReviewedComponentConsent } from "../../shared/git-marketplace.js";
+import type { ComponentConsent, ExtensionComponentConsent, McpInstallReviewView, ReviewedComponentConsent } from "../../shared/git-marketplace.js";
 import type { PayloadFile } from "../../plugins/contribution-approval-digest.js";
 import type { PluginBackgroundWork } from "../../shared/plugin-background-work.js";
 import type { StagedBackgroundScope } from "../../plugins/plugin-background-effects.js";
@@ -114,6 +114,13 @@ export interface ContentInstallerPort {
   uninstall(kind: PackageKind, name: string, options?: { removeData: boolean; expectedSelection?: LedgerEntry; validateRemoval?: () => void }): Promise<void>;
 }
 
+export interface McpServerReview extends Pick<McpInstallReviewView, "isolation" | "approves"> {
+  /** The installed definition: null when there is none, undefined when it is not the recorded one. */
+  shownBefore: McpRuntimeSpec | null | undefined;
+  /** The installed definition may start already. */
+  inUse: boolean;
+}
+
 /** A person's press on Install or Update, spent when the execution started. It belongs to that execution, however long it takes. */
 export interface McpInstallPress {
   /** What the pressed plan installs; nothing else is approved. */
@@ -129,8 +136,8 @@ export interface McpInstallerPort {
   baseline(name: string): Promise<ConsentFingerprint | null>;
   /** PACKAGE_POLICY_BLOCKED when the server may not be installed: checked when a plan is made and again at install. */
   admit(name: string, runtime: McpRuntimeSpec, pressed?: boolean): void;
-  /** Null when this installer does not own the server; undefined when its settings are no longer the recorded ones. */
-  installedRuntime(name: string): Promise<McpRuntimeSpec | null | undefined>;
+  /** What the window must say beside the definition. `sourceId` is null for a pasted one. */
+  review(name: string, runtime: McpRuntimeSpec, sourceId: string | null): Promise<McpServerReview>;
   /** `connectionWarning`: the server was added but its first connection failed. */
   install(resolved: ResolvedMcpServer, options: { switchSource: boolean; press?: McpInstallPress }): Promise<{ action: InstallAction; connectionWarning: string | null }>;
   /** Pasted server specs are bound to no source. */

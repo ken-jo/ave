@@ -39,6 +39,7 @@ class FakeManager {
     return this.blocked.has(config.id) ? { valid: false as const, reason: `Unapproved server: '${config.id}'`, layer: 1 } : { valid: true as const };
   }
   policyFileRefuses() { return true; }
+  async reviewInstall() { return { isolation: "off" as const, approves: true, inUse: false }; }
   async matchesInstallRecord() { return true; }
   async getConfigs() {
     return [...this.configs.values()];
@@ -139,7 +140,7 @@ describe("McpInstaller", () => {
       installUnbound: () => installer.installUnbound("weather", { transport: "http", url: "https://weather.example/mcp" }),
       uninstall: () => installer.uninstall("notes", { removeData: true }),
     };
-    const reads = ["baseline", "admit", "installedRuntime", "list"];
+    const reads = ["baseline", "admit", "review", "list"];
     const internal = ["serial", "runtimeOf", "dataDir", "configFor", "admitConfig", "write", "owned", "swapConfig", "apply", "register"];
     expect(Object.getOwnPropertyNames(McpInstaller.prototype).filter((name) => name !== "constructor").sort())
       .toEqual([...reads, ...internal, ...Object.keys(mutators)].sort());

@@ -26,7 +26,7 @@ import { mcpRuntimeConfig, type ResolvedMcpServer } from "../resolve/mcp.js";
 import type { SourceOrigin } from "../sources/registry.js";
 import type { OriginReader } from "../sources/retained.js";
 import { isSourcePin } from "../sources/source-tree.js";
-import type { InstalledRecord, McpInstallerPort, McpInstallPress } from "./ports.js";
+import type { InstalledRecord, McpInstallerPort, McpInstallPress, McpServerReview } from "./ports.js";
 import { userServerFingerprint, withIsolationChoice } from "../../mcp/user-server-trust.js";
 import { mcpConsent } from "../updates/consent.js";
 import { parseConsentFingerprint, type ConsentFingerprint } from "../updates/consent-record.js";
@@ -442,6 +442,8 @@ export interface McpInstallerDeps {
     removeConfig(id: string, recorded?: McpServerConfig): Promise<boolean | undefined>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
     validateConfig(config: McpServerConfig, pressed?: boolean): ValidationResult;
+    /** How the definition would start and whether a press approves it, with the isolation choice that is kept. */
+    reviewInstall(config: McpServerConfig, keepIsolation: "on" | "both" | undefined): Promise<Omit<McpServerReview, "shownBefore">>;
     policyFileRefuses(config: McpServerConfig): boolean;
     matchesInstallRecord(recorded: McpServerConfig): Promise<boolean>;
   };
@@ -450,9 +452,9 @@ export interface McpInstallerDeps {
 }
 
 /** The same name from another source is another package and gets no choice; without a source only the stricter one is safe. */
-function keptIsolation(previous: McpRecord | null, next: McpRecord): "on" | "both" | undefined {
-  if (!previous || previous.origin?.sourceId !== next.origin?.sourceId) return undefined;
-  return next.origin ? "both" : "on";
+function keptIsolation(previous: McpRecord | null, sourceId: string | undefined): "on" | "both" | undefined {
+  if (!previous || previous.origin?.sourceId !== sourceId) return undefined;
+  return sourceId === undefined ? "on" : "both";
 }
 
 /** Zip entries whose mode carries an execute bit: the artifact store writes files without their mode. */
@@ -514,8 +516,12 @@ export class McpInstaller implements McpInstallerPort {
     return record.consent ?? mcpConsent(record.runtime);
   }
 
-  async installedRuntime(name: string): Promise<McpRuntimeSpec | null | undefined> {
-    return this.runtimeOf((await readRecords(this.deps.recordsPath, this.configPath)).find((item) => item.name === name) ?? null);
+  async review(name: string, runtime: McpRuntimeSpec, sourceId: string | null): Promise<McpServerReview> {
+    const previous = (await readRecords(this.deps.recordsPath, this.configPath)).find((item) => item.name === name) ?? null;
+    return {
+      shownBefore: await this.runtimeOf(previous),
+      ...await this.deps.manager.reviewInstall(this.configFor({ name, runtime }), keptIsolation(previous, sourceId ?? undefined)),
+    };
   }
 
   private async runtimeOf(record: McpRecord | null): Promise<McpRuntimeSpec | null | undefined> {
@@ -559,7 +565,7 @@ export class McpInstaller implements McpInstallerPort {
     approve: McpApproval | undefined,
   ): Promise<{ warning: string | null; restore: () => Promise<void> }> {
     const next = this.configFor(record);
-    const keepIsolation = keptIsolation(previous, record);
+    const keepIsolation = keptIsolation(previous, record.origin?.sourceId);
     if (process.platform === "win32") {
       const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, keepIsolation, afterSave, approve, requested: approve !== undefined });
       return { warning: added.connected ? null : added.warning ?? "the server did not connect", restore: async () => {} };
@@ -614,7 +620,7 @@ export class McpInstaller implements McpInstallerPort {
         const revision = { record, payload };
         const result = await this.deps.manager.addConfig(config, {
           replaceExisting: previous !== null,
-          keepIsolation: keptIsolation(previous, record),
+          keepIsolation: keptIsolation(previous, record.origin?.sourceId),
           packageRevision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(config, revision) },
           approve: approve && ((saved) => approve(saved, payload)),
           requested: approve !== undefined,

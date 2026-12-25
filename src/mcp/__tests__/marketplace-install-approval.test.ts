@@ -282,7 +282,7 @@ describe("an update", () => {
     return opened;
   }
   const update = async (installer: McpInstaller) =>
-    installer.install(release("2.0.0"), { switchSource: false, press: press(program("2.0.0"), await installer.installedRuntime("notes")) });
+    installer.install(release("2.0.0"), { switchSource: false, press: press(program("2.0.0"), (await installer.review("notes", program("2.0.0"), "fixture")).shownBefore) });
 
   it("approves the new definition when the window showed the installed one beside it", async () => {
     const { manager, installer } = await installed();
@@ -306,7 +306,7 @@ describe("an update", () => {
     document.servers[0].args.push("--extra");
     await writeAuthorityFileAtomicAtPath(path, JSON.stringify(document));
     const { manager, installer } = open();
-    await expect(installer.installedRuntime("notes")).resolves.toBeUndefined();
+    await expect(installer.review("notes", program("2.0.0"), "acme")).resolves.toMatchObject({ shownBefore: undefined });
     started.length = 0;
     await update(installer);
     await expect(trusted(manager)).resolves.toBe(false);
@@ -329,6 +329,26 @@ describe("an update", () => {
     await expect(savedServers()).resolves.toMatchObject([{ args: ["notes.js", "1.0.0"] }]);
     await expect(trusted(manager)).resolves.toBe(true);
     expect(started).toEqual([]);
+  });
+
+  it("tells the window what is installed, whether it is in use and whether the press approves", async () => {
+    const first = open();
+    await expect(first.installer.review("notes", program("1.0.0"), "fixture")).resolves
+      .toEqual({ shownBefore: null, isolation: "off", approves: true, inUse: false });
+    const { manager, installer } = await installed();
+    const ask = () => installer.review("notes", program("2.0.0"), "fixture");
+    await expect(ask()).resolves.toEqual({ shownBefore: program("1.0.0"), isolation: "off", approves: true, inUse: true });
+    await choose(manager, "off");
+    await expect(ask()).resolves.toMatchObject({ isolation: "off", approves: false });
+    await expect(installer.review("notes", program("2.0.0"), "other")).resolves.toMatchObject({ approves: true });
+    await expect(installer.review("notes", { transport: "http", url: PUBLIC_URL }, "fixture")).resolves.toMatchObject({ isolation: null });
+  });
+
+  it("promises no approval where a policy file decides", async () => {
+    await policyFile(undefined);
+    await expect(open().installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ approves: false });
+    await policyFile({ ...RULES, allowUserApprovedServers: true });
+    await expect(open().installer.review("notes", program("1.0.0"), "fixture")).resolves.toMatchObject({ approves: true });
   });
 
   it("approves nothing once a policy file no longer says so", async () => {
