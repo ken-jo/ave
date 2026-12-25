@@ -95,6 +95,7 @@ import {
   findShellPathPolicyViolation,
   isGitSshRepository,
   isNetworkUrlOperand,
+  isNonPathColonOperand,
   nativeArchiveWriteTargets,
   type FolderListings,
   protectedFilesFound,
@@ -5361,7 +5362,7 @@ function checkPowerShellAstPaths(
     for (let index = 1; index < command.arguments.length; index += 1) {
       if (nativeRoles?.nonPathIndices.includes(index)) continue;
       if (itemName?.indices.includes(index)) continue;
-      if (process.platform === "win32" && isGitSshRepository(nativeWords, index)) continue;
+      if (process.platform === "win32" && isGitSshRepository(nativeWords, index) || isNonPathColonOperand(nativeWords, index)) continue;
       const argument = command.arguments[index]!;
       if (argument.kind === "parameter" && argument.name.toLowerCase() === "literalpath" && FILESYSTEM_COMMANDS.has(name)) {
         const target = argument.argument ?? command.arguments[++index];
