@@ -84,6 +84,7 @@ describe("a tool call whose extension the person switches off", () => {
     const [result] = await running;
     expect(result).toMatchObject({ is_error: true, content: BEGAN });
     expect(h.retire).toHaveBeenCalledOnce();
+    expect(h.execute).toHaveBeenCalledOnce();
     const rows = h.terminal();
     expect(rows).toHaveLength(1);
     finish.resolve("late answer");

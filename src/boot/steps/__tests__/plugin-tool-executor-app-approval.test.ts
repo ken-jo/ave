@@ -150,7 +150,7 @@ describe("app tool approvals through production executor wiring", () => {
   it("takes along the card of a tool call that a switched-off extension's call has made", async () => {
     const h = await harness({ irreversible: true, origin: "ui" });
     const caller = new AbortController();
-    const pending = runSwitchableCall(caller.signal, () => h.call()).catch((error: Error) => error.message);
+    const pending = runSwitchableCall(caller.signal, async () => await h.call()).catch((error: Error) => error.message);
     await vi.waitFor(() => expect(h.cards).toHaveLength(1));
     caller.abort(new ExtensionSwitchedOffAbortError());
     expect(await pending).toContain("익스텐션이 꺼져서 이 작업을 실행하지 않았습니다.");
