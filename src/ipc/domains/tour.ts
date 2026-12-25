@@ -47,6 +47,8 @@ import {
 } from "../../main/onboarding-proposal-store.js";
 import { OVERLAY_V1 } from "../../shared/ipc-channels.js";
 import { sendToWebContents, sendToWindow } from "../safe-send.js";
+import { broadcastToAppWindows } from "../window-fanout.js";
+import { onEvent } from "../../boot/types.js";
 import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import type { IpcDeps } from "../types.js";
 import { errorMessage } from "../../shared/error-message.js";
@@ -108,7 +110,7 @@ export function registerTourHandlers(deps: IpcDeps): void {
   // Persist later answers for the next launch; a registration-local set prevents reasking during this launch.
   const answeredThisLaunch = new Set<string>();
 
-  type Staged = { pending: PendingOnboardingProposal[]; card?: object };
+  type Staged = { pending: PendingOnboardingProposal[]; card?: Record<string, unknown> & { id: string; source: Record<string, unknown> & { pluginId: string } } };
   // One unanswered proposal at a time, from state that includes prior answers.
   const stagePendingProposals = async (locale: string): Promise<Staged> => {
     const pluginCards = deps.pluginRuntime.listPluginCards(deps.toolRegistry);
@@ -145,9 +147,26 @@ export function registerTourHandlers(deps: IpcDeps): void {
       } : {}),
     };
   };
+  // Card id to extension. Main takes a card back when its extension is switched off or removed: nobody would be there to do
+  // the work. No answer is stored. An update or a restart announces neither.
+  const shownProposals = new Map<string, string>();
+  const withdrawProposals = (data: unknown) => {
+    const { pluginId, enabled } = data as { pluginId: string; enabled?: boolean };
+    if (enabled) return;
+    for (const [id, owner] of shownProposals) {
+      if (owner !== pluginId) continue;
+      shownProposals.delete(id);
+      broadcastToAppWindows(deps, OVERLAY_V1.dismiss, id, { logger: log });
+    }
+  };
+  onEvent("plugin.enabled-changed", withdrawProposals);
+  onEvent("plugin.uninstalled", withdrawProposals);
   const showStaged = (sender: WebContents, reply: ({ ok: true } & Staged) | { ok: false; error: string; message: string }) => {
     if (!reply.ok) return reply;
-    if (reply.card) sendToWebContents(sender, OVERLAY_V1.show, reply.card, log);
+    if (reply.card) {
+      shownProposals.set(reply.card.id, reply.card.source.pluginId);
+      sendToWebContents(sender, OVERLAY_V1.show, reply.card, log);
+    }
     return { ok: true as const, pending: reply.pending };
   };
 
