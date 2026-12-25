@@ -1,6 +1,6 @@
 import { PROVIDER_PRESET, registerMutationAdmissionFixture, reopenRecovery, stagedProvider } from "../../../__tests__/support/mutation-admission-fixture.js";
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
@@ -247,6 +247,32 @@ describe("stored keys of removed marketplace providers", () => {
     expect(await next.settings.getSecret(KEY)).toBe("made-up-key");
     await remove(next.content);
     expect(storedNames()).toEqual([]);
+  });
+
+  it.each(["remove", "reinstall"])("keeps an earlier key when a lost list of installs is repaired by %s", async (repair) => {
+    const app = await start();
+    await app.content.install(stagedProvider());
+    const packages = join(fixture.root, "packages");
+    editMarketplace((marketplace) => {
+      for (const field of ["contentSelections", "contentProviderKeyRevisions", "installedProviderPresets"]) delete marketplace[field];
+    });
+    rmSync(join(packages, "ledger.json"));
+    await new SecretDocumentStore({ path: join(fixture.root, "ave-secrets.json"), encryption, policy: secretPolicy }).set(KEY, "made-up-key");
+    const held = await start();
+    expect(storedNames()).toEqual([KEY]);
+    const staged = stagedProvider();
+    const mend = () => repair === "remove" ? remove(held.content)
+      : held.content.install(staged, { switchSource: true, repair: true, assertConsent: () => {} });
+    await expect(mend()).rejects.toThrow("recovery");
+    renameSync(join(packages, "provider"), join(fixture.fixtureRoot, "retained-provider"));
+
+    await mend();
+    const next = await start();
+    expect(next.content.list()).toHaveLength(repair === "remove" ? 0 : 1);
+    if (repair === "reinstall") await remove(next.content);
+    await start();
+
+    expect(storedNames()).toEqual([KEY]);
   });
 
   it.skipIf(process.platform === "win32").each([true, false])("keeps a key stored before installs had their own until its provider is removed (updated first: %s)", async (updates) => {

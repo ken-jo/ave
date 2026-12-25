@@ -32,14 +32,21 @@ export function replacedProviderKeys(rows: readonly LedgerEntry[], selections: R
   return [...newest].flatMap(([id, current]) => {
     const selected = selections[`provider:${id}`];
     if (selected === undefined ? !current.settingsBinding?.removed : selected !== current.origin.installId) return [];
-    // An install from before each had its own entry left the plain name.
-    const names = new Set([entryName(id, null)]);
+    const names = new Set<string>();
     const seen = new Set<LedgerEntry>();
-    for (let row: LedgerEntry | undefined = current; row && !seen.has(row);) {
+    for (let row = current; !seen.has(row);) {
       seen.add(row);
       const binding: LedgerEntry["settingsBinding"] = row.settingsBinding;
-      if (row !== current && binding?.credentialRevision) names.add(entryName(id, binding.credentialRevision));
-      row = binding?.predecessor ? providers.find(({ name, origin }) => name === id && origin.installId === binding.predecessor) : undefined;
+      if (row !== current && !binding?.removed) names.add(entryName(id, binding?.credentialRevision ?? null));
+      // A first install or a repaired list says nothing about earlier keys.
+      if (!binding?.predecessor) break;
+      const previous = providers.find(({ name, origin }) => name === id && origin.installId === binding.predecessor);
+      if (!previous) {
+        // Only an install from before the list kept them has no row. It used the plain name.
+        names.add(entryName(id, null));
+        break;
+      }
+      row = previous;
     }
     return [...names];
   });
