@@ -238,6 +238,8 @@ export type ApplyDecision = (facts: UpdateFacts, policy: MarketplacePolicy["auto
 
 export type AppliedState =
   | { state: "applied" | "applied-not-running" }
+  /** Whether it runs is known once `ended` settles. */
+  | { state: "starting"; ended: Promise<void> }
   | { state: "approval-pending"; pendingApproval: { installId: string; consentDelta: ConsentDelta; components: ReviewedComponentConsent[] } | null };
 
 type SettledInstall = InstalledRecord & { selection?: LedgerEntry };
@@ -2298,8 +2300,13 @@ export class MarketplaceService implements RetirementEntryLookup {
     const waiting = after.filter((component) => !component.approved
       && !before.some((prior) => prior.field === component.field && !prior.approved && prior.approvalDigest === component.approvalDigest));
     if (waiting.length > 0) return { state: "approval-pending" };
-    if (key.kind === "plugin" && !this.options.installers.plugin.running(key.name)) return { state: "applied-not-running" };
-    return { state: "applied" };
+    return { state: this.needsRestart(key) ? "applied-not-running" : "applied" };
+  }
+
+  /** A switched-off plugin does not run after a restart either. */
+  private needsRestart(key: Pick<PackageKeyView, "kind" | "name">): boolean {
+    const { plugin } = this.options.installers;
+    return key.kind === "plugin" && !plugin.running(key.name) && !plugin.switchedOff(key.name);
   }
 
   /** Re-read installed-generation state; null if the recorded source or version no longer matches. */
@@ -2311,8 +2318,9 @@ export class MarketplaceService implements RetirementEntryLookup {
       if (unapproved.length > 0) {
         return { state: "approval-pending", pendingApproval: key.kind === "agent-plugin" ? await this.pendingApprovalOf(key.name, unapproved) : null };
       }
-      if (key.kind === "plugin" && !this.options.installers.plugin.running(key.name)) return { state: "applied-not-running" };
-      return { state: "applied" };
+      if (!this.needsRestart(key)) return { state: "applied" };
+      const ended = this.options.installers.plugin.pendingStart(key.name);
+      return ended ? { state: "starting", ended } : { state: "applied-not-running" };
     });
   }
 

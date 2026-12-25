@@ -41,7 +41,8 @@ async function installDecisionPlugin(aveHome: string): Promise<string> {
         annotations: { readOnlyHint: true }, _meta: { ui: { visibility: ["model", "app"] } } },
       { name: DECISION_TOOL, description: "Write the isolated decision record.",
         inputSchema: { type: "object", properties: {}, additionalProperties: false },
-        annotations: { readOnlyHint: false }, _meta: { ui: { visibility: ["model", "app"] } } }],
+        // Its own page calls this tool; only a tool written as irreversible still asks then.
+        annotations: { readOnlyHint: false, destructiveHint: true }, _meta: { ui: { visibility: ["model", "app"] } } }],
       uiResources: [{ uri: DECISION_RESOURCE, hostCapabilities: ["serverTools"] }],
     },
     files: { "dist/hostPlugin.js": `import { writeFile } from "node:fs/promises";

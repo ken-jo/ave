@@ -1007,6 +1007,12 @@ offer, so it must carry `from`, `displayName` and `commits` (*What changed*);
 `lastError.code` is a §14 code or `unavailable`, and `message` is main's
 text, scrubbed, shown only behind *Copy details*.
 
+An extension that still starts when its record is read keeps the recorded
+state and is not listed; the record is read once more when that start has
+ended. That holds right after an update and at every start, where a stored
+`applied-not-running` is read anew before the first list, online or not. A
+switched-off extension is `applied`: no restart would start it.
+
 The file is read strictly: duplicate or unknown keys, another version, a
 time that does not parse, or a state outside the eight of `UPDATE_PACKAGE_STATES` (§13.1) refuse it. One
 that cannot be read is replaced by an empty one and the Updates card says so
