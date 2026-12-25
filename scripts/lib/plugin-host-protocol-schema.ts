@@ -10,6 +10,7 @@ import {
   createParser,
   createProgram,
   ts,
+  tsApi,
   type CompletedConfig,
 } from "ts-json-schema-generator";
 import {
@@ -125,9 +126,10 @@ function hostApiSignatures(source: ts.SourceFile): Map<string, Signature[]> {
   const found = new Map<string, Signature[]>();
   const walk = (container: ts.Node | undefined, prefix: string): void => {
     for (const member of membersOf(container)) {
-      if (!member.name || !ts.isIdentifier(member.name)) continue;
+      if (!ts.isMethodSignatureDeclaration(member) && !ts.isPropertySignatureDeclaration(member)) continue;
+      if (!ts.isIdentifier(member.name)) continue;
       const path = `${prefix}${member.name.text}`;
-      if (ts.isMethodSignature(member)) {
+      if (ts.isMethodSignatureDeclaration(member)) {
         const signature: Signature = {
           parameters: member.parameters.map((parameter) => ({
             name: parameter.name.getText(source),
@@ -138,7 +140,7 @@ function hostApiSignatures(source: ts.SourceFile): Map<string, Signature[]> {
           description: summaryOf(member),
         };
         found.set(path, [...(found.get(path) ?? []), signature]);
-      } else if (ts.isPropertySignature(member)) {
+      } else {
         walk(member.type, `${path}.`);
       }
     }
@@ -165,7 +167,7 @@ function eventPayloads(
   }
   const found = new Map<string, { type: ts.TypeNode; description: string | undefined }>();
   for (const member of declaration.members) {
-    if (!ts.isPropertySignature(member) || !member.type || !member.name
+    if (!ts.isPropertySignatureDeclaration(member) || !member.type || !member.name
       || !(ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))) {
       fail(`a ${EVENT_PAYLOADS_TABLE} entry is not 'path: Type': ${member.getText(source)}`);
     }
@@ -183,7 +185,7 @@ export function excludeNeverProperties(
   for (const [name, declaration] of named) {
     if (!ts.isInterfaceDeclaration(declaration) || (TABLE_DECLARATIONS as readonly string[]).includes(name)) continue;
     const excluded = declaration.members.flatMap((member) =>
-      ts.isPropertySignature(member)
+      ts.isPropertySignatureDeclaration(member)
         && member.type?.kind === ts.SyntaxKind.NeverKeyword
         && (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name))
         ? [member.name.text]
@@ -280,7 +282,17 @@ function errorSchema(
   };
 }
 
-export function generateHostProtocolSchema(): { path: string; text: string } {
+// The compiler runs in a child process; close it here so no caller keeps one alive.
+export function generateHostProtocolSchema(options: tsApi.APIOptions = {}): { path: string; text: string } {
+  const api = new tsApi.API(options);
+  try {
+    return projectHostProtocolSchema(api);
+  } finally {
+    api.close();
+  }
+}
+
+function projectHostProtocolSchema(api: tsApi.API): { path: string; text: string } {
   const version = HOST_PROTOCOL_VERSION;
   const appVersion = (JSON.parse(readFileSync(join(ROOT, "package.json"), "utf-8")) as { version: string })
     .version;
@@ -296,7 +308,7 @@ export function generateHostProtocolSchema(): { path: string; text: string } {
     extraTags: ["additionalProperties"],
     additionalProperties: true,
   };
-  const program = createProgram(config);
+  const program = createProgram(config, api);
   const generator = new SchemaGenerator(
     program,
     createParser(program, config),
