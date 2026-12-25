@@ -68,8 +68,8 @@ describe("what the press approves", () => {
 
 describe("the lines of the window", () => {
   it("quotes an argument where its border is unclear and spells out characters nobody can see", () => {
-    const text = shown({ transport: "stdio", command: "C:\\Program Files\\run.exe", args: ["--label", "my project", "", "a\u200bb", "\u202etxt", "plain\\path"] });
-    expect(text).toContain('"C:\\\\Program Files\\\\run.exe" --label "my project" "" "a\\u{200b}b" "\\u{202e}txt" plain\\path');
+    const text = shown({ transport: "stdio", command: "C:\\Program Files\\run.exe", args: ["--label", "my project", "", "a\u200bb", "\u202etxt", "c\u2800d", "plain\\path"] });
+    expect(text).toContain('"C:\\\\Program Files\\\\run.exe" --label "my project" "" "a\\u{200b}b" "\\u{202e}txt" "c\\u{2800}d" plain\\path');
   });
 
   it("leaves out what has nothing to say", () => {
@@ -83,6 +83,18 @@ describe("the lines of the window", () => {
     const window = screen.getByTestId("git-marketplace:mcp-runtime");
     expect(window.textContent).toBe('고정 환경 변수이전LOG_LEVEL="info"REGION="eu"이후LOG_LEVEL="debug"REGION="eu"');
     expect([...window.querySelectorAll("strong")].map((piece) => piece.textContent)).toEqual(['LOG_LEVEL="info"', 'LOG_LEVEL="debug"']);
+  });
+
+  it.each([
+    ["a moved argument", ["--allow", "read", "--deny", "write"], ["--allow", "write", "--deny", "read"], ["read", "write"], ["write", "read"]],
+    ["a repeated argument", ["-v", "run"], ["-v", "run", "-v"], [], ["-v"]],
+    ["a new argument before old ones", ["-y", "run"], ["-y", "--new", "run"], [], ["--new"]],
+  ])("marks %s", (_change, before, after, marksBefore, marksAfter) => {
+    const run = (args: string[]): McpRuntimeSpec => ({ transport: "stdio", command: "npx", args });
+    render(<McpInstallReview review={review(run(after), { shownBefore: run(before), inUse: true })} />);
+    const marks = [...screen.getByTestId("git-marketplace:mcp:command").querySelectorAll("code")]
+      .map((side) => [...side.querySelectorAll("strong")].map((piece) => piece.textContent));
+    expect(marks).toEqual([marksBefore, marksAfter]);
   });
 
   it("says that a side has nothing only when it has nothing", () => {

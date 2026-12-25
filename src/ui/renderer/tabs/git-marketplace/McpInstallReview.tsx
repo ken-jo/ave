@@ -9,7 +9,7 @@ type Translate = ReturnType<typeof useTranslation>["t"];
 type Lines = string[][];
 
 /** Characters that draw nothing or reorder the text around them. */
-const UNSEEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?! )\p{Zs}/gu;
+const UNSEEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|(?! )\p{Zs}/gu;
 const visible = (text: string): string => text.replace(UNSEEN, (char) => `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}`);
 const quoted = (text: string): string => visible(JSON.stringify(text));
 const word = (text: string): string => text === "" || /[\s"'`]/u.test(text) || visible(text) !== text ? quoted(text) : text;
@@ -32,16 +32,24 @@ function describe(runtime: McpRuntimeView, t: Translate): Array<{ id: string; ti
   ];
 }
 
+/** Whether a token is new to its side or stands elsewhere among the tokens both sides have. */
+function changedTokens(lines: Lines, other: Lines): boolean[] {
+  const own = new Set(lines.flat()), known = new Set(other.flat());
+  const shared = other.flat().filter((token) => own.has(token));
+  let place = 0;
+  return lines.flat().map((token) => !known.has(token) || shared[place++] !== token);
+}
+
 function Code({ lines, other }: { lines: Lines; other?: Lines }) {
   const { t } = useTranslation();
-  const known = other && new Set(other.flat());
+  const changed = other && changedTokens(lines, other);
   return (
     <code className="block break-all rounded-md bg-muted px-2 py-1.5 font-mono text-micro">
       {lines.length === 0 && t("gitMarketplace.mcp.nothing")}
-      {lines.map((line) => (
+      {lines.map((line, row) => (
         <span key={line.join(" ")} className="block">
           {line.map((token, index) => (
-            <Fragment key={line.slice(0, index + 1).join(" ")}>{index > 0 && " "}{known && !known.has(token) ? <strong className="font-semibold">{token}</strong> : token}</Fragment>
+            <Fragment key={line.slice(0, index + 1).join(" ")}>{index > 0 && " "}{changed?.[lines.slice(0, row).flat().length + index] ? <strong className="font-semibold">{token}</strong> : token}</Fragment>
           ))}
         </span>
       ))}
