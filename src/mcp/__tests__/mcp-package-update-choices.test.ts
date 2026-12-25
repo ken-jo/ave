@@ -145,6 +145,15 @@ it("hands the start of a package without own files its data folder, and none onc
   expect(folders).toEqual(process.platform === "win32" ? [] : [undefined]);
 });
 
+it("starts a pressed install at once with its data folder", async () => {
+  const { installer } = open();
+  const { packageFiles: _files, ...run } = release("1.0.0", "a");
+  const runtime = { transport: "stdio" as const, command: process.execPath, args: ["notes.js", "$DATA_DIR/notes.db"] };
+  await expect(installer.install({ ...run, runtime, packageFiles: null }, { switchSource: false, press: { definition: runtime, shownBefore: null } }))
+    .resolves.toMatchObject({ connectionWarning: null });
+  expect(folders).toEqual([{ data: join(home, "mcp-data", "notes") }]);
+});
+
 it("leaves an inherited choice inherited across an update", async () => {
   const { manager, installer } = open();
   await installer.install(release("1.0.0", "a"), { switchSource: false });
