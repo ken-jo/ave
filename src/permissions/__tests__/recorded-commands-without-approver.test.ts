@@ -360,6 +360,19 @@ describe("everyday git work with isolation off and nobody there (owner decision 
     }
   });
 
+  it("treats a file pattern as the protected name it finds", () => {
+    const decide = (command: string) => {
+      const cwd = realpathSync.native(resources.makeTmpDir("ave-git-pattern-"));
+      mkdirSync(join(cwd, ".git")); mkdirSync(join(cwd, "keys"));
+      for (const file of [".env", "keys/id_rsa", "notes.txt"]) writeFileSync(join(cwd, file), "made-up");
+      return decider({ ruleSubject: { kind: "shell", dialect: "bash", command, cwd } })(command).reasonCode;
+    };
+    for (const [name, pattern] of [["git add .env", "git add .en*"], ["git add notes.txt", "git add *.txt"], ["git diff --no-index .env notes.txt", "git diff --no-index .en* notes.txt"]] as const) {
+      expect([pattern, decide(pattern)]).toEqual([pattern, decide(name)]);
+    }
+    for (const command of ["git add .en*", "git commit -F .en*", "git commit -F keys/id_*", "git commit --file=.en*"]) expect([command, decide(command) === "allow-mode"]).toEqual([command, false]);
+  });
+
   it("keeps the refusal of what Allow mode asks about", () => {
     for (const command of ["git push --force", "git reset --hard", "git commit --amend -m x", "git config core.hooksPath x", "git init", "git checkout notes.txt"]) expect([command, decider()(command).decision]).toEqual([command, "deny"]);
     expect(decider({ repository: false })("git init").reasonCode).toBe("allow-mode");

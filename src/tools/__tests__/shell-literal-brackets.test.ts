@@ -20,7 +20,7 @@ describe.skipIf(process.platform === "win32")("shell literal bracket path checks
     const runtime = join(profile, "subscription-runtimes");
     for (const path of [project, outside, runtime]) mkdirSync(path, { recursive: true });
     writeFileSync(join(project, "file["), "literal bracket bytes\n");
-    writeFileSync(join(project, "filea"), "glob must not execute\n");
+    writeFileSync(join(project, "filea"), "bytes of the glob\n");
     writeFileSync(join(outside, "file["), "outside must not execute\n");
     writeFileSync(join(runtime, "file["), "protected must not execute\n");
     vi.stubEnv("AVE_HOME", profile);
@@ -49,19 +49,18 @@ describe.skipIf(process.platform === "win32")("shell literal bracket path checks
     expect(result.output).toBe("literal bracket bytes");
   });
 
-  it("declines a bracket glob before executing the shell", async () => {
+  it("reads a bracket glob as a glob of the written folder, not as the literal name", async () => {
     const result = await new BashTool().execute({ command: "cat ./file[ab]" }, context);
-    expect(result.isError).toBe(true);
-    expect(result.output).toContain("Shell path policy:");
-    expect(result.output).toContain("unresolved");
-    expect(result.output).not.toContain("glob must not execute");
-    expect(result.metadata).toBeUndefined();
+    expect(result.isError, result.output).toBe(false);
+    expect(result.output).toBe("bytes of the glob");
   });
 
   it.each([
     ["./host-home/subscription-runtimes/file[", "Sensitive path:"],
     ["../outside/file[", "Sandbox:"],
-  ])("retains the path boundary for literal operand %s", async (operand, reason) => {
+    ["./host-home/subscription-runtimes/fil[e]?", "Sensitive path:"],
+    ["../outside/fil[e]?", "Sandbox:"],
+  ])("retains the path boundary for operand %s", async (operand, reason) => {
     const result = await new BashTool().execute({ command: `cat ${operand}` }, context);
     expect(result.isError).toBe(true);
     expect(result.output).toContain(reason);

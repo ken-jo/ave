@@ -690,6 +690,23 @@ export const PROTECTED_ROOT_ENTRIES = [
   ".agents",
 ] as const;
 
+/** The names in the rows of the protected, blocked and secret tables: written ones, and those with a star. */
+const protectedRowNames = (() => {
+  const names = [...new Set([...PROTECTED_ROOT_ENTRIES, ...SENSITIVE_PATH_PATTERNS, ".ave"].flatMap((row) => row.toLowerCase().split("/")))].filter((name) => /[^*]/u.test(name));
+  const starred = names.filter((name) => name.includes("*")).map((name) => name.split("*").map((text) => text.replace(/[\\^$.+?()[\]{}|]/gu, "\\$&")).join(".*"));
+  return { written: new Set(names.filter((name) => !name.includes("*"))), starred: new RegExp(`^(?:${starred.join("|")})$`, "su") };
+})();
+
+/** Tells whether a row could apply to a file of a name, so that only such a file of a listed folder needs the full check. */
+export function createProtectedNameTest(): (name: string) => boolean {
+  const live = [aveHome(), ...[...runtimeSettingsScopes.values()].flatMap(({ targets }) => [...targets])];
+  const written = new Set([...protectedRowNames.written, ...live.map((path) => path.toLowerCase().split(/[\\/]/u).at(-1) ?? "")]);
+  return (name) => {
+    const folded = name.normalize("NFC").toLowerCase();
+    return written.has(folded) || protectedRowNames.starred.test(folded);
+  };
+}
+
 export function protectedControlEntryFor(path: string, canonicalize: (path: string) => string = canonicalizePathForMatch, options: { inspectHostFiles?: boolean } = {}): string | undefined {
   return withLocalityDecision(() => {
     const local = withoutStreamSuffixes(localDriveAlias(path) ?? path);

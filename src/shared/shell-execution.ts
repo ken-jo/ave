@@ -333,6 +333,18 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
     }
     return output;
   };
+  /** A word that differs from plain text only by a file pattern: its variables are read, its pattern signs stay. */
+  const expandPatternWord = (word: ShellWord, state: ShellState): ShellWord | undefined => {
+    if (!word.parts.some((part) => part.kind === "pattern")) return undefined;
+    const parts: ShellWordPart[] = [];
+    for (const part of word.parts) {
+      if (part.kind === "pattern" || part.kind === "literal") { parts.push(part); continue; }
+      const value = expandWord({ ...word, parts: [part] }, state);
+      if (value === undefined) return undefined;
+      parts.push({ kind: "literal", value });
+    }
+    return { ...word, parts };
+  };
   const resolveWord = (word: ShellWord, state: ShellState, depth: number, evaluation?: WordEvaluation): string | undefined => {
     inspectSubstitutions(word, state, depth, evaluation);
     return expandWord(word, state);
@@ -354,7 +366,7 @@ function inspectShellExecutionInDecision(command: string, cwd: string, facts: Sh
       throw error;
     }
     if (resolved === "" && !word.preservesEmpty) return [];
-    return [resolved === undefined ? word : literalWord(resolved, word.source)];
+    return [resolved === undefined ? expandPatternWord(word, state) ?? word : literalWord(resolved, word.source)];
   });
   const setScalar = (state: ShellState, name: string, value: string | undefined): void => {
     if (state.readonlyVariables.has(name)) decline("assignment to a readonly variable");

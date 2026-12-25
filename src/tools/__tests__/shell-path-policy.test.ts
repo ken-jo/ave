@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join as nativeJoin, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -872,6 +872,19 @@ describe("shell-path-policy", () => {
 
   it("does not interpret another dialect as valid Bash syntax", withPolicyRoot((root) => {
     expect(validateShellCommandPathPolicy("[IO.Path]::Combine($HOME, '.ssh')", root, root, [])).toContain("Shell path policy:");
+  }));
+
+  it("reads a file pattern in a written folder as a file of that folder", withPolicyRoot((root) => {
+    mkdirSync(join(root, "etc"));
+    writeFileSync(join(root, "etc", "shadow"), "made-up");
+    for (const command of ["ls *.txt", "head -1 data/*.csv", "ls -d */", "cp data/[ab]?.csv out/", "cat etc/pass*", "cat etc/*.txt"]) {
+      expect([command, validateShellCommandPathPolicy(command, root, root, [], true)]).toEqual([command, null]);
+    }
+    expect(validateShellCommandPathPolicy("head -1 ../../data/*.csv", root, root, [], true)).toContain("outside");
+    for (const command of ["cat etc/shadow", "cat etc/shado*", "cat etc/*", "cat etc/[s]hadow"]) expect(validateShellCommandPathPolicy(command, root, root, [])).toContain("Sensitive path");
+    for (const command of ["cat */a.csv", "cat ../*/a.csv"]) {
+      expect(validateShellCommandPathPolicy(command, root, root, [])).toContain(`unresolved command operand ${command.slice(4)}: a file pattern may stand only in the last part`);
+    }
   }));
 
   it("rejects unresolved shell variables in path operands", withPolicyRoot((root) => {

@@ -8,7 +8,7 @@ import { withSourceHostResources } from "../../__tests__/support/source-host-res
 import { powerShellLiteral } from "../../__tests__/support/powershell-ast.js";
 import * as childProcess from "node:child_process";
 import { ChildProcess, execFileSync } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as hostGit from "../../shared/host-git-executable.js";
 import { isSupportedGitVersion } from "../../permissions/rules/git-readonly-argv.js";
@@ -64,6 +64,7 @@ import { TerminalObservationAdapter } from "../../observation/terminal-adapter.j
 import type { TerminalObservedCommand } from "../../shared/agent-observation.js";
 import { commandRouteLabel } from "../../shared/shell-execution-environment.js";
 import { t } from "../../i18n/index.js";
+import { BashAstValidator } from "../../main/bash-ast-validator.js";
 import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { BashTool, endShellSession, listShellTasks, PowerShellTool } from "../shell-tools.js";
@@ -126,6 +127,8 @@ async function run(input: {
   mockContainedOutput?: string;
   headless?: boolean;
   detached?: boolean;
+  /** The app's structural check of a Bash command, which refuses before any card. */
+  validator?: boolean;
   renderer?: "crashed" | "gone" | "recovered" | "hung" | "responsive";
 }) {
   arrangeSubstrate(input.substrate);
@@ -183,7 +186,7 @@ async function run(input: {
     if (input.renderer === "responsive") nativeWebContents.emit("responsive");
   }
   gate = new ApprovalGate(testSurface(nativeWebContents));
-  const executor = new ToolExecutor(registry, input.hookRunner, pm, undefined, gate);
+  const executor = new ToolExecutor(registry, input.hookRunner, pm, input.validator ? new BashAstValidator({ mode: "deny" }) : undefined, gate);
   const toolInput = {
     command: input.command,
     timeoutSeconds: 10,
@@ -1292,4 +1295,72 @@ describe.skipIf(process.platform !== "darwin")("verified local reads through the
     expect(result.cards).toHaveLength(1);
     expect(result.execute).not.toHaveBeenCalled();
   });
+});
+
+// A made-up project; Git Bash without isolation asks in every mode, so the modes are measured on the other systems.
+describe.skipIf(process.platform === "win32")("file patterns in a written folder", () => {
+  const write = (path: string, text: string): void => { mkdirSync(join(dir, path, ".."), { recursive: true }); writeFileSync(join(dir, path), text); };
+  const attempt = async (command: string, mode: "allow" | "strict", more: Partial<Parameters<typeof run>[0]> = {}) => {
+    rmSync(dir, { recursive: true, force: true });
+    for (const [path, text] of [["notes.txt", "one\n"], ["data/a.csv", "a,1\n"], ["data/b.csv", "b,2\n"], ["out/keep", ""], [".git/hooks/pre-commit", "hook\n"],
+      ["held/.envrc", "x\n"], ["held/plain.txt", "x\n"], ["keys/id_rsa", "made-up\n"], ["project/.env", "made-up\n"], ["project/plain.txt", "x\n"], ["fake/etc/shadow", "made-up\n"]] as const) write(path, text);
+    const { result, cards, decision, execute } = await run({ substrate: "sandbox-off", rules: [], command, executionMode: "default", answer: "allow-once", mode, validator: true, ...more });
+    const { reasonCode } = await decision ?? {};
+    vi.restoreAllMocks();
+    await endShellSession("unsandboxed-rules");
+    return { cards: cards.length, ran: execute.mock.calls.length > 0 && result.is_error !== true, reasonCode, text: String(result.content) };
+  };
+
+  it.each([
+    ["head -1 data/a.csv data/b.csv", "head -1 data/*.csv", "a,1"],
+    ["d=data; cat \"$d\"/a.csv", "d=data; cat \"$d\"/*.csv", "b,2"],
+    ["tail -n 1 data/a.csv data/b.csv", "tail -n 1 data/[ab].csv", "b,2"],
+  ])("reads `%s` and `%s` by the same answer", async (names, pattern, shown) => {
+    const found = await attempt(pattern, "allow");
+    expect(found).toMatchObject({ ran: true, cards: 0, reasonCode: (await attempt(names, "allow")).reasonCode });
+    expect(found.text).toContain(shown);
+    // The sealed read that spares a card binds the files it names, so it does not reach a pattern.
+    expect(await attempt(pattern, "strict")).toMatchObject({ ran: true, cards: 1, reasonCode: "shell-approval" });
+  });
+
+  it("asks a person in every mode before it removes, moves or overwrites by a pattern, and then does it", async () => {
+    for (const mode of ["allow", "strict"] as const) {
+      for (const command of ["rm data/*.csv", "mv data/*.csv out/", "sed -i.bak s/a/z/ data/*.csv"]) {
+        expect([command, await attempt(command, mode)]).toMatchObject([command, { ran: true, cards: 1, reasonCode: "protected-path" }]);
+        expect(readdirSync(join(dir, "data"))).toEqual(command.startsWith("sed") ? ["a.csv", "a.csv.bak", "b.csv", "b.csv.bak"] : []);
+      }
+    }
+    expect(await attempt("cp data/*.csv out/", "allow")).toMatchObject({ ran: true, cards: 0 });
+    expect(readdirSync(join(dir, "out")).sort()).toEqual(["a.csv", "b.csv", "keep"]);
+    expect(await attempt("rm data/*.csv", "strict", { answer: "deny-once" })).toMatchObject({ ran: false, cards: 1, reasonCode: "protected-path" });
+    expect(readdirSync(join(dir, "data"))).toHaveLength(2);
+  });
+
+  it.each([["rm .git/hooks/*", "protected-path"], ["cp data/*.csv .git/hooks/", "protected-path"], ["rm held/.env*", "protected-path"], ["rm held/.*rc", "protected-path"], ["rm -r *", "protected-path"]])(
+    "still asks a person in Allow mode for `%s`", async (command, reasonCode) => {
+      expect(await attempt(command, "allow", { answer: "deny-once" })).toMatchObject({ ran: false, cards: 1, reasonCode });
+      expect(await attempt(command, "allow", { headless: true })).toMatchObject({ ran: false, cards: 0 });
+    });
+
+  it("treats a pattern that finds a secret or blocked name as that name", async () => {
+    for (const command of ["cat keys/id_*", "cat keys/*", "cat project/.env*"]) {
+      expect([command, (await attempt(command, "strict")).reasonCode]).toEqual([command, "secret-read"]);
+    }
+    // A star finds no leading dot, so an everyday read of a project with a `.env` stays an everyday read.
+    expect((await attempt("cat project/*", "strict")).reasonCode).toBe("shell-approval");
+    for (const command of ["cat fake/etc/shadow", "cat fake/etc/shado*"]) expect(await attempt(command, "allow")).toMatchObject({ ran: false, cards: 0 });
+  });
+
+  it("does not reach a pattern in the folder part, a command's output or a redirect", async () => {
+    for (const command of ["cat */a.csv", "cat $(ls data)", "echo x > data/*.csv", "git -C da* status"]) expect([command, (await attempt(command, "allow")).ran]).toEqual([command, false]);
+    expect(readdirSync(join(dir, "data"))).toHaveLength(2);
+  });
+
+  it("asks nobody without a person only where written names would not", async () => {
+    for (const command of ["head -1 data/a.csv", "head -1 data/*.csv"]) {
+      expect(await attempt(command, "allow", { headless: true })).toMatchObject({ ran: false, cards: 0, reasonCode: "headless-host-rule-required" });
+    }
+    expect(await attempt("rm data/*.csv", "allow", { headless: true })).toMatchObject({ ran: false, cards: 0 });
+  });
+
 });
