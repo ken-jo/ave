@@ -76,6 +76,8 @@ describe("what a shell card says about why it asks", () => {
     ["cd x && git clone https://x.y/z", ["x", "z"], []],
     ["git clone https://x.y/z && rm .npmrc", ["z"], [".npmrc"]],
     ["git clone https://x.y/z && rm -rf .git", ["z"], [".git"]],
+    ["git clone https://x.y/z && rm z/.npmrc", ["z"], [".npmrc"]],
+    ["git clone https://x.y/z && rm -rf z/.git/hooks", ["z"], [".git/hooks"]],
     ["git clone --bare https://x.y/z && rm .npmrc", ["z.git"], [".npmrc"]],
   ])("names the source and the folder of %s", (command, folder, places) => {
     expect(fieldsFor("bash", command, false)).toEqual({ reasonCode: "protected-path", shellReasons: [
@@ -85,6 +87,8 @@ describe("what a shell card says about why it asks", () => {
   it.each([
     ["git init sub", []],
     ["git init sub && rm -rf .git/hooks", [".git/hooks"]],
+    ["git init sub && rm -rf sub/.vscode", [".vscode"]],
+    ["git init sub && rm sub/.git/config", [".git/config"]],
   ])("names the folder of %s", (command, places) => {
     expect(fieldsFor("bash", command, false)).toEqual({ reasonCode: "protected-path", shellReasons: [
       { code: "repository-create", names: [join(cwd, "sub")] }, ...(places.length > 0 ? [{ code: "protected-path", names: places }] : [])] });

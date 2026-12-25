@@ -162,8 +162,8 @@ const realName = (written: NameTest): NameTest => (path) => !(path.split(/[\\/]+
 
 const comparable = (path: string): string => path.replace(/[\\/]+/gu, "/");
 
-// The places inside protected entries that the command writes (`.git/hooks`), or the entry when no path spells it. A new repository's own control folder is no such place.
-function protectedPlaces({ paths, pathFacts }: ShellReasonFacts, real: NameTest, newRepository: string | undefined): string[] {
+// The places inside protected entries that the command writes (`.git/hooks`), or the entry when no path spells it. The place that a new repository writes by itself (`ownPlace`) is left out.
+function protectedPlaces({ paths, pathFacts }: ShellReasonFacts, real: NameTest, ownPlace: string | undefined): string[] {
   const known = pathFacts?.protectedEntry;
   if (known === undefined) return [];
   const entries = new Set<string>();
@@ -177,7 +177,7 @@ function protectedPlaces({ paths, pathFacts }: ShellReasonFacts, real: NameTest,
       const parts = entry.split("/");
       const segments = spelling.split(/[\\/]+/u);
       const at = segments.findIndex((_, index) => parts.every((part, offset) => segments[index + offset]?.toLowerCase() === part));
-      if (at >= 0 && newRepository !== undefined && segments.slice(0, at).join("/") === comparable(newRepository)) break;
+      if (ownPlace !== undefined && segments.join("/") === ownPlace) break;
       const end = at + parts.length + 1;
       places.add(at < 0 ? entry : segments.slice(at, real(segments.slice(0, end).join("/")) ? end : end - 1).filter(Boolean).join("/"));
       break;
@@ -219,8 +219,8 @@ function shellAskReasons(request: ShellReasonFacts, written: NameTest): ShellAsk
     if (floor?.code !== "protected-path") continue;
     const said = floor.reason === request.pathFacts?.protectedEntry ? undefined : floorReason(floor.reason, request.pathFacts?.protectedEntry !== undefined);
     if (said) add(said.code, said.names);
-    const newRepository = said?.code === "repository-clone" || said?.code === "repository-create" ? said.names?.at(-1) : undefined;
-    const places = protectedPlaces(request, real, newRepository);
+    const own = said?.code === "repository-clone" ? ".git" : said?.code === "repository-create" ? ".git/hooks" : undefined;
+    const places = protectedPlaces(request, real, own && comparable(`${said?.names?.at(-1)}/${own}`));
     if (places.length > 0) add("protected-path", places);
   }
   if (request.secretRead) {

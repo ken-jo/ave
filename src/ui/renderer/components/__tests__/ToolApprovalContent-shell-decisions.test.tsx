@@ -44,7 +44,7 @@ describe("the line that a real decision puts on the card", () => {
     if (process.platform !== "win32") symlinkSync("loop", join(cwd, "loop"));
     const manager = new PermissionManager(join(cwd, "permissions.json"));
     manager.setMode("strict");
-    const result = checkShellPermission(manager, cwd, "11111111-1111-4111-8111-111111111111", command, "bash", false, false);
+    const result = checkShellPermission(manager, cwd, "11111111-1111-4111-8111-111111111111", command, "bash", !/^git (?:clone|init)/u.test(command), false);
     renderApproval({
       id: "req-shell-decision", category: "tool", kind: "tool", toolName: "bash", toolCategory: "shell", args: { command }, reason: result.reason,
       source: "builtin", createdAt: 0, requireExplicit: true, trustOrigin: "llm-tool-arg", executionCwd: cwd,
