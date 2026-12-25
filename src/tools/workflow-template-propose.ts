@@ -131,7 +131,8 @@ export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore):
       if (!parsed.success) {
         const issue = parsed.error.issues[0];
         const path = issue.code === "unrecognized_keys" ? [...issue.path, issue.keys[0]] : issue.path;
-        return refusal("invalid-input", path.join(".") || "draft");
+        const field = path.join(".") || "draft";
+        return refusal("invalid-input", field, undefined, field === "scope.projectRoot" ? t("be_workflowTemplates.projectRootExpected") : undefined);
       }
       if (Buffer.byteLength(JSON.stringify(parsed.data)) > MAX_DRAFT_BYTES) {
         return { isError: true, output: JSON.stringify({ error: "too-many-entries", field: "draft" }) };

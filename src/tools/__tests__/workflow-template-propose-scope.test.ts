@@ -78,6 +78,13 @@ it("refuses a subscription runtime's own folder and says to leave the field out"
   });
 });
 
+it.each([[""], [null]])("says to leave out a folder given as %j", async (projectRoot) => {
+  expect(await propose({ kind: "project", projectRoot }, folder("this-project"))).toEqual({
+    isError: true,
+    result: { error: "invalid-input", field: "scope.projectRoot", expected: t("be_workflowTemplates.projectRootExpected") },
+  });
+});
+
 it.each([["a blank", () => " "], ["an ungranted", () => folder("stranger")]])("refuses %s conversation folder instead of taking the default workspace", async (_case, cwd) => {
   expect(await propose({ kind: "project" }, cwd())).toEqual({ isError: true, result: { error: "scope-not-authorised", field: "scope.projectRoot" } });
 });
