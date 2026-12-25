@@ -2713,11 +2713,13 @@ export class McpManager {
     const route = config.transport === "stdio" ? stdioRoute(kept, true) : null;
     const approval = this.governance.getApproval(config.id);
     const listed = approval !== undefined && approval.userConfigFingerprint === undefined;
+    // An address keeps no isolation choice.
+    const off = config.transport === "stdio" && kept === false;
     return {
       // Until the check is done, the server starts isolated or asks; it never starts isolated less than shown.
       isolation: route === null ? null : route === "unconfined" ? "off" : route === "approval" ? "asks"
         : route === "contained" || route === "checking" ? "on" : "blocked",
-      approves: !listed && kept !== false && this.governance.leavesInstallsToUser(),
+      approves: !listed && !off && this.governance.leavesInstallsToUser(),
       inUse: saved !== undefined && (await this.getManagementState()).servers[config.id]?.trusted === true,
     };
   }

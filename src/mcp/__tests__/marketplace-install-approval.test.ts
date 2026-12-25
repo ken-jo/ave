@@ -353,7 +353,7 @@ describe("an update", () => {
     await choose(manager, "off");
     await expect(ask()).resolves.toMatchObject({ isolation: "off", approves: false });
     await expect(installer.review("notes", program("2.0.0"), "other")).resolves.toMatchObject({ approves: true });
-    await expect(installer.review("notes", { transport: "http", url: PUBLIC_URL }, "fixture")).resolves.toMatchObject({ isolation: null });
+    await expect(installer.review("notes", { transport: "http", url: PUBLIC_URL }, "fixture")).resolves.toMatchObject({ isolation: null, approves: true });
   });
 
   it("promises no approval where a policy file decides", async () => {
@@ -429,6 +429,19 @@ describe("a server at an address", () => {
     await expect(installer.installUnbound("notes", { transport: "http", url: PUBLIC_URL }, press({ transport: "http", url: PUBLIC_URL }))).resolves.toEqual({ connectionWarning: null });
     expect(methods).toContain("tools/list");
     await expect(trusted(manager)).resolves.toBe(true);
+    await manager.killSwitch("notes");
+  });
+
+  it("is announced and approved in place of a program whose isolation is off", async () => {
+    const { route } = await ownServer();
+    const { manager, installer } = open(route);
+    await installer.install(release("1.0.0"), { switchSource: false, press: press() });
+    await choose(manager, "off");
+    const address: McpRuntimeSpec = { transport: "http", url: PUBLIC_URL };
+    const { shownBefore, approves } = await installer.review("notes", address, "fixture");
+    await installer.install(release("2.0.0", address), { switchSource: false, press: press(address, shownBefore) });
+    await expect(trusted(manager)).resolves.toBe(true);
+    expect(approves).toBe(true);
     await manager.killSwitch("notes");
   });
 
