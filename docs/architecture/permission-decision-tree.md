@@ -2,7 +2,7 @@
 
 This file is the single source of truth for permission decisions. Implementers and reviewers of any change to permission classification, approval cards, the reviewer, hooks or headless behaviour must read it and keep the code in this order. A change to this tree needs an owner decision.
 
-A new owner sentence names the sentence it replaces, and that one is removed in the same commit. If it replaces none, the commit message says so. Reasons, comparisons and PR numbers belong in the commit message. Mechanics belong in the owning document; the mechanics behind this file are in [Permission Policy Design](permission-policy-design.md#details-of-the-decision-tree) unless an entry links elsewhere. Where an entry here is shorter than the text it links to, the linked text binds.
+A new owner sentence names the sentence it replaces, and that one is removed in the same commit. If it replaces none, the commit message says so. Reasons, comparisons and PR numbers belong in the commit message. Mechanics belong in the owning document; the mechanics behind this file are in [Permission Policy Design](permission-policy-design.md#details-of-the-decision-tree) unless an entry links elsewhere. Where an entry here leaves out a condition that the text it links to names, that condition holds too; where the two contradict each other, this file decides.
 
 Korean sentences and quoted sentences are the owner's words. The English text around them explains.
 

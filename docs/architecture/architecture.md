@@ -3342,7 +3342,7 @@ staged declarations to the single-use plan before any dependency fetch.
 
 Installing these artifacts is host install work, not a plugin effect, and runs
 no plugin code ([permission decision tree](permission-decision-tree.md),
-Standalone reverse HostApi effects). The host seals them during a marketplace
+Extension dependencies). The host seals them during a marketplace
 install or update, before the new generation is promoted, and at first start
 when a root is missing. Downloads use the marketplace network gate with an
 exact size pin. The package byte ceiling applies only to marketplace packages.
@@ -3808,7 +3808,7 @@ The boot sandbox gate decision precedes every stdio MCP server spawn and every
 plugin start, enforced by the boot-order test (`bootstrap-integration.test.ts`)
 and the `StdioTransport` guard that refuses a spawn while the gate is undecided.
 
-A shell on an ordinary host plan follows the [decision tree](permission-decision-tree.md). Admission, deny rules, forced floors and explicit ask rules take precedence. An attended command can pass with a matching rule, permitted remembered authority, verified local read or the ordinary mode decision. Only the native verifier's whole-invocation proof yields `verified-host-read`. An ordinary host command without an approver requires a current saved user or project allow and a live launch permit before spawn. The verifier and the rule matcher retain their existing boundaries for contained execution. Command-text upload signals still use the ordinary guardrail. Actual sandboxed connections pass the egress proxy's destination policy.
+A shell on an ordinary host plan follows the [decision tree](permission-decision-tree.md). Admission, deny rules, forced floors and explicit ask rules take precedence. An attended command can pass with a matching rule, permitted remembered authority, verified local read or the ordinary mode decision. Only the native verifier's whole-invocation proof yields `verified-host-read`. An ordinary host command without an approver requires a current saved user or project allow and a live launch permit before spawn, except that Git work in Allow mode with isolation off needs no saved allow. The verifier and the rule matcher retain their existing boundaries for contained execution. Command-text upload signals still use the ordinary guardrail. Actual sandboxed connections pass the egress proxy's destination policy.
 
 Exact shell-rule identity preserves literal raw words, including case, module qualifier and quoting; normalization for detection does not change that identity. Versioned rule matching and literal analysis supply evidence rather than a separate exact-only host-shell policy.
 
