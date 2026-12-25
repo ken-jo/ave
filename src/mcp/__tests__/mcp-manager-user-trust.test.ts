@@ -10,6 +10,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { realpathSync, promises as fileSystem } from "node:fs";
+import { MxcCapabilityUnavailableError } from "../../permissions/mxc-extension-errors.js";
 import { openMcpAccess, prepareMcpAccess, readMcpAccess } from "../stdio-access.js";
 import { userServerApproval, userServerFingerprint, userServerTrustSecretId } from "../user-server-trust.js";
 import { bundledCredentialKey } from "../bundled-credential.js";
@@ -727,4 +728,13 @@ it("names the reason a write folder is refused", async () => {
     expect(() => review("relative")).toThrow("invalid-mcp-access:");
     expect(review(join(base, "work")).scope.folders).toEqual([join(base, "work")]);
   } finally { vi.unstubAllEnvs(); }
+});
+
+it("marks isolation's own refusal on the server's row and throws it unchanged", async () => {
+  const owner = manager();
+  await owner.addConfig(config);
+  const refusal = new MxcCapabilityUnavailableError("probe failed");
+  connect.mockRejectedValueOnce(refusal);
+  await expect(owner.startServer(config.id, userServerFingerprint(config))).rejects.toBe(refusal);
+  expect(owner.listServers().find(row => row.id === config.id)).toMatchObject({ status: "error", lastError: "mcp-isolation-refused: probe failed" });
 });

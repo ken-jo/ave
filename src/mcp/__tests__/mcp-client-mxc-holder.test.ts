@@ -1027,9 +1027,8 @@ describe("contained MCP stdio server", () => {
     state.holderSpawn.mockRejectedValue(refusal);
     const mcp = client();
     const failure: unknown = await mcp.connect().catch((error: unknown) => error);
-    if (marked) expect(failure).toMatchObject({ message: `mcp-isolation-refused: ${refusal.message}`, cause: refusal });
-    else expect(failure).toBe(refusal);
-    expect(mcp.getState().lastError).toBe((failure as Error).message);
+    expect(failure).toBe(refusal);
+    expect(mcp.getState().lastError).toBe(marked ? `mcp-isolation-refused: ${refusal.message}` : refusal.message);
   });
 
   it("adds the isolation note after an unchanged access error, only while the server is isolated", async () => {

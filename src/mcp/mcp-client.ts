@@ -10,7 +10,7 @@ import { startWindowsExtension, type WindowsExtensionProject, type WindowsExtens
 import { isWindowsExtensionQuarantined, openWindowsExtensionAttempt, windowsExtensionKey, type WindowsExtensionAttempt, type WindowsExtensionKey } from "../permissions/windows-extension-lifecycle.js";
 import { waitForMcpExit } from "./stdio-ownership.js";
 import { MxcProcessCleanupError, MxcProcessContractError } from "../permissions/mxc-extension-errors.js";
-import { isIsolationStartRefusal } from "./isolation-start-refusal.js";
+import { mcpStartFailureText } from "./isolation-start-refusal.js";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { constants as bufferConstants } from "node:buffer";
 import { statSync } from "node:fs";
@@ -94,7 +94,7 @@ import {
 import { assertConfiguredLauncherEnvironment, sandboxTargetSetupFailed } from "../permissions/launcher-environment.js";
 import { buildSafeChildEnv } from "../tools/safe-env.js";
 import { findWindowsImage, HOST_PROGRAM_PATH_GUIDANCE, isRelativeHostProgram, isWindowsBatchFile, resolveHostProgram } from "../shared/host-program-path.js";
-import { MCP_ISOLATED_EXIT, MCP_ISOLATION_REFUSED, MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
+import { MCP_ISOLATED_EXIT, MCP_COMMAND_RELATIVE_PATH } from "../shared/mcp-error-code.js";
 import type { Readable, Writable } from "node:stream";
 import { terminateChildProcess } from "../tools/terminate-child-process.js";
 import {
@@ -184,7 +184,6 @@ function assertHandshakeAnswer(method: string, answer: { capabilities?: unknown 
 
 /** Say in the user's words why a start failed when the protocol error alone would not. */
 function describeStartFailure(err: unknown): unknown {
-  if (isIsolationStartRefusal(err)) return new Error(`${MCP_ISOLATION_REFUSED}: ${errorMessage(err)}`, { cause: err });
   const key = err instanceof McpRequestTimeoutError ? "be_mcpClient.noAnswer"
     : err instanceof McpHttpStatusError && err.status === 401 ? "be_mcpClient.signInRequired" : undefined;
   return key ? new Error(t(key, { detail: errorMessage(err) }), { cause: err }) : err;
@@ -688,7 +687,7 @@ export class McpClient {
     } catch (cause) {
       const err = describeStartFailure(cause);
       this.state.status = "error";
-      this.state.lastError = errorMessage(err);
+      this.state.lastError = mcpStartFailureText(err);
       // Manager-owned starts retire through the same slot as Stop, even before publication.
       if (!this.lifecycle?.onClose) {
         this.clearDiscoveredSurfaces();
