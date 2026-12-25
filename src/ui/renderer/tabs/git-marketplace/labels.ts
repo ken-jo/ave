@@ -592,7 +592,14 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
     case "PACKAGE_COMPAT_UNDECLARED": return t("gitMarketplace.error.compatUndeclared");
     case "PACKAGE_YANKED": return t("gitMarketplace.error.yanked");
     case "PACKAGE_REVOKED": return t("gitMarketplace.error.revoked");
-    case "PACKAGE_ID_CONFLICT": return t("gitMarketplace.error.idConflict");
+    case "PACKAGE_ID_CONFLICT": {
+      const detail = parseMarketplaceErrorDetail(code, failure.detail);
+      if (!detail) return t("gitMarketplace.error.idConflict");
+      switch (detail.reason) {
+        case "installs-paused": return t("gitMarketplace.contentInventoryHeld");
+      }
+      return unhandled(detail.reason);
+    }
     case "PACKAGE_REQUIRED_BY_POLICY": return t("gitMarketplace.error.requiredByPolicy");
     case "PACKAGE_POLICY_BLOCKED": return t("gitMarketplace.error.policyBlocked");
     case "ARTIFACT_NOT_PINNED": return t("gitMarketplace.error.artifactNotPinned");

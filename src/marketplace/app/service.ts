@@ -1603,7 +1603,8 @@ export class MarketplaceService implements RetirementEntryLookup {
     }
     const base = planPackage(row, version);
     if (installed?.held && (!installed.repairAllowed || adopt)) {
-      throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery prevents installation");
+      throw new MarketplaceError("PACKAGE_ID_CONFLICT", "Content recovery prevents installation",
+        installed.installsPaused && { detail: { reason: "installs-paused" } });
     }
     const action: InstallAction = installed?.held
       ? { action: "replace", direction: "repair", from: null }
