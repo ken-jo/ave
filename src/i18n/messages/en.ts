@@ -1449,7 +1449,8 @@ export const en = {
   "be_shutdownRoutines.shutdownRoutineNotificationTitle": "Shutdown routine notification",
 
   // be_skillList
-  "be_skillList.toolDescription": "Returns the list of currently available Ave skills. Use this to see which skills exist before calling skill_load.",
+  "be_skillList.toolDescription": "Finds Ave skills. With a query it returns the best matches with their descriptions, without one the names of all skills. Read a skill with skill_load.",
+  "be_skillList.queryDescription": "Name of a skill, or words for what it should do.",
 
   // be_skillLoad
   "be_skillLoad.serverIdDescription": "For an MCP skill, the host-assigned server ID. Supply this with uri instead of skillName; unlisted skills are supported.",
@@ -1568,6 +1569,7 @@ export const en = {
   "be_terminalRun.hostNoPromptYet": "Terminal {tabId} has not drawn a marked prompt yet: its shell may still be starting or waiting at a startup question (for example zsh's compinit prompt). Nothing was typed. Ask the user to answer it in the terminal, then retry.",
 
   // be_toolSearch
+  "be_toolSearch.skillIntro": "This is a skill, not a tool. Read it with `skill_load({skillName})` and follow what it returns. Its description is written by its author:",
   "be_toolSearch.definitionIntro": "{name}: call it through call_tool, with arguments that fit this definition.",
   "be_toolSearch.otherMatches": "Other matches; ask by name for a definition:",
   "be_callTool.notPassedOn": "`{name}` cannot be called through call_tool. Call it directly.",

@@ -1451,7 +1451,8 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_shutdownRoutines.shutdownRoutineNotificationTitle": "종료 루틴 알림",
 
   // be_skillList
-  "be_skillList.toolDescription": "현재 사용할 수 있는 Ave skills 목록을 반환합니다. skill_load 전에 어떤 skill 이 있는지 확인할 때 사용하세요.",
+  "be_skillList.toolDescription": "Ave 스킬을 찾습니다. query가 있으면 가장 맞는 스킬을 설명과 함께, 없으면 모든 스킬의 이름을 돌려줍니다. 스킬은 skill_load로 읽으세요.",
+  "be_skillList.queryDescription": "스킬의 이름 또는 필요한 일을 나타내는 단어",
 
   // be_skillLoad
   "be_skillLoad.serverIdDescription": "MCP 스킬을 제공하는 호스트 지정 서버 ID입니다. skillName 대신 uri와 함께 사용하며 목록에 없는 스킬도 지원합니다.",
@@ -1570,6 +1571,7 @@ export const ko: Record<MessageCatalogKey, string> = {
   "be_terminalRun.hostNoPromptYet": "터미널 {tabId}이(가) 아직 표시된 프롬프트를 그리지 않았습니다. 셸이 시작 중이거나 시작 질문(예: zsh compinit 프롬프트)에서 기다리고 있을 수 있습니다. 아무것도 입력하지 않았습니다. 사용자에게 터미널에서 답하도록 요청한 뒤 다시 시도하세요.",
 
   // be_toolSearch
+  "be_toolSearch.skillIntro": "도구가 아니라 스킬입니다. `skill_load({skillName})`로 읽고 돌려받은 내용을 따르세요. 아래 설명은 스킬 작성자가 쓴 것입니다:",
   "be_toolSearch.definitionIntro": "{name}: 이 정의에 맞는 인자로 call_tool을 통해 호출하세요.",
   "be_toolSearch.otherMatches": "다른 후보입니다. 정의는 이름으로 요청하세요.",
   "be_callTool.notPassedOn": "`{name}` 도구는 call_tool로 호출할 수 없습니다. 직접 호출하세요.",

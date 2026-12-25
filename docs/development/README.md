@@ -378,19 +378,17 @@ never changes because a skill was read.
 
 ### The gap this policy closes
 
-Skill loading *timing* is already correct (progressive disclosure, turn-boundary
-clearing, approval-gated bodies). Two **budget asymmetries** vs the tool policy
-remain and are the target of this document:
+Skill loading *timing* was already correct (progressive disclosure, turn-boundary
+clearing, approval-gated bodies). Two differences from the tool policy were the
+target of this document, and are closed:
 
-- **Scope asymmetry.** Tool schemas/catalog are filtered by `activePluginIds`
-  per turn (`system-prompt-builder.ts`), but the skill catalog is **global**
+- **Scope.** Tool schemas/catalog were filtered by `activePluginIds`
+  per turn (`system-prompt-builder.ts`), but the skill catalog was **global**
   (`getAvailableSkills: () => listCatalogSync()`, `src/boot.ts`) — every user
-  skill and every active plugin generation's skills are surfaced every turn,
-  including plugins that are out of the current tool scope.
-- **Budget asymmetry.** The tool surface has a token budget and a bounded
-  scored `tool_search`; the skill catalog has only a flat 80-entry alphabetical
-  cap (`system-prompt-builder.ts`) with no token accounting and no relevance
-  ranking.
+  skill and every active plugin generation's skills were surfaced every turn,
+  including plugins that were out of the current tool scope.
+- **Silent cut.** The skill catalog ended at 80 entries or 6,000 tokens. A skill
+  after that had no line, and the only way to it was the whole of `skill_list`.
 
 ### Policy
 
@@ -416,25 +414,19 @@ that admits that plugin's tools, at the same deny point (see
 is never turn-scoped. A turn that declares no plugin scope at all (an
 unrestricted caller) is unaffected.
 
-#### 2. Catalog Is Token-Budgeted
+#### 2. Every Skill Has A Line
 
-The catalog is bounded by an **estimated token budget**
-(`SKILL_CATALOG_TOKEN_BUDGET`), not only an entry count. The projection (§tool
-policy §6) records skill-catalog tokens alongside tool-schema tokens so the
-combined system-prompt cost is visible. The existing entry cap is retained as a
-cheap pre-filter; the token budget is the authoritative bound.
+Every installed and switched-on skill in scope has a line: its name in full,
+because that is what `skill_load` takes, and at most 100 characters of its
+description. Its triggers are searched and not shown. Nothing is left out.
 
-#### 3. Over-Budget Selection Is Deterministic; Query-Relevance Stays Reactive
+#### 3. Order Is Fixed; Search Is The Model's Step
 
-**Decision (reference-backed): the resident catalog is NOT re-ranked in place by
-the turn query.** When the in-scope catalog exceeds the budget, entries are kept
-by a deterministic priority — user skills first, then plugin skills, alphabetical
-within each band — and the overflow is reachable through `skill_list`
-(enumerate-then-load). Nothing becomes unreachable; it is deferred exactly like a
-deferred Tool. Query-relevance selection lives where the reference agents put it:
-the **reactive** path — the model narrows by calling `skill_load` (or, for Tools,
-`tool_search`, which already lexically scores against the query it is handed),
-not by the host re-ordering an always-present catalog.
+The lines are in a fixed order — user skills first, then the others, by name.
+The model searches with `tool_search`, which finds skills as well as tools and
+answers with the skill and the way to read it (`skill_load`). `skill_list` takes
+a query too; without one it returns names only. Words that contain the name of a
+tool or skill put it before everything that is only near.
 
 **Host-side query pre-ranking of the resident catalog was evaluated across the
 mainstream agent hosts and deliberately NOT implemented.** This is a decision,
@@ -458,9 +450,7 @@ below:
   reached for embeddings instead. The reactive `skill_load`/`tool_search` seam
   has no such failure mode: the model chooses.
 
-Because the catalog is already plugin-scoped (§1) and token-budgeted (§2), the
-always-present set stays below the size where catalog degradation is reported to
-bite (~100+ resident tools). If a future need arises, the only cache-safe shape
+If a future need arises, the only cache-safe shape
 is a **semantic** promotion block placed *after* the stable cached prefix, or a
 shared semantic extension of the reactive
 `tool_search`/`skill_load` scorer — never an in-place re-order of the resident
@@ -502,18 +492,16 @@ on auto-compact; compaction does not shrink the active catalog.
 ### Implementation Direction
 
 Client-side, Host-owned, cross-vendor (no embedding infrastructure): scope
-filtering in the skill-catalog accessor (`src/boot.ts` /
-`src/main/skill-store.ts`), token budgeting + ranking where the catalog is
-rendered (`src/prompts/system-prompt-builder.ts`), reusing the existing
-`tool_search` scorer for relevance. Embedding-based semantic ranking (reported
+filtering and order in `SystemPromptBuilder.listedSkills`, the lines in
+`src/prompts/skill-lines.ts`, one matcher for tools and skills in
+`src/shared/catalog-match.ts`. Embedding-based semantic ranking (reported
 ~97% hit@3 for tools) remains future work and is shared with the tool side.
 
 ### Verification
 
 - Scope: an out-of-scope plugin's skill is absent from the catalog until
   `request_plugin`, then present.
-- Budget: a synthetic over-budget catalog is ranked + trimmed to budget, with
-  overflow reachable via `skill_list`.
+- Lines: every one of 200 skills has a line, and `tool_search` finds each.
 - Symmetry: the same active-plugin scope drives tool schemas, the skill catalog,
   and `skill_load` admission in one turn — an out-of-scope plugin's skill is
   refused at the same deny point that refuses that plugin's tools.

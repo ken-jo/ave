@@ -459,8 +459,9 @@ export async function queryLoop(
     let pluginExpansions = 0;
     const lookedUpToolNamesForTurn: string[] = [];
     const offeredTools = (): OfferedTools => ({
-      loaded: toolSchemas,
+      loaded: toolSchemas.map(({ name, description }) => ({ name, description, plainName: self.deps.toolRegistry.findByName(name)?.mcpRuleIdentity?.tool })),
       heldBack: toolsWithheld ? [] : self.deps.toolRegistry.getToolCatalogForScope(scope),
+      skills: !toolsWithheld && toolSchemas.some(({ name }) => name === "skill_load") ? self.deps.systemPromptBuilder.listedSkills?.(scope) ?? [] : [],
       definition: (name) => toolsWithheld ? undefined : self.deps.toolRegistry.getHeldBackDefinition(name, scope),
     });
     const searchTools = (uses: ToolUseBlock[]) => {
@@ -1915,10 +1916,10 @@ export async function queryLoop(
       if (requestedToolSearches > 0) {
         decide({
           kind: "tool_search",
-          branch: lookedUpThisRound ? "found" : toolSearchesBefore >= MAX_TOOL_SEARCH_PER_TURN ? "cap" : "none",
+          branch: searchOutcome.answered > 0 ? "found" : toolSearchesBefore >= MAX_TOOL_SEARCH_PER_TURN ? "cap" : "none",
           data: {
             requested: requestedToolSearches,
-            found: searchOutcome.lookedUpToolNames.length,
+            found: searchOutcome.answered,
             turnSearches: toolSearches,
             cap: MAX_TOOL_SEARCH_PER_TURN,
           },

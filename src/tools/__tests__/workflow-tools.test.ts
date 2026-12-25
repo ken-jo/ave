@@ -1872,7 +1872,7 @@ describe("skill_list and agent_list tools", () => {
         "utf-8",
       );
       const tool = createSkillListTool(new SkillStore({ userDir: skillDir }));
-      const r = await tool.execute({}, ctx());
+      const r = await tool.execute({ query: "deploy" }, ctx());
       const parsed = JSON.parse(r.output);
       expect(parsed.skills).toEqual(
         expect.arrayContaining([

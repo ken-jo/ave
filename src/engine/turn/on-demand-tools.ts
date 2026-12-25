@@ -1,7 +1,9 @@
 // Tools that are offered but not in the tool list. tool_search answers with a definition, call_tool passes a call on.
 // Nothing is remembered: a definition is text in the conversation, and the tool list of a request never depends on it.
 import { t } from "../../i18n/index.js";
+import { renderSkillLines, type ListedSkill } from "../../prompts/skill-lines.js";
 import { definitionStart, renderToolDefinitions, renderToolGroups } from "../../prompts/tool-groups.js";
+import { MIN_CATALOG_MATCH_TOKEN_LENGTH, matchCatalog, namedLength, tokenizeQuery, type CatalogEntry } from "../../shared/catalog-match.js";
 import { isRecord } from "../../shared/is-record.js";
 import { MAX_TOOL_SEARCH_PER_TURN } from "../../shared/tool-exposure-policy.js";
 import { toolInputErrors } from "../../tools/input-schema.js";
@@ -10,19 +12,16 @@ import type { ToolResult, ToolUseBlock } from "../../tools/executor-contract.js"
 import type { GenericMessage, ToolCallBlock } from "../llm/types.js";
 import { toolResultContentReachesWire } from "../wire-serialize.js";
 
-/** A search in words answers with this many tools: the first in full, the others as a line. */
-export const MAX_TOOL_SEARCH_MATCHES = 3;
-export const MIN_CATALOG_MATCH_TOKEN_LENGTH = 2;
 const MAX_INPUT_ERRORS = 3;
-
-type SearchedEntry = Pick<ToolCatalogEntry, "name" | "description" | "searchWords">;
 
 /** What the present request offers. */
 export interface OfferedTools {
   /** The tool list. */
-  loaded: readonly SearchedEntry[];
+  loaded: readonly CatalogEntry[];
   /** Offered, but not in the list. */
   heldBack: readonly ToolCatalogEntry[];
+  /** Skills this request may read with skill_load. */
+  skills: readonly ListedSkill[];
   definition: (name: string) => ToolSchemaEntry | undefined;
 }
 
@@ -34,91 +33,23 @@ function definitionInView(name: string, messages: readonly GenericMessage[]): bo
       && (row.toolName === TOOL_SEARCH_TOOL_NAME || row.isError === true) && row.content.includes(start));
 }
 
-/** They stand in any sentence, and begin or sit in many tool names ("me" in "memory_delete"). */
-const FUNCTION_WORDS = new Set("a an and are as at be by do for from i in is it me my of on or our that the these this to up us we what with you your".split(" "));
+type Found = { tool: ToolCatalogEntry; skill?: undefined } | { skill: ListedSkill; tool?: undefined };
 
-function tokenizeQuery(query: string): string[] {
-  const normalized = query.toLowerCase().trim();
-  if (normalized.length === 0) return [];
-  return [...new Set([
-    normalized,
-    ...normalized.split(/[\s,.;:()[\]{}"'`/\\|]+/),
-    ...normalized.split(/[\s,.;:()[\]{}"'`/\\|_-]+/),
-  ].map((token) => token.trim()).filter((token) => token.length >= MIN_CATALOG_MATCH_TOKEN_LENGTH && !FUNCTION_WORDS.has(token)))];
-}
-
-const searchWordsOf = (entry: SearchedEntry): string[] => (entry.searchWords ?? "").toLowerCase().split(" ").filter(Boolean);
-
-/** Korean puts particles and endings behind a word, English its plural or tense: either may be the longer form. */
-function isWordForm(token: string, word: string): boolean {
-  if (token === word) return true;
-  const [short, long] = token.length < word.length ? [token, word] : [word, token];
-  // A short English word begins many others: "for" is not "forget".
-  return long.startsWith(short) && (/[가-힣]/.test(short) || (short.length >= 4 && long.length - short.length <= 3));
-}
-
-// Damp common tokens with catalog-normalized IDF in [0.2, 1] while retaining a positive match floor.
-function computeIdfWeights(catalog: readonly SearchedEntry[], queryTokens: readonly string[]): Map<string, number> {
-  const weights = new Map<string, number>();
-  const total = catalog.length;
-  if (total === 0) return weights;
-  const texts = catalog.map((entry) => ({ text: `${entry.name} ${entry.description}`.toLowerCase(), words: searchWordsOf(entry) }));
-  const denom = Math.log(1 + total) || 1;
-  for (const token of queryTokens) {
-    const frequency = texts.filter(({ text, words }) => text.includes(token) || words.some((word) => isWordForm(token, word))).length;
-    const idf = frequency > 0 ? Math.log(1 + total / frequency) : Math.log(1 + total);
-    weights.set(token, Math.min(1, Math.max(0.2, idf / denom)));
-  }
-  return weights;
-}
-
-function scoreCatalogEntry(query: string, tokens: readonly string[], entry: SearchedEntry, idfWeights?: ReadonlyMap<string, number>): number {
-  const name = entry.name.toLowerCase();
-  const description = entry.description.toLowerCase();
-  const words = searchWordsOf(entry);
-  const nameTokens = name.split(/[_\-\s.]+/).filter((token) => token.length > 0);
-  // Exact name matches stay unweighted but must meet the minimum query length.
-  let score = name === query && query.length >= MIN_CATALOG_MATCH_TOKEN_LENGTH ? 1_000 : 0;
-  for (const token of tokens) {
-    // Reject short tokens here even if a caller bypasses tokenizer filtering.
-    if (token.length < MIN_CATALOG_MATCH_TOKEN_LENGTH) continue;
-    let tokenScore = 0;
-    if (name === token) tokenScore = 700;
-    else if (name.startsWith(token)) tokenScore = 350;
-    else if (nameTokens.includes(token)) tokenScore = 300;
-    else if (name.includes(token)) tokenScore = 120;
-    if (description.includes(token)) tokenScore += 30;
-    if (words.some((word) => isWordForm(token, word))) tokenScore += 100;
-    // Missing weights default to one; common catalog tokens contribute less.
-    score += tokenScore * (idfWeights?.get(token) ?? 1);
-  }
-  return score;
-}
-
-/** @internal Tests may exercise scorer guards independently of tokenizer filtering. */
-export { scoreCatalogEntry as _scoreCatalogEntryForTest, computeIdfWeights as _computeIdfWeightsForTest };
-
-/** The best matches, best first. An exact name is the only match. */
-export function matchCatalog<T extends SearchedEntry>(query: string, catalog: readonly T[]): T[] {
-  const normalized = query.toLowerCase().trim();
-  // Models also quote the name or write "select:" before it.
-  const asName = normalized.replace(/^select:|["'`]/g, "").trim();
-  const exact = catalog.find((entry) => entry.name.toLowerCase() === asName);
-  if (exact) return [exact];
-  const tokens = tokenizeQuery(query);
-  const weights = computeIdfWeights(catalog, tokens);
-  return catalog
-    .map((entry) => ({ entry, score: scoreCatalogEntry(normalized, tokens, entry, weights) }))
-    .filter((candidate) => candidate.score > 0)
-    .sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name))
-    .slice(0, MAX_TOOL_SEARCH_MATCHES)
-    .map((candidate) => candidate.entry);
+/** What a lookup finds: the matches that can be opened, or the name of a tool that is in the list already. */
+function lookUp(query: string, offered: OfferedTools): { found: Found[]; loaded?: string } {
+  const found = matchCatalog(query, [
+    ...offered.heldBack.map((tool) => ({ ...tool, tool })),
+    ...offered.skills.map((skill) => ({ ...skill, skill })),
+  ]);
+  const [loaded] = matchCatalog(query, offered.loaded.filter(({ name }) => name !== TOOL_SEARCH_TOOL_NAME && name !== CALL_TOOL_NAME));
+  // A tool in the list answers when nothing else does, or when the words name it and nothing else.
+  return loaded && (!found[0] || namedLength(query, loaded) > namedLength(query, found[0])) ? { found: [], loaded: loaded.name } : { found };
 }
 
 /** Whether a lookup would answer with the text of an extension or MCP server. */
 export function looksUpExtension(use: ToolUseBlock, offered: OfferedTools): boolean {
   const query = (use.input as { query?: unknown })?.query;
-  return typeof query === "string" && matchCatalog(query, offered.heldBack).some((entry) => entry.source !== "builtin");
+  return typeof query === "string" && lookUp(query, offered).found.some(({ tool, skill }) => tool ? tool.source !== "builtin" : !skill.own);
 }
 
 interface ToolSearchOutcome {
@@ -126,6 +57,8 @@ interface ToolSearchOutcome {
   remaining: ToolUseBlock[];
   /** Tools whose definition a result brought. */
   lookedUpToolNames: string[];
+  /** Lookups that found a tool or a skill. */
+  answered: number;
   nextTurnSearches: number;
 }
 
@@ -134,6 +67,7 @@ export function handleToolSearch(toolUses: readonly ToolUseBlock[], offered: Off
   const results: ToolSearchOutcome["results"] = [];
   const remaining: ToolUseBlock[] = [];
   const lookedUpToolNames: string[] = [];
+  let answered = 0;
   for (const use of toolUses) {
     if (use.name !== TOOL_SEARCH_TOOL_NAME) {
       remaining.push(use);
@@ -149,12 +83,11 @@ export function handleToolSearch(toolUses: readonly ToolUseBlock[], offered: Off
       refuse(t("be_toolSearch.queryTokenTooShort", { minLen: String(MIN_CATALOG_MATCH_TOKEN_LENGTH) }));
       continue;
     }
-    const [best, ...others] = matchCatalog(query, offered.heldBack);
-    const definition = best && offered.definition(best.name);
-    if (!definition) {
-      const [loaded] = matchCatalog(query, offered.loaded.filter((tool) => tool.name !== TOOL_SEARCH_TOOL_NAME && tool.name !== CALL_TOOL_NAME));
-      results.push(loaded
-        ? { tool_use_id: use.id, content: t("be_toolSearch.alreadyLoaded", { name: loaded.name }), is_error: false }
+    const { found: [best, ...others], loaded } = lookUp(query, offered);
+    const definition = best?.tool && offered.definition(best.tool.name);
+    if (!definition && !best?.skill) {
+      results.push(loaded !== undefined
+        ? { tool_use_id: use.id, content: t("be_toolSearch.alreadyLoaded", { name: loaded }), is_error: false }
         : { tool_use_id: use.id, content: t("be_toolSearch.noMatchFound", { query }), is_error: true });
       continue;
     }
@@ -163,20 +96,23 @@ export function handleToolSearch(toolUses: readonly ToolUseBlock[], offered: Off
       continue;
     }
     turnSearches += 1;
-    lookedUpToolNames.push(definition.name);
+    answered += 1;
+    if (definition) lookedUpToolNames.push(definition.name);
+    const tools = others.flatMap(({ tool }) => tool ? [tool] : []);
+    const skills = others.flatMap(({ skill }) => skill ? [skill] : []);
     results.push({
       tool_use_id: use.id,
       is_error: false,
       content: [
-        t("be_toolSearch.definitionIntro", { name: definition.name }),
-        renderToolDefinitions([definition]),
-        ...(others.length > 0
-          ? [t("be_toolSearch.otherMatches"), ...renderToolGroups(others, (entry) => `- **${entry.name}**: ${entry.description}`)]
-          : []),
+        ...(definition ? [t("be_toolSearch.definitionIntro", { name: definition.name }), renderToolDefinitions([definition])] : []),
+        ...(best?.skill ? [t("be_toolSearch.skillIntro"), renderSkillLines([best.skill], "full")] : []),
+        ...(others.length > 0 ? [t("be_toolSearch.otherMatches")] : []),
+        ...renderToolGroups(tools, (entry) => `- **${entry.name}**: ${entry.description}`),
+        ...(skills.length > 0 ? [renderSkillLines(skills)] : []),
       ].join("\n"),
     });
   }
-  return { results, remaining, lookedUpToolNames, nextTurnSearches: turnSearches };
+  return { results, remaining, lookedUpToolNames, answered, nextTurnSearches: turnSearches };
 }
 
 export interface ForwardedCalls {

@@ -4,6 +4,7 @@ import { ConversationLoop } from "../conversation-loop.js";
 import type { LLMProvider, StreamEvent, StreamTurnParams } from "../llm/types.js";
 import { CALL_TOOL_NAME, ToolRegistry, TOOL_SEARCH_TOOL_NAME } from "../../tools/registry.js";
 import { createDynamicTool } from "../../tools/base.js";
+import type { SkillCatalogEntry } from "../../main/skill-store.js";
 import { createCallTool } from "../../tools/call-tool.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
 import { getLocale, setLocale } from "../../i18n/index.js";
@@ -64,6 +65,7 @@ function makeLoop(provider: LLMProvider, surface: Surface, opts: {
   withSearch?: boolean;
   approvalSurface?: "interactive" | "unavailable";
   claudeModel?: string;
+  skills?: SkillCatalogEntry[];
 } = {}): ConversationLoop {
   const toolRegistry = new ToolRegistry();
   toolRegistry.register(readTool("surface_act", {
@@ -87,7 +89,7 @@ function makeLoop(provider: LLMProvider, surface: Surface, opts: {
       get: (key: string) => (key === "experimental" ? {} : fakeLlmSettings(opts.claudeModel ? { provider: "claude", model: opts.claudeModel } : {})),
       getSecret: () => "test-key",
     },
-    systemPromptBuilder: new SystemPromptBuilder({ toolRegistry, memoryManager: makePromptMemorySource() }),
+    systemPromptBuilder: new SystemPromptBuilder({ toolRegistry, memoryManager: makePromptMemorySource(), getAvailableSkills: () => opts.skills ?? [] }),
     toolRegistry,
     permissionManager: new PermissionManager(),
     memoryManager: { sessions: { ...makeTurnJournalStore(), saveSession: async () => {}, listSessions: () => [] } },
@@ -248,6 +250,19 @@ describe("a builtin that is held back", () => {
     }
     const sent = JSON.stringify(provider.messages[2]);
     for (const name of ["surface_act", "pane_read"]) expect(sent.split(`tool-definition name=\\"${name}\\"`), name).toHaveLength(2);
+  });
+
+  it.each([true, false])("finds a skill only in a run that can read it (skill_load: %s)", async (readable) => {
+    const provider = new RecordingProvider([toolRound("look", TOOL_SEARCH_TOOL_NAME, { query: "tidy the ledger" }), said("ok")]);
+    const loop = makeLoop(provider, { open: false, executed: 0 }, { skills: [
+      { name: "ledger", description: "Tidies a ledger.", triggers: [] },
+      { name: "plugin:off:ledger", description: "Tidies a ledger too.", triggers: [], pluginOwner: { pluginId: "off", pluginVersion: "1.0.0", generationId: "g", localId: "ledger", fingerprint: "f" } },
+    ] });
+    if (readable) loop.deps.toolRegistry.register(readTool("skill_load"));
+    await loop.runTurn("go on", undefined, undefined, userKeyboardTurn());
+    const [result] = (provider.messages[1] ?? []).filter((message) => message.role === "tool_result");
+    expect(JSON.stringify(result).includes("ledger\\\": Tidies a ledger.")).toBe(readable);
+    expect(JSON.stringify(result)).not.toContain("plugin:off");
   });
 
   it("changes the list once when a server passes the limit, and keeps it when the server leaves", async () => {

@@ -2,11 +2,7 @@ import { hostname, platform, userInfo } from "node:os";
 import type { ActiveRolePrompt } from "../data/role-presets.js";
 import type { MemoryTurnQuery, NoteEntry, PromptMemorySource } from "../memory/memory-manager.js";
 import { memoryUseStoreForSessionId, type MemoryUsageRecorder } from "../memory/memory-usage-log.js";
-import {
-  MAX_SKILL_TRIGGERS,
-  MAX_SKILL_TRIGGER_CHARS,
-  type SkillCatalogEntry,
-} from "../main/skill-store.js";
+import type { SkillCatalogEntry } from "../main/skill-store.js";
 import type { ToolRegistry, ToolSchemaEntry } from "../tools/registry.js";
 import { stripAgentsMarkers } from "../shared/managed-agents-markers.js";
 import { budgetTokens } from "../shared/token-estimate.js";
@@ -23,6 +19,7 @@ import type { ProjectIdentity } from "../shared/project-identity.js";
 import { escapeHtml } from "../shared/escape-html.js";
 import { BROWSER_TOOL } from "../shared/browser-tools.js";
 import { formatLocalIsoWithOffset, hostTimeZone } from "../shared/format-time.js";
+import { listedSkill, renderSkillLines, type ListedSkill } from "./skill-lines.js";
 import { renderToolDefinitions, renderToolGroups } from "./tool-groups.js";
 import type { TurnContextItem } from "./turn-context.js";
 import { execTurnRequested } from "../main/exec-mode.js";
@@ -253,55 +250,25 @@ export class SystemPromptBuilder {
     ].join("\n");
   }
 
-  /** Dispatch metadata only; skill bodies enter context through explicit skill_load results. */
+  /** The skills of a run with this scope: a person's own, and those of the extensions and servers in scope. */
+  listedSkills(toolScope: { activePluginIds: Iterable<string> } | null = this.toolScope): ListedSkill[] {
+    const active = new Set(toolScope?.activePluginIds ?? []);
+    return (this.deps.getAvailableSkills?.(this.projectContext?.projectRoot) ?? [])
+      .filter((skill) => !skill.pluginOwner || active.has(skill.pluginOwner.pluginId))
+      // Own skills first, then by name: an unchanged list is not written again.
+      .sort((a, b) => Number(!!a.pluginOwner) - Number(!!b.pluginOwner) || a.name.localeCompare(b.name))
+      .map(listedSkill);
+  }
+
+  /** A line for every skill; its body enters the conversation through skill_load. */
   private renderSkillsCatalog(): string {
-    const { getAvailableSkills } = this.deps;
-    if (!getAvailableSkills) return "";
-    const allSkills = getAvailableSkills(this.projectContext?.projectRoot);
-    // Catalog only user skills and skills owned by plugins in current tool scope; see skill-loading-policy.md.
-    const activePluginIds = this.toolScope?.activePluginIds ?? new Set<string>();
-    const inScope = allSkills.filter(
-      (s) => !s.pluginOwner || activePluginIds.has(s.pluginOwner.pluginId),
-    );
-    if (inScope.length === 0) return "";
-    // Keep user-first alphabetical ordering stable so an unchanged catalog is not written again; relevance scoring belongs in reactive lookup.
-    const ordered = inScope.slice().sort((a, b) => {
-      const ap = a.pluginOwner ? 1 : 0;
-      const bp = b.pluginOwner ? 1 : 0;
-      if (ap !== bp) return ap - bp;
-      return a.name.localeCompare(b.name);
-    });
-    // Token budget is authoritative after the count prefilter; show at least one entry and expose overflow through skill_list.
-    const skills: SkillCatalogEntry[] = [];
-    let catalogTokens = 0;
-    for (const s of ordered) {
-      if (skills.length >= MAX_SKILL_CATALOG_ENTRIES) break;
-      const recordTokens = budgetTokens(renderSkillCatalogRecord(s));
-      if (skills.length > 0 && catalogTokens + recordTokens > SKILL_CATALOG_TOKEN_BUDGET) {
-        break;
-      }
-      skills.push(s);
-      catalogTokens += recordTokens;
-    }
-    if (skills.length === 0) return "";
-    const hiddenCount = Math.max(0, inScope.length - skills.length);
-    const records = skills.map(renderSkillCatalogRecord);
-    return [
-      '<ave-available-skills trust="untrusted-metadata">',
+    const skills = this.listedSkills();
+    return skills.length === 0 ? "" : [
       t("be_systemPromptBuilder.skillsCatalogUntrustedMetadata"),
       t("be_systemPromptBuilder.skillsCatalogNoInstructions"),
       t("be_systemPromptBuilder.skillsCatalogDescriptionHint"),
       t("be_systemPromptBuilder.skillsCatalogLoadedBodyOnly"),
-      "",
-      "```json",
-      "{",
-      '  "skills": [',
-      ...records.map((record, index) => `    ${record}${index === records.length - 1 ? "" : ","}`),
-      "  ]",
-      "}",
-      "```",
-      ...(hiddenCount > 0 ? [`${hiddenCount} more skills hidden; call skill_list to inspect the full catalog.`] : []),
-      "</ave-available-skills>",
+      renderSkillLines(skills),
     ].join("\n");
   }
 
@@ -799,42 +766,6 @@ export class SystemPromptBuilder {
   }
 }
 
-function sanitizeSkillCatalogText(value: string): string {
-  return value
-    .replace(/[\r\n]+/g, " ")
-    .replace(/[<>]/g, "")
-    .trim();
-}
-
-function truncateSkillCatalogText(value: string, maxChars: number): string {
-  if (value.length <= maxChars) return value;
-  return `${value.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
-
-function renderSkillCatalogRecord(skill: SkillCatalogEntry): string {
-  const name = truncateSkillCatalogText(sanitizeSkillCatalogText(skill.name), MAX_SKILL_NAME_CHARS);
-  const description = truncateSkillCatalogText(
-    sanitizeSkillCatalogText(skill.description),
-    MAX_SKILL_DESCRIPTION_CHARS,
-  );
-  // Strip trusted-block delimiters from skill triggers and reassert count and length limits at rendering.
-  const triggers = skill.triggers
-    .slice(0, MAX_SKILL_TRIGGERS)
-    .map((trigger) => truncateSkillCatalogText(sanitizeSkillCatalogText(trigger), MAX_SKILL_TRIGGER_CHARS))
-    .filter((trigger) => trigger.length > 0);
-  const record: { name: string; description: string; triggers?: string[] } = {
-    name,
-    description: description || t("be_systemPromptBuilder.skillNoDescription"),
-  };
-  if (triggers.length > 0) record.triggers = triggers;
-  return JSON.stringify(record);
-}
-
-const MAX_SKILL_CATALOG_ENTRIES = 80;
-// Budget resident skill metadata by tokens after the count prefilter; overflow remains reachable via skill_list.
-const SKILL_CATALOG_TOKEN_BUDGET = 6000;
 // Bound server guidance so a compromised connection cannot bloat every turn.
 const MAX_MCP_GUIDANCE_SERVERS = 16;
 const MAX_MCP_GUIDANCE_CHARS = 8192;
-const MAX_SKILL_NAME_CHARS = 96;
-const MAX_SKILL_DESCRIPTION_CHARS = 320;

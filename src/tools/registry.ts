@@ -26,6 +26,8 @@ export interface ToolSchemaEntry {
 
 export interface ToolCatalogEntry {
   name: string;
+  /** What its server calls it. */
+  plainName?: string;
   description: string;
   /** Other words people use for it; only searched, never shown. */
   searchWords?: string;
@@ -109,6 +111,7 @@ function isHeldBack(tool: Tool, scope: ToolOfferScope): boolean {
 function catalogEntryForTool(tool: Tool): ToolCatalogEntry {
   return {
     name: tool.name,
+    ...(tool.mcpRuleIdentity ? { plainName: tool.mcpRuleIdentity.tool } : {}),
     description: tool.onDemand?.when ?? trimCatalogDescription(tool.description),
     ...(tool.onDemand ? { searchWords: tool.onDemand.searchWords } : {}),
     source: tool.source,
