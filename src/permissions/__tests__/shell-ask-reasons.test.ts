@@ -101,6 +101,8 @@ describe("what a shell card says about why it asks", () => {
     ["bash", "rm .vscode/* _", [".vscode"]],
     ["bash", "rm .vscode/a*", [".vscode"]],
     ["bash", "rm link/*", [".vscode"]],
+    ["bash", "P=a; rm .vscode/$P*", [".vscode"]],
+    ["bash", "rm .vscode/a* .vscode/a_", [".vscode/a_"]],
     ["bash", "sh -c 'rm .vscode/* && ls'", [".vscode"]],
     ["bash", "rm link/a_b", [".vscode/a_b"]],
     ["powershell", "Remove-Item .npmrc, .vscode/a*", [".npmrc", ".vscode"]],
@@ -127,6 +129,11 @@ describe("what a shell card says about why it asks", () => {
     for (const name of ["id_rsa", "id_ed25519"]) writeFileSync(join(cwd, "keys", name), "");
     expect(fieldsFor(dialect, command).shellReasons).toEqual([{ code: "secret-read",
       names: [expect.stringMatching(/[\\/]id_ed25519$/u), expect.stringMatching(/[\\/]id_rsa$/u)] }]);
+  });
+
+  it.each(["cat keys/id_rsa; echo id?rsa", "cd keys && cat id_rsa; echo x/id?rsa", 'cat "$PWD/keys/id_rsa"; echo id?rsa'])("names the key that the command writes: %s", (command) => {
+    mkdirSync(join(cwd, "keys"));
+    expect(fieldsFor("bash", command).shellReasons).toContainEqual({ code: "secret-read", names: [expect.stringMatching(/[\\/]id_rsa$/u)] });
   });
 
   it("says that Remove-PSDrive can remove a drive", () => {

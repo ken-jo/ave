@@ -74,7 +74,7 @@ import type { FloorSessionGrant } from "./permission-manager.js";
 import { isWindowsNetworkOrDevicePath } from "../shared/windows-path-spelling.js";
 import { posix, resolve as pathResolve, win32 } from "node:path";
 import { caseFoldForMatch, createSensitivePathMatcher, foldCanonicalPathSeparators, protectedControlEntryFor } from "./sensitive-paths.js";
-import { type CommandText, commandPatternNames } from "./command-pattern-names.js";
+import { type CommandText, patternNameTest } from "./command-pattern-names.js";
 import { POWERSHELL_DRIVE_REMOVAL_REASON } from "./rules/powershell-exfiltration.js";
 import { CLONES_REPOSITORY, CREATES_REPOSITORY, MUTATES_REPOSITORY_SETTINGS, POSSIBLY_PROTECTED_WRITE, UNRESOLVED_WRITE } from "../tools/shell-path-policy.js";
 import { isEgressGrantScope, type EgressGrantNetwork, type EgressGrantScope } from "../shared/egress-grant-scopes.js";
@@ -158,7 +158,6 @@ type ShellReasonFacts = Pick<PermissionDecisionRequest, "pathFacts" | "floor" | 
 
 // The decision judges a file pattern under a stand-in name, which no file has to have.
 type NameTest = (path: string) => boolean;
-const realName = (patternNames: ReadonlySet<string>): NameTest => (path) => !patternNames.has(path.split(/[\\/]+/u).filter(Boolean).at(-1)?.toLowerCase() ?? "");
 
 const comparable = (path: string): string => path.replace(/[\\/]+/gu, "/");
 
@@ -212,7 +211,8 @@ function shellAskReasons(request: ShellReasonFacts, commandText: CommandText = {
   const add = (code: ShellAskReason["code"], names: readonly string[] = [], more = false) =>
     reasons.push(names.length === 0 ? { code }
       : { code, names: names.slice(0, 3).map((name) => maskSensitiveData(name).masked), ...(more || names.length > 3 ? { more: true as const } : {}) });
-  const real = realName(commandPatternNames(commandText));
+  const isPatternName = patternNameTest(commandText);
+  const real: NameTest = (path) => !isPatternName(comparable(path));
   if (request.competingFloor?.code === "critical-delete") add("critical-delete", [request.competingFloor.reason]);
   for (const floor of [request.floor, request.competingFloor]) {
     if (floor?.code === "project-escape") add("project-escape");
