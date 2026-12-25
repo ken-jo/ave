@@ -712,7 +712,7 @@ export async function applyBoundaryToSession(
   ): Promise<void> {
     const sessionId = self.sessionId;
     self.cutOffCompaction = undefined;
-    self.ineffectiveCompaction = undefined;
+    self.compactionHold = undefined;
     queueMemoryHarvest(self, sessionId, messagesBefore, result.newHistory);
     // The rewrite below drops the first request from the transcript; an untitled conversation keeps the title it gave.
     try {
@@ -1032,7 +1032,6 @@ export async function runPreflightGuard(
     const contextTokensIn = calibratedContextTokens(self, estimated);
     const pressure = requestPressure(self, estimated);
     if (!forceRecover && !forceRateLimit && !forceImageCount && pressure < preflight) {
-      self.ineffectiveCompaction = undefined;
       tracePreflightGuard(self, "not-reached", "below-threshold", {
         threshold: preflight, thresholdSource, contextWindowSource, inputLimitSource, inputLimit, catalogEntry, model: identity, estimated, contextTokensIn,
       });
@@ -1043,9 +1042,9 @@ export async function runPreflightGuard(
       tracePreflightGuard(self, "skipped", "summary-cut-off", { threshold: preflight, armedAbove: self.cutOffCompaction.armedAbove, estimated, contextTokensIn });
       return false;
     }
-    const ineffective = self.ineffectiveCompaction;
-    if (!forceRecover && !forceRateLimit && !forceImageCount && ineffective?.identity === identity && estimated < ineffective.armedAbove) {
-      tracePreflightGuard(self, "skipped", "still-over-threshold", { threshold: preflight, armedAbove: ineffective.armedAbove, estimated, contextTokensIn });
+    const hold = self.compactionHold;
+    if (!forceRecover && !forceRateLimit && !forceImageCount && hold?.identity === identity && estimated < hold.armedAbove) {
+      tracePreflightGuard(self, "skipped", "little-added", { threshold: preflight, armedAbove: hold.armedAbove, estimated, contextTokensIn });
       return false;
     }
     const triggerSource: Exclude<CompactTriggerSource, "manual"> = forceRecover
@@ -1067,10 +1066,11 @@ export async function runPreflightGuard(
     const recoveryTarget = Math.max(1, Math.floor(estimated / COUNT_PER_ESTIMATE.max));
     const preflightEstimate = !forceRecover ? thresholdEstimate
       : thresholdEstimate > 0 ? Math.min(thresholdEstimate, recoveryTarget) : recoveryTarget;
-    // What stays is mostly fixed (instructions, tools, protected rounds): shortening it again each turn would cost a wait and change nothing.
-    const holdWhileOver = () => {
+    // Where instructions, tools and protected rounds fill most of the threshold, a shortening each turn would cost a wait and free little.
+    // One that ends at the threshold is due again a quarter above it, which is all of the usable context.
+    const holdUntilGrown = () => {
       const after = projectionContext.estimateCurrent().totalTokens;
-      self.ineffectiveCompaction = after >= thresholdEstimate ? { identity, armedAbove: after + compactRearmGrowth(preflight) } : undefined;
+      self.compactionHold = { identity, armedAbove: after + compactRearmGrowth(thresholdEstimate) };
     };
     self.isCompacting = true;
     // Notify before blocking summary generation so the renderer can show compact progress.
@@ -1133,7 +1133,7 @@ export async function runPreflightGuard(
         self.lastContextInputProjectionTokens = estimated;
         // Nothing outside the protected rounds to summarize; their largest results can still become stubs.
         const stubbed = stubToolResultsToFit(self, projectionContext, preflightEstimate);
-        holdWhileOver();
+        holdUntilGrown();
         if (stubbed.length > 0) {
           self.tracer.step("COMPACTION_RESULT", { status: "stubbed", triggerSource, stubbedResults: stubbed.length });
           return true;
@@ -1157,7 +1157,7 @@ export async function runPreflightGuard(
 
       // The summary cannot shrink the protected recent rounds; their largest results become stubs if still too big.
       const stubbed = stubToolResultsToFit(self, projectionContext, preflightEstimate);
-      holdWhileOver();
+      holdUntilGrown();
       log.info(
         `preflight: APPLIED — removed=${compactResult.removedCount} estimatedAfter=${compactResult.estimatedAfter} compactNum=${self.compactNum} stubbedResults=${stubbed.length}`,
       );

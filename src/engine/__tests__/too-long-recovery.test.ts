@@ -249,6 +249,18 @@ describe("a fixed part over the threshold", () => {
     expect(provider.requests).toHaveLength(6);
   });
 
+  it("is not shortened every other turn when it ends just below the threshold", async () => {
+    // About 58,000 tokens are fixed, so the shortening of the first turn ends near 76,000, and each turn adds 2,000.
+    const almost = { build: () => "rule ".repeat(46_400), setActiveRolePrompt: vi.fn() } as unknown as ConversationLoopDeps["systemPromptBuilder"];
+    const provider = new SizeLimitedProvider(Number.POSITIVE_INFINITY);
+    const { loop, run, events } = await setup(provider, { deps: { systemPromptBuilder: almost } });
+    for (let turn = 0; turn < 8; turn += 1) {
+      loop.getHistory().append({ role: "assistant", content: "text ".repeat(1_600) });
+      await run();
+    }
+    expect(events.filter((event) => event === "started")).toHaveLength(1);
+  });
+
   it("is still shortened when the provider refuses it while it is held", async () => {
     const provider = new SizeLimitedProvider(Number.POSITIVE_INFINITY);
     const { run, events } = await setup(provider, { deps: { systemPromptBuilder } });

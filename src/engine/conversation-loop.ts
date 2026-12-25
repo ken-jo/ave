@@ -278,8 +278,8 @@ export class ConversationLoop {
   toolResultClearArmedAbove = 0;
   /** After an automatic summary that was cut off with nothing to keep: the summarizer, and the request size to try it again at. */
   cutOffCompaction: { summarizer: string; armedAbove: number } | undefined;
-  /** After an automatic shortening that left the request over the threshold: the route, and the estimate to shorten again at. */
-  ineffectiveCompaction: { identity: string; armedAbove: number } | undefined;
+  /** After an automatic shortening: the route, and the estimate the next one waits for. */
+  compactionHold: { identity: string; armedAbove: number } | undefined;
   /** The last chat request the provider reported serving or writing from its prompt cache (see CachedChatRequest). Set
    * through rememberCachedChatRequest, which lets it go once the cache it proves has lapsed. */
   lastCachedChatRequest: CachedChatRequest | undefined;
