@@ -9,7 +9,7 @@ function allShown(_rest: Record<string, never>): void {}
 
 const sorted = (fields: object): Array<[string, unknown]> => Object.entries(fields).sort(([a], [b]) => (a < b ? -1 : 1));
 
-export function mcpRuntimeView(runtime: McpRuntimeSpec): McpRuntimeView {
+function mcpRuntimeView(runtime: McpRuntimeSpec): McpRuntimeView {
   if (runtime.transport === "http") {
     const { transport, url, auth = "none", apiKeyHeader = null, allowPrivateNetworks = false, oauth, ...rest } = runtime;
     allShown(rest);
