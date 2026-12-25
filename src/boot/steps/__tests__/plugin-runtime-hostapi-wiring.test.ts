@@ -1096,7 +1096,7 @@ describe("HostApi incarnation authority", () => {
     expect(await call(unread, projectionSha256)).toMatchObject({ ok: false, reason: "not-whitelisted" });
   });
 
-  it("says that the extension has to be updated for a worker that cannot be launched", async () => {
+  it("says where to check for an update for a worker that cannot be launched", async () => {
     runtimeTestState.spawnWorker.mockRejectedValue(new WorkerNotLaunchableError("nested grant"));
     const root = tmpDirs.track(mkdtempSync(join(tmpdir(), "ave-worker-refused-")));
     const requestAndWait = vi.fn();
@@ -1111,7 +1111,7 @@ describe("HostApi incarnation authority", () => {
     const refusal = (env?: Record<string, string>) => runWithEffectGateContext(toolCall, () =>
       api.spawnWorker({ workerId: "w", command: "node", control: "output-only-v1", ...(env ? { env } : {}) } as never))
       .then(() => undefined, (error: unknown) => error);
-    const plain = "This version of 'Sample' cannot start its helper program in this version of Ave. The extension has to be updated.";
+    const plain = "This version of 'Sample' cannot start its helper program in this version of Ave. Check for an update in Settings → Marketplace.";
     const locale = getLocale();
     setLocale("en");
     onTestFinished(() => { setLocale(locale); });
