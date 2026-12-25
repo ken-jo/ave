@@ -27,6 +27,7 @@ import type { SourceOrigin } from "../sources/registry.js";
 import type { OriginReader } from "../sources/retained.js";
 import { isSourcePin } from "../sources/source-tree.js";
 import type { InstalledRecord, McpInstallerPort } from "./ports.js";
+import { withIsolationChoice } from "../../mcp/user-server-trust.js";
 import { mcpConsent } from "../updates/consent.js";
 import { parseConsentFingerprint, type ConsentFingerprint } from "../updates/consent-record.js";
 import { isRecord } from "../../shared/is-record.js";
@@ -436,13 +437,19 @@ export interface McpInstallerDeps {
     getConfigs(): Promise<ReadonlyArray<{ id: string }>>;
     getConfigPath(): string;
     /** Saves the config, then connects; a failed connection keeps the config and says why. */
-    addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision }): Promise<{ connected: boolean; warning?: string }>;
-    removeConfig(id: string): Promise<void>;
+    addConfig(config: McpServerConfig, transaction?: { replaceExisting: boolean; afterSave?: () => Promise<void>; packageRevision?: McpPackageRevision; keepIsolation?: boolean }): Promise<{ connected: boolean; warning?: string }>;
+    /** Resolves to the removed server's isolation choice. */
+    removeConfig(id: string): Promise<boolean | undefined>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
     validateConfig(config: McpServerConfig): ValidationResult;
   };
   nodePath: string;
   now?: () => Date;
+}
+
+/** The same name from another source is another package: the person's choices for the old one do not reach it. */
+function samePackage(previous: McpRecord | null, next: McpRecord): boolean {
+  return previous !== null && previous.origin?.sourceId === next.origin?.sourceId;
 }
 
 /** Zip entries whose mode carries an execute bit: the artifact store writes files without their mode. */
@@ -523,22 +530,27 @@ export class McpInstaller implements McpInstallerPort {
     return { records, current };
   }
 
-  /** Replace the config of `previous` with `next`; a failed add puts the previous one back. */
+  /** Replace the config of `previous` with that of `record`; `restore` puts the previous one back. */
   private async swapConfig(
     previous: McpRecord | null,
-    next: McpServerConfig,
+    record: McpRecord,
     afterSave: () => Promise<void>,
-  ): Promise<string | null> {
+  ): Promise<{ warning: string | null; restore: () => Promise<void> }> {
+    const next = this.configFor(record);
+    const keepIsolation = samePackage(previous, record);
     if (process.platform === "win32") {
-      const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, afterSave });
-      return added.connected ? null : added.warning ?? "the server did not connect";
+      const added = await this.deps.manager.addConfig(next, { replaceExisting: previous !== null, keepIsolation, afterSave });
+      return { warning: added.connected ? null : added.warning ?? "the server did not connect", restore: async () => {} };
     }
-    if (previous) await this.deps.manager.removeConfig(previous.name);
+    const isolation = previous ? await this.deps.manager.removeConfig(previous.name) : undefined;
+    const restore = async () => {
+      if (previous) await this.deps.manager.addConfig(withIsolationChoice(this.configFor(previous), isolation));
+    };
     try {
-      const added = await this.deps.manager.addConfig(next);
-      return added.connected ? null : added.warning ?? "the server did not connect";
+      const added = await this.deps.manager.addConfig(keepIsolation ? withIsolationChoice(next, isolation) : next);
+      return { warning: added.connected ? null : added.warning ?? "the server did not connect", restore };
     } catch (error) {
-      if (previous) await this.deps.manager.addConfig(this.configFor(previous));
+      await restore();
       throw error;
     }
   }
@@ -567,6 +579,7 @@ export class McpInstaller implements McpInstallerPort {
         const revision = { record, payload };
         const result = await this.deps.manager.addConfig(config, {
           replaceExisting: previous !== null,
+          keepIsolation: samePackage(previous, record),
           packageRevision: { ...revision, launchFingerprint: mcpPackageLaunchFingerprint(config, revision) },
         });
         return result.connected ? null : result.warning ?? "the server did not connect";
@@ -584,18 +597,18 @@ export class McpInstaller implements McpInstallerPort {
     const register = async (): Promise<string | null> => {
       const tree = record.origin?.filesTree;
       if (typeof tree === "string") installingTrees.set(record.name, tree);
-      let connectionWarning: string | null;
-      try { connectionWarning = await this.swapConfig(previous, this.configFor(record), () => this.write(next)); }
+      let swapped: Awaited<ReturnType<McpInstaller["swapConfig"]>>;
+      try { swapped = await this.swapConfig(previous, record, () => this.write(next)); }
       finally { installingTrees.delete(record.name); }
-      if (process.platform === "win32") return connectionWarning;
+      if (process.platform === "win32") return swapped.warning;
       try {
         await this.write(next);
       } catch (error) {
         await this.deps.manager.removeConfig(record.name);
-        if (previous) await this.deps.manager.addConfig(this.configFor(previous));
+        await swapped.restore();
         throw error;
       }
-      return connectionWarning;
+      return swapped.warning;
     };
     if (zipBuffer) {
       const executables = executableEntries(zipBuffer);
@@ -680,7 +693,7 @@ export class McpInstaller implements McpInstallerPort {
       const records = await readRecords(this.deps.recordsPath, this.configPath);
       const current = records.find((record) => record.name === name);
       if (!current) throw new MarketplaceError("PACKAGE_ID_CONFLICT", `MCP server ${name} was not installed from the marketplace`);
-      await this.deps.manager.removeConfig(name);
+      const isolation = await this.deps.manager.removeConfig(name);
       if (usesWindowsMcpSelection(this.configPath)) {
         const dataDir = this.dataDir(name);
         if (options.removeData) {
@@ -692,7 +705,7 @@ export class McpInstaller implements McpInstallerPort {
         await this.write(records.filter((record) => record !== current));
       } catch (error) {
         // The record still says installed, so the server keeps its config too.
-        await this.deps.manager.addConfig(this.configFor(current));
+        await this.deps.manager.addConfig(withIsolationChoice(this.configFor(current), isolation));
         throw error;
       }
       if (current.hasFiles) {

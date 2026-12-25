@@ -44,3 +44,8 @@ export function userServerApproval(config: McpServerConfig): McpServerApproval {
     maxConcurrentRequests: 4,
   };
 }
+
+/** The isolation choice belongs to the person, not to one version: a replaced definition keeps it, never its approval. */
+export function withIsolationChoice(config: McpServerConfig, choice: boolean | undefined): McpServerConfig {
+  return config.transport === "stdio" && choice !== undefined ? { ...config, sandboxEnabled: choice } : config;
+}
