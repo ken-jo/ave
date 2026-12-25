@@ -603,7 +603,16 @@ export function failureText(t: Translate, failure: GitMarketplaceFailure, subjec
       return unhandled(detail);
     }
     case "PACKAGE_REQUIRED_BY_POLICY": return t("gitMarketplace.error.requiredByPolicy");
-    case "PACKAGE_POLICY_BLOCKED": return t("gitMarketplace.error.policyBlocked");
+    case "PACKAGE_POLICY_BLOCKED": {
+      const detail = parseMarketplaceErrorDetail(code, failure.detail);
+      if (!detail) return t("gitMarketplace.error.policyBlocked");
+      switch (detail.reason) {
+        case "organization-policy": return t("gitMarketplace.error.policyBlocked");
+        case "server-rules": return t("gitMarketplace.error.policyBlocked.rules");
+        case "press-required": return t("gitMarketplace.error.policyBlocked.press");
+      }
+      return unhandled(detail);
+    }
     case "PACKAGE_SIGN_IN_NOT_DELETED": return t("gitMarketplace.error.signInNotDeleted");
     case "ARTIFACT_NOT_PINNED": return t("gitMarketplace.error.artifactNotPinned");
     case "ARTIFACT_DIGEST_MISMATCH": return t("gitMarketplace.error.digestMismatch");
