@@ -4,12 +4,16 @@ import { bootstrapCoreServices } from "../services.js";
 import { SubAgentRunner, exactToolScope } from "../../engine/subagent-runner.js";
 import { makeSubagentLoopDeps, patchLoopProvider } from "../../engine/__tests__/support/subagent-loop-fixtures.js";
 import { workBoardOriginSessionId } from "../../shared/work-board-types.js";
+import { makeBasicConversationLoopDeps, said, toolRound } from "../../engine/__tests__/support/conversation-loop-fixtures.js";
+import { userKeyboardTurn } from "../../__tests__/support/user-keyboard-turn.js";
 import { makePromptMemorySource } from "../../prompts/__tests__/test-helpers.js";
 import { isUnattendedReadTool } from "../../tools/base.js";
 import { lintToolInputSchema } from "../../plugins/tool-schema-lint.js";
 import { tmpdir } from "node:os";
 import { unusedNetworkFetch } from "../../__tests__/support/network-fetch-stubs.js";
 import { BUILTIN_APPROVAL_ACTIONS } from "../../ui/renderer/components/permissions/builtin-approval-action.js";
+import { matchCatalog } from "../../engine/turn/on-demand-tools.js";
+import { toolInputErrors } from "../../tools/input-schema.js";
 import { isRecord } from "../../shared/is-record.js";
 import { BROWSER_CODE_METHODS } from "../../shared/browser-tools.js";
 import { approvalAction } from "../../ui/renderer/components/permissions/approval-action.js";
@@ -48,12 +52,13 @@ async function registeredBuiltins() {
     userDataPath: tmpdir(), systemLocale: "en", isPackaged: false, followProxySetting: async (_source: unknown) => undefined,
   } as unknown as Parameters<typeof bootstrapCoreServices>[1]);
   const available = {};
+  const noWindow = { liveOriginSessionId: () => undefined, windowIdForHostedSession: () => null };
   registerBuiltinTools(registry, settingsService, {
     networkFetch: unusedNetworkFetch, singleHopNetworkFetch: unusedNetworkFetch,
     getAskUserQuestionGate: () => undefined, getSubAgentRunner: () => undefined, emitAgentSpawn: vi.fn(),
     routinesStore: available, routineScheduleDeps: available, sessionTasksStore: available, sessionGoalStore: available,
     workflowTemplateStore: available,
-    agentProfileStore: available, terminalRead: available, terminalRun: available, browser: available,
+    agentProfileStore: available, terminalRead: noWindow, terminalRun: noWindow, browser: noWindow,
     getAgentSendRuntime: () => undefined, skillStore: available, emitSkillLoad: vi.fn(),
     skillOverlay: available, skillApprovalsStore: available, approvalGate: available,
     getMcpResourceAccess: () => undefined,
@@ -188,4 +193,65 @@ it("exposes exactly the scheduled read-only stage tools from the boot registry",
     hasProviderSpy.mockRestore();
     refreshProviderSpy.mockRestore();
   }
+});
+
+describe("builtins on demand", () => {
+  const HELD = [
+    "agent_guide", "agent_interrupt", "agent_list", "agent_status", "browser_execute", "browser_search", "extract_archive", "mcp_resource_list",
+    "mcp_resource_read", "memory_delete", "open_document", "plugin_studio_draft", "plugin_studio_read", "plugin_studio_validate",
+    ...(process.platform === "win32" ? [] : ["powershell"]), "render_html", "session_goal", "terminal_read", "workflow_template_propose",
+  ];
+
+  it("holds back exactly the rare tools, each with a line and search words in both languages", async () => {
+    const held = (await registeredBuiltins()).listAll().filter((tool) => tool.onDemand !== undefined);
+    expect(held.map((tool) => tool.name).sort()).toEqual(HELD);
+    for (const { name, onDemand } of held) {
+      expect(onDemand?.when, name).not.toMatch(/^be_|^$/);
+      expect(onDemand?.searchWords, name).toMatch(/[a-z]{3}/);
+      expect(onDemand?.searchWords, name).toMatch(/[가-힣]{2}/);
+    }
+  });
+
+  it("finds every one by its exact name, and by a person's words in both languages", async () => {
+    const catalog = (await registeredBuiltins()).listAll().flatMap(({ name, onDemand }) => onDemand ? [{ name, description: onDemand.when, searchWords: onDemand.searchWords }] : []);
+    for (const name of HELD) expect(matchCatalog(name, catalog).map((entry) => entry.name)).toEqual([name]);
+    for (const [words, name] of [
+      ["차트로 그려서 보여줘", "render_html"], ["draw a chart", "render_html"], ["압축파일 풀어줘", "extract_archive"], ["unpacking an archive", "extract_archive"],
+      ["그 얘기는 잊어줘", "memory_delete"], ["reusable process", "workflow_template_propose"], ["확장 하나 만들어줘", "plugin_studio_draft"],
+    ] as const) expect(matchCatalog(words, catalog)[0]?.name, words).toBe(name);
+  });
+
+  it("can check the arguments of every one, and lets a field with a default be left out", async () => {
+    const registry = await registeredBuiltins();
+    for (const name of HELD) expect(() => toolInputErrors(registry.findByName(name)?.toJsonSchema(), {}, { fillDefaults: true }), name).not.toThrow();
+    if (process.platform !== "win32") {
+      const input = { command: "Get-Date" };
+      expect(toolInputErrors(registry.findByName("powershell")?.toJsonSchema(), input, { fillDefaults: true })).toEqual([]);
+      expect(input).toEqual({ command: "Get-Date" });
+    }
+  });
+
+  // Stubbed services end most calls early; what a tool says up to there must be the same on both ways.
+  it("answers odd arguments through call_tool as a direct call does, once the definition was looked up", async () => {
+    const registry = await registeredBuiltins();
+    const { ConversationLoop } = await import("../../engine/conversation-loop.js");
+    const answers = async (name: string, inputs: Record<string, unknown>[], through: boolean) => {
+      const rounds = [toolRound("look", "tool_search", { query: name }),
+        ...inputs.map((input, index) => through ? toolRound(`odd-${index}`, "call_tool", { name, arguments: input }) : toolRound(`odd-${index}`, name, input)), said("done")];
+      patchLoopProvider({ vendor: "openai", async *streamTurn() { yield* rounds.shift() ?? []; } });
+      const loop = new ConversationLoop(makeBasicConversationLoopDeps({ toolRegistry: registry }));
+      await loop.runTurn("go", {}, undefined, userKeyboardTurn());
+      return loop.getHistory().getMessages().flatMap((row) => row.role === "tool_result" && row.toolUseId !== "look" ? [[row.isError === true, row.content]] : []);
+    };
+    for (const name of HELD) {
+      const schema = registry.findByName(name)?.toJsonSchema() as { properties?: Record<string, { type?: string }>; required?: string[] };
+      const usual = Object.fromEntries((schema.required ?? []).map((field) => [field, schema.properties?.[field]?.type === "array" ? [] : "x"]));
+      const inputs: Record<string, unknown>[] = [{ ...usual, notAField: 1 }, {}, ...Object.keys(schema.properties ?? {}).slice(0, 4).map((field) => ({ ...usual, [field]: null }))];
+      const direct = await answers(name, inputs, false);
+      const through = await answers(name, inputs, true);
+      expect(direct, name).toHaveLength(inputs.length);
+      const asDirect = through.map(([isError, content]) => [isError, String(content).replace(/\n\nThese arguments do not fit the definition earlier in this conversation: .*\.$/s, "")]);
+      expect(asDirect, name).toEqual(direct);
+    }
+  }, 120_000);
 });

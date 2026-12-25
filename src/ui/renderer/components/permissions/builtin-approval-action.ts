@@ -87,6 +87,7 @@ export const BUILTIN_APPROVAL_ACTIONS = {
   mcp_resource_read: { title: "toolApprovalDialog.readResourceActionTitle", kind: "fields", fields: ["serverId","uri"], context: "toolApprovalDialog.actionContext_conversation" },
   request_plugin: { title: "toolApprovalDialog.requestPluginActionTitle", kind: "fields", fields: ["name","query","pluginId"], context: "toolApprovalDialog.actionContext_plugin" },
   tool_search: { title: "toolApprovalDialog.searchToolsActionTitle", kind: "fields", fields: ["query"], context: "toolApprovalDialog.actionContext_conversation" },
+  call_tool: { title: "toolApprovalDialog.callToolActionTitle", kind: "fields", fields: ["name"], context: "toolApprovalDialog.actionContext_conversation" },
 } as const satisfies Record<string, BuiltinAction>;
 
 /** An argument as the card's summary line shows it; a web address is decoded and a long query shortened (the details keep the full address). */

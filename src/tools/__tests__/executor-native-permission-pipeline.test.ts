@@ -770,17 +770,15 @@ describe("native invocation permission evidence", () => {
   });
 
   // The same codes are raised for commands and for write tools that name no file; their cards keep the host's reason text.
-  it("sends no file reason code with a shell card", async () => {
+  it("sends the protected place a shell command writes with its card", async () => {
     registry.register(new BashTool());
     await mkdir(join(project, ".git"));
     const check = vi.spyOn(manager, "checkDetailed");
     const [result] = await run(executor(), "bash", { command: "echo changed > .git/config" });
     expect(result.is_error).toBe(true);
-    // The protected-path floor did raise this card; it is the card, not the decision, that omits the file wording.
     expect(check.mock.results.at(-1)?.value).toMatchObject({ reasonCode: "protected-path" });
     expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({ forceExplicit: true, reason: ".git" });
-    expect(requests[0]?.reasonCode).toBeUndefined();
+    expect(requests[0]).toMatchObject({ forceExplicit: true, reasonCode: "protected-path", shellReasons: [{ code: "protected-path", names: [".git/config"] }] });
     expect(requests[0]?.reasonDetail).toBeUndefined();
   });
 

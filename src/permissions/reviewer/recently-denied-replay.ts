@@ -1,7 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
-import * as Ajv2020Module from "ajv/dist/2020.js";
-import { resolveAddFormats, resolveAjv, type AjvCtor } from "../../plugins/config-schema.js";
 import { canonicalStringify } from "../../shared/canonical-json.js";
 import { parseStrictJsonText } from "../../shared/strict-json.js";
 import { describeNonJson } from "../../shared/json-representable.js";
@@ -12,6 +10,7 @@ import { isValidToolUseId } from "../../shared/tool-use-id.js";
 import { isSafeStructuralId } from "../../shared/dlp-safe-id.js";
 import type { RecentlyDeniedEntry, RecentlyDeniedInvocationRef } from "../../shared/recently-denied.js";
 import type { MemoryManager } from "../../memory/memory-manager.js";
+import { toolInputErrors } from "../../tools/input-schema.js";
 import type { ToolRegistry } from "../../tools/registry.js";
 import type { ToolExecutor } from "../../tools/executor.js";
 import { captureReplayRootDigest, issueReplayRootBinding } from "./replay-root-binding.js";
@@ -19,7 +18,6 @@ import type { RecentlyDeniedReplayResolver } from "./recently-denied.js";
 
 const INPUT_BYTES_LIMIT = 1024 * 1024;
 const DIGEST_PATTERN = /^[a-f0-9]{64}$/;
-const Ajv2020 = ((Ajv2020Module as unknown as { default?: unknown }).default ?? Ajv2020Module) as AjvCtor;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -116,12 +114,7 @@ export function createRecentlyDeniedReplayResolver(deps: RecentlyDeniedReplayDep
       if (!currentRef || currentRef.inputDigest !== ref.inputDigest || currentRef.rootDigest !== ref.rootDigest) return unavailable;
       const tool = deps.toolRegistry.findByName(entry.toolName);
       if (!tool || tool.source !== entry.source || tool.category !== call.category || tool.pluginId !== ref.pluginId || tool.mcpServerId !== ref.mcpServerId) return unavailable;
-      const schema = tool.toJsonSchema();
-      if (!isRecord(schema) || schema.$async === true) return unavailable;
-      const Constructor = typeof schema.$schema === "string" && schema.$schema.includes("2020-12") ? Ajv2020 : resolveAjv();
-      const validator = new Constructor({ strict: false, allErrors: false, coerceTypes: false, useDefaults: false, removeAdditional: false });
-      resolveAddFormats()(validator);
-      if (!validator.compile(schema)(call.input)) return unavailable;
+      if (toolInputErrors(tool.toJsonSchema(), call.input).length > 0) return unavailable;
       input = structuredClone(call.input);
     } catch {
       return unavailable;

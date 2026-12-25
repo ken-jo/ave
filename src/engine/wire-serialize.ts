@@ -1,6 +1,7 @@
 /*
  * Portions adapted from microsoft/vscode extensions/copilot/src/extension/prompts/node/panel/toolCalling.tsx @ 916c9fa0604499ab53ea75c4794423f10933b9ab, Copyright (c) Microsoft Corporation, MIT License.
  */
+import { CALL_TOOL_NAME } from "../tools/registry.js";
 import type { GenericMessage } from "./llm/types.js";
 import { buildToolResultStrippedStub, buildToolResultTruncatedStub, isToolResultStrippedStub } from "../shared/tool-result-stub.js";
 import type { ToolOutputArtifactInfo } from "../shared/tool-output-artifact.js";
@@ -52,7 +53,22 @@ function thinkingWithheld(msg: GenericMessage): boolean {
   return msg.role === "assistant" && msg.meta?.replayedThinkingWithheld === true && msg.thinkingBlocks !== undefined;
 }
 
-export function prepareMarkedToolResultsForWire(messages: GenericMessage[]): GenericMessage[] {
+/** The calls as the model wrote them. The provider must see call_tool again, or the prefix it cached no longer matches. */
+function withForwardedCallsAsWritten(messages: GenericMessage[]): GenericMessage[] {
+  const forwarded = new Set(messages.flatMap((row) => row.role === "assistant"
+    ? (row.toolCalls ?? []).filter((call) => call.via === CALL_TOOL_NAME).map((call) => call.id) : []));
+  if (forwarded.size === 0) return messages;
+  return messages.map((row) => {
+    if (row.role === "assistant" && row.toolCalls?.some((call) => forwarded.has(call.id))) {
+      return { ...row, toolCalls: row.toolCalls.map(({ via, viaInput, ...call }) => via === CALL_TOOL_NAME
+        ? { ...call, name: CALL_TOOL_NAME, input: viaInput ?? { name: call.name, arguments: call.input } } : call) };
+    }
+    return row.role === "tool_result" && forwarded.has(row.toolUseId) ? { ...row, toolName: CALL_TOOL_NAME } : row;
+  });
+}
+
+export function prepareMarkedToolResultsForWire(history: GenericMessage[]): GenericMessage[] {
+  const messages = withForwardedCallsAsWritten(history);
   const firstEligibleIdx = messages.findIndex((msg) =>
     (msg.role === "tool_result" && msg.meta !== undefined) || thinkingWithheld(msg));
   if (firstEligibleIdx === -1) return messages;
