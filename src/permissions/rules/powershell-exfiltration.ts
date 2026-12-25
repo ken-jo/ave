@@ -39,7 +39,7 @@ import { createPermissionPathEvidence, PROTECTED_ROOT_ENTRIES, resolvePathForPol
 import { aveHome } from "../../shared/ave-home.js";
 import { isPowerShellFilesystemSyntax, localDriveAlias, modelShellPath, powerShellProviderPathReadings } from "../../shared/shell-native-path.js";
 import { resolveShellFilesystemPath } from "../../shared/shell-filesystem-path.js";
-import { archiveProgram, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation } from "../../tools/shell-path-policy.js";
+import { archiveProgram, CURRENT_BRANCH, inspectImplicitGitWriteTargets, inspectPosixShellPermissionPaths, inspectUnknownNativeWriteArguments, inspectUnknownNativeWriteLocation } from "../../tools/shell-path-policy.js";
 import { shellQuote } from "../../lib/shell-resolver.js";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
@@ -1736,6 +1736,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   evidenceLimitExceeded?: true;
   /** A stage runs git init or git clone. */
   createsRepository?: true;
+  /** Nothing but everyday git work and the creation of repositories, by the rules of Allow mode. */
+  gitWorkOnly?: true;
 } {
   const parsed = asPowerShellCommand(input);
   budget.tokens.count += parsed.context.visits.grammarRecords;
@@ -1782,6 +1784,7 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
   const stageEnvironment: Readonly<Record<string, string | undefined>> = stages.length === 1 ? environment : Object.fromEntries(unknown.map((name) => [name, undefined]));
   // Names this command defines as an alias or function can run a cmdlet, so their arguments may be provider paths.
   const inlineCommandNames = inlineDefinedCommandNames(stages.map(({ stage }) => stage));
+  let gitWorkOnly = fallback === undefined && parsed.syntax.pipelines !== null && stages.length > 0 && assigned.length === 0 && (redirectFacts ?? []).length === 0;
   let currentDirectory: string | null = initialDirectory;
   const add = (binding: FilesystemArgumentBinding, effect: "read" | "write", deleting = false, literalPath = false, directory = currentDirectory) => {
     // The FileSystem provider qualifier names the same file, so the remainder gets the ordinary floor checks.
@@ -1902,8 +1905,11 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (credential === true || (credential instanceof RegExp && credential.test(stage.visible.filter((value): value is string => value !== undefined).join(" ")))) {
       credentialStore ??= "Host credential store access";
     }
+    let gitWork = /^(?:cd|Set-Location)$/iu.test(stage.raw[0] ?? "") || CURRENT_BRANCH.test(`$(${stage.raw.join(" ")})`);
     const implicitWrite = inspectImplicitGitWriteTargets(stage.argv, currentDirectory, stageEnvironment, (path, _label, directory, effect) => add({ value: path, dynamic: false }, effect, false, false, directory), undefined,
-      { inspectHostFiles, holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit, written: stage.raw, onRepositoryCreation: () => { createsRepository = true; } });
+      { inspectHostFiles, holdsNoRepository: options.holdsNoRepository, everydayGit: options.everydayGit, written: stage.raw, onRepositoryCreation: () => { createsRepository = true; },
+        onGitWork: () => { gitWork = stage.raw[0] === "git"; } });
+    gitWorkOnly &&= gitWork && stage.argv.every((value, index) => value !== undefined || CURRENT_BRANCH.test(stage.raw[index] ?? ""));
     unknownProtectedWrite ??= implicitWrite;
     if (stage.proof.kind === "static-complete" && stage.proof.dataOnly) continue;
     // The archive programs are native binaries whose output options the native archive grammar owns.
@@ -2010,7 +2016,8 @@ function inspectPowerShellPermissionPathsInDecision(input: PowerShellCommandInpu
     if (stage.argv.some((value) => value === undefined)) unproven = true;
   }
   return { paths, unproven, credentialStore, ...(unknownProtectedWrite ? { unknownProtectedWrite } : {}),
-    ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}) };
+    ...(evidenceLimitExceeded ? { evidenceLimitExceeded: true as const } : {}), ...(createsRepository ? { createsRepository: true as const } : {}),
+    ...(gitWorkOnly && !unknownProtectedWrite ? { gitWorkOnly: true as const } : {}) };
 }
 
 export function inspectPowerShellCommand(input: PowerShellCommandInput, cwd?: string, budget: LiteralBodyBudget = { tokens: { count: 0 }, depth: 0 }, executionPlan?: HostShellExecutionPlan, context?: ShellFloorContext): ShellFloorSignals {
