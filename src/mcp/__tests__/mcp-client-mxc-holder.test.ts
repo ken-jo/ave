@@ -1004,7 +1004,7 @@ describe("contained MCP stdio server", () => {
     { route: "unconfined", answers: false, code: false },
   ] as const)("says that a server ended while isolated only before its first answer (%o)", async ({ route, answers, code }) => {
     const server = containedServer({
-      ...(answers ? { "server/discover": LEGACY_HANDSHAKE["server/discover"]! } : {}),
+      ...(answers ? LEGACY_HANDSHAKE : {}),
       [answers ? "initialize" : "server/discover"]: () => { server.exit(1); return undefined; },
     });
     state.holderSpawn.mockResolvedValue({ ...server.holder, confinement: route });
@@ -1040,7 +1040,8 @@ describe("contained MCP stdio server", () => {
     const registry = new ToolRegistry();
     const mcp = client({}, undefined, undefined, undefined, registry);
     await mcp.connect();
-    const tool = registry.listAll().find(entry => entry.mcpServerId === "fs")!;
+    const tool = registry.listAll().find(entry => entry.mcpServerId === "fs");
+    if (tool === undefined) throw new Error("The server registered no tool");
     const run = async (value: string) => {
       text = value;
       return (await tool.execute({}, undefined as never)).output;
