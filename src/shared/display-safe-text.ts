@@ -89,6 +89,16 @@ export function displayHostPath(path: string): string {
   return /^[a-z]:[\\/]/iu.test(path) ? path.charAt(0).toUpperCase() + path.slice(1).replaceAll("/", "\\") : path;
 }
 
+/** A long path cut in the middle, keeping its start (the volume or share) and its end (the folder's own name):
+ * `/Users/example/…/team/market`. The full path belongs in the tooltip beside it. */
+export function middleTruncate(text: string, max: number = 48): string {
+  const chars = [...text];
+  if (chars.length <= max) return text;
+  const tail = Math.ceil((max - 1) * 0.6);
+  const head = max - 1 - tail;
+  return `${chars.slice(0, head).join("")}…${chars.slice(chars.length - tail).join("")}`;
+}
+
 /** Queries longer than this are shortened to host and path in a summary line; the full address stays in the details. */
 const SHORT_URL_QUERY_LIMIT = 40;
 
