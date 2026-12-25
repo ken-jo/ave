@@ -184,6 +184,8 @@ export function buildInternalApiSurface() {
   // Parsed here rather than in the renderer: an unrecognized path is drift in this build's own registry, not something to render.
   envForcedSettings: async () =>
     parseEnvForcedSettingsPaths(await ipcRenderer.invoke(CHANNELS.settings.envForcedSettings)) ?? [],
+  takeDamagedSettingsNotice: async (): Promise<unknown> => ipcRenderer.invoke(CHANNELS.settings.takeDamagedCopyNotice),
+  revealDamagedSettings: async (): Promise<unknown> => ipcRenderer.invoke(CHANNELS.settings.revealDamagedCopy),
   telemetryAllowedHosts: async () => {
     const hosts: unknown = await ipcRenderer.invoke(CHANNELS.telemetry.allowedHosts);
     return Array.isArray(hosts) ? hosts.filter((h): h is string => typeof h === "string") : [];
