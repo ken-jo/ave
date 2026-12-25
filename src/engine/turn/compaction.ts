@@ -902,8 +902,7 @@ const STUB_FIT_TARGET_SHARE = 0.9;
  * Compaction keeps the most recent tool rounds verbatim, and a few cap-sized rounds alone can exceed the window. When
  * the request is still at or over the compaction threshold, results (protected or not) become retrievable stubs until
  * it is at or under STUB_FIT_TARGET_SHARE of it: each call keeps its result row and recovery id, so no pair is broken
- * and nothing is dropped. A non-positive threshold (a forced recovery without one) gives no target, so nothing is
- * stubbed.
+ * and nothing is dropped. A non-positive threshold gives no target, so nothing is stubbed.
  */
 /**
  * Whether the current route binds replayed thinking to everything before it: the last request's reasoning control, if it
@@ -1024,7 +1023,11 @@ export async function runPreflightGuard(
     });
 
     // The threshold in the measure of the estimate, which is all a shortened history can be sized with.
-    const preflightEstimate = pressure > 0 ? Math.floor(preflight * estimated / pressure) : preflight;
+    const thresholdEstimate = pressure > 0 ? Math.floor(preflight * estimated / pressure) : preflight;
+    // A request that was refused as too long, maybe below the threshold, says the limit is lower than this one's size.
+    const recoveryTarget = Math.max(1, Math.floor(estimated / COUNT_PER_ESTIMATE.max));
+    const preflightEstimate = !forceRecover ? thresholdEstimate
+      : thresholdEstimate > 0 ? Math.min(thresholdEstimate, recoveryTarget) : recoveryTarget;
     self.isCompacting = true;
     // Notify before blocking summary generation so the renderer can show compact progress.
     callbacks?.onCompactStarted?.({
@@ -1049,6 +1052,9 @@ export async function runPreflightGuard(
         : 0;
       // Preserve the just-entered question verbatim even during forced recovery.
       const preserveRecentTokens = Math.max(basePreserveRecentTokens, currentUserPreserveTokens);
+      // Fewer tool rounds than are kept would keep the whole conversation; a recovery then shortens the turns before this one.
+      const byToolRounds = options?.intraTurn === true && !(forceRecover
+        && messagesBefore.filter((message) => message.role === "assistant" && message.toolCalls?.length).length < DEFAULT_PRESERVE_RECENT_TURNS);
       // PreCompact is observe-only; a hook cannot veto compaction.
       await self.fireLifecycleEvent("PreCompact", {
         reason: "auto-compact",
@@ -1063,18 +1069,19 @@ export async function runPreflightGuard(
         preserveRecentTokens,
         preserveRecentTurns: DEFAULT_PRESERVE_RECENT_TURNS,
         // In-turn preservation counts tool rounds; a user-turn floor would prevent all reduction.
-        ...(options?.intraTurn ? { preserveUnit: "tool-rounds" as const } : {}),
+        ...(byToolRounds ? { preserveUnit: "tool-rounds" as const } : {}),
         // Recovery from an overflow keeps no schedule run verbatim, so a conversation held up by runs can still shrink.
         ...(forceRecover ? { keepRecentScheduleRuns: 0 } : {}),
         compactNum: self.compactNum + 1,
         sessionId,
-        preflightTokens: preflight,
+        // The summary request goes to the same model, so after a refusal it has to be smaller too.
+        preflightTokens: forceRecover ? preflightEstimate : preflight,
         wireRoute,
         ...compactionInputBudget(self, runtimeBudget),
         ...withCachedPrefix(compactionCachedPrefix(self, forceRecover || forceRateLimit)),
         prefixCheckedThinking: routePrefixChecksThinking(self),
         ...(abortSignal !== undefined && { abortSignal }),
-        preserveFromMessageId: options?.turnStartMessageId,
+        preserveFromMessageId: byToolRounds ? undefined : options?.turnStartMessageId,
       }, runtimeBudget, !forceRecover && options?.turnStartMessageId !== undefined ? self.lastCompactionTurn : undefined);
 
       if (compactResult.status === CompressionStatus.NOOP) {

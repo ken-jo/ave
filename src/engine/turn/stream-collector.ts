@@ -27,7 +27,6 @@ const SUBSCRIPTION_STOP_TEXT = {
   "subscription-sign-in-rejected": "be_streamCollector.subscriptionSignInRejected",
   "subscription-usage-limit": "be_streamCollector.subscriptionUsageLimit",
   "subscription-model-changed": "be_streamCollector.subscriptionModelChanged",
-  "subscription-input-too-long": "be_errorClassifier.contextLengthExceeded",
 } as const;
 
 export interface ActiveRuntimeStreamGuard {
@@ -83,7 +82,8 @@ export type StreamCollectResult =
 
   | { kind: "interrupted"; text: string }
 
-  | { kind: "context_error"; errorMessage: string }
+  /** `began` says that text, reasoning or a tool call of this round came before the refusal, so the request may not be repeated. */
+  | { kind: "context_error"; errorMessage: string; began: boolean }
 
   | {
       kind: "stream_error";
@@ -142,6 +142,7 @@ export async function collectRoundStream(
   let thoughtVendor: LLMVendor | undefined;
   const toolCalls: ToolCallBlock[] = [];
   const toolCallIds = new Set<string>();
+  const began = () => text !== "" || thought !== "" || toolCalls.length > 0;
   let stopReason: "end_turn" | "tool_use" | "max_tokens" = "end_turn";
   let usage: TokenUsage | undefined;
   let subscriptionUsage: SubscriptionUsageTelemetry | undefined;
@@ -247,13 +248,13 @@ export async function collectRoundStream(
         case "error": {
           if (abortSignal?.aborted) return { kind: "interrupted", text };
           const rawForClassification = event.providerError?.messagePreview ?? event.error;
-          if (isContextLengthError(rawForClassification)) {
-            return { kind: "context_error", errorMessage: rawForClassification };
-          }
           // Subscription diagnostics are host-recovery-only; never build visible errors from their private preview.
           const classified = classifyProviderError(
             provider.subscriptionRuntime ? event.error : rawForClassification,
           );
+          if (isContextLengthError(rawForClassification, { classification: classified.category, ...event.providerError })) {
+            return { kind: "context_error", errorMessage: rawForClassification, began: began() };
+          }
           const imageInputRefused = event.code === "image-input-unsupported";
           const providerDeclined = event.code === "provider-refusal";
           const subscriptionModelRefused = provider.subscriptionRuntime !== undefined
@@ -327,12 +328,12 @@ export async function collectRoundStream(
         },
       };
     }
-    if (isContextLengthError(err)) {
-      return { kind: "context_error", errorMessage: (err as Error)?.message ?? String(err) };
-    }
     const raw = errorMessage(err);
     const classified = classifyProviderError(raw);
     const diagnostics = extractProviderErrorDiagnostics(err);
+    if (isContextLengthError(err, { classification: classified.category, ...diagnostics })) {
+      return { kind: "context_error", errorMessage: raw, began: began() };
+    }
     return {
       kind: "stream_error",
       userMessage: provider.subscriptionRuntime ? classified.userMessage : withProviderReason(classified, diagnostics.providerReason),

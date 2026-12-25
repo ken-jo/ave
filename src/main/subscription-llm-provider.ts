@@ -202,6 +202,7 @@ function subscriptionFailure(
         origin: "unknown",
         statusCode: 400,
         providerCode: failure.code,
+        classification: "context-length",
         isRetryable: false,
         messagePreview: "subscription input too large",
       },
@@ -215,7 +216,13 @@ function subscriptionFailure(
       error: failure.code === "subscription-chat-unavailable" ? SUBSCRIPTION_CHAT_UNAVAILABLE : failure.code,
       ...(failure.code === "subscription-request-declined" ? { code: "provider-refusal" as const } : {}),
       classification: "subscription-chat-unavailable",
-      providerError: { origin: "unknown", providerCode: failure.code, isRetryable: false, messagePreview: stopped },
+      providerError: {
+        origin: "unknown",
+        providerCode: failure.code,
+        ...(failure.code === "subscription-input-too-long" ? { classification: "context-length" as const } : {}),
+        isRetryable: false,
+        messagePreview: stopped,
+      },
     };
   }
 

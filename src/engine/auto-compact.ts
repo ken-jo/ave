@@ -1,6 +1,7 @@
 import type { GenericMessage, LLMVendor, UserContentPart } from "./llm/types.js";
 import { serializeMessageForEstimation } from "./llm/types.js";
 import { replayedReasoningContent, selectAssistantWireThinkingBlocks } from "./llm/assistant-wire-content.js";
+import type { ProviderErrorDiagnostics } from "./llm/provider-error-diagnostics.js";
 import { hostTpmDefault } from "../shared/model-host-policy.js";
 import {
   getUsableContext,
@@ -378,8 +379,18 @@ export function countRequestImages(messages: readonly GenericMessage[]): number 
   return count;
 }
 
-/** Match context-limit messages and Error codes; HTTP status and error.type are not inspected. */
-export function isContextLengthError(err: unknown): boolean {
+const CONTEXT_LENGTH_CODES: ReadonlySet<string> = new Set(["context_length_exceeded", "request_too_large"]);
+
+/**
+ * Whether a request was refused because it is too long. This is the one place that decides it: the provider's code or type and the
+ * classification come first, and its wording is the last way, for providers that send nothing else. HTTP status alone does not decide.
+ */
+export function isContextLengthError(
+  err: unknown,
+  diagnostics?: Pick<Partial<ProviderErrorDiagnostics>, "providerCode" | "providerType" | "classification">,
+): boolean {
+  if (diagnostics?.classification === "context-length") return true;
+  if ([diagnostics?.providerCode, diagnostics?.providerType].some((code) => code !== undefined && CONTEXT_LENGTH_CODES.has(code))) return true;
   let rawMsg: string;
   if (err instanceof Error) {
     rawMsg = err.message;
@@ -399,7 +410,7 @@ export function isContextLengthError(err: unknown): boolean {
   const msg = rawMsg.toLowerCase();
   if (err instanceof Error) {
     const code = (err as { code?: string }).code;
-    if (code === "context_length_exceeded") return true;
+    if (code !== undefined && CONTEXT_LENGTH_CODES.has(code)) return true;
   }
 
   if (msg.includes("prompt is too long")) return true;
