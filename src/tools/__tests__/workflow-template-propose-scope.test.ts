@@ -4,6 +4,7 @@ import { join } from "node:path";
 import * as Ajv2020Module from "ajv/dist/2020.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setFixtureOwner } from "../../__tests__/support/fixture-owner.js";
+import { withSourceHostResources } from "../../__tests__/support/source-host-resources.js";
 import { cleanupTmpDir } from "../../__tests__/support/tmp-dir-teardown.js";
 import { t } from "../../i18n/index.js";
 import { defaultWorkspaceProject } from "../../main/project-root-authorization.js";
@@ -11,7 +12,10 @@ import { WorkflowTemplateStore } from "../../main/workflow-template-store.js";
 import { writePermissionSettings } from "../../permissions/permission-settings-store.js";
 import { ensureAveHomePrivate } from "../../shared/ave-home.js";
 import { setAveHomeConfigurationOwner } from "../../shared/ave-home-configuration-access.js";
+import { projectRootEquals } from "../../shared/project-identity.js";
 import { createWorkflowTemplateProposeTool } from "../workflow-template-propose.js";
+
+withSourceHostResources();
 
 let root: string;
 let store: WorkflowTemplateStore;
@@ -46,7 +50,7 @@ const draft = (scope: object) => ({
 async function propose(scope: object, cwd: string) {
   const { isError, output } = await createWorkflowTemplateProposeTool(store)
     .execute(draft(scope), { cwd, extraAllowedDirectories: [], metadata: { sessionId: "s" }, headless: false });
-  return { isError, result: JSON.parse(output) as { scope?: unknown; proposalId: string } };
+  return { isError, result: JSON.parse(output) as { scope?: { kind: string; projectRoot?: string }; proposalId: string } };
 }
 
 it("asks the model for the kind of scope only", () => {
@@ -61,9 +65,9 @@ it.each([
   ["another granted folder that was given", () => folder("this-project"), () => folder("other-project")],
 ])("takes %s and names it in the result", async (_case, cwd, given) => {
   const { isError, result } = await propose({ kind: "project", projectRoot: given?.() }, cwd());
-  const scope = { kind: "project", projectRoot: (given ?? cwd)() };
-  expect([isError, result.scope]).toEqual([false, scope]);
-  expect(store.getProposal(result.proposalId).draft.scope).toEqual(scope);
+  expect([isError, result.scope?.kind]).toEqual([false, "project"]);
+  expect(result.scope?.projectRoot).toSatisfy((taken: unknown) => projectRootEquals(taken, (given ?? cwd)()));
+  expect(store.getProposal(result.proposalId).draft.scope).toEqual(result.scope);
 });
 
 it("names the scope of a draft for all projects", async () => {
