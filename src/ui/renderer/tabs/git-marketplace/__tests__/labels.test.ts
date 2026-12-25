@@ -140,6 +140,7 @@ describe("failure sentences (design §18.8)", () => {
 
   it("says that installs are paused in the words of the notice", () => {
     expect(render({ code: "PACKAGE_ID_CONFLICT", message: MESSAGE, detail: { reason: "installs-paused" } }).key).toBe("gitMarketplace.contentInventoryHeld");
+    expect(render({ code: "PACKAGE_ID_CONFLICT", message: MESSAGE, detail: { reason: "restart-ends-pause" } }).key).toBe("gitMarketplace.contentRestart");
     expect(render({ code: "PACKAGE_ID_CONFLICT", message: MESSAGE }).key).toBe("gitMarketplace.error.idConflict");
   });
 

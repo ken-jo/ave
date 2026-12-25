@@ -16,8 +16,8 @@ import { assertStableShellEnvironmentVariable, inspectShellExecution, resolveGue
 import { pinSandboxLookups, validateSandboxPath, validateSandboxPaths } from "../sandbox/path-validator.js";
 import type { VerifiedReadPath } from "../permissions/rules/verified-read-inputs.js";
 import { observeWindowsShellDirectories } from "../permissions/admitted-obligation.js";
-import { admitLocalRoute, localFs, withLocalityDecision } from "../shared/local-path-io.js";
-import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
+import { admitLocalRoute, type LocalEntry, localFs, withLocalityDecision } from "../shared/local-path-io.js";
+import { canonicalizePathForMatch, caseFoldForMatch, foldCanonicalPathSeparators, isConfiguredSessionReadPath, isAdmissionDeniedPath, createProtectedNameTest, createPermissionPathEvidence, type PermissionPathEvidence } from "../permissions/sensitive-paths.js";
 import { fileCompilesMagic, isReadOnlyShellLeaf, longOptionAbbreviates, shortClusterHas } from "../permissions/reviewer/host-risk-inspector.js";
 import { pathEffectIsConfined, type PathEffect } from "../permissions/allowed-directories.js";
 import { parseTarListing } from "../shared/shell-tar-listing.js";
@@ -1786,6 +1786,88 @@ function tarCreatesArchive(argv: readonly string[]): boolean {
   return argv.some(arg => ["--create", "--append", "--update", "--concatenate"].includes(arg) || /^-[^-fCTX]*[cruA]/u.test(arg));
 }
 
+function gitSubcommand(argv: readonly (string | undefined)[]): string | undefined {
+  return argv.find((value, at) => at > 0 && value !== undefined && !value.startsWith("-") && !/^(?:-[Cc]|--(?:git-dir|work-tree|namespace))$/u.test(argv[at - 1] ?? ""));
+}
+
+/** Operands that are a file pattern in a written folder. A program, an option's value, a URL and what stands before git's subcommand stay unread. */
+function filePatternOperands({ argv, words, slots }: CommandPolicyView): Map<number, FilePattern> {
+  const patterns = new Map<number, FilePattern>();
+  const verb = commandName(argv[0] ?? "").toLowerCase();
+  if (["curl", "wget"].includes(verb)) return patterns;
+  for (let index = 1; index < argv.length; index++) {
+    if (argv[index] !== undefined || slots.programIndices?.has(index) || slots.extraCandidates.some((candidate) => candidate.index === index)) continue;
+    // The operand check passes over `git config`, so a file it names by a pattern stays unread.
+    if (verb === "git" && [undefined, "config"].includes(gitSubcommand(argv.slice(0, index)))) continue;
+    const pattern = filePatternOf(words[index]);
+    if (pattern) patterns.set(index, pattern);
+  }
+  return patterns;
+}
+
+interface FilePattern { folder: string; name: string; tail: string; matches: (name: string) => boolean }
+
+function filePatternOf(word: ShellWord | undefined): FilePattern | undefined {
+  const signs = word?.parts.flatMap((part) => part.kind === "literal" || part.kind === "pattern" ? [...part.value].map((char) => ({ char, sign: part.kind === "pattern" })) : [undefined]);
+  return signs?.every((entry) => entry !== undefined) ? readFilePattern(signs, false) : undefined;
+}
+
+/** The same for a PowerShell provider path, whose `*` also finds a leading dot. */
+export function wildcardFilePattern(path: string): FilePattern | undefined {
+  const closer = path.lastIndexOf("]");
+  return readFilePattern([...path].map((char, index) => ({ char, sign: "*?".includes(char) || char === "[" && index < closer })), true);
+}
+
+/** A file pattern in the last part of a path whose folder is written out. `name` stands for the files it finds; nothing is read to expand it. */
+function readFilePattern(signs: readonly { char: string; sign: boolean }[], powerShell: boolean): FilePattern | undefined {
+  if (!signs.some(({ sign }) => sign)) return undefined;
+  const separates = ({ char }: { char: string }): boolean => char === "/" || (powerShell || process.platform === "win32") && char === "\\";
+  const text = (part: typeof signs): string => part.map(({ char }) => char).join("");
+  const first = signs.findIndex(({ sign }) => sign);
+  const start = signs.findLastIndex((entry, index) => index < first && separates(entry)) + 1;
+  const next = signs.findIndex((entry, index) => index > first && separates(entry));
+  const end = next < 0 ? signs.length : next;
+  if (!signs.slice(end).every(separates)) return undefined;
+  let name = "";
+  let expression = "";
+  // A bracket stands for anything up to the last one that closes.
+  let closer = start - 1;
+  for (const [offset, { char, sign }] of signs.slice(start, end).entries()) {
+    if (start + offset <= closer) continue;
+    name += sign ? "_" : char;
+    expression += !sign ? char.replace(/[\\^$.*+?()[\]{}|]/gu, "\\$&") : char === "?" ? "." : ".*";
+    if (sign && char === "[") closer = signs.findLastIndex((entry, at) => at < end && entry.char === "]");
+  }
+  const pattern = new RegExp(`^${expression}$`, powerShell ? "siu" : "su");
+  // A leading dot is found only by a written dot.
+  return { folder: text(signs.slice(0, start)), name, tail: text(signs.slice(end)), matches: (candidate) => (powerShell || candidate.startsWith(".") === name.startsWith(".")) && pattern.test(candidate) };
+}
+
+/** Folders listed for the file patterns of one command. */
+export type FolderListings = Map<string, readonly LocalEntry[]>;
+
+/** The files a pattern finds that may be protected: a name that a row could mean, and a link, whose target counts. The caller judges each as if it were written.
+ * A link that leads nowhere counts only for a command that could write through it: nothing can be read there, and removing or moving takes the link. */
+export function protectedFilesFound({ folder, matches }: FilePattern, cwd: string | null, listings: FolderListings, writesThrough: boolean): string[] {
+  if (cwd === null && !isAbsolute(folder)) return [];
+  let entries: readonly LocalEntry[];
+  let path: string;
+  try {
+    path = resolveShellFilesystemPath(folder || ".", cwd ?? "", { dialect: "bash" });
+    entries = listings.get(path) ?? localFs.entries(admitLocalRoute(path).verdict);
+    listings.set(path, entries);
+  } catch {
+    // A folder that cannot be listed gives the shell no names either; its own path is checked by the caller.
+    return [];
+  }
+  const mayBeProtected = createProtectedNameTest();
+  const leadsNowhere = (name: string): boolean => {
+    try { localFs.stat(admitLocalRoute(join(path, name)).verdict); return false; }
+    catch (error) { return error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ELOOP"); }
+  };
+  return entries.filter((entry) => matches(entry.name) && (entry.isSymbolicLink() ? writesThrough || !leadsNowhere(entry.name) : mayBeProtected(entry.name))).map((entry) => folder + entry.name);
+}
+
 function isUnknownWriteTarget(verb: string, index: number, argv: readonly (string | undefined)[], knownArgv: readonly string[], slots: OperandSlotClassification, word?: ShellWord): boolean {
   let prefix = "";
   for (const part of word?.parts ?? []) {
@@ -2181,7 +2263,7 @@ function runsAsPlainGit(event: ShellCommandEvent, started: Readonly<Record<strin
 }
 
 function hostBoundPathWord(word: ShellWord, incoming: Readonly<Record<string, string | undefined>>, current: Readonly<Record<string, string | undefined>>): boolean {
-  return word.parts.some((part) => part.kind === "parameter") && word.parts.every((part) => part.kind === "literal"
+  return word.parts.some((part) => part.kind === "parameter") && word.parts.every((part) => part.kind === "literal" || part.kind === "pattern"
     || part.kind === "parameter" && part.index === undefined && incoming[part.name] !== undefined && sameBoundValue(part.name, incoming[part.name]!, current[part.name]));
 }
 
@@ -2259,6 +2341,7 @@ function findShellPathPolicyViolationInDecision(
     const cwdError = validateShellWorkingDirectory(cwd, sandboxRoot, extraAllowedDirectories, canonicalize);
     if (cwdError) return { kind: cwdError.startsWith("Sensitive") ? "sensitive-path" : "sandbox-boundary", reason: cwdError, path: cwd };
   }
+  const listings: FolderListings = new Map();
   // Operands of a command on a host fault path continued past its starting directory: only writes are checked.
   let commandWritesOnly = false;
   const checkPath = (path: string, label: string, cwd: string | null, effect: PathEffect, deleting = false, role?: "directory" | "git-revision"): void => {
@@ -2430,9 +2513,17 @@ function findShellPathPolicyViolationInDecision(
       if (evidence && outerSlots.unknownWriteTarget) onUnknownWrite?.(outerSlots.unknownWriteTarget);
       const view = projectCommandPolicyView(event, outerSlots, facts.guestPosixPaths ? resolveGuestShellPath : undefined);
       const {
-        argv, words, knownArgv, slots, offset, executableHeads,
+        words, slots, offset, executableHeads,
         wrapperPaths, wrapperCwds, environment: projectedEnvironment, cwd: projectedCwd,
       } = view;
+      // A file pattern in a written folder is judged as a file of that folder and as each protected name it finds there.
+      const patterns = facts.guestPosixPaths ? new Map<number, FilePattern>() : filePatternOperands(view);
+      const patternName = <T,>(value: T, index: number): T | string => {
+        const pattern = patterns.get(index);
+        return pattern ? pattern.folder + pattern.name + pattern.tail : value;
+      };
+      const argv = view.argv.map(patternName);
+      const knownArgv = view.knownArgv.map(patternName);
       if (evidence && slots.unknownWriteTarget) onUnknownWrite?.(slots.unknownWriteTarget);
       if (view.unsupported) decline(view.unsupported.reason, view.unsupported.word);
       const head = argv[0];
@@ -2554,14 +2645,22 @@ function findShellPathPolicyViolationInDecision(
         else if (evidence && words[unknown]?.source.raw.startsWith("~/")) {
           for (const candidate of expandShellTildePaths(words[unknown]!.source.raw)) checkPath(candidate, words[unknown]!.source.raw, projectedCwd, "read");
         }
-        if (!evidence) decline("unresolved command operand", words[unknown]);
+        // A file pattern left unread may find a key, so it is no everyday git work.
+        const pattern = words[unknown]?.parts.some((part) => part.kind === "pattern") === true;
+        if (targetProof && pattern) targetProof.unresolvedFile = true;
+        if (!evidence) decline(pattern
+          ? `unresolved command operand ${words[unknown]?.source.raw}: a file pattern may stand only in the last part of a written path. Name the files, or list them first with find and -name` : "unresolved command operand", words[unknown]);
         unresolvedEvidence ??= { kind: "dynamic-path", reason: "Shell path policy: unresolved command operand", candidate: words[unknown]?.source.raw };
+      }
+      // Removing, moving or overwriting by a pattern asks a person in every mode, as an unknown target does.
+      if (evidence) for (const index of patterns.keys()) {
+        if (isUnknownWriteTarget(verb, index, view.argv, view.knownArgv, projectedSlots, words[index])) onUnknownWrite?.(`The write target may be protected: ${words[index]?.source.raw}`);
       }
       if (evidence) {
         for (let index = 1; index < argv.length; index++) {
           if (argv[index] === undefined || !isUnknownWriteTarget(verb, index, argv, knownArgv, projectedSlots, words[index])) continue;
           const originalWord = event.original.words.find((word) => word.source === words[index]?.source);
-          if (originalWord && originalWord.parts.some((part) => part.kind !== "literal")
+          if (originalWord && originalWord.parts.some((part) => part.kind !== "literal" && !(part.kind === "pattern" && patterns.has(index)))
             && !hostBoundPathWord(originalWord, facts.environment, projectedEnvironment)) {
             reportUnboundWrite(originalWord.source.raw);
           }
@@ -2601,7 +2700,11 @@ function findShellPathPolicyViolationInDecision(
             checkPath(argument,words[index]!.source.raw,projectedCwd,effect);
             continue;
           }
-          for(const path of operandPaths(argument,!optionsEnded,verb)) {
+          const found = patterns.get(index);
+          const names = found ? protectedFilesFound(found, projectedCwd, listings, effect === "write" && !["rm", "rmdir", "unlink", "mv"].includes(verb)
+            && !(verb === "git" && ["add", "rm", "mv", "checkout", "restore"].includes(gitSubcommand(argv) ?? ""))
+            && (verb !== "cp" || index === knownArgv.length - 1 || knownArgv.some((value) => /^-[^-]*t|^--target/u.test(value)))) : [];
+          for(const path of [argument, ...names].flatMap((name) => operandPaths(name, !optionsEnded, verb))) {
             const copySource = evidence && verb === "cp" && (index < knownArgv.length - 1
               || knownArgv.some((value) => value === "-t" || value.startsWith("--target-directory") || /^-[^-]*t/.test(value)));
             const inputFile = evidence && verb === "dd" && argument.startsWith("if=");

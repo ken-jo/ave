@@ -147,7 +147,7 @@ function PackageCard({ entry, onOpen, onReinstall, onUninstallUnbound, onExport 
           <button type="button" onClick={onOpen} className={cn("ml-auto rounded px-1.5 py-0.5 text-tiny font-medium", stateTone(entry))} data-testid="git-marketplace:card:state">
             {stateLabel(t, entry.state)}
           </button>
-        ) : (!unavailable || repair) && (
+        ) : (!unavailable || repair || entry.removeAllowed) && (
           <span className="ml-auto flex items-center gap-1.5">
             {reinstall}
             <Button size="sm" variant="outline" className="h-6 px-2 text-dense" onClick={onUninstallUnbound}>

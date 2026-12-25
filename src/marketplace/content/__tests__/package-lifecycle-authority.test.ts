@@ -43,7 +43,7 @@ it("holds an unknown passive inventory when its ledger has disappeared", async (
     const bootSweep = await store.sweep();
     expect.soft(ledgerRecreatedAtSettingsBoot).toBe(false);
     expect.soft(bootSweep).toEqual([]);
-    expect.soft(store.lifecycle()).toContainEqual({ state: "withheld-ambiguous", target: { kind: "agent-plugin", name: "old-package", canRepair: false }, retained: [] });
+    expect.soft(store.lifecycle()).toContainEqual({ state: "withheld-ambiguous", target: { kind: "agent-plugin", name: "old-package", canRepair: false, canRemove: true }, retained: [] });
     expect.soft(existsSync(previous)).toBe(true);
     expect.soft(store.hasRecoveryHold()).toBe(true);
     const updated = await store.install(stage("new-package")).then(() => "committed", () => "refused");

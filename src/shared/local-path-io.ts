@@ -1,4 +1,4 @@
-import { accessSync, type BigIntStats, constants, type Dir, existsSync, lstatSync, opendirSync, openSync, readdirSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
+import { accessSync, type BigIntStats, constants, type Dir, type Dirent, existsSync, lstatSync, opendirSync, openSync, readdirSync, readlinkSync, realpathSync, type Stats, statSync } from "node:fs";
 import { resolve, sep, win32 } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { type DriveIdentity, queryDriveIdentity } from "./windows-drive-locality.js";
@@ -480,6 +480,8 @@ function missingEntry(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
+export type LocalEntry = Dirent;
+
 /** Lookups, each of the path its verdict names. */
 export const localFs = {
   access(verdict: LocalPathVerdict, mode: number): void {
@@ -514,6 +516,9 @@ export const localFs = {
   },
   readdir(verdict: LocalPathVerdict): string[] {
     return readdirSync(use(verdict, true));
+  },
+  entries(verdict: LocalPathVerdict): Dirent[] {
+    return readdirSync(use(verdict, true), { withFileTypes: true });
   },
   opendir(verdict: LocalPathVerdict): Dir {
     return opendirSync(use(verdict, true));
