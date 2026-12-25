@@ -1073,7 +1073,17 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1">
                       <h3 className="min-w-0 break-words text-body-sm font-semibold">{selectedPlugin.name}</h3>
-                      {selectedPlugin.loadStatus && (
+                      {selectedPluginStopping ? (
+                        <span
+                          data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
+                          className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
+                        >
+                          {/* Mounted only while stopping, so a screen reader announces the change. */}
+                          <span role="status" data-testid={`plugin-config:stopping:${selectedPlugin.id}`}>
+                            {t("pluginConfigTab.statusStopping")}
+                          </span>
+                        </span>
+                      ) : selectedPlugin.loadStatus && (
                         selectedPlugin.loadStatus === "loaded" ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
@@ -1081,12 +1091,12 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                           >
                             {t("pluginConfigTab.statusLoaded")}
                           </span>
-                        ) : selectedPlugin.loadStatus === "preparing" || selectedPlugin.stopping || selectedPlugin.enableKept ? (
+                        ) : selectedPlugin.loadStatus === "preparing" || selectedPlugin.enableKept ? (
                           <span
                             data-testid={`plugin-config:detail-status:${selectedPlugin.id}`}
                             className="inline-block rounded-full bg-warning/(--opacity-soft) px-1.5 py-px text-tiny font-medium text-warning"
                           >
-                            {t(selectedPlugin.stopping || selectedPlugin.enableKept
+                            {t(selectedPlugin.enableKept
                               ? "pluginConfigTab.statusStopping"
                               : selectedPlugin.restarting ? "pluginConfigTab.statusRestarting" : "pluginConfigTab.statusPreparing")}
                           </span>
@@ -1118,15 +1128,6 @@ export function PluginConfigTab({ api, initialPluginId, onInitialPluginApplied, 
                     )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {selectedPluginStopping && (
-                      <span
-                        role="status"
-                        data-testid={`plugin-config:stopping:${selectedPlugin.id}`}
-                        className="text-micro text-muted-foreground"
-                      >
-                        {t("pluginConfigTab.statusStopping")}
-                      </span>
-                    )}
                     {selectedPlugin.enableKept && !selectedPluginStopping && (
                       <span
                         role="status"
