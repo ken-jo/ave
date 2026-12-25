@@ -13,6 +13,7 @@ import * as ledgerModule from "../ledger.js";
 import { EMPTY_MARKETPLACE_POLICY } from "../../sources/policy.js";
 import { SettingsService, settingsFilePath, type AppSettings } from "../../../data/settings-store.js";
 import { persistRouteModelList } from "../../../engine/llm/model-list.js";
+import { resolveMainActiveChatModel } from "../../../engine/turn/active-chat-model.js";
 import { buildProvider } from "../../../engine/turn/provider.js";
 import { unavailableSecretEncryption } from "../../../__tests__/support/host-runtime.js";
 import { activeLlmRouteModel } from "../../../shared/llm-vendor-defaults.js";
@@ -34,7 +35,7 @@ import { boundBundledCredential, bundledCredentialDeclaration, bundledCredential
 const { ContentStore, stageLocalAgentPlugin } = storeModule;
 const { ContentLedger } = ledgerModule;
 
-const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
+const SETTINGS_OBSERVERS = ["getAll", "get", "getSaved", "getSavedSkillMemoryGeneration", "isMarketplaceContentWithheld", "getProviderConfigRevision", "getSecretGeneration", "isSecretIdentityUsable",
   "onLeaseStateChanged", "onChanged", "getPluginConfig", "getSecret", "getSecrets", "getEncryptedSecret", "hasStoredSecret", "isSecretStorageEncrypted",
   "loadedMainLayout", "getDamagedCopy", "getSettingsFilePath", "getSavedMarketplaceContentSelection", "assertMarketplaceContentSelectionChange", "marketplaceProviderCredentialRevision"];
 const SETTINGS_OTHER_WRITES = ["migrateSecrets", "deleteRetiredLlmVendorApiKeys", "deleteUnusedProviderKeys",
@@ -698,6 +699,7 @@ describe("installed content mutation admission", () => {
     for (const current of [withheld, makeSettings()]) {
       expect(current.get("llm")).toMatchObject({ provider: "openai-compatible", marketplaceProviderPresetId: presetId });
       expect(await provider(current)).toBeNull();
+      expect(await resolveMainActiveChatModel(current)).toEqual({ kind: "none", reason: "provider-withheld" });
     }
 
     const reopened = makeSettings();
@@ -705,9 +707,34 @@ describe("installed content mutation admission", () => {
     await reopened.setSecret(marketplaceProviderPresetSecretKey(presetId), "preset-fixture-key");
     expect(activeLlmRouteModel(reopened.get("llm"))).toBe("chosen");
     expect((await provider(reopened))?.vendor).toBe("openai-compatible");
+    expect(await resolveMainActiveChatModel(reopened)).toMatchObject({ kind: "api", marketplaceProviderPresetId: presetId, model: "chosen" });
     await reopened.patch({ llm: { provider: "openai" } });
     expect(reopened.get("llm").marketplaceProviderPresetId).toBeUndefined();
     expect((await provider(reopened))?.vendor).toBe("openai");
+    await reopened.patch({ llm: { provider: "openai-compatible", marketplaceProviderPresetId: presetId } });
+    await (await open(reopened)).uninstall("provider", presetId, EMPTY_MARKETPLACE_POLICY);
+    expect(await resolveMainActiveChatModel(reopened)).toEqual({ kind: "none", reason: "no-model-selected" });
+  });
+
+  it.runIf(process.platform === "win32")("says the selected provider is withheld when the ledger cannot be read", async () => {
+    await bootFixture();
+    const packageRoot = join(mutationFixture.root, "packages");
+    const makeSettings = () => new SettingsService({
+      userDataPath: mutationFixture.root, encryption: unavailableSecretEncryption, secretPolicy: "development",
+    });
+    const presetId = PROVIDER_PRESET.providerId;
+    const settings = makeSettings();
+    await (await ContentStore.open({
+      root: packageRoot, activation: createContentActivation({ settingsService: settings } as IpcDeps),
+      settingsSelections: () => settings.getSavedMarketplaceContentSelection(),
+    })).install(stagedProvider());
+    await settings.setSecret("llm.apiKey.openai", "openai-fixture-key");
+    await settings.patch({ llm: { provider: "openai-compatible", marketplaceProviderPresetId: presetId } });
+    await fs.writeFile(join(packageRoot, "ledger.json"), "{");
+
+    const damaged = makeSettings();
+    expect(damaged.get("marketplace").installedProviderPresets).toEqual([]);
+    expect(await resolveMainActiveChatModel(damaged)).toEqual({ kind: "none", reason: "provider-withheld" });
   });
 
   it.runIf(process.platform === "win32")("preserves a selected preset across boots with an unproven removal", async () => {

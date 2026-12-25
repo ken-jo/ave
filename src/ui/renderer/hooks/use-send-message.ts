@@ -34,6 +34,7 @@ import { keepForNextComposer } from "../state/refused-conversation-drafts.js";
 import { parkComposerDraft, takeComposerDraft } from "../state/composer-draft-store.js";
 import { errorMessage } from "../../../shared/error-message.js";
 import { imageInputRecoveryMessage } from "../../../shared/model-capability-settings.js";
+import { chatSetup, openChatSetup } from "../utils/chat-setup.js";
 
 type Api = ReturnType<typeof getApi>;
 type ChatState = ReturnType<typeof useChatState>;
@@ -92,14 +93,15 @@ export interface UseSendMessageDeps {
   /** The active route's input modalities, for the image gate. Optional: without them the catalog entry for the model's name decides. */
   llmRouteModalities?: Settings["llmRouteModalities"];
   llmReadyWithoutApiKey: Settings["llmReadyWithoutApiKey"];
-  /** Main's active chat model; null until the first snapshot. `kind: "none"` blocks the send and opens provider setup — the
-   * composer's own call to action — rather than handing the turn to a vendor default nobody chose. */
+  /** Main's active chat model; null until the first snapshot. `kind: "none"` blocks the send and opens what the
+   * composer's chip opens rather than handing the turn to a vendor default nobody chose. */
   activeChatModel: Settings["activeChatModel"];
   /** Canonical safe status and raw-image budget for the selected runtime. */
   subscriptionRuntimePolicy: Settings["subscriptionRuntimePolicy"];
   /** False until the active runtime selection has been read from settings. */
   settingsReady?: boolean;
   onOpenSettings: (tab?: string) => void;
+  onChooseModel?: () => void;
   setQuestion: Dispatch<SetStateAction<string>>;
   /** Tile-owned forward-ref cycle bridge. This hook WRITES it (`handleAskRef.current = handleAsk`) each render so the tile's
    * MCP-prompt path can read the latest handleAsk. Do NOT inline-break the cycle — the ref is the seam. */
@@ -177,7 +179,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
     refreshSessions, attachments, setAttachments,
     llmVendor, llmModel, llmRouteModalities, llmReadyWithoutApiKey, activeChatModel, subscriptionRuntimePolicy,
     settingsReady = true,
-    onOpenSettings, setQuestion, handleAskRef,
+    onOpenSettings, onChooseModel, setQuestion, handleAskRef,
   } = deps;
 
   const nextRequestIdRef = useRef(0);
@@ -261,16 +263,16 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
           return;
         }
       }
-      // No connected provider means no model: the draft stays put and the user lands where a provider is added.
-      if (activeChatModel?.kind === "none") {
-        onOpenSettings("llm");
-        notifyRefused();
-        return;
-      }
       // Once a subscription runtime is selected its verified chat capability is the only send gate. A stored API key belongs to
       // the inactive runtime and must never make this path sendable while login/verification is pending.
       if (subscriptionRuntimePolicy.subscriptionSelected && subscriptionRuntimePolicy.chatReady !== true) {
         onOpenSettings("llm");
+        notifyRefused();
+        return;
+      }
+      // No model to send to: the draft stays put and the user lands where the composer's chip leads.
+      if (activeChatModel?.kind === "none") {
+        openChatSetup(chatSetup(activeChatModel, false), { onChooseModel, onOpenSettings });
         notifyRefused();
         return;
       }
@@ -510,6 +512,7 @@ export function useSendMessage(deps: UseSendMessageDeps): UseSendMessageResult {
       subscriptionRuntimePolicy,
       settingsReady,
       onOpenSettings,
+      onChooseModel,
       setAttachments,
       setQuestion,
       t,
