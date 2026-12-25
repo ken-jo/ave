@@ -1,6 +1,6 @@
 import { proxyDoorEnvironment } from "../main/proxy-door.js";
-import type { McpStdioAccess } from "./stdio-access.js";
-import type { VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
+import { prepareMcpDataFolder, type McpStdioAccess } from "./stdio-access.js";
+import type { InstalledMcpFolders, VerifiedMcpPackage } from "../marketplace/app/mcp-installer.js";
 import { assertHostRouteAllowed, requireLocalOwner, reviewedHostImage, stdioRoute } from "./stdio-route.js";
 import { validMcpRoute } from "./user-server-trust.js";
 import { assertAveHomePrivacyForConfinement } from "../shared/ave-home.js";
@@ -505,7 +505,7 @@ export class McpClient {
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly lifecycle?: StdioLifecycle,
     private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
-    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean },
+    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean; folders?: InstalledMcpFolders },
   ) {
     this.state = {
       id: config.id,
@@ -1944,7 +1944,7 @@ class StdioTransport implements McpTransport {
     private readonly marketplacePackage?: VerifiedMcpPackage,
     private readonly localWindowsEvidence?: WindowsExtensionLocalEvidence,
     private readonly hostChoice?: { owner: () => boolean; image: string },
-    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean },
+    private readonly stdioAccess?: { access?: McpStdioAccess; ownerApprovedMcp: boolean; folders?: InstalledMcpFolders },
   ) {}
   onMessage(handler: (msg: JsonRpcResponse) => void): void {
     this.messageHandler = handler;
@@ -2230,7 +2230,7 @@ class StdioTransport implements McpTransport {
 
 
   /** The container form: native pipes carry the MCP framing, and the server keeps its sandbox/data write roots and payload
-   * read root. A configured cwd is honored only inside those roots, never added to them. A replacement waits for the
+   * read root. An installed package also writes its own data directory. A configured cwd is honored only inside those roots, never added to them. A replacement waits for the
    * previous incarnation's verified termination and is refused for good when that termination is unverified. */
   private async prepareContained(
     spawnCommand: { command: string; args: string[] },
@@ -2250,12 +2250,12 @@ class StdioTransport implements McpTransport {
     const ownerApprovedMcp = process.platform === "win32" && this.stdioAccess?.ownerApprovedMcp === true;
     const launch = ownerApprovedMcp ? resolveWindowsNpx(spawnCommand, baseEnv) : spawnCommand;
     const script = "script" in launch && typeof launch.script === "string" ? launch.script : undefined;
+    const data = this.stdioAccess?.folders?.data;
+    if (data) await prepareMcpDataFolder(data);
     const allowWrite = [...(access?.scope.folders ?? []), ...(this.config.sandboxRoot ? [this.config.sandboxRoot] : []),
-      ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : [])];
+      ...(this.config.pluginDataDir ? [this.config.pluginDataDir] : []), ...(data ? [data] : [])];
     const payloadRoot = this.config.bundledPayloadRoot ?? (process.platform === "win32" ? this.config.marketplacePayloadRoot : undefined);
     const payload = payloadRoot ? [payloadRoot] : [];
-    const dataOnlyDirectory = process.platform === "win32" ? this.marketplacePackage?.dataDirectory : undefined;
-    const ownedReads = dataOnlyDirectory === undefined ? payload : [...payload, dataOnlyDirectory];
     return await spawnMxcBundledHolder({
       label,
       ...(this.config.sandboxEnabled === true ? { requiresMcpHolder: true } : {}),
@@ -2267,10 +2267,10 @@ class StdioTransport implements McpTransport {
       ...(script ? { interpretedFiles: [script] } : {}),
       ...(access ? { profileHome: access.home, approvedWrites: access.scope.folders } : {}),
       ...(cwd ? { cwd } : {}),
-      allowRead: ownedReads,
+      allowRead: payload,
       allowWrite,
-      ownedReadRoots: ownedReads,
-      ...(dataOnlyDirectory === undefined ? {} : { dataOnlyDirectory }),
+      ownedReadRoots: payload,
+      ...(data && process.platform === "win32" ? { dataOnlyDirectory: data } : {}),
       ...(this.startSignal ? { signal: this.startSignal } : {}),
       egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: id,
         ...(access ? { mcpAccess: { sites: access.scope.sites, deniedSites: access.scope.deniedSites, onBlocked: access.onBlocked } } : {}) },
@@ -3059,6 +3059,3 @@ export function extractParamHeaders(
   }
   return headers;
 }
-
-/** A marketplace server's `$DATA_DIR` (`McpInstaller.dataDir`: `<Ave home>/mcp-data/<slug>`), derived from its host-validated id and
- * granted only once the installer has created it. Read-only: it stays out of the write roots, as before. */

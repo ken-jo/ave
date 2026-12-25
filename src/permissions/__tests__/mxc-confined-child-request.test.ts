@@ -22,10 +22,10 @@ describe("per-holder native request", () => {
     const spec = input();
     const dataOnlyDirectory = "E:\\profile\\mcp-data\\own";
     const request = buildMxcConfinedChildRequest({ ...spec, dataOnlyDirectory,
-      grants: { ...spec.grants, readonly: [...spec.grants.readonly, dataOnlyDirectory] } });
+      grants: { ...spec.grants, readwrite: [...spec.grants.readwrite, dataOnlyDirectory] } });
     expect(request.filesystem).toEqual({
-      readonlyPaths: [...spec.grants.readonly, dataOnlyDirectory],
-      readwritePaths: spec.grants.readwrite,
+      readonlyPaths: spec.grants.readonly,
+      readwritePaths: [...spec.grants.readwrite, dataOnlyDirectory],
       deniedPaths: spec.grants.denied,
       clearPolicyOnExit: true,
     });
@@ -36,11 +36,13 @@ describe("per-holder native request", () => {
     ["readonly", "E:\\profile"],
     ["readonly", "E:\\profile\\mcp-data"],
     ["readonly", "E:\\profile\\mcp-data\\sibling"],
-    ["readwrite", "E:\\profile\\mcp-data\\own"],
+    ["readwrite", "E:\\profile"],
+    ["readwrite", "E:\\profile\\mcp-data"],
+    ["readwrite", "E:\\profile\\mcp-data\\sibling"],
   ] as const)("refuses overlapping %s policy for %s", (rank, path) => {
     const spec = input();
     const dataOnlyDirectory = "E:\\profile\\mcp-data\\own";
-    const grants = { ...spec.grants, readonly: [...spec.grants.readonly, dataOnlyDirectory] };
+    const grants = { ...spec.grants, readwrite: [...spec.grants.readwrite, dataOnlyDirectory] };
     const overlapping = { ...grants, [rank]: [...grants[rank], path] };
     expect(() => buildMxcConfinedChildRequest({ ...spec, dataOnlyDirectory, grants: overlapping })).toThrow(/marketplace data isolation/);
   });

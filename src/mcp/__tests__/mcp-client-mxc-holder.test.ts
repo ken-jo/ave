@@ -12,7 +12,7 @@ import * as programs from "../../shared/host-program-path.js";
 import * as routes from "../stdio-route.js";
 import * as jobs from "../../permissions/windows-extension-job.js";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { configureHostResources } from "../../main/host-resources.js";
@@ -1092,35 +1092,46 @@ describe("contained MCP stdio server", () => {
 });
 
 describe("MCP transport selection", () => {
-  it("grants a marketplace server its own data directory and no other server's", async () => {
-    const { mkdirSync, rmSync } = await import("node:fs");
-    const { join } = await import("node:path");
-    const { aveHome } = await import("../../shared/ave-home.js");
-    const own = join(aveHome(), "mcp-data", "fs");
-    const other = join(aveHome(), "mcp-data", "bob-server");
-    mkdirSync(own, { recursive: true });
-    mkdirSync(other, { recursive: true });
+  it.each(["win32", "darwin", "linux"] as const)("lets an isolated package write its own data folder and no other on %s", async platform => {
+    setProcessPlatform(platform);
+    const home = mkdtempSync(join(realpathSync.native(tmpdir()), "ave-mcp-data-"));
+    vi.stubEnv("AVE_HOME", home);
+    const own = join(home, "mcp-data", "fs");
+    const neighbour = join(home, "mcp-data", "bob-server");
+    mkdirSync(neighbour, { recursive: true });
+    state.holderSpawn.mockResolvedValue(containedServer(LEGACY_HANDSHAKE).holder);
+    const mcp = client({}, undefined, undefined, { ownerApprovedMcp: true, folders: { data: own } });
     try {
-      const payload = "C:\\ave\\mcp\\fs";
-      const server = containedServer(LEGACY_HANDSHAKE);
-      state.holderSpawn.mockResolvedValue(server.holder);
-      const mcp = client({ marketplacePayloadRoot: payload }, undefined, { root: payload, dataDirectory: own, digest: "fixture", assertCurrent: () => {} });
-      try {
-        await mcp.connect();
-        expect(state.holderSpawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-          allowRead: [payload, own],
-          ownedReadRoots: [payload, own],
-          dataOnlyDirectory: own,
-          allowWrite: ["C:\\ave\\mcp\\fs\\sandbox"],
-        }));
-      } finally {
-        await mcp.disconnect();
-      }
+      await mcp.connect();
+      const [input] = state.holderSpawn.mock.calls[0];
+      expect(input).toMatchObject({ allowRead: [], ownedReadRoots: [], allowWrite: ["C:\\ave\\mcp\\fs\\sandbox", own] });
+      expect(input.dataOnlyDirectory).toBe(platform === "win32" ? own : undefined);
+      expect(existsSync(own)).toBe(true);
     } finally {
-      rmSync(own, { recursive: true, force: true });
-      rmSync(other, { recursive: true, force: true });
+      await mcp.disconnect();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it.each([["darwin", "fs"], ["darwin", ""], ["linux", "fs"], ["linux", ""]] as const)(
+    "says why an isolated package does not start when its data folder is reached through a link on %s (mcp-data/%s)", async (platform, linked) => {
+      setProcessPlatform(platform);
+      const home = mkdtempSync(join(realpathSync.native(tmpdir()), "ave-mcp-data-"));
+      vi.stubEnv("AVE_HOME", home);
+      const outside = join(home, "outside");
+      mkdirSync(join(outside, "fs"), { recursive: true });
+      if (linked) mkdirSync(join(home, "mcp-data"));
+      symlinkSync(outside, join(home, "mcp-data", linked), "junction");
+      const mcp = client({}, undefined, undefined, { ownerApprovedMcp: true, folders: { data: join(home, "mcp-data", "fs") } });
+      try {
+        await expect(mcp.connect()).rejects.toThrow(/mcp-folder-linked: .*reached through a link/);
+        expect(state.holderSpawn).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
 
   it.each(["darwin", "linux"] as const)("never takes the container route on %s", async (platform) => {
     setProcessPlatform(platform);

@@ -213,15 +213,23 @@ const MCP_DATA_SERVER = [
   '    initialized = true;',
   '    result = { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: "data-fixture", version: "1" } };',
   '  } else if (notified && method === "tools/list") {',
-  '    result = { tools: [{ name: "probe", description: "Read fixture data", inputSchema: { type: "object", properties: { volumeRoots: { type: "array", items: { type: "string" } } }, required: ["volumeRoots"] } }] };',
+  '    result = { tools: [{ name: "probe", description: "Use fixture data", inputSchema: { type: "object", properties: { volumeRoots: { type: "array", items: { type: "string" } } }, required: ["volumeRoots"] } }] };',
   '  } else if (notified && method === "tools/call" && params?.name === "probe") {',
   '    const data = { own: fs.readFileSync(p.join(own, "known.txt"), "utf8") };',
   '    data.parentListDenied = denied(() => fs.readdirSync(p.dirname(own)));',
   '    data.siblingListDenied = denied(() => fs.readdirSync(sibling));',
   '    data.volumeListDenied = params.arguments.volumeRoots.map((root) => denied(() => fs.readdirSync(root)));',
   '    data.sibling = denied(() => fs.readFileSync(p.join(sibling, "known.txt")));',
-  '    data.create = denied(() => fs.writeFileSync(p.join(own, "new.txt"), "x"));',
-  '    data.modify = denied(() => fs.writeFileSync(p.join(own, "known.txt"), "x"));',
+  '    fs.writeFileSync(p.join(own, "new.txt"), "x");',
+  '    fs.writeFileSync(p.join(own, "known.txt"), "changed");',
+  '    data.siblingWrite = denied(() => fs.writeFileSync(p.join(sibling, "new.txt"), "x"));',
+  '    data.parentWrite = denied(() => fs.writeFileSync(p.join(p.dirname(own), "new.txt"), "x"));',
+  '    data.programWrite = denied(() => fs.writeFileSync(p.join(__dirname, "new.txt"), "x"));',
+  '    data.linkRead = denied(() => fs.readFileSync(p.join(own, "link", "known.txt")));',
+  '    data.linkWrite = denied(() => fs.writeFileSync(p.join(own, "link", "new.txt"), "x"));',
+  '    fs.symlinkSync(sibling, p.join(own, "late"), "junction");',
+  '    data.lateLinkRead = denied(() => fs.readFileSync(p.join(own, "late", "known.txt")));',
+  '    data.lateLinkWrite = denied(() => fs.writeFileSync(p.join(own, "late", "new.txt"), "x"));',
   '    result = { content: [{ type: "text", text: JSON.stringify(data) }] };',
   '  }',
   '  const reply = result ? { result } : { error: { code: -32601, message: "Method not found" } };',
@@ -1034,6 +1042,7 @@ writeFileSync(join(process.env.PLUGIN_DATA, "result.json"), JSON.stringify({
       for (const directory of [own, sibling, payload, sandboxRoot]) mkdirSync(directory, { recursive: true });
       writeFileSync(join(own, "known.txt"), "own data");
       writeFileSync(join(sibling, "known.txt"), "sibling data");
+      symlinkSync(sibling, join(own, "link"), "junction");
       const entry = join(payload, "entry.cjs");
       writeFileSync(entry, MCP_DATA_SERVER);
       const command = fixture.executable;
@@ -1059,7 +1068,7 @@ writeFileSync(join(process.env.PLUGIN_DATA, "result.json"), JSON.stringify({
       const approval = stdioApproval(id, command);
       client = new McpClient(config, governanceWithPolicy(buildPolicy([approval])), new ToolRegistry(), unusedNetworkFetch,
         undefined, undefined, undefined, undefined, undefined,
-        { root: payload, dataDirectory: own, digest: "fixture", assertCurrent: () => {} });
+        { root: payload, digest: "fixture", assertCurrent: () => {} }, undefined, undefined, { ownerApprovedMcp: false, folders: { data: own } });
       trace?.mark("mcp-connect");
       await client.connect();
       trace?.mark("mcp-connected");
@@ -1073,8 +1082,8 @@ writeFileSync(join(process.env.PLUGIN_DATA, "result.json"), JSON.stringify({
       const [request, { dataHold }] = launch;
       const owned = await result.value;
       expect(owned.startEvidence?.requestDigest).toBe(mxcRequestDigest(request));
-      expect(request.filesystem?.readonlyPaths).toContain(own);
-      expect(request.filesystem?.readonlyPaths).not.toContain(sibling);
+      expect(request.filesystem?.readwritePaths).toContain(own);
+      expect(request.filesystem?.readwritePaths).not.toContain(sibling);
       expect(request.containment).toStrictEqual({ type: "processcontainer", config: { filesystem: { enumeratePaths: [] } } });
       const volumeRoots = [...new Set([
         parent, sibling, command,
@@ -1096,10 +1105,12 @@ writeFileSync(join(process.env.PLUGIN_DATA, "result.json"), JSON.stringify({
       trace?.mark("mcp-reply");
       expect(JSON.parse(output.text)).toEqual({
         own: "own data", parentListDenied: true, siblingListDenied: true,
-        volumeListDenied: volumeRoots.map(() => true), sibling: true, create: true, modify: true,
+        volumeListDenied: volumeRoots.map(() => true), sibling: true,
+        siblingWrite: true, parentWrite: true, programWrite: true, linkRead: true, linkWrite: true, lateLinkRead: true, lateLinkWrite: true,
       });
       expect(readFileSync(join(sibling, "known.txt"), "utf8")).toBe("sibling data");
-      expect(readFileSync(join(own, "known.txt"), "utf8")).toBe("own data");
+      expect(readdirSync(sibling)).toEqual(["known.txt"]);
+      expect(readFileSync(join(own, "known.txt"), "utf8")).toBe("changed");
       expect(existsSync(join(own, "new.txt"))).toBe(false);
       trace?.mark("mcp-disconnect");
       await client.disconnect(true);
@@ -1167,10 +1178,10 @@ writeFileSync(join(process.env.PLUGIN_DATA, "result.json"), JSON.stringify({
           sealed();
           throw new Error("A refused launch crossed the creation gate");
         });
-        const reads = scenario === "overlap" ? [payload, own, parent] : [payload, own];
+        const reads = scenario === "overlap" ? [payload, parent] : [payload];
         const launch = spawnMxcBundledHolder({
           label: "mcp:data-boundary", command, args: [entry, own, sibling], baseEnv, holderEnv: {},
-          allowRead: reads, ownedReadRoots: reads, dataOnlyDirectory: own, allowWrite: [],
+          allowRead: reads, ownedReadRoots: reads, dataOnlyDirectory: own, allowWrite: [own],
           egressOwner: { kind: "worker", role: "mcp-server", pluginId: undefined, instanceId: "data-boundary" },
         });
         await expect(launch).rejects.toThrow(/Marketplace data directory|marketplace data isolation/);

@@ -16,14 +16,15 @@ import { PluginArtifactStore } from "../../plugins/plugin-artifact-store.js";
 import type { McpManager } from "../mcp-manager.js";
 import type { McpServerConfig } from "../types.js";
 
-const { connected } = vi.hoisted(() => ({ connected: [] as McpServerConfig[] }));
+const { connected, folders } = vi.hoisted(() => ({ connected: [] as McpServerConfig[], folders: [] as unknown[] }));
 vi.mock("../mcp-client.js", () => ({
   McpClient: class {
     private status = "disconnected";
-    async connect() { this.status = "connected"; connected.push(this.config); }
+    async connect() { this.status = "connected"; connected.push(this.config); folders.push(this.options[11]?.folders); }
     async disconnect() { this.status = "disconnected"; }
     setPublicationTargets() {}
-    constructor(private readonly config: McpServerConfig) { this.isStdio = config.transport === "stdio"; }
+    private readonly options: ({ folders?: unknown } | undefined)[];
+    constructor(private readonly config: McpServerConfig, ...options: ({ folders?: unknown } | undefined)[]) { this.options = options; this.isStdio = config.transport === "stdio"; }
     readonly isStdio: boolean;
     getState() { return { id: this.config.id, status: this.status, registeredTools: [] }; }
   },
@@ -46,6 +47,7 @@ let close = () => {};
 beforeEach(async () => {
   stored.clear();
   connected.length = 0;
+  folders.length = 0;
   root = await mkdtemp(join(tmpdir(), "ave-mcp-update-"));
   if (process.platform === "win32") ({ home, close } = bootWindowsHomeDriftFixture(root));
   else {
@@ -122,6 +124,18 @@ it.each(choices.flatMap(([choice, saved]) => replacements.map(([what, version]) 
     expect((await manager.getManagementState()).servers.notes).toMatchObject({ trusted: true });
     expect(connected.every((config) => config.sandboxEnabled === saved)).toBe(true);
   });
+
+it("hands the start of a package without own files its data folder, and none once a person rewrote that start", async () => {
+  const { manager, installer } = open();
+  await installer.installUnbound("notes", { transport: "stdio", command: process.execPath, args: ["notes.js", "--db", "$DATA_DIR/notes.db"] });
+  await choose(manager, "on");
+  expect(folders.at(-1)).toEqual({ data: join(home, "mcp-data", "notes") });
+  await manager.removeConfig("notes");
+  await manager.addConfig({ id: "notes", transport: "stdio", command: process.execPath, args: ["mine.js"], auth: "none" });
+  await choose(manager, "on");
+  expect(connected.at(-1)?.args).toEqual(["mine.js"]);
+  expect(folders.at(-1)).toBeUndefined();
+});
 
 it("leaves an inherited choice inherited across an update", async () => {
   const { manager, installer } = open();

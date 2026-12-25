@@ -325,7 +325,6 @@ class McpInstalledFilesError extends Error {
 
 export interface VerifiedMcpPackage {
   readonly root: string;
-  readonly dataDirectory: string;
   readonly digest: string;
   readonly assertCurrent: () => void;
 }
@@ -363,7 +362,7 @@ export async function verifyInstalledMcpFiles(
       assertSelectedTreeDigest(serverId, installDir, digest);
       assertSelectedTreeEntries(serverId, readdirSync(installDir));
     };
-    return { root: installDir, dataDirectory: join(home, "mcp-data", assertSafeArtifactSlug(record.name)), digest, assertCurrent };
+    return { root: installDir, digest, assertCurrent };
   }
   let installDir: string;
   try { installDir = join(root, assertSafeArtifactSlug(serverId)); }
@@ -399,6 +398,28 @@ export async function verifyInstalledMcpFiles(
   try { actual = readAveHomeTreeDigestSync(serverFiles); }
   catch (error) { throw new McpInstalledFilesError(serverId, `its files cannot be verified (${(error as Error).message})`); }
   if (actual !== expected && actual !== installingTrees.get(serverId)) throw new McpInstalledFilesError(serverId, "its files changed after install; reinstall it");
+}
+
+export interface InstalledMcpFolders {
+  /** The package's own `$DATA_DIR`. */
+  readonly data: string;
+}
+
+/** The folders of a server the marketplace installed. The install record must describe the very start in `config`: a server added
+ * by hand has none, also under the name of a package that is still recorded. */
+export async function installedMcpFolders(home: string, config: McpServerConfig, selected?: McpSelection): Promise<InstalledMcpFolders | undefined> {
+  if (config.transport !== "stdio") return;
+  // `verifyInstalledMcpFiles` already bound a selected record to this launch.
+  if (selected) return selected.packages[config.id] && { data: join(home, "mcp-data", assertSafeArtifactSlug(config.id)) };
+  const recordsPath = legacyMcpRecordsPath(home);
+  const input = await readAveHomeInput(recordsPath);
+  if (input.status !== "trusted") return;
+  const record = parseRecords(input.bytes.toString("utf8"), recordsPath).find(({ name }) => name === config.id);
+  if (!record) return;
+  const dataDir = join(home, "mcp-data", record.name);
+  const installed = mcpRuntimeConfig(record.name, record.runtime, { installDir: join(home, "mcp", record.name), dataDir, nodePath: hostExecutable() });
+  return installed.transport === "stdio" && isDeepStrictEqual([config.command, config.args ?? []], [installed.command, installed.args ?? []])
+    ? { data: dataDir } : undefined;
 }
 
 async function assertSelectedTree(serverId: string, installDir: string, expected: string | null | undefined): Promise<void> {

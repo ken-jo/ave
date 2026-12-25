@@ -15,7 +15,7 @@ import { publishWithLocalPolicy } from "../marketplace/content/local-content-ori
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { assertInstalledMcpFilesIntact, prepareLegacyMcpPackages, retireLegacyMcpRecords, verifyInstalledMcpFiles } from "../marketplace/app/mcp-installer.js";
+import { assertInstalledMcpFilesIntact, installedMcpFolders, prepareLegacyMcpPackages, retireLegacyMcpRecords, verifyInstalledMcpFiles } from "../marketplace/app/mcp-installer.js";
 import { isCommittedAtomicWriteError } from "../lib/atomic-file.js";
 import { join } from "node:path";
 import { assertAveHomeInputWritable, isWindowsAveHomeAuthorityPath, readAveHomeInput, readAveHomeInputSync } from "../shared/ave-home-trust.js";
@@ -841,6 +841,7 @@ export class McpManager {
       ? await verifyInstalledMcpFiles(aveHome(), config.id, windowsSelection ? config : undefined, this.configPath, selected).catch(refuse)
       : undefined;
     const marketplacePayloadRoot = marketplacePackage?.root;
+    const folders = await installedMcpFolders(aveHome(), config, selected).catch(refuse);
     this.blockedSites.delete(config.id);
     const receipt = config.sandboxEnabled === true ? readMcpAccess(storedTrust) : undefined;
     if (receipt && receipt.installation !== (marketplacePackage?.digest ?? "")) {
@@ -926,7 +927,7 @@ export class McpManager {
         onClose: () => { void this.processes.retire(client).catch(() => undefined); },
       } : undefined,
       undefined,
-      config.transport === "stdio" ? { access, ownerApprovedMcp } : undefined,
+      config.transport === "stdio" ? { access, ownerApprovedMcp, folders } : undefined,
     );
     if (epoch !== this.oauthEpoch(config.id) || this.clients.get(config.id) !== existing) throw new Error("MCP connection retired");
     this.processes.reserve(client, config);

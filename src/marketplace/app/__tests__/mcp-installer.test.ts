@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpServerConfig } from "../../../mcp/types.js";
 import { PluginArtifactStore } from "../../../plugins/plugin-artifact-store.js";
 import type { ResolvedMcpServer } from "../../resolve/mcp.js";
-import { assertInstalledMcpFilesIntact, McpInstaller, mcpInstallOrigins } from "../mcp-installer.js";
+import { assertInstalledMcpFilesIntact, installedMcpFolders, McpInstaller, mcpInstallOrigins } from "../mcp-installer.js";
 import { setAppRelaunchRequested } from "../../../main/app-relaunch-state.js";
 import { AveHomeConfigurationRefusedWriteError, WindowsAveHomeDaclRefusedError } from "../../../shared/ave-home.js";
 import { hasMarketplaceInstallInFlight } from "../install-lifecycle.js";
@@ -236,6 +236,21 @@ describe("McpInstaller", () => {
     expect(await installer.list()).toEqual([{ kind: "mcp", name: "notes", version: "1.0.0", sourceId: "acme", originCommit: SNAPSHOT }]);
     expect(await mcpInstallOrigins(recordsPath())()).toEqual([{ kind: "mcp", name: "notes", sourceId: "acme", commit: SNAPSHOT }]);
   });
+
+  it.each([["with its own files", { files: serverZip("#!/bin/sh\n") }], ["started by npx", {}]])(
+    "names the data folder of an installed package %s, and of no other server", async (_kind, options) => {
+      await installer.install(resolved("1.0.0", options), { switchSource: false });
+      const config = manager.configs.get("notes");
+      if (!config) throw new Error("not installed");
+      const data = join(home, "mcp-data", "notes");
+      await expect(installedMcpFolders(home, config)).resolves.toMatchObject({ data });
+      // Added by hand: under another name, then under the package's name while its record is still there, then after its removal.
+      await expect(installedMcpFolders(home, { ...config, id: "mine" })).resolves.toBeUndefined();
+      await expect(installedMcpFolders(home, { id: "notes", transport: "stdio", command: "node", args: ["mine.js"] })).resolves.toBeUndefined();
+      await installer.uninstall("notes", { removeData: false });
+      expect(existsSync(data)).toBe(true);
+      await expect(installedMcpFolders(home, config)).resolves.toBeUndefined();
+    });
 
   it("refuses to mark executable a zip entry that extraction did not write as named, and registers nothing", async () => {
     const installDir = join(home, "mcp", "notes");
