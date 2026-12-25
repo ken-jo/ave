@@ -245,5 +245,33 @@
     "packageName": "@xterm/addon-search",
     "noticeFile": "xterm-addon-search-LICENSE",
     "sha256": "689ceb10716bd7a87a804c14951d7c2b818cbd60aab83d540902470ce3b13444"
+  },
+  {
+    "packageName": "mermaid",
+    "version": "13.0.0",
+    "source": "LICENSE",
+    "noticeFile": "mermaid-LICENSE",
+    "sha256": "15df3015b013b1cf80d70fcc108c59d5acb281dac7571379dc45c4e4e5be4aaf"
+  },
+  {
+    "packageName": "mermaid",
+    "version": "13.0.0",
+    "source": "THIRD_PARTY_NOTICES",
+    "noticeFile": "mermaid-THIRD_PARTY_NOTICES",
+    "sha256": "8cdcbe70c9eff247bebb673f13dd0042c7e4fc8e299b9ec34315bd9f3f201b86"
+  },
+  {
+    "packageName": "@mermaid-js/plugin-math",
+    "version": "13.0.0",
+    "source": "LICENSE",
+    "noticeFile": "mermaid-plugin-math-LICENSE",
+    "sha256": "15df3015b013b1cf80d70fcc108c59d5acb281dac7571379dc45c4e4e5be4aaf"
+  },
+  {
+    "packageName": "@mermaid-js/plugin-math",
+    "version": "13.0.0",
+    "source": "THIRD_PARTY_NOTICES",
+    "noticeFile": "mermaid-plugin-math-THIRD_PARTY_NOTICES",
+    "sha256": "48e68b017d98cabe9e6b047cee8fc4e3b09905e1119de459e281583200112f35"
   }
 ]
