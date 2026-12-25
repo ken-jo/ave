@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { setupCommittedAveHome } from "../../../__tests__/support/committed-ave-home.js";
 import { createBootHostFixture } from "../../../__tests__/support/host-runtime.js";
 import { unusedNetworkFetch } from "../../../__tests__/support/network-fetch-stubs.js";
@@ -14,11 +14,14 @@ import { ConversationLoop } from "../../../engine/conversation-loop.js";
 import type { ProviderConfig } from "../../../engine/llm/types.js";
 import { mutateMarketplaceProviderPresets } from "../../../ipc/domains/settings.js";
 import type { IpcDeps } from "../../../ipc/types.js";
+import { MemoryCaptureService } from "../../../memory/memory-capture-service.js";
+import { MemoryReviewerService } from "../../../memory/memory-reviewer-service.js";
 import { PermissionManager } from "../../../permissions/permission-manager.js";
 import { makeRiskClassifierContext } from "../../../permissions/__tests__/test-helpers.js";
 import { marketplaceProviderPresetSecretKey } from "../../../shared/marketplace-package-assets.js";
 import { ToolRegistry } from "../../../tools/registry.js";
 import type { BootContext } from "../../context.js";
+import { createCallLlm } from "../../conversation.js";
 import { wireReviewerAndPermissions } from "../reviewer-permission-wiring.js";
 
 const sent = vi.hoisted((): Array<{ baseUrl: string | undefined; apiKey: string }> => []);
@@ -87,7 +90,8 @@ async function startReviewer(settingsService: SettingsService) {
   await wireReviewerAndPermissions(context);
   const review = async () => {
     sent.length = 0;
-    const classifier = setReviewer.mock.lastCall![0].classifier;
+    const classifier = setReviewer.mock.lastCall?.[0].classifier;
+    assert(classifier);
     // The stand-in's answer is no verdict; only what was sent counts here.
     await Promise.resolve().then(() => classifier.classify(makeRiskClassifierContext({
       toolName: "bash", source: "builtin", category: "shell", pathFields: [], finalInput: { command: "make deploy" },
@@ -144,4 +148,42 @@ it("new turns and newly started runs do not use a removed provider, and an open 
 
   await install(deps);
   expect(await ask(group)).toMatchObject({ baseUrl: PRESET.baseUrl });
+});
+
+it("a finished turn's automatic memory note goes to no other provider after a removal, queued before it or made after a restart", async () => {
+  const { settingsService, remove } = await selectedProvider();
+  // Another provider is connected and could answer.
+  await settingsService.setSecret("llm.apiKey.openai", "other-key");
+  await settingsService.patch({ llm: { vendors: { openai: { model: "gpt-4o-mini" } } } });
+  const start = async (settings: SettingsService) => {
+    const loop = new ConversationLoop(makeConversationLoopDeps({ settingsService: settings, toolRegistry: new ToolRegistry() }));
+    await loop.refreshProvider();
+    const reviewer = new MemoryReviewerService({ resolveActiveChatOneShot: () => createCallLlm(loop) });
+    const saveMemory = vi.fn();
+    const capture = new MemoryCaptureService({
+      memoryManager: { saveMemory }, notices: { saved: vi.fn(), skipped: vi.fn() }, memoryReviewer: reviewer, sessionStore: "main",
+    });
+    const finishTurn = (input: string) => capture.enqueueAutomatic({
+      sessionId: "conversation", input, inputOrigin: "user-keyboard", stopReason: "end_turn",
+    });
+    return { loop, reviewer, capture, finishTurn, saveMemory };
+  };
+  const { loop, capture, finishTurn, saveMemory } = await start(settingsService);
+  finishTurn("I prefer short answers.");
+  await capture.runOnIdle();
+  expect(sent).toEqual([{ baseUrl: PRESET.baseUrl, apiKey: "fixture-key" }]);
+
+  sent.length = 0;
+  finishTurn("I work in the mornings.");
+  await remove({ conversationLoop: loop });
+  await capture.runOnIdle();
+  expect(sent).toEqual([]);
+  expect(saveMemory).not.toHaveBeenCalled();
+
+  const restarted = await start(new SettingsService({ userDataPath: dir, encryption: repairTestEncryption }));
+  restarted.finishTurn("I like green tea.");
+  await restarted.capture.runOnIdle();
+  // Skill lessons are the memory work that waits on disk and is reviewed again after a start.
+  await expect(restarted.reviewer.review("skill-improvement", "{}")).rejects.toThrow();
+  expect(sent).toEqual([]);
 });
