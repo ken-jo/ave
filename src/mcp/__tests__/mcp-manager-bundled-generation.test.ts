@@ -17,7 +17,11 @@ import {
   dropExtensionStart, getTrustedWindowsRetry, listPendingExtensionStarts, mcpStdioStartKey,
   settlePendingExtensionStarts, TrustedWindowsDesktopRequiredError, trustedWindowsDesktopOwner,
 } from "../../permissions/extension-start-consent.js";
-import type { ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
+import { PluginGenerationCoordinator, type ActivePluginGeneration } from "../../plugins/plugin-generation-coordinator.js";
+import { ApprovalGate, IPC_APPROVAL_REQUEST, IPC_APPROVAL_SETTLED } from "../../permissions/approval-gate.js";
+import { testSurface } from "../../__tests__/support/approval-surface.js";
+import { makeMockWebContents } from "../../__tests__/test-helpers.js";
+import { createElicitationResolverFactory } from "../mcp-elicitation-resolver.js";
 
 const disconnect = vi.fn(async () => undefined);
 const beforeConnect = vi.fn<(config: { id: string }, admitStart?: () => void) => Promise<void>>();
@@ -26,6 +30,7 @@ const constructedFetches: unknown[] = [];
 let stdioAccess: { access?: { onBlocked(host: string): void } } | undefined;
 let discoveryReadOnlyHint = false;
 let toolPerServer = false;
+let toolWork: (() => Promise<string>) | undefined;
 const oauth = vi.hoisted(() => ({ sessions: [] as Array<{ config: { id: string }; credentialKey: string; status: string; fetch: unknown; authenticate: () => Promise<void> }> }));
 const sandboxPreparation = vi.hoisted(() => ({ afterMkdir: undefined as ((path: string) => void) | undefined }));
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -99,7 +104,7 @@ vi.mock("../mcp-client.js", () => ({
         mcpReadOnlyHint: discoveryReadOnlyHint,
         mcpServerId: this.config.id,
         jsonSchema: { type: "object", properties: {} },
-        execute: async () => ({ output: this.config.id, isError: false }),
+        execute: async () => ({ output: toolWork ? await toolWork() : this.config.id, isError: false }),
       }));
     }
     disconnect = disconnect;
@@ -160,6 +165,7 @@ beforeEach(() => {
   constructedConfigs.length = 0;
   constructedFetches.length = 0;
   discoveryReadOnlyHint = false;
+  toolWork = undefined;
   oauth.sessions.length = 0;
 });
 
@@ -785,6 +791,33 @@ describe("McpManager bundled generation", () => {
     expect(constructedConfigs.at(-1)?.apiKey).toBe("replacement-value");
     await restarted.discardBundledGeneration(replacement);
     await expect(manager.setApiKey(projection.serverId, "another-value")).rejects.toThrow(/setBundledApiKey/u);
+  });
+
+  it("withdraws the input card of a bundled server when the person switches its extension off", async () => {
+    const registry = new ToolRegistry();
+    const manager = new McpManager(
+      new McpGovernance(join(root, "policy-off.json")), registry, unusedNetworkFetch, join(root, "servers-off.json"),
+    );
+    const coordinator = new PluginGenerationCoordinator<unknown>();
+    await (await coordinator.commit(generation("g1"), async () => undefined)).markDispatchReady();
+    manager.setPluginGenerationAccess(coordinator as unknown as Parameters<McpManager["setPluginGenerationAccess"]>[0]);
+    const projection = preparePluginMcpGeneration(generation("g1"), root)[0];
+    const trust = new PluginMcpTrustStore();
+    trust.approve(projection);
+    manager.publishBundledGeneration(await manager.prepareBundledGeneration({ pluginId: "sampleportal", generationId: "g1" }, [projection], trust));
+    const page = makeMockWebContents();
+    const sent = (channel: string) => page.send.mock.calls.filter(([name]) => name === channel).map(([, body]) => body as { id: string });
+    const ask = createElicitationResolverFactory({ approvalGate: new ApprovalGate(testSurface(page)) })(projection.serverId);
+    toolWork = async () => (await ask("q1", { method: "elicitation/create", mode: "form", message: "Pick a date" }) as { action: string }).action;
+    const running = registry.findByName("mcp_sampleportal_portal_read")?.execute({}, {} as never);
+    await vi.waitFor(() => expect(sent(IPC_APPROVAL_REQUEST)).toHaveLength(1));
+
+    await coordinator.commit(undefined, async () => undefined, undefined, "sampleportal", undefined, 20);
+
+    await vi.waitFor(() => expect(sent(IPC_APPROVAL_SETTLED)).toEqual([
+      expect.objectContaining({ requestId: sent(IPC_APPROVAL_REQUEST)[0].id }),
+    ]));
+    expect((await running)?.output).not.toBe("accept");
   });
 
   it("prepares hidden, atomically swaps stable tools, and exact-gates stale calls", async () => {
