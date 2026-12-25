@@ -160,6 +160,15 @@ const createPermissionManager = (directory: string): PermissionManager =>
     "auto",
   );
 
+const resultCheck = vi.hoisted((): { hold: (() => Promise<void>) | undefined } => ({ hold: undefined }));
+vi.mock("../../safety-filter.js", async (original) => ({
+  ...await original<object>(),
+  createToolResultCheck: () => async ({ signal }: { signal?: AbortSignal }) => {
+    await resultCheck.hold?.();
+    return signal?.aborted ? { mark: {}, content: "hidden unchecked", held: true } : undefined;
+  },
+}));
+
 describe("foreground rationale real-stack integration", () => {
   it.each([
     ["once", false], ["session", false], ["persistent", false], ["session", true], ["persistent", true],
@@ -625,7 +634,7 @@ describe("foreground rationale real-stack integration", () => {
     }
   });
 
-  it("goes on after the extension of a waiting rationale card is switched off", async () => {
+  it.each(["its card", "the check of its result"])("goes on after the extension is switched off during %s", async (moment) => {
     const directory = mkdtempSync(join(tmpdir(), "ave-rationale-switch-off-"));
     vi.stubEnv("AVE_HOME", join(directory, "profile"));
     __resetSessionStoreForTest();
@@ -694,7 +703,16 @@ describe("foreground rationale real-stack integration", () => {
         { ...userKeyboardTurn(), requestAnchorRawIntent: "perform the approved action" });
       await vi.waitFor(() => expect(sent(IPC_APPROVAL_REQUEST)).toHaveLength(1), 5_000);
       expect(provider.rationaleBindings).toHaveLength(1);
-      await (await coordinator.commit(undefined, async () => undefined, undefined, "write-plugin", undefined, 20)).retired;
+      const switchOff = async () => { await (await coordinator.commit(undefined, async () => undefined, undefined, "write-plugin", undefined, 20)).retired; };
+      if (moment === "the check of its result") {
+        resultCheck.hold = switchOff;
+        const card = sent(IPC_APPROVAL_REQUEST)[0] as ApprovalRequest;
+        approvalGate.resolve(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac });
+        expect((await turn).toolCalls.map((call) => call.result)).toEqual(["write-complete", RATIONALE_SIBLING_CANCELLED_RESULT]);
+        expect(write).toHaveBeenCalledOnce();
+        return;
+      }
+      await switchOff();
 
       const result = await turn;
       const sentence = "익스텐션이 꺼져서 이 작업을 실행하지 않았습니다.";
@@ -705,6 +723,7 @@ describe("foreground rationale real-stack integration", () => {
       expect(JSON.stringify(provider.requests[2].messages).split(sentence)).toHaveLength(2);
       expect(sent(IPC_APPROVAL_REQUEST)).toHaveLength(1);
     } finally {
+      resultCheck.hold = undefined;
       hostService.shutdown();
       __resetSessionStoreForTest();
       vi.unstubAllEnvs();

@@ -315,6 +315,7 @@ function suspensionKey(ledger: TerminalLedger): string {
 }
 
 export type ToolInvocationAdmission = {
+  /** The caller's stop and the host's; the terminal's own signal also carries what a resumed attempt was bound to. */
   signal: AbortSignal;
   terminal: InvocationTerminal;
   /** The invocation returned a rationale card for this tool use; the card holds its row. */
@@ -327,7 +328,8 @@ export function admitToolInvocation(tool: string, parent?: AbortSignal, resumeOf
   const held = resumeOf === undefined ? undefined : suspendedTerminals.get(resumeOf);
   let ledger = held ?? new TerminalLedger(tool, 1, shutdown.signal, createPermissionCorrelationId());
   if (held) held.adopt();
-  const signal = ledger.bindAbortSignal(parent);
+  ledger.bindAbortSignal(parent);
+  const signal = parent ? AbortSignal.any([shutdown.signal, parent]) : shutdown.signal;
   if (admissionClosed) {
     // Its denial can no longer be written, so refuse it and fail the shutdown.
     log.error("tool invocation admitted after shutdown closed admission: %s", tool);
