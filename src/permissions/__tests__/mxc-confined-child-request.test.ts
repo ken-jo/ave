@@ -36,6 +36,7 @@ describe("per-holder native request", () => {
     ["readonly", "E:\\profile"],
     ["readonly", "E:\\profile\\mcp-data"],
     ["readonly", "E:\\profile\\mcp-data\\sibling"],
+    ["readonly", "E:\\profile\\mcp-data\\own"],
     ["readwrite", "E:\\profile"],
     ["readwrite", "E:\\profile\\mcp-data"],
     ["readwrite", "E:\\profile\\mcp-data\\sibling"],

@@ -1114,6 +1114,27 @@ describe("MCP transport selection", () => {
     }
   });
 
+  it("keeps a Windows package's own files read-only beside its writable data folder", async () => {
+    const home = mkdtempSync(join(realpathSync.native(tmpdir()), "ave-mcp-data-"));
+    vi.stubEnv("AVE_HOME", home);
+    const program = join(home, "mcp", "payload");
+    const data = join(home, "mcp-data", "fs");
+    mkdirSync(program, { recursive: true });
+    state.holderSpawn.mockResolvedValue(containedServer(LEGACY_HANDSHAKE).holder);
+    const mcp = client({ marketplacePayloadRoot: program }, undefined, { root: program, digest: "tree", assertCurrent: () => {} },
+      { ownerApprovedMcp: true, folders: { data } });
+    try {
+      await mcp.connect();
+      expect(state.holderSpawn.mock.calls[0]?.[0]).toMatchObject({
+        allowRead: [program], ownedReadRoots: [program], allowWrite: ["C:\\ave\\mcp\\fs\\sandbox", data], dataOnlyDirectory: data,
+      });
+    } finally {
+      await mcp.disconnect();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it.each(["darwin", "linux"] as const)("lets an isolated package read its own program folder and write nothing there on %s", async platform => {
     setProcessPlatform(platform);
     const home = mkdtempSync(join(realpathSync.native(tmpdir()), "ave-mcp-program-"));

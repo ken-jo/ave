@@ -127,14 +127,21 @@ it.each(choices.flatMap(([choice, saved]) => replacements.map(([what, version]) 
 
 it("hands the start of a package without own files its data folder, and none once a person rewrote that start", async () => {
   const { manager, installer } = open();
-  await installer.installUnbound("notes", { transport: "stdio", command: process.execPath, args: ["notes.js", "--db", "$DATA_DIR/notes.db"] });
+  const run = release("1.0.0", "a");
+  await installer.install({ ...run, packageFiles: null, runtime: { transport: "stdio", command: process.execPath, args: ["notes.js", "$DATA_DIR/notes.db"] } },
+    { switchSource: false });
   await choose(manager, "on");
-  expect(folders.at(-1)).toEqual({ data: join(home, "mcp-data", "notes") });
-  await manager.removeConfig("notes");
-  await manager.addConfig({ id: "notes", transport: "stdio", command: process.execPath, args: ["mine.js"], auth: "none" });
-  await choose(manager, "on");
-  expect(connected.at(-1)?.args).toEqual(["mine.js"]);
-  expect(folders.at(-1)).toBeUndefined();
+  expect(folders).toEqual([{ data: join(home, "mcp-data", "notes") }]);
+  const path = join(home, "mcp", "servers.json");
+  const file = JSON.parse(await readFile(path, "utf8"));
+  file.servers[0] = { ...file.servers[0], args: ["mine.js"] };
+  await writeAuthorityFileAtomicAtPath(path, JSON.stringify(file));
+  folders.length = 0;
+  const rewritten = choose(open().manager, "on");
+  // Windows binds the start to its record and refuses it. macOS and Linux start it as a server added by hand.
+  if (process.platform === "win32") await expect(rewritten).rejects.toThrow("Server package changed");
+  else await rewritten;
+  expect(folders).toEqual(process.platform === "win32" ? [] : [undefined]);
 });
 
 it("leaves an inherited choice inherited across an update", async () => {
