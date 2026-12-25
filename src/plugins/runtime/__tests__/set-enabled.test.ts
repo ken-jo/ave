@@ -16,6 +16,11 @@ import { SkillStore } from "../../../main/skill-store.js";
 import { PersonaPromptStore } from "../../../main/persona-prompt-store.js";
 import { ScriptHookManager } from "../../../hooks/script-hook-manager.js";
 import { withPluginInstallLock } from "../../install-lifecycle.js";
+import { ApprovalGate, IPC_APPROVAL_SETTLED, type ApprovalRequest } from "../../../permissions/approval-gate.js";
+import { enforceMutatingEffects, runWithEffectGateContext } from "../../../permissions/effect-enforcement.js";
+import { PermissionManager } from "../../../permissions/permission-manager.js";
+import { testSurface } from "../../../__tests__/support/approval-surface.js";
+import * as permissionLog from "../../../lib/permission-log.js";
 import {
   buildInstallReceipt,
   installReceiptPath,
@@ -726,6 +731,105 @@ export default async function createPlugin() {
       ...(failRetirement ? { installFailureMessage: expect.stringContaining("unconfirmed; retry") } : {}),
     });
     expect(stoppedCard?.stopping).toBeUndefined();
+  });
+
+  describe("a card whose tool has already returned", () => {
+    const ALERTING = `export default async function createPlugin({ hostApi }) {
+  return { handlers: {
+    se_ping: async () => "pong", other_ping: async () => "pong",
+    se_raise: async () => { hostApi.raiseAlert({ kind: "reply", key: "se" }).catch(() => {}); return "returned"; },
+    other_raise: async () => { hostApi.raiseAlert({ kind: "reply", key: "other" }).catch(() => {}); return "returned"; },
+  }, start: async () => {}, stop: async () => {} };
+}`;
+
+    async function installAlerting(id: string, prefix: string) {
+      const pluginDir = join(installedDir, id);
+      await mkdir(pluginDir, { recursive: true });
+      await writeFile(join(pluginDir, "entry.mjs"), ALERTING, "utf-8");
+      await writeFile(join(pluginDir, "plugin.json"), JSON.stringify(servedAgentPluginsDocument({
+        id, name: id, version: "1.0.0", entry: "entry.mjs", description: "alerting test",
+        tools: ["ping", "raise"].map(name => ({
+          name: `${prefix}_${name}`, description: `${prefix}_${name} tool`, inputSchema: { type: "object", properties: {} },
+        })),
+      })), "utf-8");
+      const { receipt } = await buildInstallReceipt(pluginDir, {
+        pluginId: id, version: "1.0.0", installSource: "marketplace", artifactSha256: "a".repeat(64),
+        signerKeyId: "prod-v1", files: ["entry.mjs", "plugin.json"], installedAt: new Date(0).toISOString(),
+      });
+      await writeInstallReceipt(testDir, receipt);
+      return { id, manifestPath: join(pluginDir, "plugin.json"), enabled: true };
+    }
+
+    it("goes with its extension's process and with nothing else", async () => {
+      const plugins = [await installAlerting("se-plugin", "se"), await installAlerting("other-plugin", "other")];
+      await writeFile(registryPath, JSON.stringify({ version: 1, plugins }), "utf-8");
+      const desk = { isDestroyed: () => false, send: vi.fn() };
+      const remote = { isDestroyed: () => false, send: vi.fn() };
+      let surface = testSurface(desk);
+      const gate = new ApprovalGate(() => surface);
+      const settled: string[] = [];
+      gate.observePending({ onPending: () => undefined, onSettled: requestId => { settled.push(requestId); } });
+      const rules = join(testDir, "permissions.json");
+      const permissionManager = new PermissionManager(rules);
+      permissionManager.setMode("strict");
+      const savedRules = await readFile(rules, "utf-8").catch(() => undefined);
+      const raised = vi.fn(async () => ({ status: "raised" as const, alertId: "alert",
+        delivered: { card: true, osNotification: false, toast: false } }));
+      const refusals = vi.fn();
+      const runtime = makeTestPluginRuntime({ rootDir: testDir, registryPath, pluginsRoot: installedDir }, {
+        installReceiptCacheRoot: testDir,
+        createHostApi: (pluginId, manifest, dataDir, incarnation) => {
+          const guarded = enforceMutatingEffects({ raiseAlert: raised }, {
+            pluginId, approvalGate: gate, permissionManager, assertActive: () => undefined,
+          });
+          return {
+            ...createNoopHostApiForTests(pluginId, manifest, dataDir),
+            raiseAlert: () => incarnation.trackOperation(guarded.raiseAlert()),
+          };
+        },
+      });
+      await runtime.startAll();
+      const call = (method: string) => runWithEffectGateContext(
+        { headless: false, approvalSurface: "interactive", toolName: method, sessionId: "session-1" },
+        async () => await runtime.call(method), undefined, refusals,
+      );
+      const open = () => gate.listPendingRendererRequests(surface).map(card => card.sourcePluginId ?? card.id);
+
+      await expect(call("se_raise")).resolves.toBe("returned");
+      await expect(call("other_raise")).resolves.toBe("returned");
+      const turn = new AbortController();
+      const conversation = gate.requestAndWait({
+        id: "conversation-card", category: "tool", toolName: "bash", args: {}, reason: "ask", source: "builtin",
+        sessionId: "session-1", createdAt: Date.now(), abortSignal: turn.signal,
+      });
+      await vi.waitFor(() => expect(open().sort()).toEqual(["conversation-card", "other-plugin", "se-plugin"]));
+      await expect(call("se_ping")).resolves.toBe("pong");
+      surface = testSurface(remote);
+      expect(open()).toContain("se-plugin");
+      const card = gate.listPendingRendererRequests(surface).find(entry => entry.sourcePluginId === "se-plugin") as ApprovalRequest;
+
+      const log = vi.spyOn(permissionLog, "logPermissionEvent");
+      await expect(runtime.setPluginEnabled("se-plugin", false)).resolves.toBeUndefined();
+
+      expect(open().sort()).toEqual(["conversation-card", "other-plugin"]);
+      expect(settled).toEqual([card.id]);
+      for (const shown of [desk, remote]) {
+        const retired = shown.send.mock.calls.filter(([channel]) => channel === IPC_APPROVAL_SETTLED).map(([, body]) => body.requestId);
+        expect(retired).toEqual([card.id]);
+      }
+      expect(log.mock.calls.filter(([event]) => event === "approval_cancelled")).toHaveLength(1);
+      const late = { requestId: card.id, choice: "allow-always" as const, nonce: card.nonce, hmac: card.hmac };
+      expect(gate.resolve(card.id, late)).toBeNull();
+      expect(refusals).not.toHaveBeenCalled();
+      expect(raised).not.toHaveBeenCalled();
+      expect(await readFile(rules, "utf-8").catch(() => undefined)).toBe(savedRules);
+
+      await runtime.setPluginEnabled("se-plugin", true);
+      await expect(call("se_ping")).resolves.toBe("pong");
+      expect(open().sort()).toEqual(["conversation-card", "other-plugin"]);
+      turn.abort();
+      await conversation;
+    }, 60_000);
   });
 
   it("captures an intentional stop deadline and still logs an unexpected stop failure", async () => {

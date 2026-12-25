@@ -16,6 +16,7 @@ import { describeNonJson } from "../../shared/json-representable.js";
 import { INVOCATION_META } from "../../mcp/protocol-constants.js";
 import {
   currentEffectGateContext,
+  runEffectRequest,
   EffectBoundaryDeniedError,
   GATED_EFFECT_PATHS,
   pathReadEffectPaths,
@@ -1494,7 +1495,7 @@ export class HostApiDispatcher {
       const token = invocationTokenOf(request.params);
       const value = await (token === undefined
         ? this.runTokenless(handler.path, controller.signal, invoke)
-        : this.runInInvocation(handler.path, token, invoke));
+        : this.runInInvocation(handler.path, token, () => runEffectRequest(controller.signal, invoke)));
       // JSON-RPC requires result; void or absent values cross as null.
       return { jsonrpc: "2.0", id, result: this.checkResult(handler, value) ?? null };
     } catch (error) {
