@@ -134,7 +134,9 @@ if (process.platform === "darwin" || process.platform === "win32") {
         await fixture.finishTurn();
         await fixture.composer.fill("Retain this draft until a credential is configured.");
         expect(await page.evaluate(() => window.aveApi.hasApiKey("openai"))).toBe(false);
-        expect(await page.evaluate(() => window.aveApi.updateSettings({ llm: { provider: "openai" } })))
+        // While another provider is connected, the composer asks for a model instead of a key.
+        await page.evaluate(() => window.aveApi.deleteApiKey("openai-compatible"));
+        expect(await page.evaluate(() => window.aveApi.updateSettings({ llm: { provider: "openai", vendors: { "openai-compatible": { baseUrl: "" } } } })))
           .toMatchObject({ llm: { provider: "openai" } });
         const chip = page.getByTestId("composer-api-key-chip");
         if (!await chip.isVisible()) await fixture.composer.press("Enter");

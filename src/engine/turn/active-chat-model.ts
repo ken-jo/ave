@@ -7,6 +7,7 @@ import {
 import {
   canUseLlmVendorWithoutApiKey,
   getLlmVendorSettings,
+  LLM_VENDOR_DEFAULTS,
   LLM_VENDORS,
 } from "../../shared/llm-vendor-defaults.js";
 import { marketplaceProviderPresetSecretKey } from "../../shared/marketplace-package-assets.js";
@@ -58,7 +59,9 @@ async function hasConnectedProvider(
   const { vendors } = settingsService.get("llm");
   for (const vendor of LLM_VENDORS) {
     const block = vendors?.[vendor];
-    if (block && canUseLlmVendorWithoutApiKey(vendor, block)) return true;
+    // Every profile holds the built-in local addresses, so such an address alone does not show that a server is set up.
+    if (block && canUseLlmVendorWithoutApiKey(vendor, block)
+      && (block.model || block.baseUrl?.trim() !== LLM_VENDOR_DEFAULTS[vendor].baseUrl)) return true;
     if (vendor === "vertex-ai" ? block?.vertexProject : await settingsService.hasStoredSecret(secretKeyFor(vendor))) return true;
   }
   for (const preset of settingsService.get("marketplace").installedProviderPresets ?? []) {

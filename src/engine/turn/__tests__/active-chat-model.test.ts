@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_SETTINGS } from "../../../data/settings-defaults.js";
 import type { AppSettings, LLMSettings, SettingsService } from "../../../data/settings-store.js";
-import { getLlmVendorSettings } from "../../../shared/llm-vendor-defaults.js";
+import { getLlmVendorSettings, LLM_VENDOR_DEFAULTS } from "../../../shared/llm-vendor-defaults.js";
 import {
   marketplaceProviderPresetSecretKey,
   type MarketplaceInstalledProviderPreset,
@@ -189,6 +189,17 @@ describe("main's active chat model", () => {
       "openai-compatible": { ...getLlmVendorSettings({}, "openai-compatible"), model: "", baseUrl: "http://127.0.0.1:8000/v1" },
     } } });
     expect(await resolveMainActiveChatModel(settingsService)).toEqual({ kind: "none", reason: "no-model-selected" });
+  });
+
+  it.each([
+    ["only built-in local addresses", {}, "no-connected-provider"],
+    ["a local server with a chosen model", { ollama: { model: "llama3.3" } }, "no-model-selected"],
+    ["a local server at another address", { lmstudio: { baseUrl: "http://127.0.0.1:4321/v1" } }, "no-model-selected"],
+  ] as const)("tells a missing key from a missing model: %s", async (_label, changes, reason) => {
+    // Loaded settings hold every vendor's defaults, addresses of local servers included.
+    const vendors: LLMSettings["vendors"] = structuredClone(LLM_VENDOR_DEFAULTS);
+    for (const [vendor, change] of Object.entries(changes)) Object.assign(vendors[vendor as keyof typeof vendors] ?? {}, change);
+    expect(await resolveMainActiveChatModel(fakeSettings({ llm: { provider: "openai", vendors } }))).toEqual({ kind: "none", reason });
   });
 
   it("reports a retired provider as its own reason", async () => {
