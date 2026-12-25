@@ -38,7 +38,7 @@ class FakeManager {
   validateConfig(config: McpServerConfig) {
     return this.blocked.has(config.id) ? { valid: false as const, reason: `Unapproved server: '${config.id}'`, layer: 1 } : { valid: true as const };
   }
-  hasPolicyFile() { return true; }
+  policyFileRefuses() { return true; }
   async matchesInstallRecord() { return true; }
   async getConfigs() {
     return [...this.configs.values()];

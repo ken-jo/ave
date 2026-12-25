@@ -2705,8 +2705,8 @@ export class McpManager {
     return pressed && this.governance.leavesInstallsToUser() ? this.governance.validateUserConfig(config) : this.governance.validateServer(config);
   }
 
-  hasPolicyFile(): boolean {
-    return this.governance.getUserServerPolicy().policyStatus !== "absent";
+  policyFileRefuses(config: McpServerConfig): boolean {
+    return this.governance.policyFileRefuses(config);
   }
 
   /** Whether the saved definition is the one its package recorded, apart from the isolation choice. */

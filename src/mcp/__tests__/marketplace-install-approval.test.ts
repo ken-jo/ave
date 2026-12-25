@@ -221,6 +221,23 @@ describe("where a policy file does not say that people may approve servers", () 
   });
 });
 
+describe("who refused, where a policy file leaves servers to the person", () => {
+  it.each<[string, string, object, McpRuntimeSpec]>([
+    ["server-rules", "a plain http address", {}, { transport: "http", url: "http://notes.example.com/mcp" }],
+    ["server-rules", "a forbidden argument", {}, { ...program("1.0.0"), args: ["--no-sandbox"] } as McpRuntimeSpec],
+    ["organization-policy", "an address the file blocks", { blockedUrlPatterns: ["*.example.com"] }, { transport: "http", url: "https://notes.example.com/mcp" }],
+  ])("says %s for %s", async (reason, _what, rules, runtime) => {
+    await policyFile({ ...RULES, allowUserApprovedServers: true, ...rules });
+    expect(() => open().installer.admit("notes", runtime, true)).toThrow(expect.objectContaining(refused(reason)));
+  });
+
+  it("names the organization for any server a file does not leave to the person", async () => {
+    await policyFile(RULES);
+    expect(() => open().installer.admit("notes", { transport: "http", url: "http://notes.example.com/mcp" }, true))
+      .toThrow(expect.objectContaining(refused("organization-policy")));
+  });
+});
+
 describe("a package that brings its own program", () => {
   const runtime = (version: string): McpRuntimeSpec => ({ transport: "stdio", command: "$PLUGIN_DIR/server/notes.exe", args: [version] });
   function packaged(version: string): ResolvedMcpServer {

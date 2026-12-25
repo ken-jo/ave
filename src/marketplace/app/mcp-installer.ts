@@ -442,7 +442,7 @@ export interface McpInstallerDeps {
     removeConfig(id: string, recorded?: McpServerConfig): Promise<boolean | undefined>;
     /** The governance decision `addConfig` applies, asked before anything is written. */
     validateConfig(config: McpServerConfig, pressed?: boolean): ValidationResult;
-    hasPolicyFile(): boolean;
+    policyFileRefuses(config: McpServerConfig): boolean;
     matchesInstallRecord(recorded: McpServerConfig): Promise<boolean>;
   };
   nodePath: string;
@@ -531,7 +531,7 @@ export class McpInstaller implements McpInstallerPort {
     const { manager } = this.deps;
     const decision = manager.validateConfig(config, pressed);
     if (!decision.valid) {
-      const reason = !pressed && manager.validateConfig(config, true).valid ? "press-required" : manager.hasPolicyFile() ? "organization-policy" : "server-rules";
+      const reason = !pressed && manager.validateConfig(config, true).valid ? "press-required" : manager.policyFileRefuses(config) ? "organization-policy" : "server-rules";
       throw new MarketplaceError("PACKAGE_POLICY_BLOCKED", `MCP server ${name} may not be installed (layer ${decision.layer}): ${decision.reason}`, { detail: { reason } });
     }
   }
