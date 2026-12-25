@@ -1635,7 +1635,7 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const activeModelDiscoveryPolicy = selectedMarketplaceProviderPreset?.modelDiscoveryPolicy;
   const activeProviderRequiresApiKey = selectedMarketplaceProviderPreset
     ? selectedMarketplaceProviderPreset.requiresApiKey !== false
-    : !(isLLMVendor(vendor) && canUseLlmVendorWithoutApiKey(vendor, {
+    : (vendor === "openai-compatible" && Boolean(marketplaceProviderPresetId)) || !(isLLMVendor(vendor) && canUseLlmVendorWithoutApiKey(vendor, {
       baseUrl: activeModelListBaseUrl,
     }));
   const activeModelListKey = llmModelListCacheKey(
@@ -1905,6 +1905,8 @@ export const LlmTab = memo(function LlmTab(props: LlmTabProps) {
   const rowRequiresApiKey = useCallback((row: ProviderConnection): boolean => {
     const preset = row.presetId ? installedPresetById.get(row.presetId) : undefined;
     if (preset) return preset.requiresApiKey !== false;
+    // A preset that is not installed must not pass as the generic provider it is reached through.
+    if (row.presetId) return true;
     const vendorId = row.apiVendorId ?? "";
     return !(isLLMVendor(vendorId) && canUseLlmVendorWithoutApiKey(vendorId, {
       baseUrl: savedVendorBlocks[vendorId]?.baseUrl ?? "",

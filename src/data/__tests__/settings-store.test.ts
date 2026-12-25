@@ -27,6 +27,9 @@ vi.mock("electron", () => ({
 }));
 
 import { SettingsService, type SystemSettings } from "../settings-store.js";
+import { resolveMainActiveChatModel } from "../../engine/turn/active-chat-model.js";
+import { buildProvider, generateText } from "../../engine/turn/provider.js";
+import type { ConversationLoopDeps } from "../../engine/turn/types.js";
 import { SecretDocumentStore } from "../secret-document-store.js";
 import { CredentialLeaseRegistry } from "../../plugins/secret-access/credential-lease-registry.js";
 import { DEFAULT_SETTINGS } from "../settings-defaults.js";
@@ -606,7 +609,7 @@ describe("SettingsService marketplace defaults", () => {
     });
   });
 
-  it("resets the active custom provider preset when the preset is uninstalled", async () => {
+  it("keeps an uninstalled preset selected, and serves nothing until another provider is chosen", async () => {
     const service = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath, secretPolicy: "development" });
     const preset = {
       providerId: "future-router",
@@ -662,8 +665,7 @@ describe("SettingsService marketplace defaults", () => {
     });
 
     const llm = service.get("llm");
-    expect(llm.provider).toBe(DEFAULT_LLM_VENDOR);
-    expect(llm.marketplaceProviderPresetId).toBeUndefined();
+    expect(llm).toMatchObject({ provider: "openai-compatible", marketplaceProviderPresetId: "future-router" });
     // The generic row keeps what the user saved: it was never the preset's block to scrub, and scrubbing it threw away another row's endpoint.
     expect(getLlmVendorSettings(llm.vendors, "openai-compatible").baseUrl)
       .toBe("https://generic.example/v1");
@@ -672,6 +674,19 @@ describe("SettingsService marketplace defaults", () => {
     );
     expect(await service.getSecret(marketplaceProviderPresetSecretKey("future-router")))
       .toBeNull();
+
+    await service.setSecret("llm.apiKey.openai", "openai-fixture-key");
+    await service.patch({ llm: { vendors: { openai: { model: "own-model" } } } });
+    const provider = (settingsService: SettingsService) =>
+      buildProvider({ settingsService, llmFetch: fetch, networkFetch: fetch } as unknown as ConversationLoopDeps);
+    const reloaded = new SettingsService({ encryption: mockedElectron.safeStorage, userDataPath, secretPolicy: "development" });
+    for (const current of [service, reloaded]) {
+      expect(await provider(current)).toBeNull();
+      expect(await resolveMainActiveChatModel(current)).toEqual({ kind: "none", reason: "no-connected-provider" });
+      await expect(generateText(await provider(current), current, "summarize")).rejects.toThrow("LLM provider not configured");
+    }
+    await reloaded.patch({ llm: { provider: "openai" } });
+    expect((await provider(reloaded))?.vendor).toBe("openai");
   });
 
   it("keeps a generic custom-provider endpoint patch while a preset is active", async () => {

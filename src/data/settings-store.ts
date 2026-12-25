@@ -1465,11 +1465,6 @@ export class SettingsService {
     }
     if (partial.llm || marketplacePatch) {
       this.settings.llm = reconcileLlmModelRetirement(this.settings.llm, nextMarketplace.installedProviderPresets);
-      const previousPreset = previousSettings.llm.marketplaceProviderPresetId;
-      if (previousPreset && this.contentRepair.has(`provider:${previousPreset}`)
-        && this.settings.llm.provider === "openai-compatible" && partial.llm?.marketplaceProviderPresetId === undefined) {
-        this.settings.llm.marketplaceProviderPresetId = previousPreset;
-      }
       if (marketplacePatch
         || Object.keys(partial.llm ?? {}).some((key) => key !== "dismissedModelDeprecations")
         || !isDeepStrictEqual(previousSettings.llm.retiredProvider, this.settings.llm.retiredProvider)) {
@@ -2386,17 +2381,12 @@ export class SettingsService {
       }
       const visibleMarketplace = this.visibleMarketplace(marketplace, selection);
       const providerPresets = visibleMarketplace.installedProviderPresets;
-      const withheldRoute = managed && llm.provider === "openai-compatible" && llm.marketplaceProviderPresetId
-        && !providerPresets.some(({ providerId }) => providerId === llm.marketplaceProviderPresetId)
-        ? llm.marketplaceProviderPresetId : undefined;
       const normalizedLlm = mergeLlmPatch(
         llm,
         {},
         providerPresets,
       );
       llm = normalizedLlm;
-      // Keep the explicit route so startup cannot select a different provider when its preset is withheld.
-      if (withheldRoute) llm = { ...llm, provider: "openai-compatible", marketplaceProviderPresetId: withheldRoute };
       if (rawLlm?.compactionModel && llm.compactionModelSelection !== undefined) {
         migrationWriteBack = true;
       }
@@ -2622,13 +2612,6 @@ export class SettingsService {
           const admitted = this.applyAdmittedWrites(batch, snapshot);
           let validatedContent = contentWrites.length > 0;
           for (const stage of contentWrites) validatedContent = stage(snapshot) && validatedContent;
-          const previousPreset = this.saved.llm.marketplaceProviderPresetId;
-          if (contentWrites.length > 0 && previousPreset && snapshot.llm.provider === "openai-compatible") {
-            const key = `provider:${previousPreset}`;
-            if (this.contentRepair.has(key) && snapshot.marketplace.contentSelections?.[key] === undefined) {
-              snapshot.llm.marketplaceProviderPresetId = previousPreset;
-            }
-          }
           const content = contentWrites.length > 0 ? structuredClone({
             marketplace: snapshot.marketplace, llm: snapshot.llm, appliedMigrations: snapshot.appliedMigrations,
           }) : undefined;
