@@ -1,3 +1,4 @@
+import { t } from "../../../i18n/index.js";
 import { STAGE_REPORT_FAILURE_TOOL } from "../../../shared/workflow-template-types.js";
 import { emptyStageEnvelope } from "../../../work-board/workflow/__tests__/stage-fixtures.js";
 import { trackPermissionEvents } from "../../../__tests__/support/permission-events.js";
@@ -204,6 +205,20 @@ it.each([
     expect(result.isError).toBe(true);
     expect(JSON.parse(result.output)).toEqual({ error: "invalid-input", field: `stages.1.envelope.${field}` });
     await expect(stat(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});
+
+it.each([
+  ["prose", "stages.1.inputs.0", { inputs: ["Notes the user picks at run time"] }],
+  ["the id of a stage that does not come first", "stages.1.inputs", { inputs: ["later"] }],
+] as const)("tells the model what a stage's inputs take when a draft holds %s", async (_label, field, change) => {
+  await withTemplateProposal(async ({ propose }) => {
+    const result = await propose({ ...reportDraft, stages: [reportDraft.stages[0], { ...reportDraft.stages[1], ...change }] });
+    expect(result.isError).toBe(true);
+    const expected = t("be_workflowTemplates.stageInputsDescription");
+    expect(JSON.parse(result.output)).toEqual({ error: "invalid-input", field, expected });
+    const tool = proposalRegistry(new WorkflowTemplateStore(join(tmpdir(), "unused-templates.json"))).getVisibleTools().find(entry => entry.name === proposalToolName);
+    expect(tool?.toJsonSchema()).toMatchObject({ properties: { stages: { items: { properties: { inputs: { type: "array", description: expected } } } } } });
   });
 });
 

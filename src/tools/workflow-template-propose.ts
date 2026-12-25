@@ -35,6 +35,8 @@ const envelope = z.strictObject({
   budget: z.strictObject({ rounds: z.int().positive(), minutes: z.number().positive(), costUsd: z.number().nonnegative() }),
 });
 
+const stageInputs = z.array(stageId).max(12).refine(inputs => new Set(inputs).size === inputs.length);
+
 // The model surface requires every envelope field and stage toggle explicitly.
 // Stored graphs continue to use their existing canonicalization contract.
 const draftSchema = z.strictObject({
@@ -49,7 +51,7 @@ const draftSchema = z.strictObject({
     name: nonBlank(40),
     goal: nonBlank(400),
     kind: z.literal("plan").optional(),
-    inputs: z.array(stageId).max(12).refine(inputs => new Set(inputs).size === inputs.length),
+    inputs: stageInputs,
     toolScope: z.enum(["read", "all"]),
     agentName: nonBlank(128).optional(),
     allowSubAgents: z.boolean(),
@@ -74,6 +76,12 @@ const draftSchema = z.strictObject({
   setupCommands: z.array(nonBlank(8192)).max(256).optional(),
 });
 
+/** A refused draft: the field and, for a stage's inputs, what the field takes. */
+function refusal(error: string, field: string, refusals?: readonly string[]): { isError: true; output: string } {
+  const expected = /^stages\.\d+\.inputs(?:\.|$)/.test(field) ? t("be_workflowTemplates.stageInputsDescription") : undefined;
+  return { isError: true, output: JSON.stringify({ error, field, expected, refusals }) };
+}
+
 export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore): Tool {
   return createDynamicTool({
     name: WORKFLOW_TEMPLATE_PROPOSE_TOOL,
@@ -88,7 +96,11 @@ export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore):
       return turn?.headless !== true && turn?.ownerUnattended !== true;
     },
     isReadOnly: () => true,
-    jsonSchema: z.toJSONSchema(draftSchema),
+    jsonSchema: z.toJSONSchema(draftSchema, {
+      override: ({ zodSchema, jsonSchema }) => {
+        if (zodSchema === stageInputs) jsonSchema.description = t("be_workflowTemplates.stageInputsDescription");
+      },
+    }),
     execute: async (raw, ctx) => {
       const sessionId = toolSessionId(ctx);
       if (!sessionId || ctx.headless !== false || currentEffectGateContext()?.permissionContext?.ownerUnattended) {
@@ -98,7 +110,7 @@ export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore):
       if (!parsed.success) {
         const issue = parsed.error.issues[0];
         const path = issue.code === "unrecognized_keys" ? [...issue.path, issue.keys[0]] : issue.path;
-        return { isError: true, output: JSON.stringify({ error: "invalid-input", field: path.join(".") || "draft" }) };
+        return refusal("invalid-input", path.join(".") || "draft");
       }
       if (Buffer.byteLength(JSON.stringify(parsed.data)) > MAX_DRAFT_BYTES) {
         return { isError: true, output: JSON.stringify({ error: "too-many-entries", field: "draft" }) };
@@ -116,7 +128,7 @@ export function createWorkflowTemplateProposeTool(store: WorkflowTemplateStore):
         return { isError: false, output: JSON.stringify({ status: "pending-confirmation", proposalId: id, graphHash }) };
       } catch (error) {
         if (!(error instanceof WorkflowTemplateError)) throw error;
-        return { isError: true, output: JSON.stringify({ error: error.code, field: error.field ?? "draft", refusals: error.refusals }) };
+        return refusal(error.code, error.field ?? "draft", error.refusals);
       }
     },
   });
