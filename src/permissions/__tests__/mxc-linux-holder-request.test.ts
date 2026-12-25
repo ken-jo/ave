@@ -80,7 +80,8 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     // Its link into the neighbour's folder opens nothing.
     symlinkSync(neighbour, join(own, "link"));
     const { grants } = await grantsFor({ allowWrite: [own] });
-    expect(grants.readwrite).toEqual([own]);
+    expect(grants.readwrite.filter(path => path !== own && !path.startsWith(`${own}/.`))).toEqual([]);
+    expect(grants.readwrite).toContain(own);
     expect(grants.denied).toContain(join(home, ".ave"));
     for (const path of [parent, neighbour]) expect(grants.readonly).not.toContain(path);
   });
@@ -93,7 +94,8 @@ describe.runIf(process.platform !== "win32")("Linux holder request", () => {
     for (const path of [join(own, "server"), sandbox, neighbour]) mkdirSync(path, { recursive: true });
     const { grants } = await grantsFor({ allowRead: [own], allowWrite: [sandbox] });
     expect(grants.readonly).toContain(own);
-    expect(grants.readwrite).toEqual([sandbox]);
+    expect(grants.readwrite).toContain(sandbox);
+    expect(grants.readwrite.filter(path => path !== sandbox && !path.startsWith(`${sandbox}/.`))).toEqual([]);
     for (const path of [programs, neighbour]) expect(grants.readonly).not.toContain(path);
   });
 

@@ -254,6 +254,24 @@ describe("McpInstaller", () => {
       await expect(installedMcpFolders(home, config)).resolves.toBeUndefined();
     });
 
+  it("names the data folder for the starts an install makes itself: the first, an update and its roll-back", async () => {
+    const starts: unknown[] = [];
+    const add = manager.addConfig.bind(manager);
+    vi.spyOn(manager, "addConfig").mockImplementation(async (config, transaction) => {
+      starts.push([config.transport === "stdio" && config.args, await installedMcpFolders(home, config)]);
+      return add(config, transaction);
+    });
+    const start = (version: string) => {
+      const { runtime } = resolved(version);
+      return [runtime.transport === "stdio" && runtime.args, { data: join(home, "mcp-data", "notes") }];
+    };
+    await installer.install(resolved("1.0.0"), { switchSource: false });
+    manager.failNextAdd = true;
+    await expect(installer.install(resolved("2.0.0"), { switchSource: false })).rejects.toThrow("connect refused");
+    // Windows replaces the server in one step and has nothing to start again.
+    expect(starts).toEqual([start("1.0.0"), start("2.0.0"), ...(process.platform === "win32" ? [] : [start("1.0.0")])]);
+  });
+
   it("refuses to mark executable a zip entry that extraction did not write as named, and registers nothing", async () => {
     const installDir = join(home, "mcp", "notes");
     const skipping = new McpInstaller({

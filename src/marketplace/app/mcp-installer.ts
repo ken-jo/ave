@@ -310,10 +310,10 @@ function mcpServerFilesTree(zipBuffer: Buffer): string {
 }
 
 /**
- * Trees an install in progress is putting in place, by server: its connection runs before the record that vouches for the new
- * files is written (so a failed connection can roll back), and those files come from the verified archive in this process.
+ * Records an install in progress is about to write, by server: its connection runs before the record is written (so a failed
+ * connection can roll back), and its files come from the verified archive in this process.
  */
-const installingTrees = new Map<string, string>();
+const installing = new Map<string, McpRecord>();
 
 /** Thrown when an installed MCP server's package files are not the ones its install record vouches for. */
 class McpInstalledFilesError extends Error {
@@ -383,7 +383,7 @@ export async function verifyInstalledMcpFiles(
   }
   const record = records.find((candidate) => candidate.name === serverId);
   if (!record?.hasFiles) return;
-  const expected = record.origin?.filesTree ?? installingTrees.get(serverId);
+  const expected = record.origin?.filesTree ?? installing.get(serverId)?.origin?.filesTree;
   if (typeof expected !== "string") throw new McpInstalledFilesError(serverId, "its install record has no file digest; reinstall it");
   let names: string[];
   try { names = await readdir(installDir); }
@@ -397,7 +397,7 @@ export async function verifyInstalledMcpFiles(
   let actual: string;
   try { actual = readAveHomeTreeDigestSync(serverFiles); }
   catch (error) { throw new McpInstalledFilesError(serverId, `its files cannot be verified (${(error as Error).message})`); }
-  if (actual !== expected && actual !== installingTrees.get(serverId)) throw new McpInstalledFilesError(serverId, "its files changed after install; reinstall it");
+  if (actual !== expected && actual !== installing.get(serverId)?.origin?.filesTree) throw new McpInstalledFilesError(serverId, "its files changed after install; reinstall it");
 }
 
 export interface InstalledMcpFolders {
@@ -415,14 +415,16 @@ export async function installedMcpFolders(home: string, config: McpServerConfig,
   if (selected) return selected.packages[config.id] && { data: join(home, "mcp-data", assertSafeArtifactSlug(config.id)) };
   const recordsPath = legacyMcpRecordsPath(home);
   const input = await readAveHomeInput(recordsPath);
-  if (input.status !== "trusted") return;
-  const record = parseRecords(input.bytes.toString("utf8"), recordsPath).find(({ name }) => name === config.id);
-  if (!record) return;
-  const dataDir = join(home, "mcp-data", record.name);
-  const installDir = join(home, "mcp", record.name);
-  const installed = mcpRuntimeConfig(record.name, record.runtime, { installDir, dataDir, nodePath: hostExecutable() });
-  return installed.transport === "stdio" && isDeepStrictEqual([config.command, config.args ?? []], [installed.command, installed.args ?? []])
-    ? { data: dataDir, ...(record.hasFiles && process.platform !== "win32" ? { program: installDir } : {}) } : undefined;
+  const recorded = input.status === "trusted" ? parseRecords(input.bytes.toString("utf8"), recordsPath) : [];
+  const dataDir = join(home, "mcp-data", config.id);
+  const installDir = join(home, "mcp", config.id);
+  // An update that rolls back starts the recorded package again while its own record is still pending.
+  const record = [installing.get(config.id), recorded.find(({ name }) => name === config.id)].find(candidate => {
+    if (!candidate) return false;
+    const installed = mcpRuntimeConfig(candidate.name, candidate.runtime, { installDir, dataDir, nodePath: hostExecutable() });
+    return installed.transport === "stdio" && isDeepStrictEqual([config.command, config.args ?? []], [installed.command, installed.args ?? []]);
+  });
+  return record && { data: dataDir, ...(record.hasFiles && process.platform !== "win32" ? { program: installDir } : {}) };
 }
 
 async function assertSelectedTree(serverId: string, installDir: string, expected: string | null | undefined): Promise<void> {
@@ -621,11 +623,10 @@ export class McpInstaller implements McpInstallerPort {
     }
     const next = records.filter((item) => item.name !== record.name).concat(record);
     const register = async (): Promise<string | null> => {
-      const tree = record.origin?.filesTree;
-      if (typeof tree === "string") installingTrees.set(record.name, tree);
+      installing.set(record.name, record);
       let swapped: Awaited<ReturnType<McpInstaller["swapConfig"]>>;
       try { swapped = await this.swapConfig(previous, record, () => this.write(next)); }
-      finally { installingTrees.delete(record.name); }
+      finally { installing.delete(record.name); }
       if (process.platform === "win32") return swapped.warning;
       try {
         await this.write(next);
