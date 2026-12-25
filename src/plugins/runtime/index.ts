@@ -14,7 +14,7 @@ import { getPluginViewTitle } from "../../shared/plugin-view-label.js";
 import type { CommittedPluginGeneration, PluginRuntimeGenerationLifecycle, PluginRuntimeGenerationProjection, PluginRuntimeGenerationAccess, PluginRuntimeRetirementPhase, PluginRuntimeRetirementStep, PreparedPluginRuntimeGenerationPublication, PreparedPluginRuntimeRemovalPublication } from "../plugin-host-generation.js";
 import { resolveDependencies } from "../dependency-resolver.js";
 import { TOOL_TIMEOUT_POLICY } from "../../shared/tool-timeout-policy.js";
-import { raceWithTimeout } from "../../shared/abortable-deadline.js";
+import { raceWithAbort, raceWithTimeout } from "../../shared/abortable-deadline.js";
 import type { ValidateFunction } from "ajv";
 import { readPluginRegistry, repeatLockedRegistrySave, resolveExtensionInstall, updatePluginRegistry } from "../registry.js";
 import { isTrustedRegistryManifestPath } from "../registry-manifest-trust.js";
@@ -85,6 +85,7 @@ import type { FloatingDockErrorCode, ResolvedFloatingSurface } from "../../main/
 import type { InvocationOrigin } from "./origin-chain.js";
 import { PluginWorkerStarts } from "./worker-starts.js";
 import { PluginUpdateHeldError } from "../plugin-update-held-error.js";
+import { runSwitchableCall } from "../switched-off-call.js";
 import { errorMessage } from "../../shared/error-message.js";
 import { sha256Hex } from "../../lib/hex-digest-equal.js";
 
@@ -898,6 +899,7 @@ interface CapabilityCommitScopedGenerationLifecycle
     pluginId: string,
     durableCommit: () => Promise<T>,
     commitScope?: CapabilityDependencyCommitScope,
+    cutCallsAfterMs?: number,
   ): Promise<CommittedPluginGeneration<T>>;
 }
 
@@ -3438,6 +3440,8 @@ abstract class PluginRuntimeState {
     });
     const next = new Map(this.pinnedGenerations.getStore() ?? []);
     next.set(pluginId, lease.generation.generationId);
+    // A nested call ends with the call that admitted it, which still needs to see when this work settles.
+    const nested = access.isExactAdmitted(pluginId, lease.generation.generationId);
     let work: Promise<T>;
     try {
       const localCapture = lease.generation.state.runtime.localCapture;
@@ -3446,11 +3450,16 @@ abstract class PluginRuntimeState {
         assertLocalExtensionStart(localCapture);
         localCapture.assertDispatch(currentToolExecutionCwd());
       }
+      // Work that a switched-off call left behind starts nothing more.
+      lease.switchedOff?.throwIfAborted();
       work = access.runWithLease(
         lease,
         () => this.pinnedGenerations.run(
           Object.freeze(next) as ReadonlyMap<string, string>,
-          () => operation(lease.generation.state.runtime, lease.generation.generationId),
+          () => runSwitchableCall(
+            lease.switchedOff,
+            () => operation(lease.generation.state.runtime, lease.generation.generationId),
+          ),
         ),
       );
     } catch (error) {
@@ -3473,7 +3482,10 @@ abstract class PluginRuntimeState {
       },
     );
     try {
-      return await this.untilRuntimeShutdown(pluginId, operationName, work);
+      return await raceWithAbort(
+        this.untilRuntimeShutdown(pluginId, operationName, work),
+        nested ? undefined : lease.switchedOff,
+      );
     } finally {
       if (workSettled && !detachedSettlement) lease.release();
       else void settled.then(() => lease.release());
@@ -8237,6 +8249,7 @@ export class PluginRuntime extends PluginRuntimeLifecycle {
                       "disable",
                     );
                   }),
+                  TOOL_TIMEOUT_POLICY.pluginSwitchOffCallWaitMs,
                 );
                 retirementError = await this.captureCommittedRetirementFailure(
                   canonicalPluginId,

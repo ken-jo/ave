@@ -55,6 +55,7 @@ import { studioConnectorSpecDigest } from "../studio/connector-digest.js";
 import { containsStoredCredential } from "./studio-credential-guard.js";
 import { bundledMcpPackageId, type PluginMcpOwner, type PluginMcpTrustStore, type PreparedPluginMcpProjection } from "./plugin-mcp-projection.js";
 import type { PluginRuntimeGenerationAccess } from "../plugins/plugin-host-generation.js";
+import { runSwitchableCall } from "../plugins/switched-off-call.js";
 import { errorMessage } from "../shared/error-message.js";
 import { boundBundledCredential, bundledConfigId, bundledCredentialDeclaration, bundledCredentialKey, parseBundledConfigId, readBoundBundledCredential, type BundledPackageRef } from "./bundled-credential.js";
 import { MCP_CONFIG_RECOVERY_REQUIRED, MCP_CREDENTIAL_MIGRATION_FAILED } from "../shared/mcp-error-code.js";
@@ -327,7 +328,7 @@ export class McpManager {
   }
 
   /** Registered tools and all other bundled calls share the exact-generation lease acquisition path. */
-  private async acquireOwnerLease(owner: { pluginId: string; activationId: string }): Promise<{ release(): void }> {
+  private async acquireOwnerLease(owner: { pluginId: string; activationId: string }): Promise<{ switchedOff?: AbortSignal; release(): void }> {
     let source: ((pluginId: string, activationId: string) => Promise<{ release(): void }>) | undefined;
     let matched = -1;
     for (const [prefix, acquire] of this.generationLeaseSources) {
@@ -3200,12 +3201,12 @@ export class McpManager {
       clientLease.count += 1;
       this.bundledClientLeases.set(client, clientLease);
     }
-    let ownerLease: { release(): void } | undefined;
+    let ownerLease: { switchedOff?: AbortSignal; release(): void } | undefined;
     try {
       ownerLease = await this.acquireOwnerLease(owner);
       if (owner.localExecution && !owner.localExecution.isCurrent(workspace)) throw new Error("Local MCP source is unavailable in this workspace");
       owner.localExecution?.assertStart();
-      return await operation();
+      return await runSwitchableCall(ownerLease.switchedOff, operation);
     } finally {
       ownerLease?.release();
       if (clientLease && --clientLease.count === 0) {

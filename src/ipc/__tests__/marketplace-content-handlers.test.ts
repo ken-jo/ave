@@ -85,7 +85,7 @@ const runtime = (service: typeof port) => ({
 });
 const installedDeps = (templates: unknown[] = [], selection: MarketplaceContentSelection = { status: "verified", selections: {} }) => ({
   pluginBundleLifecycle: { listRoutineTemplates: () => templates },
-  settingsService: { getSavedMarketplaceContentSelection: () => selection, onChanged: () => () => {} },
+  settingsService: { getSavedMarketplaceContentSelection: () => selection, deleteUnusedProviderKeys: async () => {}, onChanged: () => () => {} },
 } as unknown as IpcDeps);
 
 type SchemeHandler = (request: { url: string; headers: Headers; referrer: string }) => Promise<Response>;
@@ -175,8 +175,8 @@ describe("registerMarketplaceContentHandlers", () => {
   });
 });
 
-function settingsFixture(language = "en"): Pick<SettingsService, "getSavedMarketplaceContentSelection"> & { get(): { language: string } } {
-  return { get: () => ({ language }), getSavedMarketplaceContentSelection: () => ({ status: "verified", selections: {} }) };
+function settingsFixture(language = "en"): Pick<SettingsService, "getSavedMarketplaceContentSelection" | "deleteUnusedProviderKeys"> & { get(): { language: string } } {
+  return { get: () => ({ language }), getSavedMarketplaceContentSelection: () => ({ status: "verified", selections: {} }), deleteUnusedProviderKeys: async () => {} };
 }
 
 withSourceHostResources();

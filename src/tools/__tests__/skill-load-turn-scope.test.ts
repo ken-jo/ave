@@ -6,11 +6,12 @@ import { ToolExecutor } from "../executor.js";
 import { ToolRegistry } from "../registry.js";
 import { createSkillLoadTool, type SkillLoadToolDeps } from "../skill-load.js";
 import { PermissionManager } from "../../permissions/permission-manager.js";
-import { ApprovalGate, type ApprovalRequest } from "../../permissions/approval-gate.js";
+import { ApprovalGate, IPC_APPROVAL_REQUEST, IPC_APPROVAL_SETTLED, type ApprovalRequest } from "../../permissions/approval-gate.js";
 import { bindRemoteControllerToSession } from "../../shared/chat-origin.js";
 import { resolveTurnExtensionPolicy, turnExtensionPolicyContext } from "../../shared/turn-extension-policy.js";
 import { makeMockWebContents, useTempPaths } from "../../__tests__/test-helpers.js";
 import { SkillApprovalsStore } from "../../main/skill-approvals-store.js";
+import { PluginGenerationCoordinator } from "../../plugins/plugin-generation-coordinator.js";
 import { withInProcessFileQueue } from "../../lib/with-file-lock.js";
 
 const approvalPath = useTempPaths("skill-controller-persistence-", "approvals.json");
@@ -141,6 +142,41 @@ describe("skill_load — plugin skills obey the turn's plugin scope", () => {
 
 
 describe("skill body approval controller authority", () => {
+  it("ends a skill load that waits at its card when the person switches the extension off", async () => {
+    const coordinator = new PluginGenerationCoordinator<object>();
+    await (await coordinator.commit({
+      pluginId: IN_SCOPE, pluginVersion: "1.0.0", artifactGenerationId: "c".repeat(64), generationId: "gen-1",
+      manifestSha256: "1".repeat(64), receiptSha256: "a".repeat(64), contributions: [], state: {},
+    }, async () => undefined)).markDispatchReady();
+    const wc = makeMockWebContents();
+    const sent = (channel: string) => wc.send.mock.calls.filter(([name]) => name === channel).map(([, body]) => body);
+    const gate = new ApprovalGate(testSurface(wc));
+    const file = approvalPath();
+    const register = vi.fn();
+    const emit = vi.fn();
+    const tool = createSkillLoadTool({
+      store: { loadPluginGeneration: (_generation: unknown, name: string) => skillFixture(name) } as unknown as SkillLoadToolDeps["store"],
+      approvals: new SkillApprovalsStore(file), approvalGate: gate, overlay: { register } as unknown as SkillLoadToolDeps["overlay"], emit,
+      acquirePluginGeneration: (async ({ pluginId }: { pluginId: string }) => coordinator.acquire(pluginId)) as unknown as SkillLoadToolDeps["acquirePluginGeneration"],
+    });
+    const skillName = `plugin:${IN_SCOPE}:helper`;
+    const pending = tool.execute({ skillName }, {
+      cwd: process.cwd(), extraAllowedDirectories: [], metadata: { sessionId: "sess-skill-off" }, abortSignal: new AbortController().signal,
+    });
+    await vi.waitFor(() => expect(sent(IPC_APPROVAL_REQUEST)).toHaveLength(1));
+    const card = sent(IPC_APPROVAL_REQUEST)[0] as ApprovalRequest;
+    await coordinator.commit(undefined, async () => undefined, undefined, IN_SCOPE, undefined, 20);
+
+    const result = await pending;
+    expect(result.isError).toBe(true);
+    expect(JSON.parse(result.output)).toEqual({ error: "익스텐션이 꺼져서 이 작업을 실행하지 않았습니다." });
+    expect(sent(IPC_APPROVAL_SETTLED)).toEqual([expect.objectContaining({ requestId: card.id })]);
+    expect(gate.resolve(card.id, { requestId: card.id, choice: "allow-once", nonce: card.nonce, hmac: card.hmac })).toBeNull();
+    expect(register).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
+    expect(await new SkillApprovalsStore(file).isApproved(skillName, "body")).toBe(false);
+  });
+
   it.each(["revocation", "owner change", "local Stop", "remote Stop"] as const)("records no grant after %s while skill approval waits in the write queue", async interruption => {
     const sessionId = "skill-persistence-owner";
     let current = true;

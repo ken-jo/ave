@@ -1075,7 +1075,7 @@ export class ContentLedger {
       ? { kind: "unavailable", ...(ledger.lostInventory && { retainedPayload: true }) }
       : state && state.state !== "settled" && state.state !== "removed" && isSettingsOwnedContent(state.target.kind)
         ? { kind: state.target.kind, name: state.target.name } : undefined;
-    return { states: ledger.states(settings), hold: ledger.hasRecoveryHold(settings), settingsJournal,
+    return { states: ledger.states(settings), hold: ledger.hasRecoveryHold(settings), settingsJournal, settingsRevisions: ledger.settingsRevisions,
       absentInventory: ledger.missing || ledger.lostInventory ? ledger.lostInventory : undefined };
   }
 

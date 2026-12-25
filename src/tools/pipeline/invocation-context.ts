@@ -1,4 +1,5 @@
 import { isHostExitAbort } from "../../shared/host-exit-abort.js";
+import { isExtensionSwitchedOffAbort } from "../../shared/extension-switched-off-abort.js";
 // Keep complementary containment relaxation and read-approval blocks together in invocation-authorization.
 // A denied write must never become allowed; read relaxation must retain exactly the same conditions.
 import {
@@ -24,7 +25,7 @@ import type {
 } from "../executor.js";
 import type { AuditWriter } from "./audit-writer.js";
 import { commitTerminalRow, type InvocationTerminal, type TerminalRowWriter } from "../invocation-ledger.js";
-import { hostShutdownDenial, userAbortRefusal } from "./approval-outcome.js";
+import { extensionSwitchedOffRefusal, hostShutdownDenial, userAbortRefusal } from "./approval-outcome.js";
 import { emitToolStart } from "./display-mask.js";
 
 // Record per-invocation state while stage-local permission, category, and scope mutations remain coordinated at authorization boundaries.
@@ -127,11 +128,14 @@ export async function returnUserAbort(deps: UserAbortDeps): Promise<ToolResult> 
     audit,
   } = deps;
   const hostShutdown = isHostExitAbort(abortSignal?.reason);
-  const classified = hostShutdown ? undefined : approvalCancellation;
-  const msg = classified?.content ?? t("be_executor.toolExecutionCancelled");
+  const switchedOff = isExtensionSwitchedOffAbort(abortSignal?.reason);
+  const classified = hostShutdown || switchedOff ? undefined : approvalCancellation;
+  const msg = switchedOff ? t("be_executor.extensionSwitchedOffBeforeRun")
+    : classified?.content ?? t("be_executor.toolExecutionCancelled");
   const durationMs = Date.now() - startTime;
-  const abortedPermission = hostShutdown ? hostShutdownDenial() : classified?.permission ?? userAbortRefusal();
-  if (classified) meta.cancelled = true;
+  const abortedPermission = hostShutdown ? hostShutdownDenial()
+    : switchedOff ? extensionSwitchedOffRefusal() : classified?.permission ?? userAbortRefusal();
+  if (classified || switchedOff) meta.cancelled = true;
   emitToolStart(callbacks, toolUse.name, input, meta);
   callbacks?.onToolEnd?.(toolUse.name, msg, true, meta, undefined, durationMs);
   // A user abort and the host's quit are cancellations: no permission refused the call.
